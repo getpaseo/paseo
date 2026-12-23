@@ -8,7 +8,7 @@ import type {
 const WINDOWS_TREE_WAIT_TIMEOUT_MS = 4_500;
 const WINDOWS_TREE_EXEC_TIMEOUT_MS = 5_000;
 
-export interface WindowsChildBirth {
+interface WindowsChildBirth {
   readonly pid: number;
   readonly spawnedAtMs: number;
   exitedAtMs?: number;
@@ -46,9 +46,7 @@ export function trackWindowsChild(
   });
 }
 
-export function getWindowsChildBirth(
-  child: Pick<ChildProcess, "pid">,
-): WindowsChildBirth | undefined {
+function getWindowsChildBirth(child: Pick<ChildProcess, "pid">): WindowsChildBirth | undefined {
   const birth = windowsChildBirths.get(child);
   if (!birth || birth.pid !== child.pid) return undefined;
   return birth;
@@ -165,11 +163,14 @@ try {
         $minCd = $epoch.AddMilliseconds($SpawnedAtMs - 500)
         $maxCd = if ($ExitedAtMs -ge 0) {
           $epoch.AddMilliseconds($ExitedAtMs + 50)
-        } elseif ($byId.ContainsKey($RootPid)) {
-          $recycledCd = Convert-CreationDate $byId[$RootPid].CdRaw
-          if ($null -ne $recycledCd) { $recycledCd.AddTicks(-1) } else { $epoch.AddMilliseconds($SpawnedAtMs + 50) }
         } else {
           [DateTime]::UtcNow.AddMilliseconds(50)
+        }
+        # Always cap orphan discovery strictly before any replacement process occupying RootPid.
+        if ($byId.ContainsKey($RootPid)) {
+          $recycledCd = Convert-CreationDate $byId[$RootPid].CdRaw
+          $recycledCap = if ($null -ne $recycledCd) { $recycledCd.AddTicks(-1) } else { $epoch.AddMilliseconds($SpawnedAtMs + 50) }
+          if ($recycledCap -lt $maxCd) { $maxCd = $recycledCap }
         }
         foreach ($ch in $byParent[$RootPid]) {
           if (Add-ChildIfQualified $ch $minCd $maxCd $queue) {
@@ -220,8 +221,10 @@ try {
         $p.Dispose()
         throw
       }
-      $diffMs = [Math]::Abs(($startTime - $t.Cd).TotalMilliseconds)
-      if ($diffMs -le 1000) {
+      # DMTF CreationDate truncates FILETIME (100ns ticks) to 1us (10 ticks); allow <= 10 ticks
+      # for sub-microsecond rounding so a recycled PID cannot match the snapshot record.
+      $diffTicks = [Math]::Abs($startTime.Ticks - $t.Cd.Ticks)
+      if ($diffTicks -le 10) {
         $procs.Add($p)
         $passProcs.Add($p)
       } else {

@@ -27,6 +27,10 @@ import {
   type AcpTransformer,
   type AcpTurnEndContext,
 } from "./acp.js";
+import {
+  startWindowsHandleProbe,
+  writeDetachedGrandchildFixture,
+} from "./process-internal/windows-tree.test-helpers.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -9472,26 +9476,13 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
   it.runIf(process.platform === "win32")(
     "cleans up a detached grandchild after wrapper pipes close and processFailed is set",
     async () => {
-      const root = await mkdtemp(path.join(os.tmpdir(), "acp-orphan-close-"));
-      const cwdDir = await mkdtemp(path.join(os.tmpdir(), "acp-orphan-cwd-"));
-      const pidFile = path.join(root, "grandchild.pid");
-      const gcScript = path.join(root, "grandchild.cjs");
+      const root = await mkdtemp(path.join(tmpdir(), "acp-orphan-close-"));
+      const cwdDir = await mkdtemp(path.join(tmpdir(), "acp-orphan-cwd-"));
+      const { pidFile, spawnAndExitSnippet } = await writeDetachedGrandchildFixture(root);
       const launcherScript = path.join(root, "launcher.cjs");
       await writeFile(
-        gcScript,
-        `const { renameSync, writeFileSync } = require("node:fs");
-const tmp = process.argv[2] + ".tmp";
-writeFileSync(tmp, String(process.pid));
-renameSync(tmp, process.argv[2]);
-setInterval(() => {}, 1000);
-`,
-      );
-      await writeFile(
         launcherScript,
-        `const { spawn } = require("node:child_process");
-const { existsSync } = require("node:fs");
-const { createInterface } = require("node:readline");
-const [gcScript, pidFile] = process.argv.slice(2);
+        `const { createInterface } = require("node:readline");
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
@@ -9500,14 +9491,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     send({ id, result: { sessionId: "orphan-session", configOptions: [] } });
   }
   if (method === "session/prompt") {
-    const gc = spawn(process.execPath, [gcScript, pidFile], { stdio: "ignore", detached: true });
-    gc.unref();
-    const wait = setInterval(() => {
-      if (existsSync(pidFile)) {
-        clearInterval(wait);
-        process.exit(0);
-      }
-    }, 10);
+    ${spawnAndExitSnippet}
   }
 });
 `,
@@ -9515,7 +9499,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const registration = runAcpProvider({
         id: "orphan-wrapper-acp",
         label: "Orphan Wrapper ACP",
-        command: [process.execPath, launcherScript, gcScript, pidFile],
+        command: [process.execPath, launcherScript],
       });
       const connection = await registration.connect({
         versions: [1],
@@ -9523,7 +9507,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       const events: ProviderEvent[] = [];
       connection.onEvent((event) => events.push(event));
-      let gcPid: number | undefined;
+      let probe: Awaited<ReturnType<typeof startWindowsHandleProbe>> | undefined;
       try {
         await connection.send({
           type: "session.open",
@@ -9544,22 +9528,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         });
         // Wait for the wrapper's pipes to close so handleUnexpectedExit sets processFailed.
         await waitForEvent(events, (event) => event.type === "session.runtime_failed", 5_000);
-        gcPid = Number((await readFile(pidFile, "utf8")).trim());
+        const gcPid = Number((await readFile(pidFile, "utf8")).trim());
         expect(gcPid).toBeGreaterThan(0);
-        expect(() => process.kill(gcPid!, 0)).not.toThrow();
+        probe = await startWindowsHandleProbe(gcPid);
+        expect(await probe.checkSignaled()).toBe(false);
 
         await connection.close();
-        expect(() => process.kill(gcPid!, 0)).toThrow();
+        expect(await probe.checkSignaled()).toBe(true);
         await rm(cwdDir, { recursive: true });
       } finally {
         await connection.close().catch(() => undefined);
-        if (gcPid) {
-          try {
-            process.kill(gcPid, "SIGKILL");
-          } catch {
-            // Already exited.
-          }
-        }
+        await probe?.cleanup();
         await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
         await rm(cwdDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
