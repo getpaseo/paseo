@@ -78,6 +78,11 @@ export interface AccountView {
   canRevokeAccount: boolean;
 }
 
+/** Your own account, with the invites still waiting to add a device to it. */
+export interface YourAccountView extends AccountView {
+  pendingInvitations: InvitationView[];
+}
+
 export interface InvitationView {
   id: string;
   /** Null for an invite to a new account that was created without a name. */
@@ -97,14 +102,18 @@ export interface AccessImpact {
 
 export type DevicesScreenModel =
   | { mode: "legacy" }
-  | { mode: "collaborator"; yourAccount: AccountView }
+  | { mode: "collaborator"; yourAccount: YourAccountView }
   | {
       mode: "owner_open";
-      /** Set while relay needs authentication or this account has enrolled devices, so they stay revocable. */
-      yourAccount: AccountView | null;
+      /**
+       * Set while relay needs authentication, or this account has enrolled devices or pending
+       * invites, so they stay revocable.
+       */
+      yourAccount: YourAccountView | null;
       /** The other people with access. Service accounts are software, not teammates. */
       sharedAccounts: AccountView[];
-      pendingInvitations: InvitationView[];
+      /** Pending invites to anyone but you. */
+      sharedInvitations: InvitationView[];
       enableImpact: AccessImpact;
       /** Set while old relay links still connect without an invite. */
       relayUpgradeImpact: AccessImpact | null;
@@ -114,9 +123,9 @@ export type DevicesScreenModel =
   | {
       mode: "owner_protected";
       relayRequiresAuth: boolean;
-      yourAccount: AccountView;
+      yourAccount: YourAccountView;
       sharedAccounts: AccountView[];
-      pendingInvitations: InvitationView[];
+      sharedInvitations: InvitationView[];
       /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
@@ -130,15 +139,16 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     return null;
   }
   const context = { ...input, access: input.access };
-  const yourAccount = buildYourAccount(context);
-  if (!canManageAccess(input.serverPermissions)) {
-    return { mode: "collaborator", yourAccount };
-  }
   const { policy, currentAccount, accounts } = context.access;
+  const account = buildYourAccount(context);
   const sharedAccounts = accounts
     .filter((entry) => entry.id !== currentAccount.id && !entry.service)
     .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
-  const pendingInvitations = buildPendingInvitations(context, [yourAccount, ...sharedAccounts]);
+  const invitations = buildPendingInvitations(context, [account, ...sharedAccounts]);
+  const yourAccount: YourAccountView = { ...account, pendingInvitations: invitations.yours };
+  if (!canManageAccess(input.serverPermissions)) {
+    return { mode: "collaborator", yourAccount };
+  }
   if (policy.mode === "open") {
     const impact = buildAccessImpact(input.clients);
     const cards = [yourAccount, ...sharedAccounts];
@@ -147,9 +157,14 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
       otherConnections: cards.some((card) => card.devices.length > 0)
         ? buildOtherConnections(context, cards)
         : null,
-      yourAccount: policy.relayRequiresAuth || yourAccount.devices.length > 0 ? yourAccount : null,
+      yourAccount:
+        policy.relayRequiresAuth ||
+        yourAccount.devices.length > 0 ||
+        yourAccount.pendingInvitations.length > 0
+          ? yourAccount
+          : null,
       sharedAccounts,
-      pendingInvitations,
+      sharedInvitations: invitations.shared,
       enableImpact: impact,
       relayUpgradeImpact: policy.relayRequiresAuth ? null : overRelay(impact),
     };
@@ -159,7 +174,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     relayRequiresAuth: policy.relayRequiresAuth,
     yourAccount,
     sharedAccounts,
-    pendingInvitations,
+    sharedInvitations: invitations.shared,
     otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
   };
 }
@@ -270,29 +285,35 @@ function compareDevices(a: DeviceView, b: DeviceView): number {
   return Date.parse(b.lastUsedAt) - Date.parse(a.lastUsedAt);
 }
 
+/** Unexpired invites, soonest first: those that add a device to your account, and the rest. */
 function buildPendingInvitations(
   context: Context,
   accounts: readonly AccountView[],
-): InvitationView[] {
-  return (context.access.invitations ?? [])
+): { yours: InvitationView[]; shared: InvitationView[] } {
+  const yours: InvitationView[] = [];
+  const shared: InvitationView[] = [];
+  const pending = (context.access.invitations ?? [])
     .map((invitation) => ({
       invitation,
       expiresInMs: Date.parse(invitation.expiresAt) - context.nowMs,
     }))
     .filter(({ expiresInMs }) => expiresInMs > 0)
-    .sort((a, b) => a.expiresInMs - b.expiresInMs)
-    .map(({ invitation, expiresInMs }) => {
-      const target = accounts.find((account) => account.id === invitation.targetAccountId);
-      return {
-        id: invitation.id,
-        label: invitation.targetLabel ?? target?.label ?? null,
-        role: roleOfInvitation(invitation, target),
-        expiresInMs,
-        canRevoke:
-          invitation.targetAccountId === null ||
-          mayChangeAccount(context, invitation.targetAccountId),
-      };
+    .sort((a, b) => a.expiresInMs - b.expiresInMs);
+  for (const { invitation, expiresInMs } of pending) {
+    const target = accounts.find((account) => account.id === invitation.targetAccountId);
+    const section =
+      invitation.targetAccountId === context.access.currentAccount.id ? yours : shared;
+    section.push({
+      id: invitation.id,
+      label: invitation.targetLabel ?? target?.label ?? null,
+      role: roleOfInvitation(invitation, target),
+      expiresInMs,
+      canRevoke:
+        invitation.targetAccountId === null ||
+        mayChangeAccount(context, invitation.targetAccountId),
     });
+  }
+  return { yours, shared };
 }
 
 function roleOfInvitation(
