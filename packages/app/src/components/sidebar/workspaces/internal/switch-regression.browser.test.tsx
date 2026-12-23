@@ -28,13 +28,6 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
 import {
-  SwitchDestinationProvider,
-  useWorkspaceSwitchControllerForTest,
-  useWorkspaceSwitchDestination,
-  WorkspaceSwitchDeck,
-  WorkspaceSwitchProvider,
-} from "@/mobile-panels/switch-cover";
-import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
   type SwitchPresentation,
@@ -54,6 +47,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
+import { createSwitchDriver } from "@/test/workspace-switch";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
@@ -630,13 +624,6 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
   });
 });
 
-function createTestSwitchOverrides(onNavigate: () => void) {
-  return {
-    prepare: () => () => {},
-    navigate: onNavigate,
-  };
-}
-
 const UNAVAILABLE_TARGET = { kind: "agent", agentId: "missing-agent" } as const;
 const UNAVAILABLE_SURFACE: ConversationSurface = {
   kind: "embed",
@@ -655,6 +642,7 @@ const FOCUSED_PANE = {
 
 /** A switch whose destination is the real agent panel. */
 function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>["target"]) {
+  const driver = createSwitchDriver(workspaceRef(SERVER_A, "ws-2"));
   const settledStore = createSettledPanelStore({ target: "agent-list", revision: 1 });
   const container = document.createElement("div");
   container.style.width = "390px";
@@ -664,55 +652,24 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
   const root = createRoot(container);
   mounted.push({ root, container });
 
-  let setOpening!: (opening: boolean) => void;
-  let begin!: () => void;
-  let laidOut!: () => void;
-  let getController!: () => ReturnType<typeof useWorkspaceSwitchControllerForTest>;
-
-  function Destination({ opening }: { opening: boolean }) {
-    const dest = useWorkspaceSwitchDestination(SERVER_A, "ws-2", opening);
-    laidOut = () => dest?.laidOut();
-    return (
-      <SwitchDestinationProvider value={dest}>
-        {opening ? (
-          <PaneFocusProvider value={FOCUSED_PANE}>
-            <AgentPanelContent
-              serverId={SERVER_A}
-              workspace={workspaceRef(SERVER_A, "ws-2")}
-              target={target}
-              surface={UNAVAILABLE_SURFACE}
-              isPaneFocused
-            />
-          </PaneFocusProvider>
-        ) : null}
-      </SwitchDestinationProvider>
-    );
-  }
-
-  function Harness() {
-    const [opening, updateOpening] = useState(false);
-    setOpening = updateOpening;
-    const controller = useWorkspaceSwitchControllerForTest()!;
-    getController = () => controller;
-    begin = () => {
-      controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
-    };
-    return (
-      <WorkspaceSwitchDeck>
-        <Destination opening={opening} />
-      </WorkspaceSwitchDeck>
-    );
-  }
-
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const switchOverrides = createTestSwitchOverrides(() => setOpening(true));
   act(() => {
     root.render(
       <SidebarTestRootProviders compact queryClient={queryClient} command={NOOP_SWITCH_COMMAND}>
         <SettledPanelContext.Provider value={settledStore}>
-          <WorkspaceSwitchProvider bindNavigation={false} overrides={switchOverrides}>
-            <Harness />
-          </WorkspaceSwitchProvider>
+          <driver.Provider>
+            <driver.Destination>
+              <PaneFocusProvider value={FOCUSED_PANE}>
+                <AgentPanelContent
+                  serverId={SERVER_A}
+                  workspace={workspaceRef(SERVER_A, "ws-2")}
+                  target={target}
+                  surface={UNAVAILABLE_SURFACE}
+                  isPaneFocused
+                />
+              </PaneFocusProvider>
+            </driver.Destination>
+          </driver.Provider>
         </SettledPanelContext.Provider>
       </SidebarTestRootProviders>,
     );
@@ -722,9 +679,9 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
     getComputedStyle(container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!).opacity;
   return {
     container,
-    begin: () => act(() => begin()),
-    laidOut: () => act(() => laidOut()),
-    switching: () => getController()!.getSnapshot(),
+    begin: driver.begin,
+    laidOut: driver.laidOut,
+    switching: driver.switching,
     cover: () => opacityOf("workspace-switch-mask"),
     spinner: () => opacityOf("workspace-switch-indicator-host"),
     find: (testId: string) => container.querySelector(`[data-testid="${testId}"]`),
@@ -760,9 +717,9 @@ describe("switch cover over a real agent panel", () => {
     // The device is still reading its own copy.
     act(() => useSessionStore.setState(withCachedDirectoryUnread));
 
-    panel.begin();
+    await panel.begin();
     await expect.poll(() => panel.find("agent-loading")).not.toBeNull();
-    panel.laidOut();
+    await panel.laidOut();
     // Still covered once the delayed spinner has arrived.
     await expect.poll(panel.spinner).toBe("1");
     expect(panel.cover()).toBe("1");
@@ -797,7 +754,7 @@ describe("switch cover over a real agent panel", () => {
     // Toasts render in the overlay root, outside the panel's container.
     const updatingToast = () => document.querySelector('[data-testid="agent-updating-toast"]');
 
-    panel.begin();
+    await panel.begin();
     await expect.poll(() => panel.container.textContent).toContain("Cached question");
     // The spinner arrives late, so the chat has been sitting under the cover since it mounted.
     await expect.poll(panel.spinner).toBe("1");
@@ -805,7 +762,7 @@ describe("switch cover over a real agent panel", () => {
     expect(updatingToast()).toBeNull();
     expect(panel.find("agent-initial-fill")).toBeNull();
 
-    panel.laidOut();
+    await panel.laidOut();
     await expect.poll(panel.cover).toBe("0");
     await expect.poll(updatingToast).not.toBeNull();
   });
@@ -829,18 +786,16 @@ describe("switch cover over a real agent panel", () => {
     });
     const panel = mountAgentPanelSwitch(UNAVAILABLE_TARGET);
 
-    panel.begin();
-    await expect.poll(panel.cover).toBe("1");
-    await expect.poll(panel.spinner).toBe("1");
+    await panel.begin();
     await expect
       .poll(() => panel.container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
     expect(panel.switching()?.destination).toEqual({ serverId: SERVER_A, workspaceId: "ws-2" });
+    // A screen with no chat body is never covered.
+    expect(panel.find("workspace-switch-mask")).toBeNull();
 
-    panel.laidOut();
+    await panel.laidOut();
     await expect.poll(panel.switching).toBeNull();
-    await expect.poll(panel.cover).toBe("0");
-    await expect.poll(panel.spinner).toBe("0");
   });
 });
 

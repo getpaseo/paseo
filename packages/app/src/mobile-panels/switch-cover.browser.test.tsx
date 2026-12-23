@@ -5,13 +5,14 @@ import {
   StackActions,
 } from "expo-router/react-navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useLayoutEffect, type ReactNode } from "react";
+import React, { act, useCallback, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Keyboard, Text, View } from "react-native";
+import { Keyboard, Pressable, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { useCompactSidebarBackHandler } from "@/components/left-sidebar";
 import type { BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import {
@@ -26,10 +27,10 @@ import {
 } from "@/navigation/workspace-route-navigation";
 import { MobilePanelsProvider, useSettledMobilePanel } from "@/mobile-panels/provider";
 import {
+  ChatBodyCover,
   SWITCH_SPINNER_DELAY_MS,
   useWorkspaceSwitchControllerForTest,
   useWorkspaceSwitchDestination,
-  WorkspaceSwitchDeck,
   WorkspaceSwitchProvider,
   type FirstContent,
 } from "@/mobile-panels/switch-cover";
@@ -40,10 +41,19 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import {
+  advanceFrames,
+  FRAME_MS,
+  freezeAnimationClock,
+  resizeViewport,
+  takesTaps,
+} from "@/test/workspace-switch";
 import { buildHostWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 
 const SERVER_ID = "srv-t0";
 const FILL = { flex: 1 } as const;
+const HEADER = { height: 56 } as const;
+const COMPOSER = { height: 80 } as const;
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const INITIAL_HOST_PARAMS = { serverId: SERVER_ID } as const;
 const INITIAL_WORKSPACE_PARAMS = { serverId: SERVER_ID, workspaceId: "ws-1" } as const;
@@ -165,6 +175,22 @@ function SwitchProbe({
   return null;
 }
 
+/** A phone's workspace frame: the header and composer around the chat body. */
+function PhoneShell({ children }: { children: ReactNode }) {
+  const openSidebar = useCallback(() => usePanelStore.getState().showMobileAgentList(), []);
+  return (
+    <View style={FILL}>
+      <Pressable testID="switch-header" onPress={openSidebar} style={HEADER}>
+        <Text>Menu</Text>
+      </Pressable>
+      <View style={FILL}>
+        <ChatBodyCover>{children}</ChatBodyCover>
+      </View>
+      <textarea data-testid="switch-composer" style={COMPOSER} />
+    </View>
+  );
+}
+
 function HarnessNavigator({
   navRef,
   overrides,
@@ -184,7 +210,7 @@ function HarnessNavigator({
       <MobilePanelsProvider>
         <WorkspaceSwitchProvider overrides={overrides}>
           <SwitchProbe closeSidebar={closeSidebar} backPressSource={backPressSource} />
-          <WorkspaceSwitchDeck>
+          <PhoneShell>
             <RootStack.Navigator initialRouteName="h/[serverId]">
               <RootStack.Screen
                 name="h/[serverId]"
@@ -194,7 +220,7 @@ function HarnessNavigator({
               <RootStack.Screen name="settings/[section]" component={SettingsRoute} />
               <RootStack.Screen name="new" component={NewWorkspaceRoute} />
             </RootStack.Navigator>
-          </WorkspaceSwitchDeck>
+          </PhoneShell>
         </WorkspaceSwitchProvider>
       </MobilePanelsProvider>
     </NavigationContainer>
@@ -238,7 +264,8 @@ function createHarnessOverrides(
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await resizeViewport(390, 844);
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   usePanelStore.setState({ mobilePanel: { target: "agent-list", revision: 1 } });
@@ -308,6 +335,8 @@ async function mountSwitchNavigationHarness(options?: {
   container = document.createElement("div");
   container.style.width = "390px";
   container.style.height = "844px";
+  container.style.display = "flex";
+  container.style.flexDirection = "column";
   document.body.appendChild(container);
   root = createRoot(container);
 
@@ -345,6 +374,8 @@ async function mountSwitchNavigationHarness(options?: {
     container!.querySelector<HTMLElement>('[data-testid="workspace-switch-mask"]')!;
   const indicatorHost = () =>
     container!.querySelector<HTMLElement>('[data-testid="workspace-switch-indicator-host"]')!;
+  const part = (testId: string) =>
+    container!.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
 
   return {
     navRef,
@@ -356,6 +387,9 @@ async function mountSwitchNavigationHarness(options?: {
     getSettledPanel: () => runtime.settledPanel!,
     maskHost,
     indicatorHost,
+    header: () => part("switch-header"),
+    composer: () => part("switch-composer"),
+    getDestination: (workspaceId: string) => openingDestination(runtime, workspaceId),
     laidOut(workspaceId: string) {
       openingDestination(runtime, workspaceId).laidOut();
     },
@@ -370,18 +404,6 @@ async function mountSwitchNavigationHarness(options?: {
 
 function opacityOf(element: HTMLElement): string {
   return getComputedStyle(element).opacity;
-}
-
-/** How long a test watches to prove a spinner that should not arm never does. */
-const FRAME_MS = 16;
-
-/** Stops the clock Reanimated animates on, so only `advanceFrames` moves the spinner delay. */
-function freezeAnimationClock(): void {
-  vi.useFakeTimers({ toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame"] });
-}
-
-async function advanceFrames(ms: number): Promise<void> {
-  await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
 describe("t=0 compact mobile workspace switch cover", () => {
@@ -491,7 +513,84 @@ describe("t=0 compact mobile workspace switch cover", () => {
     expect(opacityOf(h.indicatorHost())).toBe("0");
   });
 
-  it("keeps the whole screen covered at layout and lifts it in one step with the content", async () => {
+  it("covers only the chat body, leaving the header and composer on screen and usable", async () => {
+    const h = await mountSwitchNavigationHarness();
+
+    act(() => {
+      h.openWorkspace("ws-2");
+    });
+    await expect.poll(() => opacityOf(h.maskHost())).toBe("1");
+
+    const cover = h.maskHost().getBoundingClientRect();
+    expect(cover.top).toBeGreaterThanOrEqual(h.header().getBoundingClientRect().bottom);
+    expect(cover.bottom).toBeLessThanOrEqual(h.composer().getBoundingClientRect().top);
+    expect(cover.height).toBeGreaterThan(0);
+    expect(takesTaps(h.maskHost())).toBe(true);
+    expect(takesTaps(h.header())).toBe(true);
+    expect(takesTaps(h.composer())).toBe(true);
+
+    await userEvent.type(page.getByTestId("switch-composer"), "next prompt");
+    await expect.element(page.getByTestId("switch-composer")).toHaveValue("next prompt");
+    expect(h.getController().getPresentation()).toEqual({ covering: true });
+  });
+
+  it("drops the switch when the header opens the sidebar over the covered chat", async () => {
+    const h = await mountSwitchNavigationHarness();
+
+    act(() => {
+      h.openWorkspace("ws-2");
+    });
+    await expect.poll(() => opacityOf(h.maskHost())).toBe("1");
+
+    await userEvent.click(page.getByTestId("switch-header"));
+
+    await expect.poll(() => h.getController().getSnapshot()).toBeNull();
+    await expect.poll(() => opacityOf(h.maskHost())).toBe("0");
+    expect(opacityOf(h.indicatorHost())).toBe("0");
+    expect(h.releasedLeases).toEqual(["srv-t0:ws-2"]);
+  });
+
+  it("keeps one cover and one spinner clock through a second tap during the slide", async () => {
+    const h = await mountSwitchNavigationHarness();
+    freezeAnimationClock();
+
+    act(() => {
+      h.openWorkspace("ws-2");
+    });
+    const overtaken = h.getDestination("ws-2");
+    await advanceFrames(SWITCH_SPINNER_DELAY_MS - 3 * FRAME_MS);
+    act(() => {
+      h.openWorkspace("ws-3");
+    });
+    act(() => {
+      overtaken.laidOut();
+      overtaken.present({ kind: "fallthrough", view: "chat" });
+    });
+
+    expect(opacityOf(h.maskHost())).toBe("1");
+    expect(opacityOf(h.indicatorHost())).toBe("0");
+    // Four frames past the first tap's delay: a restarted clock would still be waiting.
+    await advanceFrames(4 * FRAME_MS);
+    expect(opacityOf(h.indicatorHost())).toBe("1");
+
+    act(() => {
+      h.laidOut("ws-3");
+      h.present("ws-3", { kind: "fallthrough", view: "chat" });
+    });
+    expect(opacityOf(h.maskHost())).toBe("0");
+    expect(opacityOf(h.indicatorHost())).toBe("0");
+  });
+
+  it("mounts no cover in the wide layout", async () => {
+    await resizeViewport(1280, 800);
+    const h = await mountSwitchNavigationHarness();
+
+    expect(h.maskHost()).toBeNull();
+    expect(h.indicatorHost()).toBeNull();
+    expect(takesTaps(h.header())).toBe(true);
+  });
+
+  it("keeps the chat covered at layout and lifts it in one step with the content", async () => {
     const h = await mountSwitchNavigationHarness({ autoLayoutWorkspace: "ws-2" });
 
     act(() => {

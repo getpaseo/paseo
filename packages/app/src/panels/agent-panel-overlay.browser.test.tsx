@@ -1,15 +1,16 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act } from "react";
+import React, { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { SWITCH_SPINNER_DELAY_MS } from "@/mobile-panels/switch-cover";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
@@ -24,9 +25,18 @@ import {
 } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
+import {
+  advanceFrames,
+  createSwitchDriver,
+  FRAME_MS,
+  freezeAnimationClock,
+  resizeViewport,
+  takesTaps,
+} from "@/test/workspace-switch";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import type { StreamItem } from "@/types/stream";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -104,6 +114,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   if (root) {
     await act(async () => {
       root?.unmount();
@@ -165,49 +176,110 @@ function WorkspacePaneTestProviders({
   );
 }
 
-async function renderAgentPanel() {
+function AgentPanelUnderTest() {
+  return (
+    <PaneFocusProvider value={PANE_FOCUS_VALUE}>
+      <PaneProvider
+        {...testPane({
+          workspace: WORKSPACE,
+          tabId: "tab-agent-1",
+          target: AGENT_TARGET,
+        })}
+      >
+        <AgentPanelContent
+          serverId={SERVER_ID}
+          workspace={WORKSPACE}
+          target={AGENT_TARGET}
+          surface={SURFACE}
+          isPaneFocused
+        />
+      </PaneProvider>
+    </PaneFocusProvider>
+  );
+}
+
+async function renderInWorkspace(children: React.ReactNode) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
   await act(async () => {
     root?.render(
       <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
-        <WorkspacePaneTestProviders model={workspaceModel!}>
-          <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-            <PaneProvider
-              {...testPane({
-                workspace: WORKSPACE,
-                tabId: "tab-agent-1",
-                target: AGENT_TARGET,
-              })}
-            >
-              <AgentPanelContent
-                serverId={SERVER_ID}
-                workspace={WORKSPACE}
-                target={AGENT_TARGET}
-                surface={SURFACE}
-                isPaneFocused
-              />
-            </PaneProvider>
-          </PaneFocusProvider>
-        </WorkspacePaneTestProviders>
+        <WorkspacePaneTestProviders model={workspaceModel!}>{children}</WorkspacePaneTestProviders>
       </AppTestProviders>,
     );
   });
 }
 
-async function deliverEmptyHistory() {
-  await act(async () => {
-    useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, AGENT_ID, {
-      items: [],
-      head: [],
-      range: null,
-      older: "none",
-      newer: false,
-      synchronized: true,
-      acknowledgedClientMessageIds: [],
+function renderAgentPanel() {
+  return renderInWorkspace(<AgentPanelUnderTest />);
+}
+
+function element(testId: string): HTMLElement | null {
+  return container!.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+}
+
+/** How opaque `target` is on screen, through every ancestor. */
+function seenOpacity(target: HTMLElement): number {
+  let opacity = 1;
+  for (let node: HTMLElement | null = target; node; node = node.parentElement) {
+    opacity *= Number(getComputedStyle(node).opacity);
+  }
+  return opacity;
+}
+
+function coverOpacity(): string {
+  return getComputedStyle(element("workspace-switch-mask")!).opacity;
+}
+
+/** A phone switching to this workspace: the agent panel mounts into the covered switch. */
+async function mountAgentPanelSwitch() {
+  const driver = createSwitchDriver(WORKSPACE);
+  const coverAtCommit: string[] = [];
+
+  function CommitProbe() {
+    useLayoutEffect(() => {
+      coverAtCommit.push(element("workspace-switch-mask") ? coverOpacity() : "none");
     });
+    return null;
+  }
+
+  await renderInWorkspace(
+    <driver.Provider>
+      <driver.Destination>
+        <AgentPanelUnderTest />
+        <CommitProbe />
+      </driver.Destination>
+    </driver.Provider>,
+  );
+
+  return { coverAtCommit, begin: driver.begin, laidOut: driver.laidOut };
+}
+
+function composerTextbox(): HTMLElement {
+  return element("message-input-root")!.querySelector<HTMLElement>('[role="textbox"], textarea')!;
+}
+
+function deliverHistory(items: StreamItem[]) {
+  useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, AGENT_ID, {
+    items,
+    head: [],
+    range: null,
+    older: "none",
+    newer: false,
+    synchronized: true,
+    acknowledgedClientMessageIds: [],
   });
 }
+
+const HISTORY: StreamItem[] = [
+  {
+    kind: "user_message",
+    id: "message-on-device",
+    messageId: "message-on-device",
+    text: "history from this device",
+    timestamp: new Date("2026-12-01T00:00:00.000Z"),
+  },
+];
 
 function findChatList(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
@@ -222,7 +294,7 @@ describe("AgentPanel first visit to a chat with no local history", () => {
     await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
     expect(findChatList()).toBeNull();
 
-    await deliverEmptyHistory();
+    await act(async () => deliverHistory([]));
 
     await expect.poll(findChatList).not.toBeNull();
   });
@@ -297,5 +369,105 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
     await expect.element(page.getByTestId("message-input-root")).toBeVisible();
     await userEvent.click(page.getByTestId("agent-timeline-sync-retry"));
     expect(retried).toEqual([AGENT_ID]);
+  });
+});
+
+describe("AgentPanel during a phone workspace switch", () => {
+  beforeEach(async () => {
+    await resizeViewport(390, 844);
+    container!.style.width = "390px";
+    container!.style.height = "844px";
+  });
+
+  it("covers the chat from its first frame and leaves the composer usable until it is laid out", async () => {
+    deliverHistory(HISTORY);
+    const panel = await mountAgentPanelSwitch();
+
+    await panel.begin();
+
+    expect(panel.coverAtCommit[0]).toBe("1");
+    const composer = element("message-input-root")!;
+    const cover = element("workspace-switch-mask")!.getBoundingClientRect();
+    expect(cover.height).toBeGreaterThan(0);
+    expect(cover.bottom).toBeLessThanOrEqual(composer.getBoundingClientRect().top + 1);
+    expect(takesTaps(element(`agent-chat-${AGENT_ID}`)!)).toBe(false);
+    expect(takesTaps(composerTextbox())).toBe(true);
+    const textbox = page.getByTestId("message-input-root").getByRole("textbox");
+    await userEvent.type(textbox, "Follow-up prompt");
+    await expect.element(textbox).toHaveTextContent("Follow-up prompt");
+    expect(coverOpacity()).toBe("1");
+
+    await panel.laidOut();
+
+    await expect.poll(coverOpacity).toBe("0");
+    await expect.element(page.getByText("history from this device")).toBeVisible();
+  });
+
+  it("hands a chat only the host can fill to the body loader on one spinner clock", async () => {
+    // The device has read its own copy, so only the host can fill the chat.
+    useSessionStore.getState().markCachedTimelineRestored(SERVER_ID, AGENT_ID);
+    const panel = await mountAgentPanelSwitch();
+    freezeAnimationClock();
+
+    await panel.begin();
+    await advanceFrames(SWITCH_SPINNER_DELAY_MS - 80);
+    expect(coverOpacity()).toBe("1");
+
+    await panel.laidOut();
+    await advanceFrames(FRAME_MS);
+
+    expect(coverOpacity()).toBe("0");
+    const loader = element("agent-history-overlay")!;
+    expect(seenOpacity(loader)).toBe(0);
+    expect(takesTaps(composerTextbox())).toBe(true);
+    // Past the delay counted from the switch, short of one restarted at the handoff.
+    await advanceFrames(80 + 2 * FRAME_MS);
+    expect(seenOpacity(loader)).toBe(1);
+  });
+
+  it.each([
+    {
+      state: "reconnecting",
+      testId: "agent-history-offline",
+      arrange: () => hostConnection.disconnect(),
+    },
+    {
+      state: "failed first load",
+      testId: "agent-timeline-sync-error",
+      arrange: () =>
+        useSessionStore.getState().setViewedTimelineSync(SERVER_ID, {
+          ...PENDING_VIEWED_TIMELINE,
+          getAgentTimelineStatus: () => "error",
+          getAgentTimelineError: () => "thread already has an active writer",
+        }),
+    },
+  ])("lifts onto the chat body's own $state state", async ({ testId, arrange }) => {
+    await act(async () => {
+      arrange();
+    });
+    const panel = await mountAgentPanelSwitch();
+
+    await panel.begin();
+    await panel.laidOut();
+
+    await expect.poll(coverOpacity).toBe("0");
+    expect(takesTaps(element(testId)!)).toBe(true);
+  });
+
+  it("keeps an archived chat's callout reachable while its history is covered", async () => {
+    useSessionStore
+      .getState()
+      .setAgents(SERVER_ID, new Map([[AGENT_ID, { ...makeAgent(), archivedAt: new Date() }]]));
+    deliverHistory(HISTORY);
+    const panel = await mountAgentPanelSwitch();
+
+    await panel.begin();
+
+    expect(coverOpacity()).toBe("1");
+    expect(takesTaps(element("agent-archived-callout")!)).toBe(true);
+
+    await panel.laidOut();
+
+    await expect.poll(coverOpacity).toBe("0");
   });
 });
