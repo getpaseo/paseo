@@ -29,6 +29,13 @@ export interface DesktopDaemonStatus {
   error: string | null;
 }
 
+/** The desktop stops only a daemon it started, and only while there is one to stop. */
+export function shouldStopDesktopDaemon(
+  daemon: Pick<DesktopDaemonStatus, "status" | "ownedByDesktop">,
+): boolean {
+  return daemon.ownedByDesktop && (daemon.status === "running" || daemon.status === "starting");
+}
+
 export interface DesktopDaemonLogs {
   logPath: string;
   contents: string;

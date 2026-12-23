@@ -19,6 +19,10 @@ class FakeDaemonClient implements DaemonProbeClient {
   }
 
   async connect(): Promise<void> {
+    if (this.probe.heldConnect) {
+      this.probe.heldConnect.started();
+      return new Promise(() => undefined);
+    }
     if (this.probe.nextConnectError) {
       throw this.probe.nextConnectError;
     }
@@ -46,6 +50,7 @@ class FakeDaemonProbe {
   clientIdsRequested = 0;
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
+  heldConnect: { started: () => void } | null = null;
 
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
     createLogger: (readServerId) => {
@@ -76,6 +81,11 @@ class FakeDaemonProbe {
   failNextConnection(error: Error, lastError: string | null): void {
     this.nextConnectError = error;
     this.nextLastError = lastError;
+  }
+
+  /** The next host never answers. Resolves once a sign-in to it is under way. */
+  holdConnection(): Promise<void> {
+    return new Promise((started) => (this.heldConnect = { started }));
   }
 
   createdConfigs(): DaemonClientConfig[] {
@@ -153,6 +163,23 @@ describe("test-daemon-connection connectToDaemon", () => {
 
     expect(probe.closedClients).toEqual(probe.createdClients);
     expect(probe.createdClients[0]?.getLastServerInfoMessage()).toBeNull();
+  });
+
+  it("closes a sign-in that is abandoned while it waits for the host", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const started = probe.holdConnection();
+    const abandoned = new AbortController();
+    const signIn = connectToDaemon(
+      { id: "direct:test", type: "directTcp", endpoint: "localhost:6767" },
+      { signal: abandoned.signal },
+      probe.deps,
+    );
+    await started;
+
+    abandoned.abort();
+
+    await expect(signIn).rejects.toThrow("Connection attempt ended");
+    expect(probe.closedClients).toEqual(probe.createdClients);
   });
 
   it("reuses the app clientId for direct connections", async () => {

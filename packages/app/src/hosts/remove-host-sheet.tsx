@@ -1,12 +1,13 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useStore } from "zustand";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { recordDesktopDaemonStatus } from "@/desktop/daemon/daemon-status-query";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
-import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import {
@@ -47,8 +48,7 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
   const { t } = useTranslation();
   const { removeHost } = useHostMutations();
   const { updateSettings } = useDesktopSettings();
-  // Only to show the daemon's new state after stopping or starting it.
-  const { setStatus } = useDaemonStatus();
+  const queryClient = useQueryClient();
   const localDaemon = useLocalDaemonServerIdState({ readAgain: true });
   const isLocalDaemon =
     localDaemon.status === "resolved" && localDaemon.serverId === serverId.trim();
@@ -65,32 +65,23 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
     leaves: revokesAccess && !isLocalDaemon,
   };
   const [prompt] = useState(() => createHostRemovalPrompt<HostRemovalPlan & HostRemovalFacts>());
-  const asked = useStore(prompt.store, (state) => state.asked);
-  const [isRemoving, setIsRemoving] = useState(false);
-  // A second tap can land before the disabled button has rendered.
-  const removingRef = useRef(false);
+  const { asked, isRemoving } = useStore(prompt.store);
   const facts = asked ?? current;
 
   const ask = () => prompt.ask(plan && { ...current, ...plan });
-  const dismiss = useCallback(() => {
-    if (isRemoving) return;
-    prompt.dismiss();
-  }, [isRemoving, prompt]);
-
   const confirm = useCallback(() => {
-    if (!asked || removingRef.current) return;
-    removingRef.current = true;
-    setIsRemoving(true);
+    if (!asked) return;
     void prompt
       .confirm({
         removeHost,
         setDaemonManagement: (enabled) =>
           updateSettings({ daemon: { manageBuiltInDaemon: enabled } }),
-        startDaemon: async () => setStatus(await startDesktopDaemon()),
-        stopDaemon: async () => setStatus(await stopDesktopDaemon("host_remove")),
+        startDaemon: async () => recordDesktopDaemonStatus(queryClient, await startDesktopDaemon()),
+        stopDaemon: async () =>
+          recordDesktopDaemonStatus(queryClient, await stopDesktopDaemon("host_remove")),
       })
-      .then(() => {
-        onRemoved?.();
+      .then((removed) => {
+        if (removed) onRemoved?.();
         return;
       })
       .catch((error) => {
@@ -101,12 +92,8 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
             ? t("settings.host.daemon.remove.localErrorMessage")
             : t("settings.host.daemon.remove.errorMessage"),
         );
-      })
-      .finally(() => {
-        removingRef.current = false;
-        setIsRemoving(false);
       });
-  }, [asked, onRemoved, prompt, removeHost, setStatus, t, updateSettings]);
+  }, [asked, onRemoved, prompt, queryClient, removeHost, t, updateSettings]);
 
   return {
     ...facts,
@@ -114,7 +101,7 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
     isAsking: asked !== null,
     isRemoving,
     ask,
-    dismiss,
+    dismiss: prompt.dismiss,
     confirm,
   };
 }

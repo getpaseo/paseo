@@ -1,4 +1,4 @@
-import type { DesktopDaemonStatus } from "./desktop-daemon";
+import { shouldStopDesktopDaemon, type DesktopDaemonStatus } from "./desktop-daemon";
 
 export interface DaemonManagementToggleDeps {
   confirm: () => Promise<boolean>;
@@ -32,7 +32,7 @@ export async function executeDaemonManagementToggle(
   // state reflects what was actually applied if the stop fails.
   await deps.persistSettings({ manageBuiltInDaemon: false });
 
-  if (daemonStatus?.ownedByDesktop && ["running", "starting"].includes(daemonStatus.status)) {
+  if (daemonStatus && shouldStopDesktopDaemon(daemonStatus)) {
     const newStatus = await deps.stopDaemon();
     return { kind: "disabled", newStatus };
   }

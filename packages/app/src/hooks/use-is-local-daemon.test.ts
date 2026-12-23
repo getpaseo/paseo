@@ -1,6 +1,5 @@
-import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { localDaemonIdentityQuery, readLocalDaemonIdentity } from "./use-is-local-daemon";
+import { readLocalDaemonIdentity } from "./use-is-local-daemon";
 
 const owned = { ownedByDesktop: true };
 const external = { ownedByDesktop: false };
@@ -46,28 +45,5 @@ describe("readLocalDaemonIdentity", () => {
     expect(readLocalDaemonIdentity({ ...external, status: "errored", serverId: "" })).toEqual({
       status: "error",
     });
-  });
-});
-
-describe("localDaemonIdentityQuery", () => {
-  it("does not forget its own daemon over a failed reading", async () => {
-    const readings = [
-      { ...owned, status: "running", serverId: "srv_mine" },
-      { ...external, status: "errored", serverId: "" },
-      { ...external, status: "stopped", serverId: "" },
-    ] as const;
-    let next = 0;
-    const queryClient = new QueryClient();
-    const query = localDaemonIdentityQuery(queryClient, async () => readings[next++]!);
-
-    await queryClient.fetchQuery(query);
-    await expect(queryClient.fetchQuery({ ...query, retry: false })).rejects.toThrow("unavailable");
-
-    await expect(queryClient.fetchQuery(query)).resolves.toEqual({
-      status: "resolved",
-      serverId: "srv_mine",
-      runsOwnedDaemon: false,
-    });
-    queryClient.clear();
   });
 });

@@ -1,11 +1,13 @@
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  getDesktopDaemonStatus,
+  desktopDaemonStatusQuery,
+  type DesktopDaemonReading,
+} from "@/desktop/daemon/daemon-status-query";
+import {
+  shouldStopDesktopDaemon,
   shouldUseDesktopDaemon,
   type DesktopDaemonStatus,
 } from "@/desktop/daemon/desktop-daemon";
-
-const DESKTOP_DAEMON_SERVER_ID_QUERY_KEY = ["desktop-daemon-server-id"] as const;
 
 export type LocalDaemonServerIdState =
   | { status: "loading" }
@@ -30,59 +32,46 @@ export function readLocalDaemonIdentity(
   const serverId = daemon.serverId.trim() || knownServerId;
   if (daemon.status === "errored") return { status: "error" };
   if (daemon.status === "starting" && !serverId) return { status: "loading" };
-  const runsOwnedDaemon = daemon.ownedByDesktop && daemon.status !== "stopped";
+  const runsOwnedDaemon = shouldStopDesktopDaemon(daemon);
   return { status: "resolved", serverId, runsOwnedDaemon };
 }
 
-export function localDaemonIdentityQuery(
-  queryClient: QueryClient,
-  readStatus: () => Promise<Parameters<typeof readLocalDaemonIdentity>[0]> = getDesktopDaemonStatus,
-) {
-  return {
-    queryKey: DESKTOP_DAEMON_SERVER_ID_QUERY_KEY,
-    queryFn: async () => {
-      const known = queryClient.getQueryData<LocalDaemonServerIdState>(
-        DESKTOP_DAEMON_SERVER_ID_QUERY_KEY,
-      );
-      const identity = readLocalDaemonIdentity(await readStatus(), readServerId(known));
-      // Thrown, so the last good reading stays and a failed one does not forget which host is ours.
-      if (identity.status === "error") throw new Error("Desktop daemon status is unavailable");
-      return identity;
-    },
-  };
+function identityOf(reading: DesktopDaemonReading): LocalDaemonServerIdState {
+  if (reading.failure !== null || !reading.status) return { status: "error" };
+  return readLocalDaemonIdentity(reading.status, reading.knownServerId);
 }
 
-function useLocalDaemonServerIdQuery(input: { readAgain?: boolean } = {}) {
+function namesLocalDaemon(reading: DesktopDaemonReading | undefined): boolean {
+  if (!reading) return false;
+  const identity = identityOf(reading);
+  return identity.status === "resolved" && identity.serverId !== null;
+}
+
+function useLocalDaemonReading(input: { readAgain?: boolean } = {}) {
   const isDesktopApp = shouldUseDesktopDaemon();
   const queryClient = useQueryClient();
 
   return useQuery({
-    ...localDaemonIdentityQuery(queryClient),
+    ...desktopDaemonStatusQuery(queryClient),
     enabled: isDesktopApp,
     staleTime: Infinity,
     gcTime: Infinity,
-    refetchInterval: ({ state }) =>
-      state.status !== "error" && readServerId(state.data) ? false : 1000,
+    refetchInterval: ({ state }) => (namesLocalDaemon(state.data) ? false : 1000),
     refetchOnMount: input.readAgain ? "always" : false,
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
-    retry: false,
   });
-}
-
-function readServerId(identity: LocalDaemonServerIdState | undefined): string | null {
-  return identity?.status === "resolved" ? identity.serverId : null;
 }
 
 export function useLocalDaemonServerId(): string | null {
   const isDesktopApp = shouldUseDesktopDaemon();
-  const query = useLocalDaemonServerIdQuery();
+  const query = useLocalDaemonReading();
 
   if (!isDesktopApp) {
     return null;
   }
 
-  return readServerId(query.data);
+  return query.data?.knownServerId ?? null;
 }
 
 /**
@@ -93,15 +82,14 @@ export function useLocalDaemonServerIdState(
   input: { readAgain?: boolean } = {},
 ): LocalDaemonServerIdState {
   const isDesktopApp = shouldUseDesktopDaemon();
-  const query = useLocalDaemonServerIdQuery(input);
+  const query = useLocalDaemonReading(input);
 
   if (!isDesktopApp) {
     return { status: "resolved", serverId: null, runsOwnedDaemon: false };
   }
-  if (query.isError) {
-    return { status: "error" };
-  }
-  const identity = query.data ?? { status: "loading" };
+  const identity: LocalDaemonServerIdState = query.data
+    ? identityOf(query.data)
+    : { status: "loading" };
   if (input.readAgain && !query.isFetchedAfterMount && identity.status === "resolved") {
     return { ...identity, runsOwnedDaemon: null };
   }

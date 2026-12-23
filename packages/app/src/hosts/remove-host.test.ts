@@ -134,15 +134,31 @@ describe("createHostRemovalPrompt", () => {
   it("does what it asked, however the daemon has changed since", async () => {
     const desktop = createDesktop();
     const prompt = createHostRemovalPrompt();
-    let daemon = reading(false);
-    prompt.ask(planHostRemoval("srv_mine", daemon));
+    prompt.ask(planHostRemoval("srv_mine", reading(false)));
 
-    daemon = reading(true);
-    await prompt.confirm(desktop.effects);
+    await expect(prompt.confirm(desktop.effects)).resolves.toBe(true);
 
-    expect(planHostRemoval("srv_mine", daemon)?.stopsOwnedDaemon).toBe(true);
     expect(desktop.done).toEqual(["unmanage", "removeHost"]);
-    expect(prompt.store.getState().asked).toBeNull();
+    expect(prompt.store.getState()).toEqual({ asked: null, isRemoving: false });
+  });
+
+  it("holds the question still while the removal runs", async () => {
+    const desktop = createDesktop();
+    let finishStopping: () => void = () => undefined;
+    const stopping = new Promise<void>((resolve) => (finishStopping = resolve));
+    const effects = { ...desktop.effects, stopDaemon: () => stopping };
+    const prompt = createHostRemovalPrompt();
+    prompt.ask(ownDaemon);
+
+    const first = prompt.confirm(effects);
+    await expect(prompt.confirm(effects)).resolves.toBe(false);
+    prompt.dismiss();
+    prompt.ask(remoteHost);
+    expect(prompt.store.getState()).toEqual({ asked: ownDaemon, isRemoving: true });
+    finishStopping();
+
+    await expect(first).resolves.toBe(true);
+    expect(desktop.done).toEqual(["unmanage", "removeHost"]);
   });
 
   it("keeps asking when the removal fails", async () => {
@@ -152,7 +168,7 @@ describe("createHostRemovalPrompt", () => {
 
     await expect(prompt.confirm(desktop.effects)).rejects.toThrow("removeHost failed");
 
-    expect(prompt.store.getState().asked).toEqual(remoteHost);
+    expect(prompt.store.getState()).toEqual({ asked: remoteHost, isRemoving: false });
   });
 });
 

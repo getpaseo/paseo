@@ -73,24 +73,34 @@ export async function removeHostFromDevice(
 
 /**
  * One host's removal question. What was asked is what `confirm` does, however the desktop's daemon
- * changes in between.
+ * changes in between. While it is being done, the question can be neither changed nor answered again.
  */
 export function createHostRemovalPrompt<Plan extends HostRemovalPlan = HostRemovalPlan>() {
-  const store = createStore<{ asked: Plan | null }>(() => ({ asked: null }));
+  const store = createStore<{ asked: Plan | null; isRemoving: boolean }>(() => ({
+    asked: null,
+    isRemoving: false,
+  }));
   return {
     store,
     ask(plan: Plan | null): void {
-      if (plan) store.setState({ asked: plan });
+      if (plan && !store.getState().isRemoving) store.setState({ asked: plan });
     },
     dismiss(): void {
-      store.setState({ asked: null });
+      if (!store.getState().isRemoving) store.setState({ asked: null });
     },
-    /** Stays asked if the removal fails, so it can be tried again. */
-    async confirm(effects: HostRemovalEffects): Promise<void> {
-      const { asked } = store.getState();
-      if (!asked) return;
-      await removeHostFromDevice(asked, effects);
-      store.setState({ asked: null });
+    /** True once this call has removed the host. Stays asked if it fails, to be tried again. */
+    async confirm(effects: HostRemovalEffects): Promise<boolean> {
+      const { asked, isRemoving } = store.getState();
+      if (!asked || isRemoving) return false;
+      store.setState({ isRemoving: true });
+      try {
+        await removeHostFromDevice(asked, effects);
+      } catch (error) {
+        store.setState({ isRemoving: false });
+        throw error;
+      }
+      store.setState({ asked: null, isRemoving: false });
+      return true;
     },
   };
 }
