@@ -118,5 +118,16 @@ describe("shared external protocol policy", () => {
     const serialized = serializePersistedExternalProtocols(["ZED:", "file:", "paseo:", "zed:"]);
     expect(parsePersistedExternalProtocols(serialized)).toEqual(["zed:"]);
     expect(() => parsePersistedExternalProtocols("{bad")).toThrow();
+    expect(() =>
+      parsePersistedExternalProtocols(JSON.stringify({ version: 2, allowedProtocols: ["zed:"] })),
+    ).toThrow();
+    expect(() =>
+      parsePersistedExternalProtocols(
+        JSON.stringify({ version: 1, allowedProtocols: ["zed:"], extra: true }),
+      ),
+    ).toThrow();
+    expect(() =>
+      parsePersistedExternalProtocols(JSON.stringify({ version: 1, allowedProtocols: [123] })),
+    ).toThrow();
   });
 });

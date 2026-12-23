@@ -4,12 +4,13 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "reac
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 
-type EdgeFadeBackdrop = "surface0" | "surfaceWorkspace" | "surface3";
+export type EdgeFadeBackdrop = "surface0" | "surfaceWorkspace" | "surface3" | "surfaceSidebar";
 
 const backdropColorMappings: Record<EdgeFadeBackdrop, (theme: Theme) => { color: string }> = {
   surface3: (theme) => ({ color: theme.colors.surface3 }),
   surface0: (theme) => ({ color: theme.colors.surface0 }),
   surfaceWorkspace: (theme) => ({ color: theme.colors.surfaceWorkspace }),
+  surfaceSidebar: (theme) => ({ color: theme.colors.surfaceSidebar }),
 };
 
 interface EdgeFadeSvgProps {
@@ -54,14 +55,15 @@ interface EdgeFadeProps {
   backdrop: EdgeFadeBackdrop;
   /** Position and size. Keep the fade inside its parent: Android clips overhanging children. */
   style: StyleProp<ViewStyle>;
+  testID?: string;
 }
 
 /** Dissolves content into the surface behind chrome that floats over it. */
-export function EdgeFade({ edge, solidFraction, backdrop, style }: EdgeFadeProps) {
+export function EdgeFade({ edge, solidFraction, backdrop, style, testID }: EdgeFadeProps) {
   // React-generated ids contain characters that are invalid inside SVG fragment references.
   const gradientId = `edge-fade-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
-    <View style={style} pointerEvents="none">
+    <View style={style} pointerEvents="none" testID={testID}>
       <ThemedEdgeFadeSvg
         gradientId={gradientId}
         edge={edge}

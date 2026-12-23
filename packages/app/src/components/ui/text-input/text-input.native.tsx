@@ -2,11 +2,13 @@ import React, {
   forwardRef,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useReducer,
   useState,
 } from "react";
-import { TextInput } from "react-native";
+import { Platform, TextInput } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import PasteInput, {
   type PastedFile,
@@ -33,6 +35,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const {
       initialValue = "",
       onChangeText,
+      onSelectionChange,
       onPasteImages,
       onPasteError,
       variant = isInsideBottomSheet ? "bottom-sheet" : "default",
@@ -61,6 +64,15 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // re-measured. Only this leaf renders; the composer stays isolated from typing.
     const [, bumpTextRevision] = useReducer((revision: number) => revision + 1, 0);
 
+    // A caller can replace this whole editor while the native input still has events queued.
+    const isMountedRef = useRef(true);
+    useLayoutEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+      };
+    }, []);
+
     const assignInputRef = useCallback((input: NativeInput | null) => {
       inputRef.current = input;
       if (input) isAwaitingReplacementRef.current = false;
@@ -78,7 +90,14 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
             setReplacementFocus(true);
             return;
           }
-          inputRef.current?.focus();
+          const input = inputRef.current;
+          // Back and the keyboard's hide key close Android's keyboard but leave the input
+          // focused, and React Native skips focus() on a focused input. Ask for the keyboard back.
+          if (Platform.OS === "android" && input?.isFocused?.()) {
+            KeyboardController.setFocusTo("current");
+            return;
+          }
+          input?.focus();
         },
         blur: () => {
           if (isAwaitingReplacementRef.current) {
@@ -130,6 +149,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
 
     const handleChangeText = useCallback(
       (nextText: string) => {
+        if (!isMountedRef.current) return;
         textRef.current = nextText;
         // Soft and hardware keyboards type without touching the app's root view.
         reportNativeUserActivity();
@@ -137,6 +157,12 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         bumpTextRevision();
       },
       [onChangeText],
+    );
+    const handleSelectionChange = useCallback(
+      (event: Parameters<NonNullable<typeof onSelectionChange>>[0]) => {
+        if (isMountedRef.current) onSelectionChange?.(event);
+      },
+      [onSelectionChange],
     );
     const handlePaste = useCallback(
       (error: string | null | undefined, files: PastedFile[]) => {
@@ -160,6 +186,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           ref={assignInputRef as React.Ref<PasteTextInputInstance>}
           defaultValue={textRef.current}
           onChangeText={handleChangeText}
+          onSelectionChange={handleSelectionChange}
           onPaste={handlePaste}
         />
       );
@@ -173,6 +200,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           ref={assignInputRef as unknown as React.Ref<never>}
           defaultValue={textRef.current}
           onChangeText={handleChangeText}
+          onSelectionChange={handleSelectionChange}
         />
       );
     }
@@ -184,6 +212,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         ref={assignInputRef as React.Ref<TextInput>}
         defaultValue={textRef.current}
         onChangeText={handleChangeText}
+        onSelectionChange={handleSelectionChange}
       />
     );
   },

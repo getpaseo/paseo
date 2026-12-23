@@ -19,8 +19,10 @@ interface ResolverHarness {
   forge: string;
   forgeService: ForgeService;
   headRefLookups: GitHubHeadRefLookup[];
-  resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  resolveDefaultBaseRef: ResolveWorktreeCreationIntentDeps["resolveDefaultBaseRef"];
+  resolveDefaultBranch: ResolveWorktreeCreationIntentDeps["resolveDefaultBranch"];
   fetchRef: ResolveWorktreeCreationIntentDeps["fetchRef"];
+  resolveRemoteBranchBaseRef: ResolveWorktreeCreationIntentDeps["resolveRemoteBranchBaseRef"];
 }
 
 function createResolverHarness(overrides?: {
@@ -70,6 +72,7 @@ function createResolverHarness(overrides?: {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => null,
     createPullRequest: async () => ({
@@ -87,8 +90,11 @@ function createResolverHarness(overrides?: {
     forge,
     forgeService,
     headRefLookups,
+    resolveDefaultBaseRef: async () => "refs/remotes/origin/main",
     resolveDefaultBranch: async () => "main",
     fetchRef: async () => "origin",
+    resolveRemoteBranchBaseRef: async (_repoRoot, { remote, branch }) =>
+      `refs/remotes/${remote}/${branch}`,
   };
 }
 
@@ -102,7 +108,7 @@ describe("resolveWorktreeCreationIntent", () => {
       resolveWorktreeCreationIntent({ worktreeSlug: "generated-worktree" }, repoRoot, deps),
     ).resolves.toEqual({
       kind: "branch-off",
-      baseBranch: "main",
+      baseBranch: "refs/remotes/origin/main",
       branchName: "generated-worktree",
     });
     expect(deps.headRefLookups).toEqual([]);
@@ -164,6 +170,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: "git@github.com:getpaseo/paseo.git",
       headRepositoryUrl: "https://github.com/getpaseo/paseo",
       isCrossRepository: false,
+      headTrust: { trusted: true },
     });
 
     await expect(
@@ -190,6 +197,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
       headRefKind: "pull-ref",
     });
 
@@ -212,6 +220,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: "git@github.com:therainisme/paseo.git",
       headRepositoryUrl: "https://github.com/therainisme/paseo",
       isCrossRepository: true,
+      headTrust: { trusted: false, headRepository: "therainisme/paseo" },
     });
 
     await expect(
@@ -225,6 +234,12 @@ describe("resolveWorktreeCreationIntent", () => {
       checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/526/head" }],
       headRepositoryOwner: "therainisme",
       headRepository: "therainisme/paseo",
+      untrustedSource: {
+        kind: "change_request",
+        forge: "github",
+        number: 526,
+        headRepository: "therainisme/paseo",
+      },
       localBranchName: "therainisme/main",
       pushRemoteUrl: "git@github.com:therainisme/paseo.git",
     });
@@ -241,6 +256,7 @@ describe("resolveWorktreeCreationIntent", () => {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: true,
+      headTrust: { trusted: false, headRepository: "unknown repository" },
     });
 
     const intent = await resolveWorktreeCreationIntent(
@@ -287,6 +303,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: false,
+          headTrust: { trusted: true },
         }),
       },
     });
@@ -318,6 +335,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositoryUrl: null,
           checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/merge-requests/7/head" }],
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "unknown repository" },
         }),
       },
     });
@@ -330,6 +348,12 @@ describe("resolveWorktreeCreationIntent", () => {
       changeRequestNumber: 7,
       headRef: "feature/mr-source",
       headRepository: "unknown repository",
+      untrustedSource: {
+        kind: "change_request",
+        forge: "gitlab",
+        number: 7,
+        headRepository: "unknown repository",
+      },
       baseRefName: "main",
       checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/merge-requests/7/head" }],
     });
@@ -354,6 +378,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: false,
+          headTrust: { trusted: true },
           headRefKind: "pull-ref",
         }),
       },
@@ -388,6 +413,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: "git@gitea.test:contributor/repo.git",
           headRepositoryUrl: "https://gitea.test/contributor/repo",
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "contributor/repo" },
           headRefKind: "pull-ref",
         }),
       },
@@ -421,6 +447,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "unknown repository" },
           headRefKind: "pull-ref",
         }),
       },
@@ -447,6 +474,7 @@ describe("resolveWorktreeCreationIntent", () => {
           headRepositorySshUrl: null,
           headRepositoryUrl: null,
           isCrossRepository: true,
+          headTrust: { trusted: false, headRepository: "unknown repository" },
         }),
       },
     });

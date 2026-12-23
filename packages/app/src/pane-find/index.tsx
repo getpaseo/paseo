@@ -16,7 +16,11 @@ import {
   type TextInputKeyPressEventData,
   type TextInputProps,
 } from "react-native";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -122,6 +126,9 @@ const FindField = forwardRef<
         placeholder={label}
         autoCapitalize="none"
         autoCorrect={false}
+        // Enter steps through matches, so the input keeps focus. GPUI reads
+        // `submitBehavior`; react-native-web reads `blurOnSubmit`.
+        submitBehavior="submit"
         blurOnSubmit={false}
         returnKeyType={returnKeyType}
         style={styles.input}
@@ -329,7 +336,7 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[1],
       backgroundColor: theme.colors.surface1,
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.borderAccent,
       borderRadius: theme.borderRadius.lg,
       ...theme.shadow.md,
     },

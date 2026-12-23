@@ -19,7 +19,9 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
-import { Eye, EyeOff, X } from "lucide-react-native";
+import Eye from "lucide-react-native/icons/eye";
+import EyeOff from "lucide-react-native/icons/eye-off";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   EditingTextInput,

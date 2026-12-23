@@ -11,21 +11,30 @@ import { PluginRegistry } from "./registry";
 const audio = { play: async () => 0 };
 
 /** A host client that records open event observations by their first event name. */
-function observingClient() {
+function observingClient(name = "c1") {
   const open = new Set<string>();
   const client = {
     observeEvents(events: string[]) {
-      const [name] = events;
-      open.add(name);
+      const [eventName] = events;
+      open.add(eventName);
       return {
-        ready: Promise.resolve({ subscriptionId: name }),
+        subscriptionId: eventName,
+        ready: Promise.resolve({ subscriptionId: eventName }),
         subscribe: () => () => undefined,
         release: async () => {
-          open.delete(name);
+          open.delete(eventName);
         },
       };
     },
-    invokePluginRpc: async () => null,
+    invokePluginRpc: async (_pluginId: string, method: string, input: unknown) => ({
+      from: name,
+      method,
+      input,
+    }),
+    getDaemonConfig: async () => ({
+      requestId: `cfg-${name}`,
+      config: { pluginsEnabled: true },
+    }),
   } as unknown as DaemonClient;
   return { client, open };
 }
@@ -261,4 +270,38 @@ test("reloading a plugin releases the previous installation", async () => {
     inspector.disconnect();
     h.plugins.removeHost("host");
   }
+});
+
+test("preserves unchanged installations and QueryClient cache across client swaps and routes calls to the new client", async () => {
+  const h = registry();
+  const entry = catalog("deploys");
+  h.plugins.installCatalog("host", [entry], { client: h.client, audio });
+  const [first] = h.plugins.getSnapshot();
+  first!.queryClient.setQueryData(["counter"], 7);
+  expect(h.open).toEqual(new Set(["deploys"]));
+  await expect(first!.invoke("ping", { n: 1 })).resolves.toEqual({
+    from: "c1",
+    method: "ping",
+    input: { n: 1 },
+  });
+
+  const next = observingClient("c2");
+  h.plugins.installCatalog("host", [entry], { client: next.client, audio });
+
+  const [second] = h.plugins.getSnapshot();
+  expect(second).toBe(first);
+  expect(second!.lifetime.signal.aborted).toBe(false);
+  expect(second!.queryClient).toBe(first!.queryClient);
+  expect(second!.queryClient.getQueryData(["counter"])).toBe(7);
+  await expect.poll(() => h.open.size).toBe(0);
+  expect(next.open).toEqual(new Set(["deploys"]));
+  await expect(second!.invoke("ping", { n: 2 })).resolves.toEqual({
+    from: "c2",
+    method: "ping",
+    input: { n: 2 },
+  });
+  await expect(second!.paseo.config.get()).resolves.toMatchObject({ requestId: "cfg-c2" });
+
+  h.plugins.removeHost("host");
+  await expect.poll(() => next.open.size).toBe(0);
 });

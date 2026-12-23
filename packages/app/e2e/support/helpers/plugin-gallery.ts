@@ -1,24 +1,32 @@
-import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
+import { buildPluginsRoute } from "@/utils/host-routes";
 import { expect, type Page } from "../fixtures";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { escapeRegex } from "./regex";
 
 /**
- * Settings → Host → Plugins: the Installed and Browse tabs, the page menu, the install sheet and a
+ * Plugins: the Installed and Browse tabs, the page menu, the install sheet and a
  * plugin's own page. Helpers that take a plugin name expect the manifest name, which is the plugin
  * ID when the manifest has none.
  */
 
-export function pluginsRoute(serverId = getServerId()): string {
-  return buildSettingsHostSectionRoute(serverId, "plugins");
-}
-
 export function pluginPageRoute(pluginId: string, serverId = getServerId()): string {
-  return `${pluginsRoute(serverId)}/${encodeURIComponent(pluginId)}`;
+  return `${buildPluginsRoute()}/hosts/${encodeURIComponent(serverId)}/${encodeURIComponent(pluginId)}`;
 }
 
-/** Settings keeps the Plugins page mounted beneath a plugin's page, so read visible rows only. */
+/** Opens Plugins from the sidebar's footer. */
+export async function openPlugins(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-plugins").filter({ visible: true }).click();
+  await expectPluginsRoute(page);
+}
+
+/** Opens Plugins from the host shown in Settings, which shows that host's plugins. */
+export async function openHostPlugins(page: Page): Promise<void> {
+  await page.getByTestId("settings-host-section-plugins").click();
+  await expectPluginsRoute(page);
+}
+
+/** Plugins stays mounted beneath a plugin's page, so read visible rows only. */
 export function pluginRow(page: Page, pluginId: string) {
   return page.getByTestId(`plugin-row-${pluginId}`).filter({ visible: true });
 }
@@ -94,6 +102,14 @@ export async function expectPluginFailed(page: Page, pluginId: string): Promise<
 export async function expectPluginHealthy(page: Page, pluginId: string): Promise<void> {
   await expect(pluginRow(page, pluginId)).toBeVisible();
   await expect(pluginRow(page, pluginId).getByText("failed", { exact: true })).toHaveCount(0);
+}
+
+export async function expectPluginRequiredBadge(page: Page, pluginId: string): Promise<void> {
+  await expect(pluginRow(page, pluginId).getByText("required", { exact: true })).toBeVisible();
+}
+
+export async function expectNoPluginRequiredBadge(page: Page, pluginId: string): Promise<void> {
+  await expect(pluginRow(page, pluginId).getByText("required", { exact: true })).toHaveCount(0);
 }
 
 export async function expectPluginRemoved(page: Page, pluginId: string): Promise<void> {
@@ -251,6 +267,18 @@ export async function selectPluginPageAction(
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
+export async function togglePluginRequiredFromPage(
+  page: Page,
+  name: string,
+  expectedCheckedBefore: boolean,
+): Promise<void> {
+  await openPluginPageActions(page, name);
+  const checkbox = page.getByRole("checkbox", { name: /Required/ });
+  await expect(checkbox).toBeVisible();
+  await expect(checkbox).toHaveAttribute("aria-checked", expectedCheckedBefore ? "true" : "false");
+  await checkbox.click();
+}
+
 export async function reloadPluginFromPage(page: Page, name: string): Promise<void> {
   await selectPluginPageAction(page, name, "Reload");
   await expectToast(page, `Reloaded ${name}`);
@@ -275,5 +303,5 @@ export async function removePluginFromPage(page: Page, name: string): Promise<vo
 }
 
 export async function expectPluginsRoute(page: Page): Promise<void> {
-  await expectAppRoute(page, pluginsRoute());
+  await expectAppRoute(page, buildPluginsRoute());
 }

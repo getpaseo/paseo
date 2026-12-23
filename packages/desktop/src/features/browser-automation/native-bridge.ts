@@ -6,6 +6,7 @@ import {
 import type { WebContents, NativeImage } from "electron";
 import type { NativeBrowserEvent, NativeBrowserFrame } from "@getpaseo/protocol/browser-native";
 import { CdpSessionQueue } from "./cdp-session-queue.js";
+import type { NativeBrowserIpcChannel } from "./register.js";
 
 export interface NativeBrowserContents extends Pick<
   WebContents,
@@ -223,7 +224,10 @@ function observe(contents: NativeBrowserContents): Capture {
 }
 
 interface NativeIpcRegistry {
-  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
+  handle(
+    channel: NativeBrowserIpcChannel,
+    listener: (event: unknown, ...args: unknown[]) => unknown,
+  ): void;
 }
 function hostSender(event: unknown): NativeBrowserContents {
   const contents = (event as { sender?: NativeBrowserContents })?.sender;

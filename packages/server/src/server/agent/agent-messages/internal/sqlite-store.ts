@@ -8,6 +8,7 @@ import {
   type EnqueueStoreResult,
   type PersistedQueuedMessage,
   type PromoteStoreResult,
+  type QueuedMessageSender,
   type QueuedMessageState,
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
@@ -22,7 +23,7 @@ import { assertValidRecipientId, cloneQueuedMessage, sortQueuedMessages } from "
  *
  * `agent_message_queue_items` holds undelivered messages. Caller-supplied strings (`id_json`,
  * `text_json`, `session_mode_json`, `fingerprint_json`) and structured payloads
- * (`attachments_json`, `source_json`, `provider_switch_json`) are stored as JSON strings because
+ * (`attachments_json`, `source_json`, `author_json`, `provider_switch_json`) are stored as JSON strings because
  * `node:sqlite` truncates raw `TEXT` values at the first NUL byte and replaces lone surrogates
  * with U+FFFD during UTF-8 conversion.
  */
@@ -57,7 +58,11 @@ CREATE TABLE agent_message_queue_items (
 /** The agent message queue store's schema in the daemon database. */
 export const agentMessageQueueSchema: SchemaModule = {
   name: "agent_message_queues",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    // The account that sent a person's message, so a queued message keeps its author across restarts.
+    { up: (sql) => sql.exec("ALTER TABLE agent_message_queue_items ADD COLUMN author_json TEXT") },
+  ],
 };
 
 interface QueueItemRow {
@@ -68,6 +73,7 @@ interface QueueItemRow {
   text_json: string;
   attachments_json: string;
   source_json: string | null;
+  author_json: string | null;
   session_mode_json: string | null;
   provider_switch_json: string | null;
   unarchive: number;
@@ -80,7 +86,7 @@ interface QueueItemRow {
 }
 
 const ITEM_COLUMNS =
-  "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
+  "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, author_json, " +
   "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
   "state, dispatch_attempted_at, fingerprint_json";
 
@@ -107,6 +113,9 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
     held: row.held === 1,
     state: row.state,
   };
+  if (row.author_json !== null) {
+    record.author = JSON.parse(row.author_json) as QueuedMessageSender;
+  }
   if (row.session_mode_json !== null) {
     record.sessionMode = decodeText(row.session_mode_json);
   }
@@ -195,6 +204,9 @@ function buildInsertedRecord(input: {
     held: message.held,
     state: "queued",
   };
+  if (message.author !== undefined) {
+    record.author = structuredClone(message.author);
+  }
   if (message.sessionMode !== undefined) {
     record.sessionMode = message.sessionMode;
   }
@@ -211,7 +223,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
   const { sql, record } = input;
   sql.run(
     `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     record.recipientId,
     encodeText(record.id),
     record.seq,
@@ -219,6 +231,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     encodeText(record.text),
     JSON.stringify(record.attachments),
     record.source === null ? null : JSON.stringify(record.source),
+    record.author === undefined ? null : JSON.stringify(record.author),
     record.sessionMode === undefined ? null : encodeText(record.sessionMode),
     record.providerSwitch === undefined ? null : JSON.stringify(record.providerSwitch),
     record.unarchive ? 1 : 0,

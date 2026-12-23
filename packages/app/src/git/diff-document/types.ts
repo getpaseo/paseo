@@ -1,11 +1,30 @@
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import type { InlineReviewActions } from "@/review";
 import type { ReviewableDiffTarget } from "@/utils/diff-layout";
+import type { DiffHorizontalOffsets } from "./horizontal-offsets";
+
+/** A line of a diff, found again whatever the heights of the lines above it. */
+export interface ScrollPosition {
+  path: string;
+  /** -1 for the file's header. */
+  rowIndex: number;
+  /** How far below the row, or the header, the top of the viewport sits. */
+  into: number;
+}
+
+export interface DiffScrollState {
+  verticalOffset: number;
+  /** Set by the surface whose line heights are not known until mounted. */
+  verticalPosition?: ScrollPosition;
+  horizontalOffsets: DiffHorizontalOffsets;
+}
 
 interface DiffDocumentBaseProps {
   files: ParsedDiffFile[];
   /** Scrollable space kept below the last line so a floating control never traps content. */
   contentInsetBottom?: number;
+  /** Preserves vertical and per-file horizontal scroll offsets across panel unmount/remount cycles. */
+  scrollStateRef?: { current: DiffScrollState };
   displayPreferences: {
     layout: "unified" | "split";
     wrapLines: boolean;
@@ -14,13 +33,20 @@ interface DiffDocumentBaseProps {
   };
 }
 
+export interface WorkingDiffWorkspaceFileDragScope {
+  serverId: string;
+  workspaceId: string;
+  resolvePath: (path: string) => string;
+}
+
 export interface WorkingDiffMode {
   kind: "working";
   reviewActions?: InlineReviewActions;
   onFilePress?: (path: string) => void;
   focusPath?: string;
   focusRequestId?: number;
-  workspaceFileDragScope?: { serverId: string; workspaceId: string };
+  onFocusConsumed?: (requestKey: string) => void;
+  workspaceFileDragScope?: WorkingDiffWorkspaceFileDragScope;
   onOpenFile?: (path: string) => void;
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;

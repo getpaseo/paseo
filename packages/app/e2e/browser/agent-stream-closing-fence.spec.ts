@@ -9,7 +9,7 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { scrollChatAwayFromBottom } from "../support/helpers/agent-bottom-anchor";
-import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { openAgentChat, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 test.use({
   e2eDaemonConfig: {
@@ -168,7 +168,7 @@ test("does not paint a closing fence while it is still being typed", async ({ pa
     model: "e2e-fast-stream",
   });
   try {
-    await openAgentRoute(page, agent);
+    await openAgentChat(page, agent);
     await expectComposerVisible(page);
     const reportPromise = sampleClosingFenceFrames(page);
     await agent.client.sendAgentMessage(
@@ -239,7 +239,7 @@ for (const { label, markdown, expectedCode, expectedPartialFenceLines } of [
       featureValues: { mockAssistantResponse: markdown },
     });
     try {
-      await openAgentRoute(page, agent);
+      await openAgentChat(page, agent);
       await expectComposerVisible(page);
       const reportPromise = sampleClosingFenceFrames(page);
       await agent.client.sendAgentMessage(agent.agentId, "Show the fence sampling fixture.");
@@ -282,7 +282,7 @@ test("shows the complete reasoning after a streamed turn finishes", async ({ pag
     Pick<DaemonClient, "connect" | "close" | "fetchAgentTimeline">
   >({ clientIdPrefix: "finished-reasoning-history" });
   try {
-    await openAgentRoute(page, agent);
+    await openAgentChat(page, agent);
     await expectComposerVisible(page);
     await agent.client.sendAgentMessage(
       agent.agentId,
@@ -351,7 +351,7 @@ test("records equal-input long-reply rendering metrics", async ({ page }, testIn
     },
   });
   try {
-    await openAgentRoute(page, agent);
+    await openAgentChat(page, agent);
     await expectComposerVisible(page);
     const session = await page.context().newCDPSession(page);
     await session.send("Performance.enable");
@@ -439,7 +439,7 @@ test("manually expands complete reasoning after leaving output following", async
     Pick<DaemonClient, "connect" | "close" | "fetchAgentTimeline">
   >({ clientIdPrefix: "manual-finished-reasoning-history" });
   try {
-    await openAgentRoute(page, agent);
+    await openAgentChat(page, agent);
     await expectComposerVisible(page);
     await agent.client.sendAgentMessage(
       agent.agentId,

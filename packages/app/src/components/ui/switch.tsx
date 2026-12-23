@@ -33,6 +33,7 @@ interface SwitchProps {
 }
 
 const TIMING = { duration: 180, easing: Easing.inOut(Easing.ease) };
+const SWITCH_TRACK_DATASET = { switchTrack: "true" };
 
 interface SwitchTrackProps {
   value: boolean;
@@ -90,7 +91,7 @@ function SwitchTrack({
   );
 
   return (
-    <Animated.View style={trackStyle}>
+    <Animated.View dataSet={SWITCH_TRACK_DATASET} style={trackStyle}>
       <Animated.View style={thumbStyle} />
     </Animated.View>
   );
@@ -102,6 +103,17 @@ const ThemedSwitchTrack = withUnistyles(SwitchTrack, (theme: Theme) => ({
   thumbOffColor: theme.colors.palette.white,
   thumbOnColor: theme.colors.accentForeground,
 }));
+
+function useSwitchGeometry(): SwitchGeometry {
+  const size = useContainedControlSize() ?? "md";
+  const isCompact = useIsCompactFormFactor();
+  return useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+}
+
+/** A switch's look on a row that is itself the control, such as a menu item that toggles. */
+export function SwitchIndicator({ value }: { value: boolean }) {
+  return <ThemedSwitchTrack value={value} geometry={useSwitchGeometry()} />;
+}
 
 export function Switch({
   value,
@@ -120,9 +132,7 @@ export function Switch({
     [disabled, onValueChange, value],
   );
 
-  const size = useContainedControlSize() ?? "md";
-  const isCompact = useIsCompactFormFactor();
-  const geometry = useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+  const geometry = useSwitchGeometry();
 
   const accessibilityState = useMemo(
     () => ({ checked: value === true, disabled }),
@@ -170,6 +180,8 @@ const styles = StyleSheet.create((theme) => {
   return {
     switchControl: {
       justifyContent: "center",
+      outlineWidth: 0,
+      outlineColor: "transparent",
     },
     switchTrack: {
       justifyContent: "center",

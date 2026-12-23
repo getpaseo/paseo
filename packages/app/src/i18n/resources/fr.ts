@@ -1,7 +1,75 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  schedules: {
+    title: "Planifications",
+    active: "Actives",
+    ended: "Terminées",
+    empty: "Aucune planification active",
+    emptyHint: "Exécutez des agents à intervalles réguliers.",
+    noEnded: "Aucune planification terminée",
+    loadFailed: "Impossible de charger les planifications",
+    connecting: "Connexion en cours",
+    docs: "Voir la documentation",
+    new: "Nouvelle planification",
+    edit: "Modifier la planification",
+    editHeartbeat: "Modifier le battement",
+    create: "Créer la planification",
+    save: "Enregistrer les modifications",
+    name: "Nom",
+    nameLabel: "Nom de la planification",
+    optional: "Facultatif",
+    prompt: "Prompt",
+    promptHint: "Que doit faire l’agent à chaque exécution ?",
+    maxRuns: "Nombre maximal d’exécutions",
+    unlimited: "Illimité",
+    archive: "Archiver à la fin",
+    cadence: "Fréquence",
+    selectCadence: "Choisir la fréquence",
+    cron: "Expression cron",
+    custom: "Cron personnalisé",
+    minute: "Toutes les minutes",
+    hour: "Toutes les heures",
+    hourAt: "Toutes les heures à la minute {{minute}}",
+    dailyAtNine: "Tous les jours à 9 h",
+    weekdaysAtNine: "Du lundi au vendredi à 9 h",
+    mondaysAtNine: "Le lundi à 9 h",
+    at: "{{day}} à {{time}} ({{timezone}})",
+    daily: "Tous les jours",
+    weekdays: "Du lundi au vendredi",
+    weekends: "Le week-end",
+    sunday: "Le dimanche",
+    monday: "Le lundi",
+    tuesday: "Le mardi",
+    wednesday: "Le mercredi",
+    thursday: "Le jeudi",
+    friday: "Le vendredi",
+    saturday: "Le samedi",
+    selectHost: "Choisir un hôte",
+    selectProject: "Choisir un projet",
+    hostFirst: "Choisissez d’abord un hôte.",
+    searchProjects: "Rechercher des projets...",
+    thinking: "Réflexion",
+    selectThinking: "Choisir le niveau de réflexion",
+    mode: "Mode",
+    selectMode: "Choisir un mode",
+    defaultMode: "Mode par défaut",
+    noModes: "Aucun mode disponible pour ce modèle.",
+    selectIsolation: "Choisir l’isolation",
+    target: "Cible",
+    agentUnavailable: "Agent indisponible",
+    untitledAgent: "Agent sans titre",
+    noHosts: "Aucun hôte trouvé",
+    noProjects: "Aucun projet trouvé",
+    noThinking: "Aucun niveau de réflexion disponible",
+    noModeOptions: "Aucun mode trouvé",
+    noIsolation: "Aucune option d’isolation disponible",
+    noCadences: "Aucune fréquence trouvée",
+    retry: "Réessayer",
+    hostLoadFailed: "Échec du chargement des planifications",
+  },
   pluginCombobox: {
     searching: "Recherche…",
     empty: "Aucun résultat",
@@ -95,24 +163,37 @@ export const fr: TranslationResources = {
       filePlaceholder: "Rechercher des fichiers…",
       modelPlaceholder: "Rechercher des modèles…",
       profilePlaceholder: "Rechercher des profils…",
+      themePlaceholder: "Rechercher des thèmes…",
       workspacePlaceholder: "Rechercher des espaces de travail…",
       actionPlaceholder: "Rechercher des actions…",
       searchingFiles: "Recherche de fichiers…",
+      searchingArchived: "Recherche dans les archives…",
+      clearSearch: "Effacer la recherche",
       noMatches: "Aucun résultat",
       actions: "Actions",
       agent: "Agent",
       files: "Fichiers",
       workspaces: "Espaces de travail",
       recentWorkspaces: "Espaces de travail récents",
+      archivedWorkspaces: "Espaces de travail archivés",
+      moreArchivedAgents: "Plus d’agents archivés",
+      moreArchivedWorkspaces: "Plus d’espaces de travail archivés",
+      recentlyArchived: "Archivés récemment",
+      showAllArchived: "Afficher toutes les archives",
+      showAllArchivedAgents: "Afficher tous les agents archivés",
+      archivedPlaceholder: "Rechercher dans les archives...",
+      noArchivedWorkspaces: "Aucun espace de travail archivé",
       tabs: {
         all: "Tout",
         workspaces: "Espaces de travail",
+        archived: "Archivés",
         actions: "Actions",
       },
       newAgent: "Nouvel agent",
       searchFiles: "Rechercher des fichiers",
       switchModel: "Changer de modèle",
       applyProfile: "Appliquer un profil",
+      changeTheme: "Changer de thème",
       open: "Ouvrir {{name}}",
       openInSidePane: "Ouvrir {{name}} dans le panneau latéral",
       openInFocusedPane: "Ouvrir {{name}} dans le panneau actif",
@@ -126,6 +207,7 @@ export const fr: TranslationResources = {
       modelGroupLabel: "Modèle",
       modelSearchKeywords:
         "changer de modèle modifier le modèle définir le modèle sélectionner le modèle model",
+      themeSearchKeywords: "thème changer de thème apparence couleur theme",
       thinkingGroupLabel: "Réflexion",
       thinkingSearchKeywords: "réflexion raisonnement effort thinking",
       modeGroupLabel: "Mode",
@@ -205,6 +287,7 @@ export const fr: TranslationResources = {
       addFile: "Importer un fichier",
       addIssueOrPr: "Ajouter un ticket ou une PR",
       addIssueOrPr_mr: "Ajouter un ticket ou une MR",
+      attachPluginSource: "Joindre {{source}}",
       dropImagesHere: "Déposez des images ici",
       dropFilesHere: "Déposez des fichiers ici",
       openImage: "Ouvrir l’image jointe",
@@ -218,10 +301,15 @@ export const fr: TranslationResources = {
       removeBrowserElement: "Retirer l’élément de navigateur joint",
       openReview: "Ouvrir la revue jointe",
       removeReview: "Retirer la revue jointe",
+      kindImage_one: "{{count}} image",
+      kindImage_other: "{{count}} images",
+      untitledImage: "Image",
     },
     errors: {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
       failedToSend: "Impossible d’envoyer le message",
+      sendConnectionLost:
+        "La connexion a été interrompue. Paseo n’a pas pu confirmer l’envoi de votre message.",
       failedToCreateAgent: "Impossible de créer l’agent",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",
@@ -231,6 +319,8 @@ export const fr: TranslationResources = {
         "Aucune image dans le presse-papiers. Essayez de coller depuis votre clavier.",
       pasteImageFailed: "Impossible de coller l’image",
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} dépasse la limite d’envoi de {{size}} du relais. Utilisez une connexion directe ou Tailscale pour envoyer des fichiers plus volumineux.",
     },
     providerSwitch: {
       switchingNextMessage: "Passage à {{provider}} au prochain message",
@@ -335,44 +425,17 @@ export const fr: TranslationResources = {
       unarchiving: "Désarchivage...",
     },
   },
-  sessions: {
-    title: "Historique",
-    empty: "Aucune session pour l’instant",
-    noMatches: "Aucune session correspondante",
-    tooManyMatches: "Trop de résultats — affinez la recherche",
-    hostLoadFailed: "{{host}} : impossible de charger l’historique",
-    searchPlaceholder: "Rechercher dans l’historique",
-    actions: {
-      loadMore: "Charger plus",
-      clearSearch: "Effacer la recherche",
-    },
+  archivedAgents: {
+    title: "Agents archivés",
+    empty: "Aucun agent archivé",
+    showAll: "Tout afficher",
+    loading: "Chargement...",
+    loadFailed: "Impossible de charger les agents archivés : {{message}}",
   },
   agentList: {
     fallbackTitle: "Nouvelle session",
-    dateSections: {
-      recent: "Récents",
-      today: "Aujourd’hui",
-      yesterday: "Hier",
-      thisWeek: "Cette semaine",
-      thisMonth: "Ce mois-ci",
-      older: "Plus anciens",
-    },
-    status: {
-      initializing: "Démarrage…",
-      idle: "Inactif",
-      running: "En cours",
-      error: "Erreur",
-      closed: "Fermé",
-    },
     badges: {
       archived: "Archivé",
-      pending: "{{count}} en attente",
-      attention: "Attention",
-    },
-    archiveSheet: {
-      hostOffline: "Hôte hors ligne",
-      runningAgent: "Cet agent est toujours en cours d’exécution. L’archiver l’arrêtera.",
-      archive: "Archiver",
     },
   },
   message: {
@@ -434,6 +497,10 @@ export const fr: TranslationResources = {
       insertAndSend: "Insérer la transcription et envoyer",
       failed: "Échec de la dictée : {{error}}",
       failedRetry: "La dictée a échoué. Appuyez sur Réessayer.",
+      empty: {
+        noAudio: "Aucun son n'a été enregistré. Une autre app utilise-t-elle le micro ?",
+        noTranscript: "Aucune transcription reçue. Appuyez sur Réessayer.",
+      },
     },
     question: {
       responseFailed: "Impossible d’envoyer votre réponse. Réessayez.",
@@ -442,8 +509,19 @@ export const fr: TranslationResources = {
       answerPlaceholder: "Saisissez votre réponse…",
       otherPlaceholder: "Autre…",
     },
+    waitingOnAgents: "En attente d’agents",
+    agentHeartbeats: {
+      title: "Heartbeats",
+      pillOne: "1 heartbeat",
+      pillMany: "{{count}} heartbeats",
+      next: "prochain {{time}}",
+      paused: "En pause",
+      runNow: "Exécuter maintenant",
+      pause: "Suspendre",
+      resume: "Reprendre",
+      manage: "Gérer les heartbeats",
+    },
     backgroundWork: {
-      heartbeat: "Battement périodique",
       pillOne: "1 tâche en arrière-plan",
       pillMany: "{{count}} tâches en arrière-plan",
       notRunning: "N’est plus en cours",
@@ -491,7 +569,7 @@ export const fr: TranslationResources = {
     },
   },
   importSession: {
-    chooseHostTitle: en.importSession.chooseHostTitle,
+    chooseHostTitle: "Importer depuis un hôte",
     title: "Importer une session",
     searchPlaceholder: "Rechercher des sessions…",
     scope: {
@@ -535,18 +613,14 @@ export const fr: TranslationResources = {
       hostOffline: "{{hostName}} est hors ligne",
       cannotReachHost: "Impossible de joindre {{hostName}}",
       hostStatus: "Statut de l’hôte : {{status}}",
-      needsHostUpgrade: "Mettez à jour votre hôte pour restaurer cet espace de travail",
+      needsHostUpgrade: "Mettez à jour votre hôte pour désarchiver cet espace de travail",
       manageHost: "Gérer l’hôte",
       recovery: {
-        archivedTitle: "Espace de travail archivé",
-        restoreDescription:
-          "Restaurez {{workspaceName}} pour retrouver ses agents. Son worktree utilisera la branche {{branch}}.",
-        restoreWithoutBranchDescription: "Restaurez {{workspaceName}} pour retrouver ses agents.",
-        unarchiveDescription: "{{workspaceName}} est archivé. Désarchivez-le pour le rouvrir.",
-        restoreAction: "Restaurer",
+        archived: "Archivé",
+        archivedAgo: "Archivé {{time}}",
+        branch: "Branche",
         unarchiveAction: "Désarchiver",
-        restoringTitle: "Restauration de l’espace de travail",
-        restoringAction: "Restauration…",
+        unarchivingAction: "Désarchivage…",
         unavailableTitle: "Espace de travail indisponible",
         checkFailedTitle: "Impossible de vérifier l’espace de travail",
       },
@@ -812,6 +886,7 @@ export const fr: TranslationResources = {
         preparingTerminal: "Préparation de l’onglet de terminal…",
         preparingTerminalTooltip: "Préparation du terminal…",
         newBrowser: "Nouveau navigateur",
+        reopenClosedTab: "Rouvrir l’onglet fermé",
         maximizePane: "Agrandir le panneau",
         restorePane: "Restaurer le panneau",
         closePane: "Fermer le panneau",
@@ -844,6 +919,9 @@ export const fr: TranslationResources = {
           "Agent rechargé, mais l’historique du fournisseur ne correspond pas à cette conversation, il n’a donc pas été synchronisé",
         failedToReloadAgent: "Impossible de recharger l’agent",
         failedToCloseAgent: "Impossible de fermer l’agent",
+        agentArchived: "Agent archivé",
+        agentsArchivedCount: "{{count}} agents archivés",
+        undoArchive: "Annuler",
       },
       confirmations: {
         unsavedTitle: "Modifications non enregistrées",
@@ -933,14 +1011,10 @@ export const fr: TranslationResources = {
         openUrl: "Ouvrir l’URL du tunnel",
         copyUrl: "Copier l’URL du tunnel",
         stop: "Arrêter le tunnel",
-        loadingProviders: "Vérification des fournisseurs de tunnel...",
-        noProviders: "Aucun fournisseur de tunnel disponible.",
         providersLoadFailed: "Impossible de charger les fournisseurs de tunnel.",
-        retry: "Réessayer",
         openFailed: "Impossible d’ouvrir le tunnel pour {{scriptName}}",
         stopFailed: "Impossible d’arrêter le tunnel pour {{scriptName}}",
         errorFallback: "Échec du tunnel.",
-        unavailable: "Indisponible",
       },
       states: {
         exitCode: "sortie {{code}}",
@@ -1106,6 +1180,18 @@ export const fr: TranslationResources = {
           deletedLines: "{{count}} lignes supprimées",
           unpushedCommit: "{{count}} commit non poussé",
           unpushedCommits: "{{count}} commits non poussés",
+          runningAgent:
+            "{{count}} agent en cours sera arrêté (Annuler ne peut pas reprendre un tour arrêté)",
+          runningAgents:
+            "{{count}} agents en cours seront arrêtés (Annuler ne peut pas reprendre un tour arrêté)",
+          uncommittedFileDeleted: "{{count}} fichier non commité sera définitivement supprimé",
+          uncommittedFilesDeleted:
+            "{{count}} fichiers non commités seront définitivement supprimés",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "{{count}} élément du dossier sera définitivement supprimé",
+          folderItemsDeleted: "{{count}} éléments du dossier seront définitivement supprimés",
+          checkFailed: "Impossible de vérifier cet espace de travail : {{message}}",
+          pluginWarning: "{{plugin}} : {{warning}}",
         },
       },
       diff: {
@@ -1354,11 +1440,14 @@ export const fr: TranslationResources = {
       projectUnavailable: "Ce projet n’est plus disponible",
     },
     statusGroupAccessibility: "Groupe {{label}}",
+    heartbeatCount_one: "{{count}} battement périodique",
+    heartbeatCount_other: "{{count}} battements périodiques",
     statusBucket: {
       needsInput: "Attend une réponse",
       failed: "Échec",
       readyToReview: "À relire",
       working: "En cours",
+      waiting: "En attente",
       done: "Terminé",
     },
     display: {
@@ -1370,12 +1459,15 @@ export const fr: TranslationResources = {
         created: "Création",
         manual: "Manuel",
         lastPrompt: "Dernier prompt",
+        status: "Statut",
+        statusChange: "Changement de statut",
         updateHost: "Mettez les hôtes à jour pour trier les espaces de travail",
       },
       grouping: {
         label: "Regroupement",
         project: "Projet",
         status: "Statut",
+        none: "Aucun",
         labels: "Libellés",
       },
       titleSource: {
@@ -1392,6 +1484,8 @@ export const fr: TranslationResources = {
         checks: "Vérifications",
         services: "Services",
         labels: "Libellés",
+        waitingCount: "Nombre en attente",
+        heartbeats: "Battements périodiques",
         diff: "Statistiques du diff",
         timestamp: "Dernière activité",
       },
@@ -1411,12 +1505,26 @@ export const fr: TranslationResources = {
     },
     filterEmpty: {
       title: "Aucun espace de travail ne correspond",
-      description:
-        "Modifiez ou effacez les filtres de la barre latérale pour afficher les espaces de travail.",
       clear: "Effacer les filtres",
+    },
+    archived: {
+      title: "Archivés",
+      unarchive: "Désarchiver",
+      unarchiving: "Désarchivage",
+      showAll: "Tout afficher",
     },
     pinned: {
       title: "Épinglés",
+    },
+    noProject: {
+      title: "Sans projet",
+      createWorkspace: "Créer un espace de travail sans projet",
+    },
+    plugins: {
+      title: "Plugins",
+    },
+    workspaces: {
+      title: "Espaces de travail",
     },
     host: {
       noHost: "Aucun hôte",
@@ -1429,6 +1537,7 @@ export const fr: TranslationResources = {
       hosts: "Hôtes",
       settings: "Paramètres",
       closeSidebar: "Fermer la barre latérale",
+      more: "Plus",
       moreActions: "Plus d’actions",
     },
     footer: {
@@ -1446,7 +1555,6 @@ export const fr: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "Historique",
       search: "Recherche",
       schedules: "Planifications",
     },
@@ -1470,7 +1578,24 @@ export const fr: TranslationResources = {
       confirmations: {
         removeTitle: "Retirer le projet ?",
         removeMessage:
-          "Retirer « {{projectName}} » de la barre latérale ?\n\nLes fichiers sur le disque ne seront pas modifiés.",
+          "Retirer « {{projectName}} » ?\n\nCela retirera le projet de Paseo. Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageWithWorkspaces:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et fermera les terminaux. Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageWithAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, et fermera les terminaux. Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageWithRunningAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et arrêtera {{runningAgents}} (en archivant {{agents}} et en fermant les terminaux). Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageDisposingWorktrees:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageDisposingWorktreesWithAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageWithWarnings: "Retirer « {{projectName}} » ?\n\n{{warnings}}",
+        workspaceCount_one: "{{count}} espace de travail",
+        workspaceCount_other: "{{count}} espaces de travail",
+        agentCount_one: "{{count}} agent",
+        agentCount_other: "{{count}} agents",
+        runningAgentCount_one: "{{count}} agent en cours",
+        runningAgentCount_other: "{{count}} agents en cours",
         removeConfirm: "Retirer",
         cancel: "Annuler",
       },
@@ -1481,7 +1606,8 @@ export const fr: TranslationResources = {
       },
       empty: {
         title: "Aucun projet pour l’instant",
-        description: "Ajoutez un projet pour commencer",
+        addProjectDescription: "Ouvrir un dossier ou dépôt",
+        importSessionDescription: "Reprendre une session d’agent passée",
       },
     },
     workspace: {
@@ -1502,6 +1628,7 @@ export const fr: TranslationResources = {
         menu: "Actions de l’espace de travail",
         newWorkspace: "Nouvel espace de travail",
         showMore: "Afficher plus",
+        showMoreCount: "Afficher {{count}} de plus",
         showLess: "Afficher moins",
         createWorkspaceFor: "Créer un espace de travail pour {{projectName}}",
         copyPath: "Copier le chemin",
@@ -1512,6 +1639,8 @@ export const fr: TranslationResources = {
         select: "Sélectionner",
         archive: "Archiver",
         archiveWorkspace: "Archiver l’espace de travail",
+        markAsRead: "Marquer comme lu",
+        markAsUnread: "Marquer comme non lu",
         hideFromSidebar: "Masquer de la barre latérale",
         archiving: "Archivage…",
         hiding: "Masquage…",
@@ -1544,6 +1673,8 @@ export const fr: TranslationResources = {
         archivedCount: "{{count}} espaces de travail archivés",
         undoArchive: "Annuler",
         undoArchiveFailed: "Impossible d’annuler l’archivage",
+        archivedDirectoryLeftBehind:
+          "Espace de travail archivé. Son dossier est toujours sur le disque : {{path}}",
       },
     },
   },
@@ -1561,6 +1692,7 @@ export const fr: TranslationResources = {
       branch: "Branche",
       baseNotApplicable: "Non applicable",
       host: "Hôte",
+      noProject: "Sans projet",
     },
     titlePlaceholder: "Titre (facultatif)",
     errors: {
@@ -1572,6 +1704,7 @@ export const fr: TranslationResources = {
         "{{branch}} est extraite dans le répertoire du projet. Choisissez Répertoire du projet pour y travailler, ou créez une branche à partir d’elle.",
       branchInWorktree:
         "{{branch}} est extraite dans {{path}}. Choisissez ce worktree dans Worktree existant, ou créez une branche à partir d’elle.",
+      noProjectUnsupported: "Mettez à jour l’hôte pour démarrer un espace de travail sans projet.",
     },
     tooltips: {
       project: "Choisir le projet",
@@ -1634,7 +1767,25 @@ export const fr: TranslationResources = {
       detail: "Arrêt du daemon local.",
     },
     daemon: {
-      lifecycle: en.desktop.daemon.lifecycle,
+      lifecycle: {
+        owned: "Lancé par cette session de l’application de bureau",
+        attached: "Rattaché à un daemon existant",
+        ownedMessage: "Ce daemon a été lancé par cette session de l’application de bureau.",
+        attachedMessage:
+          "Ce daemon n’a pas été lancé par cette session de l’application de bureau.",
+        stopTitle: "Arrêter le daemon local ?",
+        stopMessage:
+          "{{ownership}}\nRépertoire Paseo : {{home}}\nPID du superviseur : {{pid}}\nLe travail des agents en cours sera interrompu.",
+        stop: "Arrêter le daemon",
+        stopping: "Arrêt…",
+        stopFailed: "Impossible d’arrêter le daemon",
+        pauseAttached:
+          "Suspendre la gestion automatique du daemon ? Le daemon rattaché continuera de tourner.",
+        pause: "Suspendre la gestion",
+        workerUpdated: "Worker mis à jour vers la version {{version}}",
+        supervisorRefresh:
+          "Le superviseur en cours d’exécution conserve son code d’origine. Son lanceur doit l’arrêter puis le redémarrer pour le mettre à jour.",
+      },
       title: "Daemon",
       status: {
         title: "Statut",
@@ -1828,26 +1979,6 @@ export const fr: TranslationResources = {
       loadFailed: "Impossible de charger les journaux du daemon : {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Ajouter un projet",
-        description: "Ouvrez un dossier sur votre machine",
-      },
-      importSession: {
-        title: "Importer une session",
-        description: "Ouvrez une session Claude Code, Codex ou autre lancée dans un terminal",
-      },
-      setupProviders: {
-        title: "Configurer les fournisseurs",
-        description: "Configurez Claude Code, Codex et plus encore",
-      },
-      pairDevice: {
-        title: "Associer un appareil",
-        description: "Connectez votre téléphone à ce daemon",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "Tapez pour rechercher…",
     browse: "Parcourir…",
@@ -1972,6 +2103,28 @@ export const fr: TranslationResources = {
     actions: {
       settings: "Paramètres",
     },
+    install: {
+      npm: {
+        install: "Installez Paseo sur votre ordinateur",
+        start: "Lancez-le",
+        getPairingLink: "Activez le relais pour obtenir un lien d’association",
+        getQrCode: "Activez le relais pour obtenir un code QR",
+      },
+      docker: {
+        run: "Choisissez votre mot de passe, puis lancez",
+        connect: "Utilisez « {{label}} » avec ce mot de passe",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Bureau",
+        install: "Installez l’application sur votre ordinateur",
+        download: "Télécharger",
+        openSettings: "Ouvrez les Paramètres",
+        selectHost: "Sélectionnez votre hôte",
+        pairDevice: "Choisissez « {{label}} »",
+      },
+    },
+    alreadyRunning: "Paseo tourne déjà ?",
   },
   modelSelector: {
     title: "Sélectionner le fournisseur",
@@ -2047,6 +2200,19 @@ export const fr: TranslationResources = {
       hostDisconnected: "L’hôte n’est pas connecté",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Modifier",
+      title: "Modifier le profil",
+      name: "Nom",
+      avatar: "Avatar",
+      chooseImage: "Choisir une image",
+      useInitials: "Utiliser les initiales",
+      save: "Enregistrer",
+      saved: "Profil mis à jour",
+      imageTooLarge: "L’image est trop volumineuse",
+    },
+  },
   devices: {
     title: "Appareils",
     waysToConnect: "Moyens de connexion",
@@ -2076,8 +2242,42 @@ export const fr: TranslationResources = {
       confirmMessage: "Cet appareil est connecté via Tailscale et perdra sa connexion à l’hôte.",
       confirmAction: "Désactiver",
     },
+    invite: {
+      title: "Associer ou inviter",
+      addDeviceTitle: "Ajouter un appareil pour {{name}}",
+      shareTitle: "Inviter {{name}}",
+      myDevice: "Mon appareil",
+      someoneElse: "Quelqu'un d'autre",
+      name: "Nom",
+      role: "Rôle",
+      roleHint: "Les propriétaires peuvent inviter des personnes et gérer l'accès",
+      openRouteWarning:
+        "Le contrôle d'accès est désactivé. Toute personne disposant de cette adresse peut se connecter en tant que propriétaire tant que vous ne l'activez pas.",
+      connection: "Connexion",
+      direct: "Directe",
+      create: "Créer l'invitation",
+      creating: "Création...",
+      done: "Terminé",
+      nameRequired: "Saisissez un nom",
+      nameTooLong: "Utilisez {{max}} caractères maximum",
+      relayOff: "Le relais est désactivé sur cet hôte",
+      noAddress: "Cet hôte n'a aucune adresse à partager",
+      connectionLost: "{{connection}} n'est plus disponible. Choisissez une autre connexion.",
+      shareHint: "Scannez ceci avec Paseo ou ouvrez le lien",
+      shareHintNamed: "{{name}} peut scanner ceci avec Paseo ou ouvrir le lien",
+      shareHintAddress: "Scannez ceci avec Paseo ou collez le lien dans Ajouter un hôte",
+      shareHintAddressNamed:
+        "{{name}} peut scanner ceci avec Paseo ou coller le lien dans Ajouter un hôte",
+      expiresMinutes: "Usage unique · Expire dans {{count}} min",
+      expiresHours: "Usage unique · Expire dans {{count}} h",
+      expiresDays: "Usage unique · Expire dans {{count}} j",
+      expired: "Invitation expirée",
+      createNew: "Créer une nouvelle invitation",
+      createFailed: "Impossible de créer l'invitation",
+      noLink: "L'adresse de l'hôte a changé pendant la création de l'invitation. Réessayez.",
+    },
     access: {
-      title: "Accès",
+      title: "Contrôle d'accès",
       passwordLabel: "Mot de passe",
       passwordNotSetSummary: "Non défini",
       passwordNotSetHint: "Toute personne disposant d’un lien d’association peut se connecter",
@@ -2085,6 +2285,67 @@ export const fr: TranslationResources = {
       passwordSetHint: "Requis pour les connexions distantes",
       passwordEnvSummary: "Défini par l’environnement",
       passwordEnvHint: "Contrôlé par PASEO_PASSWORD sur cet hôte",
+      yourAccountTitle: "Votre compte",
+      sharedTitle: "Accès partagé",
+      enableLabel: "Activer le contrôle d'accès",
+      enableHint: "Seuls les comptes invités peuvent se connecter",
+      enableHintPassword:
+        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter",
+      enableEnvHint: "Contrôlé par PASEO_PASSWORD",
+      relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
+      relayUpgradeAction: "Exiger une invitation via le relais",
+      relayLatchWarning:
+        "Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+      roleOwner: "Propriétaire",
+      roleCollaborator: "Collaborateur",
+      deviceCountNone: "Aucun appareil",
+      deviceCount_one: "{{count}} appareil",
+      deviceCount_other: "{{count}} appareils",
+      online: "En ligne",
+      revoke: "Révoquer",
+      revokeAccess: "Révoquer l'accès",
+      addDevice: "Ajouter un appareil",
+      inviteExpiresMinutes: "L'invitation expire dans {{count}} min",
+      inviteExpiresHours: "L'invitation expire dans {{count}} h",
+      inviteExpiresDays: "L'invitation expire dans {{count}} j",
+      inviteeUnnamed: "Compte invité",
+      loading: "Chargement de l'accès...",
+      loadError: "Impossible de charger l'accès",
+      disableTitle: "Désactiver le contrôle d'accès ?",
+      disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
+      disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
+      disableConfirm: "Désactiver",
+      disableRemovePasswordMessage:
+        "Toute personne sur votre réseau pourra se connecter sans invitation, et le mot de passe de l'hôte sera supprimé.",
+      disabling: "Désactivation...",
+      otherConnectionsTitle: "Autres connexions",
+      revokeDeviceTitle: "Révoquer {{name}} ?",
+      revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
+      revokeAccountTitle: "Révoquer l'accès de {{name}} ?",
+      revokeAccountMessage: "Tous ses appareils sont déconnectés et perdent leur accès.",
+      revokeInviteTitle: "Révoquer l'invitation de {{name}} ?",
+      revokeInviteMessage: "Le lien d'invitation cesse de fonctionner.",
+      revokePasswordNote:
+        "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
+      changeError: "Impossible de modifier le contrôle d'accès",
+      revokeError: "Impossible de révoquer",
+    },
+    accessImpact: {
+      enableTitle: "Activer le contrôle d'accès",
+      enableIntro:
+        "Seuls les comptes invités peuvent se connecter. Les autres peuvent se reconnecter avec une invitation.",
+      enableConfirm: "Activer le contrôle d'accès",
+      enabling: "Activation...",
+      relayTitle: "Exiger une invitation via le relais",
+      relayIntro:
+        "Les connexions via le relais exigeront une invitation. Les connexions LAN et Tailscale restent ouvertes. Cette action est irréversible.",
+      relayConfirm: "Exiger les invitations",
+      relayConfirming: "Mise à jour...",
+      staysConnected: "Restent connectés",
+      disconnects: "Sont déconnectés",
+      clientsLoading: "Vérification des connexions en cours...",
+      clientsUnavailable:
+        "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
     },
     password: {
       setTitle: "Définir le mot de passe",
@@ -2100,10 +2361,16 @@ export const fr: TranslationResources = {
       hide: "Masquer le mot de passe",
       setInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
+      setInfoAccessControl:
+        "Un mot de passe maintient le contrôle d'accès activé. Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le mot de passe ou une invitation. Cet appareil reste connecté.",
       changeInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
+      changeInfoAccessControl:
+        "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
       removeWarning:
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
+      removeWarningKeepsAccessControl:
+        "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
       fields: {
         current: "Mot de passe actuel",
         new: "Nouveau mot de passe",
@@ -2226,6 +2493,41 @@ export const fr: TranslationResources = {
       title: "Appairage requis",
       description: "Associez de nouveau cet appareil à l'hôte pour vous connecter.",
     },
+    inviteRequired: {
+      title: "Invitation requise",
+      description:
+        "Seuls les comptes invités peuvent utiliser {{hostName}}. Demandez une invitation à un propriétaire.",
+    },
+    accessRevoked: {
+      title: "Accès révoqué",
+      description:
+        "Un propriétaire a retiré votre accès à cet hôte. Demandez-lui une nouvelle invitation.",
+    },
+    deviceRevoked: {
+      title: "Accès de l'appareil révoqué",
+      description:
+        "Cet appareil n'a plus accès à {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    deviceNotVerified: {
+      title: "Échec de la vérification de l'appareil",
+      description:
+        "Cet appareil n'a pas pu être vérifié par {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    inviteUsed: {
+      title: "Invitation déjà utilisée",
+      description:
+        "Cette invitation a déjà été utilisée ou annulée. Demandez-en une nouvelle à un propriétaire.",
+    },
+    inviteExpired: {
+      title: "Invitation expirée",
+      description:
+        "Cette invitation n'est plus valide. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    invalidInvite: {
+      title: "Lien d'invitation non valide",
+      description:
+        "Ce lien d'invitation est inutilisable. Demandez une nouvelle invitation à un propriétaire.",
+    },
     refusedByHost: {
       title: "Connexion refusée par {{hostName}}",
       description: "Vérifiez les paramètres de cet hôte et réessayez.",
@@ -2235,13 +2537,16 @@ export const fr: TranslationResources = {
       passwordRequired: "Mot de passe requis",
       updateRequired: "Mise à jour requise",
       pairingRequired: "Appairage requis",
+      inviteRequired: "Invitation requise",
+      accessRevoked: "Accès révoqué",
       refused: "Refusé",
     },
     actions: {
       enterPassword: "Saisir le mot de passe",
-      pairLink: "Coller le lien d'appairage",
+      pairLink: "Coller le lien d'invitation",
       scanQr: "Scanner le code QR",
       checkForUpdates: "Rechercher des mises à jour",
+      openSignIn: "Se connecter",
     },
     passwordSheet: {
       title: "Mot de passe pour {{hostName}}",
@@ -2253,6 +2558,7 @@ export const fr: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "cet hôte",
     hostPassword: {
       title: "Mot de passe pour {{host}}",
       label: "Mot de passe de l’hôte",
@@ -2268,6 +2574,12 @@ export const fr: TranslationResources = {
       relayLabel: "Relais",
       connect: "Se connecter",
       savedHostLabel: "Hôte enregistré",
+      replaceLogin: {
+        title: "Remplacer votre connexion ?",
+        description:
+          "Ce lien contient sa propre connexion à « {{label}} ». L’utiliser remplace la connexion enregistrée sur cet appareil, et vous pourriez perdre l’accès dont vous disposez actuellement.",
+        replace: "Remplacer la connexion",
+      },
       keyChanged: {
         title: "L’identité de l’hôte a changé",
         description:
@@ -2281,6 +2593,9 @@ export const fr: TranslationResources = {
     },
     connectionMethods: {
       title: "Ajouter une connexion",
+      manual: {
+        title: "Se connecter manuellement",
+      },
       direct: {
         title: "Connexion directe",
         description: "Réseau local ou VPN.",
@@ -2326,6 +2641,7 @@ export const fr: TranslationResources = {
         hostRequired: "L’hôte est requis",
         invalidPort: "Le port doit être compris entre 1 et 65535",
         invalidConnection: "Connexion invalide",
+        emptyInvite: "Le lien d'invitation ne contient aucune invitation",
         failedTitle: "Échec de la connexion",
         failedToConnect: "Impossible de se connecter à {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (aucun détail supplémentaire)",
@@ -2393,7 +2709,6 @@ export const fr: TranslationResources = {
       cameraPermissionBody:
         "Autorisez l’accès à la caméra pour scanner le code QR d’association affiché par votre daemon.",
       grantPermission: "Accorder l’autorisation",
-      pairing: "Association…",
       unableToPair: "Impossible d’associer l’hôte",
       errorTitle: "Erreur",
     },
@@ -2443,6 +2758,7 @@ export const fr: TranslationResources = {
       both: "Revenir en arrière sur la conversation et les fichiers",
     },
     errors: {
+      missingImages: "Certaines images n’ont pas pu être restaurées.",
       failed: "Impossible de faire revenir l’agent en arrière",
     },
   },
@@ -2479,6 +2795,7 @@ export const fr: TranslationResources = {
     pillLabelOne: "1 sous-agent",
     pillLabelMany: "{{count}} sous-agents",
     pillLabelWorking: "{{count}} en cours",
+    pillLabelWaiting: "{{count}} en attente",
     pillLabelFailed: "{{count}} en échec",
     pillLabelNeedsInputOne: "1 attend une réponse",
     pillLabelNeedsInputMany: "{{count}} attendent une réponse",
@@ -2491,6 +2808,9 @@ export const fr: TranslationResources = {
     archiveFinishedRetry: "Réessayer ({{failed}}/{{total}})",
   },
   panels: {
+    renderError: {
+      title: "Impossible d'afficher ce panneau",
+    },
     draft: {
       newAgent: "Nouvel agent",
       creatingAgent: "Création de l’agent",
@@ -2721,6 +3041,7 @@ export const fr: TranslationResources = {
       resettingNow: "réinitialisation en cours",
       resetsIn: "se réinitialise dans {{duration}}",
       retryingIn: "Nouvel essai dans {{duration}}",
+      deferredRetry: "Limite de débit · nouvel essai dans {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Limite atteinte",
@@ -2736,6 +3057,7 @@ export const fr: TranslationResources = {
   settings: {
     title: "Paramètres",
     loading: "Chargement des paramètres…",
+    loadFailed: "Impossible de charger les paramètres",
     groups: {
       app: "Cet appareil",
       host: "Hôte",
@@ -2746,6 +3068,7 @@ export const fr: TranslationResources = {
     },
     backToWorkspace: "Retour",
     addHost: "Ajouter un hôte",
+    manageHosts: "Gérer les hôtes",
     enableBuiltInDaemon: "Activer le daemon intégré",
     projects: "Projets",
     projectList: {
@@ -2781,7 +3104,49 @@ export const fr: TranslationResources = {
       addRoute: "Ajouter une route",
       activeRoute: "Active",
     },
-    layout: en.settings.layout,
+    layout: {
+      openInSidePane: {
+        title: "Emplacement d’ouverture",
+        destinations: {
+          main: "Panneau principal",
+          side: "Sur le côté",
+          explorer: "Barre latérale de l’explorateur",
+        },
+        sources: {
+          explorerFiles: {
+            label: "Clic sur un fichier dans la barre latérale de l’explorateur",
+            description:
+              "Ouvrir les fichiers sélectionnés dans la barre latérale de l’explorateur à côté de votre travail",
+          },
+          diffs: {
+            label: "Clic sur une modification dans l’explorateur ou une conversation",
+            description:
+              "Ouvrir les diffs de l’explorateur et des conversations d’agent à côté de votre travail",
+          },
+          chatFiles: {
+            label: "Clic sur un fichier dans une conversation d’agent",
+            description:
+              "Ouvrir les liens de fichiers et les fichiers des appels d’outils à côté de la conversation",
+          },
+          diffFiles: {
+            label: "Clic sur un fichier dans un diff",
+            description:
+              "Ouvrir les fichiers source sélectionnés depuis un diff à côté de celui-ci",
+          },
+          subagents: {
+            label: "Clic sur un sous-agent dans une conversation d’agent",
+            description: "Ouvrir les sous-agents à côté de leur agent parent",
+          },
+          pullRequests: {
+            label: "Clic sur une pull request dans la barre latérale de l’explorateur",
+            description: "Ouvrir les détails de la pull request à côté de Modifications",
+          },
+          serviceUrls: {
+            label: "Clic sur l’URL de service d’un script",
+          },
+        },
+      },
+    },
     editor: {
       title: "Éditeur",
       vimKeybindings: "Raccourcis Vim",
@@ -2802,6 +3167,11 @@ export const fr: TranslationResources = {
         description: "Recevoir les notifications des agents, terminaux et plugins sur cet appareil",
         pausedDescription:
           "Toutes les notifications, y compris celles des plugins, sont suspendues sur cet appareil",
+      },
+      hidePreviews: {
+        label: "Masquer les aperçus des notifications",
+        description: "Envoyer des alertes push génériques sans texte de message ni commande",
+        info: "Les notifications push mobiles transitent sans chiffrement par les serveurs d’Expo et de Google ou d’Apple. Activez cette option pour garder le code, les prompts, les chemins et les détails des plugins sur votre appareil.",
       },
       events: {
         title: "Événements",
@@ -2838,6 +3208,9 @@ export const fr: TranslationResources = {
       legacyHostTitle: "Mettez à jour l’hôte pour les préférences push",
       legacyHostHint:
         "Mettez à jour les hôtes connectés pour synchroniser les préférences de notifications push de cet appareil",
+      legacyHidePreviewsHostTitle: "Mettez à jour l’hôte pour masquer les aperçus",
+      legacyHidePreviewsHostHint:
+        "Mettez à jour les hôtes connectés pour retirer les aperçus des notifications push avant qu’elles ne quittent votre machine",
       desktop: {
         title: "Système",
       },
@@ -2946,7 +3319,7 @@ export const fr: TranslationResources = {
         extracting: "Extraction...",
         delete: "Supprimer",
         deleteAction: "Supprimer {{label}}",
-        deleteTitle: "Supprimer {{label}} ?",
+        deleteTitle: "Supprimer {{label}} ?",
         deleteMessage: "Cela libère {{size}}. Vous pourrez le retélécharger plus tard.",
         languages: "Langues de {{label}}",
         moreLanguages: "{{languages}} et {{count}} autres",
@@ -3119,10 +3492,18 @@ export const fr: TranslationResources = {
       versionDiffers: "Version différente de celle de cet appareil",
       releaseChannel: {
         label: "Canal de publication",
-        description:
-          "Passez à la Bêta pour recevoir les mises à jour plus tôt et contribuer à les façonner",
+        description: "Des builds Nightly sont disponibles les jours où main change",
+        nightlyDescription:
+          "Compilée depuis main les jours où elle change. Des choses peuvent casser.",
+        leavingNightly: "Cette Nightly reste installée jusqu'à ce que Stable la rattrape",
         stable: "Stable",
-        beta: "Bêta",
+        nightly: "Nightly",
+        reportIssue: "Signaler un problème",
+        viewChanges: "Voir les modifications",
+        confirmTitle: "Passer à Nightly ?",
+        confirmMessage:
+          "Une nouvelle Nightly est compilée depuis main les jours où elle change. Des choses peuvent casser. Choisissez Stable si vous comptez sur Paseo au quotidien.",
+        confirmLabel: "Utiliser Nightly",
       },
       autoUpdate: {
         label: "Mises à jour automatiques",
@@ -3169,6 +3550,7 @@ export const fr: TranslationResources = {
           midnight: "Minuit",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Noir pur",
           auto: "Système",
         },
@@ -3197,6 +3579,12 @@ export const fr: TranslationResources = {
           title: "Pied de page",
           description:
             "Choisissez les lignes affichées en bas de la barre latérale et leur ordre. « Ajouter un projet » et la rangée d’icônes restent toujours visibles",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "Menu Plus",
         },
         moveUp: "Monter",
         moveDown: "Descendre",
@@ -3247,6 +3635,8 @@ export const fr: TranslationResources = {
       unavailableOnMobile: "Les raccourcis clavier ne sont disponibles que sur l’app de bureau",
       capturePrompt: "Appuyez sur le raccourci…",
       captureIndexPrompt: "Terminez par un chiffre de 1 à 9.",
+      captureRefused: "Ce raccourci fonctionne pendant la saisie, il faut donc Ctrl, Cmd ou Alt.",
+      collidesWith: "Également utilisé par {{actions}}",
       unassigned: "Non attribué",
       actions: {
         menu: "Actions pour {{name}}",
@@ -3272,6 +3662,7 @@ export const fr: TranslationResources = {
         archiveWorkspace: "Archiver l’espace de travail",
         newTab: "Nouvel onglet",
         closeCurrentTab: "Fermer l’onglet actuel",
+        reopenClosedTab: "Rouvrir l’onglet fermé",
         jumpToWorkspace: "Aller à l’espace de travail",
         switchRecentWorkspace: "Basculer vers un espace de travail récent",
         switchRecentWorkspaceReverse: "Basculer vers un espace de travail récent (sens inverse)",
@@ -3290,10 +3681,12 @@ export const fr: TranslationResources = {
         moveTabRight: "Déplacer l’onglet vers la droite",
         moveTabUp: "Déplacer l’onglet vers le haut",
         moveTabDown: "Déplacer l’onglet vers le bas",
+        toggleMaximizePane: "Agrandir/restaurer le panneau",
         closePane: "Fermer le panneau",
         newTerminal: "Nouveau terminal",
         searchFiles: "Rechercher des fichiers",
         toggleCommandCenter: "Afficher/masquer la palette de commandes",
+        showArchived: "Afficher les archives",
         showKeyboardShortcuts: "Afficher les raccourcis clavier",
         toggleLeftSidebar: "Afficher/masquer la barre latérale gauche",
         toggleRightSidebar: "Afficher/masquer la barre latérale de l’explorateur",
@@ -3404,9 +3797,13 @@ export const fr: TranslationResources = {
         relay: "Relais",
         local: "Local",
         remoteSsh: "SSH distant",
+        routedVia: "Via {{origin}}",
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Socket local",
+        localPipe: "Tube local",
+        localhost: "Localhost",
         relay: "Relais",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3426,10 +3823,13 @@ export const fr: TranslationResources = {
         rowTitle: "Associer un appareil",
       },
       skills: {
-        ...en.settings.host.skills,
         sectionTitle: "Skills d’orchestration",
         title: "Skills d’orchestration",
         description: "Apprenez à vos agents à utiliser les outils Paseo",
+        docs: "Skills",
+        openDocs: "Ouvrir la documentation des skills",
+        unavailable: "Connectez-vous à cet hôte pour gérer les skills d’orchestration",
+        unsupported: "Mettez à jour cet hôte pour gérer les skills d’orchestration",
         updateAvailable: "Mise à jour disponible",
         updateTitle: "Mettre à jour les skills Paseo ?",
         uninstallTitle: "Désinstaller les skills Paseo ?",
@@ -3526,8 +3926,10 @@ export const fr: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connectez-vous à cet hôte pour gérer les espaces de travail",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils de terminal",
         sectionTitle: "Profils de terminal",
@@ -3699,6 +4101,12 @@ export const fr: TranslationResources = {
           errorMessage: "Impossible de supprimer l’hôte",
           localErrorMessage: "Impossible de supprimer la connexion localhost",
         },
+        leave: {
+          title: "Quitter l’hôte",
+          hint: "Révoque l’accès de cet appareil et supprime les connexions enregistrées de l’hôte",
+          confirmMessage:
+            "Quitter {{name}} ? L’accès de cet appareil sera révoqué et les connexions enregistrées seront supprimées.",
+        },
       },
     },
     providers: {
@@ -3727,6 +4135,55 @@ export const fr: TranslationResources = {
       loading: "Chargement…",
       addErrorTitle: "Impossible d’ajouter le fournisseur",
       updateErrorTitle: "Impossible de mettre à jour le fournisseur",
+      instance: {
+        saveField: "Enregistrer {{label}}",
+        clear: "Effacer",
+        clearField: "Effacer {{label}}",
+        secretSaved: "Enregistré",
+        notSet: "Non défini",
+        settings: "Réglages",
+        name: "Nom",
+        description: "Description",
+        optional: "Facultatif",
+        namePlaceholder: "p. ex. {{baseLabel}} (Travail)",
+        defaultMode: "Par défaut",
+        managedMode: "Géré",
+        customMode: "Personnalisé",
+        managedHint: "Paseo gère ce dossier et le supprime avec le fournisseur.",
+        folderPath: "Chemin du dossier",
+        copyField: "Copier {{label}}",
+        customHint: "Les dossiers hors du dossier géré par Paseo sont conservés.",
+        removeDirectory:
+          "Supprime le fournisseur, ses clés enregistrées et tout dossier que Paseo gère pour lui. Les autres dossiers sont conservés.",
+        signInTitle: "Se connecter depuis un terminal",
+        command: "commande",
+        copySignInCommand: "Copier la commande de connexion",
+        duplicate: "Dupliquer",
+        duplicateHint: "Une autre copie avec ses réglages et sa connexion",
+        duplicateProvider: "Dupliquer un fournisseur",
+        base: "Fournisseur",
+        separateFolder: "Dossier séparé",
+        separateFolderHint: "Sa propre connexion et ses sessions, si le fournisseur le permet",
+        create: "Créer",
+        advanced: "Avancé",
+        advancedHint: "Lu depuis config.json",
+        on: "Activé",
+        off: "Désactivé",
+        launchCommand: "Commande de lancement",
+        defaultValue: "Par défaut",
+        environment: "Variables d'environnement",
+        none: "Aucune",
+        removeHint: "Le supprime avec son dossier et ses clés enregistrées",
+        removeMessage:
+          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Cette action est irréversible.",
+        copyLabel: "Créer une copie",
+        secretRequiredTitle: "{{field}} requis",
+        secretRequiredDescription:
+          "Saisissez {{field}} dans les réglages ci-dessous pour terminer la configuration.",
+        removeHintWithoutFolder: "Le supprime avec ses clés enregistrées",
+        removeMessageWithoutFolder:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",
+      },
       actions: {
         menu: "Actions de {{name}}",
         remove: "Supprimer le fournisseur",
@@ -3903,6 +4360,8 @@ export const fr: TranslationResources = {
         saving: "Enregistrement…",
         cancel: "Annuler",
       },
+      dangerZone: "Zone de danger",
+      removeHint: "Retire ce projet de Paseo sans supprimer les fichiers sur le disque",
     },
   },
   externalProtocolPrompt: {
@@ -3924,4 +4383,11 @@ export const fr: TranslationResources = {
       cancel: "annuler",
     },
   },
+  tunnels: {
+    unavailable: "Indisponible",
+    loadingProviders: "Vérification des fournisseurs de tunnel...",
+    noProviders: "Aucun fournisseur de tunnel disponible.",
+    retry: "Réessayer",
+  },
+  mcpServer: mcpServer.fr,
 };

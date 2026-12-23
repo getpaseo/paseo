@@ -69,6 +69,7 @@ describe("passthrough CLI", () => {
   it.each([
     ["agent", "send", "ID", "--prompt", "--ozone-platform=x11 causes a blank window"],
     ["agent", "send", "ID", "--prompt", "--ozone-platform", "wayland"],
+    ["agent", "send", "ID", "--prompt", "--no-sandbox"],
     ["agent", "send", "ID", "--", "--no-sandbox", "--class=example"],
   ])("preserves command data after launcher switches (%s)", (...args) => {
     expect(
@@ -146,6 +147,31 @@ describe("passthrough CLI", () => {
     ).toBeNull();
   });
 
+  it("opens the development app when Electron switches precede its entrypoint", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: [
+          "/usr/bin/electron",
+          "--no-sandbox",
+          "--inspect=127.0.0.1:0",
+          "/checkout/packages/desktop",
+        ],
+        isDefaultApp: true,
+        forceCli: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("strips launcher switches that trail the command", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Paseo", "daemon", "start", "--no-sandbox"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual(["daemon", "start"]);
+  });
+
   it("preserves CLI flags for direct app invocations", () => {
     expect(
       parsePassthroughCliArgs({
@@ -154,6 +180,19 @@ describe("passthrough CLI", () => {
         forceCli: false,
       }),
     ).toEqual(["--version"]);
+  });
+
+  it("preserves Electron-like values in a CLI command", () => {
+    const command = ["terminal", "send-keys", "terminal-id", "--literal", "--"];
+    const keys = ["--disable-gpu", "--inspect=0", "Enter"];
+
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Paseo", "--no-sandbox", ...command, ...keys],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual([...command, ...keys]);
   });
 
   it("passes --open-project through as a normal CLI arg", () => {

@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import {
   executableExists,
   findExecutable,
+  findInstalledExecutable,
 } from "../../executable-resolution/executable-resolution.js";
 import {
   createExternalProcessEnv,
@@ -51,6 +52,25 @@ export interface ProviderLaunchAvailability {
   resolvedPath: string | null;
 }
 
+export class DefaultProviderExecutableNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DefaultProviderExecutableNotFoundError";
+  }
+}
+
+export async function defaultProviderExecutableError(
+  command: string,
+  notFoundMessage: string,
+  findAdditionalInstalledExecutable?: () => Promise<string | null>,
+): Promise<Error> {
+  const installedPath =
+    (await findInstalledExecutable(command)) ?? (await findAdditionalInstalledExecutable?.());
+  return installedPath
+    ? new Error(`Command '${command}' was found but could not start`)
+    : new DefaultProviderExecutableNotFoundError(notFoundMessage);
+}
+
 export interface ProviderLaunchDefault {
   command: string;
   resolvePath?: () => Promise<string | null>;
@@ -68,9 +88,13 @@ function normalizeLaunchDefault(
 async function resolveLaunchPath(
   command: string,
   env?: ProcessEnvRecord,
-  options?: { probe?: boolean },
+  options?: { probe?: boolean; fallbackDirs?: readonly string[] },
 ): Promise<string | null> {
-  const found = await findExecutable(command, { env, probe: options?.probe });
+  const found = await findExecutable(command, {
+    env,
+    probe: options?.probe,
+    fallbackDirs: options?.fallbackDirs,
+  });
   if (found) {
     return found;
   }
@@ -82,7 +106,7 @@ async function resolveLaunchPath(
 
 async function resolveDefaultLaunchPath(
   defaultBinary: ProviderLaunchDefault,
-  options?: { probe?: boolean },
+  options?: { probe?: boolean; fallbackDirs?: readonly string[] },
 ): Promise<string | null> {
   return defaultBinary.resolvePath
     ? await defaultBinary.resolvePath()
@@ -122,7 +146,7 @@ export async function resolveProviderLaunch({
 export async function checkProviderLaunchAvailable(
   launch: ResolvedProviderLaunch,
   defaultBinary?: ProviderLaunchDefault,
-  options?: { probe?: boolean },
+  options?: { probe?: boolean; fallbackDirs?: readonly string[] },
 ): Promise<ProviderLaunchAvailability> {
   const resolvedPath =
     defaultBinary && launch.source !== "override"
@@ -314,7 +338,11 @@ function collectProviderEnvOverlays(
 
 export function createProviderEnvSpec(options: ProviderEnvOptions = {}): ProviderEnvSpec {
   const overlays = collectProviderEnvOverlays(options.runtimeSettings, options.overlays ?? []);
-  const envOverlay: ProcessEnvRecord = Object.assign({}, ...overlays);
+  const envOverlay: ProcessEnvRecord = {};
+  for (const key of options.runtimeSettings?.unsetEnv ?? []) {
+    envOverlay[key] = undefined;
+  }
+  Object.assign(envOverlay, ...overlays);
   for (const key of PARENT_SESSION_ENV_VARS) {
     envOverlay[key] = undefined;
   }

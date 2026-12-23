@@ -1,10 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-export type CommandCenterTabName = "All" | "Workspaces" | "Actions";
+export type CommandCenterTabName = "All" | "Workspaces" | "Archived" | "Actions";
 
 const TAB_PLACEHOLDERS: Record<CommandCenterTabName, string> = {
   All: "Search workspaces and actions...",
   Workspaces: "Search workspaces...",
+  Archived: "Search archived...",
   Actions: "Search actions...",
 };
 
@@ -21,6 +22,32 @@ export async function openCommandCenterWithShortcut(page: Page): Promise<void> {
   await expect(page.getByTestId("command-center-panel")).toBeVisible();
 }
 
+/**
+ * Opens the Command Center from the sidebar, filters for `title`, clicks the exact-match button,
+ * and waits for the Command Center panel to close.
+ */
+export async function runCommand(page: Page, title: string): Promise<void> {
+  const panel = await openCommandCenter(page);
+  await panel.getByTestId("command-center-input").fill(title);
+  await panel.getByRole("button", { name: title, exact: true }).click();
+  await expect(panel).not.toBeVisible();
+}
+
+/**
+ * Opens the Command Center with its keys, so the screen beneath keeps its focus, and runs the row
+ * whose title starts with `title`.
+ */
+export async function runCommandCenterItem(page: Page, title: string): Promise<void> {
+  await openCommandCenterWithShortcut(page);
+  const panel = page.getByTestId("command-center-panel");
+  await panel.getByTestId("command-center-input").fill(title);
+  await panel
+    .getByRole("button", { name: new RegExp(`^${title}`) })
+    .first()
+    .click();
+  await expect(panel).not.toBeVisible();
+}
+
 export async function closeCommandCenter(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("command-center-panel")).not.toBeVisible();
@@ -28,6 +55,15 @@ export async function closeCommandCenter(page: Page): Promise<void> {
 
 function commandCenterTab(panel: Locator, name: CommandCenterTabName): Locator {
   return panel.getByTestId("command-center-tabs").getByRole("button", { name, exact: true });
+}
+
+export async function focusCommandCenterTab(
+  panel: Locator,
+  name: CommandCenterTabName,
+): Promise<void> {
+  const tab = commandCenterTab(panel, name);
+  await tab.focus();
+  await expect(tab).toBeFocused();
 }
 
 export async function selectCommandCenterTab(
@@ -93,6 +129,39 @@ export async function exitCommandCenterSublist(panel: Locator, title: string): P
   await expectCommandCenterTab(panel, "All");
 }
 
+export async function enterChangeThemeSublist(panel: Locator): Promise<void> {
+  await enterCommandCenterSublist(panel, "Change theme", "Search themes...");
+}
+
+export async function expectCommandCenterThemeSelected(
+  panel: Locator,
+  themeName: string,
+): Promise<void> {
+  await expect(panel.getByRole("button", { name: themeName, exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+}
+
+export async function switchThemeViaCommandCenter(
+  page: Page,
+  query: string,
+  themeName: string,
+): Promise<void> {
+  const panel = await openCommandCenter(page);
+  await enterChangeThemeSublist(panel);
+  await panel.getByTestId("command-center-input").fill(query);
+  await expect(panel.getByRole("button", { name: themeName, exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(panel).not.toBeVisible();
+}
+
 export function commandCenterSection(panel: Locator, title: string): Locator {
   return panel.getByTestId("command-center-results").getByText(title, { exact: true });
+}
+
+export function commandCenterWorkspaceRows(panel: Locator): Locator {
+  return panel.locator(
+    '[data-testid^="command-center-workspace-"]:not([data-testid="command-center-workspace-subtitle"]):not([data-testid="command-center-workspace-agent"])',
+  );
 }

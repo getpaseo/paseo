@@ -16,7 +16,7 @@ describe("composer dropped attachments", () => {
     expect(files.map(({ fileName, mimeType }) => ({ fileName, mimeType }))).toEqual([
       { fileName: "config.json", mimeType: "application/json" },
     ]);
-    expect(await files[0]?.readBytes()).toEqual(new Uint8Array(await jsonFile.arrayBuffer()));
+    expect(await files[0]?.readBytes(null)).toEqual(new Uint8Array(await jsonFile.arrayBuffer()));
   });
 
   it("reads desktop paths lazily and leaves raster images for image handling", async () => {
@@ -53,8 +53,17 @@ describe("composer dropped attachments", () => {
     ]);
     expect(readPaths).toEqual([]);
 
-    expect(await files[0]?.readBytes()).toEqual(new Uint8Array([1, 2, 3]));
-    expect(await files[1]?.readBytes()).toEqual(new Uint8Array([4, 5]));
+    expect(await files[0]?.readBytes(null)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(await files[1]?.readBytes(null)).toEqual(new Uint8Array([4, 5]));
     expect(readPaths).toEqual([windowsPath, posixPath]);
+  });
+
+  it("skips directory desktop paths without blocking sibling files", () => {
+    const files = droppedItemsToSelectedFiles([
+      { kind: "desktop-path", path: "/Users/alice/projects", isDirectory: true },
+      { kind: "desktop-path", path: "/Users/alice/notes.txt" },
+    ]);
+
+    expect(files.map(({ fileName }) => fileName)).toEqual(["notes.txt"]);
   });
 });

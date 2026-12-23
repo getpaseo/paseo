@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
@@ -131,6 +131,10 @@ interface MountTimelineOptions {
   viewportHeight?: number;
   hostMarginTop?: number;
   onReadingPositionChange?: StreamRenderInput["onReadingPositionChange"];
+  listEmptyComponent?: StreamRenderInput["listEmptyComponent"];
+  pluginFooters?: StreamRenderInput["pluginFooters"];
+  bottomOverlayInset?: number;
+  liveAuxiliary?: ReactNode;
 }
 
 function mountTimeline(
@@ -143,6 +147,10 @@ function mountTimeline(
     viewportHeight = VIEWPORT_HEIGHT,
     hostMarginTop = 0,
     onReadingPositionChange,
+    listEmptyComponent = null,
+    pluginFooters,
+    bottomOverlayInset,
+    liveAuxiliary = null,
   }: MountTimelineOptions = {},
 ) {
   host.style.height = `${viewportHeight}px`;
@@ -161,9 +169,11 @@ function mountTimeline(
       renderHistoryVirtualizedRow: renderRow,
       renderHistoryMountedRow: renderRow,
       renderLiveHeadRow: renderRow,
-      renderLiveAuxiliary: () => null,
+      renderLiveAuxiliary: () => liveAuxiliary,
     },
-    listEmptyComponent: null,
+    listEmptyComponent,
+    pluginFooters,
+    bottomOverlayInset,
     viewportRef,
     routeBottomAnchorRequest: null,
     isAuthoritativeHistoryReady: true,
@@ -218,6 +228,11 @@ function mountTimeline(
       rowElement(id).getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top,
     rowBottom: (id: string) =>
       rowElement(id).getBoundingClientRect().bottom - scrollContainer.getBoundingClientRect().top,
+    liveFooterClearance: () => {
+      const footer = host.querySelector('[data-testid="live-footer"]');
+      if (!footer) return null;
+      return scrollContainer.getBoundingClientRect().bottom - footer.getBoundingClientRect().bottom;
+    },
     scrollTo: (top: number) => {
       scrollContainer.scrollTop = top;
     },
@@ -387,6 +402,33 @@ describe("web disclosure hold", () => {
     await timeline.settle();
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
+});
+
+const OVERLAY_INSET = 32;
+// The scroll content's own bottom padding, which the clearance adds to.
+const CONTENT_PADDING = 16;
+const CLEARANCE = CONTENT_PADDING + OVERLAY_INSET;
+const LIVE_FOOTER_STYLE = { height: 24 };
+
+describe("web bottom overlay clearance", () => {
+  it.each([
+    { turn: "idle", liveAuxiliary: null, belowLastRow: CLEARANCE, belowFooter: null },
+    {
+      turn: "running",
+      liveAuxiliary: <div data-testid="live-footer" style={LIVE_FOOTER_STYLE} />,
+      belowLastRow: CLEARANCE + LIVE_FOOTER_STYLE.height,
+      belowFooter: CLEARANCE,
+    },
+  ])(
+    "keeps the overlay clearance under the last content of an $turn chat",
+    async ({ liveAuxiliary, belowLastRow, belowFooter }) => {
+      const rows = [row(0), row(1), row(2), row(3)];
+      const timeline = mountTimeline(rows, { bottomOverlayInset: OVERLAY_INSET, liveAuxiliary });
+
+      await expect.poll(() => VIEWPORT_HEIGHT - timeline.rowBottom("message-3")).toBe(belowLastRow);
+      expect(timeline.liveFooterClearance()).toBe(belowFooter);
+    },
+  );
 });
 
 describe("web history start", () => {
@@ -901,5 +943,89 @@ describe("web virtualizer reconcile stability", () => {
     await timeline.settle(4);
 
     expect(timeline.scrollTop()).toBe(0);
+  });
+
+  it("keeps empty-chat placeholder visible when pluginFooters mounts alongside null liveAuxiliary", async () => {
+    const timeline = mountTimeline([], {
+      viewportHeight: 200,
+      listEmptyComponent: <div data-testid="empty-chat">Start chatting with this agent...</div>,
+      pluginFooters: <div data-testid="null-footer-host" />,
+    });
+    await timeline.settle(4);
+
+    expect(host.querySelector('[data-testid="empty-chat"]')?.textContent).toBe(
+      "Start chatting with this agent...",
+    );
+    expect(host.querySelector('[data-testid="null-footer-host"]')).not.toBeNull();
+  });
+
+  it("keeps bottom pinned across async pluginFooters growth, shrink, and unmount without yanking a scrolled-up reader", async () => {
+    let setFooterHeight: ((height: number | null) => void) | null = null;
+    function DynamicPluginFooter() {
+      const [height, setHeight] = React.useState<number | null>(40);
+      setFooterHeight = setHeight;
+      const boxStyle = React.useMemo(() => (height === null ? undefined : { height }), [height]);
+      return height === null ? null : <div data-testid="dynamic-plugin-footer" style={boxStyle} />;
+    }
+
+    const rows = Array.from({ length: 12 }, (_, index) => row(index, 40));
+    const timeline = mountTimeline(rows, {
+      viewportHeight: 200,
+      pluginFooters: <DynamicPluginFooter />,
+    });
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Grow asynchronously while following the bottom.
+    act(() => setFooterHeight?.(140));
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Shrink asynchronously while following the bottom.
+    act(() => setFooterHeight?.(60));
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Scroll up to read an earlier message, then grow footer: reader must stay put.
+    timeline.scrollUp(240);
+    await timeline.settle(8);
+    const detachedScrollTop = timeline.scrollTop();
+    const readingTopBeforeGrowth = timeline.rowTop("message-6");
+
+    act(() => setFooterHeight?.(200));
+    await timeline.settle(8);
+    expect(timeline.scrollTop()).toBe(detachedScrollTop);
+    expect(timeline.rowTop("message-6")).toBe(readingTopBeforeGrowth);
+
+    // Return to bottom and unmount footer content (null): stays pinned to bottom.
+    act(() => {
+      const scrollContainer = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      scrollContainer.dispatchEvent(new Event("scroll"));
+    });
+    await timeline.settle(4);
+    act(() => setFooterHeight?.(null));
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+  });
+
+  it("projects cleanly to bottom when historyMounted shrinks in a >100 row virtualized timeline", async () => {
+    const virtualized = Array.from({ length: 110 }, (_, index) => row(index, 40));
+    const mounted = Array.from({ length: 14 }, (_, index) => assistantRow(110 + index, 80));
+    const timeline = mountTimeline(mounted, {
+      historyVirtualized: virtualized,
+      viewportHeight: 300,
+    });
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    // Collapse mounted rows (e.g. turn_completed folds 10 rows into 1 summary row) while at bottom.
+    const collapsedMounted = [mounted[0]!, mounted.at(-1)!];
+    timeline.render({ historyVirtualized: virtualized, historyMounted: collapsedMounted });
+    await timeline.settle(8);
+
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+    // Ensure virtualized rows right above the collapsed window are mounted and visible (no blank range).
+    expect(host.querySelector('[data-history-row-id="message-109"]')).not.toBeNull();
   });
 });

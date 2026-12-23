@@ -19,14 +19,21 @@ import { motion } from "framer-motion";
 import type * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Caret, DiffStat } from "./atoms";
+import { HOMEPAGE_PR } from "./homepage-pr";
 import { HostBadge } from "./hosts";
 import { PaseoMark } from "./icons";
-import { FADE_IN, FADE_OUT } from "./motion";
+import { FADE_IN, FADE_OUT, ITEM_BELOW, ITEM_IN_PLACE } from "./motion";
 import { DELEGATED_TASKS, SUBAGENTS_CLICK, tasksDelegated } from "./orchestration";
 import { useSceneClock } from "./player";
 import { Pointer } from "./pointer";
 import { PROVIDERS, type ProviderId } from "./providers";
-import { COMPOSER, type SceneScript, type ToolCall, type TranscriptEntry } from "./script";
+import {
+  COMPOSER,
+  type SceneScript,
+  type ToolCall,
+  type TranscriptEntry,
+  type UserMessage,
+} from "./script";
 import type { MockupStateId } from "./states";
 
 // --- transcript -------------------------------------------------------------
@@ -44,12 +51,22 @@ function Para({ children }: { children: React.ReactNode }) {
   return <p className="text-[13.5px] leading-[20px] text-mock-fg">{children}</p>;
 }
 
+/** The skill a message invokes, as the pill that opens it. */
+function SkillPill({ skill }: { skill: string }) {
+  return (
+    <span className="mr-[7px] -ml-[4px] inline-block rounded-full bg-mock-surface3 px-[8px] text-[12px] leading-[19px] whitespace-nowrap">
+      /{skill}
+    </span>
+  );
+}
+
 /** The user's message — a right-aligned bubble that opens the turn. */
-function UserBubble({ children }: { children: React.ReactNode }) {
+function UserBubble({ skill, text }: UserMessage) {
   return (
     <div className="flex justify-end pb-[12px]">
       <span className="max-w-[80%] rounded-[11px] bg-mock-surface2 px-[13px] py-[8px] text-[13px] leading-[19px] text-mock-fg">
-        {children}
+        {skill ? <SkillPill skill={skill} /> : null}
+        {text}
       </span>
     </div>
   );
@@ -85,7 +102,7 @@ function ToolCallIcon({ kind }: { kind: ToolCall["kind"] }) {
  * all muted and in the UI font. A Paseo call that targets another machine ends
  * with that host's badge, which the app's row does not draw.
  */
-export function ToolCallRow({ call }: { call: ToolCall }) {
+function ToolCallRow({ call }: { call: ToolCall }) {
   return (
     <div className="flex items-center gap-[8px] py-[5px] text-[12.5px] leading-[18px] text-mock-fg-muted">
       <span className="shrink-0">
@@ -114,10 +131,10 @@ export function AgentTranscript() {
         </Bullet>
       </div>
       <TurnFooter duration="31m 46s" />
-      <UserBubble>Create a PR</UserBubble>
-      <Para>PR opened: Rebuild the homepage around live Paseo workflows.</Para>
+      <UserBubble text="Create a PR" />
+      <Para>PR opened: {HOMEPAGE_PR.title}.</Para>
       <span className="block text-[13.5px] text-mock-accent-bright">
-        https://github.com/getpaseo/paseo/pull/3981
+        {`https://${HOMEPAGE_PR.url}`}
       </span>
       <div>
         <Bullet>Ships the new product-led hero and interactive desktop mockup.</Bullet>
@@ -129,10 +146,10 @@ export function AgentTranscript() {
   );
 }
 
-/** Something that fades in when the script reaches it. */
-function Entering({ children }: { children: React.ReactNode }) {
+/** One item of a scripted timeline: a message, a tool call or a footer, as the script reaches it. */
+function TimelineItem({ children }: { children: React.ReactNode }) {
   return (
-    <motion.div initial={FADE_OUT} animate={FADE_IN}>
+    <motion.div initial={ITEM_BELOW} animate={ITEM_IN_PLACE}>
       {children}
     </motion.div>
   );
@@ -158,9 +175,9 @@ function LandedTools({
   return (
     <div>
       {calls.slice(0, landed).map((call) => (
-        <Entering key={`${call.kind}:${call.detail}`}>
+        <TimelineItem key={`${call.kind}:${call.detail}`}>
           <ToolCallRow call={call} />
-        </Entering>
+        </TimelineItem>
       ))}
     </div>
   );
@@ -168,21 +185,27 @@ function LandedTools({
 
 function TranscriptEntryView({ scene, script, entry }: ScriptedProps & { entry: TranscriptEntry }) {
   const { beat } = entry;
-  if (beat.kind === "agent") return <StreamedText scene={scene} script={script} entry={entry} />;
+  if (beat.kind === "agent") {
+    return (
+      <TimelineItem>
+        <StreamedText scene={scene} script={script} entry={entry} />
+      </TimelineItem>
+    );
+  }
   if (beat.kind === "tools") {
     return <LandedTools scene={scene} script={script} entry={entry} calls={beat.calls} />;
   }
   if (beat.kind === "user") {
     return (
-      <Entering>
-        <UserBubble>{beat.text}</UserBubble>
-      </Entering>
+      <TimelineItem>
+        <UserBubble skill={beat.skill} text={beat.text} />
+      </TimelineItem>
     );
   }
   return (
-    <Entering>
+    <TimelineItem>
       <TurnFooter duration={beat.worked} />
-    </Entering>
+    </TimelineItem>
   );
 }
 
@@ -253,7 +276,7 @@ export function ProgressTrack() {
         </ComposerPill>
         <SubagentsPill count={DELEGATED_TASKS.length} />
         <ComposerPill>
-          <DiffStat add="1.9k" remove="684" />
+          <DiffStat {...HOMEPAGE_PR.changes} />
         </ComposerPill>
       </div>
     </ComposerTrack>
@@ -311,14 +334,14 @@ export function SubagentsTrack() {
         <motion.div
           initial={ROSTER_CLOSED}
           animate={ROSTER_OPEN}
-          className="mb-[6px] w-fit min-w-[280px] origin-bottom-left rounded-[11px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
+          className="mb-[6px] w-fit min-w-[280px] origin-bottom-left rounded-[11px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_8px_24px_var(--color-popover-shadow)]"
         >
           {DELEGATED_TASKS.map((task) => (
             <SubagentRow key={task.id} task={task} />
           ))}
         </motion.div>
       ) : null}
-      <Entering>
+      <motion.div initial={FADE_OUT} animate={FADE_IN}>
         <span className="relative flex w-fit">
           <SubagentsPill count={launched} open={pressed || open} />
           <Pointer
@@ -328,7 +351,7 @@ export function SubagentsTrack() {
             className="top-[58%] left-[91%]"
           />
         </span>
-      </Entering>
+      </motion.div>
     </ComposerTrack>
   );
 }
@@ -367,16 +390,17 @@ export function Composer({
         {children}
         <div className="px-[14px] pt-[13px] pb-[12px]">
           <div className="flex items-start gap-[10px]">
+            {/* Keep text in its own element so browser translation cannot detach the caret’s sibling. */}
             {draft ? (
               <span className="min-w-0 flex-1 text-[13px] text-mock-fg">
-                {draft}
+                <span>{draft}</span>
                 <Caret className="ml-px" />
               </span>
             ) : (
               <span className="min-w-0 flex-1 text-[13px] text-mock-surface4">
                 {/* The caret takes no room, so the placeholder does not move when it appears. */}
                 {focused ? <Caret className="-mr-px" /> : null}
-                {t("landing.mockup.app.composerPlaceholder")}
+                <span>{t("landing.mockup.app.composerPlaceholder")}</span>
               </span>
             )}
           </div>

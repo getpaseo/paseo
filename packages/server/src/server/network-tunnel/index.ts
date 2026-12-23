@@ -1,15 +1,18 @@
 import type pino from "pino";
+import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import type { DaemonPermission } from "../authorization/index.js";
 import {
   NetworkTunnelTicketStore,
   type IssuedTunnelTicket,
   type NetworkTunnelTicketStoreOptions,
+  type TunnelAdmission,
+  type TunnelHolder,
   type TunnelTicketIdentity,
 } from "./internal/ticket-store.js";
 import type { HostResolver } from "./internal/destination-policy.js";
 import { TunnelSession, type TunnelSocketLike } from "./internal/tunnel-session.js";
 
-export type { IssuedTunnelTicket, TunnelSocketLike, TunnelTicketIdentity };
+export type { IssuedTunnelTicket, TunnelAdmission, TunnelSocketLike, TunnelTicketIdentity };
 
 export interface NetworkTunnelServiceOptions {
   ticketStore?: NetworkTunnelTicketStoreOptions;
@@ -41,6 +44,7 @@ export class NetworkTunnelService {
     principalId: string;
     permissions: readonly DaemonPermission[];
     sessionId?: string;
+    admission?: TunnelAdmission;
   }): IssuedTunnelTicket {
     return this.tickets.issue(identity);
   }
@@ -54,6 +58,7 @@ export class NetworkTunnelService {
     params: {
       principalId: string;
       sessionId?: string;
+      admission?: TunnelAdmission;
       logger: pino.Logger;
     },
   ): TunnelSession {
@@ -61,6 +66,7 @@ export class NetworkTunnelService {
       ws,
       principalId: params.principalId,
       sessionId: params.sessionId,
+      admission: params.admission,
       logger: params.logger,
       maxConcurrentStreams: this.options.maxConcurrentStreams,
       maxFramePayloadBytes: this.options.maxFramePayloadBytes,
@@ -84,7 +90,7 @@ export class NetworkTunnelService {
     this.tickets.revokePrincipal(principalId);
     for (const session of Array.from(this.activeSessions)) {
       if (session.principalId === principalId) {
-        session.close(4401, "Tunnel permission revoked");
+        session.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Tunnel permission revoked");
       }
     }
   }
@@ -93,7 +99,47 @@ export class NetworkTunnelService {
     this.tickets.revokeSession(sessionId);
     for (const session of Array.from(this.activeSessions)) {
       if (session.sessionId === sessionId) {
-        session.close(4401, "Tunnel permission revoked");
+        session.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Tunnel permission revoked");
+      }
+    }
+  }
+
+  /**
+   * A session that enrolled its device under an open policy now holds that credential, so the
+   * tickets and tunnels it opened before are revoked along with the credential.
+   */
+  bindSessionToCredential(sessionId: string, credentialId: string): void {
+    this.tickets.bindSessionToCredential(sessionId, credentialId);
+    for (const session of this.activeSessions) {
+      if (session.sessionId === sessionId) {
+        session.bindToCredential(credentialId);
+      }
+    }
+  }
+
+  /** Revokes the tickets and tunnels admitted with this device credential, whatever became of the issuing session. */
+  revokeCredential(credentialId: string): void {
+    this.revokeWhere((holder) => holder.admission?.credentialId === credentialId);
+  }
+
+  /**
+   * Revokes the tickets and tunnels admitted without a credential under an open policy, for a
+   * policy that no longer admits them. `relayOnly` limits it to those that came through the relay.
+   */
+  revokeUnprotected(options: { relayOnly: boolean; exceptSessionId?: string }): void {
+    this.revokeWhere(
+      (holder) =>
+        holder.admission?.unprotected === true &&
+        (!options.relayOnly || holder.admission.viaRelay) &&
+        (options.exceptSessionId === undefined || holder.sessionId !== options.exceptSessionId),
+    );
+  }
+
+  private revokeWhere(matches: (holder: TunnelHolder) => boolean): void {
+    this.tickets.revokeWhere(matches);
+    for (const session of Array.from(this.activeSessions)) {
+      if (matches({ sessionId: session.sessionId, admission: session.admission })) {
+        session.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Tunnel permission revoked");
       }
     }
   }

@@ -29,6 +29,49 @@ describe("pathToFileUri", () => {
   it("passes through relative paths unchanged", () => {
     expect(pathToFileUri("relative/path")).toBe("relative/path");
   });
+
+  it.each([
+    ["/tmp/My%20Report.pdf", "file:///tmp/My%2520Report.pdf"],
+    ["/tmp/issue #1?.png", "file:///tmp/issue %231%3F.png"],
+    ["C:\\Users\\me\\My%20Report.pdf", "file:///C:/Users/me/My%2520Report.pdf"],
+    ["\\\\server\\share\\100% #1.pdf", "file://server/share/100%25 %231.pdf"],
+  ])("escapes what a URI would read differently in %s", (path, uri) => {
+    expect(pathToFileUri(path)).toBe(uri);
+  });
+
+  it("does not encode an existing file URI again", () => {
+    expect(pathToFileUri("file:///tmp/My%20Report.pdf")).toBe("file:///tmp/My%20Report.pdf");
+  });
+});
+
+const RESERVED_NAMES = [
+  "My%20Report.pdf",
+  "100%25.txt",
+  "100% done.txt",
+  "issue #1.txt",
+  "why?.txt",
+  "Screenshot 2026-12-22 at 19.32.24.png",
+  "café 日本.png",
+];
+
+describe("file path round trip", () => {
+  it.each(RESERVED_NAMES)("returns a POSIX path naming %s", (name) => {
+    const path = `/tmp/${name}`;
+
+    expect(fileUriToPath(pathToFileUri(path))).toBe(path);
+  });
+
+  it.each(RESERVED_NAMES)("returns a Windows drive path naming %s", (name) => {
+    const uri = pathToFileUri(`C:\\Users\\me\\${name}`);
+
+    expect(fileUriToPath(uri)).toBe(`C:/Users/me/${name}`);
+  });
+
+  it.each(RESERVED_NAMES)("returns a UNC path naming %s", (name) => {
+    const path = `\\\\server\\share\\${name}`;
+
+    expect(fileUriToPath(pathToFileUri(path))).toBe(path);
+  });
 });
 
 describe("fileUriToPath", () => {

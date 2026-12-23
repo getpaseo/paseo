@@ -9,7 +9,8 @@ import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { getFilePanelChoice } from "@/file-panels/choice/registry";
 import { filePanelRegistration } from "@/panels/file-panel";
-import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { registerPanel } from "@/panels/panel-registry";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
@@ -28,6 +29,8 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
+import { testPane, type TestPaneInput } from "@/test/pane";
 
 void i18n;
 registerPanel(pluginPanelRegistration);
@@ -94,6 +97,18 @@ const MOUNT_TAB: WorkspaceTabDescriptor = {
   },
 };
 
+const STABLE_SETTERS_TAB: WorkspaceTabDescriptor = {
+  key: "plugin-stable-1",
+  tabId: "plugin-stable-1",
+  kind: "plugin",
+  target: {
+    kind: "plugin",
+    pluginId: PLUGIN_ID,
+    panelId: "stable-setters",
+    context: "workspace",
+  },
+};
+
 function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
   const controllers = (
     getHostRuntimeStore() as unknown as {
@@ -123,11 +138,11 @@ function createFakeClient() {
       subscribe: () => noop,
       release: async () => undefined,
     }),
-    readFile: async (_cwd: string, path: string) => ({
+    readFileConditional: async (_cwd: string, path: string) => ({
+      status: "modified" as const,
       path,
-      content: "hello from file",
-      encoding: "utf-8",
-      kind: "text",
+      bytes: new TextEncoder().encode("hello from file"),
+      kind: "text" as const,
       mime: "text/plain",
       size: 15,
       modifiedAt: "2026-12-04T00:00:00.000Z",
@@ -294,6 +309,33 @@ function buildBundle(versionLabel: string): string {
             return React.createElement(RN.Text, null, "mount-${versionLabel}");
           },
         });
+        client.addWorkspacePanel({
+          id: "stable-setters",
+          title: "Stable Setters",
+          icon: "PanelsTopLeft",
+          Component: function(props) {
+            var setTitle = props.tab.setTitle;
+            var setState = props.tab.setState;
+            var runs = React.useRef(0);
+            React.useEffect(function() {
+              runs.current += 1;
+              setTitle("Effect ran " + runs.current);
+            }, [setTitle, setState]);
+            return React.createElement(
+              RN.View,
+              null,
+              React.createElement(RN.Text, null, "count:" + String(props.tab.state) + " effects:" + runs.current),
+              React.createElement(
+                RN.Pressable,
+                {
+                  accessibilityRole: "button",
+                  onPress: function() { setState((typeof props.tab.state === "number" ? props.tab.state : 0) + 1); },
+                },
+                React.createElement(RN.Text, null, "Increment tab state")
+              )
+            );
+          },
+        });
         return function() {};
       }
     };
@@ -317,7 +359,7 @@ function installTestPlugin(client: DaemonClient, versionLabel = "v1") {
 
 function PresentationProbe({ tab }: { tab: WorkspaceTabDescriptor }) {
   return (
-    <WorkspaceTabPresentationResolver tab={tab} serverId={SERVER_ID} workspaceId={WORKSPACE_ID}>
+    <WorkspaceTabPresentationResolver tab={tab} workspace={workspaceRef(SERVER_ID, WORKSPACE_ID)}>
       {(presentation: WorkspaceTabPresentation) => (
         <View>
           <Text testID="probe-label">{presentation.label}</Text>
@@ -329,21 +371,13 @@ function PresentationProbe({ tab }: { tab: WorkspaceTabDescriptor }) {
   );
 }
 
-function makePaneContext(tab: WorkspaceTabDescriptor): PaneContextValue {
-  return {
-    serverId: SERVER_ID,
-    workspaceId: WORKSPACE_ID,
-    host: "main",
+function makePane(tab: WorkspaceTabDescriptor, overrides: Partial<TestPaneInput> = {}) {
+  return testPane({
+    workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
     tabId: tab.tabId,
     target: tab.target,
-    openTab: noop,
-    openPreferredTarget: noop,
-    closeCurrentTab: noop,
-    retargetCurrentTab: noop,
-    setCurrentTabState: noop,
-    openFileInWorkspace: noop,
-    openImportSheet: noop,
-  };
+    ...overrides,
+  });
 }
 
 describe("PluginTab.setTitle browser integration", () => {
@@ -381,18 +415,20 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("updates, trims, clears, and resets workspace panel title on unmount, reload, and removal", async () => {
     const PluginPanel = pluginPanelRegistration.component;
-    const paneContext = makePaneContext(WORKSPACE_TAB);
+    const pane = makePane(WORKSPACE_TAB);
 
     const renderHarness = (mountPanel: boolean) => {
       root.render(
         <PortalProvider>
           <PresentationProbe tab={WORKSPACE_TAB} />
           {mountPanel ? (
-            <PaneProvider value={paneContext}>
-              <PaneFocusProvider value={FOCUS_VALUE}>
-                <PluginPanel />
-              </PaneFocusProvider>
-            </PaneProvider>
+            <CoreRegistriesProvider>
+              <PaneProvider {...pane}>
+                <PaneFocusProvider value={FOCUS_VALUE}>
+                  <PluginPanel />
+                </PaneFocusProvider>
+              </PaneProvider>
+            </CoreRegistriesProvider>
           ) : null}
         </PortalProvider>,
       );
@@ -441,18 +477,48 @@ describe("PluginTab.setTitle browser integration", () => {
       .toHaveTextContent("This plugin panel is unavailable");
   });
 
+  it("labels a declined plugin panel as blocked in its tab", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+    const pane = makePane(WORKSPACE_TAB);
+    root.render(
+      <PortalProvider>
+        <PresentationProbe tab={WORKSPACE_TAB} />
+        <CoreRegistriesProvider>
+          <PaneProvider {...pane}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
+      </PortalProvider>,
+    );
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Overview");
+
+    pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
+    pluginRegistry.pruneDisallowed(SERVER_ID);
+
+    await expect
+      .element(page.getByTestId("probe-label"))
+      .toHaveTextContent("Blocked on this device");
+    await expect
+      .element(page.getByTestId("probe-tooltip"))
+      .toHaveTextContent("App code for this plugin is blocked on this device.");
+  });
+
   it("updates, resets, and clears agent panel title when agent disappears or panel unmounts", async () => {
     const PluginPanel = pluginPanelRegistration.component;
-    const paneContext = makePaneContext(AGENT_TAB);
+    const pane = makePane(AGENT_TAB);
 
     root.render(
       <PortalProvider>
         <PresentationProbe tab={AGENT_TAB} />
-        <PaneProvider value={paneContext}>
-          <PaneFocusProvider value={FOCUS_VALUE}>
-            <PluginPanel />
-          </PaneFocusProvider>
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider {...pane}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       </PortalProvider>,
     );
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Inspector");
@@ -473,7 +539,7 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("updates, resets, and clears file panel title on panel switch and unmount", async () => {
     const FilePanel = filePanelRegistration.component;
-    const paneContext = makePaneContext(FILE_TAB);
+    const pane = makePane(FILE_TAB);
 
     const testQueryClient = new QueryClient();
     const renderFile = (mountPanel: boolean) => {
@@ -482,13 +548,15 @@ describe("PluginTab.setTitle browser integration", () => {
           <PortalProvider>
             <PresentationProbe tab={FILE_TAB} />
             {mountPanel ? (
-              <PaneProvider value={paneContext}>
-                <PaneFocusProvider value={FOCUS_VALUE}>
-                  <RetainedPanelActivity active>
-                    <FilePanel />
-                  </RetainedPanelActivity>
-                </PaneFocusProvider>
-              </PaneProvider>
+              <CoreRegistriesProvider>
+                <PaneProvider {...pane}>
+                  <PaneFocusProvider value={FOCUS_VALUE}>
+                    <RetainedPanelActivity active>
+                      <FilePanel />
+                    </RetainedPanelActivity>
+                  </PaneFocusProvider>
+                </PaneProvider>
+              </CoreRegistriesProvider>
             ) : null}
           </PortalProvider>
         </QueryClientProvider>,
@@ -500,8 +568,7 @@ describe("PluginTab.setTitle browser integration", () => {
     await expect.element(page.getByTestId("probe-tooltip")).toHaveTextContent("docs/notes.txt");
     await expect.element(page.getByText("Open .txt files with")).toBeVisible();
     getFilePanelChoice({
-      serverId: SERVER_ID,
-      workspaceId: WORKSPACE_ID,
+      workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
       tabId: FILE_TAB.tabId,
     })?.dismissPicker();
 
@@ -533,8 +600,7 @@ describe("PluginTab.setTitle browser integration", () => {
     await page.getByRole("button", { name: "Set file title", exact: true }).click();
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("file Override");
     getFilePanelChoice({
-      serverId: SERVER_ID,
-      workspaceId: WORKSPACE_ID,
+      workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
       tabId: FILE_TAB.tabId,
     })?.openWith("builtin:source");
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("notes.txt");
@@ -547,16 +613,18 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("preserves title and modified set in a mount effect and resets on reload", async () => {
     const PluginPanel = pluginPanelRegistration.component;
-    const paneContext = makePaneContext(MOUNT_TAB);
+    const pane = makePane(MOUNT_TAB);
 
     root.render(
       <PortalProvider>
         <PresentationProbe tab={MOUNT_TAB} />
-        <PaneProvider value={paneContext}>
-          <PaneFocusProvider value={FOCUS_VALUE}>
-            <PluginPanel />
-          </PaneFocusProvider>
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider {...pane}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       </PortalProvider>,
     );
 
@@ -575,5 +643,46 @@ describe("PluginTab.setTitle browser integration", () => {
     await expect.element(page.getByText("mount-v3")).toBeVisible();
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Mounted v3");
     await expect.element(page.getByTestId("probe-modified")).toHaveTextContent("false");
+  });
+
+  it("keeps tab setters stable across state writes so a destructured setTitle effect runs once", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+
+    // The host hands the panel a new write function on every state change, as a host that does not
+    // stabilize its writer would.
+    function StatefulHost() {
+      const [state, setState] = React.useState<number | undefined>(undefined);
+      const pane = React.useMemo(
+        () =>
+          makePane(STABLE_SETTERS_TAB, {
+            state,
+            commands: { setCurrentTabState: (next) => setState(next as number) },
+          }),
+        [state],
+      );
+      return (
+        <PortalProvider>
+          <PresentationProbe tab={STABLE_SETTERS_TAB} />
+          <CoreRegistriesProvider>
+            <PaneProvider {...pane}>
+              <PaneFocusProvider value={FOCUS_VALUE}>
+                <PluginPanel />
+              </PaneFocusProvider>
+            </PaneProvider>
+          </CoreRegistriesProvider>
+        </PortalProvider>
+      );
+    }
+
+    root.render(<StatefulHost />);
+    await expect.element(page.getByText("count:undefined effects:1")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Effect ran 1");
+
+    await page.getByRole("button", { name: "Increment tab state", exact: true }).click();
+    await page.getByRole("button", { name: "Increment tab state", exact: true }).click();
+
+    // tab.state reaches the panel, and the effect that depends on setTitle did not run again.
+    await expect.element(page.getByText("count:2 effects:1")).toBeVisible();
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Effect ran 1");
   });
 });

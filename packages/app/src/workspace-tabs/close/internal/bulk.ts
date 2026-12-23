@@ -34,17 +34,13 @@ export const DEFAULT_BULK_CLOSE_CONFIRMATION_LABELS: BulkCloseConfirmationLabels
   agents: ({ agents }) => `This will archive ${agents} agent(s).`,
 };
 
-interface CloseWorkspaceTabWithCleanupInput {
-  tabId: string;
-  target?: WorkspaceTabDescriptor["target"];
-}
-
 interface CloseBulkWorkspaceTabsInput {
   client: Pick<DaemonClient, "closeItems"> | null;
   groups: BulkClosableTabGroups;
-  closeTab: (tabId: string, action: () => Promise<void>) => Promise<void>;
-  closeWorkspaceTabWithCleanup: (input: CloseWorkspaceTabWithCleanupInput) => void;
-  closeLayoutOnlyAgent: (agentId: string) => Promise<void>;
+  closeLayoutTabs: (
+    targets: ReadonlyArray<{ tabId: string; target: WorkspaceTabDescriptor["target"] }>,
+  ) => void;
+  archiveAgentBatch: (agentIds: readonly string[]) => void;
   logLabel: string;
   warn?: (message: string, payload: object) => void;
 }
@@ -120,69 +116,41 @@ export function buildBulkCloseConfirmationMessage(
   return labels.agents({ agents: archiveAgentTabs.length });
 }
 
-export async function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput): Promise<void> {
-  const {
-    client,
-    groups,
-    closeTab,
-    closeWorkspaceTabWithCleanup,
-    closeLayoutOnlyAgent,
-    logLabel,
-    warn,
-  } = input;
-  const hasDestructiveTabs = groups.archiveAgentTabs.length > 0 || groups.terminalTabs.length > 0;
+export function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput): void {
+  const { client, groups, closeLayoutTabs, archiveAgentBatch, logLabel, warn } = input;
+  const agentIds = groups.archiveAgentTabs.map((tab) => tab.agentId);
+  const terminalIds = groups.terminalTabs.map((tab) => tab.terminalId);
 
-  for (const { tabId, agentId } of groups.layoutOnlyAgentTabs) {
-    await closeTab(tabId, async () => {
-      try {
-        await closeLayoutOnlyAgent(agentId);
-      } catch (error) {
-        warn?.(`[workspaceTabClose] Failed to close subagent tab ${logLabel}`, { error, agentId });
-        return;
-      }
-      closeWorkspaceTabWithCleanup({
-        tabId,
-        target: { kind: "agent", agentId },
-      });
-    });
+  const targetsToClose: Array<{ tabId: string; target: WorkspaceTabDescriptor["target"] }> = [
+    ...groups.layoutOnlyAgentTabs.map(({ tabId, agentId }) => ({
+      tabId,
+      target: { kind: "agent", agentId } as const,
+    })),
+    ...groups.archiveAgentTabs.map(({ tabId, agentId }) => ({
+      tabId,
+      target: { kind: "agent", agentId } as const,
+    })),
+    ...groups.terminalTabs.map(({ tabId, terminalId }) => ({
+      tabId,
+      target: { kind: "terminal", terminalId } as const,
+    })),
+    ...groups.otherTabs,
+  ];
+
+  // Remove all tabs in one atomic layout commit before dispatching background lifecycle RPCs.
+  closeLayoutTabs(targetsToClose);
+
+  if (agentIds.length > 0) {
+    archiveAgentBatch(agentIds);
   }
 
-  if (hasDestructiveTabs && client) {
-    void client
-      .closeItems({
-        agentIds: groups.archiveAgentTabs.map((tab) => tab.agentId),
-        terminalIds: groups.terminalTabs.map((tab) => tab.terminalId),
-      })
-      .catch((error) => {
-        warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, { error });
-      });
-  } else if (hasDestructiveTabs) {
+  if (terminalIds.length > 0 && client) {
+    void client.closeItems({ agentIds: [], terminalIds }).catch((error) => {
+      warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, { error });
+    });
+  } else if (terminalIds.length > 0) {
     warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
       error: new Error(i18n.t("common.errors.daemonClientUnavailable")),
     });
   }
-
-  await Promise.all([
-    ...groups.archiveAgentTabs.map(({ tabId, agentId }) =>
-      closeTab(tabId, async () => {
-        closeWorkspaceTabWithCleanup({
-          tabId,
-          target: { kind: "agent", agentId },
-        });
-      }),
-    ),
-    ...groups.terminalTabs.map(({ tabId, terminalId }) =>
-      closeTab(tabId, async () => {
-        closeWorkspaceTabWithCleanup({
-          tabId,
-          target: { kind: "terminal", terminalId },
-        });
-      }),
-    ),
-    ...groups.otherTabs.map(({ tabId, target }) =>
-      closeTab(tabId, async () => {
-        closeWorkspaceTabWithCleanup({ tabId, target });
-      }),
-    ),
-  ]);
 }

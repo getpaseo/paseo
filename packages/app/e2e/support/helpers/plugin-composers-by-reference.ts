@@ -3,14 +3,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
-import { attachComposerTestImage, openImageLightbox } from "./composer";
+import {
+  attachComposerTestImage,
+  exposeComposerToPage,
+  expectComposerText,
+  openImageLightbox,
+} from "./composer";
 import {
   contextWindowDetails,
   pressContextWindowMeter,
   seedAgentWithContextWindow,
 } from "./context-window";
 import { gotoWorkspace } from "./launcher";
-import { openCommandCenter } from "./command-center";
+import { runCommand } from "./command-center";
 import { openAgentRoute, seedMockAgentWorkspace } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient, openGlobalNewWorkspaceComposer } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
@@ -51,13 +56,6 @@ async function createMockAgent(workspace: Workspace, title: string) {
     model: "ten-second-stream",
     modeId: "load-test",
   });
-}
-
-async function runCommand(page: Page, title: string) {
-  const panel = await openCommandCenter(page);
-  await panel.getByTestId("command-center-input").fill(title);
-  await panel.getByRole("button", { name: title, exact: true }).click();
-  await expect(panel).not.toBeVisible();
 }
 
 export async function withComposerToolsExample(
@@ -105,8 +103,11 @@ export async function withComposerToolsExample(
         test.step(`type "${text}" and put the cursor after ${cursorAfter} characters`, async () => {
           const input = prompt(page);
           await input.fill(text);
-          await input.press("Home");
-          for (let index = 0; index < cursorAfter; index += 1) await input.press("ArrowRight");
+          // Steps back from the end: an editor may keep its caret over a move to the start that
+          // comes right after focus, which it reads as the browser resetting the caret.
+          for (let index = text.length; index > cursorAfter; index -= 1) {
+            await input.press("ArrowLeft");
+          }
         }),
       insertChecklistFromPanel: () =>
         test.step("press the panel's button", () =>
@@ -114,7 +115,7 @@ export async function withComposerToolsExample(
             .getByRole("button", { name: "Insert checklist into the focused agent", exact: true })
             .click()),
       expectComposerText: (text) =>
-        test.step("the composer holds the text", () => expect(prompt(page)).toHaveValue(text)),
+        test.step("the composer holds the text", () => expectComposerText(page, text)),
       markForReviewFromCommandCenter: () =>
         test.step("run the Command Center item", () =>
           runCommand(page, "Composer controls: mark for review")),
@@ -155,7 +156,7 @@ export async function withComposerToolsExample(
         test.step("the sheet is closed and the cursor is in the composer", async () => {
           await expectNoSheetOpen(page);
           const input = prompt(page).filter({ visible: true });
-          await expect(input).toHaveValue(text);
+          await expectComposerText(input, text);
           await expect(input).toBeFocused();
         }),
     });
@@ -237,7 +238,7 @@ export async function withPluginWritingToAnotherWorkspace(
           await expect(targetTab().first()).toBeVisible({ timeout: 30_000 });
         }),
       expectComposerText: (text) =>
-        test.step("its composer holds the text", () => expect(prompt(page)).toHaveValue(text)),
+        test.step("its composer holds the text", () => expectComposerText(page, text)),
     });
   } finally {
     await client.removePlugin("composer-ref");
@@ -422,7 +423,7 @@ export default function contribute(client) {
           expect(prompt(page)).toBeFocused({ timeout: 30_000 })),
       typeAtCursor: (text) => test.step(`type "${text}"`, () => page.keyboard.type(text)),
       expectComposerText: (text) =>
-        test.step("the composer holds the text", () => expect(prompt(page)).toHaveValue(text)),
+        test.step("the composer holds the text", () => expectComposerText(page, text)),
     });
   } finally {
     await client.removePlugin("composer-focus");
@@ -530,16 +531,18 @@ export default function contribute(client) {
         }),
       expectOverlappingFocusesKeepTheLatestSelection: () =>
         test.step("two overlapping focus() calls leave the later selection", async () => {
+          await exposeComposerToPage(page);
+          // Read in the same task the promises settle in, so a selection applied a frame later
+          // fails the check.
           const selection = await page.evaluate(async () => {
             const composer = (globalThis as HeldComposerGlobal).heldComposer!;
             await Promise.all([
               composer.focus({ selection: { start: 0, end: 1 } }),
               composer.focus({ selection: { start: 2, end: 4 } }),
             ]);
-            const input = document.activeElement as HTMLTextAreaElement;
-            return [input.selectionStart, input.selectionEnd];
+            return window.__readComposerSelection?.(document.activeElement) ?? null;
           });
-          expect(selection).toEqual([2, 4]);
+          expect(selection).toEqual({ start: 2, end: 4 });
         }),
       expectHeldComposerReadyToType: () =>
         test.step("nothing covers the composer and the cursor is in it", async () => {
@@ -764,5 +767,110 @@ export async function withPluginFocusingAnAgentWithContextUsage(
   } finally {
     await plugin.remove();
     await agent.cleanup();
+  }
+}
+
+export async function withPluginSettingsFromComposer(
+  page: Page,
+  viewport: typeof WIDE,
+  run: (flow: {
+    openModelSheet(): Promise<void>;
+    openPluginDialog(): Promise<void>;
+    openSettingsFromPlugin(): Promise<void>;
+    changeSetting(): Promise<void>;
+    returnToChat(): Promise<void>;
+  }) => Promise<void>,
+) {
+  const workspace = await seedWorkspace({ repoPrefix: "composer-settings-" });
+  const agent = await createMockAgent(workspace, "Composer settings agent");
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-composer-settings-"));
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id: "composer-settings", requirements: pluginRequirements }),
+  );
+  await writeFile(
+    path.join(directory, "index.client.tsx"),
+    `import { useState } from "react";
+import { Pressable, Text } from "react-native";
+import { Action, Modal } from "@getpaseo/plugin/client/ui";
+
+function Button({ title, onPress }) {
+  return <Pressable accessibilityRole="button" onPress={onPress}><Text>{title}</Text></Pressable>;
+}
+
+export default function contribute(client) {
+  client.addSettingsScreen({
+    id: "preferences",
+    title: "Composer preferences",
+    icon: "SlidersHorizontal",
+    Component() {
+      const [saved, setSaved] = useState(false);
+      return <Button title={saved ? "Preference saved" : "Save preference"} onPress={() => setSaved(true)} />;
+    },
+  });
+  client.addComposerItem({
+    id: "preferences",
+    Component() {
+      const [open, setOpen] = useState(false);
+      return <>
+        <Action title="Composer preferences" icon="ListChecks" onPress={() => setOpen(true)} />
+        <Modal title="Composer preferences" open={open} onOpenChange={setOpen}>
+          <Modal.Content>
+            <Button title="Open plugin settings" onPress={() => {
+              setOpen(false);
+              client.openSettings("preferences");
+            }} />
+          </Modal.Content>
+        </Modal>
+      </>;
+    },
+  });
+  return () => {};
+}`,
+  );
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const previous = await client.getDaemonConfig();
+  const settingsButton = page.getByRole("button", { name: "Open plugin settings", exact: true });
+  try {
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(directory);
+    await page.setViewportSize(viewport);
+    await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["composer-settings"]);
+    await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
+    await run({
+      openModelSheet: () =>
+        test.step("open Agent settings from the model button", () =>
+          page.getByRole("button", { name: /^Select model/ }).click()),
+      openPluginDialog: () =>
+        test.step("open the composer plugin's preferences dialog", async () => {
+          await page.getByRole("button", { name: "Composer preferences", exact: true }).click();
+          await expect(settingsButton).toBeVisible();
+        }),
+      openSettingsFromPlugin: () =>
+        test.step("navigate to Settings from the plugin dialog", () => settingsButton.click()),
+      changeSetting: () =>
+        test.step("save a preference in Settings", async () => {
+          await page
+            .getByRole("button", { name: "Save preference", exact: true })
+            .click({ timeout: 10_000 });
+          await expect(
+            page.getByRole("button", { name: "Preference saved", exact: true }),
+          ).toBeVisible();
+        }),
+      returnToChat: () =>
+        test.step("return to chat with the dialog and model sheet closed", async () => {
+          await page.goBack();
+          await expect(prompt(page)).toBeVisible();
+          await expect(settingsButton).toBeHidden();
+          await expect(page.getByText("Agent settings", { exact: true })).toBeHidden();
+        }),
+    });
+  } finally {
+    await client.removePlugin("composer-settings");
+    await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
+    await client.close();
+    await rm(directory, { recursive: true, force: true });
+    await workspace.cleanup();
   }
 }

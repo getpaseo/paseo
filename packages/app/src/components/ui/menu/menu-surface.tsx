@@ -1,5 +1,7 @@
+import { ActionCover } from "@/actions";
 import {
   createContext,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -29,7 +31,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
 } from "react-native-reanimated";
-import { ChevronLeft } from "lucide-react-native";
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import {
@@ -49,7 +51,7 @@ import {
   SheetHandle,
 } from "@/components/adaptive-modal-sheet";
 import { SPACING, type Theme } from "@/styles/theme";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import { RetainedPanelActiveContext } from "@/components/retained-panel";
 import { useMenuContext, MenuContextProvider } from "./menu-context";
 import { MenuPage } from "./menu-item";
 import { currentPageId, isSubPageOpen } from "./menu-navigation";
@@ -61,7 +63,7 @@ import {
   resolveSheetCanvasStaticContentHeight,
 } from "./menu-sheet-layout";
 import type { Alignment, Placement } from "../anchor";
-import type { KeyboardFocusScope } from "@/keyboard/actions";
+import type { KeyboardFocusScope } from "@/keyboard";
 
 const ThemedChevronLeft = withUnistyles(ChevronLeft);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -163,7 +165,22 @@ export interface MenuSurfaceProps {
  */
 export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   const { presentation, open, setOpen, path, prunePages } = useMenuContext("MenuSurface");
-  const active = useRetainedPanelActive();
+  const isSheet = presentation === "sheet";
+  const [sheetMounted, setSheetMounted] = useState(isSheet && open);
+  // Keep listening through dismissal. A closed sheet has no portal to remove.
+  const active = !isSheet || open || sheetMounted ? use(RetainedPanelActiveContext) : true;
+
+  if (active && isSheet && open && !sheetMounted) {
+    setSheetMounted(true);
+  }
+  if ((!active || !isSheet) && sheetMounted) {
+    setSheetMounted(false);
+  }
+
+  const handleSheetDismissed = useCallback(() => {
+    setSheetMounted(false);
+  }, []);
+
   // An open page whose definition went away (its row was removed) falls back to its parent, so
   // neither a render nor a later Back walks a path to a page that no longer exists.
   const { pages } = props;
@@ -180,8 +197,10 @@ export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   // Portals escape the hidden panel. Remove the surface in its inactive commit,
   // before freezing can suspend an async menu action's closing update.
   if (!active) return null;
-  if (presentation === "sheet") {
-    return <MenuSheetSurface {...props} />;
+  if (isSheet) {
+    return sheetMounted || open ? (
+      <MenuSheetSurface {...props} onDismiss={handleSheetDismissed} />
+    ) : null;
   }
   return <MenuPopoverSurface {...props} />;
 }
@@ -193,7 +212,7 @@ function useSubAnchors(): {
   const anchors = useRef(new Map<string, React.RefObject<View | null>>());
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { openSub, closeSub } = useMenuContext("MenuSurface");
+  const { open, openSub, closeSub } = useMenuContext("MenuSurface");
 
   const clearTimers = useCallback(() => {
     if (openTimer.current) clearTimeout(openTimer.current);
@@ -203,6 +222,11 @@ function useSubAnchors(): {
   }, []);
 
   useEffect(() => clearTimers, [clearTimers]);
+  // A hover timer still pending when the menu closes would open its page on the closed menu, and
+  // the next open would draw that flyout before its row exists to anchor it.
+  useEffect(() => {
+    if (!open) clearTimers();
+  }, [open, clearTimers]);
 
   const registerSubAnchor = useCallback((id: string, ref: React.RefObject<View | null>) => {
     anchors.current.set(id, ref);
@@ -411,7 +435,8 @@ function MenuSheetSurface({
   scrollable,
   testID,
   keyboardFocusScope,
-}: MenuSurfaceProps): ReactElement | null {
+  onDismiss,
+}: MenuSurfaceProps & { onDismiss: () => void }): ReactElement | null {
   const { height: windowHeight } = useWindowDimensions();
   const menu = useMenuContext("MenuSurface");
   const { value: surfaceValue } = useSubAnchors();
@@ -428,6 +453,10 @@ function MenuSheetSurface({
     // Android Back steps back through the pages before it closes the sheet.
     onBack: menu.goBack,
   });
+  const handleDismiss = useCallback(() => {
+    handleSheetDismiss();
+    onDismiss();
+  }, [handleSheetDismiss, onDismiss]);
 
   const openPageId = currentPageId(menu.path);
   const openPage = openPageId ? pages.find((page) => page.id === openPageId) : null;
@@ -447,7 +476,9 @@ function MenuSheetSurface({
   const contextBridge = useCallback<ContextBridge>(
     (content) => (
       <MenuContextProvider value={menu}>
-        <MenuSurfaceContext.Provider value={surfaceValue}>{content}</MenuSurfaceContext.Provider>
+        <MenuSurfaceContext.Provider value={surfaceValue}>
+          <ActionCover name="paseo/menu">{content}</ActionCover>
+        </MenuSurfaceContext.Provider>
       </MenuContextProvider>
     ),
     [menu, surfaceValue],
@@ -506,7 +537,7 @@ function MenuSheetSurface({
       enableContentPanningGesture={!fillPage}
       maxDynamicContentSize={maxDynamicContentSize}
       onChange={handleSheetChange}
-      onDismiss={handleSheetDismiss}
+      onDismiss={handleDismiss}
       backdropOpacity={0.45}
       enablePanDownToClose
       // `interactive` rather than `extend`, which is what every other sheet in the app uses.

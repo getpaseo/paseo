@@ -193,7 +193,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         });
         clients.push(setup);
         await setup.connect();
-        return setup.createAgent({ provider: "claude", cwd: daemon.staticDir });
+        return setup.createAgent({ provider: "claude", cwd: daemon.workDir });
       })();
 
       const slice = sourceFixture(60_000);
@@ -322,7 +322,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         reconnect: { enabled: false },
       });
       await setup.connect();
-      const agent = await setup.createAgent({ provider: "claude", cwd: daemon.staticDir });
+      const agent = await setup.createAgent({ provider: "claude", cwd: daemon.workDir });
       await setup.close();
 
       const attempts = 20;
@@ -347,11 +347,17 @@ describe("FrameTransport deflate-raw E2E", () => {
               (send as (...args: unknown[]) => void)(data, ...rest);
               if (!connected) return;
               // Process exit, app kill, or a dropped TCP connection right after the write.
+              const raw = (socket as unknown as { _socket: Socket })._socket;
               if (dropWithError) {
-                const raw = (socket as unknown as { _socket: Socket })._socket;
                 raw.write(Buffer.from([0xf1, 0x80, 0, 0, 0, 0]));
-              } else socket.terminate();
-              requestWritten();
+                requestWritten();
+                return;
+              }
+              // End with a FIN and no close frame, then wait for the daemon's FIN. A reset
+              // (terminate() with unread incoming data) makes Windows discard bytes the daemon
+              // has not read yet, so the request would never reach it.
+              raw.once("close", requestWritten);
+              raw.end();
             }) as WebSocket["send"];
             return socket;
           },
@@ -373,11 +379,13 @@ describe("FrameTransport deflate-raw E2E", () => {
         Object.keys(daemon.daemon.agentManager.getAgent(agent.id)?.labels ?? {}).filter((key) =>
           key.startsWith("attempt-"),
         ).length;
-      await expect.poll(appliedAttempts, { timeout: 10_000 }).toBe(attempts);
+      // Half the requests decode 300 KB on the threadpool; a loaded Windows runner had 19 of 20
+      // applied after 10 s and 6 of 20 on another run.
+      await expect.poll(appliedAttempts, { timeout: 30_000 }).toBe(attempts);
     } finally {
       await daemon.close();
     }
-  }, 60_000);
+  }, 90_000);
 
   test("daemon rejects a decompression bomb with close code 1002 while staying healthy for other clients", async () => {
     const daemon = await createTestPaseoDaemon();
@@ -493,14 +501,15 @@ describe("FrameTransport deflate-raw E2E", () => {
     });
     try {
       await client.connect();
-      await expect.poll(() => closeCodes[0], { timeout: 10_000 }).toBe(4003);
+      // The client inflates ~100 MiB before it hits the limit; a loaded Windows runner took 10.8 s.
+      await expect.poll(() => closeCodes[0], { timeout: 25_000 }).toBe(4003);
       expect(advertised).toEqual([[FRAME_CODEC_DEFLATE_RAW]]);
       expect(hostnames).toContain(validHostname);
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
-  }, 30_000);
+  }, 45_000);
 
   (shouldRunRelayE2e ? test : test.skip)(
     "measures real wire bytes and latency over local E2EE relay (ProtectedChannel Noise_NK) on Paseo-shaped workloads",
@@ -591,7 +600,7 @@ describe("FrameTransport deflate-raw E2E", () => {
           .map((line, i) => `${diffMarker(i)}${line}`)
           .join("\n");
         const largeFileContent = sourceFixture(311_000, 7);
-        await writeFile(path.join(daemon.staticDir, "large-file.ts"), largeFileContent, "utf8");
+        await writeFile(path.join(daemon.workDir, "large-file.ts"), largeFileContent, "utf8");
         const base64Image = randomBytes(150 * 1024).toString("base64");
         const randomUploadBytes = new Uint8Array(randomBytes(200 * 1024));
 
@@ -603,7 +612,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         await seedClient.connect();
         const timelineAgent = await seedClient.createAgent({
           provider: "claude",
-          cwd: daemon.staticDir,
+          cwd: daemon.workDir,
         });
         let expectedTimelineChars = 0;
         for (let i = 0; i < timelineTexts.length; i++) {
@@ -615,7 +624,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         }
         const diffAgent = await seedClient.createAgent({
           provider: "claude",
-          cwd: daemon.staticDir,
+          cwd: daemon.workDir,
         });
         await daemon.daemon.agentManager.appendTimelineItem(diffAgent.id, {
           type: "assistant_message",
@@ -664,6 +673,11 @@ describe("FrameTransport deflate-raw E2E", () => {
           await client.connect();
           try {
             await client.ping();
+            // The send acknowledgment can arrive before the foreground turn ends.
+            const promptAgent = await client.createAgent({
+              provider: "claude",
+              cwd: daemon.workDir,
+            });
             const measure = async (name: string, fn: () => Promise<void>): Promise<Measurement> => {
               metered.stats.reset();
               const cpu0 = process.cpuUsage();
@@ -698,13 +712,13 @@ describe("FrameTransport deflate-raw E2E", () => {
             );
             rows.push(
               await measure("File read (311 KB source file via binary stream)", async () => {
-                const res = await client.readFile(daemon.staticDir, "large-file.ts");
+                const res = await client.readFile(daemon.workDir, "large-file.ts");
                 expect(res.bytes.byteLength).toBe(Buffer.byteLength(largeFileContent, "utf8"));
               }),
             );
             rows.push(
               await measure("Base64 PNG in JSON prompt (150 KB raw)", async () => {
-                await client.sendMessage(timelineAgent.id, "Inspect screenshot", {
+                await client.sendMessage(promptAgent.id, "Inspect screenshot", {
                   images: [{ data: base64Image, mimeType: "image/png" }],
                 });
               }),
@@ -795,14 +809,14 @@ describe("FrameTransport deflate-raw E2E", () => {
       await seedTarget.connect();
       const targetAgent = await seedTarget.createAgent({
         provider: "claude",
-        cwd: targetDaemon.staticDir,
+        cwd: targetDaemon.workDir,
       });
       const largeText = sourceFixture(48_000);
       await targetDaemon.daemon.agentManager.appendTimelineItem(targetAgent.id, {
         type: "assistant_message",
         text: largeText,
       });
-      await writeFile(path.join(targetDaemon.staticDir, "routed-sample.ts"), largeText, "utf8");
+      await writeFile(path.join(targetDaemon.workDir, "routed-sample.ts"), largeText, "utf8");
 
       // Register target daemon on origin daemon and wait for the host link to come online.
       // The origin session is loopback, so it carries routed frames without compressing them.
@@ -874,7 +888,7 @@ describe("FrameTransport deflate-raw E2E", () => {
         ),
       ).toBe(true);
 
-      const file = await routedClient.readFile(targetDaemon.staticDir, "routed-sample.ts");
+      const file = await routedClient.readFile(targetDaemon.workDir, "routed-sample.ts");
       expect(new TextDecoder().decode(file.bytes)).toBe(largeText);
 
       // Confirm real inner 0x31 ENCODED frames traversed the routed host channel and saved > 65%
