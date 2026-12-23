@@ -185,7 +185,7 @@ export function useProviderSettingsWriter(
   serverId: string,
   providerId: string,
 ): ProviderSettingsWriter {
-  const { t } = useTranslation();
+  const { i18n } = useTranslation();
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
   return useMemo(
@@ -195,8 +195,8 @@ export function useProviderSettingsWriter(
         providerId,
         queryClient,
         client,
-        unavailableMessage: t("workspace.terminal.hostDisconnected"),
+        unavailableMessage: () => i18n.t("workspace.terminal.hostDisconnected"),
       }),
-    [client, providerId, queryClient, serverId, t],
+    [client, providerId, queryClient, serverId, i18n],
   );
 }

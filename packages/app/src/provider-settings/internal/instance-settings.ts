@@ -39,7 +39,7 @@ export interface ProviderSettingsWriterDeps {
   queryClient: QueryClient;
   client: Pick<DaemonClient, "patchDaemonConfig" | "setProviderInstanceSecrets"> | null;
   /** Said when there is no host to write to, or its config has not loaded. */
-  unavailableMessage: string;
+  unavailableMessage: () => string;
 }
 
 export function createProviderSettingsWriter({
@@ -64,7 +64,7 @@ export function createProviderSettingsWriter({
             daemonConfigQueryKey(serverId),
           );
           // Without the stored record, the write would erase every other setting.
-          if (!client || !config) throw new Error(unavailableMessage);
+          if (!client || !config) throw new Error(unavailableMessage());
           const { [key]: _previous, ...others } =
             config.providers?.[providerId]?.instanceSettings ?? {};
           const instanceSettings = value === undefined ? others : { ...others, [key]: value };
@@ -79,7 +79,7 @@ export function createProviderSettingsWriter({
       return write.mutate();
     },
     async saveSecret(key, value) {
-      if (!client) throw new Error(unavailableMessage);
+      if (!client) throw new Error(unavailableMessage());
       const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
       if (error) throw new Error(error);
     },

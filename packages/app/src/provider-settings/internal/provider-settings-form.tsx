@@ -17,39 +17,71 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { DraftTextRow } from "./draft-text-row";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 
-import { DirectorySetting, previewValues, type useDirectoryEdits } from "./directory-setting";
-export function ProviderSettingsForm({
-  settings,
-  directories,
-  stored = {},
-  writer,
-}: {
-  settings: Omit<ProviderInstanceSettingsSnapshot, "values">;
-  stored?: Record<string, unknown>;
-  directories: ReturnType<typeof useDirectoryEdits>;
-  writer: ProviderSettingsWriter;
-}) {
-  const { t } = useTranslation();
-  const { fields, secretStatus } = settings;
+import { DirectorySetting, directoryView, type DirectoryEdit } from "./directory-setting";
+// Keep pending writes in the same render that reads accepted daemon config.
+export function useSettingsForm(
+  writer: ProviderSettingsWriter,
+  settings: Omit<ProviderInstanceSettingsSnapshot, "values">,
+  stored: Record<string, unknown> = {},
+) {
+  const [session, setSession] = useState<{
+    writer: ProviderSettingsWriter;
+    key: number;
+    edits: Record<string, DirectoryEdit>;
+  }>({ writer, key: 0, edits: {} });
+  if (session.writer !== writer) setSession({ writer, key: session.key + 1, edits: {} });
+  const { fields } = settings;
   const values = Object.fromEntries(
     fields
       .filter((field) => field.type !== "secret" && Object.hasOwn(stored, field.key))
       .map(({ key }) => [key, stored[key]]),
   );
-  const shown = visibleProviderConfigFields(fields, previewValues(values, directories));
-  const effective = effectiveProviderSettings(fields, values);
+  const preview = { ...values };
+  const directories = new Map<string, ReturnType<typeof directoryView>>();
+  for (const field of fields) {
+    if (field.type !== "directory") continue;
+    const key = field.key;
+    const view = directoryView(
+      values[key],
+      session.edits[key],
+      (change) => {
+        setSession((current) =>
+          current.key !== session.key
+            ? current
+            : { ...current, edits: { ...current.edits, [key]: change(current.edits[key] ?? {}) } },
+        );
+      },
+      writer,
+      key,
+    );
+    directories.set(key, view);
+    preview[key] = view.shown;
+  }
+  return {
+    sessionKey: session.key,
+    settings,
+    writer,
+    directories,
+    shown: visibleProviderConfigFields(fields, preview),
+    effective: effectiveProviderSettings(fields, values),
+  };
+}
+
+export function ProviderSettingsForm({ form }: { form: ReturnType<typeof useSettingsForm> }) {
+  const { t } = useTranslation();
+  const { settings, writer, directories, shown, effective } = form;
+  const { secretStatus } = settings;
   if (shown.length === 0) return null;
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
-      <SettingsCard key={directories.epoch} testID="provider-settings-form">
+      <SettingsCard key={form.sessionKey} testID="provider-settings-form">
         {shown.map((field) =>
           field.type === "directory" ? (
             <DirectorySetting
               key={field.key}
               field={field}
-              value={values[field.key]}
+              view={directories.get(field.key)!}
               path={settings.managedDirPath}
-              directories={directories}
             />
           ) : (
             <SettingField

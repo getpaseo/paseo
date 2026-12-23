@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
 
 describe("text draft", () => {
+  it("follows remote changes after undo at rest", () => {
+    const undone = typeText(typeText(openTextDraft("/old"), "/temp"), "/old");
+    expect(followHostValue(undone, "/remote").text).toBe("/remote");
+  });
   it("keeps the previous path retyped during save", () => {
     expect(
-      followHostValue(typeText(typeText(openTextDraft("/old"), "/new"), "/old"), "/new").text,
+      followHostValue(typeText(typeText(openTextDraft("/old"), "/new"), "/old", true), "/new").text,
     ).toBe("/old");
   });
   it("follows the host while the user has not edited", () => {

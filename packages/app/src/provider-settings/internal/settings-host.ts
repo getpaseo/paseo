@@ -47,7 +47,7 @@ export function hostWith(stored: Stored) {
       providerId: "claude-work",
       queryClient,
       client,
-      unavailableMessage: "Host disconnected",
+      unavailableMessage: () => "Host disconnected",
     });
   return { config, queryClient, key, sent, answers, secrets, writer };
 }

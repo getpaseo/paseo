@@ -12,8 +12,8 @@ export function openTextDraft(hostValue: string): TextDraft {
   return { hostValue, text: hostValue, revision: 0, edited: false };
 }
 
-export function typeText(draft: TextDraft, text: string): TextDraft {
-  return { ...draft, text, edited: true };
+export function typeText(draft: TextDraft, text: string, saving = false): TextDraft {
+  return { ...draft, text, edited: saving || text.trim() !== draft.hostValue };
 }
 
 /** A new host value replaces the input's text unless the user has an edit of their own in it. */

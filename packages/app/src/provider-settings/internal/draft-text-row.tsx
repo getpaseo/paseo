@@ -6,7 +6,13 @@ import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { toErrorMessage } from "@/utils/error-messages";
-import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
+import {
+  type TextDraft,
+  finishSecretSave,
+  followHostValue,
+  openTextDraft,
+  typeText,
+} from "./text-draft";
 
 interface DraftTextRowProps {
   children?: ReactNode;
@@ -30,7 +36,15 @@ interface DraftTextRowProps {
  * A text setting that is written when the user saves it, not as they type. It follows the host's
  * value whenever that changes, and keeps the draft with the reason when a write fails.
  */
-export function DraftTextRow({
+export function DraftTextRow(props: DraftTextRowProps) {
+  const [draft, setDraft] = useState(() => openTextDraft(props.value));
+  if (draft.hostValue !== props.value) setDraft(followHostValue(draft, props.value));
+  return <DraftTextEditor {...props} draft={draft} setDraft={setDraft} />;
+}
+
+export function DraftTextEditor({
+  draft,
+  setDraft,
   children,
   error: rowError,
   label,
@@ -43,13 +57,19 @@ export function DraftTextRow({
   onSave,
   clear,
   testID,
-}: DraftTextRowProps) {
+}: DraftTextRowProps & {
+  draft: TextDraft;
+  setDraft: (change: (current: TextDraft) => TextDraft) => void;
+}) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState(() => openTextDraft(value));
+
   const [busy, setBusy] = useState<"save" | "clear" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (draft.hostValue !== value) setDraft(followHostValue(draft, value));
-  const type = useCallback((text: string) => setDraft((current) => typeText(current, text)), []);
+
+  const type = useCallback(
+    (text: string) => setDraft((current) => typeText(current, text, busy === "save")),
+    [busy, setDraft],
+  );
   const next = draft.text.trim();
   const changed = secret ? next !== "" : next !== value;
   const canSave = changed && !(required && next === "") && busy === null;
@@ -67,7 +87,7 @@ export function DraftTextRow({
       await onSave(next);
       if (secret) setDraft((current) => finishSecretSave(current, next));
     });
-  }, [canSave, next, onSave, secret, write]);
+  }, [canSave, next, onSave, secret, write, setDraft]);
   const clearRun = clear?.run;
   const clearValue = useCallback(() => {
     if (clearRun) write("clear", clearRun);

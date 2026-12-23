@@ -1,6 +1,6 @@
-import { useDirectoryEdits } from "./directory-setting";
+import { act } from "react";
 import { hostWith } from "./settings-host";
-import { useQuery, QueryClientProvider } from "@tanstack/react-query";
+import { useQuery, QueryClientProvider, skipToken } from "@tanstack/react-query";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
@@ -9,7 +9,7 @@ import type {
   ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
-import { ProviderSettingsForm } from "./provider-settings-form";
+import { ProviderSettingsForm, useSettingsForm } from "./provider-settings-form";
 import { renderInHost } from "./render-in-host";
 
 const FIELDS: ProviderConfigField[] = [
@@ -65,15 +65,8 @@ function Form({
   writer: ProviderSettingsWriter;
   stored?: Record<string, unknown>;
 }) {
-  const directories = useDirectoryEdits(writer);
-  return (
-    <ProviderSettingsForm
-      settings={settings}
-      stored={stored}
-      writer={writer}
-      directories={directories}
-    />
-  );
+  const form = useSettingsForm(writer, settings, stored);
+  return <ProviderSettingsForm form={form} />;
 }
 function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
   const recording = recordingWriter();
@@ -198,6 +191,12 @@ function connected(initial: Record<string, unknown> = {}) {
       { type: "directory", label: "Folder", key: "dir" },
       {
         type: "text",
+        key: "work",
+        label: "Work only",
+        visibleWhen: { key: "dir", equals: { mode: "custom", path: "/new" } },
+      },
+      {
+        type: "text",
         key: "extra",
         label: "Managed only",
         visibleWhen: { key: "dir", equals: managed },
@@ -206,16 +205,13 @@ function connected(initial: Record<string, unknown> = {}) {
     managedDirPath: "/managed",
   });
   function Connected({ writer }: { writer: ProviderSettingsWriter }) {
-    const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, enabled: false });
-    const directories = useDirectoryEdits(writer);
-    return (
-      <ProviderSettingsForm
-        directories={directories}
-        writer={writer}
-        settings={settings}
-        stored={data?.providers?.["claude-work"]?.instanceSettings}
-      />
+    const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, queryFn: skipToken });
+    const form = useSettingsForm(
+      writer,
+      settings,
+      data?.providers?.["claude-work"]?.instanceSettings,
     );
+    return <ProviderSettingsForm form={form} />;
   }
   const tree = () => (
     <QueryClientProvider client={host.queryClient}>
@@ -241,6 +237,7 @@ describe("config-backed settings", () => {
     const save = button("Save Folder");
     await expect.element(save).toBeDisabled();
     await textbox("Folder").fill(" /new ");
+    await expect.element(textbox("Work only")).toBeVisible();
     expect(host.sent).toEqual([]);
     await save.click();
     await host.answer("invalid path");
@@ -249,6 +246,7 @@ describe("config-backed settings", () => {
     await save.click();
     await host.answer();
     await expect.element(textbox("Folder")).toHaveValue("/new");
+    await expect.element(textbox("Work only")).toBeVisible();
     await expect.element(save).toBeDisabled();
   });
   it("queues the final Managed after a pending reset and Custom preview", async () => {
@@ -299,7 +297,9 @@ describe("config-backed settings", () => {
     await button("Managed").click();
     host.reconnect();
     await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
-    await host.answer("old connection");
+    await act(async () => {
+      await host.answer("old connection");
+    });
     await expect.poll(() => host.queryClient.isMutating()).toBe(0);
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   });
