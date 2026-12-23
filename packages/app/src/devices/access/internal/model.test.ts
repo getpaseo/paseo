@@ -519,7 +519,10 @@ describe("pending invitations", () => {
       }),
     });
     expect(model.yourAccount.pendingInvitations.map((entry) => entry.id)).toEqual(["mine"]);
-    expect(model.sharedInvitations.map((entry) => entry.id)).toEqual(["newcomer", "sams"]);
+    expect(model.sharedInvitations.map((entry) => [entry.id, entry.label])).toEqual([
+      ["newcomer", "Jordan"],
+      ["sams", "sam"],
+    ]);
   });
 
   it("names an invite to your own account by that account and its role", () => {

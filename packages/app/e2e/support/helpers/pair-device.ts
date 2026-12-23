@@ -642,8 +642,9 @@ export async function expectOwnPendingInvite(page: Page): Promise<void> {
 
 export async function revokeOwnPendingInvite(page: Page): Promise<void> {
   const invitation = pendingInvitesIn(page, "devices-your-account-card");
-  page.once("dialog", (dialog) => void dialog.accept());
+  const question = answerNextDialog(page, "accept");
   await invitation.getByRole("button", { name: "Revoke", exact: true }).click();
+  expect(await question).toContain("Revoke invite for Owner?");
   await expect(invitation).toHaveCount(0);
 }
 

@@ -139,19 +139,16 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     return null;
   }
   const context = { ...input, access: input.access };
-  const yourAccount = buildYourAccount(context);
-  if (!canManageAccess(input.serverPermissions)) {
-    return { mode: "collaborator", yourAccount };
-  }
   const { policy, currentAccount, accounts } = context.access;
+  const account = buildYourAccount(context);
   const sharedAccounts = accounts
     .filter((entry) => entry.id !== currentAccount.id && !entry.service)
     .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
-  const sharedInvitations = buildPendingInvitations(
-    context,
-    (context.access.invitations ?? []).filter((invitation) => !isForYou(invitation, context)),
-    sharedAccounts,
-  );
+  const invitations = buildPendingInvitations(context, [account, ...sharedAccounts]);
+  const yourAccount: YourAccountView = { ...account, pendingInvitations: invitations.yours };
+  if (!canManageAccess(input.serverPermissions)) {
+    return { mode: "collaborator", yourAccount };
+  }
   if (policy.mode === "open") {
     const impact = buildAccessImpact(input.clients);
     const cards = [yourAccount, ...sharedAccounts];
@@ -167,7 +164,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
           ? yourAccount
           : null,
       sharedAccounts,
-      sharedInvitations,
+      sharedInvitations: invitations.shared,
       enableImpact: impact,
       relayUpgradeImpact: policy.relayRequiresAuth ? null : overRelay(impact),
     };
@@ -177,7 +174,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     relayRequiresAuth: policy.relayRequiresAuth,
     yourAccount,
     sharedAccounts,
-    sharedInvitations,
+    sharedInvitations: invitations.shared,
     otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
   };
 }
@@ -201,7 +198,7 @@ function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): Acc
     : "collaborator";
 }
 
-function buildYourAccount(context: Context): YourAccountView {
+function buildYourAccount(context: Context): AccountView {
   const { currentAccount, accounts } = context.access;
   const listed = accounts.find((entry) => entry.id === currentAccount.id);
   // The directory is pushed on every edit; the status is only read again later.
@@ -212,19 +209,7 @@ function buildYourAccount(context: Context): YourAccountView {
     permissions: [...currentAccount.permissions],
     credentials: listed?.credentials,
   };
-  const account = buildAccountView(entry, roleOfEntry(entry), context);
-  const ownInvitations = (context.access.invitations ?? []).filter((invitation) =>
-    isForYou(invitation, context),
-  );
-  return {
-    ...account,
-    pendingInvitations: buildPendingInvitations(context, ownInvitations, [account]),
-  };
-}
-
-/** Whether an invite adds a device to the signed-in account. */
-function isForYou(invitation: AccessInvitationSummary, context: Context): boolean {
-  return invitation.targetAccountId === context.access.currentAccount.id;
+  return buildAccountView(entry, roleOfEntry(entry), context);
 }
 
 function buildAccountView(
@@ -300,30 +285,35 @@ function compareDevices(a: DeviceView, b: DeviceView): number {
   return Date.parse(b.lastUsedAt) - Date.parse(a.lastUsedAt);
 }
 
+/** Unexpired invites, soonest first: those that add a device to your account, and the rest. */
 function buildPendingInvitations(
   context: Context,
-  invitations: readonly AccessInvitationSummary[],
   accounts: readonly AccountView[],
-): InvitationView[] {
-  return invitations
+): { yours: InvitationView[]; shared: InvitationView[] } {
+  const yours: InvitationView[] = [];
+  const shared: InvitationView[] = [];
+  const pending = (context.access.invitations ?? [])
     .map((invitation) => ({
       invitation,
       expiresInMs: Date.parse(invitation.expiresAt) - context.nowMs,
     }))
     .filter(({ expiresInMs }) => expiresInMs > 0)
-    .sort((a, b) => a.expiresInMs - b.expiresInMs)
-    .map(({ invitation, expiresInMs }) => {
-      const target = accounts.find((account) => account.id === invitation.targetAccountId);
-      return {
-        id: invitation.id,
-        label: invitation.targetLabel ?? target?.label ?? null,
-        role: roleOfInvitation(invitation, target),
-        expiresInMs,
-        canRevoke:
-          invitation.targetAccountId === null ||
-          mayChangeAccount(context, invitation.targetAccountId),
-      };
+    .sort((a, b) => a.expiresInMs - b.expiresInMs);
+  for (const { invitation, expiresInMs } of pending) {
+    const target = accounts.find((account) => account.id === invitation.targetAccountId);
+    const section =
+      invitation.targetAccountId === context.access.currentAccount.id ? yours : shared;
+    section.push({
+      id: invitation.id,
+      label: invitation.targetLabel ?? target?.label ?? null,
+      role: roleOfInvitation(invitation, target),
+      expiresInMs,
+      canRevoke:
+        invitation.targetAccountId === null ||
+        mayChangeAccount(context, invitation.targetAccountId),
     });
+  }
+  return { yours, shared };
 }
 
 function roleOfInvitation(
