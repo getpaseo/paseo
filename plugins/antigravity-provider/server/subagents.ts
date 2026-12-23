@@ -15,6 +15,7 @@ import {
   fileUriToLocalPath,
   genericToolStatus,
   isIdleFollowUpStep,
+  isManagedSubagentStopped,
   isNonBlankString,
   isSafeSessionId,
   JsonlFileReader,
@@ -130,6 +131,11 @@ interface StepContext {
   timestamp: string | undefined;
   emit: boolean;
 }
+
+type ChildSettlement =
+  | { kind: "idle" }
+  | { kind: "failed"; errorMessage: string }
+  | { kind: "canceled" };
 
 interface InvocationDescriptor {
   role?: string;
@@ -672,11 +678,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       // Only a system-authored notice settles a turn; message bodies can quote these phrases.
       const notice = parseSubagentNotice(extractSystemMessageBody(content));
       if (notice) {
-        await this.settleChildFromNotice(
-          notice,
-          ctx.emit,
-          messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
-        );
+        const noticeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at);
+        if (notice.kind === "all_stopped") {
+          await this.stopChildrenFromNotice(ctx.owner.id, ctx.emit, noticeTimestamp);
+        } else {
+          await this.settleChildFromNotice(notice, ctx.emit, noticeTimestamp);
+        }
       }
       return;
     }
@@ -694,15 +701,21 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     );
   }
 
-  private applyNoticeSettlement(child: ChildState, notice: SubagentNotice): void {
-    if (child.lifecycle.phase !== "running") return;
-    if (notice.kind === "failed") {
+  private applyNoticeSettlement(child: ChildState, settlement: ChildSettlement): void {
+    if (this.closed || child.lifecycle.phase !== "running") return;
+    if (settlement.kind === "failed") {
       this.settlePendingToolCalls(child, {
         status: "failed",
-        errorMessage: notice.errorMessage,
+        errorMessage: settlement.errorMessage,
       });
       child.pendingToolCalls.length = 0;
-      this.finishChildTurn(child, "failed", notice.errorMessage);
+      this.finishChildTurn(child, "failed", settlement.errorMessage);
+      return;
+    }
+    if (settlement.kind === "canceled") {
+      this.settlePendingToolCalls(child, { status: "canceled" });
+      child.pendingToolCalls.length = 0;
+      this.finishChildTurn(child, "canceled");
       return;
     }
     this.finishChildTurn(
@@ -713,7 +726,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private async settleChildFromNotice(
-    notice: SubagentNotice,
+    notice: Exclude<SubagentNotice, { kind: "all_stopped" }>,
     emit: boolean,
     noticeTimestamp: number | null,
   ): Promise<void> {
@@ -726,6 +739,51 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (this.isStaleTurnNotice(target, noticeTimestamp)) return;
     if (notice.kind === "idle" && target.pendingToolCalls.length > 0) return;
     this.applyNoticeSettlement(target, notice);
+  }
+
+  private async stopChildrenFromNotice(
+    ownerId: string,
+    emit: boolean,
+    stopTimestamp: number | null,
+  ): Promise<void> {
+    if (!emit) return;
+    // Snapshot children so descendants spawned after the notice boundary are not visited.
+    const children = this.childrenByParent.get(ownerId);
+    if (!children) return;
+    for (const child of children.slice()) {
+      await this.stopChildTree(child, stopTimestamp);
+    }
+  }
+
+  /**
+   * Cancels the running turn of a child agy stopped with its whole subtree. agy writes no idle
+   * notice and no CANCELED record for these, so nothing later in a transcript settles them. The
+   * child stays open: a new message revives it.
+   */
+  private async stopChildTree(child: ChildState, stopTimestamp: number | null): Promise<void> {
+    if (!isOpenChild(child)) return;
+    if (this.isStaleTurnNotice(child, stopTimestamp)) {
+      await this.stopChildrenFromNotice(child.id, true, stopTimestamp);
+      return;
+    }
+    const settlement: ChildSettlement = { kind: "canceled" };
+    let stoppedDescendants = false;
+    const stopExistingDescendants = async (): Promise<void> => {
+      stoppedDescendants = true;
+      await this.stopChildrenFromNotice(child.id, true, stopTimestamp);
+    };
+    const crossed = await this.drainChildLines(
+      child,
+      stopTimestamp,
+      settlement,
+      stopExistingDescendants,
+    );
+    if (!stoppedDescendants) {
+      await this.stopChildrenFromNotice(child.id, true, stopTimestamp);
+    }
+    if (crossed || child.lifecycle.phase !== "running") return;
+    if (this.isStaleTurnNotice(child, stopTimestamp)) return;
+    this.applyNoticeSettlement(child, settlement);
   }
 
   /** Returns true when the sender is a child of `owner`, whether or not its turn finished. */
@@ -974,7 +1032,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       const list = parseManagedSubagentsList(rawContent);
       if (!list) return;
       for (const entry of list) {
-        if (entry.state === "idle") {
+        if (isManagedSubagentStopped(entry.state)) {
           await this.settleChildFromNotice(
             { kind: "idle", childId: entry.conversationId },
             true,
@@ -1038,7 +1096,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private async drainChildLines(
     child: ChildState,
     noticeTimestamp: number | null,
-    notice: SubagentNotice | null,
+    settlement: ChildSettlement | null,
+    onBoundary?: () => Promise<void>,
   ): Promise<boolean> {
     if (!isOpenChild(child) || this.closed) return false;
     let crossed = false;
@@ -1051,8 +1110,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         if (isIdleFollowUpStep(step, noticeTimestamp, crossed)) {
           // The notice describes the turn before this later follow-up, so settle that turn first
           // and let the follow-up start its own turn instead of settling with the notice.
-          if (notice) this.applyNoticeSettlement(child, notice);
+          if (onBoundary) await onBoundary();
+          if (settlement) this.applyNoticeSettlement(child, settlement);
           crossed = true;
+          if (this.closed || !isOpenChild(child)) break;
         }
         await this.processStep(child, step, { emit: true });
       }
