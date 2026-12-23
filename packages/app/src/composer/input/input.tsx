@@ -489,7 +489,6 @@ interface ComposerPasteArgs {
   isSubmitLoading: boolean;
   disabled: boolean;
   isDictating: boolean;
-  isRealtimeVoiceForCurrentAgent: boolean;
   onAddImages: ((images: ImageAttachment[]) => void) | undefined;
   onPasteFiles: ((files: File[]) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
@@ -518,7 +517,6 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     isSubmitLoading,
     disabled,
     isDictating,
-    isRealtimeVoiceForCurrentAgent,
     onAddImages,
     onPasteFiles,
     onPasteImages,
@@ -530,7 +528,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     () => () => {
       pasteGenerationRef.current += 1;
     },
-    [disabled, isConnected, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages],
+    [disabled, isConnected, isDictating, onAddImages],
   );
 
   return useCallback(
@@ -539,7 +537,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
       // The platform reads local files itself, so they arrive whatever the composer's state.
       if (localFiles.length > 0) onPasteImages?.(localFiles);
 
-      if (disabled || isDictating || isRealtimeVoiceForCurrentAgent) return paste.text;
+      if (disabled || isDictating) return paste.text;
 
       const imageFiles = collectImageFiles(blobs);
       const otherFiles = blobs.filter((file) => !isRasterImageFile(file));
@@ -568,16 +566,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
       // composer consume the paste, so their text stays out of the draft.
       return didPasteFiles ? null : paste.text || null;
     },
-    [
-      disabled,
-      isConnected,
-      isDictating,
-      isRealtimeVoiceForCurrentAgent,
-      isSubmitLoading,
-      onAddImages,
-      onPasteFiles,
-      onPasteImages,
-    ],
+    [disabled, isConnected, isDictating, isSubmitLoading, onAddImages, onPasteFiles, onPasteImages],
   );
 }
 
@@ -1877,7 +1866,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isSubmitLoading,
       disabled,
       isDictating,
-      isRealtimeVoiceForCurrentAgent,
       onAddImages,
       onPasteFiles,
       onPasteImages,
@@ -2198,9 +2186,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
             onBlur={handleInputBlur}
-            editable={
-              !hasEmptyResult && !isDictating && !isRealtimeVoiceForCurrentAgent && !disabled
-            }
+            editable={!hasEmptyResult && !isDictating && !disabled}
             reserveEnter={composerSubmitBehavior === "submit"}
             onKeyPress={shouldHandleKeyPress ? handleDesktopKeyPress : undefined}
             onSelectionChange={handleSelectionChange}
@@ -2238,7 +2224,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleInputBlur,
         hasEmptyResult,
         isDictating,
-        isRealtimeVoiceForCurrentAgent,
         disabled,
         composerSubmitBehavior,
         shouldHandleKeyPress,
