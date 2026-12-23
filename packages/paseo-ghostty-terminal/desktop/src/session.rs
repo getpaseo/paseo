@@ -354,12 +354,23 @@ impl TerminalSession {
 
     pub fn replay_end(&self) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
-        state.replaying = false;
+        if std::mem::replace(&mut state.replaying, false) {
+            state.restart_find();
+        }
         state.publish()
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<Option<ReportedModes>, Error> {
-        self.change(|terminal| terminal.resize(cols, rows))
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return Ok(None);
+        };
+        let reflowed = (terminal.cols(), terminal.rows()) != (cols, rows);
+        terminal.resize(cols, rows)?;
+        if reflowed {
+            state.restart_find();
+        }
+        Ok(state.publish())
     }
 
     pub fn set_theme(
@@ -488,18 +499,6 @@ impl TerminalSession {
             terminal.release_render_hold(id.hold);
         }
         state.repaint();
-    }
-
-    fn change(
-        &self,
-        change: impl FnOnce(&mut Terminal) -> Result<(), Error>,
-    ) -> Result<Option<ReportedModes>, Error> {
-        let mut state = lock(&self.state);
-        let Some(terminal) = state.terminal.as_mut() else {
-            return Ok(None);
-        };
-        change(terminal)?;
-        Ok(state.publish())
     }
 
     fn install(&self, terminal: Terminal, highlight: Highlight) -> Option<ReportedModes> {

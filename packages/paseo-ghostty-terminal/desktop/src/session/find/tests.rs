@@ -46,6 +46,12 @@ impl Finding {
         }
     }
 
+    /// The same fixture searching `session` instead.
+    fn over(mut self, session: Arc<TerminalSession>) -> Self {
+        self.session = session;
+        self
+    }
+
     fn find(&self, query: &str, step: FindStep) {
         let sender = self.sender.clone().expect("a fixture that still searches");
         self.session
@@ -337,4 +343,106 @@ fn a_replay_is_searched_once_it_ends() {
     // The next report there is, so nothing was said of the half built screen.
     let next = finding.report(|_| true);
     assert_eq!(next.total, 3);
+}
+
+/// Rebuilds the screen from `output`, as returning to a terminal does.
+fn replay(session: &TerminalSession, output: &str) {
+    session.replay_begin();
+    session.write(output.as_bytes());
+    session.replay_end();
+}
+
+const THREE_NEEDLES: &str = "needle\r\nneedle\r\nneedle";
+
+#[test]
+fn a_replay_keeps_the_current_match() {
+    let finding = Finding::new(THREE_NEEDLES);
+    finding.find("needle", FindStep::Current);
+    finding.at(2, 3);
+    finding.find("needle", FindStep::Previous);
+    finding.at(1, 3);
+
+    replay(&finding.session, THREE_NEEDLES);
+    finding.find("needle", FindStep::Previous);
+
+    // The next report there is: the replay moved nothing, so said nothing.
+    let next = finding.report(|_| true);
+    assert_eq!((next.current, next.total), (Some(0), 3));
+}
+
+#[test]
+fn a_replay_with_newer_output_keeps_the_match_the_user_was_on() {
+    let finding = Finding::new("");
+    let long = TerminalOptions {
+        scrollback_lines: 10_000,
+        ..options()
+    };
+    finding
+        .registry
+        .create("long", long, Highlight::default())
+        .unwrap();
+    let session = finding.registry.get("long").unwrap();
+    let output = format!("needle\r\n{}needle\r\nneedle\r\nneedle", numbered(5_000));
+    session.write(output.as_bytes());
+    let finding = finding.over(session);
+    finding.find("needle", FindStep::Current);
+    finding.at(3, 4);
+    finding.find("needle", FindStep::Previous);
+    finding.at(2, 4);
+
+    replay(&finding.session, &format!("{output}\r\nneedle"));
+
+    let next = finding.report(|_| true);
+    assert_eq!((next.current, next.total), (Some(2), 5));
+    assert_eq!(finding.session.selected_text().as_deref(), Some("needle"));
+}
+
+#[test]
+fn a_resize_keeps_the_current_match() {
+    let finding = Finding::new(THREE_NEEDLES);
+    finding.find("needle", FindStep::Current);
+    finding.at(2, 3);
+    finding.find("needle", FindStep::Previous);
+    finding.at(1, 3);
+
+    finding.session.resize(60, 20).unwrap();
+
+    let next = finding.report(|report| report.columns == 60);
+    assert_eq!((next.current, next.total), (Some(1), 3));
+}
+
+#[test]
+fn a_replay_keeps_a_match_far_from_both_ends() {
+    let output = ["needle"; 9].join("\r\n");
+    let finding = Finding::new(&output);
+    finding.find("needle", FindStep::Current);
+    finding.at(8, 9);
+    for current in (5..8).rev() {
+        finding.find("needle", FindStep::Previous);
+        finding.at(current, 9);
+    }
+
+    replay(&finding.session, &output);
+    finding.find("needle", FindStep::Next);
+
+    let next = finding.report(|_| true);
+    assert_eq!((next.current, next.total), (Some(6), 9));
+}
+
+#[test]
+fn a_rebuild_before_a_new_query_is_answered_takes_its_newest_match() {
+    let finding = Finding::new(THREE_NEEDLES);
+    finding.find("needle", FindStep::Current);
+    finding.at(2, 3);
+    finding.find("needle", FindStep::Previous);
+    finding.at(1, 3);
+
+    // Nothing looks during a replay, so the new query is rebuilt unanswered.
+    finding.session.replay_begin();
+    finding.find("need", FindStep::Current);
+    finding.session.write(THREE_NEEDLES.as_bytes());
+    finding.session.replay_end();
+
+    let next = finding.report(|report| report.query == "need");
+    assert_eq!((next.current, next.total), (Some(2), 3));
 }

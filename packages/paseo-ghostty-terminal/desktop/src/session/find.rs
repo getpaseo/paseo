@@ -4,12 +4,16 @@
 //! each one has a thread. It holds the session's lock for one bounded step at a
 //! time, moves to a match only once the search has caught up, and reports what
 //! it found. Output, scrolling and new queries all just tell it to look again.
+//!
+//! A replay or a change of grid size rebuilds what is searched, and Ghostty
+//! loses or moves the current match. The search then starts over and steps back
+//! to the match last reported, counting from the oldest.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, MutexGuard};
 use std::time::Duration;
 
-use paseo_ghostty_vt::{Error, MatchSpan, SearchResults};
+use paseo_ghostty_vt::{Error, MatchSpan, SearchResults, Terminal};
 
 use super::{lock, State, TerminalSession};
 
@@ -54,6 +58,27 @@ enum Move {
     Newer,
 }
 
+impl Move {
+    fn take(self, terminal: &mut Terminal) {
+        match self {
+            Move::Older => terminal.search().select_older(),
+            Move::Newer => terminal.search().select_newer(),
+        }
+    }
+}
+
+/// Whether the current match is still the one last reported.
+#[derive(Clone, Copy)]
+enum Place {
+    Kept,
+    /// The search started over.
+    Lost,
+    /// This many more of these steps lead back to it.
+    Returning(Move, usize),
+    /// Back on it, which views have yet to be shown.
+    Returned,
+}
+
 type Report = Box<dyn Fn(FindReport) + Send>;
 
 pub(super) struct Find {
@@ -69,12 +94,46 @@ pub(super) struct Find {
     /// The query has changed and has not been reported on. It is reported even
     /// if what there is matches an earlier report.
     unanswered: bool,
+    place: Place,
 }
 
 impl Find {
     pub(super) fn look_again(&mut self) {
         self.stale = true;
         self.wake.notify_one();
+    }
+
+    /// Takes one step back to the match last reported, if the search has lost
+    /// it. Returns whether it did anything.
+    fn step_back(&mut self, terminal: &mut Terminal) -> bool {
+        // A query not yet reported on has no match to go back to.
+        if self.unanswered {
+            self.place = Place::Kept;
+        }
+        let (step, left) = match self.place {
+            Place::Kept | Place::Returned => return false,
+            Place::Returning(step, left) => (step, left),
+            Place::Lost => {
+                let total = terminal.search().results().total;
+                let at = self.reported.as_ref().and_then(|report| report.current);
+                let Some(way) = at.and_then(|at| way_to(at, total)) else {
+                    self.place = Place::Kept;
+                    return false;
+                };
+                way
+            }
+        };
+        step.take(terminal);
+        if left > 1 {
+            self.place = Place::Returning(step, left - 1);
+        } else {
+            self.place = Place::Returned;
+            // What the user has selected since is left alone.
+            if !terminal.selection().is_active() {
+                terminal.search().select_text();
+            }
+        }
+        true
     }
 
     /// Whether output should leave the rows in view where they are: there is
@@ -120,6 +179,7 @@ impl TerminalSession {
             report: Box::new(|_| {}),
             reported: None,
             unanswered: true,
+            place: Place::Kept,
         });
         find.report = Box::new(report);
         if changed {
@@ -175,15 +235,16 @@ impl TerminalSession {
             terminal.search().results();
             drop(state);
 
-            // The rest of the scrollback, letting others in between steps. The
-            // lock is kept from the last step to the report, so that the query
-            // reported on is the one that was searched to the end.
+            // The rest of the scrollback, then the way back to a lost match,
+            // letting others in between steps. The lock is kept from the last
+            // step to the report, so that the query reported on is the one that
+            // was searched to the end.
             let mut state = loop {
                 let mut state = lock(&self.state);
-                let Some((terminal, _)) = state.search(wake) else {
+                let Some((terminal, find)) = state.search(wake) else {
                     return;
                 };
-                if !terminal.search().advance() {
+                if !terminal.search().advance() && !find.step_back(terminal) {
                     break state;
                 }
                 drop(state);
@@ -221,11 +282,24 @@ impl TerminalSession {
 }
 
 impl State {
+    /// Starts the search over, after a change that rebuilt or reflowed what it
+    /// was searching.
+    pub(super) fn restart_find(&mut self) {
+        let Some((terminal, find)) = self.terminal.as_mut().zip(self.find.as_mut()) else {
+            return;
+        };
+        // Ghostty keeps the matches of a query set again, so it is cleared first.
+        for query in ["", find.query.as_str()] {
+            terminal
+                .search()
+                .set_query(query)
+                .expect("the query searched before");
+        }
+        find.place = Place::Lost;
+    }
+
     /// The terminal and the search that `wake` belongs to, while both last.
-    fn search(
-        &mut self,
-        wake: &Arc<Condvar>,
-    ) -> Option<(&mut paseo_ghostty_vt::Terminal, &mut Find)> {
+    fn search(&mut self, wake: &Arc<Condvar>) -> Option<(&mut Terminal, &mut Find)> {
         let find = self
             .find
             .as_mut()
@@ -244,13 +318,14 @@ impl State {
             find.stale = true;
             return true;
         }
-        let moved = !find.moves.is_empty();
-        if moved {
+        let returned = matches!(find.place, Place::Returned);
+        if returned {
+            find.place = Place::Kept;
+        }
+        let stepped = !find.moves.is_empty();
+        if stepped {
             for step in find.moves.drain(..) {
-                match step {
-                    Move::Older => terminal.search().select_older(),
-                    Move::Newer => terminal.search().select_newer(),
-                }
+                step.take(terminal);
             }
             terminal.search().select_text();
         }
@@ -261,11 +336,24 @@ impl State {
             (find.report)(report.clone());
             find.reported = Some(report);
         }
-        if moved || news {
+        if stepped || returned || news {
             self.wake_viewers();
         }
         true
     }
+}
+
+/// The steps from no current match to the one `at` places after the oldest, or
+/// to the newest if there are no longer that many. Ghostty only steps, so this
+/// takes the shorter way round.
+fn way_to(at: usize, total: usize) -> Option<(Move, usize)> {
+    let at = at.min(total.checked_sub(1)?);
+    let (from_oldest, from_newest) = (at + 1, total - at);
+    Some(if from_oldest < from_newest {
+        (Move::Newer, from_oldest)
+    } else {
+        (Move::Older, from_newest)
+    })
 }
 
 fn describe(query: &str, results: &SearchResults, columns: u16, rows: u16) -> FindReport {

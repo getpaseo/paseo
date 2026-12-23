@@ -52,6 +52,14 @@ function cells(column: number, row: number, columns = 1, rows = 1): Area {
   };
 }
 
+/** The cell a captured pixel is in, as `row:column`. */
+function cellAt({ x, y }: { x: number; y: number }) {
+  // The painter rounds each column's edge to a whole pixel, as `cells` does.
+  const column = Math.floor(x / cell.width);
+  const isNext = x >= Math.round((column + 1) * cell.width);
+  return `${Math.floor(y / cell.height)}:${isNext ? column + 1 : column}`;
+}
+
 function points(area: Area) {
   const all: { x: number; y: number }[] = [];
   for (let y = area.y0; y < area.y1; y++) {
@@ -526,11 +534,10 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal find", () => {
     const image = await capture("find");
     const { match, current, all } = marks(image, theme);
     const kinds = { match: new Set<string>(), current: new Set<string>() };
-    for (const { x, y } of all) {
-      const column = Math.floor((x + 0.5) / cell.width);
-      const row = Math.floor((y + 0.5) / cell.height);
-      if (near(image, x, y, match)) kinds.match.add(`${row}:${column}`);
-      else if (near(image, x, y, current)) kinds.current.add(`${row}:${column}`);
+    for (const point of all) {
+      const { x, y } = point;
+      if (near(image, x, y, match)) kinds.match.add(cellAt(point));
+      else if (near(image, x, y, current)) kinds.current.add(cellAt(point));
     }
     const sorted = (set: Set<string>) =>
       [...set].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
@@ -550,16 +557,24 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal find", () => {
     await expect.poll(() => outlined(DARK)).toEqual({ match: afterWide, current: wrapped });
     const after = await capture("find");
     await screenshot("find-dark");
-    // Outside the current match, only the outlines' own pixels changed. That one
-    // is also the selection, so it is tinted and its text recolored.
-    const outlinePixels = new Set(marks(after, DARK).all.map(({ x, y }) => `${x},${y}`));
+    // Outside the current match, only the other match's outline changed. The
+    // current one is also the selection, so it is tinted and its text recolored.
+    // An outline is a logical pixel wide and text is painted over it, so it is
+    // found by where it is, not by its color.
+    const [view] = await driver.query("testID", "find");
+    const line = Math.round(after.width / view!.frame.width);
+    const box = cells(4, 0, 6);
+    const onOutline = ({ x, y }: { x: number; y: number }) =>
+      x >= box.x0 &&
+      x < box.x1 &&
+      y >= box.y0 &&
+      y < box.y1 &&
+      (x < box.x0 + line || x >= box.x1 - line || y < box.y0 + line || y >= box.y1 - line);
     const selected = new Set(wrapped);
-    const cellOf = ({ x, y }: { x: number; y: number }) =>
-      `${Math.floor((y + 0.5) / cell.height)}:${Math.floor((x + 0.5) / cell.width)}`;
     const moved = points(cells(0, 0, FIND_GRID.cols, FIND_GRID.rows)).filter(
       (point) =>
-        !outlinePixels.has(`${point.x},${point.y}`) &&
-        !selected.has(cellOf(point)) &&
+        !onOutline(point) &&
+        !selected.has(cellAt(point)) &&
         !near(before, point.x, point.y, pixel(after, point.x, point.y)),
     );
     expect(moved).toEqual([]);
