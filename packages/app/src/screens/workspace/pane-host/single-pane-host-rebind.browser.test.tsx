@@ -24,7 +24,7 @@ import {
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createTestIdleAgent } from "@/test/agent";
 import {
   connectHostRuntime,
@@ -213,12 +213,13 @@ function userMessage(agentId: string): StreamItem {
   return {
     kind: "user_message",
     id: `message-${agentId}`,
+    messageId: `message-${agentId}`,
     text: `history of ${agentId}`,
     timestamp: new Date("2026-12-01T00:00:00.000Z"),
   };
 }
 
-function seedAgent(from: TestWorkspace, options: { archivedAt?: Date; model?: string } = {}) {
+function seedAgent(from: TestWorkspace, options: Partial<Agent> = {}) {
   const agent = createTestIdleAgent({
     serverId: SERVER_ID,
     id: from.agentId,
@@ -255,6 +256,54 @@ function seedSubagent(parent: TestWorkspace) {
   const store = useSessionStore.getState();
   const agents = store.sessions[SERVER_ID]?.agents ?? new Map();
   store.setAgents(SERVER_ID, new Map([...agents, [child.id, child]]));
+}
+
+const REWINDABLE: Agent["capabilities"] = {
+  supportsStreaming: true,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: true,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: true,
+  supportsRewindConversation: true,
+};
+
+/** A history long enough to scroll, ending in the agent's usual message. */
+function seedHistory(agentId: string, earlier: number) {
+  const items = Array.from({ length: earlier }, (_, index) => ({
+    ...userMessage(agentId),
+    id: `earlier-${index}-${agentId}`,
+    messageId: `earlier-${index}-${agentId}`,
+    text: `earlier message ${index}`,
+  }));
+  useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, agentId, {
+    items: [...items, userMessage(agentId)],
+    head: [],
+    range: null,
+    older: "none",
+    newer: false,
+    synchronized: true,
+    acknowledgedClientMessageIds: [],
+  });
+}
+
+async function nextFrames() {
+  await act(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+}
+
+async function scrollableTimeline(): Promise<HTMLElement> {
+  const find = () =>
+    [visible("agent-chat-scroll"), ...visible("agent-chat-scroll").querySelectorAll("*")].find(
+      (node): node is HTMLElement =>
+        node instanceof HTMLElement &&
+        node.scrollHeight > node.clientHeight + 200 &&
+        node.scrollTop > 0,
+    );
+  await expect.poll(find).toBeTruthy();
+  return find()!;
 }
 
 /** Switches to another workspace's agent and waits until its history is on screen. */
@@ -344,7 +393,7 @@ async function connect(answers?: Partial<DaemonClient>) {
     serverId: SERVER_ID,
     hostname: "devbox",
     version: "0.23.0",
-    features: { providersSnapshot: true },
+    features: { providersSnapshot: true, timelineRewindOperations: true },
     capabilities: {
       voice: {
         dictation: { enabled: true, reason: "" },
@@ -530,6 +579,45 @@ describe("a pane host that takes the next workspace in place", () => {
     expect(onScreen("composer-file-attachment-pill")).toBe(false);
     await switchTo(A);
     await expect.poll(() => onScreen("composer-file-attachment-pill")).toBe(true);
+  });
+
+  it("restores a rewound message to the agent that was rewound", async () => {
+    // A wide pane draws the rewind menu as a dropdown; tests draw no bottom sheet.
+    await page.viewport(820, 844);
+    const rewind = deferred<Awaited<ReturnType<DaemonClient["rewindAgent"]>>>();
+    const rewound: string[] = [];
+    await connect({
+      rewindAgent: (agentId) => {
+        rewound.push(agentId);
+        return rewind.promise;
+      },
+    });
+    const source = testWorkspace(`rewind${workspaceCounter}`);
+    seedAgent(source, { capabilities: REWINDABLE });
+    seedHistory(B.agentId, 60);
+    await switchTo(source);
+    await userEvent.hover(page.getByText(`history of ${source.agentId}`));
+    await userEvent.click(page.getByTestId("rewind-menu-trigger"));
+    await userEvent.click(page.getByTestId("rewind-menu-conversation"));
+    await expect.poll(() => rewound).toEqual([source.agentId]);
+
+    await showAgent(B);
+    const list = await scrollableTimeline();
+    list.scrollTop = 0;
+    list.dispatchEvent(new Event("scroll"));
+    // A wide pane focuses the composer it switches to; drop that, so only the rewind could.
+    await nextFrames();
+    (document.activeElement as HTMLElement | null)?.blur();
+    await act(async () =>
+      rewind.resolve({ requestId: "rewind", agentId: source.agentId, ok: true, error: null }),
+    );
+    await nextFrames();
+
+    expect(composerText()).toBe("");
+    expect(composer().contains(document.activeElement)).toBe(false);
+    expect(list.scrollTop).toBe(0);
+    await showAgent(source);
+    await expect.poll(composerText).toBe(`history of ${source.agentId}`);
   });
 
   it("closes the model sheet of the agent it leaves", async () => {

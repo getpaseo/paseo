@@ -18,6 +18,7 @@ import React, {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -1288,15 +1289,28 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       composerEditingSession.focus();
     }
   });
+  // A rewind can answer after this pane has moved to another agent. What it puts back is bound
+  // to the agent it started on: that agent's draft always, the view only while it still shows it.
+  const shownAgentKey = `${workspace?.key ?? serverId}:${agentId}`;
+  const shownAgentKeyRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    shownAgentKeyRef.current = shownAgentKey;
+    return () => {
+      shownAgentKeyRef.current = null;
+    };
+  }, [shownAgentKey]);
   const handleRewindComplete = useCallback(
     (restoredComposerText: boolean) => {
+      if (shownAgentKeyRef.current !== shownAgentKey) return;
       streamViewRef.current?.scrollToBottom("rewind");
       if (restoredComposerText) {
         // Defer focus so the editor can apply the restored draft and the menu can start closing.
-        requestAnimationFrame(focusRestoredComposer);
+        requestAnimationFrame(() => {
+          if (shownAgentKeyRef.current === shownAgentKey) focusRestoredComposer();
+        });
       }
     },
-    [focusRestoredComposer, streamViewRef],
+    [focusRestoredComposer, shownAgentKey, streamViewRef],
   );
   const hasAgentComposer = showsComposer && hasActiveComposer && !draft;
   const parentAgentId = useParentAgentId(serverId, agentId);
@@ -1485,10 +1499,14 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     </ChatSurface>
   );
 
-  const restoreRewoundDraft = useStableEvent((rewoundDraft: DraftInput) => {
-    if (composerEditingSession.hasAttachments()) return false;
-    return agentInputDraft.restoreIfEmpty(rewoundDraft);
-  });
+  // Not a stable event: each agent's callback writes to its own draft.
+  const restoreRewoundDraft = useCallback(
+    (rewoundDraft: DraftInput) => {
+      if (composerEditingSession.hasAttachments()) return false;
+      return restoreIfEmpty(rewoundDraft);
+    },
+    [composerEditingSession, restoreIfEmpty],
+  );
   const content = (
     <RewindComposerRestoreProvider
       restoreIfEmpty={restoreRewoundDraft}

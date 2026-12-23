@@ -1469,11 +1469,12 @@ function ComposerContentImpl({
     [appSettings.sendBehavior, cwd, onMessageSent, t],
   );
 
-  useEffect(() => {
+  // Send, Queue and Stop read these, so they move in the same commit as the composer's agent.
+  useLayoutEffect(() => {
     agentIdRef.current = agentId;
   }, [agentId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     sendAgentMessageRef.current = async (
       targetAgentId: string,
       text: string,
@@ -1549,7 +1550,7 @@ function ComposerContentImpl({
     t,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onSubmitMessageRef.current = onSubmitMessage;
   }, [onSubmitMessage]);
 
