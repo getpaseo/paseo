@@ -9,7 +9,7 @@ const SecretsFileSchema = z.object({
   instances: z.record(z.string(), z.record(z.string(), z.string())),
   /** The provider each instance ID was last used with. Its secrets are only ever shown to it. */
   owners: z.record(z.string(), z.string()).default({}),
-  managedDirectories: z.array(z.string()).optional(),
+  managedDirectories: z.array(z.string()),
   /** IDs whose directory could not be deleted: whoever claims one next removes it first. */
   pendingDeletion: z.array(z.string()).optional(),
 });
@@ -58,7 +58,7 @@ function withoutInstance(
     owners,
     managedDirectories: options.deletionPending
       ? file.managedDirectories
-      : file.managedDirectories?.filter((key) => key !== id),
+      : file.managedDirectories.filter((key) => key !== id),
     pendingDeletion: options.deletionPending ? [...others, id] : others,
   };
 }
@@ -87,10 +87,7 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
     // A file we cannot read is never replaced: writing over it would destroy the user's secrets.
     // The parser's own message can echo a fragment of the file, so it is left out of the error.
     try {
-      const file = SecretsFileSchema.parse(JSON.parse(raw));
-      // Older daemons reserved the directory of every recorded owner, including pending deletions.
-      file.managedDirectories ??= [...Object.keys(file.owners), ...(file.pendingDeletion ?? [])];
-      return file;
+      return SecretsFileSchema.parse(JSON.parse(raw));
     } catch {
       throw new Error(`Cannot read ${filePath} (provider-secrets): the file is not valid.`);
     }
@@ -137,12 +134,11 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
       }),
     hasPendingDeletion: (id) =>
       serialized(async () => ((await read()).pendingDeletion ?? []).includes(id)),
-    ownsDirectory: (id) =>
-      serialized(async () => (await read()).managedDirectories?.includes(id) ?? false),
+    ownsDirectory: (id) => serialized(async () => (await read()).managedDirectories.includes(id)),
     recordDirectory: (id) =>
       serialized(async () => {
         const file = await read();
-        const ids = file.managedDirectories ?? [];
+        const ids = file.managedDirectories;
         if (!ids.includes(id)) await write({ ...file, managedDirectories: [...ids, id] });
       }),
     owner: (id) =>

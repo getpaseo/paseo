@@ -81,7 +81,6 @@ export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
   z.object({
     ...ProviderConfigFieldBase,
     type: z.literal("directory"),
-    defaultLabel: z.string().optional(),
     required: z.boolean().optional(),
   }),
   z.object({
@@ -215,8 +214,6 @@ export const ProviderOverrideSchema = z.object({
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   enabled: z.boolean().optional(),
   order: z.number().optional(),
-  /** Give this instance its own directory under the daemon home. */
-  instanceDir: z.literal(true).optional(),
   /** Non-secret values for the fields the base provider declares. Secrets never live here. */
   instanceSettings: z.record(z.string(), JsonWireValueSchema).optional(),
 });
