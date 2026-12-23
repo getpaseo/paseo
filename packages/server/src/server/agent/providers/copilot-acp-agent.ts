@@ -115,6 +115,8 @@ export class CopilotACPAgentClient extends ACPAgentClient {
       modeIdTransformer: transformCopilotModeId,
       toolSnapshotTransformer: transformCopilotToolSnapshot,
       providerModeWriter: writeCopilotProviderMode,
+      // Copilot can pick another model on the first prompt unless explicitly set.
+      selectInitialModelExplicitly: true,
       beforeModeWriter: beforeCopilotModeWriter,
       capabilities: COPILOT_CAPABILITIES,
     });

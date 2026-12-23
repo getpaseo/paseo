@@ -13,9 +13,22 @@ const providerUsageLabels = {
   monthly_credits: { label: "Monthly credits", key: "providerUsage.labels.monthlyCredits" },
 } as const;
 
-/** The source, with the account when the report names one: "Claude (work)". */
+/**
+ * What a login's usage is called: the providers that run on it, or its source when none does. Two
+ * logins of one source read apart, and a shared one names everyone on it.
+ */
+export function formatUsageSourceName(
+  entry: Pick<UsageReportEntry, "sourceLabel" | "providerInstances">,
+): string {
+  const instances = entry.providerInstances ?? [];
+  if (instances.length === 0) return entry.sourceLabel;
+  return instances.map((instance) => instance.label).join(" · ");
+}
+
+/** The source name, with the account when the report names one: "Claude (ada@example.com)". */
 export function formatUsageAccountName(entry: UsageReportEntry): string {
-  return entry.account.label ? `${entry.sourceLabel} (${entry.account.label})` : entry.sourceLabel;
+  const name = formatUsageSourceName(entry);
+  return entry.account.label ? `${name} (${entry.account.label})` : name;
 }
 
 export function formatProviderUsageLabel(id: string, label: string, t: TFunction = i18n.t): string {

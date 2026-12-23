@@ -128,11 +128,35 @@ function buildInternalProcessEnv<T extends ProcessEnvRecord>(baseEnv: T): T {
   return { ...baseEnv };
 }
 
+export function mergeProcessEnv(
+  baseEnv: ProcessEnvRecord,
+  overlays: readonly ProcessEnvRecord[],
+  platform: NodeJS.Platform = process.platform,
+): ProcessEnvRecord {
+  if (platform !== "win32") {
+    return Object.assign({}, baseEnv, ...overlays);
+  }
+  const merged: ProcessEnvRecord = {};
+  const keyByLower = new Map<string, string>();
+  for (const layer of [baseEnv, ...overlays]) {
+    for (const [key, value] of Object.entries(layer)) {
+      const lower = key.toLowerCase();
+      const previousKey = keyByLower.get(lower);
+      if (previousKey !== undefined && previousKey !== key) {
+        delete merged[previousKey];
+      }
+      merged[key] = value;
+      keyByLower.set(lower, key);
+    }
+  }
+  return merged;
+}
+
 function buildExternalProcessEnv(
   baseEnv: ProcessEnvRecord,
   overlays: ProcessEnvRecord[],
 ): ExternalProcessEnv {
-  const sanitized = Object.assign({}, baseEnv, ...overlays);
+  const sanitized = mergeProcessEnv(baseEnv, overlays);
   for (const key of RUNTIME_CONTROL_ENV_KEYS) {
     delete sanitized[key];
   }
@@ -165,21 +189,18 @@ export function createExternalCommandProcessEnv(
   return buildExternalProcessEnv(baseEnv, overlays);
 }
 
+// `baseEnv` is the child's whole environment: keys a caller removed from it must not
+// come back from the daemon's own process.env.
 export function buildSelfNodeCommand(
   args: string[],
-  envOverlay?: ProcessEnvRecord,
+  baseEnv: ProcessEnvRecord = process.env,
 ): {
   command: string;
   args: string[];
   env: ExternalProcessEnv;
 } {
-  const env = buildExternalProcessEnv(process.env, []);
-  Object.assign(env, { [ELECTRON_RUN_AS_NODE]: "1" }, envOverlay);
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) {
-      delete env[key];
-    }
-  }
+  const env = buildExternalProcessEnv(baseEnv, []);
+  env[ELECTRON_RUN_AS_NODE] = "1";
   return {
     command: process.execPath,
     args,

@@ -62,6 +62,49 @@ describe("Pi tool call mapper", () => {
       output: { text: "custom result" },
     });
   });
+
+  test("extracts object result text blocks for grep, find, and ls search details", () => {
+    const result = parseToolResult({
+      content: [
+        { type: "text", text: "src/alpha.ts:12:needle" },
+        { type: "text", text: "src/beta.ts:5:needle" },
+      ],
+    });
+
+    expect(mapToolDetail(parseToolArgs("grep", { pattern: "needle" }), result)).toEqual({
+      type: "search",
+      query: "needle",
+      toolName: "grep",
+      content: "src/alpha.ts:12:needle\nsrc/beta.ts:5:needle",
+    });
+    expect(
+      mapToolDetail(parseToolArgs("find", { pattern: "needle", path: "src", limit: 5 }), result),
+    ).toEqual({
+      type: "search",
+      query: "needle",
+      toolName: "search",
+      content: "src/alpha.ts:12:needle\nsrc/beta.ts:5:needle",
+    });
+    expect(mapToolDetail(parseToolArgs("ls", { path: "src" }), result)).toEqual({
+      type: "search",
+      query: "src",
+      content: "src/alpha.ts:12:needle\nsrc/beta.ts:5:needle",
+    });
+  });
+
+  test("preserves raw string results as grep search content", () => {
+    expect(
+      mapToolDetail(
+        parseToolArgs("grep", { pattern: "needle" }),
+        parseToolResult("src/alpha.ts:12:needle"),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "needle",
+      toolName: "grep",
+      content: "src/alpha.ts:12:needle",
+    });
+  });
 });
 
 describe("splitPiToolResultImages", () => {
@@ -136,6 +179,53 @@ test("tool-result images remove nested structured image data while preserving me
       extra: { data: "keep ordinary data" },
     },
   });
+});
+
+test("splitPiToolResultImages scrubs top-level structuredContent.image.data on projected browser_screenshot results", () => {
+  const data = Buffer.from("browser screenshot png bytes").toString("base64");
+  const result = parseToolResult({
+    content: [
+      { type: "text", text: "Captured screenshot (640x480)." },
+      { type: "image", data, mimeType: "image/png" },
+    ],
+    structuredContent: {
+      ok: true,
+      result: {
+        command: "screenshot",
+        browserId: "33333333-3333-4333-8333-333333333333",
+        mimeType: "image/png",
+        width: 640,
+        height: 480,
+      },
+      image: { type: "image", data, mimeType: "image/png" },
+      context: { workspaceId: "wks-local-1" },
+    },
+  });
+
+  const split = splitPiToolResultImages(result);
+  const detail = mapToolDetail(parseToolArgs("browser_screenshot", {}), split.result);
+
+  expect(split.images).toEqual([{ data, mimeType: "image/png" }]);
+  expect(split.result).toMatchObject({
+    content: [
+      { type: "text", text: "Captured screenshot (640x480)." },
+      { type: "text", text: "[image]" },
+    ],
+    structuredContent: {
+      ok: true,
+      result: {
+        command: "screenshot",
+        browserId: "33333333-3333-4333-8333-333333333333",
+        mimeType: "image/png",
+        width: 640,
+        height: 480,
+      },
+      image: { type: "image", data: "[image]", mimeType: "image/png" },
+      context: { workspaceId: "wks-local-1" },
+    },
+  });
+  expect(JSON.stringify(split.result)).not.toContain(data);
+  expect(JSON.stringify(detail)).not.toContain(data);
 });
 
 describe("resolvePiToolMcpIdentity", () => {

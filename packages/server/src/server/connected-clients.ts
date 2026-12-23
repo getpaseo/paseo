@@ -22,6 +22,9 @@ export interface ConnectedClientRecord {
   sessionId: string;
   clientId?: string;
   principalId: string;
+  accountId?: string;
+  accountLabel?: string;
+  credentialId?: string | null;
   authMethod?: string | null;
   clientType: WSClientType;
   clientInfo: HelloClientInfo | null;
@@ -228,6 +231,9 @@ function toSessionSummary(
     sessionId: record.sessionId,
     ...(deviceKey ? { deviceKey } : {}),
     principalId: record.principalId,
+    ...(record.accountId !== undefined ? { accountId: record.accountId } : {}),
+    ...(record.accountLabel !== undefined ? { accountLabel: record.accountLabel } : {}),
+    ...(record.credentialId !== undefined ? { credentialId: record.credentialId } : {}),
     isCurrentSession: record.isCurrentSession,
     name: metadata.name,
     platform: metadata.platform,

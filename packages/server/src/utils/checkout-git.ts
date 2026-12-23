@@ -82,7 +82,7 @@ import {
   readGitStatusPorcelainV2,
   readGitWorktreeDirtyState,
 } from "./git-status-v2.js";
-import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
+import { runGitCommand, runGitWithLiteralPaths, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
 import {
   isPaseoOwnedWorktreeCwd,
@@ -535,16 +535,40 @@ export type BranchCheckoutResolution =
   | RemoteOnlyBranchCheckoutResolution
   | NotFoundBranchCheckoutResolution;
 
+export async function isValidGitBranchName(cwd: string, branchName: string): Promise<boolean> {
+  // --branch can expand previous-checkout shorthand. Only accept literal names.
+  if (branchName.includes("@{") || branchName.includes("\0")) return false;
+  const result = await runGitCommand(["check-ref-format", "--branch", branchName], {
+    cwd,
+    timeout: 30_000,
+    acceptExitCodes: [0, 1, 128],
+  });
+  return result.exitCode === 0;
+}
+
+export async function assertCheckoutBranchName(
+  cwd: string,
+  name: string,
+  label = "branch",
+): Promise<void> {
+  if (name === "@" || !(await isValidGitBranchName(cwd, name))) {
+    throw new Error(`Invalid ${label}: ${name}`);
+  }
+}
+
 export async function resolveBranchCheckout(
   cwd: string,
   name: string,
 ): Promise<BranchCheckoutResolution> {
+  await assertCheckoutBranchName(cwd, name);
   await requireGitRepo(cwd);
 
   const normalized = normalizeBranchSuggestionName(name);
   if (!normalized) {
     return { kind: "not-found" };
   }
+
+  if (normalized !== name) await assertCheckoutBranchName(cwd, normalized);
 
   const localRef = `refs/heads/${normalized}`;
   const localResult = await runGitCommand(["rev-parse", "--verify", "--quiet", localRef], {
@@ -707,20 +731,23 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
-export const GIT_PATCH_FORMAT_ARGS = [
-  "--no-ext-diff",
-  "--no-color",
-  "--src-prefix=a/",
-  "--dst-prefix=b/",
-] as const;
+// Both `--no-ext-diff` and `--no-textconv` also keep repository config from launching commands.
+export function buildGitPatchArgs(command: "diff" | "show", extra: string[]): string[] {
+  return [
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    command,
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    ...extra,
+  ];
+}
 
 function buildGitDiffArgs(args: { ignoreWhitespace?: boolean; extra: string[] }): string[] {
-  return [
-    "diff",
-    ...GIT_PATCH_FORMAT_ARGS,
-    ...(args.ignoreWhitespace ? ["-w"] : []),
-    ...args.extra,
-  ];
+  return buildGitPatchArgs("diff", [...(args.ignoreWhitespace ? ["-w"] : []), ...args.extra]);
 }
 
 const TRACKED_DIFF_NUMSTAT_MAX_BYTES = 2 * 1024 * 1024; // 2MB
@@ -797,16 +824,15 @@ async function getTrackedDiffTextForPath(input: {
   ignoreWhitespace: boolean;
 }): Promise<{ path: string; text: string; truncated: boolean }> {
   const paths = input.oldPath ? [input.oldPath, input.path] : [input.path];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
       extra: [
         ...(input.oldPath ? ["--diff-filter=RC"] : []),
         ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...paths.map((path) => `:(literal)${path}`),
       ],
     }),
+    paths,
     {
       cwd: input.cwd,
       envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
@@ -843,15 +869,12 @@ async function getTrackedDiffTexts(input: {
   if (input.paths.length === 0) return [];
   if (input.paths.length === 1)
     return [await getTrackedDiffTextForPath({ ...input, path: input.paths[0] })];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
-      extra: [
-        ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...input.paths.map((path) => `:(literal)${path}`),
-      ],
+      extra: getCheckoutDiffRefArgs(input.refsForDiff),
     }),
+    input.paths,
     {
       cwd: input.cwd,
       envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
@@ -1409,9 +1432,13 @@ export function parseWorktreeList(output: string): GitWorktreeEntry[] {
   return entries;
 }
 
+function localBranchRef(branchName: string): string {
+  return branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+}
+
 async function getWorktreePathForBranch(cwd: string, branchName: string): Promise<string | null> {
   try {
-    const ref = branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+    const ref = localBranchRef(branchName);
     const { stdout } = await runGitCommand(
       ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref],
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
@@ -1968,50 +1995,51 @@ async function resolveQualifiedComparisonBaseRef(
   return resolveCommitComparisonRef(cwd, ref, context);
 }
 
-async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<string> {
-  if (isExactCommitBaseRef(baseRef)) return resolveCommitComparisonRef(cwd, baseRef);
+interface SelectedBaseRef {
+  ref: string;
+  name: string;
+}
+
+async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<SelectedBaseRef> {
+  if (isExactCommitBaseRef(baseRef)) {
+    const ref = await resolveCommitComparisonRef(cwd, baseRef);
+    return { ref, name: ref };
+  }
   if (isQualifiedBranchRef(baseRef)) {
     if (await doesGitRefExist(cwd, baseRef)) {
-      return baseRef;
+      return { ref: baseRef, name: baseRef };
     }
     throw new Error(`Base ref not found: ${baseRef}`);
   }
-  const normalizedBaseRef = branchNameFromRef(baseRef);
+  // Keep short names for display only. Git resolves a same-named tag before either branch.
+  const name = branchNameFromRef(baseRef);
+  const local = { ref: `refs/heads/${name}`, name };
+  const origin = { ref: `refs/remotes/origin/${name}`, name: `origin/${name}` };
   const [tracked, hasLocal, hasOrigin] = await Promise.all([
     resolveBareBaseTrackedRef(cwd, baseRef),
-    doesGitRefExist(cwd, `refs/heads/${normalizedBaseRef}`),
-    doesGitRefExist(cwd, `refs/remotes/origin/${normalizedBaseRef}`),
+    doesGitRefExist(cwd, local.ref),
+    doesGitRefExist(cwd, origin.ref),
   ]);
   // Origin keeps the local-vs-origin choice below; another remote is the base the user tracks.
-  if (tracked && tracked !== `refs/remotes/origin/${normalizedBaseRef}`) {
-    return tracked;
+  if (tracked && tracked !== origin.ref) {
+    return { ref: tracked, name: tracked };
   }
 
-  if (hasLocal && !hasOrigin) {
-    return normalizedBaseRef;
-  }
-  if (!hasLocal && hasOrigin) {
-    return `origin/${normalizedBaseRef}`;
-  }
   if (!hasLocal && !hasOrigin) {
-    return resolveUnmatchedBareBaseRef(cwd, baseRef);
+    const ref = await resolveUnmatchedBareBaseRef(cwd, baseRef);
+    return { ref, name: ref };
   }
+  if (!hasOrigin) return local;
+  if (!hasLocal) return origin;
 
   const { stdout } = await runGitCommand(
-    ["rev-list", "--left-right", "--count", `${normalizedBaseRef}...origin/${normalizedBaseRef}`],
+    ["rev-list", "--left-right", "--count", `${local.ref}...${origin.ref}`],
     { cwd, envOverlay: READ_ONLY_GIT_ENV },
   );
   const [localOnlyRaw, originOnlyRaw] = stdout.trim().split(/\s+/);
   const localOnly = Number.parseInt(localOnlyRaw ?? "0", 10);
   const originOnly = Number.parseInt(originOnlyRaw ?? "0", 10);
-  if (Number.isNaN(localOnly) || Number.isNaN(originOnly)) {
-    return normalizedBaseRef;
-  }
-  if (originOnly > localOnly) {
-    return `origin/${normalizedBaseRef}`;
-  }
-
-  return normalizedBaseRef;
+  return originOnly > localOnly ? origin : local;
 }
 
 function normalizeObjectId(value: string | null | undefined): string | null {
@@ -3156,6 +3184,7 @@ export type CheckoutIdentity =
   | { isGit: false }
   | {
       isGit: true;
+      gitCommonDir: string | null;
       repoRoot: string;
       mainRepoRoot: string | null;
       currentBranch: string | null;
@@ -3239,6 +3268,7 @@ export async function getCheckoutIdentity(
   return {
     isGit: true,
     repoRoot: worktreeRoot,
+    gitCommonDir: inspected.gitCommonDir,
     mainRepoRoot: reportedMainRepoRoot,
     currentBranch,
     remoteUrl,
@@ -3463,9 +3493,11 @@ async function getCheckoutCommitRecords({
   const args = [
     "log",
     revision,
+    "--root",
     "--diff-merges=first-parent",
     // Signature diagnostics would prefix the NUL-delimited commit header.
     "--no-show-signature",
+    "--no-relative",
     "-z",
     `--format=${COMMIT_LOG_FORMAT}`,
     "--raw",
@@ -3492,7 +3524,7 @@ async function tryResolveCheckoutCommitsBaseRef(
   cwd: string,
   baseRef: string | null,
   currentBranch: string,
-): Promise<string | null> {
+): Promise<SelectedBaseRef | null> {
   if (!baseRef) {
     return null;
   }
@@ -3550,8 +3582,8 @@ export async function listCheckoutCommits({
   let baseRevision = "HEAD";
   if (comparisonBaseRef) {
     const [records, mergeBase] = await Promise.all([
-      getCheckoutCommitRecords({ cwd, revision: `${comparisonBaseRef}..HEAD` }),
-      tryResolveMergeBase(cwd, comparisonBaseRef),
+      getCheckoutCommitRecords({ cwd, revision: `${comparisonBaseRef.ref}..HEAD` }),
+      tryResolveMergeBase(cwd, comparisonBaseRef.ref),
     ]);
     workspaceRecords = records;
     baseRevision = mergeBase ?? "";
@@ -3566,7 +3598,7 @@ export async function listCheckoutCommits({
     : [];
   const records = [...workspaceRecords, ...baseRecords];
   if (records.length === 0) {
-    return { baseRef: comparisonBaseRef, commits: [] };
+    return { baseRef: comparisonBaseRef?.name ?? null, commits: [] };
   }
 
   const unpushedShas = await getUnpushedCommitShas(cwd);
@@ -3583,7 +3615,7 @@ export async function listCheckoutCommits({
     files: record.files,
   }));
 
-  return { baseRef: comparisonBaseRef, commits };
+  return { baseRef: comparisonBaseRef?.name ?? null, commits };
 }
 
 const commitRenamesCache = new TTLCache<string, Promise<ReadonlyMap<string, string>>>({
@@ -3668,17 +3700,9 @@ export async function getCommitFileDiff({
   const renames = await getCommitRenames(worktreeRoot, sha);
   const oldPath = renames.get(path);
   const paths = oldPath === undefined ? [path] : [oldPath, path];
-  const { stdout } = await runGitCommand(
-    [
-      "show",
-      sha,
-      "--format=",
-      "--diff-merges=first-parent",
-      "-M",
-      ...GIT_PATCH_FORMAT_ARGS,
-      "--",
-      ...paths.map((filePath) => `:(literal)${filePath}`),
-    ],
+  const { stdout } = await runGitWithLiteralPaths(
+    buildGitPatchArgs("show", [sha, "--format=", "--diff-merges=first-parent", "-M"]),
+    paths,
     {
       cwd: worktreeRoot,
       envOverlay: READ_ONLY_GIT_ENV,
@@ -4737,15 +4761,9 @@ export async function prepareAllChangesIndex(cwd: string, baseRef: string) {
   if (paths.length === 0) return null;
   let entries = "";
   for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
-    const result = await runGitCommand(
-      [
-        "ls-tree",
-        "-r",
-        "-z",
-        baseRef,
-        "--",
-        ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
-      ],
+    const result = await runGitWithLiteralPaths(
+      ["ls-tree", "-r", "-z", baseRef],
+      paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE),
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
     );
     entries += result.stdout;
@@ -4993,7 +5011,15 @@ export async function discardChanges(
   // (clean). Classify from porcelain so each path gets the command that
   // actually applies to it.
   const status = await runGit(
-    ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", ...pathspecs],
+    [
+      "--literal-pathspecs",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+      "--",
+      ...pathspecs,
+    ],
     {
       cwd: worktreeRoot,
       timeout: DISCARD_CHANGES_TIMEOUT_MS,
@@ -5123,6 +5149,7 @@ export async function mergeToBase(
   const operationCwd = baseWorktree ?? currentWorktreeRoot;
   const isSameCheckout = resolve(operationCwd) === resolve(currentWorktreeRoot);
   const originalBranch = await getCurrentBranch(operationCwd);
+  const sourceRef = `refs/heads/${currentBranch}`;
   const mode = options.mode ?? "merge";
   try {
     await runGitCommand(["checkout", normalizedBaseRef], {
@@ -5130,7 +5157,7 @@ export async function mergeToBase(
       timeout: 120_000,
     });
     if (mode === "squash") {
-      await runGitCommand(["merge", "--squash", currentBranch], {
+      await runGitCommand(["merge", "--squash", sourceRef], {
         cwd: operationCwd,
         timeout: 120_000,
       });
@@ -5141,7 +5168,7 @@ export async function mergeToBase(
         timeout: 120_000,
       });
     } else {
-      await runGitCommand(["merge", currentBranch], { cwd: operationCwd, timeout: 120_000 });
+      await runGitCommand(["merge", sourceRef], { cwd: operationCwd, timeout: 120_000 });
     }
   } catch (error) {
     await detectAndThrowMergeToBaseConflict({
@@ -5199,17 +5226,17 @@ export async function mergeFromBase(
   }
 
   const bestBaseRef = await resolveMostAheadBaseRef(cwd, updateBaseRef(resolution, baseRef));
-  if (bestBaseRef === currentBranch) {
+  if (bestBaseRef.ref === localBranchRef(currentBranch)) {
     return;
   }
 
   try {
-    await runGitCommand(["merge", bestBaseRef], { cwd, timeout: 120_000 });
+    await runGitCommand(["merge", bestBaseRef.ref], { cwd, timeout: 120_000 });
   } catch (error) {
     await detectAndThrowMergeFromBaseConflict({
       cwd,
       error,
-      baseRef: bestBaseRef,
+      baseRef: bestBaseRef.name,
       currentBranch,
     });
     throw error;
@@ -5339,7 +5366,7 @@ export async function pushCurrentBranch(
       });
       break;
     case "publish":
-      await runGitCommand(["push", "-u", target.remoteName, currentBranch], {
+      await runGitCommand(["push", "-u", target.remoteName, `refs/heads/${storedBranchName}`], {
         cwd,
         timeout: 120_000,
       });
@@ -5706,7 +5733,8 @@ export async function createPullRequest(
   // the forge resolver has already matched the origin remote to a forge. If the
   // adapter still fails after the push, retrying is safe — the non-force push
   // of the head branch is idempotent.
-  await runGitCommand(["push", "-u", "origin", head], { cwd, timeout: 120_000 });
+  const headRef = localBranchRef(head);
+  await runGitCommand(["push", "-u", "origin", headRef], { cwd, timeout: 120_000 });
 
   const result = await forgeService.createPullRequest({
     cwd,

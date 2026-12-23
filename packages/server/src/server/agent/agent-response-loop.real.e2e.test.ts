@@ -15,7 +15,7 @@ import {
   StructuredAgentTimeoutError,
 } from "./agent-response-loop.js";
 import { AgentManager } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createAgentMcpServer } from "./mcp-server.js";
 import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { shutdownProviders } from "./provider-registry.js";

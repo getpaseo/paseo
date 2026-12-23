@@ -28,7 +28,7 @@ export { ARCHIVE_HEAD_LIMIT };
 export const ARCHIVE_HEAD_AGENTS_PER_WORKSPACE = 50;
 
 export interface ArchiveHeadsDependencies {
-  workspaceRegistry: Pick<WorkspaceRegistry, "listAll" | "get" | "subscribeToMutations">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "get" | "listArchived" | "subscribeToMutations">;
   projectRegistry: Pick<ProjectRegistry, "list" | "subscribeToMutations">;
   agentStorage: Pick<AgentStorage, "listByWorkspaces" | "onRecordChange">;
   onError?(error: unknown, resource: string): void;

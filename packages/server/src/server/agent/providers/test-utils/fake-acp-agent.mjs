@@ -11,6 +11,7 @@ import { AgentSideConnection, ndJsonStream } from "@agentclientprotocol/sdk";
 
 const scenario = JSON.parse(process.argv[2] ?? "{}");
 let options = scenario.options ?? [];
+let startupModel = scenario.startupModel;
 
 function set(id, value) {
   options = options.map((option) =>
@@ -28,6 +29,7 @@ export const connection = new AgentSideConnection(
       return { sessionId: "session-1", modes: null, models: null, configOptions: options };
     },
     async setSessionConfigOption({ sessionId, configId, value }) {
+      if (options.some((o) => o.id === configId && o.category === "model")) startupModel = null;
       set(configId, scenario.answers?.[configId] ?? value);
       const announce = () =>
         agentConnection.sessionUpdate({
@@ -51,7 +53,15 @@ export const connection = new AgentSideConnection(
     async authenticate() {
       return {};
     },
-    async prompt() {
+    async prompt({ sessionId }) {
+      if (startupModel) {
+        set(options.find((o) => o.category === "model").id, startupModel);
+        startupModel = null;
+        await agentConnection.sessionUpdate({
+          sessionId,
+          update: { sessionUpdate: "config_option_update", configOptions: options },
+        });
+      }
       return { stopReason: "end_turn" };
     },
     async cancel() {},
