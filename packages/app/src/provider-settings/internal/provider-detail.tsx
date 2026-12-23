@@ -30,7 +30,7 @@ import { AdvancedSection } from "./advanced-section";
 import { DiagnosticSheet } from "./diagnostic-sheet";
 import { readBaseProviderId, readRemovalCopy } from "./instance";
 import { InstanceIdentity } from "./instance-identity";
-import { readMissingSecret } from "./instance-settings";
+import { readMissingSecret, readSettingValues } from "./instance-settings";
 import { InstanceSheet } from "./instance-sheet";
 import {
   useProviderConfigActions,
@@ -272,7 +272,16 @@ function InstanceSettings({
   const { config } = useDaemonConfig(serverId);
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
   if (!config) return null;
-  return <ProviderSettingsForm settings={settings} writer={writer} />;
+  return (
+    <ProviderSettingsForm
+      settings={settings}
+      values={readSettingValues(
+        settings.fields,
+        config.providers?.[provider]?.instanceSettings ?? {},
+      )}
+      writer={writer}
+    />
+  );
 }
 
 function DuplicateCard({
