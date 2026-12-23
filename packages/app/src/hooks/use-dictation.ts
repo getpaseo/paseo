@@ -1,8 +1,9 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
+import { createRecordingWake } from "@/dictation/recording-wake";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
@@ -17,36 +18,16 @@ import {
   type UseDictationResult,
 } from "./use-dictation.shared";
 
-const KEEP_AWAKE_TAG = "paseo:dictation";
+const acquireRecordingWake = createRecordingWake({
+  activate: async (tag) => activateKeepAwakeAsync(tag),
+  deactivate: async (tag) => deactivateKeepAwake(tag),
+});
 
 export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
 }
 
-const recordingDevices = {
-  useAudioSource: useDictationAudioSource,
-  wake: {
-    activate: async (tag: string) => activateKeepAwakeAsync(tag),
-    deactivate: (tag: string) => deactivateKeepAwake(tag),
-  },
-};
-
-function keepRecordingAwake(wake: typeof recordingDevices.wake, tag: string) {
-  const activation = wake.activate(tag).then(
-    () => true,
-    () => false,
-  );
-  return () => {
-    void activation
-      .then((acquired) => (acquired ? wake.deactivate(tag) : undefined))
-      .catch(() => undefined);
-  };
-}
-
-export function useDictation(
-  options: UseDictationOptions,
-  { useAudioSource, wake } = recordingDevices,
-): UseDictationResult {
+export function useDictation(options: UseDictationOptions): UseDictationResult {
   const { t } = useTranslation();
   const {
     client,
@@ -102,8 +83,6 @@ export function useDictation(
 
   // duration is used for UI only; no need to mirror into a ref.
 
-  const keepAwakeId = useId();
-  const keepAwakeSeqRef = useRef(0);
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
   const actionGateRef = useRef<{ starting: boolean; confirming: boolean; cancelling: boolean }>({
@@ -268,7 +247,7 @@ export function useDictation(
     [reportError, stopDurationTracking],
   );
 
-  const audio = useAudioSource({
+  const audio = useDictationAudioSource({
     onPcmSegment: (audioData) => {
       senderRef.current?.enqueueSegment(audioData);
     },
@@ -500,10 +479,11 @@ export function useDictation(
       return;
     }
 
-    keepAwakeSeqRef.current += 1;
-    const tag = `${KEEP_AWAKE_TAG}:${keepAwakeId}:${keepAwakeSeqRef.current}`;
-    return keepRecordingAwake(wake, tag);
-  }, [isRecording, keepAwakeId, wake]);
+    const release = acquireRecordingWake();
+    return () => {
+      void release();
+    };
+  }, [isRecording]);
 
   useEffect(() => {
     const attemptGuard = attemptGuardRef.current;
