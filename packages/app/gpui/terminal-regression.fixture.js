@@ -1,18 +1,29 @@
 /* oxlint-disable import/no-unassigned-import, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Minimal terminal native regression scene. */
 import "./bootstrap";
 import "../src/styles/unistyles";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { AppRegistry, Pressable, Text, View } from "react-native";
 import { UnistylesProvider } from "./adapters/unistyles";
 import {
   GhosttyTerminalView,
+  GhosttyTerminalViewCommands,
   NativeGhosttyTerminal,
   toExactArrayBuffer,
 } from "../../paseo-ghostty-terminal/src";
 import { i18n } from "../src/i18n/i18next";
 import { PaneFind } from "../src/pane-find";
-import { CSI, DARK, FIND_GRID, FIND_OUTPUT, LIGHT, OUTPUT } from "./terminal-regression-scene";
+import { TerminalLinks } from "../src/terminal/gpui-emulator/links";
+import {
+  CSI,
+  DARK,
+  FIND_GRID,
+  FIND_OUTPUT,
+  LIGHT,
+  LINK_GRID,
+  LINK_OUTPUT,
+  OUTPUT,
+} from "./terminal-regression-scene";
 
 const FONT = "'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace";
 const encoder = new TextEncoder();
@@ -72,12 +83,14 @@ function TerminalRegression() {
     // A prompt for an input method to compose at.
     void createSession("ime", 24, 2, "$ ");
     void createSession("find", FIND_GRID.cols, FIND_GRID.rows, FIND_OUTPUT);
+    void createSession("links", LINK_GRID.cols, LINK_GRID.rows, LINK_OUTPUT);
     return () => {
       NativeGhosttyTerminal.destroySession("scene");
       NativeGhosttyTerminal.destroySession("cursor");
       NativeGhosttyTerminal.destroySession("mouse");
       NativeGhosttyTerminal.destroySession("ime");
       NativeGhosttyTerminal.destroySession("find");
+      NativeGhosttyTerminal.destroySession("links");
     };
   }, []);
 
@@ -147,6 +160,7 @@ function TerminalRegression() {
               NativeGhosttyTerminal.setTheme("cursor", theme);
               NativeGhosttyTerminal.setTheme("ime", theme);
               NativeGhosttyTerminal.setTheme("find", theme);
+              NativeGhosttyTerminal.setTheme("links", theme);
             }}
           />
         ))}
@@ -193,6 +207,42 @@ function TerminalRegression() {
   );
 }
 
+// A terminal whose links are found and opened as the app's are, in a workspace
+// that has one file.
+function LinkScene() {
+  const view = useRef(null);
+  const [opened, setOpened] = useState("");
+  const [links] = useState(() => {
+    const report = (target) => setOpened((all) => `${all}${target};`);
+    return new TerminalLinks({
+      showLinks: (line, spans) => {
+        if (view.current) GhosttyTerminalViewCommands.setLinks(view.current, line, spans);
+      },
+      openUrl: report,
+      resolveFile: async ({ text }) =>
+        text === "src/app.ts:3" ? { path: "src/app.ts", lineStart: 3 } : null,
+      openFile: ({ path, lineStart }, disposition) => report(`${disposition} ${path}:${lineStart}`),
+    });
+  });
+  return (
+    <View style={{ position: "absolute", top: 240, left: 744, gap: 8 }}>
+      <View testID="links" style={{ width: 240, height: 100 }}>
+        <GhosttyTerminalView
+          ref={view}
+          sessionId="links"
+          fontFamily={FONT}
+          fontSize={14}
+          presented
+          onTerminalLinkLine={({ nativeEvent }) => void links.hover(nativeEvent)}
+          onTerminalLinkActivate={({ nativeEvent }) => links.click(nativeEvent)}
+          style={{ flex: 1 }}
+        />
+      </View>
+      <Text testID="opened">{JSON.stringify(opened)}</Text>
+    </View>
+  );
+}
+
 // The Find widget a searched terminal shows, for the keys its input takes.
 function PaneFindScene() {
   const [open, setOpen] = useState(false);
@@ -221,6 +271,7 @@ AppRegistry.registerComponent("Paseo", () => () => (
     <I18nextProvider i18n={i18n}>
       <View style={{ flex: 1 }}>
         <TerminalRegression />
+        <LinkScene />
         <PaneFindScene />
       </View>
     </I18nextProvider>
