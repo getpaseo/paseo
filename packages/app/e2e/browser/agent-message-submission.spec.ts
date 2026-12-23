@@ -1158,7 +1158,7 @@ test.describe("Agent message submission", () => {
       await expectComposerVisible(page);
       // The daemon sends turn_canceled only to a subscribed client, and the composer accepts
       // input before the app subscribes.
-      await subscriptions.waitForSubscribedAgents([agent.agentId]);
+      await subscriptions.waitForSubscribedAgents([agent.agentId], { match: "includes" });
       await submitMessage(page, "Interrupt without delivering the terminal event.");
       await expectRunningAgentChrome(page, title);
       await waitForMockAgentRunning(agent);
