@@ -2,7 +2,6 @@ import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-clie
 import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { uriHostLabel } from "./direct-connection";
-import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 
 /**
  * One visit to the QR scan screen. The camera reports every frame that shows
@@ -18,7 +17,7 @@ export type PairScanState =
   | {
       status: "stopped";
       error: string | null;
-      helloRejection?: DaemonHelloRejection | null;
+      helloRejection?: DaemonHelloRejection;
       hostName?: string;
     }
   | { status: "connected" };
@@ -55,28 +54,39 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
   async function pair(link: string): Promise<void> {
     publish({ status: "pairing" });
-    try {
-      const outcome = await deps.importConnectionLink(link);
-      if (closed) return;
-      if (outcome.status === "connected") {
+    const outcome = await deps.importConnectionLink(link);
+    if (closed) return;
+    switch (outcome.status) {
+      case "connected":
         publish({ status: "connected" });
         deps.onConnected(outcome.serverId);
         return;
-      }
-      if (outcome.status === "password_required") {
+      case "password_required": {
         const { link: passwordLink, pairing } = outcome;
         publish({ status: "passwordRequired", passwordRequired: { link: passwordLink, pairing } });
         return;
       }
-      publish({ status: "stopped", error: null });
-    } catch (error) {
-      const helloRejection = getConnectionHelloRejection(error);
-      publish({
-        status: "stopped",
-        error: error instanceof Error ? error.message : String(error),
-        helloRejection,
-        hostName: hostNameFromLink(link),
-      });
+      case "cancelled":
+        publish({ status: "stopped", error: null });
+        return;
+      case "refused":
+        publish({
+          status: "stopped",
+          error: null,
+          helloRejection: outcome.rejection,
+          hostName: hostNameFromLink(link),
+        });
+        return;
+      case "failed": {
+        const { error } = outcome;
+        publish({
+          status: "stopped",
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+      default:
+        outcome satisfies never;
     }
   }
 
