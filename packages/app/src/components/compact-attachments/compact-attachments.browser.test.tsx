@@ -331,22 +331,19 @@ it("lets the popover list scroll to its last attachment", async () => {
 });
 
 function wrappableTypeEntries(onRemove: (() => void) | null): AttachmentEntry[] {
+  function entry(name: string, id: string): AttachmentEntry {
+    return {
+      ...fileEntry(name, onRemove),
+      key: id,
+      type: `quote-${id}`,
+      kind: { type: "other", name },
+    };
+  }
   return [
-    ["a.md", "335d2812-6dbb-423d-bce8-c87a12345678"],
-    ["b.md", "fad620c7-a340-414c-b673-a44112345678"],
-    ["c.txt", "e87a016e-01bc-4f2a-9c12-987612345678"],
-  ].map(([name, id]) => ({
-    key: id,
-    lead: { type: "icon", icon: null },
-    title: name,
-    type: `quote-${id}`,
-    kind: { type: "other", name },
-    open: null,
-    openLabel: name,
-    onRemove,
-    removeLabel: `Remove ${name}`,
-    testID: `entry-${name}`,
-  }));
+    entry("a.md", "335d2812-6dbb-423d-bce8-c87a12345678"),
+    entry("b.md", "fad620c7-a340-414c-b673-a44112345678"),
+    entry("c.txt", "e87a016e-01bc-4f2a-9c12-987612345678"),
+  ];
 }
 
 async function expectStablyCollapsed(frames = 15) {
@@ -359,17 +356,12 @@ async function expectStablyCollapsed(frames = 15) {
 
 const ROOM_700: MeasuredWidthReader = { useSelection: (select) => select(700) };
 
-it("stays stably collapsed on web when overflowing chips have wrappable type labels", async () => {
-  await page.viewport(1000, 852);
-  await expect.poll(() => Dimensions.get("window").width).toBe(1000);
-
-  // Composer mode (line stretches to row width)
+it("keeps overflowing composer chips collapsed when type labels can wrap", async () => {
   mount(inRow(700, <CompactAttachments entries={wrappableTypeEntries(noop)} />));
   await expectStablyCollapsed();
+});
 
-  // Sent message mode (line hugs summary with an explicit room width)
-  act(() => root?.unmount());
-  container?.remove();
+it("keeps overflowing sent message chips collapsed when type labels can wrap", async () => {
   mount(<CompactAttachments entries={wrappableTypeEntries(null)} room={ROOM_700} />);
   await expectStablyCollapsed();
 });
