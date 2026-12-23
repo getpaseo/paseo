@@ -92,12 +92,37 @@ function loadAppMetroConfig(webPlatform?: string) {
 
 const CASES = [
   {
+    label: "highlight engine",
+    origin: path.join(APP_DIR, "src/utils/highlight-cache.ts"),
+    specifier: "./highlight-engine",
+    gpui: path.join(APP_DIR, "src/utils/highlight-engine.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/highlight-engine.native.ts"),
+    web: path.join(APP_DIR, "src/utils/highlight-engine.web.ts"),
+  },
+  {
     label: "audio engine",
     origin: path.join(APP_DIR, "src/audio/index.ts"),
     specifier: "./audio-engine",
     gpui: path.join(APP_DIR, "src/audio/audio-engine.gpui.ts"),
     native: path.join(APP_DIR, "src/audio/audio-engine.native.ts"),
     web: path.join(APP_DIR, "src/audio/audio-engine.web.ts"),
+  },
+  {
+    label: "OS notifications",
+    origin: path.join(APP_DIR, "src/contexts/session-context.tsx"),
+    specifier: "../utils/os-notifications",
+    gpui: path.join(APP_DIR, "src/utils/os-notifications.gpui.ts"),
+    native: path.join(APP_DIR, "src/utils/os-notifications.ts"),
+    web: path.join(APP_DIR, "src/utils/os-notifications.ts"),
+  },
+  {
+    label: "notification open source",
+    origin: path.join(APP_DIR, "src/notification-open/react/index.tsx"),
+    specifier: "../source",
+    gpui: path.join(APP_DIR, "src/notification-open/source.gpui.ts"),
+    native: path.join(APP_DIR, "src/notification-open/source.native.ts"),
+    web: path.join(APP_DIR, "src/notification-open/source.web.ts"),
+    electron: path.join(APP_DIR, "src/notification-open/source.electron.ts"),
   },
   {
     label: "mermaid fence host",
@@ -172,6 +197,30 @@ const CASES = [
     web: path.join(APP_DIR, "src/utils/shortcut-platform.ts"),
   },
   {
+    label: "tab drag scope",
+    origin: path.join(APP_DIR, "src/screens/workspace/shell/workspace-shell.tsx"),
+    specifier: "@/components/workspace-tab-drag-scope",
+    gpui: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.tsx"),
+    web: path.join(APP_DIR, "src/components/workspace-tab-drag-scope.web.tsx"),
+  },
+  {
+    label: "sortable tab list",
+    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
+    specifier: "@/components/sortable-inline-list",
+    gpui: path.join(APP_DIR, "src/components/sortable-inline-list.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/sortable-inline-list.native.tsx"),
+    web: path.join(APP_DIR, "src/components/sortable-inline-list.web.tsx"),
+  },
+  {
+    label: "split drop zone",
+    origin: path.join(APP_DIR, "src/screens/workspace/pane-host/split-pane-host.tsx"),
+    specifier: "@/components/split-drop-zone",
+    gpui: path.join(APP_DIR, "src/components/split-drop-zone.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/split-drop-zone.tsx"),
+    web: path.join(APP_DIR, "src/components/split-drop-zone.tsx"),
+  },
+  {
     label: "resource budget",
     origin: path.join(APP_DIR, "src/hooks/use-settings/storage.ts"),
     specifier: "@/constants/resource-budget",
@@ -236,15 +285,81 @@ const CASES = [
     web: path.join(APP_DIR, "src/git/diff-document/surface.web.tsx"),
   },
   {
-    label: "window layout",
-    origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
-    specifier: "../window-layout",
-    gpui: path.join(APP_DIR, "src/window-layout/index.gpui.tsx"),
-    ios: path.join(APP_DIR, "src/window-layout/index.ios.tsx"),
-    native: path.join(APP_DIR, "src/window-layout/index.tsx"),
-    web: path.join(APP_DIR, "src/window-layout/index.tsx"),
+    label: "zoomable viewport",
+    origin: path.join(APP_DIR, "src/components/zoomable-viewport/image.tsx"),
+    specifier: "./index",
+    gpui: path.join(APP_DIR, "src/components/zoomable-viewport/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/zoomable-viewport/index.tsx"),
+    web: path.join(APP_DIR, "src/components/zoomable-viewport/index.web.tsx"),
+  },
+  {
+    label: "file drop zone",
+    origin: path.join(APP_DIR, "src/panels/agent-panel.tsx"),
+    specifier: "../components/file-drop/file-drop-zone",
+    gpui: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+    native: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+    web: path.join(APP_DIR, "src/components/file-drop/file-drop-zone.tsx"),
+  },
+  {
+    label: "read desktop file bytes",
+    origin: path.join(APP_DIR, "src/attachments/selected-file.ts"),
+    specifier: "./read-desktop-file-bytes",
+    gpui: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.gpui.ts"),
+    native: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+    web: path.join(APP_DIR, "src/attachments/read-desktop-file-bytes.ts"),
+  },
+  {
+    label: "native end pin",
+    origin: path.join(APP_DIR, "src/agent-stream/strategy-native.tsx"),
+    specifier: "./native-end-pin",
+    gpui: path.join(APP_DIR, "src/agent-stream/native-end-pin.gpui.tsx"),
+    native: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
+    web: path.join(APP_DIR, "src/agent-stream/native-end-pin.tsx"),
+  },
+  // No .gpui.* file yet, so GPUI takes the native default.
+  {
+    label: "terminal autofocus",
+    origin: path.join(APP_DIR, "src/components/terminal-pane.tsx"),
+    specifier: "./terminal-autofocus",
+    gpui: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    native: path.join(APP_DIR, "src/components/terminal-autofocus.ts"),
+    web: path.join(APP_DIR, "src/components/terminal-autofocus.web.ts"),
+  },
+  {
+    label: "terminal find shortcut",
+    origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
+    specifier: "./terminal-find-shortcut",
+    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
+  },
+  {
+    label: "startup splash logo",
+    origin: path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),
+    specifier: "./startup-splash-logo",
+    gpui: path.join(APP_DIR, "src/screens/startup-splash-logo/index.gpui.tsx"),
+    native: path.join(APP_DIR, "src/screens/startup-splash-logo/index.tsx"),
+    web: path.join(APP_DIR, "src/screens/startup-splash-logo/index.web.tsx"),
+  },
+  {
+    label: "workspace tabs scroll",
+    origin: path.join(APP_DIR, "src/screens/workspace/tabs/tab-strip.tsx"),
+    specifier: "../workspace-tabs-scroll",
+    gpui: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+    native: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.native.ts"),
+    web: path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.web.ts"),
   },
 ];
+
+// The file each non-GPUI target resolves: Electron may have its own, otherwise the platform's
+// native or web file.
+function expectedFile(
+  item: (typeof CASES)[number],
+  target: { expected: "native" | "web" | "electron" },
+): string {
+  if (target.expected === "electron") return "electron" in item ? item.electron : item.web;
+  return item[target.expected];
+}
 
 afterEach(() => {
   delete require.cache[path.join(APP_DIR, "metro.config.cjs")];
@@ -279,7 +394,14 @@ describe("GPUI Metro platform rule", () => {
         "@/components/desktop/caption-button",
         path.join(APP_DIR, "src/components/desktop/caption-button.gpui.tsx"),
       ],
-      ["@/window-layout", path.join(APP_DIR, "src/window-layout/index.gpui.tsx")],
+      [
+        "@/components/file-drop/file-drop-zone",
+        path.join(APP_DIR, "src/components/file-drop/file-drop-zone.gpui.tsx"),
+      ],
+      [
+        "@/screens/workspace/workspace-tabs-scroll",
+        path.join(APP_DIR, "src/screens/workspace/workspace-tabs-scroll.gpui.ts"),
+      ],
     ] as const) {
       const ctx = createResolutionContext(
         path.join(APP_DIR, "src/app/_layout.tsx"),
@@ -310,7 +432,12 @@ describe("GPUI Metro platform rule", () => {
       { ...standard, platform: "ios", preferNative: true, expected: "native" as const },
       { ...standard, platform: "android", preferNative: true, expected: "native" as const },
       { ...standard, platform: "web", preferNative: false, expected: "web" as const },
-      { ...electron, platform: "web", preferNative: false, expected: "web" as const },
+      {
+        ...electron,
+        platform: "web",
+        preferNative: false,
+        expected: "electron" as const,
+      },
     ];
 
     for (const target of targets) {
@@ -326,23 +453,29 @@ describe("GPUI Metro platform rule", () => {
           item.specifier,
           target.platform,
         ).filePath;
-        const expected =
-          target.platform === "ios" && "ios" in item && item.ios ? item.ios : item[target.expected];
+        const expected = expectedFile(item, target);
         expect(filePath, `${target.platform}: ${item.label}`).toBe(expected);
         expect(filePath).not.toContain(".gpui.");
       }
     }
   });
 
-  test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
+  function createDesktopResolver() {
     const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
     const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
       resolve: (...args: unknown[]) => unknown;
     };
-    const entry = path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx");
+    return (origin: string, specifier: string) => {
+      const ctx = createResolutionContext(origin, config.resolver.sourceExts, true, resolver);
+      return config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+    };
+  }
+
+  function walkGpuiImportGraph(entry: string) {
+    const resolve = createDesktopResolver();
     const sourceRoot = path.join(APP_DIR, "src") + path.sep;
     const visited = new Set<string>();
-    const bareSpecifiers = new Set<string>();
+    const bareImports: Array<{ origin: string; specifier: string }> = [];
     const pending = [entry];
     while (pending.length > 0) {
       const file = pending.pop()!;
@@ -351,21 +484,83 @@ describe("GPUI Metro platform rule", () => {
       const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
       for (const { fileName: specifier } of importedFiles) {
         if (!specifier.startsWith(".") && !specifier.startsWith("@/")) {
-          bareSpecifiers.add(specifier);
+          bareImports.push({ origin: file, specifier });
           continue;
         }
-        const ctx = createResolutionContext(file, config.resolver.sourceExts, true, resolver);
-        const resolved = config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+        const resolved = resolve(file, specifier);
         if (resolved?.startsWith(sourceRoot) && /\.[cm]?[jt]sx?$/.test(resolved)) {
           pending.push(resolved);
         }
       }
     }
+    return {
+      visited,
+      bareImports,
+      resolve,
+    };
+  }
+
+  test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
+    const { visited, bareImports } = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx"),
+    );
 
     expect(visited.size).toBeGreaterThan(1);
-    expect([...bareSpecifiers].filter((name) => name.includes("react-native-skia"))).toEqual([]);
+    expect(
+      bareImports
+        .map((entry) => entry.specifier)
+        .filter((name) => name.includes("react-native-skia")),
+    ).toEqual([]);
     expect(
       [...visited].filter((file) => /diff-document[\\/](text|paint)\.native\./.test(file)),
     ).toEqual([]);
+  });
+
+  test("the GPUI AttachmentLightbox import graph resolves expo-image to the GPUI adapter", () => {
+    const graph = walkGpuiImportGraph(path.join(APP_DIR, "src/components/attachment-lightbox.tsx"));
+    const expoImageResolutions = graph.bareImports
+      .filter((entry) => entry.specifier === "expo-image")
+      .map((entry) => graph.resolve(entry.origin, entry.specifier));
+
+    expect(expoImageResolutions.length).toBeGreaterThanOrEqual(1);
+    for (const resolved of expoImageResolutions) {
+      expect(resolved).toBe(path.join(GPUI_DIR, "adapters/expo-image.js"));
+    }
+    expect(
+      graph.visited.has(path.join(APP_DIR, "src/components/zoomable-viewport/index.gpui.tsx")),
+    ).toBe(true);
+  });
+
+  test("the GPUI StartupSplashScreen uses the GPUI splash logo seam and masked-view adapter", () => {
+    const splashGraph = walkGpuiImportGraph(
+      path.join(APP_DIR, "src/screens/startup-splash-screen.tsx"),
+    );
+    expect(
+      splashGraph.visited.has(path.join(APP_DIR, "src/screens/startup-splash-logo/index.gpui.tsx")),
+    ).toBe(true);
+
+    const logoEntry = path.join(APP_DIR, "src/screens/startup-splash-logo/index.gpui.tsx");
+    const logoGraph = walkGpuiImportGraph(logoEntry);
+    const maskedResolutions = logoGraph.bareImports
+      .filter((entry) => entry.specifier === "@react-native-masked-view/masked-view")
+      .map((entry) => logoGraph.resolve(entry.origin, entry.specifier));
+    expect(maskedResolutions.length).toBeGreaterThanOrEqual(1);
+    expect([...new Set(maskedResolutions)]).toEqual([
+      path.join(GPUI_DIR, "adapters/masked-view.jsx"),
+    ]);
+  });
+
+  test("GPUI resolves expo-clipboard and paste-input to the GPUI adapters", () => {
+    const resolve = createDesktopResolver();
+
+    expect(resolve(path.join(APP_DIR, "src/composer/index.tsx"), "expo-clipboard")).toBe(
+      path.join(GPUI_DIR, "adapters/clipboard.js"),
+    );
+    expect(
+      resolve(
+        path.join(APP_DIR, "src/components/ui/text-input/text-input.native.tsx"),
+        "@mattermost/react-native-paste-input",
+      ),
+    ).toBe(path.join(GPUI_DIR, "adapters/paste-input.js"));
   });
 });

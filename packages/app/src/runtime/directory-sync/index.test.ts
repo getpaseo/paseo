@@ -2001,6 +2001,39 @@ async function flushWorkspaceLabels(): Promise<void> {
 }
 
 describe("DirectorySync workspace labels", () => {
+  it("drops the previous catalog when a host loses label support", async () => {
+    const serverId = "workspace-labels-unsupported";
+    const { directory, client } = createWorkspaceLabelDirectory(serverId);
+    await directory.connectWorkspaceLabels();
+    expect(useWorkspaceLabels.getState().hosts[serverId]?.labels).toHaveLength(1);
+    client.supportsWorkspaceLabels = false;
+    await directory.connectWorkspaceLabels();
+    expect(useWorkspaceLabels.getState().hosts[serverId]).toMatchObject({
+      status: "unsupported",
+      labels: [],
+    });
+    directory.dispose();
+  });
+
+  it("retains labels through disconnect but forgets them on removal before the same ID returns", async () => {
+    const serverId = "workspace-labels-removed";
+    const { directory } = createWorkspaceLabelDirectory(serverId);
+    await directory.connectWorkspaceLabels();
+    directory.connectionChanged({
+      client: null,
+      status: "offline",
+      source: { clientGeneration: 1, connectionEpoch: 1 },
+    });
+    expect(useWorkspaceLabels.getState().hosts[serverId]?.labels).toHaveLength(1);
+    directory.dispose();
+    expect(useWorkspaceLabels.getState().hosts[serverId]).toBeUndefined();
+    const replacement = createWorkspaceLabelDirectory(serverId);
+    const pending = replacement.directory.connectWorkspaceLabels();
+    expect(useWorkspaceLabels.getState().hosts[serverId]?.labels ?? []).toEqual([]);
+    await pending;
+    replacement.directory.dispose();
+  });
+
   it("loads the catalog when an agent route is open before the sidebar", async () => {
     const serverId = "workspace-labels-route-then-full";
     const { directory } = createWorkspaceLabelDirectory(serverId);

@@ -13,29 +13,37 @@ import type {
 import {
   DaemonAuthenticationError,
   DaemonClient,
+  DaemonConnectionError,
   DaemonHelloRejectedError,
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
-import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import { encodeConnectionOffer, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
-import type { HostConnection, HostProfile } from "@/types/host-connection";
+import {
+  relayConnectionFromOffer,
+  type HostConnection,
+  type HostProfile,
+} from "@/types/host-connection";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
-import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
 import { upsertDesktopDaemonConnection } from "./daemon-start-service";
 import {
   buildRoutedProbeClientConfig,
+  buildRuntimeClientConfig,
   HostRuntimeController,
   HostRuntimeStore,
   readInitialDaemonConnectionHint,
   type HostRuntimeControllerDeps,
   type HostRuntimeStorage,
 } from "./host-runtime";
+import type { DaemonProbeResult } from "@/utils/test-daemon-connection";
+import { createAppDeviceKeyStore } from "@/devices/device-key-store";
+import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
 import { replicaPayloadBytes } from "./replica-cache/payload-bytes";
 import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cache/row-store";
 
@@ -43,6 +51,7 @@ import { subscriptionFixture } from "./subscription-fixture";
 import type { HostConfirmationRequest } from "./host-confirmation";
 
 class FakeDaemonClient {
+  signedInAnew = false;
   supportsBackgroundWorkspaces(): boolean {
     return false;
   }
@@ -153,6 +162,13 @@ class FakeDaemonClient {
   }
 
   public ownedSubscriptions = true;
+  public currentCredentialId: string | undefined;
+  /** The host has accounts. */
+  public daemonAccounts = false;
+  public revokedCredentials: string[] = [];
+  async revokeAccessCredential(credentialId: string): Promise<void> {
+    this.revokedCredentials.push(credentialId);
+  }
   private daemonVersion: string | null = "0.8.0";
 
   getLastServerInfoMessage(): ReturnType<DaemonClient["getLastServerInfoMessage"]> {
@@ -162,9 +178,11 @@ class FakeDaemonClient {
       serverId: "srv_test",
       hostname: "test",
       version: this.daemonVersion,
+      ...(this.currentCredentialId ? { currentCredentialId: this.currentCredentialId } : {}),
       features: {
         ownedSubscriptions: this.ownedSubscriptions,
         connectedHosts: this.connectedHosts,
+        ...(this.daemonAccounts ? { daemonAccounts: true } : {}),
       },
     };
   }
@@ -469,6 +487,30 @@ function encodeOfferUrl(payload: unknown): string {
   return `https://app.paseo.sh/#offer=${encoded}`;
 }
 
+/**
+ * A device key store of the test's own, and a daemon that redeems invitations into it, so no key a
+ * test enrolls is seen by another test.
+ */
+function enrollmentFixture() {
+  const deviceKeys = createAppDeviceKeyStore({ storage: inMemoryDeviceKeyStorage().storage });
+  return {
+    deviceKeys,
+    /** How a current daemon answers a probe: one that carries an invitation redeems it. */
+    async answerProbe(
+      probe: Parameters<HostRuntimeControllerDeps["connectToDaemon"]>[0],
+      found: { client: FakeDaemonClient; serverId: string; hostname: string | null },
+    ): Promise<DaemonProbeResult<DaemonClient>> {
+      if (probe.invite) {
+        const keys = probe.deviceKeys?.perDaemon;
+        if (!keys) throw new Error("The app keeps a key for each daemon");
+        await keys.saveKeypair(found.serverId, keys.createKeypair());
+        found.client.signedInAnew = true;
+      }
+      return { ...found, client: found.client as unknown as DaemonClient };
+    },
+  };
+}
+
 function makeDeps(
   latencyByConnectionId: Record<string, number | Error>,
   createdClients: FakeDaemonClient[],
@@ -518,6 +560,10 @@ function createDeferred<T>() {
     resolve: (value: T | PromiseLike<T>) => resolve?.(value),
     reject: (reason?: unknown) => reject?.(reason),
   };
+}
+
+function carriesCredential(attempt: { password: string | undefined; invite: string | undefined }) {
+  return attempt.password !== undefined || attempt.invite !== undefined;
 }
 
 function makeConnectedProbeClient(latencyMs: number): FakeDaemonClient {
@@ -1143,11 +1189,8 @@ describe("HostRuntimeController", () => {
     initialClient.setConnectionState({ status: "connected" });
     initialClient.ping = async () => ({ rttMs: 14 });
     const relayProbeStarted = createDeferred<void>();
-    const slowRelayProbe = createDeferred<{
-      client: DaemonClient;
-      serverId: string;
-      hostname: string | null;
-    }>();
+    const slowRelayProbe =
+      createDeferred<Awaited<ReturnType<HostRuntimeControllerDeps["connectToDaemon"]>>>();
     const relayClient = new FakeDaemonClient();
     relayClient.setConnectionState({ status: "connected" });
     relayClient.ping = async () => ({ rttMs: 90 });
@@ -4768,7 +4811,10 @@ describe("HostRuntimeStore", () => {
       .initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
     store.syncHosts([host]);
     await waitForHostOnline(store, host.serverId);
-    await store.refreshAgentDirectory({ serverId: host.serverId, subscribe: {} });
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
     const olderPage = new Deferred<Awaited<ReturnType<DaemonClient["fetchAgents"]>>>();
     fakeClient.fetchAgentsResponses.push(olderPage.promise);
     const olderRefresh = store.refreshAgentDirectory({ serverId: host.serverId });
@@ -4808,6 +4854,7 @@ describe("HostRuntimeStore", () => {
       ),
     ).toEqual([["newer", "after cleanup"]]);
 
+    releaseDemand();
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
@@ -4836,7 +4883,10 @@ describe("HostRuntimeStore", () => {
       .initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
     store.syncHosts([host]);
     await waitForHostOnline(store, host.serverId);
-    await store.refreshAgentDirectory({ serverId: host.serverId, subscribe: {} });
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
 
     const olderPage = new Deferred<Awaited<ReturnType<DaemonClient["fetchAgents"]>>>();
     fakeClient.fetchAgentsResponses.push(olderPage.promise);
@@ -4863,6 +4913,7 @@ describe("HostRuntimeStore", () => {
 
     olderPage.resolve(makeFetchAgentsPayload({ entries: [] }));
     await expect(olderRefresh).rejects.toThrow();
+    releaseDemand();
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
@@ -4975,14 +5026,9 @@ describe("HostRuntimeStore", () => {
     );
     sessionStore.setAgentLastActivity(pageAgent.id, new Date("2026-07-12T12:00:00.000Z"));
     sessionStore.flushAgentLastActivity();
-    setAgentArchiving({
-      queryClient,
-      serverId: host.serverId,
-      agentId: pageAgent.id,
-      isArchiving: true,
-    });
     store.syncHosts([host]);
     await waitForHostOnline(store, host.serverId);
+    store.setAgentArchiveDesired(host.serverId, pageAgent.id, "archived");
     const load = store.refreshAgentDirectory({ serverId: host.serverId, subscribe: {} });
     await fakeClient.waitForFetches(2);
     fakeClient.agentUpdate({
@@ -5011,11 +5057,7 @@ describe("HostRuntimeStore", () => {
       permissions: Array.from(state.sessions[host.serverId]?.pendingPermissions.values() ?? []).map(
         ({ request }) => request.id,
       ),
-      archivePending: isAgentArchiving({
-        queryClient,
-        serverId: host.serverId,
-        agentId: pageAgent.id,
-      }),
+      archivePending: store.isAgentArchiving(host.serverId, pageAgent.id),
       activity: state.agentLastActivity.get(pageAgent.id)?.toISOString(),
       sentMessages: fakeClient.sentAgentMessages.length,
     }).toEqual({
@@ -5028,6 +5070,7 @@ describe("HostRuntimeStore", () => {
       sentMessages: 0,
     });
 
+    store.dispose();
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
@@ -5814,6 +5857,389 @@ describe("HostRuntimeStore", () => {
       ]);
       store.syncHosts([]);
     });
+
+    it("uses calm changedConnection, updates routeId in place, and keeps password + security pin when v3 offer rotates routeId", async () => {
+      const routeA = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const routeB = "rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const savedV3Relay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        routeId: routeA,
+        minimumSecurityMode: "protected",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedV3Relay],
+            preferredConnectionId: savedV3Relay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const dialedConnections: HostConnection[] = [];
+      const probeDials: Array<{ connection: HostConnection; password: string | undefined }> = [];
+      const store = new HostRuntimeStore({
+        storage,
+        deps: {
+          createClient: ({ connection }) => {
+            dialedConnections.push(connection);
+            return new FakeDaemonClient() as unknown as DaemonClient;
+          },
+          connectToDaemon: async ({ host, connection }) => {
+            dialedConnections.push(connection);
+            probeDials.push({ connection, password: host.password });
+            if (host.password !== "saved-secret") {
+              throw new DaemonAuthenticationError("password_required");
+            }
+            const client = makeConnectedProbeClient(5);
+            return {
+              client: client as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: "MacBook Pro",
+            };
+          },
+          getClientId: async () => "cid_pairing",
+          readInitialConnectionHint: () => null,
+        },
+      });
+      const requests = answerHostConfirmations(store, true);
+
+      const rotatedOfferUrl = encodeOfferUrl({
+        v: 3,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_saved_key",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId: routeB },
+      });
+
+      await expect(store.beginLinkPairing().submit(rotatedOfferUrl)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(requests).toEqual([
+        {
+          id: expect.any(Number),
+          kind: "changedConnection",
+          serverId: "srv_offer",
+          savedLabel: "MacBook Pro",
+          keyFingerprint: "pksa vedk ey",
+          relayEndpoint: "relay.paseo.sh:443",
+        },
+      ]);
+      expect(probeDials).toContainEqual({
+        connection: { ...savedV3Relay, routeId: routeB },
+        password: "saved-secret",
+      });
+      const host = store.getHosts()[0];
+      expect(host?.password).toBe("saved-secret");
+      expect(host?.connections).toEqual([
+        {
+          ...savedV3Relay,
+          routeId: routeB,
+        },
+      ]);
+      expect(dialedConnections).toContainEqual({
+        ...savedV3Relay,
+        routeId: routeB,
+      });
+      store.syncHosts([]);
+    });
+
+    it("upgrades saved v2 relay connection to v3 routeId via calm changedConnection while preserving password and security pin", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const savedV2Relay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        minimumSecurityMode: "protected",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedV2Relay],
+            preferredConnectionId: savedV2Relay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const dialedConnections: HostConnection[] = [];
+      const store = new HostRuntimeStore({
+        storage,
+        deps: {
+          createClient: ({ connection }) => {
+            dialedConnections.push(connection);
+            return new FakeDaemonClient() as unknown as DaemonClient;
+          },
+          connectToDaemon: async ({ host, connection }) => {
+            dialedConnections.push(connection);
+            return {
+              client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: "MacBook Pro",
+            };
+          },
+          getClientId: async () => "cid_pairing",
+          readInitialConnectionHint: () => null,
+        },
+      });
+      const requests = answerHostConfirmations(store, true);
+
+      const v3OfferUrl = encodeOfferUrl({
+        v: 3,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_saved_key",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+      });
+
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(requests).toMatchObject([{ kind: "changedConnection" }]);
+      const host = store.getHosts()[0];
+      expect(host?.password).toBe("saved-secret");
+      expect(host?.connections).toEqual([{ ...savedV2Relay, routeId }]);
+      expect(dialedConnections).toContainEqual({ ...savedV2Relay, routeId });
+      store.syncHosts([]);
+    });
+
+    it("handles saved v3 relay connection receiving a v2 offer via calm changedConnection, clearing routeId and preserving password and security pin", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const savedV3Relay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        routeId,
+        minimumSecurityMode: "protected",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedV3Relay],
+            preferredConnectionId: savedV3Relay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const dialedConnections: HostConnection[] = [];
+      const store = new HostRuntimeStore({
+        storage,
+        deps: {
+          createClient: ({ connection }) => {
+            dialedConnections.push(connection);
+            return new FakeDaemonClient() as unknown as DaemonClient;
+          },
+          connectToDaemon: async ({ host, connection }) => {
+            dialedConnections.push(connection);
+            return {
+              client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: "MacBook Pro",
+            };
+          },
+          getClientId: async () => "cid_pairing",
+          readInitialConnectionHint: () => null,
+        },
+      });
+      const requests = answerHostConfirmations(store, true);
+
+      const v2OfferUrl = encodeOfferUrl({
+        v: 2,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_saved_key",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true },
+      });
+
+      await expect(store.beginLinkPairing().submit(v2OfferUrl)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(requests).toMatchObject([{ kind: "changedConnection" }]);
+      const host = store.getHosts()[0];
+      expect(host?.password).toBe("saved-secret");
+      const expectedLegacy: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        minimumSecurityMode: "protected",
+      };
+      expect(host?.connections).toEqual([expectedLegacy]);
+      expect(dialedConnections).toContainEqual(expectedLegacy);
+      store.syncHosts([]);
+    });
+
+    it("still triggers red keyChanged and wipes saved password when v3 offer has a different key", async () => {
+      const routeA = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const routeB = "rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const savedV3Relay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        routeId: routeA,
+        minimumSecurityMode: "protected",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedV3Relay],
+            preferredConnectionId: savedV3Relay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage, relayDials });
+      const requests = answerHostConfirmations(store, true);
+
+      const differentKeyUri = `relay://relay.paseo.sh:443/srv_offer?key=pk_new_key&route=${routeB}&ssl=true&security=protected`;
+      await expect(store.importConnectionLink(differentKeyUri, "openProject")).resolves.toEqual({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(requests).toEqual([
+        {
+          id: expect.any(Number),
+          kind: "keyChanged",
+          serverId: "srv_offer",
+          savedLabel: "MacBook Pro",
+          savedKeyFingerprint: "pksa vedk ey",
+          keyFingerprint: "pkne wkey",
+          relayEndpoint: "relay.paseo.sh:443",
+        },
+      ]);
+      expect(store.getHosts()[0]?.password).toBeUndefined();
+      expect(store.getHosts()[0]?.connections).toEqual([
+        {
+          ...savedV3Relay,
+          daemonPublicKeyB64: "pk_new_key",
+          routeId: routeB,
+        },
+      ]);
+      expect(relayDials).not.toContainEqual({
+        daemonPublicKeyB64: "pk_new_key",
+        password: "saved-secret",
+      });
+      store.syncHosts([]);
+    });
+
+    it("does not send a direct-only host's saved password when probing an unverified relay key", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const directOnly: HostConnection = {
+        id: "direct:127.0.0.1:6767",
+        type: "directTcp",
+        endpoint: "127.0.0.1:6767",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [directOnly],
+            preferredConnectionId: directOnly.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage, relayDials, password: "saved-secret" });
+      answerHostConfirmations(store, true);
+
+      const v3OfferUrl = encodeOfferUrl({
+        v: 3,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_unverified_relay",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+      });
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).rejects.toThrow(
+        "Password required",
+      );
+      expect(relayDials).toEqual([
+        {
+          daemonPublicKeyB64: "pk_unverified_relay",
+          password: undefined,
+        },
+      ]);
+      store.syncHosts([]);
+    });
+
+    it("does not send saved password during probe when saved profile has mixed relay keys", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const matchingRelay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+      };
+      const conflictingRelay: HostConnection = {
+        id: "relay:wss:other.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "other.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_other_key",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [matchingRelay, conflictingRelay],
+            preferredConnectionId: matchingRelay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage, relayDials, password: "saved-secret" });
+      answerHostConfirmations(store, true);
+
+      const v3OfferUrl = encodeOfferUrl({
+        v: 3,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_saved_key",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+      });
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).rejects.toThrow(
+        "Password required",
+      );
+      expect(relayDials).toContainEqual({
+        daemonPublicKeyB64: "pk_saved_key",
+        password: undefined,
+      });
+      store.syncHosts([]);
+    });
   });
 
   it("asks once per pairing flow and link when the host asks for a password", async () => {
@@ -6570,6 +6996,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   it("superseding submitHostPassword closes a hanging password attempt and connects with the new password", async () => {
     const initialClient = makeConnectedProbeClient(5);
     const hangingClients: FakeDaemonClient[] = [];
+    const stuckConnecting = createDeferred<void>();
     const seenPasswords: Array<string | undefined> = [];
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
@@ -6579,7 +7006,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           const client = new FakeDaemonClient();
           if (currentHost.password === "stuck-password") {
             hangingClients.push(client);
-            client.connect = () => new Promise<void>(() => {});
+            client.connect = () => {
+              stuckConnecting.resolve();
+              return new Promise<void>(() => {});
+            };
           }
           return client as unknown as DaemonClient;
         },
@@ -6605,22 +7035,185 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
     );
 
-    const timedOut = await store.submitHostPassword("srv_pw_supersede", "stuck-password", {
-      timeoutMs: 25,
+    // Long enough that only the second submission can end the first.
+    const superseded = store.submitHostPassword("srv_pw_supersede", "stuck-password", {
+      timeoutMs: 60_000,
     });
-    expect(timedOut.status).toBe("failed");
+    await stuckConnecting.promise;
     expect(hangingClients).toHaveLength(1);
 
     const recovered = await store.submitHostPassword("srv_pw_supersede", "working-password", {
       timeoutMs: 1_000,
     });
     expect(recovered).toEqual({ status: "online" });
+    await expect(superseded).resolves.toMatchObject({ status: "failed" });
+    expect(store.getSnapshot("srv_pw_supersede")?.client).not.toBe(hangingClients[0]);
     expect(hangingClients[0]?.getConnectionState()).toEqual({
       status: "disconnected",
       reason: "client_closed",
     });
-    expect(seenPasswords).toEqual(["stuck-password", "working-password"]);
+    // The background probe may still try the saved password; the superseded one is never retried.
+    expect(seenPasswords.filter((password) => password !== "old-password")).toEqual([
+      "stuck-password",
+      "working-password",
+    ]);
     store.syncHosts([]);
+  });
+
+  /** A saved host with a direct and a relay connection, both waiting for its password. */
+  async function bootHostWantingPasswordOnBothConnections(
+    passwordClient: (attempt: number) => FakeDaemonClient,
+  ) {
+    const host = makeHost({ serverId: "srv_pw_routes" });
+    const attempted: string[] = [];
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([host]),
+      "@paseo:e2e": "1",
+    });
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: ({ connection }) => {
+          attempted.push(connection.id);
+          return passwordClient(attempted.length) as unknown as DaemonClient;
+        },
+        connectToDaemon: async () => {
+          throw new DaemonAuthenticationError("password_required");
+        },
+        getClientId: async () => "cid_pw_routes",
+      },
+    });
+    store.boot();
+    await onceHostSnapshotMatches(store, host.serverId, (snapshot) =>
+      Boolean(snapshot?.helloRejection),
+    );
+    const connectionIds = host.connections.map((connection) => connection.id);
+    return { store, storage, serverId: host.serverId, connectionIds, attempted };
+  }
+
+  it("submitHostPassword signs in over the other connection when the first one hangs", async () => {
+    const hanging = new FakeDaemonClient();
+    hanging.connect = () => new Promise<void>(() => {});
+    const answering = new FakeDaemonClient();
+    const { store, serverId, connectionIds, attempted } =
+      await bootHostWantingPasswordOnBothConnections((attempt) =>
+        attempt === 1 ? hanging : answering,
+      );
+    useHostRuntimeClock();
+
+    const submitted = store.submitHostPassword(serverId, "owner-password", { timeoutMs: 10_000 });
+    // Short of the whole timeout, so the first connection cannot have had all of it.
+    await vi.advanceTimersByTimeAsync(9_000);
+
+    expect([...attempted].sort()).toEqual([...connectionIds].sort());
+    await expect(submitted).resolves.toEqual({ status: "online" });
+    expect(store.getSnapshot(serverId)?.client).toBe(answering);
+    expect(store.getSnapshot(serverId)?.activeConnectionId).toBe(attempted[1]);
+    expect(hanging.getConnectionState()).toEqual({
+      status: "disconnected",
+      reason: "client_closed",
+    });
+    store.syncHosts([]);
+  });
+
+  it("submitHostPassword stops at a refused password without trying the other connection", async () => {
+    const refusing = new FakeDaemonClient();
+    refusing.connect = async () => {
+      throw new DaemonAuthenticationError("incorrect_password");
+    };
+    const { store, serverId, attempted } = await bootHostWantingPasswordOnBothConnections(
+      (attempt) => (attempt === 1 ? refusing : new FakeDaemonClient()),
+    );
+
+    const submitted = await store.submitHostPassword(serverId, "wrong-password");
+
+    expect(submitted).toEqual({
+      status: "rejected",
+      rejection: { reason: "incorrect_password", accepts: ["password"] },
+    });
+    expect(attempted).toHaveLength(1);
+    store.syncHosts([]);
+  });
+
+  it("submitHostPassword saves nothing when the host is removed while it signs in", async () => {
+    const dialed = createDeferred<void>();
+    const admitted = createDeferred<void>();
+    const signingIn = new FakeDaemonClient();
+    signingIn.connect = () => {
+      dialed.resolve();
+      return admitted.promise;
+    };
+    const { store, storage, serverId } = await bootHostWantingPasswordOnBothConnections(
+      () => signingIn,
+    );
+
+    const submitted = store.submitHostPassword(serverId, "owner-password");
+    await dialed.promise;
+    await store.removeHost(serverId);
+    admitted.resolve();
+
+    await expect(submitted).resolves.toMatchObject({ status: "failed" });
+    expect(signingIn.getConnectionState()).toEqual({
+      status: "disconnected",
+      reason: "client_closed",
+    });
+    expect(store.getHosts()).toEqual([]);
+    expect(await readRegistry(storage)).toEqual([]);
+  });
+
+  /** A connect link that carries its password, opened from outside the app. */
+  async function openPasswordLink(connect: (client: FakeDaemonClient) => void) {
+    const probes: Array<{ password: string | undefined; enrollNewKey: boolean | undefined }> = [];
+    const storage = createMemoryHostRuntimeStorage();
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, enrollNewKey }) => {
+          probes.push({ password: host.password, enrollNewKey });
+          const client = makeConnectedProbeClient(0);
+          connect(client);
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_password_link",
+      },
+    });
+    answerHostConfirmations(store, true);
+    const opened = store.importConnectionLink(
+      "relay://relay.example:443/srv_link_pw?key=AAAA&ssl=true&password=link-secret",
+      "openProject",
+    );
+    return { store, storage, probes, opened };
+  }
+
+  it.each([
+    ["saves none on a host with accounts", true, undefined],
+    ["saves it for a host from before accounts", false, "link-secret"],
+  ])("signs in with a connect link's password and %s", async (_name, daemonAccounts, saved) => {
+    const { store, probes, opened } = await openPasswordLink((client) => {
+      client.daemonAccounts = daemonAccounts;
+    });
+
+    await expect(opened).resolves.toEqual({ status: "connected", serverId: "srv_link_pw" });
+
+    expect(probes).toContainEqual({ password: "link-secret", enrollNewKey: true });
+    expect(store.getHosts().map((host) => host.password)).toEqual([saved]);
+    store.syncHosts([]);
+  });
+
+  it("saves nothing from a connect link whose password the host refuses", async () => {
+    const { store, storage, opened } = await openPasswordLink(() => {
+      throw new DaemonAuthenticationError("incorrect_password");
+    });
+
+    await expect(opened).rejects.toThrow(DaemonAuthenticationError);
+
+    expect(store.getHosts()).toEqual([]);
+    expect(await readRegistry(storage)).toBeNull();
   });
 
   it("removing an active connection closes a hanging update attempt and switches to the remaining route", async () => {
@@ -6678,11 +7271,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const activeConnectionId = store.getSnapshot("srv_route_remove")?.activeConnectionId;
     expect(activeConnectionId).toBe("direct:route-remove:6767");
 
-    const timedOut = await store.submitHostPassword("srv_route_remove", "stuck-password", {
-      timeoutMs: 25,
-    });
-    expect(timedOut.status).toBe("failed");
-    expect(hangingClients).toHaveLength(1);
+    void store.setHostPassword("srv_route_remove", "stuck-password");
+    await vi.waitFor(() => expect(hangingClients).toHaveLength(1));
 
     await store.removeConnection("srv_route_remove", activeConnectionId!);
     await onceHostSnapshotMatches(
@@ -6866,16 +7456,12 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
     });
     const offerUrl = (key: string) => {
-      const encoded = Buffer.from(
-        JSON.stringify({
-          v: 2,
-          serverId: "srv_rotated",
-          daemonPublicKeyB64: key,
-          relay: { endpoint: "127.0.0.1:59998", useTls: false },
-        }),
-        "utf8",
-      ).toString("base64url");
-      return `paseo://pair#offer=${encoded}`;
+      const offer = makeOffer({
+        serverId: "srv_rotated",
+        daemonPublicKeyB64: key,
+        relay: { endpoint: "127.0.0.1:59998", useTls: false },
+      });
+      return `paseo://pair#offer=${encodeConnectionOffer(offer)}`;
     };
 
     const initialImport = store.importConnectionLink(offerUrl("old-daemon-key"), "openProject");
@@ -7133,5 +7719,1126 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(store.getSnapshot("srv_local_cred_fallback")?.connectionStatus).toBe("online");
     expect(store.getSnapshot("srv_local_cred_fallback")?.helloRejection).toBeNull();
     store.syncHosts([]);
+  });
+
+  it("chunks >15 closeItems per host, commits confirmed observed outcomes, holds on transport timeout, and reconciles on reconnect", async () => {
+    const host = makeHost({
+      serverId: "srv_archive_reconcile",
+      connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
+    });
+    const fakeClient = new FakeDaemonClient();
+    fakeClient.setConnectionState({ status: "connected" });
+
+    const closeItemsCalls: Array<{ agentIds: string[]; terminalIds: string[] }> = [];
+    const archiveCalls: string[] = [];
+    const unarchiveCalls: string[] = [];
+    const refreshCalls: string[] = [];
+    let unarchiveFeature = true;
+    let failSecondChunkTransient = true;
+
+    const entries = Array.from({ length: 18 }, (_, index) =>
+      makeFetchAgentsEntry({
+        id: `agent-${index + 1}`,
+        cwd: "/repo",
+        archivedAt: null,
+        updatedAt: "2026-10-01T00:00:00.000Z",
+      }),
+    );
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries }));
+
+    Object.assign(fakeClient, {
+      getLastServerInfoMessage: () => ({
+        status: "server_info",
+        serverId: host.serverId,
+        hostname: "test",
+        version: "0.23.0",
+        features: { ownedSubscriptions: true, unarchiveAgent: unarchiveFeature },
+      }),
+      archiveAgent: async (agentId: string) => {
+        archiveCalls.push(agentId);
+        return { archivedAt: "2026-10-01T00:00:00.000Z" };
+      },
+      unarchiveAgent: async (agentId: string) => {
+        unarchiveCalls.push(agentId);
+        const entry = entries.find((candidate) => candidate.agent.id === agentId);
+        if (entry) {
+          fakeClient.agentUpdate({
+            kind: "upsert",
+            ...entry,
+            agent: { ...entry.agent, archivedAt: null },
+          });
+        }
+      },
+      refreshAgent: async (agentId: string) => {
+        refreshCalls.push(agentId);
+        const entry = entries.find((candidate) => candidate.agent.id === agentId);
+        if (entry) {
+          fakeClient.agentUpdate({
+            kind: "upsert",
+            ...entry,
+            agent: { ...entry.agent, archivedAt: null },
+          });
+        }
+        return { historyDiverged: false };
+      },
+      closeItems: async (input: { agentIds?: string[]; terminalIds?: string[] }) => {
+        const agentIds = input.agentIds ?? [];
+        const terminalIds = input.terminalIds ?? [];
+        closeItemsCalls.push({ agentIds, terminalIds });
+        if (failSecondChunkTransient && agentIds.length === 3) {
+          throw new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST");
+        }
+        return {
+          agents: agentIds.map((agentId) => ({
+            agentId,
+            archivedAt: "2026-10-01T00:00:00.000Z",
+          })),
+          terminals: [],
+          requestId: "close-chunk",
+        };
+      },
+    });
+
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => fakeClient as unknown as DaemonClient,
+        connectToDaemon: async ({ host: profile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: profile.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_archive_reconcile",
+      },
+    });
+
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
+
+    // Batch 18 agents -> chunked into 15 + 3; chunk 1 commits to observed, chunk 2 times out & holds.
+    store.setAgentArchiveDesiredBatch(
+      entries.map((entry) => ({
+        serverId: host.serverId,
+        agentId: entry.agent.id,
+        desired: "archived" as const,
+      })),
+      { immediate: true },
+    );
+
+    await store.whenAgentArchiveSettled(host.serverId, "agent-1");
+    expect(closeItemsCalls.map((c) => c.agentIds.length)).toEqual([15, 3]);
+    expect(store.isAgentArchiving(host.serverId, "agent-1")).toBe(false);
+    expect(store.isAgentArchiving(host.serverId, "agent-16")).toBe(true);
+    expect(
+      useSessionStore.getState().sessions[host.serverId]?.agents.get("agent-16")?.archivedAt,
+    ).not.toBeNull();
+
+    // Reconnect: daemon reports agent-16 already archived, while agent-17 & agent-18 are still active.
+    failSecondChunkTransient = false;
+    const reconnectPayload = makeFetchAgentsPayload({
+      entries: entries.slice(16), // agent-17, agent-18 active; agent-1..16 archived (absent)
+    });
+    fakeClient.fetchAgentsResponses.push(reconnectPayload, reconnectPayload);
+    fakeClient.setConnectionState({ status: "disconnected", reason: "transport closed" });
+    fakeClient.setConnectionState({ status: "connected" });
+    await waitForHostOnline(store, host.serverId);
+
+    await Promise.all([
+      store.whenAgentArchiveSettled(host.serverId, "agent-16"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-17"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-18"),
+    ]);
+
+    // agent-16 converged with 0 extra RPCs; agent-17 & agent-18 retried and archived.
+    expect(closeItemsCalls.at(-1)?.agentIds).toEqual(["agent-17", "agent-18"]);
+
+    // Unarchive uses unarchiveAgent when feature flag is enabled, and falls back to refreshAgent otherwise.
+    store.setAgentArchiveDesired(host.serverId, "agent-1", "active", {
+      immediate: true,
+      optimisticProjection: true,
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-1");
+    expect(unarchiveCalls).toEqual(["agent-1"]);
+    expect(refreshCalls).toEqual([]);
+
+    unarchiveFeature = false;
+    useSessionStore.getState().updateSessionServerInfo(host.serverId, {
+      serverId: host.serverId,
+      hostname: "test",
+      version: "0.22.0",
+      features: { ownedSubscriptions: true, unarchiveAgent: false },
+    });
+    store.setAgentArchiveDesired(host.serverId, "agent-2", "active", {
+      immediate: true,
+      optimisticProjection: true,
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-2");
+    expect(refreshCalls).toEqual(["agent-2"]);
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("resyncs directory and settles without deadlocking when DAEMON_REQUEST_TIMEOUT happens while online", async () => {
+    const host = makeHost({
+      serverId: "srv_online_timeout",
+      connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
+    });
+    const fakeClient = new FakeDaemonClient();
+    fakeClient.setConnectionState({ status: "connected" });
+
+    const entry1 = makeFetchAgentsEntry({
+      id: "agent-timeout-1",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    const entry2 = makeFetchAgentsEntry({
+      id: "agent-timeout-2",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry1, entry2] }));
+
+    let unarchiveAttempts = 0;
+    let persistentTimeoutError: unknown = null;
+    const unarchiveCalls: string[] = [];
+
+    Object.assign(fakeClient, {
+      getLastServerInfoMessage: () => ({
+        status: "server_info",
+        serverId: host.serverId,
+        hostname: "test",
+        version: "0.23.0",
+        features: { ownedSubscriptions: true, unarchiveAgent: true },
+      }),
+      unarchiveAgent: async (agentId: string) => {
+        unarchiveCalls.push(agentId);
+        unarchiveAttempts += 1;
+        throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+      },
+      archiveAgent: async (agentId: string) => {
+        if (agentId === "agent-timeout-1") {
+          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+        }
+        return { archivedAt: "2026-10-01T00:00:00.000Z" };
+      },
+    });
+
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => fakeClient as unknown as DaemonClient,
+        connectToDaemon: async ({ host: profile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: profile.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_online_timeout",
+      },
+    });
+
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
+
+    // 1. Archive times out while WebSocket stays online, but daemon already archived agent-timeout-1.
+    //    Directory resync observes agent-timeout-1 absent and converges without hanging.
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2] }));
+    store.setAgentArchiveDesired(host.serverId, "agent-timeout-1", "archived", {
+      immediate: true,
+      confirmedRunning: true,
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1");
+    expect(store.isAgentArchiving(host.serverId, "agent-timeout-1")).toBe(false);
+
+    // 2. Unarchive keeps timing out while WebSocket stays online: resync + single retry -> clears with onError cleanly.
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2] }));
+    store.setAgentArchiveDesired(host.serverId, "agent-timeout-1", "active", {
+      immediate: true,
+      optimisticProjection: true,
+      onError: (error) => {
+        persistentTimeoutError = error;
+      },
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1");
+
+    expect(unarchiveAttempts).toBe(2);
+    expect(unarchiveCalls).toEqual(["agent-timeout-1", "agent-timeout-1"]);
+    expect(persistentTimeoutError).toBeInstanceOf(DaemonConnectionError);
+    expect(store.isAgentUnarchiving(host.serverId, "agent-timeout-1")).toBe(false);
+
+    // 3. Batch closeItems DAEMON_REQUEST_TIMEOUT while online: single refreshDirectory converges applied item
+    //    (agent-timeout-1) and batch-retries the remaining active items (agent-timeout-2, agent-timeout-3).
+    const entry3 = makeFetchAgentsEntry({
+      id: "agent-timeout-3",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    const closeItemsCalls: Array<string[]> = [];
+    let failBatchFirstAttempt = true;
+    Object.assign(fakeClient, {
+      closeItems: async (input: { agentIds?: string[] }) => {
+        const agentIds = input.agentIds ?? [];
+        closeItemsCalls.push(agentIds);
+        if (failBatchFirstAttempt) {
+          failBatchFirstAttempt = false;
+          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+        }
+        return {
+          agents: agentIds.map((agentId) => ({
+            agentId,
+            archivedAt: "2026-10-01T00:00:00.000Z",
+          })),
+          terminals: [],
+          requestId: "close-batch-retry",
+        };
+      },
+    });
+    store.restoreAgentSnapshot(
+      host.serverId,
+      entry1.agent.id,
+      normalizeAgentSnapshot(entry1.agent, host.serverId),
+    );
+    store.restoreAgentSnapshot(
+      host.serverId,
+      entry3.agent.id,
+      normalizeAgentSnapshot(entry3.agent, host.serverId),
+    );
+    const fetchCountBeforeBatch = fakeClient.fetchAgentsCalls.length;
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2, entry3] }));
+
+    store.setAgentArchiveDesiredBatch(
+      [
+        { serverId: host.serverId, agentId: "agent-timeout-1", desired: "archived" },
+        { serverId: host.serverId, agentId: "agent-timeout-2", desired: "archived" },
+        { serverId: host.serverId, agentId: "agent-timeout-3", desired: "archived" },
+      ],
+      { immediate: true },
+    );
+    await Promise.all([
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-2"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-3"),
+    ]);
+
+    expect(fakeClient.fetchAgentsCalls.length - fetchCountBeforeBatch).toBe(1);
+    expect(closeItemsCalls).toEqual([
+      ["agent-timeout-1", "agent-timeout-2", "agent-timeout-3"],
+      ["agent-timeout-2", "agent-timeout-3"],
+    ]);
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("archiveProviderSubagents resolves active client and feature support per host", async () => {
+    const fakeClient = makeConnectedProbeClient(5);
+    const archiveCalls: Array<{
+      parentId: string;
+      options: { subagentIds: readonly string[]; parentSubagentId?: string | null };
+    }> = [];
+    Object.assign(fakeClient, {
+      archiveProviderSubagents: async (
+        parentId: string,
+        options: { subagentIds: readonly string[]; parentSubagentId?: string | null },
+      ) => {
+        archiveCalls.push({ parentId, options });
+        return {
+          requestId: "req-1",
+          parentAgentId: parentId,
+          archived: options.subagentIds.map((subagentId) => ({
+            subagentId,
+            archivedAt: "2026-12-16T10:00:00.000Z",
+          })),
+          skippedIds: [],
+          error: null,
+        };
+      },
+    });
+    const host = makeHost({ preferredConnectionId: "direct:lan:6767" });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_test_provider_archive",
+      },
+    });
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+
+    useSessionStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [host.serverId]: {
+          ...state.sessions[host.serverId]!,
+          serverInfo: {
+            serverId: host.serverId,
+            hostname: "test",
+            version: "0.23.0",
+            features: { providerSubagentArchive: true },
+          },
+        },
+      },
+    }));
+
+    const result = await store.archiveProviderSubagents(host.serverId, "parent-1", ["child-1"], {
+      parentSubagentId: "nested-1",
+    });
+
+    expect(archiveCalls).toEqual([
+      {
+        parentId: "parent-1",
+        options: { subagentIds: ["child-1"], parentSubagentId: "nested-1" },
+      },
+    ]);
+    expect(result).toEqual({
+      archivedIds: ["child-1"],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    });
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("threads pairing invite through connectToDaemon without persisting it to @paseo:daemon-registry", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const capturedInvites: Array<string | undefined> = [];
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { host, invite } = probe;
+          capturedInvites.push(invite);
+          return enrollment.answerProbe(probe, {
+            client: makeConnectedProbeClient(0),
+            serverId: host.serverId || "srv_invited",
+            hostname: "invited-host",
+          });
+        },
+        getClientId: async () => "cid_invite_test",
+      },
+    });
+
+    const pairing = store.beginLinkPairing();
+    const linkPromise = pairing.submit(
+      "relay://relay.paseo.sh:443/srv_invited?key=pubkey_b64&ssl=true&invite=inv_relay_secret",
+    );
+    await expect.poll(() => store.getPendingHostConfirmation()).not.toBeNull();
+    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
+    const relayResult = await linkPromise;
+    expect(relayResult.status).toBe("connected");
+
+    await store.probeAndUpsertDirectConnection({
+      endpoint: "192.168.1.20:6767",
+      invite: "inv_direct_secret",
+    });
+
+    expect(capturedInvites).toContain("inv_relay_secret");
+    expect(capturedInvites).toContain("inv_direct_secret");
+
+    const storedRegistry = await storage.getItem("@paseo:daemon-registry");
+    expect(storedRegistry).toBeTruthy();
+    expect(storedRegistry).not.toContain("inv_relay_secret");
+    expect(storedRegistry).not.toContain("inv_direct_secret");
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("srv_invited");
+  });
+
+  const invitedStores: HostRuntimeStore[] = [];
+  afterEach(() => {
+    for (const store of invitedStores.splice(0)) {
+      store.dispose();
+      store.syncHosts([]);
+    }
+    useSessionStore.getState().clearSession("srv_invite_probe");
+  });
+
+  /** A host that accepts every probe and records the invite each one carried. Disposed after the test. */
+  function createInvitedProbeStore(): {
+    store: HostRuntimeStore;
+    storage: ReturnType<typeof createMemoryHostRuntimeStorage>;
+    invites: Array<string | undefined>;
+    connectionIds: string[];
+  } {
+    const invites: Array<string | undefined> = [];
+    const connectionIds: string[] = [];
+    const storage = createMemoryHostRuntimeStorage();
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { connection, invite } = probe;
+          invites.push(invite);
+          connectionIds.push(connection.id);
+          return enrollment.answerProbe(probe, {
+            client: makeConnectedProbeClient(0),
+            serverId: "srv_invite_probe",
+            hostname: "tailnet-host",
+          });
+        },
+        getClientId: async () => "cid_invite_probe",
+      },
+    });
+    invitedStores.push(store);
+    return { store, storage, invites, connectionIds };
+  }
+
+  it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {
+    const { store, storage, invites, connectionIds } = createInvitedProbeStore();
+    const link = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+
+    await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
+      status: "connected",
+      serverId: "srv_invite_probe",
+    });
+    await expect(store.importConnectionLink(link, "hostRoot")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_invite_probe",
+    });
+
+    expect(connectionIds).toEqual(["direct:100.87.114.102:33367", "direct:100.87.114.102:33367"]);
+    expect(invites).toEqual(["paseo_inv_test", "paseo_inv_test"]);
+    expect(store.getHosts()[0]?.connections).toEqual([
+      expect.objectContaining({
+        type: "directTcp",
+        endpoint: "100.87.114.102:33367",
+        useTls: false,
+      }),
+    ]);
+    expect(await storage.getItem("@paseo:daemon-registry")).not.toContain("paseo_inv_test");
+
+    // A direct address with no invite is the Direct connection form's job, not a pairing link.
+    await expect(store.beginLinkPairing().submit("tcp://100.87.114.102:33367")).rejects.toThrow();
+    expect(invites).toHaveLength(2);
+  });
+
+  it("redeems invited deep links via openProject before reporting connected and propagates rejections", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const capturedProbes: Array<{ serverId: string; invite: string | undefined }> = [];
+    let nextProbeError: Error | null = null;
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { host, invite } = probe;
+          capturedProbes.push({ serverId: host.serverId, invite });
+          if (nextProbeError) throw nextProbeError;
+          return enrollment.answerProbe(probe, {
+            client: makeConnectedProbeClient(0),
+            serverId: host.serverId,
+            hostname: "invited-deep-host",
+          });
+        },
+        getClientId: async () => "cid_open_project_invite",
+      },
+    });
+    answerHostConfirmations(store, true);
+
+    const invitedOfferUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_deep_invite" }),
+      invite: "inv_deep_offer_123",
+    });
+    await expect(store.importConnectionLink(invitedOfferUrl, "openProject")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_deep_invite",
+    });
+    expect(capturedProbes).toContainEqual({
+      serverId: "srv_deep_invite",
+      invite: "inv_deep_offer_123",
+    });
+
+    const invitedConnectUrl =
+      "https://app.paseo.sh/#connect=" +
+      encodeURIComponent(
+        "relay://relay.paseo.sh:443/srv_deep_connect?key=pk_connect&ssl=true&invite=inv_deep_connect_456",
+      );
+    await expect(store.importConnectionLink(invitedConnectUrl, "openProject")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_deep_connect",
+    });
+    expect(capturedProbes).toContainEqual({
+      serverId: "srv_deep_connect",
+      invite: "inv_deep_connect_456",
+    });
+
+    nextProbeError = new DaemonHelloRejectedError({
+      reason: "invalid_invite",
+      accepts: ["invite"],
+      message: "Invalid invite",
+    });
+    const rejectedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_deep_rejected" }),
+      invite: "inv_bad_999",
+    });
+    await expect(store.importConnectionLink(rejectedUrl, "openProject")).rejects.toThrow(
+      "Invalid invite",
+    );
+    expect(store.getHosts().some((host) => host.serverId === "srv_deep_rejected")).toBe(false);
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("omits deviceKeyStore from runtime clients for owner local IPC socket and pipe", async () => {
+    const { createMemoryDeviceKeyStore } = await import("@getpaseo/client");
+    const keyStore = createMemoryDeviceKeyStore();
+    const getDeviceKeyStore = vi.fn(() => keyStore);
+    const throwingKeyStore = vi.fn(() => {
+      throw new Error("AsyncStorage unavailable");
+    });
+    const host = makeHost({ serverId: "srv_owner_ipc", label: "Owner" });
+    const unavailableOrigin = () => {
+      throw new Error("No origin host in this test");
+    };
+    const socketConfig = buildRuntimeClientConfig({
+      host,
+      connection: { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
+      getDeviceKeyStore: throwingKeyStore,
+    });
+    const pipeConfig = buildRuntimeClientConfig({
+      host,
+      connection: {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-123",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-123",
+      },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
+      getDeviceKeyStore: throwingKeyStore,
+    });
+    const tcpConfig = buildRuntimeClientConfig({
+      host,
+      connection: { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
+      getDeviceKeyStore,
+    });
+
+    expect(socketConfig.deviceKeyStore).toBeUndefined();
+    expect(pipeConfig.deviceKeyStore).toBeUndefined();
+    expect(throwingKeyStore).not.toHaveBeenCalled();
+    expect(tcpConfig.deviceKeyStore).toBe(keyStore);
+    expect(getDeviceKeyStore).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits stale saved password during invite pairing and clears it after enrollment succeeds", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          password: "stale-saved-password",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    const probeAttempts: Array<{ password: string | undefined; invite: string | undefined }> = [];
+    const enrollment = enrollmentFixture();
+    const deps: HostRuntimeControllerDeps = {
+      createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+      connectToDaemon: async (probe) => {
+        const { host, invite } = probe;
+        probeAttempts.push({ password: host.password, invite });
+        if (host.password === "stale-saved-password" && !invite) {
+          throw new DaemonHelloRejectedError({
+            reason: "incorrect_password",
+            accepts: ["invite"],
+            message: "Incorrect password",
+          });
+        }
+        return enrollment.answerProbe(probe, {
+          client: makeConnectedProbeClient(0),
+          serverId: host.serverId || "srv_offer",
+          hostname: "Saved Host",
+        });
+      },
+      getClientId: async () => "cid_stale_pw_invite",
+    };
+    const { deviceKeys } = enrollment;
+    const store = new HostRuntimeStore({ storage, deps, deviceKeys });
+
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_fresh_owner_device",
+    });
+    await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+      status: "connected",
+      serverId: "srv_offer",
+    });
+
+    expect(probeAttempts).toContainEqual({
+      password: undefined,
+      invite: "inv_fresh_owner_device",
+    });
+    expect(probeAttempts).not.toContainEqual({
+      password: "stale-saved-password",
+      invite: "inv_fresh_owner_device",
+    });
+
+    await waitForHostOnline(store, "srv_offer");
+    expect(store.getHosts()[0]?.password).toBeUndefined();
+    const persisted = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
+    expect(persisted[0]?.password).toBeUndefined();
+
+    // A fresh runtime booted from the saved registry connects without a password.
+    store.dispose();
+    store.syncHosts([]);
+    probeAttempts.length = 0;
+    const restarted = new HostRuntimeStore({ storage, deps, deviceKeys });
+    restarted.boot();
+    await waitForHostOnline(restarted, "srv_offer");
+    expect(probeAttempts).not.toHaveLength(0);
+    expect(probeAttempts.filter(carriesCredential)).toEqual([]);
+
+    restarted.dispose();
+    restarted.syncHosts([]);
+  });
+
+  it.each([
+    { daemon: "redeems the invitation", redeemedInvite: true, revoked: ["cred_saved"] },
+    { daemon: "admits without redeeming it", redeemedInvite: false, revoked: [] },
+  ])(
+    "pairing an online host by invitation, a daemon that $daemon leaves $revoked revoked",
+    async ({ redeemedInvite, revoked }) => {
+      const offer = makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_online" });
+      const relay = relayConnectionFromOffer(offer);
+      const saved = makeConnectedProbeClient(0);
+      saved.currentCredentialId = "cred_saved";
+      const invited = makeConnectedProbeClient(0);
+      invited.currentCredentialId = "cred_invited";
+      const enrollment = enrollmentFixture();
+      const store = new HostRuntimeStore({
+        deviceKeys: enrollment.deviceKeys,
+        storage: createMemoryHostRuntimeStorage({
+          "@paseo:daemon-registry": JSON.stringify([
+            makeHost({
+              serverId: "srv_offer",
+              label: "Saved Host",
+              connections: [relay],
+              preferredConnectionId: relay.id,
+            }),
+          ]),
+          "@paseo:e2e": "1",
+        }),
+        deps: {
+          createClient: () => saved as unknown as DaemonClient,
+          connectToDaemon: async (probe) => {
+            const found = {
+              client: probe.invite ? invited : saved,
+              serverId: "srv_offer",
+              hostname: "Saved Host",
+            };
+            // A daemon that admits without redeeming leaves the invitation unused.
+            return redeemedInvite
+              ? enrollment.answerProbe(probe, found)
+              : { ...found, client: found.client as unknown as DaemonClient };
+          },
+          getClientId: async () => "cid_online_invite",
+        },
+      });
+      invitedStores.push(store);
+      store.boot();
+      await waitForHostOnline(store, "srv_offer");
+
+      await store
+        .beginLinkPairing()
+        .submit(encodeOfferUrl({ ...offer, invite: "inv_online_host" }));
+      await vi.waitFor(() => expect(store.getClient("srv_offer")).toBe(invited));
+      // The replaced client closes after any revocation it was due.
+      await vi.waitFor(() => expect(saved.getConnectionState().status).toBe("disconnected"));
+
+      expect(saved.revokedCredentials).toEqual(revoked);
+    },
+  );
+
+  it("pairing a new host by invitation connects with the client that redeemed it", async () => {
+    let connectAttempts = 0;
+    const invitedClient = makeConnectedProbeClient(0);
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { host } = probe;
+          connectAttempts += 1;
+          return enrollment.answerProbe(probe, {
+            client: invitedClient,
+            serverId: host.serverId || "srv_new_invited",
+            hostname: "New Host",
+          });
+        },
+        getClientId: async () => "cid_new_invited",
+      },
+    });
+    answerHostConfirmations(store, true);
+    store.boot();
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_new_invited", daemonPublicKeyB64: "pk_new_invited" }),
+      invite: "inv_new_host",
+    });
+    await store.beginLinkPairing().submit(invitedUrl);
+    await waitForHostOnline(store, "srv_new_invited");
+
+    expect(store.getClient("srv_new_invited")).toBe(invitedClient);
+    expect(connectAttempts).toBe(1);
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("pairing a saved host over a new relay keeps that client and probes the other route once", async () => {
+    const savedDirect: HostConnection = {
+      id: "direct:lan:6767",
+      type: "directTcp",
+      endpoint: "lan:6767",
+    };
+    const offer = makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_new_relay" });
+    const newRelay = relayConnectionFromOffer(offer);
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedDirect],
+          preferredConnectionId: savedDirect.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    type ConnectResult = Awaited<ReturnType<HostRuntimeControllerDeps["connectToDaemon"]>>;
+    const attemptsByRoute = new Map<string, number>();
+    const probeDeferreds = new Map<
+      string,
+      Array<ReturnType<typeof createDeferred<ConnectResult>>>
+    >();
+    const directProbeStarted = createDeferred<void>();
+    let paired = false;
+    const invitedClient = makeConnectedProbeClient(0);
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { host, connection, invite } = probe;
+          if (invite) {
+            paired = true;
+            return enrollment.answerProbe(probe, {
+              client: invitedClient,
+              serverId: host.serverId || "srv_offer",
+              hostname: "Saved Host",
+            });
+          }
+          if (!paired) {
+            throw new Error("LAN unreachable before pairing");
+          }
+          attemptsByRoute.set(connection.id, (attemptsByRoute.get(connection.id) ?? 0) + 1);
+          if (connection.id === savedDirect.id) directProbeStarted.resolve();
+          const deferred = createDeferred<ConnectResult>();
+          const queue = probeDeferreds.get(connection.id) ?? [];
+          queue.push(deferred);
+          probeDeferreds.set(connection.id, queue);
+          return deferred.promise;
+        },
+        getClientId: async () => "cid_saved_host_new_relay",
+      },
+    });
+    try {
+      answerHostConfirmations(store, true);
+
+      const invitedUrl = encodeOfferUrl({
+        ...offer,
+        invite: "inv_first_relay",
+      });
+      await store.beginLinkPairing().submit(invitedUrl);
+      await directProbeStarted.promise;
+
+      for (const deferred of probeDeferreds.get(savedDirect.id) ?? []) {
+        deferred.reject(new Error("LAN unreachable"));
+      }
+      await waitForHostOnline(store, "srv_offer");
+      await store.runProbeCycleNow("srv_offer");
+
+      expect(store.getSnapshot("srv_offer")?.activeConnectionId).toBe(newRelay.id);
+      expect(store.getClient("srv_offer")).toBe(invitedClient);
+      expect(Object.fromEntries(attemptsByRoute)).toEqual({ [savedDirect.id]: 1 });
+    } finally {
+      store.dispose();
+      store.syncHosts([]);
+    }
+  });
+
+  it("finishes pairing without waiting for the probes of the host's other routes", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    let enrolled = false;
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { host, invite } = probe;
+          if (enrolled) return new Promise<never>(() => undefined);
+          if (!invite) {
+            throw new DaemonHelloRejectedError({
+              reason: "auth_required",
+              accepts: ["invite"],
+              message: "Daemon requires authentication",
+            });
+          }
+          enrolled = true;
+          return enrollment.answerProbe(probe, {
+            client: makeConnectedProbeClient(0),
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          });
+        },
+        getClientId: async () => "cid_pairing_not_blocked",
+      },
+    });
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "auth_required",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_slow_routes",
+    });
+    await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("tries a route again after an invitation enrolls the device that it refused", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    let enrolled = false;
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { host, invite } = probe;
+          if (!enrolled && !invite) {
+            throw new DaemonHelloRejectedError({
+              reason: "auth_required",
+              accepts: ["invite"],
+              message: "Daemon requires authentication",
+            });
+          }
+          enrolled = true;
+          return enrollment.answerProbe(probe, {
+            client: makeConnectedProbeClient(0),
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          });
+        },
+        getClientId: async () => "cid_refused_then_invited",
+      },
+    });
+
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "auth_required",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_after_refusal",
+    });
+    await store.beginLinkPairing().submit(invitedUrl);
+
+    await waitForHostOnline(store, "srv_offer");
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("ignores a late auth_required refusal from an in-flight pre-enrollment probe after invite pairing", async () => {
+    useHostRuntimeClock();
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+
+    type ConnectResult = Awaited<ReturnType<HostRuntimeControllerDeps["connectToDaemon"]>>;
+    const preEnrollmentStarted = createDeferred<void>();
+    const preEnrollmentProbe = createDeferred<ConnectResult>();
+    const enrolledClient = makeConnectedProbeClient(0);
+
+    const enrollment = enrollmentFixture();
+    const store = new HostRuntimeStore({
+      deviceKeys: enrollment.deviceKeys,
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          const { host, invite } = probe;
+          if (invite) {
+            return enrollment.answerProbe(probe, {
+              client: enrolledClient,
+              serverId: host.serverId || "srv_offer",
+              hostname: "Saved Host",
+            });
+          }
+          preEnrollmentStarted.resolve();
+          return preEnrollmentProbe.promise;
+        },
+        getClientId: async () => "cid_late_refusal_race",
+      },
+    });
+    try {
+      store.boot();
+      await preEnrollmentStarted.promise;
+
+      const invitedUrl = encodeOfferUrl({
+        ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+        invite: "inv_while_probe_pending",
+      });
+      await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+
+      preEnrollmentProbe.reject(
+        new DaemonHelloRejectedError({
+          reason: "auth_required",
+          accepts: ["invite"],
+          message: "Daemon requires authentication",
+        }),
+      );
+      await preEnrollmentProbe.promise.catch(() => undefined);
+
+      // A refused route is no longer sampled, so a fresh latency means the refusal was ignored.
+      enrolledClient.heartbeatReportsRtt(42);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      const snapshot = store.getSnapshot("srv_offer");
+      expect(snapshot?.probeByConnectionId.get(savedRelay.id)).toEqual({
+        status: "available",
+        latencyMs: 42,
+      });
+      expect(snapshot?.connectionStatus).toBe("online");
+      expect(snapshot?.helloRejection).toBeNull();
+    } finally {
+      store.dispose();
+      store.syncHosts([]);
+    }
   });
 });

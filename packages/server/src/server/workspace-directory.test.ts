@@ -1,16 +1,15 @@
-import { buildStoredAgentPayload } from "./agent/agent-projections.js";
+import { projectTestStoredAgent } from "./agent/test-utils/agent-projector.js";
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import { Session as InspectorSession } from "node:inspector/promises";
 import type { HeapProfiler } from "node:inspector";
 import {
-  FileBackedWorkspaceRegistry,
   createPersistedWorkspaceRecord,
   resolveWorkspaceDisplayName,
 } from "./workspace-registry.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentStorage } from "./agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
@@ -20,8 +19,19 @@ import { WorkspaceDirectory } from "./workspace-directory.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
+import { createTestWorkspaceRegistry } from "./test-utils/workspace-registry.js";
 
 const NOW = "2026-03-01T12:00:00.000Z";
+
+function projectRegistry(projects: PersistedProjectRecord[], reads?: string[]) {
+  return {
+    list: async () => projects,
+    get: async (id: string) => {
+      reads?.push(id);
+      return projects.find((project) => project.projectId === id) ?? null;
+    },
+  };
+}
 
 class WorkspaceStatus {
   private readonly project: PersistedProjectRecord = {
@@ -82,7 +92,7 @@ class WorkspaceStatus {
   private readonly directory = new WorkspaceDirectory({
     getArchivingAt: () => null,
     logger: createTestLogger(),
-    projectRegistry: { list: async () => [this.project] },
+    projectRegistry: projectRegistry([this.project]),
     workspaceRegistry: {
       listActive: async () => this.workspaces.filter((w) => !w.archivedAt),
       get: async (id) => this.workspaces.find((w) => w.workspaceId === id) ?? null,
@@ -812,14 +822,41 @@ describe("WorkspaceDirectory status history", () => {
 });
 
 describe("WorkspaceDirectory empty projects", () => {
+  test("scoped updates keep workspaces with missing or absent projects", async () => {
+    const workspaces = ["missing", "missing", null].map((projectId, index) =>
+      createPersistedWorkspaceRecord({
+        workspaceId: String(index),
+        projectId,
+        cwd: "/workspace/" + index,
+        kind: "directory",
+        displayName: String(index),
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+    );
+    const reads: string[] = [];
+    const directory = makeDirectory({ projects: [], workspaces, reads });
+    const result = await directory.buildDescriptorMap({
+      workspaceIds: ["0", "1", "2"],
+      includeGitData: false,
+    });
+    expect([...result.values()].map((item) => item.projectId)).toEqual([
+      "missing",
+      "missing",
+      null,
+    ]);
+    expect(reads).toEqual(["missing"]);
+  });
+
   function makeDirectory(input: {
+    reads?: string[];
     projects: PersistedProjectRecord[];
     workspaces: PersistedWorkspaceRecord[];
   }): WorkspaceDirectory {
     return new WorkspaceDirectory({
       getArchivingAt: () => null,
       logger: createTestLogger(),
-      projectRegistry: { list: async () => input.projects },
+      projectRegistry: projectRegistry(input.projects, input.reads),
       workspaceRegistry: {
         listActive: async () => input.workspaces.filter((w) => !w.archivedAt),
         get: async (id) => input.workspaces.find((w) => w.workspaceId === id) ?? null,
@@ -1004,7 +1041,7 @@ describe("WorkspaceDirectory empty projects", () => {
     const directory = new WorkspaceDirectory({
       getArchivingAt: () => null,
       logger: createTestLogger(),
-      projectRegistry: { list: async () => projects },
+      projectRegistry: projectRegistry(projects),
       workspaceRegistry: {
         listActive: async () => workspaces.filter((w) => !w.archivedAt),
         get: async (id) => workspaces.find((w) => w.workspaceId === id) ?? null,
@@ -1173,7 +1210,7 @@ test("Git observation targets exclude archived records without hydrating app des
   const directory = new WorkspaceDirectory({
     getArchivingAt: () => null,
     logger: createTestLogger(),
-    projectRegistry: { list: async () => [project("active"), project("archived", NOW)] },
+    projectRegistry: projectRegistry([project("active"), project("archived", NOW)]),
     workspaceRegistry: {
       get: async () => null,
       listActive: async () => [
@@ -1242,7 +1279,7 @@ test("listObservationTargets orders non-background, pinned, and most recently up
   const directory = new WorkspaceDirectory({
     getArchivingAt: () => null,
     logger: createTestLogger(),
-    projectRegistry: { list: async () => [project] },
+    projectRegistry: projectRegistry([project]),
     workspaceRegistry: {
       get: async () => null,
       // Registry order is oldest-first creation order.
@@ -1356,7 +1393,7 @@ test("prompt recency reads archived records without projecting agents or exposin
       projectLive: unexpectedProjection,
       projectStored: unexpectedProjection,
       isProviderVisible: () => false,
-      isStoredProviderAvailable: () => false,
+      registeredProviders: () => [],
     });
     expect(await directory.workspaceLastUserMessageTimes()).toEqual(
       new Map([["w", "2026-03-04T00:00:00.000Z"]]),
@@ -1384,7 +1421,8 @@ test("scoped descriptor builds allocate independently of archived history", asyn
         archivedAt: i ? NOW : null,
       }),
     );
-    await writeFile(join(home, "workspaces.json"), JSON.stringify(records));
+    await mkdir(join(home, "projects"));
+    await writeFile(join(home, "projects", "workspaces.json"), JSON.stringify(records));
     for (let offset = 0; offset < 10000; offset += 100)
       await Promise.all(
         Array.from({ length: 100 }, (_, i) => {
@@ -1406,7 +1444,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
         }),
       );
     const storage = new AgentStorage(agentsPath, logger);
-    const registry = new FileBackedWorkspaceRegistry(join(home, "workspaces.json"), logger);
+    const registry = createTestWorkspaceRegistry({ paseoHome: home, logger });
     await storage.initialize();
     await storage.upsert({
       id: "parent",
@@ -1434,28 +1472,25 @@ test("scoped descriptor builds allocate independently of archived history", asyn
       projectLive: async () => {
         throw new Error("Unexpected live projection");
       },
-      projectStored: (record) =>
-        buildStoredAgentPayload(record, ["codex"], (_provider, own) => own ?? {}),
+      projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
-      isStoredProviderAvailable: () => true,
+      registeredProviders: () => ["codex"],
     });
     const directory = new WorkspaceDirectory({
       getArchivingAt: () => null,
       logger,
       workspaceRegistry: registry,
-      projectRegistry: {
-        list: async () => [
-          {
-            projectId: "p",
-            rootPath: home,
-            kind: "non_git",
-            displayName: "project",
-            createdAt: NOW,
-            updatedAt: NOW,
-            archivedAt: null,
-          },
-        ],
-      },
+      projectRegistry: projectRegistry([
+        {
+          projectId: "p",
+          rootPath: home,
+          kind: "non_git",
+          displayName: "project",
+          createdAt: NOW,
+          updatedAt: NOW,
+          archivedAt: null,
+        },
+      ]),
       listAgentPayloads: (workspaceIds) =>
         agents.list({ workspaceIds, includeBackground: true, includeAncestors: true }),
       workspaceLastUserMessageTimes: (workspaceIds) =>
@@ -1528,7 +1563,7 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     const directory = new WorkspaceDirectory({
       getArchivingAt: () => null,
       logger: createTestLogger(),
-      projectRegistry: { list: async () => input.projects },
+      projectRegistry: projectRegistry(input.projects),
       workspaceRegistry: {
         listActive: async () => {
           input.onListActive?.();

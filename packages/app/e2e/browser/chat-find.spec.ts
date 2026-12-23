@@ -1,6 +1,7 @@
 import type { TestInfo } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import {
+  openAgentChat,
   openAgentRoute,
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
@@ -15,7 +16,7 @@ import { trackPromptJumpRequests } from "../support/helpers/agent-timeline-gate"
 import {
   composerLocator,
   fillComposerDraft,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerFocused,
 } from "../support/helpers/composer";
 
@@ -496,7 +497,7 @@ async function withFindComposer(page: Page, run: () => Promise<void>) {
   });
   try {
     await agent.client.waitForFinish(agent.agentId, 15_000);
-    await openAgentRoute(page, agent);
+    await openAgentChat(page, agent);
     await run();
   } finally {
     await agent.cleanup();
@@ -510,7 +511,7 @@ async function findFromComposer(page: Page, shortcut: string, testInfo: TestInfo
   await closeFind(page);
   await expectCommandCenterOwnsFindShortcut(page, shortcut);
   await fillComposerDraft(page, "Draft after closing Find");
-  await expectComposerDraft(page, "Draft after closing Find");
+  await expectComposerText(page, "Draft after closing Find");
 }
 
 async function expectControlFStaysInComposer(page: Page) {
@@ -524,7 +525,7 @@ async function expectControlFStaysInComposer(page: Page) {
     .toEqual([{ key: "f", defaultPrevented: false }]);
   await expect(query(page)).toHaveCount(0);
   await expectComposerFocused(page);
-  await expectComposerDraft(page, "Keep this draft");
+  await expectComposerText(page, "Keep this draft");
 }
 
 test("opens and refocuses Find with Control+f from the composer on Linux", async ({
@@ -590,7 +591,7 @@ async function searchFromComposerWithoutLosingDraft(page: Page, shortcut: string
   await fillComposerDraft(page, "Keep this draft");
   await expectComposerFocused(page);
   await openFindFromComposer(page, shortcut);
-  await expectComposerDraft(page, "Keep this draft");
+  await expectComposerText(page, "Keep this draft");
   await query(page).fill("hello world");
   await expectHighlight(page, "hello world");
 }
@@ -600,7 +601,7 @@ async function refocusFindAndReplaceQuery(page: Page, shortcut: string) {
   await expectComposerFocused(page);
   await openFindFromComposer(page, shortcut);
   await expect(query(page)).toHaveValue("hello world");
-  await expectComposerDraft(page, "Keep this draft");
+  await expectComposerText(page, "Keep this draft");
   await page.keyboard.type("a.b");
   await expect(query(page)).toHaveValue("a.b");
   await expectHighlight(page, "a.b");
