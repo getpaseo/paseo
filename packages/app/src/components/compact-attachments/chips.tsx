@@ -63,10 +63,23 @@ const styles = StyleSheet.create((theme) => {
   } as const;
   // Not shown, and on the web not even to a query for visible text.
   const concealed = { opacity: 0, ...(isWeb ? { visibility: "hidden" as const } : {}) };
+  // On the web, an absolutely positioned flex row with width: auto shrinks to fit its containing
+  // block, which would under-measure its natural width and oscillate with collapsed mode.
+  const unconstrained = isWeb
+    ? ({ width: "max-content", maxWidth: "none" } as unknown as Record<string, never>)
+    : {};
   return {
     natural: { ...row, flexShrink: 0 },
     shrinking: { ...row, flexShrink: 1, minWidth: 0 },
-    naturalHidden: { ...row, flexShrink: 0, position: "absolute", top: 0, left: 0, ...concealed },
+    naturalHidden: {
+      ...row,
+      flexShrink: 0,
+      position: "absolute",
+      top: 0,
+      left: 0,
+      ...unconstrained,
+      ...concealed,
+    },
     shrinkingHidden: { ...row, flexShrink: 1, minWidth: 0, ...concealed },
   };
 });

@@ -10,6 +10,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import type { MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { CompactAttachments, type AttachmentEntry } from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -327,6 +328,50 @@ it("lets the popover list scroll to its last attachment", async () => {
   scroller.scrollTop = scroller.scrollHeight;
   await page.getByRole("button", { name: "Remove file-13.csv" }).click();
   expect(onRemoveLast).toHaveBeenCalledTimes(1);
+});
+
+function wrappableTypeEntries(onRemove: (() => void) | null): AttachmentEntry[] {
+  return [
+    ["a.md", "335d2812-6dbb-423d-bce8-c87a12345678"],
+    ["b.md", "fad620c7-a340-414c-b673-a44112345678"],
+    ["c.txt", "e87a016e-01bc-4f2a-9c12-987612345678"],
+  ].map(([name, id]) => ({
+    key: id,
+    lead: { type: "icon", icon: null },
+    title: name,
+    type: `quote-${id}`,
+    kind: { type: "other", name },
+    open: null,
+    openLabel: name,
+    onRemove,
+    removeLabel: `Remove ${name}`,
+    testID: `entry-${name}`,
+  }));
+}
+
+async function expectStablyCollapsed(frames = 15) {
+  await collapsed();
+  for (let i = 0; i < frames; i++) {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(isCollapsed()).toBe(true);
+  }
+}
+
+const ROOM_700: MeasuredWidthReader = { useSelection: (select) => select(700) };
+
+it("stays stably collapsed on web when overflowing chips have wrappable type labels", async () => {
+  await page.viewport(1000, 852);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1000);
+
+  // Composer mode (line stretches to row width)
+  mount(inRow(700, <CompactAttachments entries={wrappableTypeEntries(noop)} />));
+  await expectStablyCollapsed();
+
+  // Sent message mode (line hugs summary with an explicit room width)
+  act(() => root?.unmount());
+  container?.remove();
+  mount(<CompactAttachments entries={wrappableTypeEntries(null)} room={ROOM_700} />);
+  await expectStablyCollapsed();
 });
 
 function scrollableAncestor(element: HTMLElement): HTMLElement {
