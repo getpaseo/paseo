@@ -173,6 +173,31 @@ describe("VoiceSession streaming transcription", () => {
     }
   });
 
+  test("speak returns before playback ends and plays sentences in call order", async () => {
+    const spoken: string[] = [];
+    const tts: TextToSpeechProvider = {
+      async synthesizeSpeech(text) {
+        spoken.push(text);
+        return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
+      },
+    };
+    const { voiceSession, host, speak } = createVoiceSession(tts);
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    try {
+      // No playback is ever confirmed here, so a blocking tool call would never resolve.
+      await speak({ text: "One." });
+      await speak({ text: "Two." });
+      await waitForAudioOutput(host);
+      expect(spoken).toEqual(["One."]);
+      const first = host.emitted.find(isAudioOutput);
+      if (first?.type !== "audio_output") throw new Error("expected audio");
+      voiceSession.handleAudioPlayed(first.payload.id);
+      await vi.waitFor(() => expect(spoken).toEqual(["One.", "Two."]));
+    } finally {
+      await voiceSession.cleanup();
+    }
+  });
+
   test("session abort stops later audio even when the speak tool supplies its own signal", async () => {
     const tts: TextToSpeechProvider = {
       async synthesizeSpeech() {
