@@ -269,6 +269,34 @@ fn shift_takes_the_mouse_back_from_a_program_to_select(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn shift_over_a_tracking_program_does_not_extend_from_an_earlier_click(cx: &mut TestAppContext) {
+    let mut terminal = mount(cx);
+    terminal.program("hello world\r\nagain there");
+    let click = at(&mut terminal, 2, 0);
+    terminal.click(click, 1, plain());
+    terminal.program("\x1b[?1000h\x1b[?1006h");
+    let (from, to) = (at(&mut terminal, 0, 1), past(&mut terminal, 4, 1));
+
+    terminal.drag(from, to, Modifiers::shift());
+
+    assert_eq!(terminal.selected().as_deref(), Some("again"));
+}
+
+#[gpui::test]
+fn each_shift_drag_over_a_tracking_program_selects_afresh(cx: &mut TestAppContext) {
+    let mut terminal = mount(cx);
+    terminal.program("hello world\r\nagain there\x1b[?1000h\x1b[?1006h");
+    let (from, to) = (at(&mut terminal, 0, 0), past(&mut terminal, 4, 0));
+    terminal.drag(from, to, Modifiers::shift());
+    let (from, to) = (at(&mut terminal, 6, 1), past(&mut terminal, 10, 1));
+
+    terminal.drag(from, to, Modifiers::shift());
+
+    assert_eq!(terminal.selected().as_deref(), Some("there"));
+    assert_eq!(terminal.writes(), Vec::<String>::new());
+}
+
+#[gpui::test]
 fn right_and_middle_presses_leave_a_selection_alone(cx: &mut TestAppContext) {
     let mut terminal = mount(cx);
     terminal.program("hello world");

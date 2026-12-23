@@ -90,17 +90,22 @@ export function scanPixels(
   return { count, bounds };
 }
 
+/** An entry that can be chosen. */
 export interface GpuiMenuItem {
+  type: "item";
   id: string;
   label: string;
   enabled: boolean;
 }
 
+export type GpuiMenuEntry =
+  | GpuiMenuItem
+  | { type: "submenu"; id: string; label: string; enabled: boolean; items: GpuiMenuEntry[] }
+  | { type: "separator" }
+  | { type: "role"; role: string };
+
 /** The context menu as displayed. */
-export interface GpuiMenu {
-  open: boolean;
-  items?: GpuiMenuItem[];
-}
+export type GpuiMenu = { open: false } | { open: true; items: GpuiMenuEntry[] };
 
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
@@ -132,7 +137,7 @@ export interface GpuiDriver {
   openCommandCenter(): Promise<void>;
   closeCommandCenter(): Promise<void>;
   menu(): Promise<GpuiMenu>;
-  /** Right-clicks `point` and returns the entries of the menu that opens. */
+  /** Right-clicks `point` and returns what can be chosen from the menu that opens. */
   openContextMenu(
     point: { x: number; y: number },
     modifiers?: { shift?: boolean },
@@ -335,14 +340,15 @@ export async function connectGpuiDriver(options: {
   ): Promise<GpuiMenuItem[]> {
     await request("mouseDown", { ...point, button: "right", modifiers });
     await request("mouseUp", { ...point, button: "right", modifiers });
-    let state: GpuiMenu | undefined;
+    let entries: GpuiMenuEntry[] = [];
     await expect
       .poll(async () => {
-        state = await menu();
+        const state = await menu();
+        if (state.open) entries = state.items;
         return state.open;
       })
       .toBe(true);
-    return state!.items!;
+    return entries.filter((entry): entry is GpuiMenuItem => entry.type === "item");
   }
 
   async function chooseMenuItem(id: string): Promise<void> {

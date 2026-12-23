@@ -101,12 +101,16 @@ impl GridPointer {
     }
 }
 
+fn tracks_mouse(terminal: &Terminal) -> bool {
+    terminal.input_modes().mouse_tracking != MouseTracking::None
+}
+
 impl TerminalInput {
     /// Whether a program that tracks the mouse gets the pointer. Shift takes it
     /// back, to select or to open the menu, and so does Option on macOS.
     pub fn program_has_mouse(&self, terminal: &Terminal, modifiers: Modifiers) -> bool {
         let overridden = modifiers.shift || (self.platform == Platform::Mac && modifiers.alt);
-        terminal.input_modes().mouse_tracking != MouseTracking::None && !overridden
+        tracks_mouse(terminal) && !overridden
     }
 
     /// Selects, or returns what to tell a program that tracks the mouse.
@@ -180,9 +184,11 @@ impl TerminalInput {
                 return Pressed::Ignored;
             }
             self.press = Some(Press::Selection);
+            // Over a program that tracks the mouse, Shift only takes the
+            // pointer back, so there it starts a selection like a plain press.
+            let extends = mouse.modifiers.shift && clicks == 1 && !tracks_mouse(terminal);
             Pressed::Select(move |selection: &mut Selection<'_>| {
                 let at = GridPointer::at(selection.grid(), mouse);
-                let extends = mouse.modifiers.shift && clicks == 1;
                 if extends && selection.extend(at.pointer, &at.geometry) {
                     return;
                 }
