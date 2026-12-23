@@ -760,6 +760,20 @@ describe("what became of a shared invite", () => {
     expect(status(harness)).toBe("expired");
   });
 
+  it("stays expired when the account gains a device after the host dropped the invite", async () => {
+    const harness = await shareListed();
+    harness.clock.now += INVITE_EXPIRES_IN_MS;
+    harness.model.refresh();
+    harness.model.applyDirectory({ accounts: [ME], invitations: [] });
+
+    harness.model.applyDirectory({
+      accounts: [account("acct_me", "Me", "cred_laptop", "cred_phone")],
+      invitations: [],
+    });
+
+    expect(status(harness)).toBe("expired");
+  });
+
   it("is joined when the redemption is heard after this device's countdown ran out", async () => {
     const harness = await shareListed();
     harness.clock.now += INVITE_EXPIRES_IN_MS;

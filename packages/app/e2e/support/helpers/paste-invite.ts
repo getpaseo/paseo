@@ -1,5 +1,6 @@
 import { expect, type BrowserContext, type Page } from "@playwright/test";
 import { expectThisDeviceListedOnce } from "./access-control";
+import { blockDeveloperDaemon } from "./developer-daemon";
 import { connectToConfirmedHost, hostConfirmation, onAppUnderTest } from "./host-confirmation";
 import { readAccessList, runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
 import {
@@ -47,17 +48,17 @@ export async function expectHostPageAccount(
 }
 
 /** Submits the open invite sheet and returns the link the owner would send. */
-async function takeInviteLink(page: Page): Promise<string> {
+async function submitAndReadInvite(page: Page): Promise<string> {
   await submitInvite(page);
-  const link = await readPairingLink(page);
-  await closePairOrInviteSheet(page);
-  return link;
+  return readPairingLink(page);
 }
 
 /** Creates an invite on the open Devices page that adds one more device to the owner's account. */
 export async function createOwnDeviceInviteLink(page: Page): Promise<string> {
   await openPairOrInviteSheet(page);
-  return takeInviteLink(page);
+  const link = await submitAndReadInvite(page);
+  await closePairOrInviteSheet(page);
+  return link;
 }
 
 /** Who the host itself still holds an unredeemed invite for, as `paseo access ls` reports it. */
@@ -68,25 +69,23 @@ export async function listPendingInvitees(daemon: IsolatedHostDaemon): Promise<s
 
 /** Creates a collaborator invite on the open Devices page. */
 export async function createInviteLinkFor(page: Page, name: string): Promise<string> {
-  await openPairOrInviteSheet(page);
-  await chooseSomeoneElseAsCollaborator(page, name);
-  return takeInviteLink(page);
+  const link = await showInviteFor(page, name);
+  await closePairOrInviteSheet(page);
+  return link;
 }
 
 /** Creates a collaborator invite and leaves its QR code and link on screen. */
 export async function showInviteFor(page: Page, name: string): Promise<string> {
   await openPairOrInviteSheet(page);
   await chooseSomeoneElseAsCollaborator(page, name);
-  await submitInvite(page);
-  return readPairingLink(page);
+  return submitAndReadInvite(page);
 }
 
 /** From an ended invite, asks for another one and leaves it on screen. */
 export async function showAnotherInvite(page: Page, forName: string): Promise<void> {
   await page.getByRole("button", { name: "Create new invite", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(forName);
-  await submitInvite(page);
-  await readPairingLink(page);
+  await submitAndReadInvite(page);
 }
 
 /** The next invite starts without the name of the person who already joined. */
@@ -94,8 +93,7 @@ export async function showNextInviteFor(page: Page, name: string): Promise<void>
   await page.getByRole("button", { name: "Create new invite", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("");
   await chooseSomeoneElseAsCollaborator(page, name);
-  await submitInvite(page);
-  await readPairingLink(page);
+  await submitAndReadInvite(page);
 }
 
 async function expectSpentLinkGone(page: Page): Promise<void> {
@@ -126,22 +124,17 @@ export async function joinFromAnotherBrowser(
   link: string,
 ): Promise<void> {
   const invitee = await context.newPage();
-  // Never the developer's own daemon.
-  await invitee.route(/:6767\b/, (route) => route.abort());
-  await invitee.routeWebSocket(/:6767\b/, (socket) => socket.close());
+  await blockDeveloperDaemon(invitee);
   await invitee.goto(new URL(onAppUnderTest(link), owner.url()).toString());
   await connectToConfirmedHost(invitee);
 }
 
 /** Revokes the invite waiting for `invitee` from outside the app, as `paseo access revoke` does. */
 export async function revokeInviteFor(daemon: IsolatedHostDaemon, invitee: string): Promise<void> {
-  const home = ["--home", daemon.paseoHome, "--json"];
-  const view = JSON.parse(await runBuiltCli(["access", "ls", ...home])) as {
-    invitations: { id: string; target: string }[];
-  };
-  const invitation = view.invitations.find((pending) => pending.target === invitee);
-  if (!invitation) throw new Error(`No pending invite for ${invitee}`);
-  await runBuiltCli(["access", "revoke", invitation.id, ...home]);
+  const { invitations } = await readAccessList(daemon);
+  const invite = invitations.find((pending) => pending.target === invitee);
+  if (!invite) throw new Error(`No pending invite for ${invitee}`);
+  await runBuiltCli(["access", "revoke", invite.id, "--home", daemon.paseoHome, "--json"]);
 }
 
 export async function openPasteLink(page: Page): Promise<void> {

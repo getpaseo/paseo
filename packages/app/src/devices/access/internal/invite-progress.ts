@@ -9,14 +9,23 @@ import type { AccessAccountEntry, AccessInvitationSummary } from "@getpaseo/prot
 export type InviteProgress =
   /** `accountsWhilePending` is null until a directory has listed the invite. */
   | { ending: null; accountsWhilePending: readonly AccessAccountEntry[] | null }
-  | { ending: "joined" | "inactive" };
+  | { ending: InviteEnding };
+
+/** `inactive` is a link that stopped working before its time without anyone joining through it. */
+export type InviteEnding = "joined" | "expired" | "inactive";
+
+export interface InviteSighting {
+  invitation: AccessInvitationSummary;
+  directory: AccessAccountsSnapshot;
+  /** The invite's time had run out when this directory arrived. */
+  expired: boolean;
+}
 
 export const UNLISTED_INVITE: InviteProgress = { ending: null, accountsWhilePending: null };
 
 export function followInvite(
   progress: InviteProgress,
-  invitation: AccessInvitationSummary,
-  directory: AccessAccountsSnapshot,
+  { invitation, directory, expired }: InviteSighting,
 ): InviteProgress {
   // A host withholds invitations from a caller who may no longer manage access.
   if (progress.ending !== null || directory.invitations === undefined) return progress;
@@ -26,7 +35,8 @@ export function followInvite(
   // Only a directory that listed the invite can be compared with: an earlier answer never held it.
   const before = progress.accountsWhilePending;
   if (before === null) return progress;
-  return { ending: gainedDevice(invitation, before, directory.accounts) ? "joined" : "inactive" };
+  if (gainedDevice(invitation, before, directory.accounts)) return { ending: "joined" };
+  return { ending: expired ? "expired" : "inactive" };
 }
 
 function gainedDevice(

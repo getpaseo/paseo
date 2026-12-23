@@ -6,7 +6,12 @@ import {
   type AccessPermissionPreset,
 } from "@getpaseo/protocol/access";
 import { composeInviteLinks, type DirectEndpoint } from "@getpaseo/protocol/invite-links";
-import { followInvite, UNLISTED_INVITE, type InviteProgress } from "./invite-progress";
+import {
+  followInvite,
+  UNLISTED_INVITE,
+  type InviteEnding,
+  type InviteProgress,
+} from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
 import { messageOf } from "@/utils/message-of";
 
@@ -20,8 +25,7 @@ export type InviteAudience = "self" | "other";
 export type InviteRole = AccessPermissionPreset;
 export type InviteConnection = "relay" | "direct" | "tailscale";
 export type InviteNameError = "required" | "tooLong";
-/** `inactive` is a link that stopped working without anyone joining through it. */
-export type InviteStatus = "live" | "joined" | "expired" | "inactive";
+export type InviteStatus = "live" | InviteEnding;
 
 /** Short on purpose: the link is a credential that goes through a chat or a QR code. */
 export const INVITE_EXPIRES_IN_MS = 10 * 60_000;
@@ -442,7 +446,11 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         Date.parse(created.invitation.expiresAt) - Date.parse(created.invitation.createdAt);
       const { invitation } = created;
       const progress = inputs.directory
-        ? followInvite(UNLISTED_INVITE, invitation, inputs.directory)
+        ? followInvite(UNLISTED_INVITE, {
+            invitation,
+            directory: inputs.directory,
+            expired: false,
+          })
         : UNLISTED_INVITE;
       publish({
         phase: {
@@ -466,10 +474,11 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     inputs = { ...inputs, directory };
     const { phase } = inputs;
     if (phase.step !== "share") return;
-    const progress = followInvite(phase.progress, phase.invitation, directory);
-    // A host drops an expired invite whenever it next answers, which is no news once the screen
-    // already says it expired.
-    if (progress.ending === "inactive" && now() >= phase.expiresAtMs) return;
+    const progress = followInvite(phase.progress, {
+      invitation: phase.invitation,
+      directory,
+      expired: now() >= phase.expiresAtMs,
+    });
     const next: Phase = { ...phase, progress };
     if (progress.ending === phase.progress.ending) {
       // The screen reads the same; keep what the next directory is compared with.
