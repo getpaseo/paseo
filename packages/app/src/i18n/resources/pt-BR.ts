@@ -2070,6 +2070,28 @@ export const ptBR: TranslationResources = {
     actions: {
       settings: "Configurações",
     },
+    install: {
+      npm: {
+        install: "Instale o Paseo no seu computador",
+        start: "Inicie",
+        getPairingLink: "Ative o relay para obter um link de pareamento",
+        getQrCode: "Ative o relay para obter um QR code",
+      },
+      docker: {
+        run: "Defina sua própria senha e execute",
+        connect: "Use “{{label}}” com essa senha",
+        guide: "Guia",
+      },
+      desktop: {
+        label: "Desktop",
+        install: "Instale o app no seu computador",
+        download: "Baixar",
+        openSettings: "Abra as Configurações",
+        selectHost: "Selecione seu host",
+        pairDevice: "Escolha “{{label}}”",
+      },
+    },
+    alreadyRunning: "Já está com o Paseo rodando?",
   },
   modelSelector: {
     title: "Selecionar provedor",
@@ -2533,6 +2555,9 @@ export const ptBR: TranslationResources = {
     },
     connectionMethods: {
       title: "Adicionar conexão",
+      manual: {
+        title: "Conectar manualmente",
+      },
       direct: {
         title: "Conexão direta",
         description: "Rede local ou VPN.",

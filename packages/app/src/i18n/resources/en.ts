@@ -2064,6 +2064,28 @@ export const en = {
     actions: {
       settings: "Settings",
     },
+    install: {
+      npm: {
+        install: "Install Paseo on your computer",
+        start: "Start it",
+        getPairingLink: "Enable the relay to get a pairing link",
+        getQrCode: "Enable the relay to get a QR code",
+      },
+      docker: {
+        run: "Set your own password, then run",
+        connect: "Use {{label}} with that password",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Desktop",
+        install: "Install the app on your computer",
+        download: "Download",
+        openSettings: "Open Settings",
+        selectHost: "Select your host",
+        pairDevice: "Choose {{label}}",
+      },
+    },
+    alreadyRunning: "Already running Paseo?",
   },
   modelSelector: {
     title: "Select provider",
@@ -2518,6 +2540,9 @@ export const en = {
     },
     connectionMethods: {
       title: "Add connection",
+      manual: {
+        title: "Connect manually",
+      },
       direct: {
         title: "Direct connection",
         description: "Local network or VPN.",

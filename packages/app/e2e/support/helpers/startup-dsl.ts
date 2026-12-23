@@ -25,6 +25,7 @@ class StartupScenario {
   private readonly page: Page;
   private savedHosts: SavedHostInput[] = [];
   private desktopBridge = false;
+  private desktopClient = false;
   private blockedEndpointPorts = new Set<string>();
   private viewport: { width: number; height: number } | null = null;
   private newUser = false;
@@ -51,6 +52,12 @@ class StartupScenario {
   /** No saved hosts, and the developer's local daemon is unreachable: the app lands on Welcome. */
   asNewUser(): this {
     this.newUser = true;
+    return this;
+  }
+
+  /** The desktop app with its built-in daemon turned off, so it only connects to other hosts. */
+  asDesktopClient(): this {
+    this.desktopClient = true;
     return this;
   }
 
@@ -94,6 +101,10 @@ class StartupScenario {
 
     if (this.desktopBridge) {
       await installPendingDesktopBridge(this.page);
+    }
+
+    if (this.desktopClient) {
+      await installDesktopClientBridge(this.page);
     }
 
     if (this.newUser) {
@@ -257,6 +268,23 @@ async function blockDeveloperDaemon(page: Page): Promise<void> {
   await page.route(/:6767\b/, (route) => route.abort());
   await page.routeWebSocket(/:6767\b/, async (ws) => {
     await ws.close({ code: 1008, reason: "Blocked developer daemon during e2e." });
+  });
+}
+
+async function installDesktopClientBridge(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
+      platform: "darwin",
+      invoke: async (command: string) =>
+        command === "get_desktop_settings"
+          ? {
+              releaseChannel: "stable",
+              daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
+            }
+          : null,
+      getPendingOpenProject: async () => null,
+      events: { on: async () => () => undefined },
+    };
   });
 }
 

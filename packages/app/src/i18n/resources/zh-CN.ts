@@ -2030,6 +2030,28 @@ export const zhCN: TranslationResources = {
     actions: {
       settings: "设置",
     },
+    install: {
+      npm: {
+        install: "在电脑上安装 Paseo",
+        start: "启动",
+        getPairingLink: "启用中继以获取配对链接",
+        getQrCode: "启用中继以获取二维码",
+      },
+      docker: {
+        run: "设置你自己的密码，然后运行",
+        connect: "使用“{{label}}”并输入该密码",
+        guide: "指南",
+      },
+      desktop: {
+        label: "桌面端",
+        install: "在电脑上安装应用",
+        download: "下载",
+        openSettings: "打开设置",
+        selectHost: "选择你的主机",
+        pairDevice: "选择“{{label}}”",
+      },
+    },
+    alreadyRunning: "已经在运行 Paseo？",
   },
   modelSelector: {
     title: "选择提供商",
@@ -2473,6 +2495,9 @@ export const zhCN: TranslationResources = {
     },
     connectionMethods: {
       title: "添加连接",
+      manual: {
+        title: "手动连接",
+      },
       direct: {
         title: "直接连接",
         description: "本地网络或 VPN。",
