@@ -1509,7 +1509,8 @@ export const AgentControls = memo(function AgentControls({
     target: profileTarget,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(serverId, agentProfiles !== null);
-  const profileEditor = useAgentProfileEditor(serverId);
+  const targetKey = buildComposerTargetKey(serverId, agentId);
+  const profileEditor = useAgentProfileEditor(serverId, targetKey);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
   const handleSelectThinkingOption = useCallback(
@@ -1700,7 +1701,7 @@ export const AgentControls = memo(function AgentControls({
         <>
           {profileEditor.element}
           <ControlledAgentControls
-            targetKey={buildComposerTargetKey(serverId, agentId)}
+            targetKey={targetKey}
             {...resolvedControlProps}
             modelSelectorProviders={agentModelSelectorProviders}
             modelOptions={modelOptions}
@@ -1801,7 +1802,10 @@ export function DraftAgentControls({
     modelSelectorServerId,
     agentProfiles !== null,
   );
-  const profileEditor = useAgentProfileEditor(modelSelectorServerId);
+  const profileEditor = useAgentProfileEditor(
+    modelSelectorServerId,
+    buildComposerTargetKey(modelSelectorServerId ?? serverId, draftId),
+  );
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
   const modeControl = useMemo<AgentModeControlValue | null>(

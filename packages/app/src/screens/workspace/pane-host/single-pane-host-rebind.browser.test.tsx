@@ -3,6 +3,7 @@ import { PortalHost, PortalProvider } from "@gorhom/portal";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -30,7 +31,6 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createDeferred } from "@/test-utils/deferred";
-import { buildPcm16Wav } from "@/test-utils/pcm16-wav";
 import { createTestIdleAgent } from "@/test/agent";
 import {
   connectHostRuntime,
@@ -345,17 +345,27 @@ function pasteFile(file: File) {
  * Stands in for the microphone until the test ends: a silent stream the recorder can read,
  * handed out once `opened` settles.
  */
-function fakeMicrophone(opened: Promise<void> = Promise.resolve()): void {
+function fakeMicrophone(opened: Promise<void> = Promise.resolve()) {
   const context = new AudioContext();
   const { stream } = context.createMediaStreamDestination();
+  const requested = createDeferred();
+  const tracks: MediaStreamTrack[] = [];
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     configurable: true,
-    value: () => opened.then(() => stream.clone()),
+    value: async () => {
+      requested.resolve();
+      await opened;
+      const opening = stream.clone();
+      tracks.push(...opening.getTracks());
+      return opening;
+    },
   });
   onTestFinished(async () => {
     Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
     await context.close();
   });
+  const trackStates = () => tracks.map((track) => track.readyState);
+  return { requested: requested.promise, trackStates };
 }
 
 /** A daemon that takes dictated audio and never gets round to the transcript. */
@@ -393,15 +403,15 @@ function fakeDictationDaemon() {
 }
 
 /**
- * A recorder that keeps its audio until the test hands it over, so the last of it arrives
- * when the test says. Stands in until the test ends.
+ * A recorder whose last audio arrives when the test says. Its bytes are not WAV, so dictation asks
+ * the browser to decode them, and the answer is the test's to give. Stands in until the test ends.
  */
 function fakeRecorder() {
-  const { createMediaStreamSource, close } = AudioContext.prototype;
+  const { createMediaStreamSource, decodeAudioData } = AudioContext.prototype;
   const realRecorder = window.MediaRecorder;
-  const delivered = createDeferred();
+  const decodeRequested = createDeferred();
+  const decoded = createDeferred<AudioBuffer>();
   const recordings: HeldRecorder[] = [];
-  const recordingContexts: AudioContext[] = [];
 
   class HeldRecorder extends EventTarget {
     readonly mimeType = "audio/wav";
@@ -417,34 +427,53 @@ function fakeRecorder() {
   }
 
   // Without a stream source, dictation records through MediaRecorder.
-  AudioContext.prototype.createMediaStreamSource = function () {
-    recordingContexts.push(this);
+  AudioContext.prototype.createMediaStreamSource = () => {
     throw new Error("No stream source");
   };
-  // Dictation closes that context once it has passed on everything the recorder gave it.
-  AudioContext.prototype.close = function () {
-    if (recordingContexts.includes(this)) delivered.resolve();
-    return close.call(this);
+  AudioContext.prototype.decodeAudioData = () => {
+    decodeRequested.resolve();
+    return decoded.promise;
   };
   Object.defineProperty(window, "MediaRecorder", { configurable: true, value: HeldRecorder });
   onTestFinished(() => {
-    Object.assign(AudioContext.prototype, { createMediaStreamSource, close });
+    Object.assign(AudioContext.prototype, { createMediaStreamSource, decodeAudioData });
     Object.defineProperty(window, "MediaRecorder", { configurable: true, value: realRecorder });
   });
 
   return {
     async handOver() {
       const [recording] = recordings;
-      // One second of silence.
-      const wav = buildPcm16Wav({ sampleRate: 16_000, samples: Array<number>(16_000).fill(0) });
-      recording.ondataavailable?.({ data: new Blob([wav]) });
+      recording.ondataavailable?.({ data: new Blob(["compressed audio"]) });
       recording.dispatchEvent(new Event("stop"));
-      await delivered.promise;
+      await decodeRequested.promise;
+      // One second of silence. Dictation passes it on in microtasks, all done by the next frame.
+      decoded.resolve(new AudioBuffer({ length: 16_000, sampleRate: 16_000 }));
+      await nextFrames();
     },
   };
 }
 
-async function connect(answers?: Partial<DaemonClient>) {
+/** A daemon with one saved profile, for the first of its models. */
+function daemonWithProfile(): Partial<DaemonClient> {
+  const config = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    agentProfiles: [{ id: "review", name: "Review", provider: "claude", model: "claude-opus-4-6" }],
+  });
+  return {
+    getDaemonConfig: async () => ({ requestId: "config", config }),
+    // Saving a profile from a model also switches the agent to that model.
+    setAgentModel: async () => {},
+    patchDaemonConfig: async (patch) => ({
+      requestId: "config",
+      config: MutableDaemonConfigSchema.parse({ ...config, ...patch }),
+    }),
+  };
+}
+
+async function connect(
+  answers?: Partial<DaemonClient>,
+  features?: { agentProfiles: boolean; agentConfigApply: boolean },
+) {
   const client = createConnectedHostClient({
     serverId: SERVER_ID,
     features: { providersSnapshot: true },
@@ -476,7 +505,7 @@ async function connect(answers?: Partial<DaemonClient>) {
     serverId: SERVER_ID,
     hostname: "devbox",
     version: "0.23.0",
-    features: { providersSnapshot: true, timelineRewindOperations: true },
+    features: { providersSnapshot: true, timelineRewindOperations: true, ...features },
     capabilities: {
       voice: {
         dictation: { enabled: true, reason: "" },
@@ -727,6 +756,37 @@ describe("a pane host that takes the next workspace in place", () => {
     await expect.poll(() => onScreen("agent-controls-model-sheet")).toBe(false);
   });
 
+  it("closes the profile editor of the agent it leaves", async () => {
+    await page.viewport(820, 844);
+    await connect(daemonWithProfile(), { agentProfiles: true, agentConfigApply: true });
+    await switchTo(A);
+    await userEvent.click(visible("combined-model-selector"));
+    await userEvent.click(visible("agent-controls-model"));
+    await expect.poll(() => onScreen("model-edit-profile-claude-claude-opus-4-6")).toBe(true);
+    await userEvent.click(visible("model-edit-profile-claude-claude-opus-4-6"));
+    await expect.poll(() => onScreen("agent-profile-edit-modal")).toBe(true);
+
+    await showAgent(B);
+
+    await expect.poll(() => onScreen("agent-profile-edit-modal")).toBe(false);
+  });
+
+  it("drops the saved-profile toast of the agent it leaves", async () => {
+    await page.viewport(820, 844);
+    await connect(daemonWithProfile(), { agentProfiles: true, agentConfigApply: true });
+    await switchTo(A);
+    await userEvent.click(visible("combined-model-selector"));
+    await userEvent.click(visible("agent-controls-model"));
+    await expect.poll(() => onScreen("model-create-profile-claude-claude-long")).toBe(true);
+    await userEvent.click(visible("model-create-profile-claude-claude-long"));
+    // Its Edit button would open the editor for the agent the profile was saved from.
+    await expect.poll(() => onScreen("model-profile-created-toast")).toBe(true);
+
+    await showAgent(B);
+
+    await expect.poll(() => onScreen("model-profile-created-toast")).toBe(false);
+  });
+
   it("drops a focus request for an agent the composer has left", async () => {
     await page.viewport(820, 844);
     await connect();
@@ -787,15 +847,18 @@ describe("a pane host that takes the next workspace in place", () => {
 
   it("drops a recording still opening for the agent it leaves", async () => {
     const opened = createDeferred();
-    fakeMicrophone(opened.promise);
+    const microphone = fakeMicrophone(opened.promise);
     const daemon = fakeDictationDaemon();
     await connect(daemon.answers);
     await switchTo(A);
     await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
+    await microphone.requested;
 
     await showAgent(B);
     await act(async () => opened.resolve());
-    await nextFrames();
+
+    // Startup has run through once it has let go of the microphone it was given.
+    await expect.poll(microphone.trackStates).toEqual(["ended"]);
 
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
     expect(daemon.started).toEqual([]);

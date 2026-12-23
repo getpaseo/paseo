@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import type { PromptReplaceOptions } from "@/rich-text";
 import { buildComposerTargetKey } from "@/composer/target-key";
 import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -1061,7 +1062,7 @@ function ComposerContentImpl({
     resetSuppression,
   } = composerWorkspaceAttachment.useBinding({
     // What is left out of the next message is a choice about this workspace's attachments.
-    scopeKey: `${serverId}:${workspaceId ?? ""}`,
+    scopeKey: parseWorkspaceRef({ serverId, workspaceId })?.key ?? serverId,
     normalAttachments: attachments,
     workspaceAttachments,
     onOpenWorkspaceAttachment,
