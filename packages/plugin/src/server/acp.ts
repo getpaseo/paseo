@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { resolveThrongAcpCommand } from "@mattbusel/throng-acp-host";
 import type { InitializeResponse } from "@agentclientprotocol/sdk";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
@@ -22,6 +23,12 @@ import type {
 import { createAcpProviderConnection } from "./acp-internal/connection.js";
 
 export { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+export { readThrongAcpVerification } from "@mattbusel/throng-acp-host";
+
+export function resolveBundledThrongAcpCommand(): readonly [string, ...string[]] {
+  const [command, ...args] = resolveThrongAcpCommand();
+  return [command.replace(/([\\/])app\.asar(?=[\\/])/, "$1app.asar.unpacked"), ...args];
+}
 
 interface RunAcpProviderBaseOptions {
   id: string;
@@ -120,6 +127,8 @@ export interface AcpContext {
 export interface AcpTurnEndContext extends AcpContext {
   /** The ACP `stopReason` of the reply. */
   stopReason: string;
+  /** Agent-provided metadata on the prompt response. */
+  responseMeta?: unknown;
   /**
    * Text of the assistant message that ended the reply. Absent when a tool call, tool call update,
    * thought or plan came after the last message, or when the reply had no message.

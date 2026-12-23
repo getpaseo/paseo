@@ -16,11 +16,11 @@ A provider is the contract between Paseo and an external agent CLI: how the daem
 
 Paseo connects to coding agents in three ways:
 
-- **Native providers**: Paseo ships structured integrations for 11 agents, including permission mode metadata, session import, and usage reporting where the CLI supports them.
+- **Native providers**: Paseo ships structured integrations for 12 agents, including permission mode metadata, session import, and usage reporting where the CLI supports them.
 - **ACP catalog agents**: Paseo runs any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) through a generic adapter. The in-app catalog lists 37+ ACP agents that you can add from Settings.
 - **Custom providers and provider plugins**: Configure extra provider entries, alternative API endpoints, custom binaries, or unlisted ACP agents in [Custom providers](/docs/providers/custom), or build and install [provider plugins](/docs/plugins/providers).
 
-In every case, you install and authenticate the underlying CLI on your daemon host, and Paseo launches it. Save reusable provider, model, and permission presets with [agent profiles](/docs/agent-profiles). If an installed CLI does not appear, inspect the daemon `PATH` and diagnostic output under [troubleshooting missing providers](/docs/troubleshooting#paseo-cannot-find-a-provider).
+Most providers require you to install and authenticate the underlying CLI on your daemon host. Throng's CLI is bundled; it uses a model you have configured locally. Save reusable provider, model, and permission presets with [agent profiles](/docs/agent-profiles). If an installed CLI does not appear, inspect the daemon `PATH` and diagnostic output under [troubleshooting missing providers](/docs/troubleshooting#paseo-cannot-find-a-provider).
 
 ## Native providers
 
@@ -39,6 +39,7 @@ Most native providers appear in Paseo automatically after you install and sign i
 | [Oh My Pi](/docs/providers/omp)                  | `omp`                       | Off by default     | Multi-provider coding agent. Enable in Settings or `config.json`. |
 | [OpenCode](/docs/providers/opencode)             | `opencode`                  | Enabled by default | Open-source coding assistant.                                     |
 | [Pi](/docs/providers/pi)                         | `pi`                        | Enabled by default | Minimal terminal coding agent.                                    |
+| [Throng](/docs/providers/throng)                 | Bundled (`throng acp`)      | Enabled by default | Coding agent that verifies changes before claiming completion.    |
 
 ## ACP catalog agents
 

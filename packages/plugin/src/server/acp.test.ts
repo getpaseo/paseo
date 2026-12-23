@@ -9597,6 +9597,64 @@ describe("runAcpProvider interrupt settlement and hung-cancel retirement (#3256)
 });
 
 describe("turnEnd transformer hook", () => {
+  it("passes ACP prompt metadata to the turn result transformer", async () => {
+    const meta = { throng: { verdict: { outcome: "not_verified" } } };
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        instance.respond(request, { stopReason: "end_turn", _meta: meta });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "verified-acp",
+      label: "Verified ACP",
+      connector: harness.connector,
+      transformers: [
+        {
+          turnEnd({ responseMeta }) {
+            return JSON.stringify(responseMeta) === JSON.stringify(meta)
+              ? { state: "failed", error: { message: "Change not verified" } }
+              : null;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "unverified",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Edit code" }] },
+        },
+      });
+      expect(
+        await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.turn" &&
+            event.turnId === "acp:unverified" &&
+            event.state !== "started",
+        ),
+      ).toMatchObject({
+        state: "failed",
+        error: { message: "Change not verified" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("fails an end_turn prompt when turnEnd reports a failure and clears prior text across tool calls", async () => {
     const contexts: AcpTurnEndContext[] = [];
     const harness = connectorHarness({

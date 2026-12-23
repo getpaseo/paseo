@@ -116,6 +116,7 @@ describe("desktop packaging", () => {
     expect(config).toContain(
       "node_modules/@getpaseo/server/dist/server/terminal/shell-integration/**/*",
     );
+    expect(config).toContain("node_modules/@mattbusel/throng-acp-*/throng*");
     expect(config).not.toContain(
       "node_modules/@getpaseo/server/dist/src/terminal/shell-integration/**/*",
     );
