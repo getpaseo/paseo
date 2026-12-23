@@ -8,6 +8,7 @@ import { TEST_HOST_LABEL } from "../support/helpers/daemon-registry";
 import { connectHostOwner } from "../support/helpers/host-owner";
 import {
   cancelRemovingRefusedHost,
+  expectNoRetryOffered,
   expectRefusedAs,
   joinHostWithInviteLink,
   removeRefusedHost,
@@ -40,6 +41,7 @@ test("a revoked device removes the host from the refusal sheet and can join it a
         await openClientHostSettings(page, daemon.serverId);
         await owner.revokeMember("Teammate");
         await expectRefusedAs(page, "Access revoked");
+        await expectNoRetryOffered(page);
       });
 
       await test.step("keeps the host when the removal is cancelled", async () => {
@@ -71,6 +73,13 @@ test("a revoked device removes the host from the refusal sheet and can join it a
         await openHostDevices(page, daemon);
         await expectSignedInAs(page, "Returning teammate");
         await expectNoHostRefusalSheet(page);
+      });
+
+      await test.step("is offered no retry once only this device is revoked", async () => {
+        await openClientHostSettings(page, daemon.serverId);
+        await owner.revokeMemberDevice("Returning teammate");
+        await expectRefusedAs(page, "Device access revoked");
+        await expectNoRetryOffered(page);
       });
     } finally {
       await owner.close();
