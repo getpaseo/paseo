@@ -111,6 +111,15 @@ test.each(["unchanged", "revised", "interrupted"] as const)(
       });
       await manager.flush();
       expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(0);
+      const planRows = () =>
+        events.flatMap((event) =>
+          event.type === "timeline" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === plan!.id
+            ? [event.item]
+            : [],
+        );
+      expect(planRows().at(-1)).toMatchObject({ name: "plan", status: "running" });
       expect(session.getPendingPermissions()).toEqual([]);
       await expect(session.respondToPermission(plan!.id, { behavior: "allow" })).rejects.toThrow(
         /No pending/,
@@ -130,6 +139,11 @@ test.each(["unchanged", "revised", "interrupted"] as const)(
         }),
       );
       await manager.flush();
+      expect(planRows().at(-1)).toMatchObject(
+        outcome === "unchanged"
+          ? { name: "plan_approval", status: "running" }
+          : { name: "plan", status: "completed" },
+      );
       const pending = Array.from(manager.getAgent(agent.id)!.pendingPermissions.values());
       if (outcome === "interrupted") {
         expect(pending).toEqual([]);
