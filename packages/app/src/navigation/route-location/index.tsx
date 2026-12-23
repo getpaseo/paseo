@@ -178,6 +178,10 @@ export function RouteLocationProvider({
   );
 }
 
+export function useRouteLocationStore(): RouteLocationStore {
+  return useContext(RouteLocationContext);
+}
+
 export function useRouteLocationSelector<T>(
   selector: (location: RouteLocation) => T,
   isEqual?: (a: T, b: T) => boolean,
