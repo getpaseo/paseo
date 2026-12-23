@@ -10075,7 +10075,10 @@ export class DaemonClientCore {
       this.rejectConnect(new Error(reason ?? "Daemon client is disposed"));
       return;
     }
-    this.emitDisconnectedStateForReconnect(reason, input);
+    // Null redials without a timer. Decided once, so what subscribers hear is what runs.
+    const retryDelayMs = input?.immediate ? null : this.backoffDelayMs();
+    this.emitDisconnectedStateForReconnect(reason, input, retryDelayMs);
+    // A listener may have disabled reconnect while hearing about the disconnect.
     if (!this.willReconnect()) {
       this.rejectConnect(
         this.helloRejectionValue
@@ -10085,16 +10088,23 @@ export class DaemonClientCore {
       return;
     }
 
-    if (input?.immediate) {
+    if (retryDelayMs === null) {
       void this.attemptConnect();
       return;
     }
-    this.armReconnectTimer();
+    this.armReconnectTimer(retryDelayMs);
+  }
+
+  private backoffDelayMs(): number {
+    const baseDelay = this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+    const maxDelay = this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
+    return Math.min(baseDelay * 2 ** this.reconnectAttempt, maxDelay);
   }
 
   private emitDisconnectedStateForReconnect(
     reason: string | undefined,
     input: ReconnectInput | undefined,
+    retryDelayMs: number | null,
   ): void {
     this.updateConnectionState(
       {
@@ -10102,17 +10112,8 @@ export class DaemonClientCore {
         ...(input?.failure && "code" in input.failure && typeof input.failure.code === "string"
           ? { failureCode: input.failure.code }
           : {}),
-        ...(this.willReconnect() && !input?.immediate
-          ? {
-              nextRetryAt: new Date(
-                Date.now() +
-                  Math.min(
-                    (this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS) *
-                      2 ** this.reconnectAttempt,
-                    this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS,
-                  ),
-              ).toISOString(),
-            }
+        ...(this.willReconnect() && retryDelayMs !== null
+          ? { nextRetryAt: new Date(Date.now() + retryDelayMs).toISOString() }
           : {}),
         ...(reason ? { reason } : {}),
       },
@@ -10124,14 +10125,11 @@ export class DaemonClientCore {
     );
   }
 
-  private armReconnectTimer(): void {
+  private armReconnectTimer(delayMs: number): void {
     const attempt = this.reconnectAttempt;
-    const baseDelay = this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
-    const maxDelay = this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
-    const delay = Math.min(baseDelay * 2 ** attempt, maxDelay);
     this.traceInstant("paseo.connection.reconnect", {
       attempt: String(attempt),
-      delayMs: String(delay),
+      delayMs: String(delayMs),
     });
     this.reconnectAttempt = attempt + 1;
     this.reconnectTimeout = setTimeout(() => {
@@ -10140,7 +10138,7 @@ export class DaemonClientCore {
         return;
       }
       this.attemptConnect();
-    }, delay);
+    }, delayMs);
   }
 
   private resolvePingProbe(): void {
