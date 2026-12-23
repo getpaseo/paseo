@@ -13,6 +13,7 @@ import {
   type InviteFormModel,
   type InviteFormSeed,
 } from "./invite-form-model";
+import { account, credential } from "./test-fixtures";
 
 const OFFER_URL =
   "https://app.paseo.sh/#offer=eyJ2IjoyLCJzZXJ2ZXJJZCI6InNydl90ZXN0IiwiZGFlbW9uUHVibGljS2V5QjY0IjoiYWFhYSIsInJlbGF5Ijp7ImVuZHBvaW50IjoicmVsYXkucGFzZW8uc2g6NDQzIn19";
@@ -565,28 +566,16 @@ describe("how long the invite lasts", () => {
   });
 });
 
-function account(id: string, label: string, ...devices: string[]): AccessAccountEntry {
-  return {
+function accountWithDevices(id: string, label: string, ...devices: string[]): AccessAccountEntry {
+  return account(
     id,
-    label,
-    service: false,
-    avatarRevision: null,
-    credentials: devices.map((credentialId) => ({
-      id: credentialId,
-      accountId: id,
-      alg: "ed25519",
-      publicKeyB64: `key_${credentialId}`,
-      label: credentialId,
-      clientType: "browser",
-      createdAt: "2026-12-19T09:00:00.000Z",
-      lastUsedAt: "2026-12-19T09:00:00.000Z",
-      revokedAt: null,
-    })),
-  };
+    devices.map((deviceId) => credential(deviceId, id)),
+    { label },
+  );
 }
 
-const ME = account("acct_me", "Me", "cred_laptop");
-const ALEX = account("acct_alex", "Alex", "cred_alex");
+const ME = accountWithDevices("acct_me", "Me", "cred_laptop");
+const ALEX = accountWithDevices("acct_alex", "Alex", "cred_alex");
 
 describe("what became of a shared invite", () => {
   /** An invite on show, after the directory that lists it has arrived. */
@@ -614,7 +603,7 @@ describe("what became of a shared invite", () => {
     expect(status(harness)).toBe("live");
 
     harness.model.applyDirectory({
-      accounts: [account("acct_me", "Me", "cred_laptop", "cred_phone"), ALEX],
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone"), ALEX],
       invitations: [],
     });
 
@@ -625,7 +614,7 @@ describe("what became of a shared invite", () => {
     const harness = await shareListed({}, "Sam");
 
     harness.model.applyDirectory({
-      accounts: [ME, ALEX, account("acct_sam", "Sam", "cred_sam")],
+      accounts: [ME, ALEX, accountWithDevices("acct_sam", "Sam", "cred_sam")],
       invitations: [],
     });
 
@@ -657,7 +646,7 @@ describe("what became of a shared invite", () => {
     const theirs = { ...harness.issued(), id: "inv_2", targetAccountId: "acct_alex" };
 
     harness.model.applyDirectory({
-      accounts: [ME, account("acct_alex", "Alex", "cred_alex", "cred_tablet")],
+      accounts: [ME, accountWithDevices("acct_alex", "Alex", "cred_alex", "cred_tablet")],
       invitations: [theirs, harness.issued()],
     });
     harness.model.applyDirectory({ accounts: [ME], invitations: [harness.issued()] });
@@ -667,7 +656,7 @@ describe("what became of a shared invite", () => {
 
   it("does not take a device that arrived while it was still pending for its own", async () => {
     const harness = await shareListed();
-    const withPhone = account("acct_me", "Me", "cred_laptop", "cred_phone");
+    const withPhone = accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone");
     harness.model.applyDirectory({ accounts: [withPhone], invitations: [harness.issued()] });
 
     harness.model.applyDirectory({ accounts: [withPhone], invitations: [] });
@@ -680,8 +669,8 @@ describe("what became of a shared invite", () => {
     const namesake = await shareListed({}, "Sam");
     const gained = [
       ME,
-      account("acct_alex", "Alex", "cred_alex", "cred_tablet"),
-      account("acct_robin", "Robin", "cred_robin"),
+      accountWithDevices("acct_alex", "Alex", "cred_alex", "cred_tablet"),
+      accountWithDevices("acct_robin", "Robin", "cred_robin"),
     ];
 
     harness.model.applyDirectory({ accounts: gained, invitations: [] });
@@ -696,8 +685,8 @@ describe("what became of a shared invite", () => {
 
     harness.model.applyDirectory({
       accounts: [
-        account("acct_me", "Me", "cred_laptop", "cred_phone"),
-        account("acct_sam", "Sam", "cred_sam"),
+        accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone"),
+        accountWithDevices("acct_sam", "Sam", "cred_sam"),
       ],
       invitations: [],
     });
@@ -741,7 +730,7 @@ describe("what became of a shared invite", () => {
     harness.model.applyDirectory({ accounts: [ME], invitations: [] });
 
     harness.model.applyDirectory({
-      accounts: [account("acct_me", "Me", "cred_laptop", "cred_phone")],
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone")],
       invitations: [],
     });
     harness.clock.now += INVITE_EXPIRES_IN_MS;
@@ -767,7 +756,7 @@ describe("what became of a shared invite", () => {
     harness.model.applyDirectory({ accounts: [ME], invitations: [] });
 
     harness.model.applyDirectory({
-      accounts: [account("acct_me", "Me", "cred_laptop", "cred_phone")],
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone")],
       invitations: [],
     });
 
@@ -780,7 +769,7 @@ describe("what became of a shared invite", () => {
     harness.model.refresh();
 
     harness.model.applyDirectory({
-      accounts: [account("acct_me", "Me", "cred_laptop", "cred_phone")],
+      accounts: [accountWithDevices("acct_me", "Me", "cred_laptop", "cred_phone")],
       invitations: [],
     });
 
@@ -803,7 +792,7 @@ describe("what became of a shared invite", () => {
   it("starts the next invite without the name of someone who already joined", async () => {
     const harness = await shareListed({}, "Sam");
     harness.model.applyDirectory({
-      accounts: [ME, account("acct_sam", "Sam", "cred_sam")],
+      accounts: [ME, accountWithDevices("acct_sam", "Sam", "cred_sam")],
       invitations: [],
     });
 

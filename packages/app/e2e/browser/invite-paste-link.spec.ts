@@ -179,6 +179,7 @@ test("the open invite sheet says what became of the invite", async ({ browser, p
     await test.step("a revoke missed while disconnected shows on reconnect", async () => {
       await showAnotherInvite(page, "reviewer");
       await ownerConnection.drop();
+      await ownerConnection.waitForBlockedConnection();
       await revokeInviteFor(daemon, "reviewer");
       ownerConnection.restore();
       await expectInviteNoLongerActive(page);
