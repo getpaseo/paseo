@@ -43,6 +43,7 @@ function TerminalRegression() {
   // What the views report, for the test to read.
   const [hasSelection, setHasSelection] = useState(false);
   const [input, setInput] = useState("");
+  const [composed, setComposed] = useState("");
 
   useEffect(() => {
     void createSession("scene", 80, 24, OUTPUT);
@@ -50,10 +51,13 @@ function TerminalRegression() {
     void createSession("cursor", 12, 2, `abc${CSI}1;2H`);
     // A program that asks for button presses, reported as SGR sequences.
     void createSession("mouse", 40, 3, `${CSI}?25l${CSI}?1000h${CSI}?1006hmouse`);
+    // A prompt for an input method to compose at.
+    void createSession("ime", 24, 2, "$ ");
     return () => {
       NativeGhosttyTerminal.destroySession("scene");
       NativeGhosttyTerminal.destroySession("cursor");
       NativeGhosttyTerminal.destroySession("mouse");
+      NativeGhosttyTerminal.destroySession("ime");
     };
   }, []);
 
@@ -92,6 +96,19 @@ function TerminalRegression() {
             style={{ flex: 1 }}
           />
         </View>
+        <View testID="ime" style={{ width: 240, height: 48 }}>
+          <GhosttyTerminalView
+            sessionId="ime"
+            fontFamily={FONT}
+            fontSize={14}
+            presented
+            onTerminalInput={(event) => {
+              const { data } = event.nativeEvent;
+              setComposed((sent) => sent + data);
+            }}
+            style={{ flex: 1 }}
+          />
+        </View>
       </View>
       <View style={{ flexDirection: "row", gap: 8 }}>
         {Object.entries(CURSOR_STYLES).map(([name, style]) => (
@@ -108,11 +125,13 @@ function TerminalRegression() {
             onPress={() => {
               NativeGhosttyTerminal.setTheme("scene", theme);
               NativeGhosttyTerminal.setTheme("cursor", theme);
+              NativeGhosttyTerminal.setTheme("ime", theme);
             }}
           />
         ))}
         <Text testID="selection">{String(hasSelection)}</Text>
         <Text testID="input">{JSON.stringify(input)}</Text>
+        <Text testID="composed">{JSON.stringify(composed)}</Text>
       </View>
     </View>
   );

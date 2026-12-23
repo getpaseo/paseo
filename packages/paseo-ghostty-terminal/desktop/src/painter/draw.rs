@@ -9,7 +9,7 @@ use gpui::{
 };
 use paseo_ghostty_vt::{CursorStyle, Underline};
 
-use super::metrics::{baseline, Metrics};
+use super::metrics::Metrics;
 use super::row::{color, Content, Decoration, DecorationKind, RowLayout, RowShaper};
 use super::sprites::{Corner, Rect, Shape, Sprite};
 use super::{CursorMark, Prepared};
@@ -178,7 +178,7 @@ impl Grid<'_> {
         px(device as f32 / self.metrics.scale)
     }
 
-    fn bounds(&self, rect: Rect) -> Bounds<Pixels> {
+    pub fn bounds(&self, rect: Rect) -> Bounds<Pixels> {
         Bounds::new(
             point(self.length(rect.x0), self.length(rect.y0)),
             size(
@@ -223,8 +223,7 @@ impl Grid<'_> {
         cx: &mut App,
     ) {
         let metrics = self.metrics;
-        // A fallback font has its own ascent; keep it on the row's baseline.
-        let drop = metrics.baseline - baseline(metrics.line_height, text.ascent, text.descent);
+        let drop = metrics.baseline_offset(text);
         let origin = point(
             self.origin.x + metrics.cell_width * f32::from(column),
             self.length(self.y(line)) + drop,

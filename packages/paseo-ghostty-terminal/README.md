@@ -76,7 +76,19 @@ the program has set.
   terminal sends rather than Ghostty's CSI u.
 - The wheel scrolls the history on the normal screen, goes to the program when it tracks the mouse,
   and becomes arrow keys on the alternate screen. Shift keeps it from the program.
-- Text an input method composes is sent when committed. It is not shown while composing.
+
+### Input methods and dead keys
+
+- What an input method is composing is underlined over the cells from the cursor, and sent only when
+  committed. Blur, hiding the view and `clear` drop it.
+- While composing, keys without Ctrl or Command are the input method's.
+- On macOS the keys that type a character are left to AppKit, which composes dead keys. A held key
+  repeats instead of offering accents.
+- Option is Alt on macOS, except on the keys the layout makes dead keys (Option+E, `` ` ``, I, U and
+  N on a US layout). Those compose.
+- GPUI cannot discard a composition the system holds, so one dropped here can still be committed to
+  the terminal that has the keyboard next.
+- On macOS with Caps Lock on, the repeats of a held key are lower case.
 
 ### Pointer and selection
 

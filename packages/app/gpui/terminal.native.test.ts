@@ -1,6 +1,6 @@
-// Pixel checks of the terminal painter and its pointer input in the real
-// renderer, over terminal-regression.fixture.js. The tests share one window, so each starts it
-// over in the dark theme with no cursor focused.
+// Pixel checks of the terminal painter, its pointer input and its input method
+// in the real renderer, over terminal-regression.fixture.js. The tests share one
+// window, so each starts it over in the dark theme.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
@@ -493,5 +493,54 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
     await driver.request("setClipboardText", { text: "pasted" });
     await choose("Paste");
     await expect.poll(() => reported("input")).toBe(JSON.stringify(JSON.parse(sent) + "pasted"));
+  });
+});
+
+describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal input method", () => {
+  beforeEach(async () => {
+    if (!cell) await measureGrid();
+    await click("theme-dark");
+    await expect.poll(() => themed(DARK)).toBe(true);
+  });
+
+  test("underlines what is being composed and sends only what is committed", async () => {
+    // The terminal node inside the sized box is what takes text.
+    const { tag } = (await driver.nodeWithId("ime", true)).children![0]!;
+    // Four cells after the "$ " prompt's cursor cell.
+    const after = cells(3, 0, 4);
+    const underlined = async (theme: Theme) =>
+      fullRows(await capture("ime"), after, theme.background).length > 0;
+    const sent = async () => JSON.parse(await reported("composed")) as string;
+    await click("ime");
+    await expect.poll(() => underlined(DARK)).toBe(false);
+
+    for (const [theme, name] of [
+      [DARK, "dark"],
+      [LIGHT, "light"],
+    ] as const) {
+      await click(`theme-${name}`);
+      await click("ime");
+      await driver.ime(tag, [{ mark: "にほ" }, { mark: "にほんご" }]);
+      await expect.poll(() => underlined(theme)).toBe(true);
+      await screenshot(`preedit-${name}`);
+      await driver.ime(tag, [{ mark: "" }]);
+      await expect.poll(() => underlined(theme)).toBe(false);
+    }
+    expect(await sent()).toBe("");
+
+    await driver.ime(tag, [{ mark: "にほんご" }]);
+    // Keys that edit a composition are the input method's meanwhile.
+    await driver.pressKey("left");
+    await driver.pressKey("backspace");
+    await driver.ime(tag, [{ commit: "日本語" }]);
+    await expect.poll(sent).toBe("日本語");
+    await driver.ime(tag, [{ mark: "´" }, { commit: "é" }]);
+    await expect.poll(sent).toBe("日本語é");
+    await expect.poll(() => underlined(LIGHT)).toBe(false);
+
+    // Outside composition a key is sent once.
+    await driver.pressKey("a");
+    await driver.pressKey("enter");
+    await expect.poll(sent).toBe("日本語éa\r");
   });
 });

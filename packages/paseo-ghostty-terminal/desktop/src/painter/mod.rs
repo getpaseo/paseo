@@ -3,6 +3,7 @@
 
 mod draw;
 mod metrics;
+mod preedit;
 mod row;
 mod sprites;
 

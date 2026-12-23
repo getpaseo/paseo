@@ -13,6 +13,7 @@ use gpui::{
 use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
 
+mod ime;
 mod pointer;
 
 use super::*;
@@ -72,13 +73,17 @@ struct Terminal<'a> {
 
 /// A focused terminal on a Linux node, and what it has said since it mounted.
 fn mount(cx: &mut TestAppContext) -> Terminal<'_> {
+    mount_on(Platform::Linux, cx)
+}
+
+fn mount_on(platform: Platform, cx: &mut TestAppContext) -> Terminal<'_> {
     let registry = Arc::<SessionRegistry>::default();
     create(&registry, "a");
     let session = registry.get("a").unwrap();
     let outputs = Rc::<RefCell<Vec<Output>>>::default();
     let said = outputs.clone();
     let mut view = TerminalView::new(
-        Platform::Linux,
+        platform,
         Rc::new(move |output| said.borrow_mut().push(output)),
     );
     let controller = view.controller().clone();

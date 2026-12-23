@@ -107,6 +107,8 @@ export type GpuiMenuEntry =
 /** The context menu as displayed. */
 export type GpuiMenu = { open: false } | { open: true; items: GpuiMenuEntry[] };
 
+export type ImeStep = { mark: string } | { commit: string };
+
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
@@ -123,6 +125,8 @@ export interface GpuiDriver {
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
   typeText(tag: number, text: string): Promise<void>;
+  /** What a platform input method does: show text being composed, or commit it. */
+  ime(tag: number, steps: ImeStep[]): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
   /** The clipboard's text, or `null` when it holds none. */
@@ -201,6 +205,10 @@ export async function connectGpuiDriver(options: {
 
   async function typeText(tag: number, text: string): Promise<void> {
     await client.typeText(tag, text);
+  }
+
+  async function ime(tag: number, steps: ImeStep[]): Promise<void> {
+    await client.ime(tag, steps);
   }
 
   async function getText(tag: number): Promise<string> {
@@ -366,6 +374,7 @@ export async function connectGpuiDriver(options: {
     hover,
     pressKey,
     typeText,
+    ime,
     getText,
     replaceText,
     clipboardText,
