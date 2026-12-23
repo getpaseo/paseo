@@ -34,7 +34,7 @@ import { useGitActionRunner, useGitActions } from "@/git/use-actions";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { useToast } from "@/contexts/toast-context";
 import { useHostFeature } from "@/runtime/host-features";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useOffscreenWorkspaceSelection } from "@/mobile-panels/offscreen-workspace";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
   collectAllTabs,
@@ -186,7 +186,7 @@ export function useWorkspaceCommandCenterActions(): void {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
   const { t } = useTranslation();
-  const selection = useActiveWorkspaceSelection();
+  const selection = useOffscreenWorkspaceSelection();
   const serverId = selection?.serverId ?? null;
   const workspaceId = selection?.workspaceId ?? null;
   const workspaceKey =

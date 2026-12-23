@@ -12,7 +12,7 @@ import { RetainedPanelActivity } from "@/components/retained-panel";
 import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
-import { AgentConversationPanel } from "@/panels/agent-panel";
+import { AgentConversationPanel, useChatAgentState } from "@/panels/agent-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
@@ -353,4 +353,34 @@ describe("AgentPanel tab hidden before its history arrives", () => {
     expect(timelines.demanded()).not.toContain(AGENT_ID);
     timelines.owner.dispose();
   });
+});
+
+it("commits the next agent once when the outgoing pane clears focus", () => {
+  const store = useSessionStore.getState();
+  const next = { ...makeAgent(), id: "next" };
+  store.setAgents(
+    SERVER_ID,
+    new Map([
+      [AGENT_ID, makeAgent()],
+      [next.id, next],
+    ]),
+  );
+  const commits: (string | null)[] = [];
+  function Focus({ id }: { id: string }) {
+    React.useEffect(() => {
+      store.setFocusedAgentId(SERVER_ID, id);
+      return () => store.setFocusedAgentId(SERVER_ID, null);
+    }, [id]);
+    return null;
+  }
+  function Panel({ id }: { id: string }) {
+    const agent = useChatAgentState(SERVER_ID, id);
+    React.useLayoutEffect(() => {
+      commits.push(agent.id);
+    });
+    return <Focus key={id} id={id} />;
+  }
+  act(() => root?.render(<Panel id={AGENT_ID} />));
+  act(() => root?.render(<Panel id={next.id} />));
+  expect(commits).toEqual([AGENT_ID, next.id]);
 });
