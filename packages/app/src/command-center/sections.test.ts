@@ -195,24 +195,38 @@ describe("command center tabs", () => {
     });
     const linked = summary("linked", [
       host("desktop", "/src/billing"),
-      host("laptop", "/dev/checkout"),
+      { ...host("laptop", "/dev/checkout"), projectName: "Cashier" },
     ]);
     const other = summary("other", [host("desktop", "/src/ledger")]);
-    const projects = projectSearchContributions([linked, other], "Projects", () => {});
-    const desktop = 'project:["linked","desktop"]';
-    const laptop = 'project:["linked","laptop"]';
-    expect(listed("projects", "", { projects })).toEqual([desktop, laptop, "project:other"]);
-    const scoped = projectSearchContributions([linked, other], "Projects", () => {}, "laptop");
-    expect(listed("projects", "", { projects: scoped })).toEqual([laptop]);
+    const revealed: ProjectHostEntry[][] = [];
+    const reveal = ({ hosts }: Pick<ProjectSummary, "hosts">) => {
+      revealed.push(hosts);
+    };
+    const projects = projectSearchContributions([linked, other], "Projects", reveal);
+    expect(listed("projects", "", { projects })).toEqual(["project:linked", "project:other"]);
+    expect(projects[0].presentation).toMatchObject({
+      title: "Payments",
+      subtitle: "desktop · laptop",
+    });
+    projects[0].run?.();
+    const scoped = projectSearchContributions([linked, other], "Projects", reveal, "laptop");
+    expect(listed("projects", "", { projects: scoped })).toEqual(["project:linked"]);
+    expect(scoped[0].presentation).toMatchObject({
+      title: "Cashier",
+      subtitle: "laptop · /dev/checkout",
+    });
+    scoped[0].run?.();
+    expect(revealed).toEqual([linked.hosts, [linked.hosts[1]]]);
+    expect(listed("projects", "/src/billing", { projects: scoped })).toEqual([]);
     const rows = listed("all", "Payments", { projects });
     expect(rows.slice(rows.indexOf("# Projects"), rows.indexOf("# Workspaces"))).toEqual([
       "# Projects",
-      desktop,
-      laptop,
+      "project:linked",
       "project:other",
     ]);
-    expect(listed("all", "/dev/checkout", { projects })).toContain(laptop);
-    expect(listed("all", "/dev/checkout", { projects })).not.toContain("project:other");
+    for (const query of ["/dev/checkout", "/src/billing", "Cashier", "laptop"]) {
+      expect(listed("projects", query, { projects })).toEqual(["project:linked"]);
+    }
     expect(listed("all", "", { projects })).not.toContain("# Projects");
   });
 

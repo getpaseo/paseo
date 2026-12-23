@@ -621,6 +621,47 @@ test.describe("Sidebar project and host filtering", () => {
 test.describe("Sidebar project grouping and naming", () => {
   test.describe.configure({ timeout: 120_000 });
 
+  test("Cmd-K lists a grouped project once and reveals it from either host", async ({
+    page,
+    crossHostProject,
+  }, testInfo) => {
+    await openScenario(page, crossHostProject);
+    const project = {
+      projectName: GROUPED_PROJECT_NAME,
+      workspaceNames: ["Primary workspace", "Secondary workspace"],
+    };
+    await expectProjectContainsWorkspaces(page, project);
+    await openGroupedProjectWorkspace(page, GROUPED_PROJECT_NAME, "Primary workspace");
+    const originalUrl = page.url();
+    const header = page
+      .locator('[data-testid^="sidebar-project-row-"]')
+      .filter({ hasText: GROUPED_PROJECT_NAME });
+    await header.click();
+    await expect(header).toHaveAttribute("aria-expanded", "false");
+    await openCommandCenterWithShortcut(page);
+    const panel = page.getByTestId("command-center-panel");
+    await panel.getByTestId("command-center-input").fill("grouped-project");
+    const results = panel.locator('[data-testid^="command-center-project-"]');
+    await expect(results).toHaveCount(1);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(results).toHaveCount(1);
+    await expect(results).toContainText("Primary Host · Secondary Host");
+    await panel.screenshot({ path: testInfo.outputPath("grouped-search.png") });
+    await page.keyboard.press("F2");
+    await page.getByRole("menuitem", { name: SECONDARY_HOST_LABEL, exact: true }).click();
+    await expect(results).toHaveCount(1);
+    await expect(results).toContainText(SECONDARY_HOST_LABEL);
+    await expect(results).not.toContainText(PRIMARY_HOST_LABEL);
+    await page.keyboard.press("Enter");
+    await expect(panel).toBeHidden();
+    await expectProjectContainsWorkspaces(page, project);
+    await expect(page).toHaveURL(originalUrl);
+    await page
+      .getByTestId("sidebar-project-workspace-list-scroll")
+      .screenshot({ path: testInfo.outputPath("grouped-reveal.png") });
+  });
+
   test("cross-host grouped projects unify workspaces, inherit active host, target selected host, and rename per host", async ({
     page,
     crossHostProject,

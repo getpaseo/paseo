@@ -42,7 +42,7 @@ export function reconcileSidebarProjectFilters(
 }
 
 export function revealSidebarProject(
-  project: ProjectSummary,
+  project: Pick<ProjectSummary, "hosts">,
   layout: { isCompact: boolean; docked: boolean },
 ) {
   const view = useSidebarViewStore.getState();
