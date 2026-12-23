@@ -109,6 +109,73 @@ async function runCli(
   }
 }
 
+test("archive is blocked while a worktree nested in an ignored folder has uncommitted changes", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "nested-e2e",
+      action: "branch-off",
+      refName: "main",
+    });
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+    writeFileSync(path.join(repoDir, ".git", "info", "exclude"), ".claude/\n");
+    const nestedPath = path.join(worktreePath, ".claude", "worktrees", "agent-1");
+    execFileSync("git", ["worktree", "add", "-b", "agent-1", nestedPath], {
+      cwd: worktreePath,
+      stdio: "pipe",
+    });
+    const unsaved = path.join(nestedPath, "result.txt");
+    writeFileSync(unsaved, "do not lose\n");
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked.archivedAt).toBeNull();
+    expect(blocked.warnings).toEqual([
+      {
+        code: "worktree.uncommitted_changes",
+        params: { files: 1, additions: 1, deletions: 0 },
+        message: "1 file has uncommitted changes that will be deleted.",
+      },
+    ]);
+    expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
+
+    // An older client gets no warnings, so the archive keeps the folder instead.
+    const legacy = await ctx.client.archiveWorkspace(workspaceId);
+    expect(legacy.error).toBeNull();
+    expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
+test("archive removes a worktree whose nested worktree is clean", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "nested-clean-e2e",
+      action: "branch-off",
+      refName: "main",
+    });
+    const worktreePath = created.workspace!.workspaceDirectory;
+    writeFileSync(path.join(repoDir, ".git", "info", "exclude"), ".claude/\n");
+    execFileSync(
+      "git",
+      ["worktree", "add", "-b", "agent-1", path.join(worktreePath, ".claude", "agent-1")],
+      { cwd: worktreePath, stdio: "pipe" },
+    );
+
+    const archived = await capable.archiveWorkspace(created.workspace!.id);
+    expect(archived).toMatchObject({ error: null, archivedAt: expect.any(String) });
+    expect(existsSync(worktreePath)).toBe(false);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
 test("dirty worktree non-forced archive blocks capable client with zero mutations, while legacy client keeps legacy behavior", async () => {
   const repoDir = createGitRepo();
   const capable = await connectCapableClient();

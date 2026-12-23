@@ -1734,17 +1734,40 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   await pruneWorktreesBestEffort(cwd);
 }
 
+/** The worktree and any other worktree of its repository inside it. Git status leaves those out when
+ *  their folder is ignored, yet removing the outer folder deletes them too. */
+export async function listWorktreesWithin(worktreePath: string): Promise<string[]> {
+  const root = normalizePathForIdentity(worktreePath);
+  const { entries } = await readGitWorktreeEntries(worktreePath);
+  const nested: string[] = [];
+  for (const entry of entries) {
+    const path = normalizePathForIdentity(entry.path);
+    if (path !== root && isPathInsideRoot(root, path) && (await pathExists(join(path, ".git")))) {
+      nested.push(path);
+    }
+  }
+  return [worktreePath, ...nested];
+}
+
 async function assertCleanWorktree(worktreePath: string): Promise<void> {
   if (!(await pathExists(join(worktreePath, ".git")))) {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
-  const status = await runGitCommand(
-    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
-    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => {
+  let clean: boolean;
+  try {
+    const statuses = await Promise.all(
+      (await listWorktreesWithin(worktreePath)).map((cwd) =>
+        runGitCommand(
+          ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+          { cwd, envOverlay: READ_ONLY_GIT_ENV },
+        ),
+      ),
+    );
+    clean = statuses.every((status) => status.stdout.length === 0);
+  } catch {
     throw new Error("Git could not check the worktree for uncommitted changes.");
-  });
-  if (status.stdout.length > 0) {
+  }
+  if (!clean) {
     throw new Error("The worktree has uncommitted changes.");
   }
 }
