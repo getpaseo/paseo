@@ -11,6 +11,7 @@ import {
   selectFrameCodec,
   type FrameCodec,
 } from "@getpaseo/protocol/frame-transport";
+import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -550,8 +551,6 @@ interface ReconnectInput {
   // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
   immediate?: boolean;
 }
-
-const WS_CLOSE_DAEMON_AUTH_FAILED = 4401;
 
 function isDaemonAuthClose(event: unknown): boolean {
   if (!event || typeof event !== "object") return false;
