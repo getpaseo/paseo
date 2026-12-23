@@ -404,6 +404,9 @@ function createConformanceDeps(options?: {
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
     cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
+    stopPendingResume: async () => {},
+    supersedePendingResume: () => false,
+    hasPendingActivity: () => false,
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
     listProviderSubagentActivity: async () => [],
@@ -433,6 +436,9 @@ function createConformanceDeps(options?: {
     | "archiveAgentForClient"
     | "cancelAgentRun"
     | "closeAgent"
+    | "stopPendingResume"
+    | "supersedePendingResume"
+    | "hasPendingActivity"
     | "respondToPermission"
     | "listDraftControls"
     | "listProviderSubagentActivity"

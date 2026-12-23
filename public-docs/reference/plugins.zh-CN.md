@@ -497,6 +497,7 @@ type UsageScope =
       model?: string;
       env: Record<string, string>;
       launch?: ProviderLaunch;
+      instance?: { id: string; label: string; dir?: string };
     };
 
 interface UsageSourceRegistration {
@@ -535,6 +536,8 @@ type UsageProblem =
 
 主机的 Usage 列表还会为每个已启用且配置了目录或凭据定位环境变量的 Provider 运行一次会话发现，使自定义 Provider 的登录在运行任何 Agent 之前就能显示。daemon 只会将该范围分发给声明了 `providers` 且包含该 Provider 基础 ID（若未继承则为其自身 ID）的用量来源，此时不带 `model`，且 `env` 会过滤为仅保留标准 OS/XDG 定位变量（`HOME`、`USERPROFILE`、`USER`、`APPDATA`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`）加上来源自己声明的 `locatorEnvKeys`。未声明的 Provider 环境变量（例如认证 token、API 密钥和任意配置变量）默认会被剥离；只有声明了 `provider` 的来源（同一所属插件或内置插件内）还会收到该 Provider 解析后的 `launch`（命令、参数及完整环境变量）。
 
+该范围还携带 `instance`：Provider 的 `id`、`label`，以及（当它保留自己的数据目录时）`dir`。每份报告会列出在其登录上运行的 Provider，Usage 用它们来命名卡片，所以你的来源不需要在标签中加入 Provider 名称。Agent 会话范围和较旧的主机不提供 `instance`。
+
 输入指定凭据存储的位置；不要把凭据放进输入或报告中。Paseo 在调用 `fetch()` 之前会按你的 schema 校验每个输入。在任何范围内，相同的键就是同一份报告；只有当有序的登录输入一致时，获取才会共享五分钟的缓存。每次登录获取有 20 秒的截止时间。
 
 如果每次获取都会让用户付出代价（例如厂商要求只在用户请求时才运行的配额检查），请设置 `refresh: "manual"`。**需要 Paseo 0.19.0**；更早的版本会忽略该字段并按自己的计划获取，所以请把 `requirements.paseo` 设为 `>=0.19.0`。设置后，Paseo 只在用户在 Usage 中选择 **Refresh** 或运行 `paseo usage ls --refresh` 时调用 `fetch()`。启动 daemon、打开 Usage、侧边栏摘要和 Agent 弹出框都不会调用它。在 daemon 启动后的第一次刷新之前，报告的状态是 `not_fetched`，卡片会提示用户刷新。之后，Paseo 会一直显示上一次的结果，直到下一次刷新，并且不会重试失败的获取。报告带有 `refresh: "manual"`，所以每个客户端都能知道它的值只在请求时才会变化。每次列出时仍会运行发现，所以不要在 `discover()` 中执行代价高的调用。
@@ -547,7 +550,7 @@ type UsageProblem =
 | ------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude       | `claude`                                       | `CLAUDE_CONFIG_DIR` 或默认位置；在 macOS 上，该目录对应的钥匙串条目优先                                                                               |
 | Claude       | 使用 `anthropic/…` 模型的 `pi`、`omp`          | 该运行环境的 Anthropic 登录存储                                                                                                                       |
-| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置                                                                                                                     |
+| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置；没有该文件时，通过 `codex app-server` 读取钥匙串登录                                                               |
 | Codex        | 使用 `openai/…` 模型的 `pi`、`opencode`、`omp` | 该运行环境的 OpenAI 登录存储                                                                                                                          |
 | Cursor       | `cursor`                                       | 该会话的 `XDG_CONFIG_HOME`、`APPDATA` 或主目录下 cursor-agent 的 `auth.json`；在 macOS 上默认读取钥匙串，除非设置了 `AGENT_CLI_CREDENTIAL_STORE=file` |
 | Muse         | `muse`                                         | 该会话自己的 Muse 启动配置                                                                                                                            |

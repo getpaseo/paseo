@@ -30,7 +30,8 @@ import { ensureAgentLoaded } from "./agent-loading.js";
 import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentProjector } from "./agent-projections.js";
-import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { type StoredAgentRecord } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
@@ -302,6 +303,9 @@ function buildAgentManagerSpies() {
     tryRunOutOfBand: vi.fn().mockReturnValue(false),
     subscribe: vi.fn().mockReturnValue(() => {}),
     onStop: () => () => {},
+    supersedePendingResume: vi.fn().mockReturnValue(false),
+    hasPendingActivity: () => false,
+    stopPendingResume: async () => {},
     streamAgent: vi.fn(
       (agentId: string, _prompt: unknown, _options: unknown, start?: ForegroundPromptStart) => {
         const runs = new AgentRunState();
@@ -327,6 +331,8 @@ function buildAgentStorageSpies() {
     applySnapshot: vi.fn(),
     listActive: vi.fn().mockResolvedValue([]),
     listByWorkspaces: vi.fn().mockResolvedValue([]),
+    listIdsByPrefix: async () => [],
+    listIdsByTitle: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     remove: vi.fn(),
   };
@@ -631,6 +637,7 @@ function createGitHubServiceStub(): ForgeService {
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => null,
     createPullRequest: async () => ({
@@ -694,6 +701,9 @@ class BoundaryAgentStorageFake {
     return [];
   }
   async listByWorkspaces() {
+    return [];
+  }
+  async listIdsByPrefix() {
     return [];
   }
   async lastUserMessageAtByWorkspace() {

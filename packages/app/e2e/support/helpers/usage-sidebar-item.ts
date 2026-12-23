@@ -257,6 +257,34 @@ export async function expectUsageCardOrder(page: Page, reportIds: string[]): Pro
     .toEqual(reportIds);
 }
 
+/** The providers the report's login runs on, as the host attributes them. */
+export function runningOn(
+  report: UsageReportEntry,
+  ...labels: Array<"Claude" | "Claude (Work)" | "Codex">
+): UsageReportEntry {
+  return { ...report, providerInstances: labels.map((label) => ({ id: label, label })) };
+}
+
+/** A card is headed by this name, and its Refresh button says the same. */
+export async function expectUsageCardNamed(
+  page: Page,
+  reportId: string,
+  name: string,
+): Promise<void> {
+  const card = usageModal(page).getByTestId(`usage-report-${reportId}`);
+  await expect(card.getByText(name, { exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: `Refresh ${name}`, exact: true })).toBeVisible();
+}
+
+/** One group per account in the summary, with these marks telling same-icon accounts apart. */
+export async function expectPinnedSources(
+  page: Page,
+  expected: { count: number; tags: string[] },
+): Promise<void> {
+  await expect(usageItem(page).getByTestId("sidebar-usage-source")).toHaveCount(expected.count);
+  await expect(usageItem(page).getByTestId("sidebar-usage-source-tag")).toHaveText(expected.tags);
+}
+
 /** Turns a source on or off from the Sources page in Usage Settings, by report id. */
 export async function setUsageCardOn(page: Page, reportId: string, on: boolean): Promise<void> {
   await openUsageSources(page);

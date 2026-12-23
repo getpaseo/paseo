@@ -501,7 +501,7 @@ export async function enableRelayAndExpectOffer(page: Page): Promise<void> {
   const enableButton = page.getByRole("button", { name: "Enable relay", exact: true });
   await enableButton.click();
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveValue(/#offer=/);
+  await readPairingLink(page);
   await expect(page.getByText("Enable relay?", { exact: true })).toHaveCount(0);
 }
 
@@ -590,12 +590,17 @@ export async function submitInvite(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
 }
 
+/** The pairing link on show, once the host's offer is in it. */
+export async function readPairingLink(page: Page): Promise<string> {
+  const link = page.getByRole("textbox", { name: "Pairing link" });
+  await expect(link).toHaveValue(/#offer=/);
+  return link.inputValue();
+}
+
 /** The shared link opens Paseo paired to this host and carries the invite the host just made. */
 export async function expectPairingOffer(page: Page, host: { serverId: string }): Promise<void> {
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
-  const link = page.getByRole("textbox", { name: "Pairing link" });
-  await expect(link).toHaveValue(/#offer=/);
-  const offer = parseConnectionOfferFromUrl(await link.inputValue());
+  const offer = parseConnectionOfferFromUrl(await readPairingLink(page));
   expect(offer?.serverId).toBe(host.serverId);
   expect(offer?.invite).toBeTruthy();
   await expect(page.getByTestId("pair-or-invite-expiry")).toHaveText(/Expires in \d+m/);

@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { forwardClose } from "./forward-close.js";
 
 export interface LocalRelayBridge {
   port: number;
@@ -84,12 +85,8 @@ export async function startLocalRelayBridge(): Promise<LocalRelayBridge> {
           clientWs.send(data, { binary: isBinary });
         }
       });
-      clientWs.on("close", (code, reason) => {
-        if (ws.readyState === WebSocket.OPEN) ws.close(code, reason.toString());
-      });
-      ws.on("close", (code, reason) => {
-        if (clientWs.readyState === WebSocket.OPEN) clientWs.close(code, reason.toString());
-      });
+      clientWs.on("close", (code, reason) => forwardClose(ws, code, reason));
+      ws.on("close", (code, reason) => forwardClose(clientWs, code, reason));
     }
   });
 

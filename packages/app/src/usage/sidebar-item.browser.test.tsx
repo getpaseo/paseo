@@ -25,6 +25,7 @@ function makeSource(percent: string): PinnedUsageSource {
   return {
     key: "claude:acct",
     icon: null,
+    tag: null,
     hasError: false,
     values: [
       {

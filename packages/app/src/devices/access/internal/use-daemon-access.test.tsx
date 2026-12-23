@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { resolveAccessState, type AccessSources } from "./use-daemon-access";
+/**
+ * @vitest-environment jsdom
+ */
+import { type PropsWithChildren } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { createAppDeviceKeyStore } from "@/devices/device-key-store";
+import { HostRuntimeStore, HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import { inMemoryDeviceKeyStorage } from "@/test-utils/device-key-storage";
+import { resolveAccessState, useDaemonAccess, type AccessSources } from "./use-daemon-access";
 
 type StatusData = NonNullable<AccessSources["statusData"]>;
 
@@ -84,5 +93,37 @@ describe("resolveAccessState", () => {
         }),
       ).status,
     ).toBe("ready");
+  });
+});
+
+async function savedKey(store: ReturnType<typeof createAppDeviceKeyStore>, serverId: string) {
+  const keypair = store.perDaemon.createKeypair();
+  await store.perDaemon.saveKeypair(serverId, keypair);
+  return keypair.publicKeyB64;
+}
+
+describe("useDaemonAccess", () => {
+  it("reads this device's key from the runtime it is rendered under", async () => {
+    const deviceKeys = createAppDeviceKeyStore(inMemoryDeviceKeyStorage());
+    const ownKey = await savedKey(deviceKeys, "srv_injected");
+    const store = new HostRuntimeStore({ deviceKeys });
+    onTestFinished(() => store.dispose());
+    const queryClient = new QueryClient();
+    function Providers({ children }: PropsWithChildren) {
+      return (
+        <QueryClientProvider client={queryClient}>
+          <HostRuntimeStoreProvider store={store}>{children}</HostRuntimeStoreProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    const { result, unmount } = renderHook(() => useDaemonAccess("srv_injected", false), {
+      wrapper: Providers,
+    });
+
+    await waitFor(() =>
+      expect(result.current.deviceKey).toEqual({ status: "ready", publicKeyB64: ownKey }),
+    );
+    unmount();
   });
 });

@@ -10,6 +10,11 @@ export class LRUCache<K, V> {
     return value;
   }
 
+  /** Reads without counting as a use. */
+  peek(key: K): V | undefined {
+    return this.map.get(key);
+  }
+
   set(key: K, value: V): void {
     if (this.map.has(key)) this.map.delete(key);
     else if (this.map.size >= this.max) {

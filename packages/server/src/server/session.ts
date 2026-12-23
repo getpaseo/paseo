@@ -7472,21 +7472,16 @@ export class Session {
     }
 
     // Explicit identifier resolution admits archived agents by ID prefix.
-    const stored = await this.agentStorage.listAll();
-    const storedRecords = stored.filter((record) => !record.internal);
-    const knownIds = new Set<string>();
-    for (const record of storedRecords) {
-      knownIds.add(record.id);
-    }
+    const knownIds = new Set(await this.agentStorage.listIdsByPrefix(trimmed));
     for (const agent of this.agentManager.listAgents()) {
-      knownIds.add(agent.id);
+      if (agent.id.startsWith(trimmed)) knownIds.add(agent.id);
     }
 
     if (knownIds.has(trimmed)) {
       return { ok: true, agentId: trimmed };
     }
 
-    const prefixMatches = Array.from(knownIds).filter((id) => id.startsWith(trimmed));
+    const prefixMatches = Array.from(knownIds);
     if (prefixMatches.length === 1) {
       return { ok: true, agentId: prefixMatches[0] };
     }
@@ -7501,9 +7496,9 @@ export class Session {
       };
     }
 
-    const titleMatches = storedRecords.filter((record) => record.title === trimmed);
+    const titleMatches = await this.agentStorage.listIdsByTitle(trimmed);
     if (titleMatches.length === 1) {
-      return { ok: true, agentId: titleMatches[0].id };
+      return { ok: true, agentId: titleMatches[0] };
     }
     if (titleMatches.length > 1) {
       return {
@@ -7511,7 +7506,7 @@ export class Session {
         notFound: false,
         error: `Agent title "${trimmed}" is ambiguous (${titleMatches
           .slice(0, 5)
-          .map((r) => r.id.slice(0, 8))
+          .map((id) => id.slice(0, 8))
           .join(", ")}${titleMatches.length > 5 ? ", …" : ""})`,
       };
     }

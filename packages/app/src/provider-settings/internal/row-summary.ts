@@ -1,5 +1,6 @@
 import type { ProviderInstallationRead } from "@/components/provider-installation";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { readMissingSecret } from "./instance-settings";
 import type { ProviderEntry } from "./provider-config";
 
 /** What a provider's list row says under its name. */
@@ -11,6 +12,8 @@ export type RowSummary =
   | { kind: "updating"; target: string | null }
   /** The provider or its last update failed. A null message has no detail to show. */
   | { kind: "failing"; message: string | null }
+  /** Cannot run until this required secret is set. */
+  | { kind: "secretRequired"; field: string }
   | { kind: "notInstalled" }
   | { kind: "disabled" };
 
@@ -42,7 +45,11 @@ function readBlocker(
   if (inspection?.status === "not_installed") return { kind: "notInstalled" };
   if (!entry.enabled) return { kind: "disabled" };
   if (entry.status === "unavailable") return { kind: "notInstalled" };
-  if (entry.status === "error") return { kind: "failing", message: entry.error?.trim() || null };
+  if (entry.status === "error") {
+    const field = readMissingSecret(entry.instanceSettings);
+    if (field !== null) return { kind: "secretRequired", field };
+    return { kind: "failing", message: entry.error?.trim() || null };
+  }
   const operation = action?.current?.operation;
   if (operation?.status === "failed") {
     return { kind: "failing", message: operation.message.trim() || null };

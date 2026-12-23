@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
-import { renameWithWindowsRetry, writeJsonFileAtomic } from "./atomic-file.js";
+import { writeJsonFileAtomic } from "./atomic-file.js";
+import { exists, findBackups, moveToBackup } from "./file-backup.js";
 
 /**
  * The JSON files the workspace registry lived in before `paseo.db`.
@@ -167,29 +168,4 @@ function describeTombstone(backupFile: string | null) {
     migratedAt: new Date().toISOString(),
     message: `${moved}${rollback}`,
   };
-}
-
-/** `*.migrated`, then `*.migrated-2` and so on. */
-async function findBackups(filePath: string): Promise<{ latest: string | null; next: string }> {
-  let latest: string | null = null;
-  let next = `${filePath}.migrated`;
-  for (let number = 2; await exists(next); number += 1) {
-    latest = next;
-    next = `${filePath}.migrated-${number}`;
-  }
-  return { latest, next };
-}
-
-async function moveToBackup(filePath: string): Promise<void> {
-  if (!(await exists(filePath))) return;
-  await renameWithWindowsRetry(filePath, (await findBackups(filePath)).next);
-}
-
-async function exists(filePath: string): Promise<boolean> {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
 }
