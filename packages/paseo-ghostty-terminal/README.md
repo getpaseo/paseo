@@ -89,6 +89,8 @@ the program has set.
 - GPUI cannot discard a composition the system holds, so one dropped here can still be committed to
   the terminal that has the keyboard next.
 - On macOS with Caps Lock on, the repeats of a held key are lower case.
+- On Linux, a dead key followed by a key that does not compose with it, Backspace and Escape included,
+  sends the accent and then the key.
 
 ### Pointer and selection
 

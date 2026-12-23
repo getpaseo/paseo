@@ -71,6 +71,11 @@ pub fn cursor_mark(cursor: &Cursor, focused: bool) -> Option<CursorMark> {
     })
 }
 
+/// The column of the cell the cursor is on: the first of a wide character's two.
+fn cursor_column(position: CursorPosition) -> u16 {
+    position.column - u16::from(position.on_wide_tail)
+}
+
 impl Prepared {
     pub fn cursor(&self) -> Cursor {
         self.screen.cursor

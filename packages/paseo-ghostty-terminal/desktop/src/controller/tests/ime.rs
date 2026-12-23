@@ -106,6 +106,12 @@ impl Terminal<'_> {
         .expect("a cursor cell")
     }
 
+    /// Delivers the next frame and counts what waited for it. Where GPUI asks an
+    /// input method about its candidates, it does so there.
+    fn next_frame(&mut self) -> usize {
+        self.cx.update(|window, cx| window.simulate_next_frame(cx))
+    }
+
     /// The cell `column` cells across and `row` down, in the window.
     fn cell_at(&mut self, column: u16, row: u16) -> Bounds<Pixels> {
         let surface = self.surface();
@@ -413,23 +419,25 @@ fn composing_returns_to_where_the_cursor_is(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_candidate_window_follows_the_cursor(cx: &mut TestAppContext) {
     let mut terminal = mount(cx);
-    let anchor = |terminal: &mut Terminal| {
-        let surface = terminal.surface();
-        surface.read_with(terminal.cx, |surface, _| surface.anchor())
-    };
     let home = terminal.cell_at(0, 0);
     assert_eq!(terminal.candidates(0), home);
-    assert_eq!(anchor(&mut terminal), Some(home));
+    terminal.next_frame();
 
     terminal.program("ab\r\ncde");
 
+    // GPUI is told to ask again, and is answered with the new cell.
+    assert_eq!(terminal.next_frame(), 1);
     let moved = terminal.cell_at(3, 1);
     assert_eq!(terminal.candidates(0), moved);
-    // What GPUI was told to ask about again.
-    assert_eq!(anchor(&mut terminal), Some(moved));
 
-    // Candidates for a later part of the composition sit under it.
+    // Output that leaves the cursor where it was does not ask.
+    terminal.program("\x1b7\x1b[Hxy\x1b8");
+    assert_eq!(terminal.next_frame(), 0);
+
+    // A change to the composition does, and candidates for a later part of it
+    // sit under that part.
     terminal.mark("abcd");
+    assert_eq!(terminal.next_frame(), 1);
     let start = terminal.candidates(0);
     assert_eq!(start, moved);
     assert!(terminal.candidates(2).origin.x > start.origin.x);

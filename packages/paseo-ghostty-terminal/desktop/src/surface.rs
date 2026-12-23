@@ -164,12 +164,6 @@ impl TerminalSurface {
         self.ime.composing()
     }
 
-    /// Where the platform was last told an input method types.
-    #[cfg(test)]
-    pub fn anchor(&self) -> Option<Bounds<Pixels>> {
-        self.anchor.get()
-    }
-
     pub fn set_presented(&mut self, presented: bool) {
         self.presented = presented;
         self.viewer.set_presented(presented);
@@ -194,11 +188,7 @@ impl TerminalSurface {
     /// The columns and rows that fit whole in `bounds`, or `None` if not one
     /// cell does.
     pub fn grid(&mut self, bounds: Bounds<Pixels>, window: &Window) -> Option<(u16, u16)> {
-        let metrics = self.painter.metrics(window);
-        // A box sized to an exact number of cells must not lose one to rounding.
-        let count = |length: Pixels, cell: Pixels| (length / cell + 0.001) as u16;
-        let cols = count(bounds.size.width, metrics.cell_width);
-        let rows = count(bounds.size.height, metrics.line_height);
+        let (cols, rows) = self.painter.metrics(window).whole_cells(bounds.size);
         (cols > 0 && rows > 0).then_some((cols, rows))
     }
 

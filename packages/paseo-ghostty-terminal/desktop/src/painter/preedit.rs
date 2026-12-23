@@ -12,7 +12,7 @@ use super::draw::Grid;
 use super::metrics::Metrics;
 use super::row::color;
 use super::sprites::Rect;
-use super::Prepared;
+use super::{cursor_column, Prepared};
 
 pub struct Preedit {
     text: SharedString,
@@ -51,11 +51,11 @@ impl Prepared {
         // A program that draws its own cursor hides this one, but leaves it
         // where the text is typed.
         let (column, row) = match self.screen.cursor.position {
-            Some(at) => (at.column - u16::from(at.on_wide_tail), usize::from(at.row)),
+            Some(at) => (cursor_column(at), usize::from(at.row)),
             None => (0, self.rows.len().saturating_sub(1)),
         };
         let columns = (line.width / metrics.cell_width - 0.01).ceil() as i32;
-        let fit = (bounds.size.width / metrics.cell_width + 0.001) as i32;
+        let fit = i32::from(metrics.whole_cells(bounds.size).0);
         Preedit {
             text,
             line,

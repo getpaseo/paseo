@@ -508,8 +508,12 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal input method",
     const { tag } = (await driver.nodeWithId("ime", true)).children![0]!;
     // Four cells after the "$ " prompt's cursor cell.
     const after = cells(3, 0, 4);
-    const underlined = async (theme: Theme) =>
-      fullRows(await capture("ime"), after, theme.background).length > 0;
+    const underlined = async (theme: Theme) => {
+      const image = await capture("ime");
+      // A frame still in the other theme reads as ink all over, so it is neither.
+      if (!solid(image, cells(0, 1, 8), rgb(theme.background))) return null;
+      return fullRows(image, after, theme.background).length > 0;
+    };
     const sent = async () => JSON.parse(await reported("composed")) as string;
     await click("ime");
     await expect.poll(() => underlined(DARK)).toBe(false);
