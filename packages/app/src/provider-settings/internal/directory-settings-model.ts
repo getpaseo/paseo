@@ -21,8 +21,8 @@ export interface DirectoryFieldView {
 interface Field {
   hostValue: Value;
   phase:
-    | "synced"
-    | "custom-draft"
+    | { kind: "synced" }
+    | { kind: "custom-draft" }
     | { kind: "saving"; writeId: number; target: Value }
     | { kind: "awaiting-snapshot"; target: Value };
   nextWriteId: number;
@@ -37,45 +37,57 @@ function equalDirectoryValue(a: Value, b: Value) {
 }
 function canSave({ phase, draft, hostValue }: Field) {
   const path = draft.text.trim();
-  return typeof phase === "string" && path !== "" && path !== hostPath(hostValue);
+  return (
+    (phase.kind === "synced" || phase.kind === "custom-draft") &&
+    path !== "" &&
+    path !== hostPath(hostValue)
+  );
 }
 
 export function openDirectorySettingsModel(
   initial: ProviderInstanceSettingsSnapshot,
   writer: Pick<ProviderSettingsWriter, "saveValue">,
 ) {
-  let settings = initial;
+  let managedPath = initial.managedDirPath;
   const fields = new Map<string, Field>();
   const listeners = new Set<() => void>();
   function read() {
-    const previewValues = { ...settings.values };
+    const overrides = new Map<string, Value>();
     const views = new Map<string, DirectoryFieldView>();
     for (const [key, field] of fields) {
       const { phase, hostValue, draft, error } = field;
       let value = hostValue;
-      if (phase === "custom-draft") value = { mode: "custom", path: draft.text.trim() };
-      else if (typeof phase === "object") value = phase.target;
-      if (value) previewValues[key] = value;
-      else delete previewValues[key];
+      if (phase.kind === "custom-draft") value = { mode: "custom", path: draft.text.trim() };
+      else if (phase.kind !== "synced") value = phase.target;
+      if (phase.kind !== "synced") overrides.set(key, value);
       views.set(key, {
         mode: value?.mode ?? "default",
-        managedPath: settings.managedDirPath,
+        managedPath,
         draft,
         error,
         canSave: canSave(field),
-        saving: typeof phase === "object" && phase.kind === "saving",
+        saving: phase.kind === "saving",
       });
     }
-    return { settings, previewValues, fieldView: (key: string) => views.get(key) };
+    function previewValues(values: ProviderInstanceSettingsSnapshot["values"]) {
+      if (!overrides.size) return values;
+      const preview = { ...values };
+      for (const [key, value] of overrides) {
+        if (value) preview[key] = value;
+        else delete preview[key];
+      }
+      return preview;
+    }
+    return { previewValues, fieldView: (key: string) => views.get(key) };
   }
-  let state: ReturnType<typeof read>;
+  let state = read();
   function publish() {
     state = read();
     for (const listener of listeners) listener();
   }
   function applySnapshot(next: ProviderInstanceSettingsSnapshot) {
-    if (state && settings === next) return;
-    settings = next;
+    let changed = fields.size > 0 && managedPath !== next.managedDirPath;
+    managedPath = next.managedDirPath;
     const removed = new Set(fields.keys());
     for (const { type, key } of next.fields) {
       if (type !== "directory") continue;
@@ -83,9 +95,10 @@ export function openDirectorySettingsModel(
       const hostValue = DirectoryFieldValueSchema.safeParse(next.values[key]).data;
       const field = fields.get(key);
       if (!field) {
+        changed = true;
         fields.set(key, {
           hostValue,
-          phase: "synced",
+          phase: { kind: "synced" },
           draft: openTextDraft(hostPath(hostValue)),
           nextWriteId: 0,
           error: null,
@@ -93,13 +106,17 @@ export function openDirectorySettingsModel(
         continue;
       }
       if (equalDirectoryValue(field.hostValue, hostValue)) continue;
+      changed = true;
       field.hostValue = hostValue;
-      field.draft = followHostValue(field.draft, hostPath(hostValue));
-      if (typeof field.phase === "object" && field.phase.kind === "awaiting-snapshot")
-        field.phase = "synced";
+      const path = hostPath(hostValue);
+      field.draft =
+        field.phase.kind === "custom-draft"
+          ? { ...field.draft, hostValue: path }
+          : followHostValue(field.draft, path);
+      if (field.phase.kind === "awaiting-snapshot") field.phase = { kind: "synced" };
     }
     for (const key of removed) fields.delete(key);
-    publish();
+    if (changed || removed.size) publish();
   }
   async function write(key: string, field: Field, target: Value) {
     const writeId = ++field.nextWriteId;
@@ -115,10 +132,11 @@ export function openDirectorySettingsModel(
     const { phase } = field;
     if (fields.get(key) !== field || phase.kind !== "saving" || phase.writeId !== writeId) return;
     field.error = error;
-    if (error !== null) field.phase = target?.mode === "custom" ? "custom-draft" : "synced";
+    if (error !== null)
+      field.phase = target?.mode === "custom" ? { kind: "custom-draft" } : { kind: "synced" };
     else
       field.phase = equalDirectoryValue(field.hostValue, target)
-        ? "synced"
+        ? { kind: "synced" }
         : { kind: "awaiting-snapshot", target };
     publish();
   }
@@ -137,15 +155,14 @@ export function openDirectorySettingsModel(
       if (!field) return;
       if (mode !== "custom") return write(key, field, mode === "managed" ? { mode } : undefined);
       field.error = null;
-      field.phase = "custom-draft";
+      field.phase = { kind: "custom-draft" };
       publish();
     },
     typeCustomPath(key: string, text: string) {
       const field = fields.get(key);
       if (!field) return;
       field.draft = typeText(field.draft, text);
-      if (field.phase === "synced" && text !== hostPath(field.hostValue))
-        field.phase = "custom-draft";
+      field.phase = { kind: "custom-draft" };
       publish();
     },
     saveCustomPath(key: string) {

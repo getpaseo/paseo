@@ -91,3 +91,26 @@ it("drops removed fields and initializes new ones", () => {
   model.applySnapshot(snapshot(managed));
   expect(view()?.mode).toBe("managed");
 });
+it.each([true, false])(
+  "keeps a correction to the original path (save settled first: %s)",
+  async (settled) => {
+    const { model, writes, view } = open(custom);
+    model.typeCustomPath("dir", "/new");
+    const save = model.saveCustomPath("dir");
+    if (settled) {
+      writes[0].resolve();
+      await save;
+    }
+    model.typeCustomPath("dir", "/old");
+    model.applySnapshot(snapshot({ ...custom, path: "/new" }));
+    writes[0].resolve();
+    await save;
+    expect(view()).toMatchObject({ draft: { text: "/old" }, canSave: true });
+  },
+);
+it("does not publish unrelated host updates", () => {
+  const { model } = open();
+  const before = model.getSnapshot();
+  model.applySnapshot({ ...snapshot(), values: { toggle: true } });
+  expect(model.getSnapshot()).toBe(before);
+});

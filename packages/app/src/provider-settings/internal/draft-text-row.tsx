@@ -6,7 +6,13 @@ import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { toErrorMessage } from "@/utils/error-messages";
-import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
+import {
+  type TextDraft,
+  finishSecretSave,
+  followHostValue,
+  openTextDraft,
+  typeText,
+} from "./text-draft";
 
 interface DraftTextRowProps {
   label: string;
@@ -40,7 +46,6 @@ export function DraftTextRow({
   clear,
   testID,
 }: DraftTextRowProps) {
-  const { t } = useTranslation();
   const [draft, setDraft] = useState(() => openTextDraft(value));
   const [busy, setBusy] = useState<"save" | "clear" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -78,43 +83,83 @@ export function DraftTextRow({
       controlLayout="stacked"
       testID={testID}
     >
-      <View style={styles.control}>
-        <View style={styles.input}>
-          <FormTextInput
-            initialValue={draft.text}
-            resetKey={draft.revision}
-            onChangeText={type}
-            onSubmitEditing={save}
-            placeholder={placeholder}
-            secureTextEntry={secret}
-            autoCapitalize="none"
-            autoCorrect={false}
-            accessibilityLabel={label}
-          />
-        </View>
-        {/* Save comes last, so it sits on the same rail in every row, with or without Clear. */}
-        {clear ? (
-          <Button
-            variant="ghost"
-            onPress={clearValue}
-            disabled={!clear.enabled || busy !== null}
-            loading={busy === "clear"}
-            accessibilityLabel={t("settings.providers.instance.clearField", { label })}
-          >
-            {t("settings.providers.instance.clear")}
-          </Button>
-        ) : null}
-        <Button
-          variant="outline"
-          onPress={save}
-          disabled={!canSave}
-          loading={busy === "save"}
-          accessibilityLabel={t("settings.providers.instance.saveField", { label })}
-        >
-          {t("common.actions.save")}
-        </Button>
-      </View>
+      <DraftTextControls
+        label={label}
+        draft={draft}
+        placeholder={placeholder}
+        secret={secret}
+        type={type}
+        save={save}
+        canSave={canSave}
+        busy={busy}
+        clearEnabled={clear?.enabled}
+        onClear={clear ? clearValue : undefined}
+      />
     </SettingsRow>
+  );
+}
+
+export function DraftTextControls({
+  label,
+  draft,
+  placeholder,
+  secret = false,
+  type,
+  save,
+  canSave,
+  busy,
+  clearEnabled,
+  onClear,
+}: {
+  label: string;
+  draft: TextDraft;
+  placeholder?: string;
+  secret?: boolean;
+  type: (text: string) => void;
+  save: () => void;
+  canSave: boolean;
+  busy: "save" | "clear" | null;
+  clearEnabled?: boolean;
+  onClear?: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.control}>
+      <View style={styles.input}>
+        <FormTextInput
+          initialValue={draft.text}
+          resetKey={draft.revision}
+          onChangeText={type}
+          onSubmitEditing={save}
+          placeholder={placeholder}
+          secureTextEntry={secret}
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel={label}
+        />
+      </View>
+      {/* Save comes last, so it sits on the same rail in every row, with or without Clear. */}
+      {onClear ? (
+        <Button
+          variant="ghost"
+          onPress={onClear}
+          disabled={!clearEnabled || busy !== null}
+          loading={busy === "clear"}
+          accessibilityLabel={t("settings.providers.instance.clearField", { label })}
+        >
+          {t("settings.providers.instance.clear")}
+        </Button>
+      ) : null}
+      <Button
+        variant="outline"
+        onPress={save}
+        disabled={!canSave}
+        loading={busy === "save"}
+        accessibilityLabel={t("settings.providers.instance.saveField", { label })}
+      >
+        {t("common.actions.save")}
+      </Button>
+    </View>
   );
 }
 

@@ -4,7 +4,15 @@ import {
   type ProviderConfigField,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
-import { useCallback, useMemo, useState, useEffect, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   SettingsCard,
@@ -21,21 +29,26 @@ import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 
 /** The settings a provider declares, drawn from the snapshot alone. */
 export function ProviderSettingsForm({
-  settings: incoming,
+  settings,
   writer,
 }: {
   settings: ProviderInstanceSettingsSnapshot;
   writer: ProviderSettingsWriter;
 }) {
   const { t } = useTranslation();
-  const [model] = useState(() => openDirectorySettingsModel(incoming, writer));
-  const { settings, previewValues, fieldView } = useSyncExternalStore(
-    model.subscribe,
-    model.getSnapshot,
+  const currentWriter = useRef(writer);
+  useLayoutEffect(() => {
+    currentWriter.current = writer;
+  }, [writer]);
+  const [model] = useState(() =>
+    openDirectorySettingsModel(settings, {
+      saveValue: (key, value) => currentWriter.current.saveValue(key, value),
+    }),
   );
-  useEffect(() => model.applySnapshot(incoming), [model, incoming]);
+  const { previewValues, fieldView } = useSyncExternalStore(model.subscribe, model.getSnapshot);
+  useEffect(() => model.applySnapshot(settings), [model, settings]);
   const { fields, values, secretStatus } = settings;
-  const shown = visibleProviderConfigFields(fields, previewValues);
+  const shown = visibleProviderConfigFields(fields, previewValues(values));
   const effective = effectiveProviderSettings(fields, values);
   if (shown.length === 0) return null;
   return (

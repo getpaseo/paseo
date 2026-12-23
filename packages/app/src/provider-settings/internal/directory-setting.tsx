@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { useTranslation } from "react-i18next";
-import { FormTextInput } from "@/components/ui/form-field";
+import { DraftTextControls } from "./draft-text-row";
 import { useToast } from "@/contexts/toast-api-context";
 import type { DirectoryFieldView, DirectorySettingsModel } from "./directory-settings-model";
 import { SettingsRow } from "@/components/settings";
@@ -83,34 +83,23 @@ export function DirectorySetting({
         </View>
       ) : null}
       {mode === "custom" ? (
-        <View style={styles.path}>
-          <View style={styles.block}>
-            <FormTextInput
-              initialValue={draft.text}
-              resetKey={draft.revision}
-              onChangeText={type}
-              onSubmitEditing={save}
-              placeholder={field.defaultLabel ?? t("settings.providers.instance.folderPath")}
-              autoCapitalize="none"
-              autoCorrect={false}
-              accessibilityLabel={field.label}
-            />
-          </View>
-          <Button
-            variant="outline"
-            onPress={save}
-            disabled={!view.canSave}
-            loading={view.saving}
-            accessibilityLabel={t("settings.providers.instance.saveField", { label: field.label })}
-          >
-            {t("common.actions.save")}
-          </Button>
+        <View style={styles.custom}>
+          <DraftTextControls
+            label={field.label}
+            draft={draft}
+            type={type}
+            save={save}
+            placeholder={field.defaultLabel ?? t("settings.providers.instance.folderPath")}
+            canSave={view.canSave}
+            busy={view.saving ? "save" : null}
+          />
         </View>
       ) : null}
     </SettingsRow>
   );
 }
 const styles = StyleSheet.create((theme) => ({
+  custom: { marginTop: theme.spacing[2] },
   path: {
     marginTop: theme.spacing[2],
     flexDirection: "row",

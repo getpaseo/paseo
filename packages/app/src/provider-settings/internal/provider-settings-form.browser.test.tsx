@@ -285,3 +285,23 @@ it("keeps a newer Custom draft when the previous Managed write fails", async () 
   await textbox("Folder").fill("/keep/editing");
   await expect.element(button("Save Folder")).toBeEnabled();
 });
+
+it("saves the existing Custom draft through the replacement connection", async () => {
+  const first = recordingWriter(),
+    second = recordingWriter();
+  const settings = settingsFor({
+    fields: [{ type: "directory", label: "Folder", key: "configDir" }],
+  });
+  const form = (writer: ProviderSettingsWriter) => (
+    <ToastApiProvider api={toast}>
+      <ProviderSettingsForm settings={settings} writer={writer} />
+    </ToastApiProvider>
+  );
+  const render = renderInHost(form(first.writer));
+  await page.getByText("Custom", { exact: true }).click();
+  await textbox("Folder").fill("/keep");
+  render(form(second.writer));
+  await button("Save Folder").click();
+  expect(second.saved).toEqual([["configDir", { mode: "custom", path: "/keep" }]]);
+  expect(first.saved).toEqual([]);
+});
