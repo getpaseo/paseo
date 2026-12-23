@@ -54,10 +54,16 @@ export const ProviderProfileModelSchema = z.object({
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
 
+export const DirectoryFieldValueSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("managed") }),
+  z.object({ mode: z.literal("custom"), path: z.string().trim().min(1) }),
+]);
+export type DirectoryFieldValue = Readonly<z.infer<typeof DirectoryFieldValueSchema>>;
+
 /** A field is shown only while the instance setting at `key` equals `equals` (any member of an array). */
 const ProviderConfigFieldVisibilitySchema = z.object({
   key: z.string(),
-  equals: JsonWireValueSchema,
+  equals: JsonWireValueSchema as z.ZodType<JsonValue | readonly JsonValue[]>,
 });
 
 const ProviderConfigFieldBase = {
@@ -72,6 +78,12 @@ const ProviderConfigFieldBase = {
  * (`safeParseSkippingUnknownVariants`), so new field types are additive.
  */
 export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...ProviderConfigFieldBase,
+    type: z.literal("directory"),
+    defaultLabel: z.string().optional(),
+    required: z.boolean().optional(),
+  }),
   z.object({
     ...ProviderConfigFieldBase,
     type: z.enum(["text", "secret"]),
@@ -112,6 +124,25 @@ export function effectiveProviderSettings(
   );
 }
 
+function equalJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (
+    !a ||
+    !b ||
+    typeof a !== "object" ||
+    typeof b !== "object" ||
+    Array.isArray(a) !== Array.isArray(b)
+  ) {
+    return false;
+  }
+  return (
+    Object.keys(a).length === Object.keys(b).length &&
+    Object.entries(a).every(
+      ([key, value]) => Object.hasOwn(b, key) && equalJson(value, Reflect.get(b, key)),
+    )
+  );
+}
+
 /**
  * The fields a form shows for these settings: those whose `visibleWhen` condition holds against the
  * effective values. The daemon and the app both decide it here.
@@ -126,8 +157,8 @@ export function visibleProviderConfigFields(
     const expected = field.visibleWhen.equals;
     const actual = values[field.visibleWhen.key];
     return Array.isArray(expected)
-      ? expected.some((candidate) => candidate === actual)
-      : expected === actual;
+      ? expected.some((candidate) => equalJson(candidate, actual))
+      : equalJson(expected, actual);
   });
 }
 
@@ -147,6 +178,7 @@ export function missingRequiredSecretFields(
 /** What a client needs to render an instance's settings form. Carries no secret value. */
 export const ProviderInstanceSettingsSnapshotSchema = z.object({
   fields: z.array(ProviderConfigFieldSchema),
+  managedDirPath: z.string().optional(),
   /** Current non-secret values, keyed by field. */
   values: z.record(z.string(), JsonWireValueSchema),
   /** Whether each `secret` field has a stored value. */

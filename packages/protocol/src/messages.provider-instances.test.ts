@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { visibleProviderConfigFields } from "./provider-config.js";
+import { DirectoryFieldValueSchema, visibleProviderConfigFields } from "./provider-config.js";
 import {
   ProviderInstanceSecretsSetRequestMessageSchema,
   ProviderInstanceSecretsSetResponseMessageSchema,
@@ -11,8 +11,31 @@ import { compactProviderSnapshot, expandProviderSnapshot } from "./provider-snap
 import { safeParseSkippingUnknownVariants } from "./validation/unknown-variants.js";
 import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
+test("directory values and structural visibility", () => {
+  const managed = { mode: "managed" };
+  expect(DirectoryFieldValueSchema.parse(managed)).toEqual(managed);
+  expect(DirectoryFieldValueSchema.parse({ mode: "custom", path: " /x " })).toEqual({
+    mode: "custom",
+    path: "/x",
+  });
+  expect(DirectoryFieldValueSchema.safeParse({ mode: "custom", path: " " }).success).toBe(false);
+  const fields = [managed, [managed, { mode: "custom", path: "/y" }]].map((equals) => ({
+    type: "toggle" as const,
+    key: "share",
+    label: "Share",
+    visibleWhen: { key: "dir", equals },
+  }));
+  expect(visibleProviderConfigFields(fields, { dir: { ...managed } })).toEqual(fields);
+  expect(visibleProviderConfigFields(fields, { dir: { mode: "custom", path: "/x" } })).toEqual([]);
+  expect(visibleProviderConfigFields(fields, { dir: { path: "/y", mode: "custom" } })).toEqual([
+    fields[1],
+  ]);
+});
+
 const instanceSettings = {
+  managedDirPath: "/home/providers/work",
   fields: [
+    { type: "directory", key: "dir", label: "Directory", defaultLabel: "~" },
     { type: "select", key: "authMode", label: "Sign-in", options: [{ value: "a", label: "A" }] },
     {
       type: "text",

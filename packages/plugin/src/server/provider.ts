@@ -100,6 +100,11 @@ export type ProviderRegistration = ProviderRegistrationBase &
       }
   );
 
+export interface ResolvedDirectoryField {
+  readonly mode: "managed" | "custom";
+  readonly path: string;
+}
+
 /** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
 export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
   /** The ID the user's configuration gives this instance. */
@@ -112,6 +117,9 @@ export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
    * Absent unless the user's configuration turns it on.
    */
   readonly instanceDir?: string;
+  /** Absolute paths by field. Managed fields share one private directory until instance deletion,
+   * even across mode changes. Custom paths belong to the user. Unset fields use CLI defaults. */
+  readonly directories: Readonly<Record<string, ResolvedDirectoryField | undefined>>;
   /** Non-secret values, already validated by `instanceSettings.schema`. */
   readonly settings: S;
   /**
@@ -1817,3 +1825,8 @@ export function parseProviderEvent(event: unknown): ProviderEvent | null {
   if (result.unknownVariant) return null;
   throw result.error;
 }
+
+export {
+  DirectoryFieldValueSchema,
+  type DirectoryFieldValue,
+} from "@getpaseo/protocol/provider-config";
