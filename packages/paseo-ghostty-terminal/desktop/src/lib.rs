@@ -4,6 +4,8 @@
 //! The two meet only at a session id, in either order: a view can mount before
 //! its session is created and stays attached across a destroy and create.
 
+mod controller;
+mod input;
 mod module;
 mod painter;
 mod screen;

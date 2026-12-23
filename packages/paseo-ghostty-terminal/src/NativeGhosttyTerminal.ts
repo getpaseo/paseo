@@ -38,6 +38,8 @@ export interface Spec extends TurboModule {
   resize(sessionId: string, cols: number, rows: number): void;
   setTheme(sessionId: string, theme: TerminalPalette): void;
   clear(sessionId: string): void;
+  /** The selected text, or an empty string. */
+  getSelection(sessionId: string): Promise<string>;
   readonly onInputModeChange: CodegenTypes.EventEmitter<InputModeChange>;
 }
 

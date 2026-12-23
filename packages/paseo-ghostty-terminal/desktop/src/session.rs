@@ -44,6 +44,14 @@ impl ReportedModes {
     }
 }
 
+/// Where a turn of the wheel goes.
+pub enum Wheeled {
+    /// These bytes, to the program.
+    Send(Vec<u8>),
+    /// The viewport, by this many rows; negative is up, into the scrollback.
+    Scroll(isize),
+}
+
 #[derive(Default)]
 pub struct SessionRegistry {
     /// A session is listed while it has a terminal or a viewer. Lock this before
@@ -135,6 +143,10 @@ pub struct Viewer {
 }
 
 impl Viewer {
+    pub fn session(&self) -> &Arc<TerminalSession> {
+        &self.session
+    }
+
     /// What to paint, or `None` without a terminal. See [`TerminalSession::screen`].
     pub fn screen(&self) -> Option<Arc<Screen>> {
         self.session.screen()
@@ -212,8 +224,11 @@ impl ViewerSlot {
 }
 
 impl State {
+    /// Wakes the viewers, unless a replay is still building the screen up.
     fn repaint(&mut self) {
-        self.viewers.iter_mut().for_each(ViewerSlot::wake);
+        if !self.replaying {
+            self.viewers.iter_mut().for_each(ViewerSlot::wake);
+        }
     }
 
     fn render_hold(&self) -> Option<HoldId> {
@@ -287,6 +302,57 @@ impl TerminalSession {
         state.publish()
     }
 
+    /// Reads the terminal, for encoding input against its modes.
+    pub fn read<T>(&self, read: impl FnOnce(&Terminal) -> T) -> Option<T> {
+        lock(&self.state).terminal.as_ref().map(read)
+    }
+
+    /// The selected text, or `None` with nothing selected.
+    pub fn selected_text(&self) -> Option<String> {
+        // Ghostty reads a selection through its mutable handle.
+        lock(&self.state).terminal.as_mut()?.selection().text()
+    }
+
+    /// Stands in for the pointer selection that views do not have yet.
+    #[cfg(test)]
+    pub fn select_all(&self) {
+        let mut state = lock(&self.state);
+        if let Some(terminal) = state.terminal.as_mut() {
+            terminal.selection().select_all();
+            state.repaint();
+        }
+    }
+
+    /// Lets `route` decide where a turn of the wheel goes and carries that out
+    /// before the terminal can change. Returns what to send the program.
+    pub fn wheel(&self, route: impl FnOnce(&Terminal) -> Wheeled) -> Vec<u8> {
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return Vec::new();
+        };
+        match route(terminal) {
+            Wheeled::Send(bytes) => bytes,
+            Wheeled::Scroll(rows) => {
+                terminal.scroll_delta(rows);
+                state.repaint();
+                Vec::new()
+            }
+        }
+    }
+
+    /// Returns the viewport to where output appears, if it was scrolled away.
+    pub fn scroll_to_bottom(&self) {
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return;
+        };
+        if terminal.is_at_bottom() {
+            return;
+        }
+        terminal.scroll_to_bottom();
+        state.repaint();
+    }
+
     /// The viewport to paint, or `None` without a terminal.
     ///
     /// A replay holds back the previous screen. A program inside synchronized
@@ -309,9 +375,7 @@ impl TerminalSession {
         if let Some(terminal) = state.terminal.as_mut() {
             terminal.release_render_hold(id.hold);
         }
-        if !state.replaying {
-            state.repaint();
-        }
+        state.repaint();
     }
 
     fn change(
@@ -392,7 +456,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use paseo_ghostty_vt::{CharacterWidths, Rgb};
+    use paseo_ghostty_vt::{CharacterWidths, CursorStyle, Rgb};
 
     use super::*;
 
@@ -403,6 +467,8 @@ pub(crate) mod tests {
             character_widths: CharacterWidths::Graphemes,
             scrollback_lines: 100,
             palette: Palette::default(),
+            cursor_style: CursorStyle::Bar,
+            cursor_blink: true,
         }
     }
 
@@ -481,6 +547,20 @@ pub(crate) mod tests {
         assert!(wakeups.try_recv().is_ok());
         assert!(modes.alternate_screen);
         assert!(!modes.bracketed_paste);
+    }
+
+    #[test]
+    fn moving_the_viewport_during_a_replay_wakes_nobody() {
+        let (registry, session) = session();
+        let (_viewer, wakeups) = registry.attach("a", true);
+        let _ = wakeups.try_recv();
+        session.replay_begin();
+        session.write("line\r\n".repeat(100).as_bytes());
+
+        session.wheel(|_| Wheeled::Scroll(-3));
+        assert!(wakeups.try_recv().is_err());
+        session.scroll_to_bottom();
+        assert!(wakeups.try_recv().is_err());
     }
 
     #[test]

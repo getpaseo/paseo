@@ -8,7 +8,8 @@ Native terminal views over the official, unpatched `libghostty-vt`.
 | `desktop`                 | The GPUI host, which the GPUI app autolinks                         |
 | `src`                     | The JavaScript bindings                                             |
 
-The GPUI app links the host. No screen uses it yet.
+The GPUI app's terminal pane draws with it, through
+[`terminal-emulator.gpui.tsx`](../app/src/components/terminal-emulator.gpui.tsx).
 
 ## Engine
 
@@ -19,6 +20,8 @@ let mut terminal = Terminal::new(TerminalOptions {
     character_widths: CharacterWidths::Graphemes,
     scrollback_lines: 10_000,
     palette: Palette::default(),
+    cursor_style: CursorStyle::Block,
+    cursor_blink: false,
 })?;
 
 terminal.write(pty_output);
@@ -57,8 +60,21 @@ the program has set.
   screen.
 - `fontFamily` takes a CSS font list. The first installed family sets the cell size and the others
   are its fallbacks. Unset, the view uses 13 px Menlo on macOS and DejaVu Sans Mono elsewhere.
-- The view takes keyboard focus to draw its cursor. It handles no keys, pointer or wheel, and does
-  not report its cell size.
+- The view reports the grid that fits it through `onTerminalResize`. It does not resize the
+  session; the caller does.
+- Keys, pasted text, wheel reports and focus reports come out of `onTerminalInput`, encoded for the
+  modes the program has set.
+
+### Keys and wheel
+
+- The view claims the keys it sends to the program, so React never sees them. The app's shortcuts
+  have to be in `appShortcuts` up front, because React cannot claim a key back.
+- Without the Kitty keyboard protocol, Ctrl+[ and Ctrl- or Shift-Enter send the bytes Paseo's web
+  terminal sends rather than Ghostty's CSI u.
+- The wheel scrolls the history on the normal screen, goes to the program when it tracks the mouse,
+  and becomes arrow keys on the alternate screen. Shift keeps it from the program.
+- Text an input method composes is sent when committed. It is not shown while composing.
+- The pointer selects nothing yet, so Select All does nothing.
 
 ### Painting
 
