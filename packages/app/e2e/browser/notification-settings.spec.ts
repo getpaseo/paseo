@@ -14,7 +14,9 @@ import {
   reloadAndWaitForDevicePresence,
   setNotificationSwitch,
   setPluginNotificationSwitch,
+  watchHeartbeatCount,
   watchReportedAgentFocus,
+  watchReportedWindowFocus,
   writeNotifyPlugin,
 } from "../support/helpers/notification-settings";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -286,6 +288,59 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
       ]);
     } finally {
       await agent.client.removePlugin("focus-alerts").catch(() => undefined);
+      await plugin.cleanup();
+      await agent.cleanup();
+    }
+  });
+
+  test("delivers a notification when the agent is on screen but another application has focus", async ({
+    page,
+  }) => {
+    await installBrowserNotificationRecorder(page);
+    const reportedFocus = watchReportedAgentFocus(page);
+    const reportedWindowFocus = watchReportedWindowFocus(page);
+    const heartbeats = watchHeartbeatCount(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "notification-unfocused-",
+      title: "Watched agent",
+    });
+    const plugin = await writeNotifyPlugin("unfocused-alerts");
+    const notify = () =>
+      agent.client.invokePluginRpc("unfocused-alerts", "notify", {
+        title: "Review is ready",
+        body: "Open the agent",
+        key: "review",
+        open: { type: "agent", agentId: agent.agentId },
+      });
+
+    try {
+      await agent.client.patchDaemonConfig({ pluginsEnabled: true });
+      await agent.client.installDirectoryPlugin(plugin.directory);
+      await openAgentRoute(page, agent);
+      await expect.poll(reportedFocus).toBe(agent.agentId);
+      await clearRecordedBrowserNotifications(page);
+
+      // Switching to another application: the document stays visible, hasFocus() turns
+      // false and the window blurs. This is the state that used to keep the notification
+      // suppressed, with the dock badge the only sign of it.
+      const heartbeatsBeforeBlur = heartbeats();
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hasFocus", { value: () => false, configurable: true });
+        window.dispatchEvent(new Event("blur"));
+      });
+
+      // Wait for the heartbeat that carries the change: right away when focus is part of
+      // the tracker, otherwise only on the periodic one.
+      await expect.poll(heartbeats, { timeout: 20_000 }).toBeGreaterThan(heartbeatsBeforeBlur);
+      await page.waitForTimeout(300);
+
+      expect(await notify()).toMatchObject({ status: "sent" });
+      expect(reportedWindowFocus()).toBe(false);
+      await expectRecordedPluginNotifications(page, [
+        { pluginId: "unfocused-alerts", title: "Review is ready", body: "Open the agent" },
+      ]);
+    } finally {
+      await agent.client.removePlugin("unfocused-alerts").catch(() => undefined);
       await plugin.cleanup();
       await agent.cleanup();
     }
