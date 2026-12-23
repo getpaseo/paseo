@@ -45,6 +45,8 @@ export interface GhosttySurfaceProps {
   onInput(data: string): void;
   /** The grid that fits the view, when it changes. */
   onGridResize(size: TerminalGridSize): void;
+  /** Whether anything is selected, when that changes. */
+  onSelectionChange(hasSelection: boolean): void;
 }
 
 /** The native terminal and what it needs from the app. */
@@ -174,6 +176,9 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
       (data: string) => void props.onInput?.({ data, source: "terminal" }),
     );
     const handleGridResize = useStableEvent((size: TerminalGridSize) => session.setSize(size));
+    const handleSelectionChange = useStableEvent(
+      (hasSelection: boolean) => void props.onSelectionChange?.(hasSelection),
+    );
 
     const style = useMemo(
       () => [styles.surface, { backgroundColor: terminalTheme.background }],
@@ -193,6 +198,7 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
         onFocus={handleSurfaceFocus}
         onInput={handleSurfaceInput}
         onGridResize={handleGridResize}
+        onSelectionChange={handleSelectionChange}
       />
     );
   }

@@ -13,9 +13,11 @@ use gpui::{
 use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
 
+mod pointer;
+
 use super::*;
 use crate::painter::FontSpec;
-use crate::session::tests::options;
+use crate::session::tests::create;
 use crate::session::SessionRegistry;
 use crate::surface::{TerminalSurface, WAKE_INTERVAL};
 use crate::view::TerminalView;
@@ -71,7 +73,7 @@ struct Terminal<'a> {
 /// A focused terminal on a Linux node, and what it has said since it mounted.
 fn mount(cx: &mut TestAppContext) -> Terminal<'_> {
     let registry = Arc::<SessionRegistry>::default();
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     let session = registry.get("a").unwrap();
     let outputs = Rc::<RefCell<Vec<Output>>>::default();
     let said = outputs.clone();
@@ -153,7 +155,7 @@ impl Terminal<'_> {
                 writes.push(data.clone());
                 false
             }
-            Output::Resize { .. } => true,
+            Output::Resize { .. } | Output::Selection(_) => true,
         });
         writes
     }
@@ -165,7 +167,7 @@ impl Terminal<'_> {
                 resizes.push((*cols, *rows));
                 false
             }
-            Output::Input(_) => true,
+            Output::Input(_) | Output::Selection(_) => true,
         });
         resizes
     }
@@ -330,7 +332,7 @@ fn control_c_copies_a_selection_and_otherwise_interrupts(cx: &mut TestAppContext
     assert_eq!(terminal.press("ctrl-shift-c"), "");
     assert_eq!(terminal.copy(), None);
 
-    terminal.session.select_all();
+    assert!(terminal.edit(EditCommand::SelectAll));
 
     assert_eq!(terminal.press("ctrl-c"), "");
     assert_eq!(terminal.copy().as_deref(), Some("selected"));
@@ -347,16 +349,6 @@ fn control_c_stays_the_interrupt_byte_under_the_kitty_protocol(cx: &mut TestAppC
     // Releases reach this program for the keys it saw pressed.
     assert_eq!(terminal.tap("a"), "\x1b[97;;97u\x1b[97;1:3u");
     assert_eq!(terminal.tap("ctrl-c"), "\x03");
-}
-
-#[gpui::test]
-fn select_all_from_the_menu_selects_nothing_yet(cx: &mut TestAppContext) {
-    let mut terminal = mount(cx);
-    terminal.program("text");
-
-    assert!(terminal.edit(EditCommand::SelectAll));
-
-    assert_eq!(terminal.press("ctrl-c"), "\x03");
 }
 
 #[gpui::test]

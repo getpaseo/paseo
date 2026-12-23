@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::*;
-use crate::session::tests::options;
+use crate::session::tests::create;
 
 /// Counts the repaints of `surface` from now.
 fn repaints(surface: &Entity<TerminalSurface>, cx: &mut TestAppContext) -> Rc<Cell<usize>> {
@@ -30,7 +30,7 @@ fn surface(
     Rc<Cell<usize>>,
 ) {
     let registry = Arc::<SessionRegistry>::default();
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     let surface = cx.update(|cx| cx.new(|cx| TerminalSurface::new(&registry, "a", presented, cx)));
     settle(cx);
     let repaints = repaints(&surface, cx);
@@ -117,7 +117,7 @@ fn mounted(
     &mut VisualTestContext,
 ) {
     let registry = Arc::<SessionRegistry>::default();
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     let (surface, cx) = cx.add_window_view(|_, cx| TerminalSurface::new(&registry, "a", true, cx));
     settle(cx);
     let repaints = repaints(&surface, cx);
@@ -221,7 +221,7 @@ fn a_replaced_terminal_gets_its_own_timeout(cx: &mut TestAppContext) {
 
     // Replaced, and the new terminal mid-frame, before the view wakes.
     registry.destroy("a");
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     registry.get("a").unwrap().write(&unfinished(GREEN));
     settle(cx);
 
@@ -286,7 +286,7 @@ fn focused_surface<'a>(
     &'a mut VisualTestContext,
 ) {
     let registry = Arc::<SessionRegistry>::default();
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     registry.get("a").unwrap().write(output.as_bytes());
     let (node, cx) = cx.add_window_view(|_, cx| Node {
         surface: cx.new(|cx| TerminalSurface::new(&registry, "a", true, cx)),

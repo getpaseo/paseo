@@ -106,6 +106,7 @@ selectors!(SearchData(ffi::GhosttySearchData) {
 
 selectors!(GestureData(ffi::GhosttySelectionGestureData) {
     AUTOSCROLL: ffi::GhosttySelectionGestureAutoscroll = GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL,
+    ANCHOR: ffi::GhosttyGridRef = GHOSTTY_SELECTION_GESTURE_DATA_ANCHOR,
 });
 
 selectors!(GestureOption(ffi::GhosttySelectionGestureEventOption) {

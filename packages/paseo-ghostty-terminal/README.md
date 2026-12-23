@@ -62,8 +62,11 @@ the program has set.
   are its fallbacks. Unset, the view uses 13 px Menlo on macOS and DejaVu Sans Mono elsewhere.
 - The view reports the grid that fits it through `onTerminalResize`. It does not resize the
   session; the caller does.
-- Keys, pasted text, wheel reports and focus reports come out of `onTerminalInput`, encoded for the
-  modes the program has set.
+- Keys, pasted text, mouse and wheel reports and focus reports come out of `onTerminalInput`,
+  encoded for the modes the program has set. Input crosses as UTF-8, so a mouse report in the legacy
+  encoding is dropped past column 95. SGR reports (`?1006h`) have no limit.
+- `onTerminalSelectionChange` says when something becomes selected or nothing is any more.
+  `getSelection` returns the text.
 
 ### Keys and wheel
 
@@ -74,10 +77,22 @@ the program has set.
 - The wheel scrolls the history on the normal screen, goes to the program when it tracks the mouse,
   and becomes arrow keys on the alternate screen. Shift keeps it from the program.
 - Text an input method composes is sent when committed. It is not shown while composing.
-- The pointer selects nothing yet, so Select All does nothing.
+
+### Pointer and selection
+
+- A program that tracks the mouse gets presses, drags, releases and motion. Shift takes the pointer
+  back, and so does Option on macOS.
+- Otherwise a drag selects characters, a double click a word and a triple click a line. Shift and a
+  click extends from the last press, and a drag past the top or bottom scrolls.
+- Typing, pasting, clicking once or a press that goes to the program clears the selection.
+- A right click, or Control and a click on macOS, opens Copy, Paste and Select All, unless the press
+  went to the program.
 
 ### Painting
 
+- The selection is a tint between the cell backgrounds and the glyphs. A theme that recolors
+  selected text draws the row a second time in that color and clips each to its side of the edge,
+  so no glyph moves when the selection does. Splitting the text runs at the edge would reshape them.
 - While a program is inside synchronized output (DEC 2026), a view shows the screen as it was when
   that frame began, for up to a second. The library reports each hold as it starts, so a finished
   frame is not lost when the next one begins before a repaint.

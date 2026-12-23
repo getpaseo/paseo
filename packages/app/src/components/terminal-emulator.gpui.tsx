@@ -38,7 +38,13 @@ const terminal: GhosttyTerminalNative = {
   },
 };
 
-function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurfaceProps) {
+function GhosttySurface({
+  ref,
+  onInput,
+  onGridResize,
+  onSelectionChange,
+  ...props
+}: GhosttySurfaceProps) {
   const view = useRef<ElementRef<typeof GhosttyTerminalView>>(null);
 
   useImperativeHandle(
@@ -65,6 +71,10 @@ function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurface
     ({ nativeEvent: { cols, rows } }) => onGridResize({ cols, rows }),
     [onGridResize],
   );
+  const handleSelectionChange = useCallback<NonNullable<NativeProps["onTerminalSelectionChange"]>>(
+    ({ nativeEvent }) => onSelectionChange(nativeEvent.hasSelection),
+    [onSelectionChange],
+  );
 
   return (
     <GhosttyTerminalView
@@ -72,6 +82,7 @@ function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurface
       ref={view}
       onTerminalInput={handleInput}
       onTerminalResize={handleResize}
+      onTerminalSelectionChange={handleSelectionChange}
     />
   );
 }
