@@ -1,3 +1,4 @@
+import { createSwitchDiagnostics } from "./workspace-switch";
 import type { DaemonClientTrace } from "@getpaseo/client/internal/daemon-client";
 
 type Fields = Record<string, string>;
@@ -13,10 +14,13 @@ interface RenderSample {
 export function createRecorder(write: (name: string, fields: Fields) => void, now: () => number) {
   let nextClient = 0;
   const renders = new Map<string, { count: number; totalMs: number; maxMs: number }>();
-  const record = (name: string, fields: Fields = {}) =>
-    write(name, { ...fields, jsMonoMs: String(now()) });
+  const record = (name: string, fields: Fields = {}, at = now()) =>
+    write(name, { ...fields, jsMonoMs: String(at) });
+  const workspaceSwitch = createSwitchDiagnostics(record);
   return {
     record,
+    now,
+    workspaceSwitch,
     trace(context: Fields): DaemonClientTrace {
       const client = String(++nextClient);
       let sequence = 0;
@@ -55,6 +59,9 @@ export function createRecorder(write: (name: string, fields: Fields) => void, no
           startMs: String(sample.startTime),
           commitMs: String(sample.commitTime),
         });
+      } else if (sample.id === "App") {
+        // The root includes every nested region in the commit.
+        workspaceSwitch.smallCommit(sample.actualDuration);
       }
       // Dynamic agent/tab IDs cannot grow this map without bound.
       const key = renders.has(sample.id) || renders.size < 128 ? sample.id : "other";

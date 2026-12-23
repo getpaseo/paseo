@@ -1,3 +1,4 @@
+import { watchdog } from "@/watchdog";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
@@ -1609,6 +1610,7 @@ function useHistoryPresentation({
       hasDraft: draft !== null,
     });
   const onInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
+    if (visible && switchDestination) watchdog?.workspaceSwitch.listReady(switchDestination.id);
     onInitialHistoryOverlayVisibilityChange(visible);
     if (!switchDestination) return;
     const nextPresentation = resolveHistoryPresentation({

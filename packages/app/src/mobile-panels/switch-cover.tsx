@@ -1,3 +1,4 @@
+import { watchdog } from "@/watchdog";
 import {
   createContext,
   useCallback,
@@ -121,6 +122,7 @@ function createRuntime(
   },
 ): SwitchControllerRuntime {
   const controller = createWorkspaceSwitch({
+    diagnostics: watchdog?.workspaceSwitch,
     present(next) {
       if (isWeb) {
         applySwitchPresentation(covering, spinnerOpacity, next.covering);
@@ -230,6 +232,7 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
 
   const [command] = useState<WorkspaceSwitchCommand>(() =>
     createWorkspaceSwitchCommand({
+      pressClock: watchdog?.now,
       isCompactNative: () => isNative && stateRef.current.isCompact,
       getController: () => stateRef.current.runtime?.controller ?? null,
       getFocusedWorkspace: getFocusedWorkspaceSelection,

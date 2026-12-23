@@ -1,3 +1,5 @@
+import { useSwitchDestination } from "@/mobile-panels/switch-cover";
+import { watchdog } from "@/watchdog";
 import {
   type ReactElement,
   type ReactNode,
@@ -124,6 +126,15 @@ function RowLayoutSync(props: {
     };
   }, [registry, rowId, syncLayout]);
   return props.children;
+}
+
+// RowLayoutSync registers mounted rows in child layout effects before this sibling runs.
+function FirstCommitRows({ registry }: { registry: RowLayoutSyncRegistry }) {
+  const destination = useSwitchDestination();
+  useLayoutEffect(() => {
+    if (destination) watchdog?.workspaceSwitch.rows(destination.id, registry.size);
+  }, [destination, registry]);
+  return null;
 }
 
 function distanceFromEnd(input: {
@@ -979,6 +990,7 @@ function NativeStreamViewport(
         scrollEnabled={scrollEnabled}
         showsVerticalScrollIndicator
       />
+      {watchdog ? <FirstCommitRows registry={rowLayoutSyncRegistry} /> : null}
       {canExpandDrawDistance ? (
         <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
       ) : null}
