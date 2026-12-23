@@ -12,9 +12,8 @@ import { RetainedPanelActivity } from "@/components/retained-panel";
 import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
-import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
+import { AgentConversationPanel } from "@/panels/agent-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
-import { RetainedChatContent as WebChat } from "@/panels/retained-chat-content.web";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
@@ -41,11 +40,6 @@ const WORKSPACE = workspaceRef(SERVER_ID, "ws-overlay-scope");
 const NOOP = () => {};
 const SHEET_PANE_HOST = { isWorkspaceFocused: true };
 const AGENT_TARGET = { kind: "agent" as const, agentId: AGENT_ID };
-const SURFACE: ConversationSurface = {
-  kind: "pane",
-  id: "tab-agent-1",
-  host: "main",
-};
 const PANE_FOCUS_VALUE = {
   isWorkspaceFocused: true,
   isPaneFocused: true,
@@ -73,10 +67,12 @@ let root: Root | null = null;
 let runtimeStore: HostRuntimeStore | null = null;
 let hostConnection = createHostConnection();
 let workspaceModel: ReturnType<typeof createTestWorkspaceScreenModel> | null = null;
+let paneQueryClient: QueryClient;
 
 beforeEach(async () => {
   await page.viewport(1280, 800);
   hostConnection = createHostConnection();
+  paneQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const client = createConnectedHostClient({
     serverId: SERVER_ID,
     features: { providersSnapshot: true },
@@ -170,12 +166,11 @@ function WorkspacePaneTestProviders({
   );
 }
 
-async function renderAgentPanel() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
+/** The agent tab as a pane mounts it: in front, kept behind another tab, or closed. */
+async function renderAgentPanel(tab: "active" | "hidden" | "closed" = "active") {
   await act(async () => {
     root?.render(
-      <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
+      <AppTestProviders queryClient={paneQueryClient} hostRuntime={runtimeStore!}>
         <WorkspacePaneTestProviders model={workspaceModel!}>
           <PaneFocusProvider value={PANE_FOCUS_VALUE}>
             <PaneProvider
@@ -185,13 +180,11 @@ async function renderAgentPanel() {
                 target: AGENT_TARGET,
               })}
             >
-              <AgentPanelContent
-                serverId={SERVER_ID}
-                workspace={WORKSPACE}
-                target={AGENT_TARGET}
-                surface={SURFACE}
-                isPaneFocused
-              />
+              {tab === "closed" ? null : (
+                <RetainedPanelActivity active={tab === "active"}>
+                  <AgentConversationPanel />
+                </RetainedPanelActivity>
+              )}
             </PaneProvider>
           </PaneFocusProvider>
         </WorkspacePaneTestProviders>
@@ -307,7 +300,7 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
 
 /** The real timeline owner on a host that has not connected, so no history ever arrives. */
 function openOfflineTimelines() {
-  let subscribed: string[] = [];
+  let demanded: string[] = [];
   const unused = () => {
     throw new Error("A disconnected timeline owner does not call its host");
   };
@@ -319,7 +312,7 @@ function openOfflineTimelines() {
       prepareAgent: async () => {},
     }),
     replaceDemandedAgentIds: (agentIds) => {
-      subscribed = agentIds;
+      demanded = agentIds;
     },
     applyTurnLiveness: NOOP,
     ports: {
@@ -332,65 +325,32 @@ function openOfflineTimelines() {
       reportError: unused,
     },
   });
-  return { owner, subscribed: () => subscribed };
+  return { owner, demanded: () => demanded };
 }
 
 describe("AgentPanel tab hidden before its history arrives", () => {
-  it("keeps the chat subscribed until the tab closes", async () => {
+  it("keeps the chat demanded until the tab closes", async () => {
     const timelines = openOfflineTimelines();
     useSessionStore.getState().setViewedTimelineSync(SERVER_ID, timelines.owner);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const renderTab = (tab: "active" | "hidden" | "closed") =>
-      act(async () => {
-        root?.render(
-          <AppTestProviders queryClient={queryClient} hostRuntime={runtimeStore!}>
-            <WorkspacePaneTestProviders model={workspaceModel!}>
-              {tab === "closed" ? null : (
-                <RetainedPanelActivity active={tab === "active"}>
-                  <WebChat>
-                    <PaneFocusProvider value={PANE_FOCUS_VALUE}>
-                      <PaneProvider
-                        {...testPane({
-                          workspace: WORKSPACE,
-                          tabId: "tab-agent-1",
-                          target: AGENT_TARGET,
-                        })}
-                      >
-                        <AgentPanelContent
-                          serverId={SERVER_ID}
-                          workspace={WORKSPACE}
-                          target={AGENT_TARGET}
-                          surface={SURFACE}
-                          isPaneFocused
-                        />
-                      </PaneProvider>
-                    </PaneFocusProvider>
-                  </WebChat>
-                </RetainedPanelActivity>
-              )}
-            </WorkspacePaneTestProviders>
-          </AppTestProviders>,
-        );
-      });
     const onScreen = (agentId: string) =>
       act(async () => timelines.owner.replaceVisibleAgentIds(WORKSPACE.key, [agentId]));
 
     await onScreen(AGENT_ID);
-    await renderTab("active");
-    await renderTab("hidden");
+    await renderAgentPanel("active");
+    await renderAgentPanel("hidden");
     // One more than the hidden limit: the last is on screen, the rest are hidden and unmounted.
     for (let index = 0; index <= hiddenTimelineRetentionLimit; index++) {
       await onScreen(`other-${index}`);
     }
 
-    expect(timelines.subscribed()).toContain(AGENT_ID);
-    expect(timelines.subscribed()).toContain("other-0");
+    expect(timelines.demanded()).toContain(AGENT_ID);
+    expect(timelines.demanded()).toContain("other-0");
 
-    await renderTab("closed");
+    await renderAgentPanel("closed");
     await onScreen("other-0");
     await onScreen("another");
 
-    expect(timelines.subscribed()).not.toContain(AGENT_ID);
+    expect(timelines.demanded()).not.toContain(AGENT_ID);
     timelines.owner.dispose();
   });
 });

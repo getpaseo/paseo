@@ -595,7 +595,10 @@ test.describe("Viewed agent timelines", () => {
       await openAgent(page, scenario, scenario.firstAgentId);
       await subscriptions.waitForSubscribedAgents([scenario.firstAgentId]);
       await selectWorkspaceInSidebar(page, crowded.workspaceId);
-      for (const chat of chats) await selectAgent(page, chat.title);
+      for (const chat of chats.slice(0, -2)) await selectAgent(page, chat.title);
+      // Leave that last chat only once its history is known to be held.
+      await gate.waitForHeldTimelineResponse();
+      for (const chat of chats.slice(-2)) await selectAgent(page, chat.title);
       // Switching back to a mounted tab applies the limit to what is mounted now.
       await selectAgent(page, chats[chatCount - 2].title);
 
