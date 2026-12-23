@@ -86,15 +86,19 @@ describe("estimateInitialStreamItemHeight", () => {
 });
 
 describe("initial row measurements", () => {
-  it("only reuses the same agent, width, row kind and message length", () => {
+  it("only reuses the same agent, width, row ID, kind and message length", () => {
     const estimates = createInitialRowEstimates(2);
     const item = assistant("ok");
     estimates.noteMeasured("a", PHONE_WIDTH, item, 93.125);
     expect(estimates.estimate("a", PHONE_WIDTH, assistant("ok"))).toBe(93.125);
-    expect(estimates.estimate("b", PHONE_WIDTH, item)).toBe(45);
-    expect(estimates.estimate("a", 500, item)).toBe(45);
-    expect(estimates.estimate("a", PHONE_WIDTH, assistant("longer"))).toBe(45);
-    expect(estimates.estimate("a", PHONE_WIDTH, { ...user("ok"), id: item.id })).toBe(101);
+    const otherRow = { ...item, id: "other" };
+    const longer = assistant("longer");
+    const otherKind = { ...user("ok"), id: item.id };
+    expect(estimates.estimate("a", PHONE_WIDTH, otherRow)).toBe(estimate(otherRow));
+    expect(estimates.estimate("b", PHONE_WIDTH, item)).toBe(estimate(item));
+    expect(estimates.estimate("a", 500, item)).toBe(estimate(item, 500));
+    expect(estimates.estimate("a", PHONE_WIDTH, longer)).toBe(estimate(longer));
+    expect(estimates.estimate("a", PHONE_WIDTH, otherKind)).toBe(estimate(otherKind));
   });
 
   it("evicts old measurements and ignores zero-height layouts", () => {
@@ -104,7 +108,7 @@ describe("initial row measurements", () => {
     estimates.noteMeasured("b", PHONE_WIDTH, item, 56);
     estimates.noteMeasured("b", PHONE_WIDTH, item, 0);
     estimates.noteMeasured("c", PHONE_WIDTH, item, 64);
-    expect(estimates.estimate("a", PHONE_WIDTH, item)).toBe(45);
+    expect(estimates.estimate("a", PHONE_WIDTH, item)).toBe(estimate(item));
     expect(estimates.estimate("b", PHONE_WIDTH, item)).toBe(56);
     expect(estimates.estimate("c", PHONE_WIDTH, item)).toBe(64);
   });

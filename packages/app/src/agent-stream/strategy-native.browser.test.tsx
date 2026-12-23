@@ -264,20 +264,20 @@ describe("NativeStreamViewport", () => {
     expect(visibilityEvents).toEqual([false, true]);
   });
 
-  it("uses measured heights on a revisit instead of mounting surplus rows before placement", async () => {
+  it("renders fewer distinct rows on a revisit and mounts the last row by placement", async () => {
     async function visit(agentId: string) {
       const afterPaint = createManualAfterPaintScheduler();
-      const mounted = new Set<string>();
+      const renderedRowIds = new Set<string>();
       await renderMountedHistory({
         strategy: createNativeStreamStrategy({ afterPaint }),
         agentId,
         rows: makeRows(ROW_COUNT),
-        onRenderRow: (item) => mounted.add(item.id),
+        onRenderRow: (item) => renderedRowIds.add(item.id),
       });
       await expect.poll(() => afterPaint.scheduledCount()).toBe(1);
-      expect(mounted.has(`msg-${ROW_COUNT - 1}`)).toBe(true);
+      expect(host.querySelector(`[data-testid="native-row-msg-${ROW_COUNT - 1}"]`)).not.toBeNull();
       act(() => root.render(null));
-      return mounted.size;
+      return renderedRowIds.size;
     }
     await visit("warm-shell");
     const first = await visit("revisited");
