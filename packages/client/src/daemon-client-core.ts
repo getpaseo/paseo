@@ -11,6 +11,7 @@ import {
   selectFrameCodec,
   type FrameCodec,
 } from "@getpaseo/protocol/frame-transport";
+import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import {
   HOST_ROUTE_OPCODE,
   encodeHostRouteFrame,
@@ -540,6 +541,20 @@ function toAuthFailureReason(
     return rejection.reason;
   }
   return null;
+}
+
+interface ReconnectInput {
+  failure?: Error;
+  reason?: string;
+  event?: string;
+  reasonCode?: string;
+  // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
+  immediate?: boolean;
+}
+
+function isDaemonAuthClose(event: unknown): boolean {
+  if (!event || typeof event !== "object") return false;
+  return "code" in event && event.code === WS_CLOSE_DAEMON_AUTH_FAILED;
 }
 
 function helloRejectionFromLegacyClose(event: unknown): DaemonHelloRejection | null {
@@ -2279,6 +2294,22 @@ export class DaemonClientCore {
           if (securityFailure) this.setReconnectEnabled(false);
           // A transport error may already have scheduled this socket's retry before its close.
           if (this.reconnectTimeout && !securityFailure && !this.helloRejectionValue) return;
+          // A 4401 close of an admitted session is an eviction, and the daemon explains it when it
+          // refuses the next hello. Redial now and report that answer, not the close reason. A
+          // redial closed before admission is not "connected", so it backs off instead of looping.
+          if (
+            this.connectionState.status === "connected" &&
+            isDaemonAuthClose(event) &&
+            !this.helloRejectionValue &&
+            this.willReconnect()
+          ) {
+            this.scheduleReconnect({
+              event: "TRANSPORT_CLOSE",
+              reasonCode: "session_evicted",
+              immediate: true,
+            });
+            return;
+          }
           const reason = this.helloRejectionValue
             ? describeHelloRejection(this.helloRejectionValue)
             : (securityFailure ?? describeTransportClose(event));
@@ -9272,7 +9303,7 @@ export class DaemonClientCore {
     const failure = new DaemonConnectionError(message, code, {
       serverId: this.resolvePinnedServerId() ?? undefined,
     });
-    this.disposeTransport(4401, message);
+    this.disposeTransport(WS_CLOSE_DAEMON_AUTH_FAILED, message);
     this.scheduleReconnect({
       failure,
       reason: message,
@@ -9997,14 +10028,11 @@ export class DaemonClientCore {
     }
   }
 
-  private scheduleReconnect(input?: {
-    failure?: Error;
-    reason?: string;
-    event?: string;
-    reasonCode?: string;
-    // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
-    immediate?: boolean;
-  }): void {
+  private willReconnect(): boolean {
+    return this.shouldReconnect && this.config.reconnect?.enabled !== false;
+  }
+
+  private scheduleReconnect(input?: ReconnectInput): void {
     this.clearConnectionAttempt();
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
@@ -10046,8 +10074,11 @@ export class DaemonClientCore {
       this.rejectConnect(new Error(reason ?? "Daemon client is disposed"));
       return;
     }
-    this.emitDisconnectedStateForReconnect(reason, input);
-    if (!this.shouldReconnect || this.config.reconnect?.enabled === false) {
+    // Null redials without a timer. Decided once, so what subscribers hear is what runs.
+    const retryDelayMs = input?.immediate ? null : this.backoffDelayMs();
+    this.emitDisconnectedStateForReconnect(reason, input, retryDelayMs);
+    // A listener may have disabled reconnect while hearing about the disconnect.
+    if (!this.willReconnect()) {
       this.rejectConnect(
         this.helloRejectionValue
           ? createHelloRejectedError(this.helloRejectionValue)
@@ -10056,16 +10087,23 @@ export class DaemonClientCore {
       return;
     }
 
-    if (input?.immediate) {
+    if (retryDelayMs === null) {
       void this.attemptConnect();
       return;
     }
-    this.armReconnectTimer();
+    this.armReconnectTimer(retryDelayMs);
+  }
+
+  private backoffDelayMs(): number {
+    const baseDelay = this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+    const maxDelay = this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
+    return Math.min(baseDelay * 2 ** this.reconnectAttempt, maxDelay);
   }
 
   private emitDisconnectedStateForReconnect(
     reason: string | undefined,
-    input: { reason?: string; event?: string; reasonCode?: string; failure?: Error } | undefined,
+    input: ReconnectInput | undefined,
+    retryDelayMs: number | null,
   ): void {
     this.updateConnectionState(
       {
@@ -10073,17 +10111,8 @@ export class DaemonClientCore {
         ...(input?.failure && "code" in input.failure && typeof input.failure.code === "string"
           ? { failureCode: input.failure.code }
           : {}),
-        ...(this.shouldReconnect && this.config.reconnect?.enabled !== false
-          ? {
-              nextRetryAt: new Date(
-                Date.now() +
-                  Math.min(
-                    (this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS) *
-                      2 ** this.reconnectAttempt,
-                    this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS,
-                  ),
-              ).toISOString(),
-            }
+        ...(this.willReconnect() && retryDelayMs !== null
+          ? { nextRetryAt: new Date(Date.now() + retryDelayMs).toISOString() }
           : {}),
         ...(reason ? { reason } : {}),
       },
@@ -10095,14 +10124,11 @@ export class DaemonClientCore {
     );
   }
 
-  private armReconnectTimer(): void {
+  private armReconnectTimer(delayMs: number): void {
     const attempt = this.reconnectAttempt;
-    const baseDelay = this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
-    const maxDelay = this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
-    const delay = Math.min(baseDelay * 2 ** attempt, maxDelay);
     this.traceInstant("paseo.connection.reconnect", {
       attempt: String(attempt),
-      delayMs: String(delay),
+      delayMs: String(delayMs),
     });
     this.reconnectAttempt = attempt + 1;
     this.reconnectTimeout = setTimeout(() => {
@@ -10111,7 +10137,7 @@ export class DaemonClientCore {
         return;
       }
       this.attemptConnect();
-    }, delay);
+    }, delayMs);
   }
 
   private resolvePingProbe(): void {
