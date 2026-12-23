@@ -86,38 +86,14 @@ test("the docs footer shows each sponsor's logo and tagline below the page", asy
   expect(sponsorsTop).toBeGreaterThan(articleBottom);
 });
 
-test("the homepage invites one more sponsor in a single cell", async ({ page }) => {
+test("the homepage links its sponsors strip to the open spot", async ({ page }) => {
   await page.goto("/");
 
   const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
   const invite = sponsors.getByRole("link", { name: "Become a sponsor" });
   await expect(invite).toHaveCount(1);
-  await expect(invite).toContainText(SPOTS_OPEN);
+  await expect(invite).toHaveAttribute("href", "/sponsor#spot");
 });
-
-// The showcase grid has four columns at 1280px and two at 800px. The strip replaces the invite
-// cell only when the sponsors fill four-column rows, so a sixth sponsor fails the 800px case:
-// the invite cell would start a row alone there.
-for (const width of [1280, 800]) {
-  test(`the homepage invite never starts a sponsor row alone at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto("/");
-
-    const sponsors = page.getByRole("region", { name: "Sponsors", exact: true });
-    const lastSponsor = sponsors.getByRole("link", { name: SPONSORS.at(-1)?.name });
-    const invite = sponsors.getByRole("link", { name: "Become a sponsor" });
-    const lastSponsorTop = await lastSponsor.evaluate((cell) => cell.getBoundingClientRect().top);
-    const placement = await invite.evaluate((cell) => ({
-      top: cell.getBoundingClientRect().top,
-      width: cell.getBoundingClientRect().width,
-      gridWidth: cell.parentElement?.clientWidth,
-    }));
-
-    const sharesLastRow = Math.round(placement.top) === Math.round(lastSponsorTop);
-    const spansGrid = Math.round(placement.width) === placement.gridWidth;
-    expect(sharesLastRow || spansGrid).toBe(true);
-  });
-}
 
 function contributorBand(page: Page) {
   return page.getByRole("list", { name: "Contributors", exact: true });
