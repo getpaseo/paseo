@@ -74,6 +74,7 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
         process.stdin.once("end", () => process.exit(0));
         fs.writeFileSync(path.join(__dirname, "pid"), String(process.pid));
         while (!fs.existsSync(path.join(__dirname, "resume"))) {
+          if (!fs.existsSync(__dirname)) process.exit(0);
           await new Promise(resolve => setTimeout(resolve, 10));
         }
       }
