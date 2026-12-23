@@ -39,12 +39,6 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     },
   },
   {
-    name: "inbox",
-    args: [],
-    description: "List agent requests and unread results across hosts",
-    load: async () => (await import("./commands/inbox.js")).createInboxCommand(),
-  },
-  {
     name: "run",
     args: ["<prompt>"],
     description: "Create and start an agent with a task",

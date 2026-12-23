@@ -57,35 +57,19 @@ paseo run --output-schema schema.json "extract release notes"
 | --------------------- | -------------------------------------------------------------- |
 | `-a, --all`           | 包含已归档和后台 Agent，并增加 `BACKGROUND` 与 `ARCHIVED` 列。 |
 | `-g, --global`        | 列出所有目录与工作区中的 Agent。                               |
+| `--attention`         | 只列出有待处理请求或未读结果的 Agent。                         |
+| `--all-hosts`         | 查询当前主机和在线已连接主机上的所有目录。                     |
 | `--background`        | 包含后台 Agent 以及后台工作区中的 Agent。                      |
 | `--label <key=value>` | 按精确标签键值对筛选（可重复使用）。                           |
 | `--thinking <id>`     | 按思考选项 ID 筛选。                                           |
 
+JSON 中的 `requiresAttention`、`attentionReason` 和 `attentionTimestamp` 反映守护进程的未读状态。`pendingRequestIds` 列出尚未处理的请求。使用 `--all-hosts` 时，每行包含 `serverId`，不可用的主机会报告到标准错误。
+
 ```bash
 paseo ls
+paseo ls --attention --all-hosts --json
 paseo ls -a -g --json
 paseo ls --background --label team=core
-```
-
-:::
-
-:::entry[`paseo inbox` — 列出 Agent 请求和未读结果 {#paseo-inbox}]
-查看所选 daemon 及其在线连接的主机上哪些 Agent 需要关注。查看收件箱后，请求仍待处理，结果仍为未读。
-
-| 参数                       | 说明                                                                                                            |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `--state <state>`          | `pending` 显示问题、审批请求和其他等待输入的请求。`historical` 显示已完成或失败且仍待查看的运行。默认显示两者。 |
-| `--workspace <name-or-id>` | 按工作区名称或 ID 精确匹配。                                                                                    |
-| `--server <id-or-label>`   | 按服务器 ID、注册 ID 或主机标签精确匹配。                                                                       |
-| `--limit <n>`              | 每页最多返回的条目数（默认 100，最大 1,000）。                                                                  |
-| `--cursor <item-id>`       | 传入上一页的 `pageInfo.nextCursor` 继续读取。每次调用都读取当前状态。如果对应条目已消失，请去掉游标重新查询。   |
-
-在 JSON 输出中，使用 `serverId` 和 `agentId` 一起标识 Agent。若收件箱为空，请检查 `unavailableHosts`，确认所有主机均已成功读取。
-
-```bash
-paseo inbox --state pending
-paseo inbox --workspace "Release prep" --json
-paseo inbox --server build-box --limit 10
 ```
 
 :::
@@ -541,8 +525,11 @@ paseo access revoke cred_123
 | `paseo permit allow <agent> [req_id]` | 批准请求。`--all` 批准 `<agent>` 的全部待处理请求；`--input <json>` 传入修改后的工具输入参数。                        |
 | `paseo permit deny <agent> [req_id]`  | 拒绝请求。`--all` 拒绝 `<agent>` 的全部待处理请求；`--message <msg>` 提供拒绝原因；`--interrupt` 在拒绝后停止 Agent。 |
 
+使用 `--all-hosts` 可包含在线已连接主机。每行带有 `serverId`，省略请求描述。
+
 ```bash
 paseo permit ls
+paseo permit ls --all-hosts --json
 paseo permit allow abc123 --all
 paseo permit deny abc123 req_456 --message "Do not push directly" --interrupt
 ```

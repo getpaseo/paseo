@@ -57,35 +57,19 @@ Alias: `paseo agent ls`. Lists active, non-archived agents in active workspaces 
 | --------------------- | --------------------------------------------------------------------------------- |
 | `-a, --all`           | Include archived and background agents. Adds `BACKGROUND` and `ARCHIVED` columns. |
 | `-g, --global`        | List agents across all directories and workspaces.                                |
+| `--attention`         | Show agents with pending requests or unread results.                              |
+| `--all-hosts`         | List across all directories on this host and its online connected hosts.          |
 | `--background`        | Include background agents and agents in background workspaces.                    |
 | `--label <key=value>` | Filter by exact label match (repeatable).                                         |
 | `--thinking <id>`     | Filter by thinking option ID.                                                     |
 
+JSON includes the daemon’s `requiresAttention`, `attentionReason` and `attentionTimestamp` when available. `pendingRequestIds` lists outstanding requests. With `--all-hosts`, each row includes `serverId` and unavailable hosts are reported on stderr.
+
 ```bash
 paseo ls
+paseo ls --attention --all-hosts --json
 paseo ls -a -g --json
 paseo ls --background --label team=core
-```
-
-:::
-
-:::entry[`paseo inbox` — List agent requests and unread results {#paseo-inbox}]
-See which agents need attention on the selected daemon and its online connected hosts. Reading the inbox leaves requests pending and results unread.
-
-| Flag                       | Description                                                                                                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--state <state>`          | `pending` shows questions, approval requests, and other input requests. `historical` shows finished or failed runs still marked for review. Defaults to both. |
-| `--workspace <name-or-id>` | Match a workspace by exact name or ID.                                                                                                                        |
-| `--server <id-or-label>`   | Match a host by server ID, registration ID, or exact label.                                                                                                   |
-| `--limit <n>`              | Maximum items per page (default 100, maximum 1,000).                                                                                                          |
-| `--cursor <item-id>`       | Continue after the previous page's `pageInfo.nextCursor`. Each call reads current state. Restart without a cursor if the item disappears.                     |
-
-In JSON output, use `serverId` with `agentId` to identify the agent. Check `unavailableHosts` for gaps before treating an empty inbox as complete.
-
-```bash
-paseo inbox --state pending
-paseo inbox --workspace "Release prep" --json
-paseo inbox --server build-box --limit 10
 ```
 
 :::
@@ -541,8 +525,11 @@ Lists, approves, or denies pending tool-permission requests from agents.
 | `paseo permit allow <agent> [req_id]` | Approve a request. `--all` approves all pending requests for `<agent>`; `--input <json>` passes modified tool input parameters.                            |
 | `paseo permit deny <agent> [req_id]`  | Deny a request. `--all` denies all pending requests for `<agent>`; `--message <msg>` provides a denial reason; `--interrupt` stops the agent after denial. |
 
+Use `--all-hosts` to include online connected hosts. Each row includes `serverId` and omits the request description.
+
 ```bash
 paseo permit ls
+paseo permit ls --all-hosts --json
 paseo permit allow abc123 --all
 paseo permit deny abc123 req_456 --message "Do not push directly" --interrupt
 ```

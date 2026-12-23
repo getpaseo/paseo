@@ -26,6 +26,11 @@ import { resolveCliVersion } from "../version.js";
 
 type DaemonClient = DaemonClientCore;
 
+export const cliCapabilities = {
+  [CLIENT_CAPS.projectlessWorkspaces]: true,
+  [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+};
+
 export interface ConnectOptions {
   target: DaemonTarget;
   timeout?: number;
@@ -235,10 +240,7 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     clientType: "cli",
     clientInfo: resolveCliClientInfo(),
     appVersion: resolveCliVersion(),
-    capabilities: {
-      [CLIENT_CAPS.projectlessWorkspaces]: true,
-      [CLIENT_CAPS.workspaceArchiveWarnings]: true,
-    },
+    capabilities: cliCapabilities,
     ...(password ? { password } : {}),
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
     // Owner IPC admits without a key; password-only CLI commands stay stateless instead of

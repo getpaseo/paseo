@@ -70,6 +70,7 @@ describe("CLI startup import boundary", () => {
   it.each([
     ["CLI entrypoint (--version / --help)", "src/index.ts"],
     ["thin agent ls command", "src/commands/agent/ls.ts"],
+    ["thin permit ls command", "src/commands/permit/ls.ts"],
     ["thin host command", "src/commands/host/index.ts"],
     ["thin provider ls command", "src/commands/provider/ls.ts"],
     ["thin workspace ls command", "src/commands/workspace/ls.ts"],

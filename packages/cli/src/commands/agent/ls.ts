@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { connectToDaemon } from "../../utils/client.js";
+import { listAcrossHosts } from "../../utils/list-hosts.js";
 import { fetchAllAgents } from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 import { collectMultiple } from "../../utils/command-options.js";
@@ -16,6 +17,11 @@ export function addLsOptions(cmd: Command): Command {
     .description("List agents. By default excludes archived agents.")
     .option("-a, --all", "Include archived and background agents")
     .option("-g, --global", "List agents across all directories")
+    .option("--attention", "Only agents with pending requests or unread results")
+    .option(
+      "--all-hosts",
+      "List across all directories on this host and its online connected hosts",
+    )
     .option("--background", "Include background agents and agents in background workspaces")
     .option(
       "--label <key=value>",
@@ -29,9 +35,19 @@ export function addLsOptions(cmd: Command): Command {
 /** Agent list item for structured output and table display. */
 export interface AgentListItem extends Pick<
   AgentSnapshotPayload,
-  "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork" | "waitingOn"
+  | "createdAt"
+  | "updatedAt"
+  | "lastUserMessageAt"
+  | "archivedAt"
+  | "backgroundWork"
+  | "waitingOn"
+  | "requiresAttention"
+  | "attentionReason"
+  | "attentionTimestamp"
 > {
   id: string;
+  serverId?: string;
+  pendingRequestIds: string[];
   shortId: string;
   name: string;
   provider: string;
@@ -94,6 +110,10 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
   const model = resolveDisplayModel(agent);
   return {
     id: agent.id,
+    requiresAttention: agent.requiresAttention,
+    attentionReason: agent.attentionReason,
+    attentionTimestamp: agent.attentionTimestamp,
+    pendingRequestIds: agent.pendingPermissions.map((request) => request.id),
     shortId: agent.id.slice(0, 7),
     name: agent.title ?? "-",
     provider: model ? `${agent.provider}/${model}` : agent.provider,
@@ -118,6 +138,8 @@ export type AgentLsResult = ListResult<AgentListItem>;
 export interface AgentLsOptions extends CommandOptions {
   /** -a: Include archived agents */
   all?: boolean;
+  attention?: boolean;
+  allHosts?: boolean;
   /** -g: List agents across all directories */
   global?: boolean;
   /** --background: Include background workspace agents */
@@ -198,6 +220,10 @@ export async function runLsCommand(
   options: AgentLsOptions,
   _command: Command,
 ): Promise<AgentLsResult> {
+  if (options.allHosts) {
+    const fetchOptions = buildAgentLsFetchOptions({ ...options, global: true });
+    return listAcrossHosts(options, (client) => readAgents(client, options, fetchOptions));
+  }
   return listAgents(options);
 }
 
@@ -211,76 +237,102 @@ export async function listAgents(
   const client = await connect({ target: options.daemonTarget });
 
   try {
-    const normalizedThinkingOptionId = options.thinking?.trim();
-    if (options.thinking !== undefined && !normalizedThinkingOptionId) {
-      const error: CommandError = {
-        code: "INVALID_THINKING_OPTION",
-        message: "--thinking cannot be empty",
-      };
-      throw error;
-    }
-
-    let agents = await fetchAllAgents(client, fetchOptions);
-
-    // By default, exclude archived agents. `-a` includes them.
-    if (!options.all) {
-      agents = agents.filter((a) => !a.archivedAt);
-    }
-
-    // If explicit status filter is provided, apply it.
-    if (options.status) {
-      agents = agents.filter((a) => a.status === options.status);
-    }
-
-    // Optional cwd filter.
-    if (options.cwd) {
-      agents = agents.filter((a) => isSameOrDescendantPath(options.cwd!, a.cwd));
-    }
-
-    // Apply label filtering only when explicitly requested.
-    const labelFilters = fetchOptions.filter?.labels;
-    if (labelFilters) {
-      agents = agents.filter((a) => {
-        const agentLabels = a.labels;
-        for (const [key, value] of Object.entries(labelFilters)) {
-          if (agentLabels[key] !== value) {
-            return false;
-          }
-        }
-        return true;
-      });
-    }
-
-    await client.close();
-
-    // Sort agents: running first, then idle, then others; within each group, most recent first
-    const statusOrder = { running: 0, idle: 1 } as Record<string, number>;
-    agents.sort((a, b) => {
-      // Primary sort: by status
-      const aOrder = statusOrder[a.status] ?? 999;
-      const bOrder = statusOrder[b.status] ?? 999;
-      if (aOrder !== bOrder) return aOrder - bOrder;
-
-      // Secondary sort: by creation time (most recent first)
-      const aTime = new Date(a.createdAt).getTime();
-      const bTime = new Date(b.createdAt).getTime();
-      return bTime - aTime;
-    });
-
-    const items = agents.map(toListItem);
-
-    return {
-      type: "list",
-      data: items,
-      schema: options.all || options.background ? agentLsInclusiveSchema : agentLsSchema,
-    };
+    return await readAgents(client, options, fetchOptions);
   } catch (err) {
-    await client.close().catch(() => {});
     const message = err instanceof Error ? err.message : String(err);
     const error: CommandError = {
       code: "LIST_AGENTS_FAILED",
       message: `Failed to list agents: ${message}`,
     };
     throw error;
+  } finally {
+    await client.close();
   }
+}
+
+async function readAgents(
+  client: AgentLsClient,
+  options: AgentLsOptions,
+  fetchOptions: FetchAgentsOptions,
+): Promise<AgentLsResult> {
+  const normalizedThinkingOptionId = options.thinking?.trim();
+  if (options.thinking !== undefined && !normalizedThinkingOptionId) {
+    const error: CommandError = {
+      code: "INVALID_THINKING_OPTION",
+      message: "--thinking cannot be empty",
+    };
+    throw error;
+  }
+
+  let agents = await fetchAllAgents(client, fetchOptions);
+
+  // By default, exclude archived agents. `-a` includes them.
+  if (!options.all) {
+    agents = agents.filter((a) => !a.archivedAt);
+  }
+
+  // If explicit status filter is provided, apply it.
+  if (options.status) {
+    agents = agents.filter((a) => a.status === options.status);
+  }
+
+  // Optional cwd filter.
+  if (options.cwd) {
+    agents = agents.filter((a) => isSameOrDescendantPath(options.cwd!, a.cwd));
+  }
+
+  // Apply label filtering only when explicitly requested.
+  const labelFilters = fetchOptions.filter?.labels;
+  if (labelFilters) {
+    agents = agents.filter((a) => {
+      const agentLabels = a.labels;
+      for (const [key, value] of Object.entries(labelFilters)) {
+        if (agentLabels[key] !== value) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  if (options.attention) {
+    agents = agents.filter(
+      (agent) => agent.requiresAttention || agent.pendingPermissions.length > 0,
+    );
+  }
+
+  // Sort agents: running first, then idle, then others; within each group, most recent first
+  const statusOrder = { running: 0, idle: 1 } as Record<string, number>;
+  agents.sort((a, b) => {
+    // Primary sort: by status
+    const aOrder = statusOrder[a.status] ?? 999;
+    const bOrder = statusOrder[b.status] ?? 999;
+    if (aOrder !== bOrder) return aOrder - bOrder;
+
+    // Secondary sort: by creation time (most recent first)
+    const aTime = new Date(a.createdAt).getTime();
+    const bTime = new Date(b.createdAt).getTime();
+    return bTime - aTime;
+  });
+
+  const items = agents.map(toListItem);
+
+  const schema = options.all || options.background ? agentLsInclusiveSchema : agentLsSchema;
+  return {
+    type: "list",
+    data: items,
+    schema: options.attention
+      ? {
+          ...schema,
+          columns: [
+            ...schema.columns,
+            {
+              header: "ATTENTION",
+              field: (item) =>
+                item.pendingRequestIds.length ? "permission" : (item.attentionReason ?? "-"),
+            },
+          ],
+        }
+      : schema,
+  };
 }

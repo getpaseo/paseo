@@ -638,7 +638,6 @@ Canonical automation uses `paseo project create/ls/rename/delete`, `paseo worksp
 ```bash
 npm run cli -- ls -a -g              # List all agents globally
 npm run cli -- ls -a -g --json       # Same, as JSON
-npm run cli -- inbox --json          # List agents that need attention
 npm run cli -- inspect <id>          # Show detailed agent info
 npm run cli -- logs <id>             # View agent timeline
 npm run cli -- agent open <id>       # Focus an existing agent in Paseo Desktop
