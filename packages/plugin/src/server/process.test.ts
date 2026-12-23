@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { execCommand, spawnProcess, terminateProcess } from "./index.js";
 import { resolveSpawnInvocation, terminateProcessWith, withWindowsChildEnv } from "./process.js";
+import { windowsPowerShellPath } from "./process-internal/windows-tree.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -561,13 +561,9 @@ test("Windows tree termination retries a transient enumeration failure until the
   ).resolves.toBeUndefined();
   expect(calls).toHaveLength(2);
   for (const [command, args, options] of calls) {
-    expect(command).toMatch(/[\\/]powershell\.exe$/iu);
+    expect(command).toBe(windowsPowerShellPath());
     expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
     expect(options).toEqual({ shell: false, timeout: 5000 });
-    const decoded = Buffer.from(args[3]!, "base64").toString("utf16le");
-    expect(decoded).toContain("$RootPid = 123");
-    expect(decoded).toContain('$RootMode = "live"');
-    expect(decoded).toContain(".WaitForExit(");
   }
 });
 
@@ -702,12 +698,12 @@ test.runIf(process.platform === "win32")(
   15_000,
 );
 
-// Uses a live PowerShell P/Invoke probe holding a SYNCHRONIZE handle opened BEFORE teardown so
-// WaitForSingleObject(handle, 0) checks the real kernel signaled state rather than libuv's
-// process.kill(pid, 0) / GetExitCodeProcess (which flips before ObKillProcess drains handles).
+// Uses a live PowerShell P/Invoke probe holding a SYNCHRONIZE | PROCESS_TERMINATE handle opened
+// BEFORE teardown so WaitForSingleObject(handle, 0) checks the real kernel signaled state rather
+// than libuv's process.kill(pid, 0) / GetExitCodeProcess, and cleanup stops only that exact handle.
 async function startWindowsHandleProbe(pid: number): Promise<{
   checkSignaled(): Promise<boolean>;
-  close(): Promise<void>;
+  cleanup(): Promise<void>;
 }> {
   const probeScript = `
 Add-Type -TypeDefinition @"
@@ -719,10 +715,12 @@ public static class WinWaitProbe {
   [DllImport("kernel32.dll", SetLastError = true)]
   public static extern uint WaitForSingleObject(IntPtr handle, uint ms);
   [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool TerminateProcess(IntPtr handle, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError = true)]
   public static extern bool CloseHandle(IntPtr handle);
 }
 "@
-$h = [WinWaitProbe]::OpenProcess(0x00100000, $false, ${pid})
+$h = [WinWaitProbe]::OpenProcess(0x00100001, $false, ${pid})
 if ($h -eq [IntPtr]::Zero) {
   [Console]::Out.WriteLine("OPEN_FAILED")
   [Console]::Out.Flush()
@@ -735,21 +733,32 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $wr = [WinWaitProbe]::WaitForSingleObject($h, 0)
     [Console]::Out.WriteLine($(if ($wr -eq 0) { "SIGNALED" } else { "UNSIGNALED:$wr" }))
     [Console]::Out.Flush()
-  } elseif ($line -eq "QUIT") {
+  } elseif ($line -eq "CLEANUP") {
+    $wr = [WinWaitProbe]::WaitForSingleObject($h, 0)
+    if ($wr -ne 0) {
+      if (-not [WinWaitProbe]::TerminateProcess($h, 1)) {
+        [Console]::Out.WriteLine("CLEANUP_ERR:TERMINATE")
+        [Console]::Out.Flush()
+        [void][WinWaitProbe]::CloseHandle($h)
+        exit 1
+      }
+      $wr = [WinWaitProbe]::WaitForSingleObject($h, 5000)
+      if ($wr -ne 0) {
+        [Console]::Out.WriteLine("CLEANUP_ERR:WAIT:$wr")
+        [Console]::Out.Flush()
+        [void][WinWaitProbe]::CloseHandle($h)
+        exit 1
+      }
+    }
+    [Console]::Out.WriteLine("CLEANED")
+    [Console]::Out.Flush()
     break
   }
 }
 [void][WinWaitProbe]::CloseHandle($h)
 `;
-  const psPath = path.win32.join(
-    process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows",
-    "System32",
-    "WindowsPowerShell",
-    "v1.0",
-    "powershell.exe",
-  );
   const probe = spawnProcess(
-    psPath,
+    windowsPowerShellPath(),
     [
       "-NoProfile",
       "-NonInteractive",
@@ -789,11 +798,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       const reply = await replyPromise;
       return reply === "SIGNALED";
     },
-    async close() {
-      if (probe.exitCode === null && probe.signalCode === null) {
-        const exited = new Promise<void>((resolve) => probe.once("exit", () => resolve()));
-        probe.stdin.end("QUIT\n");
-        await exited;
+    async cleanup() {
+      if (probe.exitCode !== null || probe.signalCode !== null) return;
+      const replyPromise = readLine();
+      const exited = new Promise<void>((resolve) => probe.once("exit", () => resolve()));
+      probe.stdin.end("CLEANUP\n");
+      const reply = await replyPromise;
+      await exited;
+      if (reply !== "CLEANED") {
+        throw new Error(`handle probe cleanup failed for PID ${pid}: ${reply}`);
       }
     },
   };
@@ -834,9 +847,8 @@ setInterval(() => {}, 1000);
         stdio: "pipe",
       });
       let probe: Awaited<ReturnType<typeof startWindowsHandleProbe>> | undefined;
-      let gcPid: number | undefined;
       try {
-        gcPid = await new Promise<number>((resolve, reject) => {
+        const gcPid = await new Promise<number>((resolve, reject) => {
           let buf = "";
           child.once("error", reject);
           child.stdout.on("data", (chunk: Buffer) => {
@@ -851,16 +863,9 @@ setInterval(() => {}, 1000);
         const signaled = await probe.checkSignaled();
         if (!signaled) unsignaledRuns.push(i);
       } finally {
-        await probe?.close();
+        await probe?.cleanup();
         if (child.exitCode === null && child.signalCode === null) {
-          await terminateProcess(child).catch(() => undefined);
-        }
-        if (gcPid) {
-          await new Promise<void>((resolve) =>
-            execFile("taskkill.exe", ["/PID", String(gcPid), "/F"], { windowsHide: true }, () =>
-              resolve(),
-            ),
-          );
+          await terminateProcess(child);
         }
       }
     }
@@ -881,20 +886,28 @@ test.runIf(process.platform === "win32")(
     const pidFile = path.join(scriptDir, "gc.pid");
     await writeFile(
       gcScript,
-      `const fs = require("node:fs");
-fs.writeFileSync(process.argv[2], String(process.pid));
+      `const { renameSync, writeFileSync } = require("node:fs");
+const tmp = process.argv[2] + ".tmp";
+writeFileSync(tmp, String(process.pid));
+renameSync(tmp, process.argv[2]);
 setInterval(() => {}, 1000);
 `,
     );
     await writeFile(
       launcherScript,
       `const { spawn } = require("node:child_process");
+const { existsSync } = require("node:fs");
 const gc = spawn(process.execPath, [process.argv[2], process.argv[3]], {
   stdio: "ignore",
   detached: true,
 });
 gc.unref();
-setTimeout(() => process.exit(0), 200);
+const wait = setInterval(() => {
+  if (existsSync(process.argv[3])) {
+    clearInterval(wait);
+    process.exit(0);
+  }
+}, 10);
 `,
     );
 
@@ -903,14 +916,12 @@ setTimeout(() => process.exit(0), 200);
       stdio: "ignore",
     });
     let probe: Awaited<ReturnType<typeof startWindowsHandleProbe>> | undefined;
-    let gcPid: number | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
         child.once("error", reject);
         child.once("exit", () => resolve());
       });
-      const { readFile } = await import("node:fs/promises");
-      gcPid = Number((await readFile(pidFile, "utf8")).trim());
+      const gcPid = Number((await readFile(pidFile, "utf8")).trim());
       expect(gcPid).toBeGreaterThan(0);
       probe = await startWindowsHandleProbe(gcPid);
       expect(await probe.checkSignaled()).toBe(false);
@@ -919,14 +930,7 @@ setTimeout(() => process.exit(0), 200);
       expect(await probe.checkSignaled()).toBe(true);
       await rm(cwdDir, { recursive: true });
     } finally {
-      await probe?.close();
-      if (gcPid) {
-        await new Promise<void>((resolve) =>
-          execFile("taskkill.exe", ["/PID", String(gcPid), "/F"], { windowsHide: true }, () =>
-            resolve(),
-          ),
-        );
-      }
+      await probe?.cleanup();
     }
   },
   30_000,

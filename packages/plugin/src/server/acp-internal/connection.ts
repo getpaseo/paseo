@@ -1626,8 +1626,8 @@ class AcpRuntime {
     this.settlePendingWork();
     await this.closeConnector(options);
     const child = this.child;
-    if (!child || this.processFailed) return;
-    if (child.exitCode !== null || child.signalCode !== null) {
+    if (!child) return;
+    if (this.processFailed || child.exitCode !== null || child.signalCode !== null) {
       await terminateProcess(child, "SIGTERM");
       destroyChildStreams(child);
       return;
