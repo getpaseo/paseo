@@ -11,6 +11,7 @@ import {
   computeGithubNextInterval,
   createGitHubService,
   parseStatusCheckRollup,
+  probeGitHubHost,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
   type CurrentPullRequestStatus,
@@ -18,6 +19,7 @@ import {
 } from "./github-service.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { CheckoutPrStatusResponseSchema } from "@getpaseo/protocol/messages";
+import type { ChangeRequestSnapshot } from "./change-request-source.js";
 
 const EXPECTED_GITHUB_FAST_POLL_MS = 20_000;
 const EXPECTED_GITHUB_SLOW_POLL_MS = 120_000;
@@ -111,6 +113,7 @@ function createDeferredRunner(): TestRunner {
 interface FakeGitHubCliFixture {
   cwd: string;
   logPath: string;
+  createRepository: (remoteUrl: string) => string;
   dispose: () => void;
 }
 
@@ -118,6 +121,8 @@ function createFakeGitHubCliFixture(input: {
   remoteUrl: string;
   authStatusSucceeds?: boolean;
   authStatusMode?: "success" | "unauthenticated" | "transient-once";
+  hostLogin?: "yes" | "no" | "unsupported";
+  sshHostname?: string;
 }): FakeGitHubCliFixture {
   const previousPath = process.env.PATH;
   const previousLog = process.env.GH_TEST_LOG;
@@ -139,10 +144,25 @@ function createFakeGitHubCliFixture(input: {
     `#!/bin/sh
 AUTH_STATUS_MODE=${JSON.stringify(authStatusMode)}
 AUTH_STATUS_STATE=${JSON.stringify(authStatusStatePath)}
+HOST_LOGIN=${JSON.stringify(input.hostLogin ?? "yes")}
 printf '%s|%s\\n' "$*" "\${GH_HOST:-}" >> "$GH_TEST_LOG"
 if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  case "$HOST_LOGIN" in
+    yes)
+      echo "gho_test"
+      exit 0
+      ;;
+    unsupported)
+      echo "unknown flag: --hostname" >&2
+      exit 1
+      ;;
+  esac
+  echo "no oauth token found for $4" >&2
+  exit 1
 fi
 if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
@@ -179,11 +199,27 @@ exit 1
 `,
   );
   chmodSync(ghPath, 0o755);
+  if (input.sshHostname) {
+    const sshPath = join(binDir, "ssh");
+    writeFileSync(
+      sshPath,
+      `#!/bin/sh\nprintf 'hostname %s\\n' ${JSON.stringify(input.sshHostname)}\n`,
+    );
+    chmodSync(sshPath, 0o755);
+  }
   process.env.PATH = [binDir, previousPath].filter(Boolean).join(delimiter);
   process.env.GH_TEST_LOG = logPath;
   return {
     cwd: repoDir,
     logPath,
+    createRepository: (remoteUrl) => {
+      const cwd = mkdtempSync(join(tempDir, "repo-"));
+      execFileSync("git", ["init", cwd], { stdio: "pipe" });
+      execFileSync("git", ["-C", cwd, "remote", "add", "origin", remoteUrl], {
+        stdio: "pipe",
+      });
+      return cwd;
+    },
     dispose: () => {
       if (previousPath === undefined) {
         delete process.env.PATH;
@@ -867,6 +903,28 @@ describe("ForgeService", () => {
     ).rejects.toThrow();
   });
 
+  it.each([
+    ["a same-repository head", { isCrossRepository: false }, { trusted: true }],
+    [
+      "a deleted fork",
+      { isCrossRepository: true, headRepositoryOwner: null, headRepository: null },
+      { trusted: false, headRepository: "unknown repository" },
+    ],
+  ])("declares head trust for %s", async (_name, pullRequest, headTrust) => {
+    const response = JSON.parse(pullRequestCheckoutTargetJson());
+    Object.assign(response.data.repository.pullRequest, pullRequest);
+    const runner = createRunner([repoViewJson(), JSON.stringify(response)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 526 });
+
+    expect(target.headTrust).toEqual(headTrust);
+  });
+
   it("loads pull request checkout target details through GraphQL", async () => {
     const runner = createRunner([repoViewJson(), pullRequestCheckoutTargetJson()]);
     const service = createGitHubService({
@@ -890,6 +948,7 @@ describe("ForgeService", () => {
       headRepositoryUrl: "https://github.com/therainisme/paseo",
       isCrossRepository: true,
       headRefKind: "branch",
+      headTrust: { trusted: false, headRepository: "therainisme/paseo" },
     });
 
     expect(runner.calls).toHaveLength(2);
@@ -1314,6 +1373,455 @@ describe("ForgeService", () => {
     subscriptionA?.unsubscribe();
     subscriptionB?.unsubscribe();
     service.dispose?.();
+  });
+
+  it.skipIf(isPlatform("win32")).each([
+    {
+      transport: "HTTPS",
+      remoteA: "https://code.acme.internal/acme/widgets.git",
+      remoteB: "https://code.acme.internal/acme/gadgets.git",
+      sshHostname: undefined,
+    },
+    {
+      transport: "SSH alias",
+      remoteA: "git@paseo-enterprise-batch-alias:acme/widgets.git",
+      remoteB: "ssh://git@paseo-enterprise-batch-alias/acme/gadgets.git",
+      sshHostname: "code.acme.internal",
+    },
+  ])(
+    "batches multiple $transport Enterprise targets with default repository resolvers",
+    async ({ remoteA, remoteB, sshHostname }) => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: remoteA,
+        authStatusSucceeds: true,
+        sshHostname,
+      });
+      const cwdB = fixture.createRepository(remoteB);
+      const runner = createScriptedRunner([
+        "", // Shared host authentication
+        batchPollStatusJson({
+          t0: batchPollRepositoryJson([
+            batchPollPrNodeJson({
+              number: 41,
+              url: "https://code.acme.internal/acme/widgets/pull/41",
+              headRefOid: "oid-a",
+            }),
+          ]),
+          t1: batchPollRepositoryJson([
+            batchPollPrNodeJson({
+              number: 52,
+              url: "https://code.acme.internal/acme/gadgets/pull/52",
+              headRefName: "feat-b",
+              headRefOid: "oid-b",
+            }),
+          ]),
+        }),
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([]),
+          t1: batchPollChecksAliasJson([]),
+        }),
+      ]);
+      const service = createGitHubService({
+        runner: async (args, options) => {
+          if (args[1] !== "set-default") return runner.runner(args, options);
+          const repository = options.cwd === fixture.cwd ? "acme/widgets" : "acme/gadgets";
+          return { stdout: repository, stderr: "" };
+        },
+        resolveGhPath: async () => "/usr/bin/gh",
+      });
+      const statusesA: Array<CurrentPullRequestStatus | null> = [];
+      const statusesB: Array<CurrentPullRequestStatus | null> = [];
+      try {
+        // Resolve both origins and verify their hosts before starting the poll clock.
+        for (const cwd of [fixture.cwd, cwdB]) {
+          await expect(service.isAuthenticated({ cwd })).resolves.toBe(true);
+        }
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: fixture.cwd,
+          headRef: "feat-a",
+          headSha: "oid-a",
+          onStatus: (status) => statusesA.push(status),
+        });
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: cwdB,
+          headRef: "feat-b",
+          headSha: "oid-b",
+          onStatus: (status) => statusesB.push(status),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() => {
+          expect(statusesA).toHaveLength(1);
+          expect(statusesB).toHaveLength(1);
+        });
+
+        const batchCalls = runner.calls.filter((call) => call.args[1] === "graphql");
+        expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(0);
+        expect(batchCalls).toHaveLength(2);
+        expect(batchCalls[0]?.args[3]).toContain('repository(owner: "acme", name: "widgets")');
+        expect(batchCalls[0]?.args[3]).toContain('repository(owner: "acme", name: "gadgets")');
+        expect(batchCalls[1]?.args[3]).toContain("pullRequest(number: 41)");
+        expect(batchCalls[1]?.args[3]).toContain("pullRequest(number: 52)");
+        for (const call of batchCalls) {
+          expect(call.envOverlay?.GH_HOST).toBe("code.acme.internal");
+        }
+        expect(statusesA).toEqual([expect.objectContaining({ number: 41 })]);
+        expect(statusesB).toEqual([expect.objectContaining({ number: 52 })]);
+        expect(readFakeGitHubCliLog(fixture.logPath)).toContain(
+          "api --hostname code.acme.internal --silent user|",
+        );
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+    15_000,
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "rejects unauthenticated Enterprise reads before any API call",
+    async () => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://enterprise.example/acme/repo.git",
+        authStatusSucceeds: false,
+      });
+      const runner = createRunner([]);
+      const service = createGitHubService({ runner: runner.runner });
+      try {
+        await expect(
+          service.getCurrentPullRequestStatus({ cwd: fixture.cwd, headRef: "feature" }),
+        ).rejects.toBeInstanceOf(GitHubAuthenticationError);
+        expect(runner.calls).toEqual([]);
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+  );
+
+  it("isolates discovery and checks batches by explicit cloud and Enterprise host", async () => {
+    const repositories = [
+      { cwd: "/ws-cloud", host: null, name: "cloud-widgets", number: 41 },
+      { cwd: "/ws-a", host: "code.a.internal", name: "a-widgets", number: 52 },
+      { cwd: "/ws-b", host: "code.b.internal", name: "b-widgets", number: 63 },
+    ];
+    const calls: RunnerCall[] = [];
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async (cwd) => repositories.find((repo) => repo.cwd === cwd)?.host ?? null,
+      resolveRepoSlug: async (cwd) => {
+        const repository = repositories.find((repo) => repo.cwd === cwd);
+        return repository ? `acme/${repository.name}` : null;
+      },
+      now: () => 0,
+      runner: async (args, options) => {
+        calls.push({ args, cwd: options.cwd, envOverlay: options.envOverlay });
+        const repository = repositories.find((repo) => repo.cwd === options.cwd);
+        if (!repository) {
+          throw new Error(`Unexpected batch cwd: ${options.cwd}`);
+        }
+        if (args[3]?.includes("pullRequest(number:")) {
+          return { stdout: batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }), stderr: "" };
+        }
+        const host = repository.host ?? "github.com";
+        return {
+          stdout: batchPollStatusJson({
+            t0: batchPollRepositoryJson([
+              batchPollPrNodeJson({
+                number: repository.number,
+                url: `https://${host}/acme/${repository.name}/pull/${repository.number}`,
+              }),
+            ]),
+          }),
+          stderr: "",
+        };
+      },
+    });
+    try {
+      for (const repository of repositories) {
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: repository.cwd,
+          headRef: "feat-a",
+          headSha: "oid-42",
+          onStatus: (status) => statuses.push(status),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(statuses).toHaveLength(3));
+
+      expect(currentPullRequestStatusCalls(calls)).toHaveLength(0);
+      expect(calls).toHaveLength(6);
+      expect(statuses).toHaveLength(3);
+      for (const repository of repositories) {
+        const host = repository.host ?? "github.com";
+        const hostCalls = calls.filter((call) => call.cwd === repository.cwd);
+        expect(hostCalls).toHaveLength(2);
+        for (const call of hostCalls) {
+          expect(call.envOverlay?.GH_HOST).toBe(host);
+          for (const other of repositories.filter((repo) => repo !== repository)) {
+            expect(call.args[3]).not.toContain(`name: "${other.name}"`);
+          }
+        }
+        expect(hostCalls[0]?.args[3]).toContain(
+          `repository(owner: "acme", name: "${repository.name}")`,
+        );
+        expect(hostCalls[1]?.args[3]).toContain(`pullRequest(number: ${repository.number})`);
+        expect(statuses).toContainEqual(
+          expect.objectContaining({
+            number: repository.number,
+            url: `https://${host}/acme/${repository.name}/pull/${repository.number}`,
+          }),
+        );
+      }
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it.skipIf(isPlatform("win32")).each([
+    { initial: "timeout", ticks: [120000], expected: [77, 42], selected: "" },
+    { initial: "origin", ticks: [120000], expected: [42, 77], selected: "other/widgets" },
+    {
+      initial: "pending",
+      ticks: [20000, 40000, 60000],
+      expected: [42, 42, 42, 77],
+      selected: "other/widgets",
+    },
+  ])(
+    "rechecks the Enterprise default after $initial",
+    async ({ initial, ticks, expected, selected }) => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://code.acme.internal/acme/widgets.git",
+        authStatusSucceeds: true,
+      });
+      let lookups = 0;
+      let now = 0;
+      const service = createGitHubService({
+        resolveGhPath: async () => "/usr/bin/gh",
+        now: () => now,
+        runner: async (args) => {
+          if (args[1] === "set-default") {
+            lookups++;
+            if (lookups === 1 && initial === "timeout")
+              throw new GitHubCommandError({
+                args,
+                cwd: fixture.cwd,
+                exitCode: null,
+                stderr: "timed out",
+              });
+            return { stdout: lookups === 1 ? "" : selected, stderr: "" };
+          }
+          let stdout = "";
+          if (args[1] === "view")
+            stdout = currentPullRequestJson({
+              headRefName: "feat-a",
+              headRefOid: "oid-42",
+              number: 77,
+            });
+          if (args[1] === "graphql") {
+            const query = args[3] ?? "";
+            if (query.includes("PaseoBatchPullRequestStatus")) {
+              stdout = batchPollStatusJson({
+                t0: batchPollRepositoryJson([batchPollPrNodeJson()]),
+              });
+            } else if (query.includes("t0:")) {
+              stdout = batchPollStatusJson({
+                t0: batchPollChecksAliasJson(
+                  initial === "pending"
+                    ? [{ __typename: "StatusContext", context: "ci", state: "PENDING" }]
+                    : [],
+                ),
+              });
+            } else {
+              stdout = currentPullRequestGithubFactsJson();
+            }
+          }
+          return { stdout, stderr: "" };
+        },
+      });
+      const statuses: Array<CurrentPullRequestStatus | null> = [];
+      try {
+        await service.isAuthenticated({ cwd: fixture.cwd });
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: fixture.cwd,
+          headRef: "feat-a",
+          headSha: "oid-42",
+          onStatus: (status) => statuses.push(status),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        for (const tick of ticks) {
+          const elapsed = tick - now;
+          now = tick;
+          await vi.advanceTimersByTimeAsync(elapsed);
+        }
+        expect(lookups).toBe(2);
+        expect(statuses.map((status) => status?.number)).toEqual(expected);
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+  );
+
+  it("retries discovery without merge queue fields on older Enterprise servers", async () => {
+    const runner = createScriptedRunner([
+      {
+        error: new GitHubCommandError({
+          args: ["api", "graphql"],
+          cwd: "/ws",
+          exitCode: 1,
+          stderr: "GraphQL: Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+        }),
+      },
+      batchPollStatusJson({ t0: batchPollRepositoryJson([batchPollPrNodeJson()]) }),
+      batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => "code.a.internal",
+      resolveRepoSlug: async () => "acme/widgets",
+    });
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+    try {
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statuses.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runner.calls[0]?.args[3]).toContain("isMergeQueueEnabled");
+      expect(runner.calls[1]?.args[3]).not.toMatch(/isMergeQueueEnabled|isInMergeQueue/);
+      expect(statuses[0]?.number).toBe(42);
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it("refreshes terminal checks after a rerun on an unchanged Enterprise head", async () => {
+    let now = 0;
+    const discovery = batchPollStatusJson({ t0: batchPollRepositoryJson([batchPollPrNodeJson()]) });
+    const checks = (state: string) =>
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([{ __typename: "StatusContext", context: "ci", state }]),
+      });
+    const runner = createScriptedRunner([
+      discovery,
+      checks("FAILURE"),
+      discovery,
+      checks("SUCCESS"),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => "code.a.internal",
+      resolveRepoSlug: async () => "acme/widgets",
+      now: () => now,
+    });
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+    try {
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statuses.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statuses[0]?.checksStatus).toBe("failure");
+      now = 10 * 60_000;
+      await vi.advanceTimersByTimeAsync(EXPECTED_GITHUB_SLOW_POLL_MS);
+      expect(statuses[1]?.checksStatus).toBe("success");
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it("keeps frozen checks separate for identical PR identities on different Enterprise hosts", async () => {
+    let now = 0;
+    const discoveryA = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({ url: "https://code.a.internal/acme/widgets/pull/42" }),
+      ]),
+    });
+    const discoveryB = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({ url: "https://code.b.internal/acme/widgets/pull/42" }),
+      ]),
+    });
+    const runner = createScriptedRunner([
+      discoveryA,
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([
+          { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+        ]),
+      }),
+      discoveryB,
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([
+          { __typename: "StatusContext", context: "ci", state: "FAILURE" },
+        ]),
+      }),
+      discoveryA,
+      discoveryB,
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async (cwd) => (cwd === "/ws-a" ? "code.a.internal" : "code.b.internal"),
+      resolveRepoSlug: async () => "acme/widgets",
+      now: () => now,
+    });
+    const statusesA: Array<CurrentPullRequestStatus | null> = [];
+    const statusesB: Array<CurrentPullRequestStatus | null> = [];
+    try {
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-a",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statusesA.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(statusesA).toHaveLength(1));
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-b",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statusesB.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(statusesB).toHaveLength(1));
+
+      expect(runner.calls).toHaveLength(4);
+      expect(runner.calls[3]?.envOverlay?.GH_HOST).toBe("code.b.internal");
+      expect(statusesA).toEqual([expect.objectContaining({ checksStatus: "success" })]);
+      expect(statusesB).toEqual([expect.objectContaining({ checksStatus: "failure" })]);
+
+      now = EXPECTED_GITHUB_SLOW_POLL_MS;
+      await vi.advanceTimersByTimeAsync(EXPECTED_GITHUB_SLOW_POLL_MS);
+      await vi.waitFor(() => expect([...statusesA, ...statusesB]).toHaveLength(4));
+
+      expect(runner.calls).toHaveLength(6);
+      expect(runner.calls[4]?.args[3]).not.toContain("pullRequest(number:");
+      expect(runner.calls[5]?.args[3]).not.toContain("pullRequest(number:");
+      expect(statusesA).toEqual([
+        expect.objectContaining({ checksStatus: "success" }),
+        expect.objectContaining({ checksStatus: "success" }),
+      ]);
+      expect(statusesB).toEqual([
+        expect.objectContaining({ checksStatus: "failure" }),
+        expect.objectContaining({ checksStatus: "failure" }),
+      ]);
+    } finally {
+      service.dispose?.();
+    }
   });
 
   it("batches the first PR status poll after repository identity resolves", async () => {
@@ -5113,6 +5621,44 @@ describe("ForgeService", () => {
     },
   );
 
+  it.skipIf(isPlatform("win32")).each([
+    { path: "group/acme/repo", selected: null },
+    { path: "acme/repo", selected: "other/repo" },
+  ])(
+    "uses individual polling for $path with selected repository $selected",
+    async ({ path, selected }) => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: `https://code.acme.internal/${path}.git`,
+        authStatusSucceeds: true,
+      });
+      const runner = createScriptedRunner([
+        "",
+        ...(selected ? [selected] : []),
+        { error: noPullRequestError() },
+        "[]",
+      ]);
+      const service = createGitHubService({
+        runner: runner.runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+      });
+      try {
+        await expect(service.isAuthenticated({ cwd: fixture.cwd })).resolves.toBe(true);
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        service.retainCurrentPullRequestStatusPoll?.({ cwd: fixture.cwd, headRef: "feature" });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() =>
+          expect(currentPullRequestStatusCalls(runner.calls).length).toBeGreaterThan(0),
+        );
+        expect(runner.calls.some((call) => call.args[1] === "graphql")).toBe(false);
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+  );
+
   it.skipIf(isPlatform("win32"))(
     "retries GitHub Enterprise host probing after a transient auth-status failure",
     async () => {
@@ -5183,8 +5729,46 @@ describe("ForgeService", () => {
         const log = readFakeGitHubCliLog(fixture.logPath);
         // Only the host probe ran. No repository command reached GitHub.
         expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "auth token --hostname github.acme.internal|",
           "api --hostname github.acme.internal --silent user|",
         ]);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "does not treat a host without a gh login as GitHub Enterprise",
+    async () => {
+      vi.useRealTimers();
+      // Some self-hosted servers answer 200 to any path, including an anonymous /api/v3/user.
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://git.example.test/team/demo.git",
+        authStatusSucceeds: true,
+        hostLogin: "no",
+      });
+      try {
+        await expect(probeGitHubHost("git.example.test")).resolves.toBe(false);
+        const log = readFakeGitHubCliLog(fixture.logPath);
+        expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "keeps probing GitHub Enterprise with a gh that has no auth token command",
+    async () => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://github.acme.internal/acme/repo.git",
+        authStatusSucceeds: true,
+        hostLogin: "unsupported",
+      });
+      try {
+        await expect(probeGitHubHost("github.acme.internal")).resolves.toBe(true);
       } finally {
         fixture.dispose();
       }
@@ -5334,7 +5918,11 @@ describe("exact GitHub pull request observations", () => {
         comments: { ...empty, pageInfo: { hasNextPage: true, endCursor: "page-2" } },
       },
     };
-    const comment = { id: "101", url: "https://github.com/owner/repo/pull/2#issuecomment-101" };
+    const comment = commentNode({
+      id: "101",
+      url: "https://github.com/owner/repo/pull/2#issuecomment-101",
+      createdAt: "2026-11-27T09:00:00Z",
+    });
     const runner = createRunner([
       JSON.stringify({ data: { rateLimit, request0: { pullRequest: pr }, request1: paged } }),
       JSON.stringify({ data: { rateLimit, request0: { pullRequest: null } } }),
@@ -5380,58 +5968,161 @@ describe("exact GitHub pull request observations", () => {
 
       await vi.advanceTimersByTimeAsync(20_000);
       expect(received).toHaveLength(3);
-      expect(received[2]).toMatchObject({ activity: [{ ...comment, kind: "comment" }] });
+      expect(received[2]).toMatchObject({
+        activity: [
+          {
+            id: comment.id,
+            url: comment.url,
+            updatedAt: comment.createdAt,
+            kind: "comment",
+          },
+        ],
+      });
       expect(errors).toHaveLength(1);
     } finally {
       service.dispose?.();
       vi.useRealTimers();
     }
   });
+  const emptyConnection = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
 
-  async function observePullRequest(fields: Record<string, unknown>) {
-    vi.useFakeTimers();
-    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
-    const runner = createRunner([
-      JSON.stringify({
-        data: {
-          rateLimit: {
-            limit: 5000,
-            remaining: 4900,
-            resetAt: new Date(Date.now() + 100_000).toISOString(),
+  interface CommentNodeInput {
+    id: string;
+    url: string;
+    createdAt: string;
+    updatedAt?: string;
+    lastEditedAt?: string | null;
+  }
+
+  function commentNode(input: CommentNodeInput) {
+    return {
+      id: input.id,
+      url: input.url,
+      createdAt: input.createdAt,
+      updatedAt: input.updatedAt ?? input.createdAt,
+      lastEditedAt: input.lastEditedAt ?? null,
+    };
+  }
+
+  function pullRequestEnvelope(pullRequestFields: Record<string, unknown>) {
+    return JSON.stringify({
+      data: {
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
+        },
+        request0: {
+          pullRequest: {
+            state: "OPEN",
+            headRefOid: "abc",
+            reviewDecision: null,
+            statusCheckRollup: null,
+            comments: emptyConnection,
+            reviews: emptyConnection,
+            reviewThreads: emptyConnection,
+            timelineItems: { nodes: [] },
+            ...pullRequestFields,
           },
-          request0: {
-            pullRequest: {
-              state: "OPEN",
-              headRefOid: "abc",
-              reviewDecision: null,
-              statusCheckRollup: null,
-              comments: empty,
-              reviews: empty,
-              reviewThreads: empty,
-              timelineItems: { nodes: [] },
-              ...fields,
+        },
+      },
+    });
+  }
+
+  interface CommentsPageInput {
+    nodes: unknown[];
+    hasNextPage?: boolean;
+    endCursor?: string | null;
+  }
+
+  function commentsPageEnvelope(input: CommentsPageInput) {
+    return JSON.stringify({
+      data: {
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
+        },
+        request0: {
+          pullRequest: {
+            comments: {
+              nodes: input.nodes,
+              pageInfo: {
+                hasNextPage: input.hasNextPage ?? false,
+                endCursor: input.endCursor ?? null,
+              },
             },
           },
         },
-      }),
-    ]);
+      },
+    });
+  }
+
+  interface ObservationContext {
+    runner: ReturnType<typeof createRunner>;
+    snapshots: ChangeRequestSnapshot[];
+    errors: unknown[];
+  }
+
+  interface ObservationInput<T> {
+    responses: string[];
+    url?: string;
+    knownActivityRevisions?: () => Record<string, string> | undefined;
+    run: (ctx: ObservationContext) => Promise<T>;
+  }
+
+  async function runExactObservation<T>(input: ObservationInput<T>): Promise<T> {
+    vi.useFakeTimers();
+    const runner = createRunner(input.responses);
     const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
-    const snapshots: unknown[] = [];
+    const snapshots: ChangeRequestSnapshot[] = [];
+    const errors: unknown[] = [];
     try {
-      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+      service.changeRequests.observe(input.url ?? "https://github.com/acme/widgets/pull/41", {
+        knownActivityRevisions: input.knownActivityRevisions,
         async snapshot(value) {
           snapshots.push(value);
         },
         error(error) {
-          throw error;
+          errors.push(error);
         },
       });
-      await vi.advanceTimersByTimeAsync(25);
-      return snapshots;
+      return await input.run({ runner, snapshots, errors });
     } finally {
       service.dispose?.();
       vi.useRealTimers();
     }
+  }
+
+  function expectCommentsConnectionQuery(
+    graphql: string | undefined,
+    expectedFields: readonly string[],
+  ) {
+    const match = graphql?.match(/comments\(([^)]*)\)\s*\{[\s\S]*?nodes\s*\{([^}]*)\}/);
+    if (!match?.[1] || !match[2]) {
+      throw new Error(`Expected comments connection selection in GraphQL query: ${graphql ?? ""}`);
+    }
+    const orderByMatch = match[1].match(/orderBy\s*:\s*\{([^}]*)\}/);
+    if (!orderByMatch?.[1]) {
+      throw new Error(`Expected orderBy argument on comments connection: ${match[1]}`);
+    }
+    expect(orderByMatch[1]).toMatch(/\bfield\s*:\s*UPDATED_AT\b/);
+    expect(orderByMatch[1]).toMatch(/\bdirection\s*:\s*ASC\b/);
+    const selectedFields = new Set(match[2].trim().split(/\s+/));
+    for (const field of expectedFields) {
+      expect(selectedFields).toContain(field);
+    }
+  }
+
+  function observePullRequest(fields: Record<string, unknown>) {
+    return runExactObservation({
+      responses: [pullRequestEnvelope(fields)],
+      async run({ snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        return snapshots;
+      },
+    });
   }
 
   function observeChecks(rollup: { state: string; contexts: unknown[] }) {
@@ -5522,109 +6213,480 @@ describe("exact GitHub pull request observations", () => {
       }),
     ]);
   });
+
+  it("reads edits in update order and stops paging after the committed revision", async () => {
+    const url = "https://github.com/owner/repo/pull/42";
+    const edited = commentNode({
+      id: "edited",
+      url,
+      createdAt: "2026-11-27T09:00:00Z",
+      updatedAt: "2026-11-27T12:00:00Z",
+      lastEditedAt: "2026-11-27T12:00:00Z",
+    });
+    const known = commentNode({ id: "known", url, createdAt: "2026-11-27T11:00:00Z" });
+    const older = commentNode({ id: "older", url, createdAt: "2026-11-27T10:00:00Z" });
+
+    await runExactObservation({
+      url,
+      responses: [
+        pullRequestEnvelope({
+          comments: {
+            nodes: [older, known, edited],
+            pageInfo: { hasNextPage: true, endCursor: "older-comments" },
+          },
+        }),
+      ],
+      knownActivityRevisions: () => ({
+        edited: "2026-11-27T09:00:00Z",
+        known: known.updatedAt,
+        older: older.updatedAt,
+      }),
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        expect(snapshots[0]).toMatchObject({
+          activity: expect.arrayContaining([
+            {
+              id: edited.id,
+              url,
+              updatedAt: "2026-11-27T12:00:00Z",
+              kind: "comment",
+            },
+          ]),
+        });
+        expect(runner.calls).toHaveLength(1);
+        expectCommentsConnectionQuery(runner.calls[0]?.args.at(-1), [
+          "id",
+          "url",
+          "createdAt",
+          "updatedAt",
+          "lastEditedAt",
+        ]);
+      },
+    });
+  });
+
+  it("observes revisions of known comments on older pages and edited review activity", async () => {
+    const address = "https://github.com/owner/repo/pull/42";
+    const submittedAt = "2026-11-27T09:00:00Z";
+    const revisions: Record<string, string> = {
+      evenOlder: "2026-11-27T07:00:00Z",
+      oldest: "2026-11-27T08:00:00Z",
+      old: "2026-11-27T09:00:00Z",
+      recent: "2026-11-27T10:00:00Z",
+      review: submittedAt,
+      inline: submittedAt,
+    };
+    const recentPage1 = commentNode({
+      id: "recent",
+      url: `${address}#issuecomment-4`,
+      createdAt: "2026-11-27T10:00:00Z",
+      updatedAt: "2026-11-27T12:00:00Z",
+      lastEditedAt: "2026-11-27T12:00:00Z",
+    });
+    const evenOlder = commentNode({
+      id: "evenOlder",
+      url: `${address}#issuecomment-1`,
+      createdAt: "2026-11-27T07:00:00Z",
+    });
+    const oldest = commentNode({
+      id: "oldest",
+      url: `${address}#issuecomment-2`,
+      createdAt: "2026-11-27T08:00:00Z",
+    });
+    const oldEdited = commentNode({
+      id: "old",
+      url: `${address}#issuecomment-3`,
+      createdAt: "2026-11-27T09:00:00Z",
+      updatedAt: "2026-11-27T11:00:00Z",
+      lastEditedAt: "2026-11-27T11:00:00Z",
+    });
+
+    const responses: string[] = [
+      // Poll 1: recent is uncommitted on page 1, forcing page 2 where old was edited before stopping at oldest.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
+        },
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              lastEditedAt: null,
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    lastEditedAt: null,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+      commentsPageEnvelope({
+        nodes: [evenOlder, oldest, oldEdited],
+        hasNextPage: true,
+        endCursor: "page-3",
+      }),
+      // Poll 2: GitHub bumps publication updatedAt (no lastEditedAt); reviews/inline keep submittedAt.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [oldEdited, recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
+        },
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              updatedAt: "2026-11-27T09:00:01Z",
+              lastEditedAt: null,
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    updatedAt: "2026-11-27T09:00:01Z",
+                    lastEditedAt: null,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+      // Poll 3: real edit sets lastEditedAt on review and inline comment.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [oldEdited, recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
+        },
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              lastEditedAt: "2026-11-27T13:00:00Z",
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    lastEditedAt: "2026-11-27T13:00:00Z",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    ];
+
+    await runExactObservation({
+      url: address,
+      responses,
+      knownActivityRevisions: () => revisions,
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        expect(runner.calls).toHaveLength(2);
+        expect(snapshots[0]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "old",
+              url: oldEdited.url,
+              updatedAt: "2026-11-27T11:00:00Z",
+              kind: "comment",
+            },
+            {
+              id: "recent",
+              url: recentPage1.url,
+              updatedAt: "2026-11-27T12:00:00Z",
+              kind: "comment",
+            },
+          ]),
+        );
+
+        revisions.old = "2026-11-27T11:00:00Z";
+        revisions.recent = "2026-11-27T12:00:00Z";
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(runner.calls).toHaveLength(3);
+        expect(snapshots[1]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              updatedAt: submittedAt,
+              kind: "review",
+            },
+            {
+              id: "inline",
+              url: `${address}#discussion_r1`,
+              updatedAt: submittedAt,
+              kind: "inline comment",
+            },
+          ]),
+        );
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(snapshots[2]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              updatedAt: "2026-11-27T13:00:00Z",
+              kind: "review",
+            },
+            {
+              id: "inline",
+              url: `${address}#discussion_r1`,
+              updatedAt: "2026-11-27T13:00:00Z",
+              kind: "inline comment",
+            },
+          ]),
+        );
+      },
+    });
+  });
+
+  it("ignores non-edit updatedAt bumps on PR conversation comments until lastEditedAt advances", async () => {
+    const address = "https://github.com/owner/repo/pull/42";
+    const createdAt = "2026-11-27T09:00:00Z";
+    const polls: ReadonlyArray<readonly [string, string | null]> = [
+      [createdAt, null],
+      ["2026-11-27T09:30:00Z", null],
+      ["2026-11-27T11:00:00Z", "2026-11-27T11:00:00Z"],
+    ];
+    const responses = polls.map(([updatedAt, lastEditedAt]) =>
+      pullRequestEnvelope({
+        comments: {
+          ...emptyConnection,
+          nodes: [
+            commentNode({
+              id: "comment-1",
+              url: `${address}#issuecomment-1`,
+              createdAt,
+              updatedAt,
+              lastEditedAt,
+            }),
+          ],
+        },
+      }),
+    );
+
+    await runExactObservation({
+      url: address,
+      responses,
+      knownActivityRevisions: () => ({ "comment-1": createdAt }),
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expectCommentsConnectionQuery(runner.calls[0]?.args.at(-1), [
+          "id",
+          "url",
+          "createdAt",
+          "updatedAt",
+          "lastEditedAt",
+        ]);
+        expect(snapshots[0]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: createdAt,
+            kind: "comment",
+          },
+        ]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(snapshots[1]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: createdAt,
+            kind: "comment",
+          },
+        ]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(snapshots[2]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: "2026-11-27T11:00:00Z",
+            kind: "comment",
+          },
+        ]);
+      },
+    });
+  });
 });
 
-it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
-  vi.useFakeTimers();
-  let now = 0;
-  const pageInfo = { hasNextPage: false, endCursor: null };
-  const rollup = {
-    __typename: "StatusContext",
-    id: "context",
-    context: "ci",
-    state: "SUCCESS",
-  };
-  const checkUrl = "https://github.com/acme/widgets/actions/runs/7";
-  const check = {
-    __typename: "CheckRun",
-    id: "run",
-    name: "build",
-    status: "COMPLETED",
-    conclusion: "SUCCESS",
-    detailsUrl: checkUrl,
-  };
-  const targetUrl = "https://example.com/ci";
-  const runner = createRunner([
-    batchPollStatusJson({
-      t0: batchPollRepositoryJson([
-        batchPollPrNodeJson({
-          number: 41,
-          headRefName: "feature",
-          headRefOid: "abc",
-          state: "OPEN",
-        }),
-      ]),
-      rateLimit: {
-        limit: 5000,
-        remaining: 4900,
-        resetAt: new Date(Date.now() + 100_000).toISOString(),
-      },
-      request0: {
-        pullRequest: {
-          state: "OPEN",
-          headRefOid: "abc",
-          statusCheckRollup: {
-            state: "SUCCESS",
-            contexts: { nodes: [{ ...rollup, targetUrl }, check], pageInfo },
-          },
-          reviewDecision: null,
-          comments: { nodes: [], pageInfo },
-          reviews: { nodes: [], pageInfo },
-          reviewThreads: { nodes: [], pageInfo },
-          timelineItems: { nodes: [] },
+it.each([
+  { retry: false, calls: 1, queueFields: true },
+  { retry: true, calls: 2, queueFields: false },
+])(
+  "batches co-due workspace discovery and exact PR reads with one check rollup (schema retry $retry)",
+  async ({ retry, calls, queueFields }) => {
+    vi.useFakeTimers();
+    let now = 0;
+    const pageInfo = { hasNextPage: false, endCursor: null };
+    const rollup = {
+      __typename: "StatusContext",
+      id: "context",
+      context: "ci",
+      state: "SUCCESS",
+    };
+    const checkUrl = "https://github.com/acme/widgets/actions/runs/7";
+    const check = {
+      __typename: "CheckRun",
+      id: "run",
+      name: "build",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      detailsUrl: checkUrl,
+    };
+    const targetUrl = "https://example.com/ci";
+    const runner = createScriptedRunner([
+      ...(retry
+        ? [
+            {
+              error: new GitHubCommandError({
+                args: ["api", "graphql"],
+                cwd: "/repo",
+                exitCode: 1,
+                stderr: "GraphQL: Field 'isInMergeQueue' doesn't exist on type 'PullRequest'",
+              }),
+            },
+          ]
+        : []),
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([
+          batchPollPrNodeJson({
+            number: 41,
+            headRefName: "feature",
+            headRefOid: "abc",
+            state: "OPEN",
+          }),
+        ]),
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
         },
-      },
-    }),
-  ]);
-  const service = createGitHubService({
-    runner: runner.runner,
-    now: () => now,
-    resolveGhPath: async () => "gh",
-    resolveRepoHost: async () => null,
-    resolveRepoSlug: async () => "acme/widgets",
-  });
-  const statuses: unknown[] = [];
-  const snapshots: unknown[] = [];
-  const errors: unknown[] = [];
-  try {
-    service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
-      async snapshot(value) {
-        snapshots.push(value);
-      },
-      error(error) {
-        errors.push(error);
-      },
-    });
-    service.retainCurrentPullRequestStatusPoll?.({
-      cwd: "/repo",
-      headRef: "feature",
-      headSha: "abc",
-      onStatus: (status) => statuses.push(status),
-    });
-    now = 25;
-    await vi.advanceTimersByTimeAsync(25);
-    expect(errors).toEqual([]);
-    expect(runner.calls).toHaveLength(1);
-    expect(runner.calls[0]?.args.at(-1)).toMatch(/query PaseoMixedPullRequestPoll/);
-    expect(runner.calls[0]?.args.at(-1)).toContain('pullRequests(headRefName: "feature"');
-    expect(runner.calls[0]?.args.at(-1)).toContain("pullRequest(number: 41)");
-    expect(runner.calls[0]?.args.at(-1)?.match(/statusCheckRollup/g)).toHaveLength(1);
-    expect(snapshots).toEqual([
-      expect.objectContaining({
-        headSha: "abc",
-        checksState: "passed",
-        checks: [
-          expect.objectContaining({ id: "context", url: targetUrl }),
-          expect.objectContaining({ id: "run", url: checkUrl }),
-        ],
+        request0: {
+          pullRequest: {
+            state: "OPEN",
+            headRefOid: "abc",
+            statusCheckRollup: {
+              state: "SUCCESS",
+              contexts: { nodes: [{ ...rollup, targetUrl }, check], pageInfo },
+            },
+            reviewDecision: null,
+            comments: { nodes: [], pageInfo },
+            reviews: { nodes: [], pageInfo },
+            reviewThreads: { nodes: [], pageInfo },
+            timelineItems: { nodes: [] },
+          },
+        },
       }),
     ]);
-    expect(statuses).toEqual([expect.objectContaining({ number: 41, checksStatus: "success" })]);
-  } finally {
-    service.dispose?.();
-    vi.useRealTimers();
-  }
-});
+    const service = createGitHubService({
+      runner: runner.runner,
+      now: () => now,
+      resolveGhPath: async () => "gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "acme/widgets",
+    });
+    const statuses: unknown[] = [];
+    const snapshots: unknown[] = [];
+    const errors: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+        async snapshot(value) {
+          snapshots.push(value);
+        },
+        error(error) {
+          errors.push(error);
+        },
+      });
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/repo",
+        headRef: "feature",
+        headSha: "abc",
+        onStatus: (status) => statuses.push(status),
+      });
+      now = 25;
+      await vi.advanceTimersByTimeAsync(25);
+      expect(errors).toEqual([]);
+      expect(runner.calls).toHaveLength(calls);
+      expect(runner.calls.at(-1)?.args.at(-1)?.includes("isInMergeQueue")).toBe(queueFields);
+      expect(runner.calls.at(-1)?.args.at(-1)).toMatch(/query PaseoMixedPullRequestPoll/);
+      expect(runner.calls.at(-1)?.args.at(-1)).toContain('pullRequests(headRefName: "feature"');
+      expect(runner.calls.at(-1)?.args.at(-1)).toContain("pullRequest(number: 41)");
+      expect(
+        runner.calls
+          .at(-1)
+          ?.args.at(-1)
+          ?.match(/statusCheckRollup/g),
+      ).toHaveLength(1);
+      expect(snapshots).toEqual([
+        expect.objectContaining({
+          headSha: "abc",
+          checksState: "passed",
+          checks: [
+            expect.objectContaining({ id: "context", url: targetUrl }),
+            expect.objectContaining({ id: "run", url: checkUrl }),
+          ],
+        }),
+      ]);
+      expect(statuses).toEqual([expect.objectContaining({ number: 41, checksStatus: "success" })]);
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("skips pagination after the last exact observer releases its PR", async () => {
   vi.useFakeTimers();
@@ -6081,5 +7143,45 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     await service.getReferenceRepository?.({ cwd: "/repo-1" });
     expect(repoViewCalls).toBe(CWD_CAP + 5);
     expect(slugCalls).toBe(0);
+  });
+
+  it("drops cached responses when remoteUrl changes on the same cwd", async () => {
+    const parentsByRepo: Record<string, { owner: { login: string }; name: string } | null> = {
+      "fork-a/widgets": { owner: { login: "upstream-a" }, name: "widgets" },
+      "fork-b/widgets": { owner: { login: "upstream-b" }, name: "widgets" },
+    };
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      runner: async (args) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          const repo = args[2] ?? "";
+          const [owner = "", name = ""] = repo.split("/");
+          return {
+            stdout: JSON.stringify({
+              owner: { login: owner },
+              name,
+              parent: parentsByRepo[repo] ?? null,
+              defaultBranchRef: { name: "main" },
+            }),
+            stderr: "",
+          };
+        }
+        throw new Error(`unexpected gh call: ${args.join(" ")}`);
+      },
+    });
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-a/widgets.git",
+      }),
+    ).resolves.toBe("upstream-a/widgets");
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-b/widgets.git",
+      }),
+    ).resolves.toBe("upstream-b/widgets");
   });
 });

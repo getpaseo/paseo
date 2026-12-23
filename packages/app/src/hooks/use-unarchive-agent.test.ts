@@ -1,115 +1,39 @@
-import { describe, expect, it, vi } from "vitest";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { deliverUnarchiveError } from "@/components/archived-agent-callout";
-import { runAgentUnarchive } from "@/hooks/use-unarchive-agent";
+import { isAgentUnarchiving, unarchiveAgent } from "@/hooks/use-unarchive-agent";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import {
-  beginAgentUnarchive,
-  clearUnarchiveAgentPending,
-  clearUnarchiveAgentPendingForServer,
-  finishAgentUnarchive,
-  isAgentUnarchiving,
-} from "@/stores/unarchive-agent-store";
+import { seedSessionHosts } from "@/test/seed-session";
 
-describe("unarchive-agent-store", () => {
-  it("tracks pending unarchive state per server and agent", () => {
-    const first = { serverId: "server-1", agentId: "agent-a" };
-    const second = { serverId: "server-1", agentId: "agent-b" };
-    const otherServer = { serverId: "server-2", agentId: "agent-a" };
-
-    expect(isAgentUnarchiving(first)).toBe(false);
-
-    beginAgentUnarchive(first);
-    expect(isAgentUnarchiving(first)).toBe(true);
-    expect(isAgentUnarchiving(second)).toBe(false);
-    expect(isAgentUnarchiving(otherServer)).toBe(false);
-
-    clearUnarchiveAgentPending(first);
-    expect(isAgentUnarchiving(first)).toBe(false);
+describe("useUnarchiveAgent", () => {
+  beforeEach(() => {
+    useSessionStore.setState((state) => ({ ...state, sessions: {} }));
+    seedSessionHosts(["server-1", "server-2"]);
   });
 
-  it("ignores stale attempt tokens when a newer unarchive attempt owns the agent", () => {
-    const target = { serverId: "server-token", agentId: "agent-1" };
-    const firstToken = beginAgentUnarchive(target);
-    const secondToken = beginAgentUnarchive(target);
-
-    finishAgentUnarchive(target, firstToken);
-    expect(isAgentUnarchiving(target)).toBe(true);
-
-    finishAgentUnarchive(target, secondToken);
-    expect(isAgentUnarchiving(target)).toBe(false);
+  afterEach(() => {
+    seedSessionHosts([]);
   });
 
-  it("clears pending unarchive entries for a server when its session clears", () => {
-    const serverA = { serverId: "server-clear-a", agentId: "agent-1" };
-    const serverB = { serverId: "server-clear-b", agentId: "agent-1" };
-    const store = useSessionStore.getState();
-    store.initializeSession(serverA.serverId, null as unknown as DaemonClient);
-    beginAgentUnarchive(serverA);
-    beginAgentUnarchive(serverB);
-
-    store.clearSession(serverA.serverId);
-
-    expect(isAgentUnarchiving(serverA)).toBe(false);
-    expect(isAgentUnarchiving(serverB)).toBe(true);
-    clearUnarchiveAgentPendingForServer(serverB.serverId);
-  });
-
-  it("ignores blank server or agent ids", () => {
-    expect(beginAgentUnarchive({ serverId: " ", agentId: "agent-a" })).toBe(0);
+  it("ignores blank server or agent ids", async () => {
     expect(isAgentUnarchiving({ serverId: " ", agentId: "agent-a" })).toBe(false);
-    expect(beginAgentUnarchive({ serverId: "server-1", agentId: "" })).toBe(0);
     expect(isAgentUnarchiving({ serverId: "server-1", agentId: "" })).toBe(false);
-  });
-});
-
-describe("runAgentUnarchive", () => {
-  it("guards against missing client, disconnected host, and duplicate concurrent attempts", async () => {
-    const refreshAgent = vi.fn(async () => {});
-    const target = { serverId: "server-run", agentId: "agent-guard" };
-
-    expect(await runAgentUnarchive({ ...target, client: null, isConnected: true })).toBe(false);
-    expect(
-      await runAgentUnarchive({ ...target, client: { refreshAgent }, isConnected: false }),
-    ).toBe(false);
-    expect(refreshAgent).not.toHaveBeenCalled();
-
-    let resolveRefresh!: () => void;
-    const inflightClient = {
-      refreshAgent: vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveRefresh = resolve;
-          }),
-      ),
-    };
-    const first = runAgentUnarchive({ ...target, client: inflightClient, isConnected: true });
-    expect(isAgentUnarchiving(target)).toBe(true);
-
-    // Duplicate click while first attempt is in flight is ignored.
-    expect(await runAgentUnarchive({ ...target, client: inflightClient, isConnected: true })).toBe(
-      false,
-    );
-    expect(inflightClient.refreshAgent).toHaveBeenCalledTimes(1);
-
-    resolveRefresh();
-    expect(await first).toBe(true);
-    expect(isAgentUnarchiving(target)).toBe(false);
+    expect(await unarchiveAgent({ serverId: " ", agentId: "agent-a" })).toBe(false);
+    expect(await unarchiveAgent({ serverId: "server-1", agentId: "" })).toBe(false);
   });
 
-  it("releases pending state in finally and rethrows when refreshAgent fails", async () => {
-    const target = { serverId: "server-fail", agentId: "agent-fail" };
-    const failingClient = {
-      refreshAgent: vi.fn(async () => {
-        expect(isAgentUnarchiving(target)).toBe(true);
-        throw new Error("Resume failed");
-      }),
-    };
+  it("clears pending unarchive state when the host is removed", () => {
+    const runtime = getHostRuntimeStore();
+    runtime.setAgentArchiveDesired("server-1", "agent-1", "active");
+    runtime.setAgentArchiveDesired("server-2", "agent-1", "active");
 
-    await expect(
-      runAgentUnarchive({ ...target, client: failingClient, isConnected: true }),
-    ).rejects.toThrow("Resume failed");
-    expect(isAgentUnarchiving(target)).toBe(false);
+    expect(isAgentUnarchiving({ serverId: "server-1", agentId: "agent-1" })).toBe(true);
+    expect(isAgentUnarchiving({ serverId: "server-2", agentId: "agent-1" })).toBe(true);
+
+    seedSessionHosts(["server-2"]);
+
+    expect(isAgentUnarchiving({ serverId: "server-1", agentId: "agent-1" })).toBe(false);
+    expect(isAgentUnarchiving({ serverId: "server-2", agentId: "agent-1" })).toBe(true);
   });
 });
 

@@ -3,6 +3,27 @@ import type {
   DaemonSessionSummary,
   DaemonSessionTransport,
 } from "@getpaseo/protocol/daemon-clients";
+import { formatConnectedDuration } from "./scope-summary";
+
+export interface SessionStatus {
+  isReconnecting: boolean;
+  tone: "online" | "warning";
+  /** Replaces the usual summary while the session has no socket; absent when it is connected. */
+  label: string | undefined;
+}
+
+/** A session the host keeps with no sockets is a client that dropped and has not come back yet. */
+export function describeSessionStatus(
+  session: Pick<DaemonSessionSummary, "socketCount">,
+  t: TFunction,
+): SessionStatus {
+  const isReconnecting = session.socketCount === 0;
+  return {
+    isReconnecting,
+    tone: isReconnecting ? "warning" : "online",
+    label: isReconnecting ? t("devices.status.reconnecting") : undefined,
+  };
+}
 
 function osNameFromPlatform(platform: string | null | undefined): string | null {
   switch (platform) {
@@ -206,4 +227,19 @@ export function formatAuthMethodLabel(
     default:
       return null;
   }
+}
+
+/** "Just now", "4m ago", "2h ago" or "3d ago" for an ISO timestamp, or null when it is unusable. */
+export function formatDurationLabel(
+  isoTimestamp: string | null | undefined,
+  nowMs: number,
+  t: TFunction,
+): string | null {
+  if (!isoTimestamp) return null;
+  const duration = formatConnectedDuration(isoTimestamp, nowMs);
+  if (!duration) return null;
+  if (duration.kind === "just_now") return t("devices.time.justNow");
+  if (duration.kind === "minutes") return t("devices.time.minutesAgo", { count: duration.count });
+  if (duration.kind === "hours") return t("devices.time.hoursAgo", { count: duration.count });
+  return t("devices.time.daysAgo", { count: duration.count });
 }

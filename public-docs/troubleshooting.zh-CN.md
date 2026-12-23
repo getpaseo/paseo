@@ -1,58 +1,58 @@
 ---
 title: 故障排查
-description: 修复 Linux AppImage 启动错误、找不到 Provider 以及环境不一致的问题。
-nav: 常见问题
+description: 修复 Linux AppImage 启动错误、找不到 Provider、环境不一致以及配置重载问题。
+nav: 故障排查
 ---
 
 # 故障排查 {#troubleshooting}
 
-## Linux 上 AppImage 无法打开 {#appimage-wont-open-on-linux}
+## Linux 上 AppImage 无法打开 {#appimage-does-not-open-on-linux}
 
-让下载的 AppImage 可执行，然后在终端中启动它，查看错误信息：
+先为下载的 AppImage 添加可执行权限，然后在终端中启动以查看错误输出：
 
 ```bash
 chmod +x Paseo-x86_64.AppImage
 ./Paseo-x86_64.AppImage
 ```
 
-如果报告 `error loading libfuse.so.2`，请不使用 FUSE 运行：
+如果输出 `error loading libfuse.so.2`，请不使用 FUSE 运行：
 
 ```bash
 ./Paseo-x86_64.AppImage --appimage-extract-and-run
 ```
 
-Paseo 窗口应该会打开。你也可以从[下载页面](https://paseo.sh/download)获取 `.deb`（Debian/Ubuntu）或 `.rpm`（Fedora）进行安装。
+你也可以从[下载页面](https://paseo.sh/download)安装适用于 Debian 或 Ubuntu 的 `.deb` 软件包，或适用于 Fedora 的 `.rpm` 软件包。
 
-## Paseo 找不到我的 Provider {#paseo-cant-find-my-provider}
+## Paseo 找不到 Provider {#paseo-cannot-find-a-provider}
 
 你已经安装的 Provider 显示为 **未安装**。
 
-Paseo 启动的是你已经安装的 Agent CLI，它并不自带这些 CLI（参见 [Provider](/docs/providers)）。所以它必须在自己的 `PATH` 中找到命令。如果你的 shell 只在特定条件下才把该位置加入 `PATH`，Paseo 就可能找不到它。
+Paseo 启动的是你机器上已安装的 Agent CLI，本身不附带这些 CLI（参见 [Provider](/docs/providers)）。如果你的 shell 只在特定条件下才把某个二进制文件的目录加入 `PATH`，daemon 就可能找不到该命令。
 
-### 查看 Paseo 看到的内容 {#see-what-paseo-sees}
+### 查看 Paseo 看到的内容 {#inspect-what-paseo-sees}
 
-打开 **设置 → 你的主机 → Providers**，点击该 Provider，然后点击 **诊断报告**。重要的几行：
+打开 **设置 → 你的主机 → Providers**，选择该 Provider，然后打开 **诊断报告**。重点检查以下几项：
 
 - **Resolved path**：Paseo 找到二进制文件的位置，或 `not found`。
-- **Daemon PATH**：Paseo 正在搜索的 `PATH`。把它和新终端中 `echo $PATH` 的结果进行比较。
-- **Version**：二进制文件是否真的能运行。
+- **Daemon PATH**：daemon 搜索的 `PATH`。将它与全新终端中 `echo $PATH` 的输出进行对比。
+- **Version**：该二进制文件能否正常执行。
 
-在终端或 Agent 中，可以向受影响的 daemon 请求同样的诊断信息：
+你也可以在终端或 Agent 中请求同一份诊断报告：
 
 ```bash
 paseo provider diagnostic <provider>
 paseo --host <host:port> provider diagnostic <provider> --json
 ```
 
-当受影响的 daemon 不是 CLI 默认的本地 daemon 时，请使用全局的 `--host` 选项。
+当受影响的 daemon 不是 CLI 默认的本地 daemon 时，传入 `--host`。
 
-最常见的情况是：显示 `not found`，并且 **Daemon PATH** 中缺少你的二进制文件所在的目录。也就是说，这个目录在你终端的 `PATH` 中，却不在 Paseo 的 `PATH` 中。
+如果结果显示 `not found` 且 **Daemon PATH** 缺少二进制文件所在目录，说明你的终端能看到该目录，但 daemon 看不到。
 
-### 修复 {#fix-it}
+### 修复路径 {#fix-the-path}
 
-持久的修复方法是确保该命令在普通登录 shell 的 `PATH` 中，然后重启 Paseo。为什么要以此为准，请参见 [Paseo 的环境为何可能与终端不同](#why-paseos-environment-can-differ-from-your-terminal)。
+持久的修复方式是在登录 shell 的配置文件中将该二进制目录加入 `PATH`，然后重启 Paseo。参见 [Paseo 的环境为何可能与终端不同](#why-the-paseo-environment-can-differ-from-your-terminal)。
 
-如果你更想直接固定路径，请在 `~/.paseo/config.json` 中设置二进制文件路径：
+如果想直接固定二进制路径，可以在 `~/.paseo/config.json` 中设置 `command`：
 
 ```json
 {
@@ -66,26 +66,28 @@ paseo --host <host:port> provider diagnostic <provider> --json
 }
 ```
 
-`command` 的格式是 `[binary, ...args]`，它会完全替换该 Provider 的默认启动命令。用 `which -a claude` 查找真实路径。`type -a claude` 还能告诉你 `claude` 是否只是一个 shell 别名或函数；这些都不起作用，因为 Paseo 直接运行二进制文件，所以请使用它指向的路径。编辑后重新加载配置（见[下文](#i-changed-configjson-but-nothing-happened)）。
+`command` 接受 `[binary, ...args]`，并替换该 Provider 的默认启动命令（参见[自定义二进制文件](/docs/providers/custom#custom-binary)）。运行 `which -a claude` 查找二进制路径；运行 `type -a claude` 检查 `claude` 是否只是 shell 别名或函数。别名和函数无法生效，因为 Paseo 直接运行二进制文件，所以需要将 `command` 指向实际的可执行文件。修改 `config.json` 后，请重新加载配置（参见[修改 config.json 后未生效](#changes-to-configjson-do-not-take-effect)）。
 
-关于替代端点、多个配置、自定义二进制文件和 ACP Agent，请参见[自定义 Provider](/docs/custom-providers)。各 Agent 的安装链接见[支持的 Provider](/docs/supported-providers)。
+更多关于自定义端点、别名、自定义二进制文件和 ACP Agent 的说明见[自定义 Provider](/docs/providers/custom)，各 Agent 的安装步骤见 [Provider](/docs/providers)。
 
-## Paseo 的环境为何可能与终端不同 {#why-paseos-environment-can-differ-from-your-terminal}
+## Paseo 的环境为何可能与终端不同 {#why-the-paseo-environment-can-differ-from-your-terminal}
 
-只要 Paseo 运行你的工具、Agent 或终端，就可能出现同样的不一致：你每天都在用的命令被报告为 `command not found`。
+当 Agent、终端或工作区脚本对你日常可用的命令报 `command not found` 时，通常是因为 `PATH` 不一致。
 
-当你从 Dock 或 Finder 打开**桌面应用**时，操作系统给它的是一个精简过的环境，而不是你终端里的 `PATH`。为了弥补这一点，Paseo 会在启动时运行一次你的登录 shell（`$SHELL -i -l -c`），捕获它的环境，并把它交给 daemon 及其启动的所有进程。经验法则：**如果一个全新的终端能运行该命令，Paseo 也应该能。** 这也是检验方法：打开一个新终端，在那里试一试。
+在 macOS 和 Linux 上，从 Dock 或应用启动器打开**桌面应用**时，操作系统提供的是精简环境，不包含你终端中的 `PATH`。为了弥补这一点，Paseo 会在启动时运行一次登录 shell（`$SHELL -i -l -c`），捕获其环境并传给 daemon 及其启动的所有进程。只要全新打开的终端能运行该命令，Paseo 也应该能找到它。你可以新开一个终端来验证。
 
-当你自己在终端中启动 daemon（`paseo`）时，没有登录 shell 这一步，它直接继承该终端的环境。
+当你自己在终端中运行 `paseo` 启动 daemon 时，不会执行登录 shell 捕获步骤，daemon 会直接继承该终端的环境。
 
-无论哪种方式，缺少工具的修复都在你的 shell 配置（`.zshrc`、`.zprofile` 等）中，而不在 Paseo 中。通过版本管理器（asdf、mise、nvm 等）安装的工具最常出问题，请确保它们在干净的登录 shell 中也会初始化，而不仅仅是在你已经打开的 shell 中。
+缺少工具的问题应在 shell 初始化文件（如 `.zshrc`、`.zprofile`、`.bash_profile` 等）中修复，而不是在 Paseo 中修复。`asdf`、`mise` 和 `nvm` 等版本管理器是最常见的诱因，请确保它们在干净的登录 shell 中也会完成初始化。
 
-这一登录 shell 步骤在 macOS 和 Linux 上运行。在 Windows 上，Paseo 使用它启动时所带的环境。
+在 Windows 上，Paseo 直接使用启动时的环境，不执行登录 shell 捕获步骤。
 
 ## 查看日志 {#reading-the-logs}
 
-- **桌面应用**：登录 shell 的解析过程记录在这里。查找 `[login-shell-env]`：`applied` 表示成功（会记录前后的 `PATH`）；`failed; keeping inherited env` 表示它退回到了精简环境，并附带 `reason`（超时、shell 配置以非零状态退出、没有输出等）。最常见的原因是 `.zshrc`/`.zprofile` 运行缓慢或出错。
-- **daemon**：`~/.paseo/daemon.log`（如果你设置了自定义 home，则是 `$PASEO_HOME/daemon.log`）。
+排查启动、Provider 或环境问题时，可检查以下两份日志：
+
+- **桌面应用**：记录登录 shell 的解析过程。搜索 `[login-shell-env]`：`applied` 表示加载成功，并会记录加载前后的 `PATH`；`failed; keeping inherited env` 表示退回到了精简环境，并附带 `reason`（例如超时、shell 启动脚本返回非零状态或无输出）。最常见的原因是 `.zshrc` 或 `.zprofile` 执行过慢或出错。
+- **daemon**：`~/.paseo/daemon.log`；若设置了自定义 `PASEO_HOME`，则为 `$PASEO_HOME/daemon.log`。
 
 桌面应用日志位置：
 
@@ -95,21 +97,22 @@ paseo --host <host:port> provider diagnostic <provider> --json
 | Linux   | `~/.config/Paseo/logs/main.log` |
 | Windows | `%APPDATA%\Paseo\logs\main.log` |
 
-## 我修改了 config.json，但什么都没发生 {#i-changed-configjson-but-nothing-happened}
+## 修改 config.json 后未生效 {#changes-to-configjson-do-not-take-effect}
 
-编辑后重新加载文件：
+编辑 `~/.paseo/config.json` 后，请重新加载配置：
 
 ```bash
 paseo reload
 ```
 
-Paseo 会应用可以在运行时安全生效的设置，并列出需要重启的路径。JSON 无效或 schema 错误时，不会应用任何内容；修复报告的错误后再次运行该命令。如果某个改动的设置由启动时的环境变量或参数决定，reload 会单独报告它。
+`paseo reload` 会立即应用运行时安全的设置，并列出需要重启 daemon 的更改项（参见[应用配置更改](/docs/configuration#apply-changes)）。如果文件包含无效 JSON 或未通过 schema 校验，Paseo 不会应用任何更改并会输出错误信息，修复后再次运行 `paseo reload` 即可。如果某个设置被启动环境变量或 CLI 参数覆盖，重载输出也会单独说明。
 
-只有当 reload 要求时才运行 `paseo daemon restart`。在应用中，打开 **设置 → 主机 → 守护进程** 并使用 **重启 Daemon**。正在运行的 Agent 会继续运行，客户端会自动重连。
+仅在 `paseo reload` 提示需要重启时才重启 daemon。运行 `paseo daemon restart`，或在应用中打开 **设置 → 主机 → 守护进程** 并选择 **重启守护进程**。正在运行的 Agent 会话会继续运行，客户端会自动重新连接。
 
-## 仍然无法解决？ {#still-stuck}
+## 更多帮助 {#further-help}
 
-- [自定义 Provider](/docs/custom-providers)：端点、多个配置、二进制文件、ACP Agent。
-- [配置](/docs/configuration)：`config.json`、环境变量、日志。
-- [Paseo 如何解析你的登录 shell](https://github.com/getpaseo/paseo/blob/main/packages/desktop/src/login-shell-env.ts)：加载你的 shell 环境的具体代码。
-- [报告问题](https://github.com/getpaseo/paseo/issues)。
+- [配置](/docs/configuration)：`config.json`、环境变量和重载行为。
+- [自定义 Provider](/docs/providers/custom)：端点、别名、自定义二进制文件和 ACP Agent。
+- [远程访问](/docs/server/remote-access)：直接连接设备或通过中继连接。
+- [Paseo 如何解析登录 shell](https://github.com/getpaseo/paseo/blob/main/packages/desktop/src/login-shell-env.ts)：桌面应用启动环境加载器的源代码。
+- 在 GitHub 上[报告问题](https://github.com/getpaseo/paseo/issues)。

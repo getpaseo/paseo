@@ -1,2 +1,3 @@
 export * from "./registry";
-export { getPluginCount, getRegistry, getRegistryPlugin } from "./loader";
+export { getPluginShowcase, getRegistry, getRegistryPlugin } from "./loader";
+export type { PluginShowcase } from "./published";

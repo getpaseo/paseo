@@ -2,6 +2,23 @@
 
 Keep completed assistant prose in one native text view so selection crosses paragraphs, headings and lists. The shared [Markdown renderer](markdown-renderer.md) owns that view.
 
+## GPUI desktop
+
+The Rust engine in `packages/react-native-enriched-markdown/desktop` owns selection itself, because the renderer paints each paragraph, code block and table cell as a separate run of text. `selection.rs` reads them as one document top to bottom: a position is a block and a byte offset, and a selection is two positions. `selectable={false}` turns all of it off.
+
+- A drag follows the pointer outside the text. Above the first block it reaches the start, below the last the end, and in a gap the nearest block.
+- A double click selects a word and a triple click a block; a drag after either grows by that unit.
+- Copy writes plain text: a line break between blocks and a tab between table cells. List markers, table borders and the code block's language label are not text, so they are not copied.
+- An inline image is one character in the selection. A selection never ends inside one, and copy writes its alt text.
+- A wide table or code block scrolls sideways. The pointer is mapped through the scroll offset the view tracks, so a drag on scrolled text selects the text under it.
+- A press without a drag clears the selection and still fires `onLinkPress`, `onImagePress` and the other press events. A press that turns into a drag does not.
+
+A right click on a link does not open that menu: the view sends `onLinkContextMenu` and the app opens its link menu, also when `selectable={false}`.
+
+The view holds the selection through `InputContext::claim_selection`, so Cmd/Ctrl+C and Cmd/Ctrl+A, the right-click Copy and Select All menu, and a click anywhere else all reach it through the renderer's hooks. Selection state lives in the engine, keyed by node tag and tied to the Markdown's content hash: a relayout keeps it, a change of text drops it.
+
+A press on the Markdown must also take keyboard focus from a text input, or the host sends Cmd/Ctrl+C and Cmd/Ctrl+A to the input. `claim_selection` does not move focus. The view is therefore `accessible` on GPUI (`src/native/hostViewProps.gpui.ts`), which lets the host focus it without adding a tab stop, as it does a `Text`. `focusable_by_default` is not an alternative: paseo-12 reads it only when props update, and it adds a tab stop.
+
 ## Tables
 
 On Android, a long press on text inside a table cell starts native selection within that cell, so the selection action mode copies the selected text or its Markdown. Selection stays inside the cell; the table is not one selectable run. A long press on the cell background opens the whole-table menu when `enableBlockContextMenu` is on. iOS table cells are not selectable yet (upstream #1100).

@@ -57,4 +57,13 @@ describe("composer dropped attachments", () => {
     expect(await files[1]?.readBytes()).toEqual(new Uint8Array([4, 5]));
     expect(readPaths).toEqual([windowsPath, posixPath]);
   });
+
+  it("skips directory desktop paths without blocking sibling files", () => {
+    const files = droppedItemsToSelectedFiles([
+      { kind: "desktop-path", path: "/Users/alice/projects", isDirectory: true },
+      { kind: "desktop-path", path: "/Users/alice/notes.txt" },
+    ]);
+
+    expect(files.map(({ fileName }) => fileName)).toEqual(["notes.txt"]);
+  });
 });

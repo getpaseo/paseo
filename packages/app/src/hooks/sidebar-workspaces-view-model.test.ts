@@ -92,6 +92,44 @@ describe("createSidebarWorkspaceEntry workspace directory label", () => {
   });
 });
 
+describe("createSidebarWorkspaceEntry branch resolution", () => {
+  it("falls back to persisted branch on cold start when gitRuntime is absent", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.branch = "feature/cold-start";
+    descriptor.gitRuntime = undefined;
+
+    const entry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+
+    expect(entry.currentBranch).toBe("feature/cold-start");
+  });
+
+  it("prefers live gitRuntime.currentBranch over persisted branch", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.branch = "feature/old";
+    descriptor.gitRuntime = {
+      currentBranch: "feature/live",
+      isDirty: false,
+    };
+
+    const entry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+
+    expect(entry.currentBranch).toBe("feature/live");
+  });
+
+  it("treats detached HEAD in gitRuntime as null instead of falling back to persisted branch", () => {
+    const descriptor = workspaceWithForge(undefined, "https://github.com/acme/repo/pull/42");
+    descriptor.branch = "feature/stale";
+    descriptor.gitRuntime = {
+      currentBranch: null,
+      isDirty: false,
+    };
+
+    const entry = createSidebarWorkspaceEntry({ serverId: "srv", workspace: descriptor });
+
+    expect(entry.currentBranch).toBeNull();
+  });
+});
+
 interface OrderedItem {
   key: string;
 }
