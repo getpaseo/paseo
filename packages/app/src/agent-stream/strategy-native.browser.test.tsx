@@ -24,6 +24,7 @@ const VIEWPORT_WIDTH = 390;
 const VIEWPORT_HEIGHT = 400;
 const FILL = { flex: 1 };
 const ROW_STYLE = { height: ROW_HEIGHT };
+const LIVE_FOOTER_STYLE = { height: 24 };
 
 const INTENT: ShellIntent = {
   chromeEnabled: true,
@@ -319,6 +320,8 @@ describe("NativeStreamViewport", () => {
     revealInitialHistory: boolean;
     suppressInitialHide: boolean;
     probe?: ReactNode;
+    liveAuxiliary?: ReactNode;
+    bottomOverlayInset?: number;
   }) {
     return (
       <Shell>
@@ -330,8 +333,9 @@ describe("NativeStreamViewport", () => {
               renderHistoryVirtualizedRow: () => null,
               renderHistoryMountedRow: renderShortRow,
               renderLiveHeadRow: renderShortRow,
-              renderLiveAuxiliary: () => null,
+              renderLiveAuxiliary: () => options.liveAuxiliary ?? null,
             },
+            bottomOverlayInset: options.bottomOverlayInset,
             listEmptyComponent: null,
             viewportRef: options.viewportRef,
             routeBottomAnchorRequest: null,
@@ -388,6 +392,47 @@ describe("NativeStreamViewport", () => {
 
       await expect.poll(() => firstRowOpacities).toEqual([opacityAtFirstRow]);
       observer.disconnect();
+    },
+  );
+
+  it.each([
+    { turn: "idle", footerHeight: 0, liveAuxiliary: null },
+    {
+      turn: "running",
+      footerHeight: LIVE_FOOTER_STYLE.height,
+      liveAuxiliary: <View testID="live-footer" style={LIVE_FOOTER_STYLE} />,
+    },
+  ])(
+    "keeps the overlay clearance under the last content of an $turn chat",
+    async ({ footerHeight, liveAuxiliary }) => {
+      const OVERLAY_INSET = 32;
+      const strategy = createNativeStreamStrategy();
+      const viewportRef = createRef<StreamViewportHandle | null>();
+
+      await act(async () => {
+        root.render(
+          renderShortHistoryViewport({
+            strategy,
+            viewportRef,
+            agentId: "agent-1",
+            rows: makeRows(ROW_COUNT),
+            revealInitialHistory: true,
+            suppressInitialHide: true,
+            bottomOverlayInset: OVERLAY_INSET,
+            liveAuxiliary,
+          }),
+        );
+      });
+
+      const gapBelow = (testID: string) => {
+        const scroller = host.querySelector('[data-testid="agent-chat-scroll"]');
+        const element = host.querySelector(`[data-testid="${testID}"]`);
+        if (!scroller || !element) return null;
+        return scroller.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom;
+      };
+      const lastRow = `native-row-msg-${ROW_COUNT - 1}`;
+      await expect.poll(() => gapBelow(lastRow)).toBe(OVERLAY_INSET + footerHeight);
+      if (footerHeight) await expect.poll(() => gapBelow("live-footer")).toBe(OVERLAY_INSET);
     },
   );
 

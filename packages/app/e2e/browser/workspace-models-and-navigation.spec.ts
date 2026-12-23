@@ -19,6 +19,7 @@ import {
   expectWorkspaceTabVisible,
   openWorkspaceWithAgents,
 } from "../support/helpers/archive-tab";
+import { expectChatLoaded } from "../support/helpers/agent-stream";
 import { openCommandCenter } from "../support/helpers/command-center";
 import {
   chooseCommandCenterAgentControl,
@@ -1491,6 +1492,7 @@ test.describe("Workspace navigation regression", () => {
       await waitForWorkspaceTabsVisible(page);
       await expectWorkspaceTabVisible(page, agent.id);
       await expectComposerVisible(page);
+      await expectChatLoaded(page, agent.id);
 
       await daemonGate.drop();
       await daemonGate.waitForBlockedConnection();

@@ -640,6 +640,7 @@ type UsageScope =
       model?: string;
       env: Record<string, string>;
       launch?: ProviderLaunch;
+      instance?: { id: string; label: string; dir?: string };
     };
 
 interface UsageSourceRegistration {
@@ -692,6 +693,11 @@ the provider's resolved `launch` (command, args, and full resolved env). The dae
 provider's label, so a failed login names its provider. A login that global discovery found first
 keeps its `harness`.
 
+That scope also carries `instance`: the provider's `id`, `label` and, when it keeps its own data
+directory, `dir`. Each report lists the providers that run on its login, and Usage names the card
+after them, so your source does not add provider names to labels. Agent session scopes and older
+hosts omit `instance`.
+
 Inputs name credential stores; never put credentials in inputs or reports. Paseo validates each
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
 fetches share a five-minute cache only when their ordered login inputs match. Each login fetch
@@ -722,7 +728,7 @@ Built-in session routes:
 | ---------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude                 | `claude`                                      | `CLAUDE_CONFIG_DIR`, or the default; on macOS, the directory's Keychain entry takes precedence                                                                 |
 | Claude                 | `pi`, `omp` with `anthropic/…` model          | That harness's Anthropic login store                                                                                                                           |
-| Codex                  | `codex`                                       | `CODEX_HOME/auth.json`, or the default                                                                                                                         |
+| Codex                  | `codex`                                       | `CODEX_HOME/auth.json`, or the default; without that file, the keyring login, through `codex app-server`                                                       |
 | Codex                  | `pi`, `opencode`, `omp` with `openai/…` model | That harness's OpenAI login store                                                                                                                              |
 | Cursor                 | `cursor`                                      | cursor-agent's `auth.json` for that session's `XDG_CONFIG_HOME`, `APPDATA`, or home directory; on macOS, the Keychain unless `AGENT_CLI_CREDENTIAL_STORE=file` |
 | Muse                   | `muse`                                        | That session's own Muse launch/config                                                                                                                          |

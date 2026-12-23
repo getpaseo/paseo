@@ -78,6 +78,13 @@ export interface ProviderInstancePort {
   signInCommand(): Promise<string | undefined>;
   /** What a client needs to edit this instance. Undefined when the provider declares no settings. */
   describeSettings(): Promise<ProviderInstanceSettingsSnapshot | undefined>;
+  /**
+   * What `describeSettings` answers, without reading anything: this port's saved values, with the
+   * secrets last found set for the instance on the port this one replaces.
+   */
+  inheritSettings(
+    previous: ProviderInstanceSettingsSnapshot,
+  ): ProviderInstanceSettingsSnapshot | undefined;
   /** Store (string) or clear (null) secrets of declared secret fields. Returns which are set. */
   setSecrets(updates: Readonly<Record<string, string | null>>): Promise<Record<string, boolean>>;
   /** Run the provider's cleanup, then delete the instance's directory and secrets. */
@@ -193,6 +200,16 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       secrets: view.secrets,
       env,
     };
+  }
+
+  function snapshotOf(
+    declared: NonNullable<InstanceHookAdapter["fields"]>,
+    secretStatus: Record<string, boolean>,
+  ): ProviderInstanceSettingsSnapshot {
+    const values = Object.entries(savedSettings()).filter(([key]) =>
+      declared.some((field) => field.key === key),
+    );
+    return { fields: [...declared], values: Object.fromEntries(values), secretStatus };
   }
 
   function instanceDirectory(): string | undefined {
@@ -328,15 +345,13 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
 
     async describeSettings() {
       if (!adapter.fields) return undefined;
-      return {
-        fields: [...fields],
-        values: Object.fromEntries(
-          Object.entries(savedSettings()).filter(([key]) =>
-            fields.some((field) => field.key === key),
-          ),
-        ),
-        secretStatus: await state().secretStatus(secretKeys),
-      };
+      return snapshotOf(adapter.fields, await state().secretStatus(secretKeys));
+    },
+
+    inheritSettings(previous) {
+      if (!adapter.fields) return undefined;
+      const secretStatus = secretKeys.map((key) => [key, previous.secretStatus[key] ?? false]);
+      return snapshotOf(adapter.fields, Object.fromEntries(secretStatus));
     },
 
     async setSecrets(updates) {

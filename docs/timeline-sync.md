@@ -179,6 +179,10 @@ with cursors the daemon answers after it attaches, and the client drops live row
 it does not know yet. A cache that can only be read asynchronously does not count as empty: the chat
 waits for the read and resumes from what it finds.
 
+A chat whose history has never arrived still opens with its header and composer when the agent is
+known. An offline host or a failed first load is reported where the history would be, so the pane
+never claims the chat has no messages and the draft stays editable.
+
 Cached history remains readable during recovery. The chat shows Reconnecting to host while the host
 is offline and until a reconnected chat's check answers, so an unchanged chat never shows a second
 toast. Returning from background on a socket that stayed connected shows nothing until the check
