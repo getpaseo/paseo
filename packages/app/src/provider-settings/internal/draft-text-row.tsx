@@ -1,23 +1,21 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-
+import { toErrorMessage } from "@/utils/error-messages";
 import {
-  type TextDraft,
-  type FieldEdit,
-  writeEdit,
+  finishSecretSave,
   followHostValue,
   openTextDraft,
+  readInputKey,
   typeText,
+  type TextDraft,
 } from "./text-draft";
 
 interface DraftTextRowProps {
-  children?: ReactNode;
-  error?: string;
   label: string;
   hint?: string;
   labelAccessory?: ReactNode;
@@ -37,46 +35,7 @@ interface DraftTextRowProps {
  * A text setting that is written when the user saves it, not as they type. It follows the host's
  * value whenever that changes, and keeps the draft with the reason when a write fails.
  */
-export function DraftTextRow(props: DraftTextRowProps) {
-  const [edit, update] = useState<FieldEdit<"save" | "clear">>({});
-  const draft = edit.draft ?? openTextDraft(props.value);
-  if (draft.hostValue !== props.value)
-    update({ ...edit, draft: followHostValue(draft, props.value) });
-  const setDraft = useCallback(
-    (change: (current: TextDraft) => TextDraft) =>
-      update((current) => ({
-        ...current,
-        draft: change(current.draft ?? openTextDraft(props.value)),
-      })),
-    [props.value],
-  );
-  const save = useCallback(
-    (next: string) => {
-      void writeEdit(update, "save", draft, () => props.onSave(next), props.secret);
-    },
-    [update, draft, props],
-  );
-  const clearValue = useCallback(() => {
-    if (props.clear) void writeEdit(update, "clear", draft, props.clear.run);
-  }, [update, draft, props.clear]);
-  return (
-    <DraftTextEditor
-      {...props}
-      draft={draft}
-      setDraft={setDraft}
-      busy={edit.pending?.target}
-      error={edit.error}
-      onSave={save}
-      clearValue={clearValue}
-    />
-  );
-}
-
-export function DraftTextEditor({
-  draft,
-  setDraft,
-  children,
-  error,
+export function DraftTextRow({
   label,
   hint,
   labelAccessory,
@@ -87,27 +46,104 @@ export function DraftTextEditor({
   onSave,
   clear,
   testID,
-  busy,
-  clearValue,
-}: Omit<DraftTextRowProps, "onSave"> & {
-  draft: TextDraft;
-  setDraft: (change: (current: TextDraft) => TextDraft) => void;
-  busy?: "save" | "clear";
-  onSave: (value: string) => void;
-  clearValue?: () => void;
-}) {
-  const { t } = useTranslation();
+}: DraftTextRowProps) {
+  const [draft, setDraft] = useState(() => openTextDraft(value));
+  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (draft.hostValue !== value) setDraft(followHostValue(draft, value));
   const type = useCallback(
     (text: string) => setDraft((current) => typeText(current, text, busy === "save")),
-    [busy, setDraft],
+    [busy],
   );
-  const next = draft.text.trim();
-  const changed = secret ? next !== "" : next !== value;
-  const canSave = changed && !(required && next === "") && !busy;
 
+  const write = useCallback((kind: "save" | "clear", run: () => Promise<void>) => {
+    setBusy(kind);
+    setError(null);
+    void run()
+      .catch((failure: unknown) => {
+        setDraft((current) => typeText(current, current.text));
+        setError(toErrorMessage(failure));
+      })
+      .finally(() => setBusy(null));
+  }, []);
+  const save = useCallback(
+    (next: string) =>
+      write("save", async () => {
+        await onSave(next);
+        if (secret) setDraft((current) => finishSecretSave(current, next));
+      }),
+    [onSave, secret, write],
+  );
+  const clearAction = useMemo(
+    () => clear && { enabled: clear.enabled, onPress: () => write("clear", clear.run) },
+    [clear, write],
+  );
+
+  return (
+    <DraftTextEditor
+      label={label}
+      hint={hint}
+      labelAccessory={labelAccessory}
+      placeholder={placeholder}
+      secret={secret}
+      required={required}
+      draft={draft}
+      busy={busy}
+      error={error}
+      onType={type}
+      onSave={save}
+      clear={clearAction}
+      testID={testID}
+    />
+  );
+}
+
+interface DraftTextEditorProps {
+  label: string;
+  hint?: string;
+  labelAccessory?: ReactNode;
+  placeholder?: string;
+  secret?: boolean;
+  /** An empty draft cannot be saved. */
+  required?: boolean;
+  draft: TextDraft;
+  /** The write in progress. */
+  busy: "save" | "clear" | null;
+  error?: string | null;
+  onType: (text: string) => void;
+  /** Receives the trimmed text, only when there is something to save. */
+  onSave: (value: string) => void;
+  clear?: { enabled: boolean; onPress: () => void };
+  /** A control above the input. */
+  children?: ReactNode;
+  testID?: string;
+}
+
+/** The row itself: it draws a draft and reports what the user does to it. */
+export function DraftTextEditor({
+  label,
+  hint,
+  labelAccessory,
+  placeholder,
+  secret = false,
+  required = false,
+  draft,
+  busy,
+  error,
+  onType,
+  onSave,
+  clear,
+  children,
+  testID,
+}: DraftTextEditorProps) {
+  const { t } = useTranslation();
+  const next = draft.text.trim();
+  const changed = secret ? next !== "" : next !== draft.hostValue;
+  const canSave = changed && !(required && next === "") && busy === null;
   const save = useCallback(() => {
     if (canSave) onSave(next);
   }, [canSave, next, onSave]);
+
   return (
     <SettingsRow
       label={label}
@@ -122,8 +158,8 @@ export function DraftTextEditor({
         <View style={styles.input}>
           <FormTextInput
             initialValue={draft.text}
-            resetKey={draft.revision}
-            onChangeText={type}
+            resetKey={readInputKey(draft)}
+            onChangeText={onType}
             onSubmitEditing={save}
             placeholder={placeholder}
             secureTextEntry={secret}
@@ -136,8 +172,8 @@ export function DraftTextEditor({
         {clear ? (
           <Button
             variant="ghost"
-            onPress={clearValue}
-            disabled={!clear.enabled || !!busy}
+            onPress={clear.onPress}
+            disabled={!clear.enabled || busy !== null}
             loading={busy === "clear"}
             accessibilityLabel={t("settings.providers.instance.clearField", { label })}
           >

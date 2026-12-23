@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readMissingSecret, readSettingValues } from "./instance-settings";
-
 import { hostWith } from "./settings-host";
+
 it("reads only declared non-secret values from accepted config", () => {
   expect(
     readSettingValues(
@@ -12,7 +12,7 @@ it("reads only declared non-secret values from accepted config", () => {
       ],
       { token: "hidden", enabled: false, other: "undeclared" },
     ),
-  ).toEqual({ enabled: false });
+  ).toStrictEqual({ enabled: false });
 });
 
 describe("createProviderSettingsWriter", () => {

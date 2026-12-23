@@ -14,6 +14,8 @@ import {
 } from "@/components/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { toErrorMessage } from "@/utils/error-messages";
+import { NO_DIRECTORY_EDIT, readDirectory, type DirectoryEdit } from "./directory-edit";
+import { DirectorySetting } from "./directory-setting";
 import { DraftTextRow } from "./draft-text-row";
 import {
   readSettingValues,
@@ -21,67 +23,52 @@ import {
   type SettingValue,
 } from "./instance-settings";
 
-import { DirectorySetting, directoryView, type DirectoryEdit } from "./directory-setting";
-// Keep pending writes in the same render that reads accepted daemon config.
-export function useSettingsForm(
-  writer: ProviderSettingsWriter,
-  settings: Omit<ProviderInstanceSettingsSnapshot, "values">,
-  stored: Record<string, unknown> = {},
-) {
-  const [session, setSession] = useState<{
-    writer: ProviderSettingsWriter;
-    key: number;
-    edits: Record<string, DirectoryEdit>;
-  }>({ writer, key: 0, edits: {} });
-  if (session.writer !== writer) setSession({ writer, key: session.key + 1, edits: {} });
-  const { fields } = settings;
-  const values = readSettingValues(fields, stored);
-  const preview = { ...values };
-  const directories = new Map<string, ReturnType<typeof directoryView>>();
-  for (const field of fields) {
-    if (field.type !== "directory") continue;
-    const key = field.key;
-    const view = directoryView(
-      values[key],
-      session.edits[key],
-      (change) => {
-        setSession((current) =>
-          current.key !== session.key
-            ? current
-            : { ...current, edits: { ...current.edits, [key]: change(current.edits[key] ?? {}) } },
-        );
-      },
-      writer,
-      key,
-    );
-    directories.set(key, view);
-    preview[key] = view.shown;
-  }
-  return {
-    sessionKey: session.key,
-    settings,
-    writer,
-    directories,
-    shown: visibleProviderConfigFields(fields, preview),
-    effective: effectiveProviderSettings(fields, values),
-  };
-}
-
-export function ProviderSettingsForm({ form }: { form: ReturnType<typeof useSettingsForm> }) {
+/** The settings a provider declares, holding what the host's config last accepted. */
+export function ProviderSettingsForm({
+  settings,
+  stored = {},
+  writer,
+}: {
+  /** Its values trail the config, so the form reads `stored` instead. */
+  settings: Omit<ProviderInstanceSettingsSnapshot, "values">;
+  stored?: Record<string, unknown>;
+  writer: ProviderSettingsWriter;
+}) {
   const { t } = useTranslation();
-  const { settings, writer, directories, shown, effective } = form;
-  const { secretStatus } = settings;
+  const [directoryEdits, setDirectoryEdits] = useState<Record<string, DirectoryEdit>>({});
+  const editDirectory = useCallback(
+    (key: string, change: (current: DirectoryEdit) => DirectoryEdit) =>
+      setDirectoryEdits((current) => ({
+        ...current,
+        [key]: change(current[key] ?? NO_DIRECTORY_EDIT),
+      })),
+    [],
+  );
+  const { fields, secretStatus, managedDirPath } = settings;
+  const values = readSettingValues(fields, stored);
+  const effective = effectiveProviderSettings(fields, values);
+  // The fields that depend on a directory show for the folder being picked, before it is saved.
+  const preview = { ...values };
+  for (const { type, key } of fields) {
+    if (type !== "directory") continue;
+    const edit = directoryEdits[key] ?? NO_DIRECTORY_EDIT;
+    preview[key] = readDirectory(edit, { value: values[key], writer }).shown;
+  }
+  const shown = visibleProviderConfigFields(fields, preview);
   if (shown.length === 0) return null;
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
-      <SettingsCard key={form.sessionKey} testID="provider-settings-form">
+      <SettingsCard testID="provider-settings-form">
         {shown.map((field) =>
           field.type === "directory" ? (
             <DirectorySetting
               key={field.key}
               field={field}
-              view={directories.get(field.key)!}
-              path={settings.managedDirPath}
+              value={values[field.key]}
+              writer={writer}
+              edit={directoryEdits[field.key] ?? NO_DIRECTORY_EDIT}
+              onEdit={editDirectory}
+              managedPath={managedDirPath}
             />
           ) : (
             <SettingField

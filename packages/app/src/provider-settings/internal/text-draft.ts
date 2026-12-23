@@ -1,67 +1,44 @@
-import { toErrorMessage } from "@/utils/error-messages";
-
-// The text of a row that is written on Save: what the host holds, what the input shows, and how many
-// times the input has had to be rewritten. These functions are the only way it changes.
+// The text of a row that is written on Save: what the host holds, what the input shows, and when the
+// input has to be rewritten. These functions are the only way it changes.
 
 export interface TextDraft {
   hostValue: string;
   text: string;
-  revision: number;
+  /** The user has text of their own here, which a new host value must not replace. */
   edited: boolean;
+  /** The host value that last filled the input. */
+  filledFrom: string;
+  /** How many saved secrets have emptied the input. */
+  emptied: number;
 }
 
 export function openTextDraft(hostValue: string): TextDraft {
-  return { hostValue, text: hostValue, revision: 0, edited: false };
+  return { hostValue, text: hostValue, edited: false, filledFrom: hostValue, emptied: 0 };
 }
 
-export function typeText(draft: TextDraft, text: string, saving = false): TextDraft {
-  return { ...draft, text, edited: saving || text.trim() !== draft.hostValue };
+/** Changes when the input has to be rewritten with the draft's text. */
+export function readInputKey(draft: TextDraft): string {
+  return `${draft.emptied}:${draft.filledFrom}`;
+}
+
+/**
+ * Typing the host's own value is an undo, except while a write is out: the host is about to hold
+ * something else, so the same text is then a change.
+ */
+export function typeText(draft: TextDraft, text: string, writing = false): TextDraft {
+  return { ...draft, text, edited: writing || text.trim() !== draft.hostValue };
 }
 
 /** A new host value replaces the input's text unless the user has an edit of their own in it. */
 export function followHostValue(draft: TextDraft, hostValue: string): TextDraft {
+  if (draft.hostValue === hostValue) return draft;
   const unedited = !draft.edited || draft.text.trim() === hostValue;
   if (!unedited) return { ...draft, hostValue };
-  return { hostValue, text: hostValue, edited: false, revision: draft.revision + 1 };
+  return { ...draft, hostValue, text: hostValue, edited: false, filledFrom: hostValue };
 }
 
 /** A secret never comes back from the host, so saving it empties the input it was typed in. */
 export function finishSecretSave(draft: TextDraft, saved: string): TextDraft {
   if (draft.text.trim() !== saved) return draft;
-  return { ...draft, text: "", edited: false, revision: draft.revision + 1 };
-}
-
-// A draft can outlive the row displaying it. The owner of the edit also owns its write.
-export interface FieldEdit<T> {
-  draft?: TextDraft;
-  pending?: { target: T };
-  error?: string;
-}
-
-export type UpdateEdit<T> = (change: (current: FieldEdit<T>) => FieldEdit<T>) => void;
-
-export async function writeEdit<T>(
-  update: UpdateEdit<T>,
-  target: T,
-  draft: TextDraft | undefined,
-  run: () => Promise<void>,
-  secret = false,
-) {
-  const pending = { target };
-  update(() => ({ draft, pending }));
-  try {
-    await run();
-    update((current) => {
-      if (current.pending !== pending) return current;
-      if (secret && current.draft && draft)
-        return { draft: finishSecretSave(current.draft, draft.text.trim()) };
-      return { draft: current.draft };
-    });
-  } catch (error) {
-    update((current) => {
-      if (current.pending !== pending) return current;
-      const latest = current.draft;
-      return { draft: latest && typeText(latest, latest.text), error: toErrorMessage(error) };
-    });
-  }
+  return { ...draft, text: "", edited: false, emptied: draft.emptied + 1 };
 }

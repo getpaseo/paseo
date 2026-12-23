@@ -1,16 +1,18 @@
 import { act } from "react";
-import { hostWith } from "./settings-host";
 import { useQuery, QueryClientProvider, skipToken } from "@tanstack/react-query";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { getStringAsync } from "expo-clipboard";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
   ProviderConfigField,
   ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
-import { ProviderSettingsForm, useSettingsForm } from "./provider-settings-form";
-import { renderInHost } from "./render-in-host";
+import { ProviderSettingsForm } from "./provider-settings-form";
+import { recordingToast, renderInHost } from "./render-in-host";
+import { hostWith } from "./settings-host";
 
 const FIELDS: ProviderConfigField[] = [
   {
@@ -56,22 +58,14 @@ function recordingWriter() {
   };
 }
 
-function Form({
-  settings,
-  writer,
-  stored = settings.values,
-}: {
-  settings: ProviderInstanceSettingsSnapshot;
-  writer: ProviderSettingsWriter;
-  stored?: Record<string, unknown>;
-}) {
-  const form = useSettingsForm(writer, settings, stored);
-  return <ProviderSettingsForm form={form} />;
-}
 function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
   const recording = recordingWriter();
   const form = (change: Partial<ProviderInstanceSettingsSnapshot>) => (
-    <Form settings={settingsFor(change)} writer={recording.writer} />
+    <ProviderSettingsForm
+      settings={settingsFor(change)}
+      stored={change.values}
+      writer={recording.writer}
+    />
   );
   const rerender = renderInHost(form(initial));
   return {
@@ -192,6 +186,7 @@ function connected(initial: Record<string, unknown> = {}) {
         type: "directory",
         label: "Folder",
         key: "dir",
+        defaultLabel: "Shared",
         visibleWhen: { key: "share", equals: false },
       },
       {
@@ -211,22 +206,29 @@ function connected(initial: Record<string, unknown> = {}) {
   });
   function Connected({ writer }: { writer: ProviderSettingsWriter }) {
     const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, queryFn: skipToken });
-    const form = useSettingsForm(
-      writer,
-      settings,
-      data?.providers?.["claude-work"]?.instanceSettings,
+    return (
+      <ProviderSettingsForm
+        settings={settings}
+        stored={data?.providers?.["claude-work"]?.instanceSettings}
+        writer={writer}
+      />
     );
-    return <ProviderSettingsForm form={form} />;
   }
+  const { api, copied } = recordingToast();
   const tree = () => (
     <QueryClientProvider client={host.queryClient}>
-      <Connected writer={host.writer()} />
+      <ToastApiProvider api={api}>
+        <Connected writer={host.writer()} />
+      </ToastApiProvider>
     </QueryClientProvider>
   );
   const render = renderInHost(tree());
   let index = 0;
   return {
     ...host,
+    copied,
+    publish: (stored: Record<string, unknown>) =>
+      host.queryClient.setQueryData(host.key, host.config(stored)),
     reconnect: () => render(tree()),
     async answer(error?: string) {
       await expect.poll(() => host.answers.length).toBe(index + 1);
@@ -240,9 +242,9 @@ describe("config-backed settings", () => {
     const host = connected({ dir: custom });
     await textbox("Folder").fill("/new");
     await button("Save Folder").click();
-    host.queryClient.setQueryData(host.key, host.config({ dir: custom, share: true }));
+    host.publish({ dir: custom, share: true });
     await expect.element(textbox("Folder")).not.toBeInTheDocument();
-    host.queryClient.setQueryData(host.key, host.config({ dir: custom }));
+    host.publish({ dir: custom });
     await expect.element(textbox("Folder")).toHaveValue("/new");
     await expect.element(button("Save Folder")).toBeDisabled();
     await host.answer("path refused");
@@ -258,10 +260,7 @@ describe("config-backed settings", () => {
       await textbox(label).fill("/old");
       await host.answer("refused");
       await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
-      host.queryClient.setQueryData(
-        host.key,
-        host.config({ dir: { mode: "custom", path: "/remote" }, url: "/remote", mode: "key" }),
-      );
+      host.publish({ dir: { mode: "custom", path: "/remote" }, url: "/remote", mode: "key" });
       await expect.element(textbox(label)).toHaveValue("/remote");
     },
   );
@@ -287,7 +286,7 @@ describe("config-backed settings", () => {
     const host = connected({ dir: custom });
     await button("Managed").click();
     await expect.element(textbox("Managed only")).toBeVisible();
-    await button("Default").click();
+    await button("Shared").click();
     await button("Custom").click();
     await expect.element(textbox("Managed only")).not.toBeInTheDocument();
     await button("Managed").click();
@@ -303,12 +302,12 @@ describe("config-backed settings", () => {
     await button("Managed").click();
     await host.answer();
     await expect.poll(() => host.queryClient.isMutating()).toBe(0);
-    host.queryClient.setQueryData(host.key, host.config({}));
-    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    host.publish({});
+    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
   });
   it("reports a refused reset on the restored Custom row", async () => {
     const host = connected({ dir: custom });
-    await button("Default").click();
+    await button("Shared").click();
     await host.answer("reset refused");
     await expect.element(textbox("Folder")).toHaveValue("/old");
     await expect.element(page.getByRole("alert")).toHaveTextContent("reset refused");
@@ -316,26 +315,87 @@ describe("config-backed settings", () => {
   it("restores Managed when the reset fails", async () => {
     const host = connected();
     await button("Managed").click();
-    await button("Default").click();
+    await button("Shared").click();
     await host.answer();
     await host.answer("refused");
     await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
     await expect.element(page.getByText("/managed")).toBeVisible();
   });
-  it("can preview without writing and drops edits on reconnect", async () => {
+  it("previews Custom without writing", async () => {
     const host = connected();
     await button("Custom").click();
     await textbox("Folder").fill("/draft");
-    await button("Default").click();
+    await button("Shared").click();
+    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
     expect(host.sent).toEqual([]);
+  });
+  it("keeps the path when Custom is picked again before Managed is accepted", async () => {
+    const host = connected({ dir: custom });
     await button("Managed").click();
+    await button("Custom").click();
+    await expect.element(textbox("Folder")).toHaveValue("/old");
+    await host.answer();
+    await expect.poll(() => host.queryClient.isMutating()).toBe(0);
+    await expect.element(textbox("Folder")).toHaveValue("/old");
+    await button("Save Folder").click();
+    await host.answer();
+    await expect.poll(() => host.sent).toEqual([{ dir: managed }, { dir: custom }]);
+    await expect.element(button("Save Folder")).toBeDisabled();
+  });
+  it("returns to the default when Custom was only previewed over a pending Managed", async () => {
+    const host = connected();
+    await button("Managed").click();
+    await button("Custom").click();
+    await button("Shared").click();
+    await host.answer();
+    await host.answer();
+    await expect.poll(() => host.sent).toEqual([{ dir: managed }, {}]);
+    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
+  });
+  it("does not show a refused Managed on Custom", async () => {
+    const host = connected();
+    await button("Managed").click();
+    await host.answer("refused first");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("refused first");
+    await button("Custom").click();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    await button("Managed").click();
+    await button("Custom").click();
+    await act(() => host.answer("refused later"));
+    await expect.poll(() => host.queryClient.isMutating()).toBe(0);
+    await expect.element(textbox("Folder")).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+  it("keeps unsaved text across a reconnect and ignores the old connection's refusal", async () => {
+    const host = connected({ dir: custom, url: "/old", mode: "key" });
+    await textbox("Base URL").fill("/draft");
+    await page.getByLabelText("Token", { exact: true }).fill("sk-draft");
+    await textbox("Folder").fill("/new");
+    await button("Save Folder").click();
+    await expect.element(button("Save Folder")).toBeDisabled();
     host.reconnect();
-    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
-    await act(async () => {
-      await host.answer("old connection");
-    });
+    await expect.element(button("Save Folder")).toBeEnabled();
+    await act(() => host.answer("old connection"));
     await expect.poll(() => host.queryClient.isMutating()).toBe(0);
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    await expect.element(textbox("Folder")).toHaveValue("/new");
+    await expect.element(textbox("Base URL")).toHaveValue("/draft");
+    await expect.element(page.getByLabelText("Token", { exact: true })).toHaveValue("sk-draft");
+  });
+  it("shows the host's mode again when a mode write is lost to a reconnect", async () => {
+    const host = connected();
+    await button("Managed").click();
+    host.reconnect();
+    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
+    await act(() => host.answer("old connection"));
+    await expect.poll(() => host.queryClient.isMutating()).toBe(0);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+  it("copies the managed path", async () => {
+    const host = connected({ dir: managed });
+    await button("Copy Folder").click();
+    await expect.poll(() => host.copied).toEqual(["Folder"]);
+    expect(await getStringAsync()).toBe("/managed");
   });
   it.each(["Folder", "Base URL"])("preserves a retyped %s during save", async (label) => {
     const host = connected({ dir: custom, url: "/old", mode: "key" });

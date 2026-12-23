@@ -40,7 +40,7 @@ import {
 import { ProviderModels } from "./provider-models";
 import { ProviderNotice } from "./provider-notice";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
-import { ProviderSettingsForm, useSettingsForm } from "./provider-settings-form";
+import { ProviderSettingsForm } from "./provider-settings-form";
 import { SignInCommand } from "./sign-in-command";
 
 export interface ProviderDetailState {
@@ -270,10 +270,15 @@ function InstanceSettings({
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
   const { config } = useDaemonConfig(serverId);
-  const form = useSettingsForm(writer, settings, config?.providers?.[provider]?.instanceSettings);
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
   if (!config) return null;
-  return <ProviderSettingsForm form={form} />;
+  return (
+    <ProviderSettingsForm
+      settings={settings}
+      stored={config.providers?.[provider]?.instanceSettings}
+      writer={writer}
+    />
+  );
 }
 
 function DuplicateCard({

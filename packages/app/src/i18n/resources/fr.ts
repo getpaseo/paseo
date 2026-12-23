@@ -4124,7 +4124,7 @@ export const fr: TranslationResources = {
         namePlaceholder: "p. ex. {{baseLabel}} (Travail)",
         defaultMode: "Par défaut",
         managedMode: "Géré",
-        customMode: "Personnel",
+        customMode: "Personnalisé",
         managedHint: "Paseo gère ce dossier et le supprime avec le fournisseur.",
         folderPath: "Chemin du dossier",
         copyField: "Copier {{label}}",

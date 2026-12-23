@@ -15,8 +15,9 @@ describe("text draft", () => {
     expect(followHostValue(openTextDraft("Work"), "Client")).toEqual({
       hostValue: "Client",
       text: "Client",
-      revision: 1,
       edited: false,
+      filledFrom: "Client",
+      emptied: 0,
     });
   });
 
@@ -32,15 +33,16 @@ describe("text draft", () => {
     expect(followHostValue(typed, "Client")).toEqual({
       hostValue: "Client",
       text: "Client B",
-      revision: 0,
       edited: true,
+      filledFrom: "Work",
+      emptied: 0,
     });
   });
 
   it("empties a saved secret, but not one typed after it was sent", () => {
     const sent = typeText(openTextDraft(""), "sk-one");
 
-    expect(finishSecretSave(sent, "sk-one")).toMatchObject({ text: "", revision: 1 });
+    expect(finishSecretSave(sent, "sk-one")).toMatchObject({ text: "", emptied: 1 });
     expect(finishSecretSave(typeText(sent, "sk-two"), "sk-one").text).toBe("sk-two");
   });
 });

@@ -1,97 +1,50 @@
+import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { useCallback } from "react";
-import {
-  DirectoryFieldValueSchema,
-  type DirectoryFieldValue,
-  type ProviderConfigField,
-} from "@getpaseo/protocol/provider-config";
 import { useTranslation } from "react-i18next";
-import {
-  type FieldEdit,
-  type UpdateEdit,
-  writeEdit,
-  openTextDraft,
-  followHostValue,
-  type TextDraft,
-} from "./text-draft";
-import { DraftTextEditor } from "./draft-text-row";
-import { useOptionalToast } from "@/contexts/toast-api-context";
-import { SettingsRow } from "@/components/settings";
-import { SegmentedControl } from "@/components/ui/segmented-control";
-import { WrappedCode } from "./wrapped-code";
-import { Button } from "@/components/ui/button";
-import { copyToClipboard } from "@/utils/copy-to-clipboard";
-
-import type { ProviderSettingsWriter } from "./instance-settings";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-
-type DirectoryMode = "default" | "managed" | "custom";
-type Target = DirectoryFieldValue | undefined;
-export type DirectoryEdit = FieldEdit<Target>;
-
-export function directoryView(
-  value: unknown,
-  edit: DirectoryEdit = {},
-  update: UpdateEdit<Target>,
-  writer: ProviderSettingsWriter,
-  key: string,
-) {
-  const saved = DirectoryFieldValueSchema.safeParse(value).data;
-  const hostPath = saved?.mode === "custom" ? saved.path : "";
-  const draft = edit.draft ?? openTextDraft(hostPath);
-  if (draft.hostValue !== hostPath) {
-    const next = followHostValue(draft, hostPath);
-    update((current) => ({
-      ...current,
-      draft: next.edited || saved?.mode === "custom" || current.pending ? next : undefined,
-    }));
-  }
-  const targetValue = edit.pending ? edit.pending.target : saved;
-  const shown = edit.draft ? { mode: "custom" as const, path: draft.text.trim() } : targetValue;
-
-  function write(target: Target) {
-    void writeEdit(update, target, target?.mode === "custom" ? draft : undefined, () =>
-      writer.saveValue(key, target),
-    );
-  }
-  return {
-    shown,
-    saving: edit.pending?.target?.mode === "custom",
-    draft,
-    error: edit.error,
-    setDraft(change: (current: TextDraft) => TextDraft) {
-      update((current) => ({ ...current, draft: change(current.draft ?? draft) }));
-    },
-    choose(mode: DirectoryMode) {
-      if (mode === "custom") {
-        update((current) => ({ ...current, draft: openTextDraft(hostPath) }));
-        return;
-      }
-      if (!edit.pending && (saved?.mode ?? "default") === mode) {
-        update(() => ({}));
-        return;
-      }
-      write(mode === "managed" ? { mode } : undefined);
-    },
-    save: (next: string) => write({ mode: "custom", path: next }),
-  };
-}
+import { SettingsRow } from "@/components/settings";
+import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { useToast } from "@/contexts/toast-api-context";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
+import {
+  directoryCommands,
+  readDirectory,
+  type DirectoryEdit,
+  type DirectoryMode,
+} from "./directory-edit";
+import { DraftTextEditor } from "./draft-text-row";
+import type { ProviderSettingsWriter } from "./instance-settings";
+import { WrappedCode } from "./wrapped-code";
 
 export function DirectorySetting({
   field,
-  view,
-  path,
+  value,
+  writer,
+  edit,
+  onEdit,
+  managedPath,
 }: {
   field: Extract<ProviderConfigField, { type: "directory" }>;
-  view: ReturnType<typeof directoryView>;
-  path?: string;
+  /** What the host's config last accepted. */
+  value: unknown;
+  writer: ProviderSettingsWriter;
+  /** Held by the form: a conditional row can leave and return while its write is out. */
+  edit: DirectoryEdit;
+  onEdit: (key: string, change: (current: DirectoryEdit) => DirectoryEdit) => void;
+  managedPath?: string;
 }) {
   const { t } = useTranslation();
-  const toast = useOptionalToast();
-  const mode = view.shown?.mode ?? "default";
-  const copy = useCallback(() => {
-    if (path) void copyToClipboard(path).then(() => toast?.copied(field.label));
-  }, [path, toast, field.label]);
+  const host = { value, writer };
+  const { shown, draft, saving, error } = readDirectory(edit, host);
+  const commands = directoryCommands({
+    fieldKey: field.key,
+    edit,
+    host,
+    update: (change) => onEdit(field.key, change),
+  });
+  const mode = shown?.mode ?? "default";
   const control = (
     <SegmentedControl<DirectoryMode>
       fill
@@ -105,48 +58,60 @@ export function DirectorySetting({
         { value: "custom", label: t("settings.providers.instance.customMode") },
       ]}
       value={mode}
-      onValueChange={view.choose}
+      onValueChange={commands.pick}
     />
   );
-  if (mode === "custom")
+  if (mode === "custom") {
     return (
       <DraftTextEditor
-        error={view.error}
-        busy={view.saving ? "save" : undefined}
+        required
         label={field.label}
         hint={t("settings.providers.instance.customHint")}
-        value={view.draft.hostValue}
-        draft={view.draft}
-        setDraft={view.setDraft}
         placeholder={t("settings.providers.instance.folderPath")}
-        required
-        onSave={view.save}
+        draft={draft}
+        busy={saving ? "save" : null}
+        error={error}
+        onType={commands.type}
+        onSave={commands.savePath}
       >
         {control}
       </DraftTextEditor>
     );
+  }
   const hint =
     mode === "managed" ? t("settings.providers.instance.managedHint") : field.description;
   return (
-    <SettingsRow label={field.label} hint={hint} error={view.error} controlLayout="stacked">
+    <SettingsRow label={field.label} hint={hint} error={error} controlLayout="stacked">
       {control}
-      {mode === "managed" && path ? (
-        <View style={styles.path}>
-          <View style={styles.block}>
-            <WrappedCode>{path}</WrappedCode>
-          </View>
-          <Button
-            variant="outline"
-            onPress={copy}
-            accessibilityLabel={t("settings.providers.instance.copyField", { label: field.label })}
-          >
-            {t("common.actions.copy")}
-          </Button>
-        </View>
+      {mode === "managed" && managedPath ? (
+        <ManagedPath label={field.label} path={managedPath} />
       ) : null}
     </SettingsRow>
   );
 }
+
+function ManagedPath({ label, path }: { label: string; path: string }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const copy = useCallback(() => {
+    void copyToClipboard(path).then(() => toast.copied(label));
+  }, [label, path, toast]);
+  return (
+    <View style={styles.path}>
+      <View style={styles.block}>
+        <WrappedCode>{path}</WrappedCode>
+      </View>
+      <Button
+        variant="outline"
+        onPress={copy}
+        accessibilityLabel={t("settings.providers.instance.copyField", { label })}
+      >
+        {t("common.actions.copy")}
+      </Button>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   path: {
     marginTop: theme.spacing[2],
