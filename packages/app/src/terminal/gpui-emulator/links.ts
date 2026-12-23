@@ -4,14 +4,18 @@ import type {
 } from "../../components/terminal-emulator-contract";
 import { resolveTerminalLocalLinks } from "../local-links/resolve-terminal-local-links";
 
-/** A line the pointer came to in the view. Offsets are into `text`. */
+/** Part of a line, as offsets into its text. */
+export interface TextSpan {
+  start: number;
+  end: number;
+}
+
+/** A line the pointer came to in the view. */
 export interface TerminalLinkLine {
   line: number;
   text: string;
-  /** The targets of its OSC 8 links. */
-  hyperlinkUris: readonly string[];
-  /** A start and an end for each. */
-  hyperlinkSpans: readonly number[];
+  /** Its OSC 8 links. */
+  hyperlinks: readonly (TextSpan & { uri: string })[];
 }
 
 export interface TerminalLinkClick {
@@ -23,16 +27,14 @@ export interface TerminalLinkClick {
 }
 
 export interface TerminalLinkPorts {
-  /** Tells the view what to underline: a start and an end for each link. */
-  showLinks(line: number, spans: number[]): void;
+  /** Tells the view what to underline. */
+  showLinks(line: number, links: TextSpan[]): void;
   openUrl(url: string): void;
   resolveFile(source: TerminalLocalFileLinkSource): Promise<TerminalLocalFileLinkTarget | null>;
   openFile(target: TerminalLocalFileLinkTarget, disposition: "main" | "side"): void;
 }
 
-interface Link {
-  start: number;
-  end: number;
+interface Link extends TextSpan {
   open(disposition: "main" | "side"): void;
 }
 
@@ -82,16 +84,14 @@ export class TerminalLinks {
   private show({ line, links }: { line: number; links: Link[] }): void {
     this.ports.showLinks(
       line,
-      links.flatMap(({ start, end }) => [start, end]),
+      links.map(({ start, end }) => ({ start, end })),
     );
   }
 
-  private hyperlinks({ hyperlinkUris, hyperlinkSpans }: TerminalLinkLine): Link[] {
-    return hyperlinkUris.flatMap((uri, index) =>
-      WEB_URI.test(uri)
-        ? [this.urlLink(uri, hyperlinkSpans[index * 2], hyperlinkSpans[index * 2 + 1])]
-        : [],
-    );
+  private hyperlinks({ hyperlinks }: TerminalLinkLine): Link[] {
+    return hyperlinks
+      .filter(({ uri }) => WEB_URI.test(uri))
+      .map(({ uri, start, end }) => this.urlLink(uri, start, end));
   }
 
   private urls(text: string): Link[] {

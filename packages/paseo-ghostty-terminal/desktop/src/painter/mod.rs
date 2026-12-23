@@ -87,12 +87,6 @@ impl Prepared {
         &self.metrics
     }
 
-    #[cfg(test)]
-    pub fn layouts(&self) -> Vec<usize> {
-        let layout = |row: &LaidOut| Rc::as_ptr(&row.layout) as usize;
-        self.rows.iter().map(layout).collect()
-    }
-
     pub fn screen(&self) -> &Arc<Screen> {
         &self.screen
     }

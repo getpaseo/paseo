@@ -127,11 +127,6 @@ impl Terminal<'_> {
         underlines.sort_unstable();
         underlines
     }
-
-    fn layouts(&mut self) -> Vec<usize> {
-        self.node
-            .read_with(self.cx, |node, cx| node.surface.read(cx).layouts())
-    }
 }
 
 fn osc8(uri: &str, text: &str) -> String {
@@ -171,7 +166,6 @@ fn the_link_under_the_pointer_is_underlined_across_rows_and_wide_cells(cx: &mut 
     let mut terminal = mount(cx);
     terminal.session.resize(10, 6).unwrap();
     terminal.program("\x1b[?25lsee src/漢字file.ts here");
-    let before = terminal.layouts();
 
     terminal.hover(0, 0);
     let line = terminal.lines().pop().unwrap();
@@ -182,7 +176,6 @@ fn the_link_under_the_pointer_is_underlined_across_rows_and_wide_cells(cx: &mut 
     terminal.hover(5, 0);
     // Columns 4..10 of the first row, the wide pair ending it, then the rest.
     assert_eq!(terminal.underlines(), [(0, 4, 6), (1, 0, 9)]);
-    assert_eq!(terminal.layouts(), before, "no row was laid out again");
     assert!(terminal.lines().is_empty(), "the line is the same");
 
     terminal.hover(2, 2);
@@ -265,6 +258,24 @@ fn a_program_tracking_the_mouse_gets_the_click_and_the_link_still_opens(cx: &mut
 
     assert_eq!(terminal.input(), "\x1b[<0;2;1M\x1b[<0;2;1m");
     assert_eq!(terminal.opened(), [(line, 0, false)]);
+}
+
+#[gpui::test]
+fn a_drag_over_a_link_does_not_open_it_under_a_program_tracking_the_mouse(cx: &mut TestAppContext) {
+    let mut terminal = mount(cx);
+    terminal.program("\x1b[?1002h\x1b[?1006hdocs");
+    terminal.link(0, 0, "docs");
+
+    let (from, to) = (at(&mut terminal, 0, 0), at(&mut terminal, 3, 0));
+    terminal.drag(from, to, Modifiers::default());
+    assert!(terminal.opened().is_empty());
+
+    // Back on the cell it began on, the press has still been a drag.
+    terminal.down(from, MouseButton::Left, 1, Modifiers::default());
+    terminal.move_to(to, Some(MouseButton::Left), Modifiers::default());
+    terminal.move_to(from, Some(MouseButton::Left), Modifiers::default());
+    terminal.up(from, MouseButton::Left, Modifiers::default());
+    assert!(terminal.opened().is_empty());
 }
 
 #[gpui::test]

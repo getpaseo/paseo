@@ -22,11 +22,16 @@ import type { ClaimedShortcut } from "../../keyboard";
 import type { TerminalAppShortcut } from "../../../../paseo-ghostty-terminal/src";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "../runtime/terminal-font";
 import { findAppShortcut } from "./find";
-import { type TerminalLinkClick, type TerminalLinkLine, TerminalLinks } from "./links";
+import {
+  type TerminalLinkClick,
+  type TerminalLinkLine,
+  TerminalLinks,
+  type TextSpan,
+} from "./links";
 import { toTerminalPalette } from "./palette";
 import { type GhosttyTerminalNative, type TerminalGridSize, TerminalSession } from "./session";
 
-export type { TerminalLinkClick, TerminalLinkLine } from "./links";
+export type { TerminalLinkClick, TerminalLinkLine, TextSpan } from "./links";
 export type { GhosttyTerminalNative } from "./session";
 
 export interface GhosttySurfaceHandle {
@@ -35,10 +40,10 @@ export interface GhosttySurfaceHandle {
   /** Sends `text` to the program as pasted. */
   paste(text: string): void;
   /**
-   * The links of hovered line `line`, as a start and an end for each. The view
-   * underlines the one under the pointer and reports a click on it.
+   * The links of hovered line `line`. The view underlines the one under the
+   * pointer and reports a click on it.
    */
-  showLinks(line: number, spans: number[]): void;
+  showLinks(line: number, links: TextSpan[]): void;
 }
 
 /** The view that paints a session and takes its input. */
@@ -105,8 +110,8 @@ export function createGpuiTerminalEmulator(bindings: GpuiTerminalBindings) {
     surfaceRef: RefObject<GhosttySurfaceHandle | null>,
     props: TerminalEmulatorProps,
   ): TerminalLinks {
-    const showLinks = useStableEvent((line: number, spans: number[]) =>
-      surfaceRef.current?.showLinks(line, spans),
+    const showLinks = useStableEvent((line: number, found: TextSpan[]) =>
+      surfaceRef.current?.showLinks(line, found),
     );
     const openUrl = useStableEvent(
       (url: string) => void (props.onOpenExternalUrl ?? openExternalUrl)(url),

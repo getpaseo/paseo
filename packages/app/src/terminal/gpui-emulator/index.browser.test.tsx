@@ -17,7 +17,12 @@ import type {
   SearchResult,
   SessionConfig,
 } from "../../../../paseo-ghostty-terminal/src";
-import { createGpuiTerminalEmulator, type GhosttySurfaceHandle, type GhosttySurfaceProps } from ".";
+import {
+  createGpuiTerminalEmulator,
+  type GhosttySurfaceHandle,
+  type GhosttySurfaceProps,
+  type TextSpan,
+} from ".";
 
 // A different color for each, so that one in another's place shows.
 const THEME = {
@@ -636,27 +641,25 @@ describe("GPUI terminal emulator", () => {
     await terminal.measure(80, 24);
     const spanOf = (needle: string) => {
       const start = text.indexOf(needle);
-      return [start, start + needle.length];
+      return { start, end: start + needle.length };
     };
     const tell = (line: number, told = text) =>
       act(async () => {
         terminal.host.surface().onLinkLine({
           line,
           text: told,
-          hyperlinkUris: hyperlinks.map(([uri]) => uri),
-          hyperlinkSpans: hyperlinks.flatMap(([, needle]) => spanOf(needle)),
+          hyperlinks: hyperlinks.map(([uri, needle]) => {
+            const { start, end } = spanOf(needle);
+            return { uri, start, end };
+          }),
         });
       });
     await tell(1);
 
     /** The linked text the view was last told to underline. */
     const links = (): string[] => {
-      const [, , spans] = terminal.host.named("showLinks").at(-1) as [string, number, number[]];
-      const found: string[] = [];
-      for (let at = 0; at < spans.length; at += 2) {
-        found.push(text.slice(spans[at], spans[at + 1]));
-      }
-      return found.sort();
+      const [, , spans] = terminal.host.named("showLinks").at(-1) as [string, number, TextSpan[]];
+      return spans.map(({ start, end }) => text.slice(start, end)).sort();
     };
     const click = (needle: string, side = false, line = 1) =>
       act(async () => {
@@ -738,15 +741,30 @@ describe("GPUI terminal emulator", () => {
     expect(line.links()).toEqual(["https://paseo.sh"]);
   });
 
-  it("drops files resolved for a line the pointer has left", async () => {
-    const answers: (() => void)[] = [];
-    const line = await hover("open src/old.ts", {
-      onResolveLocalFileLink: (source) =>
-        new Promise((resolve) => answers.push(() => resolve(asTarget(source)))),
+  /** A workspace that answers about a file only when released. */
+  function slowWorkspace() {
+    const asked: TerminalLocalFileLinkSource[] = [];
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
     });
+    const resolveFile = async (source: TerminalLocalFileLinkSource) => {
+      asked.push(source);
+      await released;
+      return asTarget(source);
+    };
+    return { asked, resolveFile, release: () => act(async () => release()) };
+  }
+
+  it("drops files resolved for a line the pointer has left", async () => {
+    const workspace = slowWorkspace();
+    const line = await hover("open src/old.ts", {
+      onResolveLocalFileLink: workspace.resolveFile,
+    });
+    expect(workspace.asked).toMatchObject([{ path: "src/old.ts" }]);
     await line.tell(2, "nothing here");
 
-    await act(async () => answers[0]?.());
+    await workspace.release();
 
     expect(line.terminal.host.named("showLinks").at(-1)).toEqual(["showLinks", 2, []]);
     await line.click("src/old.ts");
@@ -755,15 +773,15 @@ describe("GPUI terminal emulator", () => {
   });
 
   it("drops files resolved for a stream that was replaced", async () => {
-    const answers: (() => void)[] = [];
+    const workspace = slowWorkspace();
     const line = await hover("open src/old.ts", {
-      onResolveLocalFileLink: (source) =>
-        new Promise((resolve) => answers.push(() => resolve(asTarget(source)))),
+      onResolveLocalFileLink: workspace.resolveFile,
     });
+    expect(workspace.asked).toMatchObject([{ path: "src/old.ts" }]);
     const shown = line.terminal.host.named("showLinks").length;
     await line.terminal.update({ streamKey: "two" });
 
-    await act(async () => answers[0]?.());
+    await workspace.release();
 
     expect(line.terminal.host.named("showLinks")).toHaveLength(shown);
   });

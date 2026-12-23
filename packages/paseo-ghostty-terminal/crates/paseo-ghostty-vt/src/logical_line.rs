@@ -6,7 +6,7 @@ use std::ptr;
 
 use crate::error::{check, expect};
 use crate::ffi;
-use crate::selectors::{CellData, GridRowData};
+use crate::selectors::{read_cell, CellData, GridRowData};
 use crate::terminal::Terminal;
 
 /// How many cells a line is followed up, and down, from the row asked for.
@@ -177,12 +177,6 @@ fn raw_cell(reference: &ffi::GhosttyGridRef) -> ffi::GhosttyCell {
     // SAFETY: the reference is current.
     expect(unsafe { ffi::ghostty_grid_ref_cell(reference, &mut cell) });
     cell
-}
-
-fn read_cell<T>(cell: ffi::GhosttyCell, data: CellData<T>, out: &mut T) {
-    let out = ptr::from_mut(out).cast();
-    // SAFETY: the selector fixes `T`.
-    expect(unsafe { ffi::ghostty_cell_get(cell, data.raw(), out) });
 }
 
 /// Appends the cell's grapheme cluster. Returns whether it has one.

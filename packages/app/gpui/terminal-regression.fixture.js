@@ -7,20 +7,18 @@ import { AppRegistry, Pressable, Text, View } from "react-native";
 import { UnistylesProvider } from "./adapters/unistyles";
 import {
   GhosttyTerminalView,
-  GhosttyTerminalViewCommands,
   NativeGhosttyTerminal,
   toExactArrayBuffer,
 } from "../../paseo-ghostty-terminal/src";
 import { i18n } from "../src/i18n/i18next";
 import { PaneFind } from "../src/pane-find";
-import { TerminalLinks } from "../src/terminal/gpui-emulator/links";
+import TerminalEmulator from "../src/components/terminal-emulator";
 import {
   CSI,
   DARK,
   FIND_GRID,
   FIND_OUTPUT,
   LIGHT,
-  LINK_GRID,
   LINK_OUTPUT,
   OUTPUT,
 } from "./terminal-regression-scene";
@@ -59,7 +57,7 @@ function Button({ testID, onPress }) {
   );
 }
 
-function TerminalRegression() {
+function TerminalRegression({ onTheme }) {
   // What the views report, for the test to read.
   const [hasSelection, setHasSelection] = useState(false);
   const [input, setInput] = useState("");
@@ -83,14 +81,12 @@ function TerminalRegression() {
     // A prompt for an input method to compose at.
     void createSession("ime", 24, 2, "$ ");
     void createSession("find", FIND_GRID.cols, FIND_GRID.rows, FIND_OUTPUT);
-    void createSession("links", LINK_GRID.cols, LINK_GRID.rows, LINK_OUTPUT);
     return () => {
       NativeGhosttyTerminal.destroySession("scene");
       NativeGhosttyTerminal.destroySession("cursor");
       NativeGhosttyTerminal.destroySession("mouse");
       NativeGhosttyTerminal.destroySession("ime");
       NativeGhosttyTerminal.destroySession("find");
-      NativeGhosttyTerminal.destroySession("links");
     };
   }, []);
 
@@ -160,7 +156,7 @@ function TerminalRegression() {
               NativeGhosttyTerminal.setTheme("cursor", theme);
               NativeGhosttyTerminal.setTheme("ime", theme);
               NativeGhosttyTerminal.setTheme("find", theme);
-              NativeGhosttyTerminal.setTheme("links", theme);
+              onTheme(theme);
             }}
           />
         ))}
@@ -207,35 +203,49 @@ function TerminalRegression() {
   );
 }
 
-// A terminal whose links are found and opened as the app's are, in a workspace
-// that has one file.
-function LinkScene() {
-  const view = useRef(null);
+// The scene's colors in the form the app's theme takes.
+function appTheme({ foreground, background, cursor, ansi }) {
+  const hex = (color) => `#${color.toString(16).padStart(6, "0")}`;
+  const names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+  const bright = names.map((name) => `bright${name[0].toUpperCase()}${name.slice(1)}`);
+  return {
+    ...Object.fromEntries([...names, ...bright].map((name, index) => [name, hex(ansi[index])])),
+    foreground: hex(foreground),
+    background: hex(background),
+    cursor: hex(cursor),
+    cursorAccent: hex(background),
+    selectionBackground: "rgba(128, 128, 128, 0.3)",
+    selectionForeground: hex(foreground),
+  };
+}
+
+// The app's own terminal, in a workspace that has one file.
+function LinkScene({ theme }) {
+  const terminal = useRef(null);
   const [opened, setOpened] = useState("");
-  const [links] = useState(() => {
-    const report = (target) => setOpened((all) => `${all}${target};`);
-    return new TerminalLinks({
-      showLinks: (line, spans) => {
-        if (view.current) GhosttyTerminalViewCommands.setLinks(view.current, line, spans);
-      },
-      openUrl: report,
-      resolveFile: async ({ text }) =>
-        text === "src/app.ts:3" ? { path: "src/app.ts", lineStart: 3 } : null,
-      openFile: ({ path, lineStart }, disposition) => report(`${disposition} ${path}:${lineStart}`),
-    });
-  });
+  const report = (target) => setOpened((all) => `${all}${target};`);
   return (
     <View style={{ position: "absolute", top: 240, left: 744, gap: 8 }}>
-      <View testID="links" style={{ width: 240, height: 100 }}>
-        <GhosttyTerminalView
-          ref={view}
-          sessionId="links"
+      <View testID="links" style={{ width: 206, height: 80 }}>
+        <TerminalEmulator
+          ref={terminal}
+          streamKey="links"
+          supportsTerminalInputModeReplay
+          characterWidths="graphemes"
+          scrollbackLines={100}
+          terminalTheme={appTheme(theme)}
           fontFamily={FONT}
           fontSize={14}
-          presented
-          onTerminalLinkLine={({ nativeEvent }) => void links.hover(nativeEvent)}
-          onTerminalLinkActivate={({ nativeEvent }) => links.click(nativeEvent)}
-          style={{ flex: 1 }}
+          onRendererReadyChange={({ isReady }) => {
+            if (isReady) terminal.current.writeOutput(encoder.encode(LINK_OUTPUT));
+          }}
+          onResolveLocalFileLink={({ text }) =>
+            text === "src/app.ts:3" ? { raw: text, path: "src/app.ts", lineStart: 3 } : null
+          }
+          onOpenLocalFileLink={({ path, lineStart }, disposition) =>
+            report(`${disposition} ${path}:${lineStart}`)
+          }
+          onOpenExternalUrl={report}
         />
       </View>
       <Text testID="opened">{JSON.stringify(opened)}</Text>
@@ -266,14 +276,21 @@ function PaneFindScene() {
   );
 }
 
+function Scenes() {
+  const [theme, setTheme] = useState(DARK);
+  return (
+    <View style={{ flex: 1 }}>
+      <TerminalRegression onTheme={setTheme} />
+      <LinkScene theme={theme} />
+      <PaneFindScene />
+    </View>
+  );
+}
+
 AppRegistry.registerComponent("Paseo", () => () => (
   <UnistylesProvider>
     <I18nextProvider i18n={i18n}>
-      <View style={{ flex: 1 }}>
-        <TerminalRegression />
-        <LinkScene />
-        <PaneFindScene />
-      </View>
+      <Scenes />
     </I18nextProvider>
   </UnistylesProvider>
 ));

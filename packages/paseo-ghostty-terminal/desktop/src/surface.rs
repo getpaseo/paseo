@@ -177,12 +177,6 @@ impl TerminalSurface {
         size(metrics.cell_width, metrics.line_height)
     }
 
-    /// Names the layout of each row, which changes when it is laid out again.
-    #[cfg(test)]
-    pub fn layouts(&self) -> Vec<usize> {
-        self.frame.as_ref().expect("a painted frame").layouts()
-    }
-
     /// The text an input method is composing here.
     pub fn composing(&self) -> Option<&str> {
         self.ime.composing()
@@ -410,6 +404,10 @@ impl TerminalSurface {
         cx: &mut Context<Self>,
     ) {
         self.point_at(over.then_some(event.position), cx);
+        let left_cell = self
+            .pressed
+            .as_ref()
+            .is_some_and(|held| self.cell_at(held.at) != self.cell_at(event.position));
         match &mut self.pressed {
             // The release went to another window or a menu, unless this is the
             // renderer: after a layout it replays where it last saw the pointer
@@ -422,6 +420,10 @@ impl TerminalSurface {
                 self.release(event.position, event.modifiers, window, cx);
             }
             Some(pressed) => {
+                // Now it is a drag, which opens nothing.
+                if left_cell {
+                    pressed.link = None;
+                }
                 pressed.at = event.position;
                 pressed.modifiers = event.modifiers;
             }

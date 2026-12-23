@@ -3,7 +3,9 @@
 //! call site cannot pass storage of another type.
 
 use std::marker::PhantomData;
+use std::ptr;
 
+use crate::error::expect;
 use crate::ffi;
 
 macro_rules! selectors {
@@ -74,6 +76,13 @@ selectors!(CellData(ffi::GhosttyCellData) {
     WIDE: ffi::GhosttyCellWide = GHOSTTY_CELL_DATA_WIDE,
     HAS_HYPERLINK: bool = GHOSTTY_CELL_DATA_HAS_HYPERLINK,
 });
+
+/// Reads what `data` selects from a cell.
+pub(crate) fn read_cell<T>(cell: ffi::GhosttyCell, data: CellData<T>, out: &mut T) {
+    let out = ptr::from_mut(out).cast();
+    // SAFETY: the selector fixes `T`.
+    expect(unsafe { ffi::ghostty_cell_get(cell, data.raw(), out) });
+}
 
 selectors!(GridRowData(ffi::GhosttyRowData) {
     WRAPS: bool = GHOSTTY_ROW_DATA_WRAP,

@@ -69,7 +69,8 @@ function GhosttySurface({
       paste: (text) => {
         if (view.current) commands.paste(view.current, text);
       },
-      showLinks: (line, spans) => {
+      showLinks: (line, links) => {
+        const spans = links.flatMap(({ start, end }) => [start, end]);
         if (view.current) commands.setLinks(view.current, line, spans);
       },
     }),
@@ -90,7 +91,15 @@ function GhosttySurface({
   );
 
   const handleLinkLine = useCallback<NonNullable<NativeProps["onTerminalLinkLine"]>>(
-    ({ nativeEvent }) => onLinkLine(nativeEvent),
+    ({ nativeEvent: { line, text, hyperlinkUris, hyperlinkSpans } }) => {
+      // The view sends the spans flat, a start and an end for each URI.
+      const hyperlinks = hyperlinkUris.map((uri, index) => ({
+        uri,
+        start: hyperlinkSpans[index * 2],
+        end: hyperlinkSpans[index * 2 + 1],
+      }));
+      onLinkLine({ line, text, hyperlinks });
+    },
     [onLinkLine],
   );
   const handleLinkClick = useCallback<NonNullable<NativeProps["onTerminalLinkActivate"]>>(
