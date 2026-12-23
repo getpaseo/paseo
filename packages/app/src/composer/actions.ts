@@ -1,6 +1,6 @@
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
-import { assertUploadSize } from "@/attachments/upload-limit";
+import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
@@ -56,6 +56,7 @@ export interface AttachmentPersister {
 }
 
 export interface ComposerSendClient {
+  readonly isRelayed: boolean;
   sendAgentMessage: (
     agentId: string,
     text: string,
@@ -141,19 +142,20 @@ export async function pickAndPersistImages(input: {
 }
 
 export async function uploadFileAttachments(input: {
-  client: Pick<ComposerSendClient, "uploadFile">;
+  client: Pick<ComposerSendClient, "uploadFile" | "isRelayed">;
   files: SelectedFile[];
-  maxUploadBytes: number | null;
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];
   const prepared: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
 
+  const maxBytes = getUploadMaxBytes(input.client);
+
   for (const file of input.files) {
-    const bytes = await file.readBytes(input.maxUploadBytes);
+    const bytes = await file.readBytes(maxBytes);
     assertUploadSize({
       fileName: file.fileName,
       size: bytes.byteLength,
-      maxBytes: input.maxUploadBytes,
+      maxBytes,
     });
     prepared.push({
       fileName: file.fileName,
@@ -209,7 +211,6 @@ export interface DispatchComposerAgentMessageInput {
   attachments: ComposerAttachment[];
   attachmentSubmitFormat?: ComposerAttachmentSubmitFormat;
   uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
-  maxUploadBytes: number | null;
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
   currentProvider?: AgentProvider | null;
@@ -319,7 +320,7 @@ export async function dispatchComposerAgentMessage(
 }
 
 async function prepareImagePayload(
-  input: Pick<DispatchComposerAgentMessageInput, "client" | "uploadImages" | "maxUploadBytes">,
+  input: Pick<DispatchComposerAgentMessageInput, "client" | "uploadImages">,
   images: AttachmentMetadata[],
 ) {
   return await withRetainedAttachments(images, async () => {
@@ -327,7 +328,6 @@ async function prepareImagePayload(
     return await prepareImageAttachmentsForSend({
       client: input.client,
       images,
-      maxUploadBytes: input.maxUploadBytes,
     });
   });
 }

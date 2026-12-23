@@ -4,7 +4,6 @@ import {
   getReviewDraftComments,
   clearSentReviewDraftComments,
 } from "../store";
-import { getUploadMaxBytes } from "@/attachments/host-upload-limit";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { deriveWorkspaceTabModel } from "@/screens/workspace/workspace-tab-model";
@@ -76,7 +75,6 @@ export function useReviewFeedback(input: {
             attachments: [attachment],
             submission: createMessageSubmissionWriter(serverId),
             activeTurnBehavior,
-            maxUploadBytes: getUploadMaxBytes(serverId),
           });
           live.current.toast.show(
             createElement(FeedbackSentMessage, {

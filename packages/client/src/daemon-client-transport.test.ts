@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { exportPublicKey, generateKeyPair } from "@getpaseo/relay/e2ee";
 import { DaemonClient, DaemonConnectionError } from "./daemon-client.js";
+import { createHostChannelTransport } from "./hosts/index.js";
 import { defaultWebSocketFactory } from "./daemon-client-websocket-transport.js";
 import {
   createEncryptedTransport,
@@ -317,5 +318,23 @@ describe("abandoned connections close their WebSocket", () => {
     } finally {
       await daemon.stop();
     }
+  });
+});
+
+describe("relay route", () => {
+  const client = (url: string) => new DaemonClient({ url, clientId: "cid_route" });
+  const routedThrough = (origin: DaemonClient) =>
+    createHostChannelTransport(origin, "srv_target", "scope", null)({ url: "ws://routed-host/ws" });
+
+  test("a client knows whether its own connection crosses a relay", () => {
+    expect(client("wss://relay.test/ws?serverId=srv&role=client&v=2").isRelayed).toBe(true);
+    expect(client("ws://127.0.0.1:6767/ws").isRelayed).toBe(false);
+  });
+
+  test("a channel routed through another host takes that host's answer", () => {
+    expect(routedThrough(client("wss://relay.test/ws?serverId=srv&role=client&v=2")).relayed).toBe(
+      true,
+    );
+    expect(routedThrough(client("ws://127.0.0.1:6767/ws")).relayed).toBe(false);
   });
 });

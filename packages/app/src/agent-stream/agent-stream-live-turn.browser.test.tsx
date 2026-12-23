@@ -791,6 +791,7 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     });
     let sentMessageId = "";
     const client: ComposerSendClient = {
+      isRelayed: false,
       sendAgentMessage: (_agentId, _text, options) => {
         sentMessageId = options.messageId;
         markDispatched();
@@ -959,7 +960,6 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
       const sendPromise = dispatchComposerAgentMessage({
         client: deferred.client,
         agentId,
-        maxUploadBytes: null,
         text,
         attachments: [],
         uploadImages: async () => [],
@@ -1031,7 +1031,6 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     const sendPromise = dispatchComposerAgentMessage({
       client: deferred.client,
       agentId,
-      maxUploadBytes: null,
       text,
       attachments: [],
       uploadImages: async () => [],
@@ -1087,7 +1086,6 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     const sendPromise = dispatchComposerAgentMessage({
       client: deferred.client,
       agentId,
-      maxUploadBytes: null,
       text,
       attachments: [],
       uploadImages: async () => [],
@@ -1157,7 +1155,6 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     const sendPromise = dispatchComposerAgentMessage({
       client: deferred.client,
       agentId,
-      maxUploadBytes: null,
       text,
       attachments: [],
       uploadImages: async () => [],
@@ -1185,7 +1182,6 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     {
       label: "accepted steer (turn-1)",
       agentId: "agent-collapse-steer",
-      maxUploadBytes: null,
       canonicalTurnId: "turn-1",
     },
     {
@@ -1218,7 +1214,6 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     const sendPromise = dispatchComposerAgentMessage({
       client: deferred.client,
       agentId,
-      maxUploadBytes: null,
       text,
       attachments: [],
       uploadImages: async () => [],

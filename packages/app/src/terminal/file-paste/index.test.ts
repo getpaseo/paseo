@@ -43,6 +43,7 @@ class FakeHost implements TerminalFilePasteTarget {
 }
 
 function createQueue() {
+  const outcome = deferred<void>();
   const events = { uploading: [] as boolean[], uploaded: 0, failures: [] as unknown[] };
   const queue = new TerminalFilePasteQueue({
     onUploadingChange: (uploading) => {
@@ -50,12 +51,14 @@ function createQueue() {
     },
     onUploaded: () => {
       events.uploaded += 1;
+      outcome.resolve();
     },
     onFailure: (error) => {
       events.failures.push(error);
+      outcome.resolve();
     },
   });
-  return { queue, events, host: new FakeHost() };
+  return { queue, events, host: new FakeHost(), firstOutcome: outcome.promise };
 }
 
 describe("terminal file paste queue", () => {
@@ -147,11 +150,11 @@ describe("terminal file paste queue", () => {
   });
 
   it("uploads a file over the relay limit when the connection has no limit", async () => {
-    const { queue, host, events } = createQueue();
+    const { queue, host, events, firstOutcome } = createQueue();
     const large = { ...file("big.png"), bytes: new Uint8Array(RELAY_UPLOAD_MAX_BYTES + 1) };
 
     queue.add(Promise.resolve(large), host);
-    await settle();
+    await firstOutcome;
 
     expect(events.failures).toEqual([]);
     expect(host.pasted).toEqual(["'/host/uploads/big.png' "]);

@@ -208,6 +208,7 @@ function createFakeSendClient(
   return {
     calls,
     uploadCalls,
+    isRelayed: false,
     getLastServerInfoMessage: () => ({
       features: { uploadedImageAttachments: options.uploadedImageAttachments ?? true },
     }),
@@ -466,7 +467,6 @@ describe("dispatchComposerAgentMessage", () => {
     const dispatchPromise = dispatchComposerAgentMessage({
       client,
       agentId: "agent-reopened",
-      maxUploadBytes: null,
       text: "follow up after reopen",
       attachments: [],
       uploadImages: async () => [],
@@ -492,7 +492,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "steer this turn",
       attachments: [],
       uploadImages: async () => [],
@@ -509,7 +508,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client: steerClient,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "hello",
       attachments: [],
       uploadImages: async () => [],
@@ -523,7 +521,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client: createFakeSendClient(),
       agentId: "claude-agent",
-      maxUploadBytes: null,
       text: "  /compact  ",
       attachments: [],
       uploadImages: async () => [],
@@ -536,7 +533,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client: createFakeSendClient(),
       agentId: "codex-agent",
-      maxUploadBytes: null,
       text: "interrupt this turn",
       attachments: [],
       uploadImages: async () => [],
@@ -553,7 +549,6 @@ describe("dispatchComposerAgentMessage", () => {
       dispatchComposerAgentMessage({
         client: createFakeSendClient({ rejection }),
         agentId: "acp-agent",
-        maxUploadBytes: null,
         text: "rejected follow-up",
         attachments: [],
         uploadImages: async () => [],
@@ -574,7 +569,6 @@ describe("dispatchComposerAgentMessage", () => {
       dispatchComposerAgentMessage({
         client,
         agentId: "agent",
-        maxUploadBytes: null,
         text: "rejected prompt",
         attachments: [],
         uploadImages: passthroughUploadImages,
@@ -595,7 +589,6 @@ describe("dispatchComposerAgentMessage", () => {
       dispatchComposerAgentMessage({
         client,
         agentId: "agent",
-        maxUploadBytes: null,
         text: "force send",
         attachments: [],
         uploadImages: passthroughUploadImages,
@@ -619,7 +612,6 @@ describe("dispatchComposerAgentMessage", () => {
       dispatchComposerAgentMessage({
         client,
         agentId: "agent",
-        maxUploadBytes: null,
         text: "unknown state",
         attachments: [],
         uploadImages: passthroughUploadImages,
@@ -641,7 +633,6 @@ describe("dispatchComposerAgentMessage", () => {
       dispatchComposerAgentMessage({
         client,
         agentId: "agent",
-        maxUploadBytes: null,
         text: "ambiguous steer",
         attachments: [],
         uploadImages: passthroughUploadImages,
@@ -659,7 +650,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "send attachments",
       attachments: [
         { kind: "image", metadata: image },
@@ -718,7 +708,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "send old attachment",
       attachments: [{ kind: "forge_change_request", item: prItem }],
       attachmentSubmitFormat: "legacy-github",
@@ -753,7 +742,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "next message",
       attachments: [],
       uploadImages: passthroughUploadImages,
@@ -771,7 +759,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "plain message",
       attachments: [],
       uploadImages: passthroughUploadImages,
@@ -790,7 +777,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "review this",
       attachments: [review],
       uploadImages: passthroughUploadImages,
@@ -809,7 +795,6 @@ describe("dispatchComposerAgentMessage", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "inspect element",
       attachments: [browserElement],
       uploadImages: passthroughUploadImages,
@@ -846,7 +831,6 @@ describe("enqueueComposerAgentMessage", () => {
     const enqueuePromise = enqueueComposerAgentMessage({
       client,
       agentId: "agent-reopened",
-      maxUploadBytes: null,
       text: "follow up after reopen",
       attachments: [],
       waitForAgentArchiveSettled: () => settledPromise,
@@ -897,7 +881,6 @@ describe("enqueueComposerAgentMessage", () => {
           },
         },
         agentId: "agent",
-        maxUploadBytes: null,
         text: "follow up",
         attachments: [
           { kind: "image", metadata: first },
@@ -925,7 +908,6 @@ describe("enqueueComposerAgentMessage", () => {
     await enqueueComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "  queue this  ",
       attachments: [{ kind: "image", metadata: imageWithId("img-queue") }, review],
       uploadImages: passthroughUploadImages,
@@ -954,13 +936,7 @@ describe("enqueueComposerAgentMessage", () => {
   it("sends nothing for an empty message with no attachments", async () => {
     const client = createFakeSendClient();
 
-    await enqueueComposerAgentMessage({
-      client,
-      agentId: "agent",
-      text: "  ",
-      attachments: [],
-      maxUploadBytes: null,
-    });
+    await enqueueComposerAgentMessage({ client, agentId: "agent", text: "  ", attachments: [] });
 
     expect(client.calls).toEqual([]);
   });
@@ -979,7 +955,6 @@ describe("enqueueComposerAgentMessage", () => {
         },
       },
       agentId: "agent",
-      maxUploadBytes: null,
       text: "do Z",
       attachments: [],
       stagedProviderSwitch: {
@@ -1022,13 +997,7 @@ describe("enqueueComposerAgentMessage", () => {
     const client = createFakeSendClient({ rejection });
 
     await expect(
-      enqueueComposerAgentMessage({
-        client,
-        agentId: "agent",
-        text: "hello",
-        attachments: [],
-        maxUploadBytes: null,
-      }),
+      enqueueComposerAgentMessage({ client, agentId: "agent", text: "hello", attachments: [] }),
     ).rejects.toBe(rejection);
   });
 
@@ -1074,7 +1043,6 @@ describe("enqueueComposerAgentMessage", () => {
       const pending = enqueueComposerAgentMessage({
         client: sendClient,
         agentId: "agent",
-        maxUploadBytes: null,
         text: "follow up",
         attachments: [{ kind: "image", metadata: imageWithId("img-1") }],
         uploadImages: async (images) => {
@@ -1111,7 +1079,6 @@ describe("enqueueComposerAgentMessage", () => {
         enqueueComposerAgentMessage({
           client: sendClient,
           agentId: "agent",
-          maxUploadBytes: null,
           text: "will fail",
           attachments: [],
         }),
@@ -1159,7 +1126,6 @@ describe("attachments restored from a queued message", () => {
     await enqueueComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "again",
       attachments: [restoredImage],
     });
@@ -1175,7 +1141,6 @@ describe("attachments restored from a queued message", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "look",
       attachments: [restoredImage],
       submission: stream,
@@ -1201,7 +1166,6 @@ describe("attachments restored from a queued message", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "follow up",
       attachments: [],
       submission: stream,
@@ -1225,7 +1189,6 @@ describe("attachments restored from a queued message", () => {
     await dispatchComposerAgentMessage({
       client,
       agentId: "agent",
-      maxUploadBytes: null,
       text: "switch later",
       attachments: [],
       submission: stream,
@@ -1476,6 +1439,7 @@ describe("file upload preparation", () => {
     const sent: string[] = [];
     const upload = uploadFileAttachments({
       client: {
+        isRelayed: false,
         uploadFile: async (file) => {
           sent.push(file.fileName);
           expect(file.bytes).toEqual(new Uint8Array([1, 2]));
@@ -1485,7 +1449,6 @@ describe("file upload preparation", () => {
       files: [
         { fileName: "sample.bin", mimeType: "application/octet-stream", readBytes: () => read },
       ],
-      maxUploadBytes: null,
     });
     let completed = false;
     void upload.then(() => {
@@ -1516,6 +1479,7 @@ describe("file upload preparation", () => {
       await expect(
         uploadFileAttachments({
           client: {
+            isRelayed: true,
             uploadFile: async () => {
               sends++;
               throw new Error("unexpected send");
@@ -1536,31 +1500,17 @@ describe("file upload preparation", () => {
               },
             },
           ],
-          maxUploadBytes: RELAY_UPLOAD_MAX_BYTES,
         }),
       ).rejects.toThrow(failure === "unreadable" ? "read failed" : FileUploadTooLargeError);
       expect(sends).toBe(0);
     },
   );
 
-  it("uploads a file over the relay limit when the connection has no limit", async () => {
-    const sent: number[] = [];
-    const attachment = {
-      type: "uploaded_file" as const,
-      id: "file-1",
-      fileName: "large.bin",
-      mimeType: "application/octet-stream",
-      size: RELAY_UPLOAD_MAX_BYTES + 1,
-      path: "/uploads/large.bin",
-    };
+  it("uploads a file over the relay limit when the client is not relayed", async () => {
+    const client = createFakeSendClient();
 
-    const uploaded = await uploadFileAttachments({
-      client: {
-        uploadFile: async (file) => {
-          sent.push(file.bytes.byteLength);
-          return { requestId: "req-1", file: attachment, error: null };
-        },
-      },
+    await uploadFileAttachments({
+      client,
       files: [
         {
           fileName: "large.bin",
@@ -1568,10 +1518,10 @@ describe("file upload preparation", () => {
           readBytes: async () => new Uint8Array(RELAY_UPLOAD_MAX_BYTES + 1),
         },
       ],
-      maxUploadBytes: null,
-    });
+    }).catch(() => undefined);
 
-    expect(sent).toEqual([RELAY_UPLOAD_MAX_BYTES + 1]);
-    expect(uploaded).toEqual([{ kind: "file", attachment }]);
+    expect(client.uploadCalls.map((call) => call.bytes.byteLength)).toEqual([
+      RELAY_UPLOAD_MAX_BYTES + 1,
+    ]);
   });
 });

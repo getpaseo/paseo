@@ -1,4 +1,3 @@
-import { getUploadMaxBytes } from "@/attachments/host-upload-limit";
 import { KeyboardTranslateView } from "@/keyboard/shift";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
@@ -336,7 +335,6 @@ export function WorkspaceSetupDialog() {
             ? await prepareImageAttachmentsForSend({
                 client: withConnectedClient(),
                 images: wirePayload.images,
-                maxUploadBytes: getUploadMaxBytes(serverId),
               })
             : {};
         if (!pendingWorkspaceSetup) throw new Error(t("workspaceSetup.errors.pendingRequired"));

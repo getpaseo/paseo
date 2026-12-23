@@ -11,7 +11,7 @@ import type {
   SaveAttachmentInput,
 } from "@/attachments/types";
 import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
-import { assertUploadSize } from "@/attachments/upload-limit";
+import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
@@ -174,6 +174,7 @@ function resolveUploadedImageFileName(attachment: AttachmentMetadata): string {
 }
 
 export interface ImageUploadClient {
+  readonly isRelayed: boolean;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
     file: UploadedFileAttachment | null;
@@ -214,7 +215,6 @@ export async function readAttachmentBytes(attachment: AttachmentMetadata): Promi
 export async function uploadImageAttachments(input: {
   client: ImageUploadClient;
   images: readonly AttachmentMetadata[] | undefined;
-  maxUploadBytes: number | null;
 }): Promise<UploadedFileAttachment[] | undefined> {
   if (!input.images || input.images.length === 0) {
     return undefined;
@@ -235,7 +235,11 @@ export async function uploadImageAttachments(input: {
         });
         continue;
       }
-      assertUploadSize({ fileName, size: bytes.byteLength, maxBytes: input.maxUploadBytes });
+      assertUploadSize({
+        fileName,
+        size: bytes.byteLength,
+        maxBytes: getUploadMaxBytes(input.client),
+      });
       const response = await input.client.uploadFile({
         fileName,
         mimeType: attachment.mimeType,
@@ -264,7 +268,6 @@ export async function uploadImageAttachments(input: {
 export async function prepareImageAttachmentsForSend(input: {
   client: ImageSendClient;
   images: readonly AttachmentMetadata[] | undefined;
-  maxUploadBytes: number | null;
 }): Promise<PreparedImagePayload> {
   if (!input.images || input.images.length === 0) {
     return {};
@@ -275,7 +278,6 @@ export async function prepareImageAttachmentsForSend(input: {
     const attachments = await uploadImageAttachments({
       client: input.client,
       images: input.images,
-      maxUploadBytes: input.maxUploadBytes,
     });
     return attachments ? { attachments } : {};
   }

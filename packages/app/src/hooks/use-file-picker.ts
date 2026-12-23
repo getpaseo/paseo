@@ -6,7 +6,7 @@ import { isWeb } from "@/constants/platform";
 import { getMimeTypeFromPath } from "@/attachments/file-types";
 import { assertUploadSize } from "@/attachments/upload-limit";
 import {
-  readDesktopFileBytes,
+  selectedFileFromDesktopPath,
   selectedFileFromWebFile,
   type SelectedFile,
 } from "@/attachments/selected-file";
@@ -32,19 +32,7 @@ async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
     return null;
   }
 
-  const result: SelectedFile[] = [];
-
-  for (const filePath of paths) {
-    const fileName = filePath.split("/").pop() ?? filePath.split("\\").pop() ?? filePath;
-    const mimeType = getMimeTypeFromPath(filePath);
-    result.push({
-      fileName,
-      mimeType,
-      readBytes: (maxBytes) => readDesktopFileBytes(filePath, maxBytes),
-    });
-  }
-
-  return result;
+  return paths.map((path) => selectedFileFromDesktopPath(path));
 }
 
 function pickFilesWithWebInput(): Promise<SelectedFile[] | null> {

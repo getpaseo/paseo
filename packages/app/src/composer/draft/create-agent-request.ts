@@ -10,7 +10,6 @@ export interface WorkspaceDraftAgentRequest {
   text: string;
   clientMessageId: string;
   images?: AttachmentMetadata[];
-  maxUploadBytes: number | null;
   attachments?: CreateAgentRequestMessage["attachments"];
 }
 
@@ -22,11 +21,7 @@ export async function requestWorkspaceDraftAgent(
   client: DaemonClient,
   request: WorkspaceDraftAgentRequest,
 ): Promise<AgentSnapshotPayload> {
-  const imagePayload = await prepareImageAttachmentsForSend({
-    client,
-    images: request.images,
-    maxUploadBytes: request.maxUploadBytes,
-  });
+  const imagePayload = await prepareImageAttachmentsForSend({ client, images: request.images });
   const mergedAttachments = [...(request.attachments ?? []), ...(imagePayload.attachments ?? [])];
   return await client.createAgent({
     config: request.config,

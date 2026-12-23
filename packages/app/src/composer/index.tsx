@@ -6,7 +6,6 @@ import {
 import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
-import { getUploadMaxBytes } from "@/attachments/host-upload-limit";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -1507,7 +1506,6 @@ function ComposerContentImpl({
             supportsForgeAttachments: supportsForgeSearch,
           }),
           submission: createMessageSubmissionWriter(serverId),
-          maxUploadBytes: getUploadMaxBytes(serverId),
           currentProvider,
           currentModel,
           stagedProviderSwitch: stagedProviderSwitch?.snapshot,
@@ -1603,7 +1601,6 @@ function ComposerContentImpl({
           supportsForgeAttachments: supportsForgeSearch,
         }),
         stagedProviderSwitch: sent?.snapshot,
-        maxUploadBytes: getUploadMaxBytes(serverId),
         waitForAgentArchiveSettled: () =>
           getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
         // The host owns the switch now. A choice made since then stays staged.
@@ -1787,8 +1784,7 @@ function ComposerContentImpl({
       }));
       setUploads((pending) => [...pending, ...placeholders]);
       try {
-        const maxUploadBytes = getUploadMaxBytes(serverId);
-        const uploaded = await uploadFileAttachments({ client, files, maxUploadBytes });
+        const uploaded = await uploadFileAttachments({ client, files });
         addFiles(uploaded);
       } catch (error) {
         console.error("[Composer] Failed to upload file:", error);
@@ -1799,7 +1795,7 @@ function ComposerContentImpl({
         setUploads((pending) => pending.filter((entry) => !placeholders.includes(entry)));
       }
     },
-    [addFiles, client, serverId, t, targetKey],
+    [addFiles, client, t, targetKey],
   );
 
   const handlePasteFiles = useCallback(
