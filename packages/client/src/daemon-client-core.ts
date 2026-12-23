@@ -542,6 +542,22 @@ function toAuthFailureReason(
   return null;
 }
 
+interface ReconnectInput {
+  failure?: Error;
+  reason?: string;
+  event?: string;
+  reasonCode?: string;
+  // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
+  immediate?: boolean;
+}
+
+const WS_CLOSE_DAEMON_AUTH_FAILED = 4401;
+
+function isDaemonAuthClose(event: unknown): boolean {
+  if (!event || typeof event !== "object") return false;
+  return "code" in event && event.code === WS_CLOSE_DAEMON_AUTH_FAILED;
+}
+
 function helloRejectionFromLegacyClose(event: unknown): DaemonHelloRejection | null {
   if (!event || typeof event !== "object") return null;
   const reason = "reason" in event && typeof event.reason === "string" ? event.reason : "";
@@ -2279,6 +2295,22 @@ export class DaemonClientCore {
           if (securityFailure) this.setReconnectEnabled(false);
           // A transport error may already have scheduled this socket's retry before its close.
           if (this.reconnectTimeout && !securityFailure && !this.helloRejectionValue) return;
+          // A 4401 close of an admitted session is an eviction, and the daemon explains it when it
+          // refuses the next hello. Redial now and report that answer, not the close reason. A
+          // redial closed before admission is not "connected", so it backs off instead of looping.
+          if (
+            this.connectionState.status === "connected" &&
+            isDaemonAuthClose(event) &&
+            !this.helloRejectionValue &&
+            this.willReconnect()
+          ) {
+            this.scheduleReconnect({
+              event: "TRANSPORT_CLOSE",
+              reasonCode: "session_evicted",
+              immediate: true,
+            });
+            return;
+          }
           const reason = this.helloRejectionValue
             ? describeHelloRejection(this.helloRejectionValue)
             : (securityFailure ?? describeTransportClose(event));
@@ -9272,7 +9304,7 @@ export class DaemonClientCore {
     const failure = new DaemonConnectionError(message, code, {
       serverId: this.resolvePinnedServerId() ?? undefined,
     });
-    this.disposeTransport(4401, message);
+    this.disposeTransport(WS_CLOSE_DAEMON_AUTH_FAILED, message);
     this.scheduleReconnect({
       failure,
       reason: message,
@@ -9997,14 +10029,11 @@ export class DaemonClientCore {
     }
   }
 
-  private scheduleReconnect(input?: {
-    failure?: Error;
-    reason?: string;
-    event?: string;
-    reasonCode?: string;
-    // Attempt now instead of after the backoff delay. Failures of that attempt back off as usual.
-    immediate?: boolean;
-  }): void {
+  private willReconnect(): boolean {
+    return this.shouldReconnect && this.config.reconnect?.enabled !== false;
+  }
+
+  private scheduleReconnect(input?: ReconnectInput): void {
     this.clearConnectionAttempt();
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
@@ -10047,7 +10076,7 @@ export class DaemonClientCore {
       return;
     }
     this.emitDisconnectedStateForReconnect(reason, input);
-    if (!this.shouldReconnect || this.config.reconnect?.enabled === false) {
+    if (!this.willReconnect()) {
       this.rejectConnect(
         this.helloRejectionValue
           ? createHelloRejectedError(this.helloRejectionValue)
@@ -10065,7 +10094,7 @@ export class DaemonClientCore {
 
   private emitDisconnectedStateForReconnect(
     reason: string | undefined,
-    input: { reason?: string; event?: string; reasonCode?: string; failure?: Error } | undefined,
+    input: ReconnectInput | undefined,
   ): void {
     this.updateConnectionState(
       {
@@ -10073,7 +10102,7 @@ export class DaemonClientCore {
         ...(input?.failure && "code" in input.failure && typeof input.failure.code === "string"
           ? { failureCode: input.failure.code }
           : {}),
-        ...(this.shouldReconnect && this.config.reconnect?.enabled !== false
+        ...(this.willReconnect() && !input?.immediate
           ? {
               nextRetryAt: new Date(
                 Date.now() +
