@@ -162,6 +162,8 @@ describe("screen mode", () => {
     const model = build({
       serverPermissions: COLLABORATOR_PERMISSIONS,
       access: snapshot({
+        // The host sends invitations only to a caller that can manage access.
+        invitations: undefined,
         currentAccount: {
           id: "alex",
           service: false,
@@ -182,6 +184,7 @@ describe("screen mode", () => {
       yourAccount: expect.objectContaining({
         id: "alex",
         devices: [expect.objectContaining({ credentialId: "mac" })],
+        pendingInvitations: [],
       }),
     });
   });
@@ -218,7 +221,21 @@ describe("screen mode", () => {
       }),
     });
     expect(model.sharedAccounts.map((entry) => entry.id)).toEqual(["sam"]);
-    expect(model.pendingInvitations.map((entry) => entry.id)).toEqual(["inv-1"]);
+    expect(model.sharedInvitations.map((entry) => entry.id)).toEqual(["inv-1"]);
+  });
+
+  it("shows your account in an open host while an invite to it is pending", () => {
+    const model = openModel({
+      access: snapshot({
+        policy: { mode: "open", relayRequiresAuth: false },
+        accounts: [account("owner", [], { permissions: OWNER_PERMISSIONS })],
+        invitations: [
+          invitation("mine", { targetKind: "existing_account", targetAccountId: "owner" }),
+        ],
+      }),
+    });
+    expect(model.yourAccount?.pendingInvitations.map((entry) => entry.id)).toEqual(["mine"]);
+    expect(model.sharedInvitations).toEqual([]);
   });
 });
 
@@ -351,7 +368,7 @@ describe("what the caller may change", () => {
       canRevokeAccount: false,
       devices: [{ isThisDevice: false, canRevoke: false }],
     });
-    expect(model.pendingInvitations[0].canRevoke).toBe(false);
+    expect(model.sharedInvitations[0].canRevoke).toBe(false);
   });
 
   it("offers Add device only for an account whose permissions the caller holds", () => {
@@ -487,6 +504,24 @@ describe("live sessions on an open host", () => {
 });
 
 describe("pending invitations", () => {
+  it("lists invites to your account under it, and everyone else's under shared access", () => {
+    const model = protectedModel({
+      access: snapshot({
+        accounts: [
+          account("owner", [], { permissions: OWNER_PERMISSIONS }),
+          account("sam", [credential("sam-phone", "sam")]),
+        ],
+        invitations: [
+          invitation("newcomer", { targetLabel: "Jordan" }),
+          invitation("mine", { targetKind: "existing_account", targetAccountId: "owner" }),
+          invitation("sams", { targetKind: "existing_account", targetAccountId: "sam" }),
+        ],
+      }),
+    });
+    expect(model.yourAccount.pendingInvitations.map((entry) => entry.id)).toEqual(["mine"]);
+    expect(model.sharedInvitations.map((entry) => entry.id)).toEqual(["newcomer", "sams"]);
+  });
+
   it("names an invite to your own account by that account and its role", () => {
     const model = protectedModel({
       access: snapshot({
@@ -496,7 +531,11 @@ describe("pending invitations", () => {
         ],
       }),
     });
-    expect(model.pendingInvitations[0]).toMatchObject({ label: "Mo", role: "owner" });
+    expect(model.yourAccount.pendingInvitations[0]).toMatchObject({
+      label: "Mo",
+      role: "owner",
+      canRevoke: true,
+    });
   });
 
   it("takes an invite's role from the permissions it grants, and its label from the invite", () => {
@@ -509,7 +548,7 @@ describe("pending invitations", () => {
         ],
       }),
     });
-    expect(model.pendingInvitations.map((entry) => [entry.label, entry.role])).toEqual([
+    expect(model.sharedInvitations.map((entry) => [entry.label, entry.role])).toEqual([
       ["Jordan", "collaborator"],
       ["Riley", "owner"],
       [null, "collaborator"],
@@ -526,7 +565,7 @@ describe("pending invitations", () => {
         ],
       }),
     });
-    expect(model.pendingInvitations.map((entry) => entry.id)).toEqual(["soon", "later"]);
+    expect(model.sharedInvitations.map((entry) => entry.id)).toEqual(["soon", "later"]);
   });
 });
 

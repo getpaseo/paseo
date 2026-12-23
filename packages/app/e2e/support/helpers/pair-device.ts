@@ -625,9 +625,26 @@ export async function expectPendingInviteFor(
   role: "Collaborator" | "Owner",
 ): Promise<void> {
   await expect(page.getByText("Shared access", { exact: true })).toBeVisible();
-  const invitation = page.locator('[data-testid^="devices-invitation-"]').filter({ hasText: name });
+  const invitation = pendingInvitesIn(page, "devices-shared-access-card").filter({ hasText: name });
   await expect(invitation).toHaveCount(1);
   await expect(invitation.getByText(role, { exact: true })).toBeVisible();
+}
+
+function pendingInvitesIn(page: Page, cardTestId: string) {
+  return page.getByTestId(cardTestId).locator('[data-testid^="devices-invitation-"]');
+}
+
+/** An invite for your own device waits under Your account, and is nobody's shared access. */
+export async function expectOwnPendingInvite(page: Page): Promise<void> {
+  await expect(pendingInvitesIn(page, "devices-your-account-card")).toHaveCount(1);
+  await expect(page.getByText("Shared access", { exact: true })).toHaveCount(0);
+}
+
+export async function revokeOwnPendingInvite(page: Page): Promise<void> {
+  const invitation = pendingInvitesIn(page, "devices-your-account-card");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await invitation.getByRole("button", { name: "Revoke", exact: true }).click();
+  await expect(invitation).toHaveCount(0);
 }
 
 export async function cancelPairOrInviteSheet(page: Page): Promise<void> {

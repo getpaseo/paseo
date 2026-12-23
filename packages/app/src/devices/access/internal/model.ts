@@ -78,6 +78,11 @@ export interface AccountView {
   canRevokeAccount: boolean;
 }
 
+/** Your own account, with the invites still waiting to add a device to it. */
+export interface YourAccountView extends AccountView {
+  pendingInvitations: InvitationView[];
+}
+
 export interface InvitationView {
   id: string;
   /** Null for an invite to a new account that was created without a name. */
@@ -97,14 +102,18 @@ export interface AccessImpact {
 
 export type DevicesScreenModel =
   | { mode: "legacy" }
-  | { mode: "collaborator"; yourAccount: AccountView }
+  | { mode: "collaborator"; yourAccount: YourAccountView }
   | {
       mode: "owner_open";
-      /** Set while relay needs authentication or this account has enrolled devices, so they stay revocable. */
-      yourAccount: AccountView | null;
+      /**
+       * Set while relay needs authentication, or this account has enrolled devices or pending
+       * invites, so they stay revocable.
+       */
+      yourAccount: YourAccountView | null;
       /** The other people with access. Service accounts are software, not teammates. */
       sharedAccounts: AccountView[];
-      pendingInvitations: InvitationView[];
+      /** Pending invites to anyone but you. */
+      sharedInvitations: InvitationView[];
       enableImpact: AccessImpact;
       /** Set while old relay links still connect without an invite. */
       relayUpgradeImpact: AccessImpact | null;
@@ -114,9 +123,9 @@ export type DevicesScreenModel =
   | {
       mode: "owner_protected";
       relayRequiresAuth: boolean;
-      yourAccount: AccountView;
+      yourAccount: YourAccountView;
       sharedAccounts: AccountView[];
-      pendingInvitations: InvitationView[];
+      sharedInvitations: InvitationView[];
       /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
@@ -138,7 +147,11 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   const sharedAccounts = accounts
     .filter((entry) => entry.id !== currentAccount.id && !entry.service)
     .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
-  const pendingInvitations = buildPendingInvitations(context, [yourAccount, ...sharedAccounts]);
+  const sharedInvitations = buildPendingInvitations(
+    context,
+    (context.access.invitations ?? []).filter((invitation) => !isForYou(invitation, context)),
+    sharedAccounts,
+  );
   if (policy.mode === "open") {
     const impact = buildAccessImpact(input.clients);
     const cards = [yourAccount, ...sharedAccounts];
@@ -147,9 +160,14 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
       otherConnections: cards.some((card) => card.devices.length > 0)
         ? buildOtherConnections(context, cards)
         : null,
-      yourAccount: policy.relayRequiresAuth || yourAccount.devices.length > 0 ? yourAccount : null,
+      yourAccount:
+        policy.relayRequiresAuth ||
+        yourAccount.devices.length > 0 ||
+        yourAccount.pendingInvitations.length > 0
+          ? yourAccount
+          : null,
       sharedAccounts,
-      pendingInvitations,
+      sharedInvitations,
       enableImpact: impact,
       relayUpgradeImpact: policy.relayRequiresAuth ? null : overRelay(impact),
     };
@@ -159,7 +177,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     relayRequiresAuth: policy.relayRequiresAuth,
     yourAccount,
     sharedAccounts,
-    pendingInvitations,
+    sharedInvitations,
     otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
   };
 }
@@ -183,7 +201,7 @@ function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): Acc
     : "collaborator";
 }
 
-function buildYourAccount(context: Context): AccountView {
+function buildYourAccount(context: Context): YourAccountView {
   const { currentAccount, accounts } = context.access;
   const listed = accounts.find((entry) => entry.id === currentAccount.id);
   // The directory is pushed on every edit; the status is only read again later.
@@ -194,7 +212,19 @@ function buildYourAccount(context: Context): AccountView {
     permissions: [...currentAccount.permissions],
     credentials: listed?.credentials,
   };
-  return buildAccountView(entry, roleOfEntry(entry), context);
+  const account = buildAccountView(entry, roleOfEntry(entry), context);
+  const ownInvitations = (context.access.invitations ?? []).filter((invitation) =>
+    isForYou(invitation, context),
+  );
+  return {
+    ...account,
+    pendingInvitations: buildPendingInvitations(context, ownInvitations, [account]),
+  };
+}
+
+/** Whether an invite adds a device to the signed-in account. */
+function isForYou(invitation: AccessInvitationSummary, context: Context): boolean {
+  return invitation.targetAccountId === context.access.currentAccount.id;
 }
 
 function buildAccountView(
@@ -272,9 +302,10 @@ function compareDevices(a: DeviceView, b: DeviceView): number {
 
 function buildPendingInvitations(
   context: Context,
+  invitations: readonly AccessInvitationSummary[],
   accounts: readonly AccountView[],
 ): InvitationView[] {
-  return (context.access.invitations ?? [])
+  return invitations
     .map((invitation) => ({
       invitation,
       expiresInMs: Date.parse(invitation.expiresAt) - context.nowMs,
