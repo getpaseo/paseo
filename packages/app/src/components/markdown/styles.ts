@@ -102,7 +102,14 @@ export function createMarkdownStyles(
         borderColor: theme.colors.foregroundMuted,
       },
       inlineImage: { size: paragraph.lineHeight },
-      image: { ...block, height: 320, resizeMode: "contain", borderRadius: 8 },
+      // Web block images keep their own size up to the preview height. A fixed box
+      // stretched small standalone icons in review comments to fill it.
+      image: {
+        ...block,
+        ...(isWeb ? { maxHeight: 320 } : { height: 320 }),
+        resizeMode: "contain",
+        borderRadius: 8,
+      },
       thematicBreak: { ...block, color: theme.colors.border, height: 1 },
       math: {
         fontSize,

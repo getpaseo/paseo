@@ -1332,6 +1332,12 @@ it.each([false, true])(
   },
 );
 
+it("sizes web block images by a maximum height instead of a fixed box", () => {
+  const { markdownStyle } = createMarkdownStyles(darkTheme, { blockGap: 16 });
+  expect(markdownStyle.image).toMatchObject({ maxHeight: 320, resizeMode: "contain" });
+  expect(markdownStyle.image?.height).toBeUndefined();
+});
+
 it("shows native SVG badges as alt text without reserving an image box", () => {
   const source = "![P1](https://example.com/p1.svg?v=9) **Finding**";
   const prepared = prepareMarkdownSource(source, undefined, { supportsSvg: false });
