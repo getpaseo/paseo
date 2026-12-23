@@ -99,23 +99,37 @@ test("starts observing after the same client reconnects", async () => {
   unsubscribe();
 });
 
-test("switches agents on one host feed and lists the destination's work", async () => {
-  const listed: string[] = [];
+test("shares one feed without replaying old updates over a new agent's list", async () => {
+  const item = {
+    id: "shell",
+    kind: "shell",
+    description: "sleep",
+    startedAt: "2026-01-01T00:00:00Z",
+  };
+  const observers = new Set<(message: SessionOutboundMessage) => void>();
+  const buffered: SessionOutboundMessage[] = [];
+  function publish(id: string) {
+    const message: SessionOutboundMessage = {
+      type: "agent.background_work.update",
+      payload: { agentId: "new", items: [{ ...item, id }] },
+    };
+    buffered.push(message);
+    for (const update of observers) update(message);
+  }
   let opens = 0;
   let closes = 0;
   const client = {
     getLastServerInfoMessage: () => ({ features: { agentBackgroundWork: true } }),
     stopAgentBackgroundWork: async () => {},
-    listAgentBackgroundWork: async (id: string) => {
-      listed.push(id);
-      return [];
-    },
+    listAgentBackgroundWork: async (id: string) => [{ ...item, id }],
     observeAgentBackgroundWork: () => {
       opens++;
       return {
-        subscribe(observer: { snapshot(): void }) {
+        subscribe(observer: { snapshot(): void; update(message: SessionOutboundMessage): void }) {
+          observers.add(observer.update);
           observer.snapshot();
-          return () => {};
+          for (const message of buffered) observer.update(message);
+          return () => observers.delete(observer.update);
         },
         release: async () => {
           closes++;
@@ -124,14 +138,25 @@ test("switches agents on one host feed and lists the destination's work", async 
     },
   };
   const host = { getClient: () => client, subscribe: () => () => {} };
-  const open = (id: string) => createHostBackgroundWorkModel("host", id, host).subscribe(() => {});
-  open("old")();
-  const close = open("new");
+  const first = createHostBackgroundWorkModel("host", "old", host);
+  const next = createHostBackgroundWorkModel("host", "new", host);
+  const leave = first.subscribe(() => {});
+  publish("earlier");
+  leave();
+  const close = next.subscribe(() => {});
   await Promise.resolve();
-  expect(listed).toEqual(["old", "new"]);
+  await Promise.resolve();
+  expect(next.getSnapshot()).toEqual({ status: "ready", items: [{ ...item, id: "new" }] });
   expect(opens).toBe(1);
   expect(closes).toBe(0);
+
+  next.retry();
+  publish("live");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(next.getSnapshot()).toEqual({ status: "ready", items: [{ ...item, id: "live" }] });
   close();
   await Promise.resolve();
   expect(closes).toBe(1);
+  expect(observers.size).toBe(0);
 });

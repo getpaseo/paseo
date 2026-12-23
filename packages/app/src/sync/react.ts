@@ -1,4 +1,3 @@
-import { useWorkspaceSwitchSubscription } from "@/mobile-panels/switch-cover";
 import type {
   CollectionState,
   SyncCollectionDescriptor,
@@ -38,8 +37,6 @@ export interface SyncResult<TState> extends SyncSnapshot<TState> {
 }
 
 interface ActivatableStore {
-  getSnapshot(): unknown;
-  subscribe(listener: () => void): () => void;
   setActive(active: boolean): void;
 }
 
@@ -50,10 +47,8 @@ interface ActivatableStore {
 export function useActivatedStore<Store extends ActivatableStore>(
   key: string,
   create: (active: boolean) => Store,
-  options: Pick<UseSyncOptions, "enabled" | "pauseWhenHidden"> & {
-    deferDuringSwitch?: boolean;
-  } = {},
-): { store: Store; snapshot: ReturnType<Store["getSnapshot"]> } {
+  options: Pick<UseSyncOptions, "enabled" | "pauseWhenHidden"> = {},
+): Store {
   const panelActive = useRetainedPanelActive();
   const active = (options.enabled ?? true) && (panelActive || options.pauseWhenHidden === false);
   // `create` and `active` are new on most renders. Only the key may replace the store.
@@ -62,14 +57,7 @@ export function useActivatedStore<Store extends ActivatableStore>(
   useEffect(() => {
     store.setActive(active);
   }, [store, active]);
-  const getSnapshot = store.getSnapshot as () => ReturnType<Store["getSnapshot"]>;
-  const deferred = useWorkspaceSwitchSubscription(store.subscribe);
-  const snapshot = useSyncExternalStore(
-    options.deferDuringSwitch ? deferred : store.subscribe,
-    getSnapshot,
-    getSnapshot,
-  );
-  return { store, snapshot };
+  return store;
 }
 
 /** Observes a synced resource on a host while the caller is mounted in a visible panel. */
@@ -96,7 +84,7 @@ export function useSync(
   const { feature, pageSize, reducer } = options;
   // Callers pass `args` inline, so the partition key names the store, not the object's identity.
   const key = JSON.stringify([serverId, resource.prefix, resource.key(args), feature, pageSize]);
-  const { store, snapshot } = useActivatedStore(
+  const store = useActivatedStore(
     key,
     (active) =>
       createHostSyncStore({
@@ -110,6 +98,7 @@ export function useSync(
       }),
     options,
   );
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   return useMemo(
     () => ({ ...snapshot, retry: store.retry, loadOlder: store.loadOlder }),
     [snapshot, store],

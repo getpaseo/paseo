@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+import { useWorkspaceSwitchSubscription } from "@/mobile-panels/switch-cover";
 import { useActivatedStore } from "@/sync";
 import { createAgentQueueModel, type AgentQueueModel, type AgentQueueSnapshot } from "./model";
 
@@ -9,10 +11,10 @@ export function useAgentQueue(
   serverId: string,
   agentId: string,
 ): { model: AgentQueueModel; queue: AgentQueueSnapshot } {
-  const { store, snapshot } = useActivatedStore(
-    JSON.stringify([serverId, agentId]),
-    (active) => createAgentQueueModel({ serverId, agentId, initialActive: active }),
-    { deferDuringSwitch: true },
+  const model = useActivatedStore(JSON.stringify([serverId, agentId]), (active) =>
+    createAgentQueueModel({ serverId, agentId, initialActive: active }),
   );
-  return { model: store, queue: snapshot };
+  const subscribe = useWorkspaceSwitchSubscription(model.subscribe);
+  const queue = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot);
+  return { model, queue };
 }

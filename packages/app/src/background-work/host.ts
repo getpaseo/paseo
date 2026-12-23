@@ -20,46 +20,52 @@ interface BackgroundWorkClient {
 }
 
 type Feed = ReturnType<BackgroundWorkClient["observeAgentBackgroundWork"]>;
-const feeds = new WeakMap<BackgroundWorkClient, { feed: Feed; readers: number }>();
+type Reader = Parameters<Feed["subscribe"]>[0];
+const feeds = new WeakMap<BackgroundWorkClient, ReturnType<typeof openFeed>>();
 
-// The host sends every agent on one feed. Each new reader receives the current snapshot
-// from the client and lists only its own agent.
-function watchBackgroundWork(
-  client: BackgroundWorkClient,
-  observer: Parameters<Feed["subscribe"]>[0],
-) {
-  const entry = feeds.get(client) ?? { feed: client.observeAgentBackgroundWork(), readers: 0 };
-  feeds.set(client, entry);
-  entry.readers++;
-  let live = true;
-  const unsubscribe = entry.feed.subscribe({
+// The client replays buffered updates to every new observer. Subscribe once so the next
+// agent starts from a fresh list and only events received after it joins can supersede it.
+function openFeed(client: BackgroundWorkClient) {
+  const feed = client.observeAgentBackgroundWork();
+  const readers = new Set<Reader>();
+  let ready = false;
+  const unsubscribe = feed.subscribe({
     snapshot() {
-      if (live) observer.snapshot();
+      ready = true;
+      for (const reader of readers) reader.snapshot();
     },
     update(message) {
-      if (live) observer.update(message);
+      for (const reader of readers) reader.update(message);
     },
     error(error) {
-      if (!live) return;
-      if (feeds.get(client) === entry) feeds.delete(client);
-      observer.error(error);
+      close();
+      for (const reader of readers) reader.error(error);
     },
   });
-  return () => {
-    live = false;
+  function close() {
+    if (feeds.get(client) !== subscribe) return;
+    feeds.delete(client);
     unsubscribe();
-    // The outgoing chat unsubscribes before the incoming chat subscribes.
-    queueMicrotask(() => {
-      entry.readers--;
-      if (entry.readers) return;
-      if (feeds.get(client) === entry) feeds.delete(client);
-      void entry.feed
-        .release()
-        .catch((error: unknown) =>
-          console.error("Background work subscription cleanup failed", error),
-        );
-    });
-  };
+    void feed
+      .release()
+      .catch((error: unknown) =>
+        console.error("Background work subscription cleanup failed", error),
+      );
+  }
+  function subscribe(reader: Reader) {
+    readers.add(reader);
+    if (ready) reader.snapshot();
+    return () => {
+      readers.delete(reader);
+      if (readers.size) return;
+      // React detaches the old chat before attaching its replacement.
+      queueMicrotask(() => {
+        if (!readers.size) close();
+      });
+    };
+  }
+  feeds.set(client, subscribe);
+  return subscribe;
 }
 
 interface BackgroundWorkHost {
@@ -114,7 +120,8 @@ export function createHostBackgroundWorkModel(
           failed();
           return;
         }
-        release = watchBackgroundWork(client, {
+        const subscribe = feeds.get(client) ?? openFeed(client);
+        release = subscribe({
           snapshot,
           update: (message) => {
             if (
