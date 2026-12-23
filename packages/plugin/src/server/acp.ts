@@ -108,9 +108,9 @@ export interface AcpOptions {
      * - Turn-level failures (including `turnEnd` transformer failures and transport exits) fail
      *   the turn and emit failure notices for unsent queued steers; an individual steer RPC
      *   rejection notifies only that steer and lets the turn continue.
-     * - Among overlapping normal completions and non-`end_turn` limits (such as `max_tokens`),
-     *   the latest successful steer by submission order settles the turn; cancellation and
-     *   turn-level failures take precedence.
+     * - Among successful steer replies, the latest by submission order decides between normal
+     *   completion and a non-`end_turn` limit (such as `max_tokens`). A limit on the original
+     *   prompt stands. Cancellation and turn-level failures take precedence over both.
      */
     steerPendingPrompt?: boolean;
   };
