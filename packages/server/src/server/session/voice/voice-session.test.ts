@@ -173,6 +173,51 @@ describe("VoiceSession streaming transcription", () => {
     }
   });
 
+  test("a second connection takes over voice and the old one's cleanup leaves it alone", async () => {
+    const handlers = new Map<string, VoiceSpeakHandler>();
+    const reloads: string[] = [];
+    function connect(name: string) {
+      const host = createFakeHost();
+      host.reloadAgentSession = async (agentId) => {
+        reloads.push(name);
+        return { id: agentId } as unknown as ManagedAgent;
+      };
+      return new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        sessionId: name,
+        sttLanguage: "en",
+        tts: null,
+        voiceBridge: {
+          registerVoiceSpeakHandler: (id, handler) => {
+            handlers.set(id, handler);
+          },
+          unregisterVoiceSpeakHandler: (id, handler) => {
+            const current = handlers.get(id);
+            if (handler && current && current !== handler) return false;
+            handlers.delete(id);
+            return true;
+          },
+        },
+        stt: { id: "local", createSession: () => new FakeVoiceSttSession() },
+        voice: {
+          turnDetection: { id: "local", createSession: () => new FakeVoiceTurnDetectionSession() },
+        },
+      });
+    }
+    const dead = connect("dead");
+    const fresh = connect("fresh");
+    await dead.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await fresh.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    const owner = handlers.get(VOICE_AGENT_ID);
+    await dead.cleanup();
+    expect(handlers.get(VOICE_AGENT_ID)).toBe(owner);
+    expect(reloads).toEqual(["dead", "fresh"]);
+    await fresh.cleanup();
+    expect(handlers.size).toBe(0);
+    expect(reloads).toEqual(["dead", "fresh", "fresh"]);
+  });
+
   test("session abort stops later audio even when the speak tool supplies its own signal", async () => {
     const tts: TextToSpeechProvider = {
       async synthesizeSpeech() {

@@ -2575,12 +2575,15 @@ export class VoiceAssistantWebSocketServer {
       },
       voiceBridge: {
         registerVoiceSpeakHandler: (agentId, handler) => {
-          if (this.voiceSpeakHandlers.has(agentId))
-            throw new Error("Voice mode is already active for this agent");
+          // The newest connection wins: after a network switch the dead socket still holds voice until its
+          // lease expires, and the reconnecting client must not be refused.
           this.voiceSpeakHandlers.set(agentId, handler);
         },
-        unregisterVoiceSpeakHandler: (agentId) => {
+        unregisterVoiceSpeakHandler: (agentId, handler) => {
+          const current = this.voiceSpeakHandlers.get(agentId);
+          if (handler && current && current !== handler) return false;
           this.voiceSpeakHandlers.delete(agentId);
+          return true;
         },
         registerVoiceCallerContext: (agentId, context) => {
           this.voiceCallerContexts.set(agentId, context);

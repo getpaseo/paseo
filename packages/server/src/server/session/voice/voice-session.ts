@@ -156,7 +156,7 @@ export interface VoiceSessionOptions {
   };
   voiceBridge?: {
     registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
-    unregisterVoiceSpeakHandler?: (agentId: string) => void;
+    unregisterVoiceSpeakHandler?: (agentId: string, handler?: VoiceSpeakHandler) => boolean | void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
   };
@@ -182,6 +182,7 @@ export class VoiceSession {
   private readonly sttLanguage: string;
 
   private abortController: AbortController;
+  private voiceSpeakHandler: VoiceSpeakHandler | undefined;
   private closed = false;
   private readonly onIdle: (() => void) | undefined;
   private processingPhase: ProcessingPhase = "idle";
@@ -213,7 +214,10 @@ export class VoiceSession {
     agentId: string,
     handler: VoiceSpeakHandler,
   ) => void;
-  private readonly unregisterVoiceSpeakHandler?: (agentId: string) => void;
+  private readonly unregisterVoiceSpeakHandler?: (
+    agentId: string,
+    handler?: VoiceSpeakHandler,
+  ) => boolean | void;
   private readonly registerVoiceCallerContext?: (
     agentId: string,
     context: VoiceCallerContext,
@@ -538,8 +542,9 @@ export class VoiceSession {
       );
       return refreshed.id;
     } catch (error) {
-      this.unregisterVoiceSpeakHandler?.(agentId);
-      this.unregisterVoiceCallerContext?.(agentId);
+      if (this.unregisterVoiceSpeakHandler?.(agentId, this.voiceSpeakHandler) !== false) {
+        this.unregisterVoiceCallerContext?.(agentId);
+      }
       this.voiceModeBaseConfig = null;
       throw error;
     }
@@ -554,7 +559,12 @@ export class VoiceSession {
       return;
     }
 
-    this.unregisterVoiceSpeakHandler?.(agentId);
+    if (this.unregisterVoiceSpeakHandler?.(agentId, this.voiceSpeakHandler) === false) {
+      // A newer connection owns voice for this agent: leave its voice setup alone.
+      this.voiceModeBaseConfig = null;
+      this.voiceModeAgentId = null;
+      return;
+    }
     this.unregisterVoiceCallerContext?.(agentId);
 
     if (restoreAgentConfig && this.voiceModeBaseConfig) {
@@ -1081,7 +1091,7 @@ export class VoiceSession {
   }
 
   private registerVoiceBridgeForAgent(agentId: string): void {
-    this.registerVoiceSpeakHandler?.(agentId, async ({ text, signal }) => {
+    this.voiceSpeakHandler = async ({ text, signal }) => {
       this.sessionLogger.info(
         {
           agentId,
@@ -1116,7 +1126,8 @@ export class VoiceSession {
           content: text,
         },
       });
-    });
+    };
+    this.registerVoiceSpeakHandler?.(agentId, this.voiceSpeakHandler);
 
     this.registerVoiceCallerContext?.(agentId, {
       childAgentDefaultLabels: {},
