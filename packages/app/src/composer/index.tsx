@@ -13,6 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { PromptReplaceOptions } from "@/rich-text";
 import { buildComposerTargetKey } from "@/composer/target-key";
+import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -965,10 +966,7 @@ function ComposerContentImpl({
   // The composer stays mounted while its agent changes, so whatever it holds for one agent is
   // keyed by this, and async work started for an earlier one must not reach the current one.
   const targetKey = buildComposerTargetKey(serverId, agentId);
-  const targetKeyRef = useRef(targetKey);
-  useLayoutEffect(() => {
-    targetKeyRef.current = targetKey;
-  }, [targetKey]);
+  const isTargetShown = useCommittedKeyGuard(targetKey);
   const [sendError, setSendError] = useKeyedState<string | null>(targetKey, null);
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -1191,8 +1189,8 @@ function ComposerContentImpl({
   // The input shows whichever target is current. Work asked for an earlier one finds no input, so
   // a failed send putting its text back reaches that target's draft alone.
   const boundInput = useCallback(
-    () => (targetKeyRef.current === targetKey ? messageInputRef.current : null),
-    [targetKey],
+    () => (isTargetShown() ? messageInputRef.current : null),
+    [isTargetShown],
   );
   const replaceUserInput = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {

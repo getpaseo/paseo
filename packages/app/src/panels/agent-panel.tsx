@@ -18,7 +18,6 @@ import React, {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useSyncExternalStore,
@@ -72,6 +71,7 @@ import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layou
 import { isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
+import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import type { DraftInput } from "@/stores/draft-store";
 import {
@@ -1291,26 +1291,19 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   });
   // A rewind can answer after this pane has moved to another agent. What it puts back is bound
   // to the agent it started on: that agent's draft always, the view only while it still shows it.
-  const shownAgentKey = `${workspace?.key ?? serverId}:${agentId}`;
-  const shownAgentKeyRef = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    shownAgentKeyRef.current = shownAgentKey;
-    return () => {
-      shownAgentKeyRef.current = null;
-    };
-  }, [shownAgentKey]);
+  const isAgentShown = useCommittedKeyGuard(`${workspace?.key ?? serverId}:${agentId}`);
   const handleRewindComplete = useCallback(
     (restoredComposerText: boolean) => {
-      if (shownAgentKeyRef.current !== shownAgentKey) return;
+      if (!isAgentShown()) return;
       streamViewRef.current?.scrollToBottom("rewind");
       if (restoredComposerText) {
         // Defer focus so the editor can apply the restored draft and the menu can start closing.
         requestAnimationFrame(() => {
-          if (shownAgentKeyRef.current === shownAgentKey) focusRestoredComposer();
+          if (isAgentShown()) focusRestoredComposer();
         });
       }
     },
-    [focusRestoredComposer, shownAgentKey, streamViewRef],
+    [focusRestoredComposer, isAgentShown, streamViewRef],
   );
   const hasAgentComposer = showsComposer && hasActiveComposer && !draft;
   const parentAgentId = useParentAgentId(serverId, agentId);

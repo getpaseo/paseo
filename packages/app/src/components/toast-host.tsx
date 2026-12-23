@@ -37,6 +37,7 @@ import { SPACING, type Theme } from "@/styles/theme";
 import { CONTROL_HEIGHTS, mapLayout } from "@/components/ui/control-geometry";
 import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { isWeb } from "@/constants/platform";
 import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import CheckCircle2 from "lucide-react-native/icons/circle-check";
@@ -243,7 +244,7 @@ export function useToastHost(scopeKey = ""): {
   const toastRef = useRef<ToastState | null>(null);
   const idleCallbacksRef = useRef<Array<() => void>>([]);
   const idRef = useRef(0);
-  const scopeRef = useRef(scopeKey);
+  const isScopeShown = useCommittedKeyGuard(scopeKey);
 
   const flushIdleCallbacks = useCallback(() => {
     if (toastRef.current !== null || idleCallbacksRef.current.length === 0) return;
@@ -283,8 +284,8 @@ export function useToastHost(scopeKey = ""): {
     [setToast],
   );
 
+  // The cleanup drops the toast of the scope being left.
   useLayoutEffect(() => {
-    scopeRef.current = scopeKey;
     return () => {
       idleCallbacksRef.current = [];
       setToast(null, { notifyPreviousDismiss: false });
@@ -293,7 +294,7 @@ export function useToastHost(scopeKey = ""): {
 
   const show = useCallback(
     (content: ReactNode, options?: ToastShowOptions): DismissToast => {
-      if (scopeRef.current !== scopeKey) {
+      if (!isScopeShown()) {
         return noopDismiss;
       }
       const nativeMessage = typeof content === "string" ? content.trim() : null;
@@ -330,7 +331,7 @@ export function useToastHost(scopeKey = ""): {
       );
       return () => dismiss(id);
     },
-    [dismiss, scopeKey, setToast],
+    [dismiss, isScopeShown, setToast],
   );
 
   const api = useMemo<ToastApi>(
