@@ -12,7 +12,7 @@ deltas have been consumed.
 The invariants are:
 
 > A continuously subscribed client applies every committed row in order. Opening or resuming an
-> agent establishes the daemon's current tail in one complete-turn request, with older history reachable
+> agent establishes the daemon's current tail in one bounded request, with older history reachable
 > through backward pagination.
 
 Every item is bounded before it enters either delivery path, because a timeline page is one
@@ -107,10 +107,16 @@ leave the chat on pre-rewind history while the new epoch streams.
 Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
 
 Opening or resuming an agent fetches the latest available turns with a soft target of 40
-projected items. Backward pages and prompt-jump windows also include whole turns, including
-all currently available rows of an active run. There is no per-turn cap: a large run can
-exceed the target. Local history mounting uses the same boundaries so revealing older rows
-does not change the collapse state of a turn already displayed.
+projected items. The daemon prefers whole turns for these requests, backward pages and
+prompt jumps. For paginated SQLite history it checks stored sizes, including separate text
+chunks, before loading the rows. The page budget is 8 MiB of estimated data or 2,048 rows,
+whichever comes first. It always returns at least one available row to make progress. An
+oversized turn can span pages. Explicit full reads (`limit: 0`) and internal reads are unchanged.
+
+A backward page ends just before the requested cursor. Only a prompt jump (`mergeWindow`)
+can extend into the loaded window. Prefer a boundary that keeps interleaved updates together.
+If a span itself exceeds the budget, each projected row belongs to the page containing its
+start sequence. The next backward request uses the previous page's `startCursor`.
 
 `wholeTurns` is a preference negotiated once at the client fetch boundary. Hosts advertising
 `features.wholeTurnTimeline` receive it; other hosts receive the existing item-based request.
@@ -323,10 +329,10 @@ range describes those exact items: `startSeq` drives older pagination and `endSe
 catch-up. The owner requests `after endSeq`, and requests `before startSeq` when the user loads older
 history. Code outside the owner does not distinguish cached and network timelines.
 
-The first resume request is bounded. If it reports more newer history, fetch one latest complete-turn tail
+The first resume request is bounded. If it reports more newer history, fetch one latest bounded tail
 instead of replaying every missed page. Live gap recovery still pages forward until current.
 
-Persistence keeps the newest complete turns that reach the cache item target. The target is soft, so
+Persistence groups the available items by turn up to the cache item target. The target is soft, so
 a tail page of whole turns above it is stored whole, with its range. If older items are left out, or
 the window contains a discontiguous retained range, has a live head, or includes presentation data
 the cache cannot encode losslessly, persistence drops the range and keeps a display-only tail. The

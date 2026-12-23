@@ -450,8 +450,8 @@ export interface PaseoAgentTimelineRefetchOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   /**
-   * Extends a `tail` or `before` page back to the start of the oldest turn it touches, so
-   * `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn.
+   * Prefer whole turns on `tail` and `before` pages. A large turn can span pages.
+   * While `hasOlder`, use `startCursor` as the cursor for the next `before` request.
    */
   wholeTurns?: boolean;
   requestId?: string;

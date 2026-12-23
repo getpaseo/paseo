@@ -818,6 +818,42 @@ it("opening a turn reveals individual calls rather than another tool group", () 
   expect(result.readingRowReplacements.get("tool-two")).toBeUndefined();
 });
 
+it.each([true, false])(
+  "keeps a later turn's expansion (%s) as a split turn fills in",
+  (expanded) => {
+    const present = createStreamPresentation();
+    const timestamp = new Date();
+    const later: StreamItem[] = [
+      { kind: "user_message", id: "later", text: "Review", timestamp },
+      toolCall("review", "Bash"),
+      { kind: "assistant_message", id: "answer", text: "Done", timestamp },
+    ];
+    const input = {
+      ...presentationOptions,
+      transform: undefined,
+      display: "collapseTurns" as const,
+      expandedTurnHostIds: new Set(expanded ? ["later"] : []),
+      isTurnActive: false,
+      head: [],
+    };
+    const tail = [toolCall("two", "Bash"), ...later];
+    const before = present({ ...input, tail });
+    const after = present({
+      ...input,
+      tail: [
+        { kind: "user_message", id: "earlier", text: "Work", timestamp },
+        toolCall("one", "Bash"),
+        ...tail,
+      ],
+    });
+    for (const page of [before, after]) {
+      const ids = page.tail.map((item) => item.id);
+      expect(ids).toContain("turn-summary:later");
+      expect(ids.includes("tool-review")).toBe(expanded);
+    }
+  },
+);
+
 it.each(["collapseToolCalls", "collapseTurns"] as const)(
   "preserves the reader when a prepend extends a group in %s",
   (display) => {

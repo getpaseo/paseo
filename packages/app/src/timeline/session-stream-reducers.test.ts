@@ -3938,6 +3938,34 @@ describe("processTimelineResponse", () => {
     expect(result.cursor).toBe(existingCursor);
   });
 
+  it.each([
+    ["same", "same", "a", "b"],
+    ["one", "two", undefined, undefined],
+  ] as const)(
+    "keeps distinct replies across a page boundary (%s, %s, %s, %s)",
+    (oldTurn, newTurn, oldId, newId) => {
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        currentTail: [{ ...makeAssistantItem("second"), turnId: newTurn, messageId: newId }],
+        currentCursor: { epoch: "epoch-1", startSeq: 2, endSeq: 2 },
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "before",
+          startCursor: { seq: 1 },
+          endCursor: { seq: 1 },
+          entries: [
+            {
+              ...makeTimelineEntry(1, "first"),
+              turnId: oldTurn,
+              item: { type: "assistant_message", text: "first", messageId: oldId },
+            },
+          ],
+        },
+      });
+      expect(getAssistantTexts(result.tail)).toEqual(["first", "second"]);
+    },
+  );
+
   it("merges assistant chunks across the older-page prepend boundary", () => {
     const currentTail = [
       {

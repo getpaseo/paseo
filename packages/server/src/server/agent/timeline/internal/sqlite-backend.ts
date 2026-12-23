@@ -11,6 +11,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  HistoryPageBudget,
 } from "../../agent-timeline-store-types.js";
 import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
 import {
@@ -502,7 +503,8 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
           activeSegmentStartSeq: record.active_segment_start_seq,
         },
         options,
-        selectPage: (page) => new StoredPageSelection(sql, record).select(page),
+        selectPage: (page) =>
+          new StoredPageSelection(sql, record, options.historyPage).select(page),
       });
     });
   }
@@ -1057,6 +1059,10 @@ function addRetiredKey(sql: WriteSql, scopeId: number, kind: string, key: string
   );
 }
 
+function beforeCursor(input: ProjectedTimelinePageOptions): number {
+  return Math.min(input.bounds.maxSeq, (input.cursorSeq ?? input.bounds.maxSeq + 1) - 1);
+}
+
 function continuesShape(previous: RowShape, next: RowShape): boolean {
   return continuesTimelineTurn(
     previous.turn_id ?? undefined,
@@ -1130,6 +1136,7 @@ class StoredPageSelection {
   constructor(
     private readonly sql: ReadSql,
     private readonly record: ScopeRecord,
+    private readonly historyPage?: HistoryPageBudget,
   ) {
     this.scopeId = record.id;
   }
@@ -1169,6 +1176,14 @@ class StoredPageSelection {
         retirements: [],
       };
     }
+    if (
+      this.historyPage &&
+      input.wholeTurns &&
+      (input.limit ?? 0) > 0 &&
+      input.direction !== "after"
+    ) {
+      return this.selectHistoryPage(input, this.historyPage);
+    }
     switch (input.direction) {
       case "tail":
         return this.selectTail(input);
@@ -1177,6 +1192,87 @@ class StoredPageSelection {
       case "before":
         return this.selectBefore(input);
     }
+  }
+
+  /** Count stored bytes before fetching JSON. A tool's last update may be thousands
+   * of rows after its anchor, so walking to the start of a span can itself be unbounded. */
+  private selectHistoryPage(
+    input: ProjectedTimelinePageOptions,
+    budget: HistoryPageBudget,
+  ): ProjectedTimelinePageSelection {
+    const { maxSeq } = input.bounds;
+    const before = input.direction === "before";
+    const ceiling = before ? beforeCursor(input) : maxSeq;
+    // octet_length(column) reads the size from SQLite's record header. Streamed
+    // text lives in a separate table. Allow for per-entry fields added on delivery.
+    const columns = `SELECT ${SHAPE_COLUMNS}, span_start,
+      octet_length(row) + 128 + CASE WHEN item_type IN ('assistant_message', 'reasoning')
+        THEN coalesce((SELECT sum(octet_length(text_json)) FROM timeline_text t
+          WHERE t.scope_id = r.scope_id AND t.seq_start = r.seq_start), 0)
+        ELSE 0 END AS bytes FROM timeline_rows r WHERE ${ACTIVE} `;
+    interface SizedRow extends RowShape {
+      bytes: number;
+      span_start: number;
+    }
+    const target = input.limit ?? 0;
+    let remaining = budget.maxBytes;
+    let count = 0;
+    // Both sides of a prompt jump share one budget. A single large row still makes progress.
+    const take = (row: SizedRow): boolean => {
+      if (count > 0 && (count >= budget.maxRows || row.bytes > remaining)) return false;
+      remaining -= row.bytes;
+      count++;
+      return true;
+    };
+
+    let first: SizedRow | undefined;
+    let last: SizedRow | undefined;
+    let boundary: SizedRow | undefined;
+    for (const row of this.sql.iterate<SizedRow>(
+      columns + "AND seq_start <= ? ORDER BY seq_start DESC",
+      this.scopeId,
+      ceiling,
+    )) {
+      if (first && count >= target && first.span_start && !continuesShape(row, first)) break;
+      if (!take(row)) {
+        // Prefer a whole span. If none fits, each page owns the rows anchored
+        // in its interval, even when their updates cross the cut.
+        first = boundary ?? first;
+        break;
+      }
+      first = row;
+      last ??= row;
+      // A newer span alone could drop the requested prompt from a jump window.
+      if (row.span_start && count >= target) boundary = row;
+    }
+    if (!first || !last) return this.selectBefore(input);
+
+    // A prepend must end exactly before the loaded range. Only a prompt jump
+    // can merge an overlapping window. Spend the remaining budget on its right side.
+    let endSeq = ceiling;
+    if (before && budget.mergeWindow) {
+      endSeq = maxSeq;
+      for (const row of this.sql.iterate<SizedRow>(
+        columns + "AND seq_start > ? ORDER BY seq_start",
+        this.scopeId,
+        ceiling,
+      )) {
+        if (!continuesShape(last, row) || !take(row)) {
+          endSeq = row.seq_start - 1;
+          break;
+        }
+        last = row;
+      }
+    }
+    const startSeq = first.seq_start;
+    return {
+      entries: readActiveRows(this.sql, this.scopeId, { fromSeq: startSeq, beforeSeq: endSeq + 1 }),
+      startSeq,
+      endSeq,
+      hasOlder: this.hasActiveAnchorIn(Number.MIN_SAFE_INTEGER, startSeq),
+      hasNewer: endSeq < maxSeq,
+      retirements: this.retirementsInSpan(startSeq, endSeq),
+    };
   }
 
   private selectTail(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
@@ -1260,7 +1356,7 @@ class StoredPageSelection {
   }
 
   private selectBefore(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
-    const endSeq = Math.min(input.bounds.maxSeq, (input.cursorSeq ?? input.bounds.maxSeq + 1) - 1);
+    const endSeq = beforeCursor(input);
     const lastInPage = this.sql.get<RowShape>(
       `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
         "ORDER BY seq_start DESC LIMIT 1",

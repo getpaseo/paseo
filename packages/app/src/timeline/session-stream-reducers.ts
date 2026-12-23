@@ -795,7 +795,14 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const identityMerge = mergeTimelineIdentityBoundary(olderTail, currentTail);
   if (identityMerge) return identityMerge;
 
-  if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
+  // A page can split a turn between two independent replies. Match the
+  // daemon's continuation rule before treating the seam as streamed text.
+  if (
+    olderLast?.kind !== "assistant_message" ||
+    currentFirst?.kind !== "assistant_message" ||
+    currentFirst.turnId !== olderLast.turnId ||
+    (currentFirst.messageId !== undefined && currentFirst.messageId !== olderLast.messageId)
+  ) {
     return [...olderTail, ...currentTail];
   }
 

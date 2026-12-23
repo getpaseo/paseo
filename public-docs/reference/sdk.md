@@ -148,7 +148,7 @@ A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenC
 
 ### Timeline handle {#timeline-handle}
 
-`agent.timeline.refetch(options?)` fetches a page. Options are `direction`, `cursor`, `limit`, `projection`, `wholeTurns`, and `requestId`. `wholeTurns: true` extends a `tail` or `before` page back to the start of the oldest turn it reaches, so `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn. It requires `features.wholeTurnTimeline`; older hosts ignore it and return a page of `limit` items.
+`agent.timeline.refetch(options?)` fetches a page. Options are `direction`, `cursor`, `limit`, `projection`, `wholeTurns`, and `requestId`. `wholeTurns: true` asks the host to keep turns together on `tail` and `before` pages. Older hosts without `features.wholeTurnTimeline` ignore it. A large turn can span pages even with this option. While `page.hasOlder` is true, pass `direction: "before"` and `cursor: page.startCursor` to read earlier entries.
 
 `agent.timeline.subscribe(handler)` establishes network demand for this agent and restores it after reconnect. Its unsubscribe function releases that demand; await `unsubscribe.ready` for initial daemon acknowledgement before starting work. Delivery is live-only. Reconnect emits a local `subscription_restored` event; request missed history explicitly with `refetch()`. A live replacement invalidates the previous epoch; a live rewind removes a range of entries and keeps the epoch. See the callback shapes, paging, and failure behavior in [Providers and events](/docs/sdk/providers-and-events#follow-timeline-events).
 

@@ -416,6 +416,123 @@ describe("SQLite timeline reads", () => {
     return { database, backend };
   }
 
+  it("bounds reads before expanding a single turn and pages back across a spanning tool", () => {
+    const database = new CountingDatabase(openTestTimelineDatabase());
+    const backend = new SqliteTimelineBackend(database);
+    const turn = { turnId: "long" };
+    const text = "界".repeat(1024);
+    backend.create(scope, {
+      epoch: "e",
+      entries: [
+        entry({ type: "user_message", text: "previous" }, { turnId: "previous" }),
+        entry({ type: "user_message", text: "start" }, turn),
+        entry(tool("spanning", "running"), turn),
+        ...Array.from({ length: 120 }, (_, i) => entry(tool(String(i), "completed", text), turn)),
+        entry(tool("spanning", "completed"), turn),
+      ],
+    });
+    const options = {
+      wholeTurns: true,
+      limit: 4,
+      historyPage: { maxBytes: 32 * 1024, maxRows: 100, mergeWindow: false },
+    };
+    database.rowsRead = 0;
+    let page = backend.fetch(scope, options);
+    expect(database.rowsRead).toBeLessThan(40);
+    expect(page.endSeq).toBe(124);
+    const anchors: number[] = [];
+    for (;;) {
+      expect(page.rows.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(JSON.stringify(page.rows))).toBeLessThanOrEqual(
+        options.historyPage.maxBytes,
+      );
+      anchors.unshift(...page.rows.map((row) => row.seqStart));
+      if (!page.hasOlder) break;
+      const seq = page.startSeq!;
+      page = backend.fetch(scope, { ...options, direction: "before", cursor: { epoch: "e", seq } });
+      expect(page.endSeq).toBe(seq - 1);
+      expect(page.startSeq).toBeLessThan(seq);
+    }
+    expect(anchors).toEqual(Array.from({ length: 123 }, (_, i) => i + 1));
+    expect(backend.fetch(scope, { ...options, limit: 0 }).rows).toHaveLength(123);
+    expect(backend.fetch(scope, { wholeTurns: true, limit: 1 }).rows).toHaveLength(122);
+  });
+
+  it("keeps prepends adjacent, allows prompt jumps to overlap and bounds reset tails", () => {
+    const backend = new SqliteTimelineBackend(openTestTimelineDatabase());
+    const turn = { turnId: "work" };
+    backend.create(scope, {
+      epoch: "e",
+      entries: [
+        entry({ type: "user_message", text: "start" }, turn),
+        ...Array.from({ length: 8 }, (_, i) => entry(tool(String(i), "completed"), turn)),
+        entry({ type: "user_message", text: "next" }, { turnId: "next" }),
+      ],
+    });
+    const historyPage = { maxBytes: 32 * 1024, maxRows: 5, mergeWindow: false };
+    const options = { wholeTurns: true, limit: 2, historyPage };
+    const cursor = { epoch: "e", seq: 4 };
+    const before = { ...options, direction: "before" as const, cursor };
+    expect(backend.fetch(scope, before)).toMatchObject({ startSeq: 1, endSeq: 3 });
+    expect(
+      backend.fetch(scope, { ...before, historyPage: { ...historyPage, mergeWindow: true } }),
+    ).toMatchObject({ startSeq: 1, endSeq: 5 });
+    expect(
+      backend.fetch(scope, { ...options, direction: "after", cursor: { epoch: "old", seq: 9 } }),
+    ).toMatchObject({ reset: true, hasOlder: true, startSeq: 6, endSeq: 10 });
+    expect(backend.fetch(scope, { ...options, direction: "after", cursor })).toMatchObject({
+      reset: false,
+      startSeq: 5,
+      endSeq: 6,
+    });
+    expect(backend.fetch(scope, { ...options, limit: 1 })).toMatchObject({ startSeq: 10 });
+  });
+
+  it("keeps a jump target inside a long tool span when only a later span fits", () => {
+    const backend = new SqliteTimelineBackend(openTestTimelineDatabase());
+    const turn = { turnId: "turn" };
+    backend.create(scope, {
+      entries: [
+        entry(tool("long", "running"), turn),
+        entry({ type: "user_message", text: "target" }, turn),
+        entry(tool("inside", "completed"), turn),
+        entry(tool("long", "completed"), turn),
+        entry(tool("later", "completed"), turn),
+      ],
+      epoch: "e",
+    });
+    const page = backend.fetch(scope, {
+      direction: "before",
+      cursor: { epoch: "e", seq: 6 },
+      wholeTurns: true,
+      limit: 3,
+      historyPage: { maxBytes: 32 * 1024, maxRows: 3, mergeWindow: true },
+    });
+    expect(page.rows.map((row) => row.seqStart)).toEqual([2, 3, 5]);
+  });
+
+  it("accounts for streamed text kept outside the projected row", () => {
+    const backend = new SqliteTimelineBackend(openTestTimelineDatabase());
+    const text = "界".repeat(1024);
+    backend.create(scope, {
+      entries: Array.from({ length: 8 }, (_, i) =>
+        entry({ type: "assistant_message", text, messageId: String(i) }, { turnId: "turn" }),
+      ),
+    });
+    const page = backend.fetch(scope, {
+      wholeTurns: true,
+      limit: 1,
+      historyPage: { maxBytes: 8 * 1024, maxRows: 100, mergeWindow: false },
+    });
+    expect(page.rows.map((row) => row.seqStart)).toEqual([7, 8]);
+    const single = backend.fetch(scope, {
+      wholeTurns: true,
+      limit: 1,
+      historyPage: { maxBytes: 1, maxRows: 100, mergeWindow: false },
+    });
+    expect(single).toMatchObject({ hasOlder: true, startSeq: 8, endSeq: 8 });
+  });
+
   it("reads a bounded slice of a long history for a page", () => {
     const { database, backend } = longHistory();
     expect(backend.head(scope)).toMatchObject({ seq: 2000, size: 1500 });

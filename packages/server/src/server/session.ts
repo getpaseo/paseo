@@ -10960,6 +10960,13 @@ export class Session {
         cursor,
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
+        // Leave room for the response envelope and avoid building a huge turn just to
+        // find out that it cannot be sent. Full reads and forward catch-up keep their contracts.
+        historyPage: {
+          maxBytes: 8 * 1024 * 1024,
+          maxRows: 2048,
+          mergeWindow: msg.mergeWindow === true,
+        },
       });
       const record =
         historySource.kind === "stored"

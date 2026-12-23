@@ -32,7 +32,15 @@ export interface AgentTimelineCursor {
 
 export type AgentTimelineFetchDirection = "tail" | "before" | "after";
 
+/** Limits for a client history window. Internal reads can require an entire turn. */
+export interface HistoryPageBudget {
+  maxBytes: number;
+  maxRows: number;
+  mergeWindow: boolean;
+}
+
 export interface AgentTimelineFetchOptions {
+  historyPage?: HistoryPageBudget;
   wholeTurns?: boolean;
   direction?: AgentTimelineFetchDirection;
   cursor?: AgentTimelineCursor;
