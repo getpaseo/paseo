@@ -93,8 +93,11 @@ export interface PromptEditorHandle {
    */
   replaceText(text: string, selection?: PromptSelection, options?: PromptReplaceOptions): void;
   setSelection(selection: PromptSelection): void;
-  /** Clears text and undo history. Keeps focus intent. */
-  reset(): void;
+  /**
+   * Shows `text`, empty by default, as another document: fresh undo history and layout, and nothing
+   * typed into the previous text reaches `onChangeText` afterwards. Keeps focus intent.
+   */
+  reset(text?: string): void;
 }
 
 interface PromptEditorBaseProps {

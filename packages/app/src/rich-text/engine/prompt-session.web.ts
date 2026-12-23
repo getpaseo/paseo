@@ -260,7 +260,7 @@ export class PromptSession {
               view.state.tr.setSelection(selectionAt(view.state.doc, selection)),
             ),
         }),
-      reset: () => this.loadWhenReady(""),
+      reset: (text = "") => this.loadWhenReady(text),
     };
   }
 

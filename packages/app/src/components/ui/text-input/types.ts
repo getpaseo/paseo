@@ -18,8 +18,11 @@ export interface EditingTextInputHandle {
     options?: ReplaceTextOptions,
   ): void;
   setSelection(selection: { start: number; end: number }): void;
-  /** Clear the editor and reset its intrinsic layout, preserving focus intent. */
-  reset(): void;
+  /**
+   * Show `text`, empty by default, with fresh history and intrinsic layout, preserving focus
+   * intent. Nothing typed into the previous text reaches `onChangeText` afterwards.
+   */
+  reset(text?: string): void;
   getNativeRef(): unknown;
 }
 

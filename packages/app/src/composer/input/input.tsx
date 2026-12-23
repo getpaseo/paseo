@@ -6,6 +6,7 @@ import {
 } from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
 import { useKeyedState } from "@/hooks/use-keyed-state";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -1386,6 +1387,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // caret is placed now against the text on screen and again when the owner's
     // hydrated text arrives.
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
+    // A blurred input may be replaced before it reports the blur.
+    const forgetInputFocus = useStableEvent(() => {
+      isInputFocusedRef.current = false;
+      setIsInputFocused(false);
+      onFocusChange?.(false);
+    });
     const boundSessionRef = useRef(editingSession);
     useLayoutEffect(() => {
       // A mounted composer can move to another conversation. Focus and caret belong to the
@@ -1393,6 +1400,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       if (boundSessionRef.current !== editingSession) {
         boundSessionRef.current = editingSession;
         textInputRef.current?.blur();
+        forgetInputFocus();
       }
       focusIntentRef.current = false;
       retainedSelectionRef.current = null;
@@ -1414,7 +1422,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           focused: isInputFocusedRef.current || focusIntentRef.current,
         });
       };
-    }, [editingSession, readInputSnapshot]);
+    }, [editingSession, forgetInputFocus, readInputSnapshot]);
 
     const exitFullscreen = useCallback(() => editingSession.setFullscreen(false), [editingSession]);
     const enterFullscreen = useCallback(() => editingSession.setFullscreen(true), [editingSession]);
@@ -1511,8 +1519,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         textReplacement.kind === "replace" ? null : retainedSelectionRef.current;
       // Another draft's initial text is followed by its hydrated text, which needs the caret too.
       if (textReplacement.kind !== "initial") retainedSelectionRef.current = null;
+      if (textReplacement.kind === "initial") {
+        // Another draft gets a fresh input. A native one refuses new text while the user is typing
+        // into it, and keeps the height of the text it had.
+        textInputRef.current?.reset(textReplacement.text);
+      } else if (textReplacement.text === "") {
+        // Clearing also lets the native input drop the sizing of its previous text.
+        textInputRef.current?.reset();
+      } else if (textReplacement.kind === "replace") {
+        textInputRef.current?.replaceText(textReplacement.text);
+      }
       if (textReplacement.kind !== "replace") {
-        // The editor already loaded this text, with a fresh history, when its reset key changed.
+        // The editor holds this text with a fresh history, from its reset key or the reset above.
         const selection = retainedSelection
           ? resolveRetainedSelection(retainedSelection, textReplacement.text.length)
           : { start: textReplacement.text.length, end: textReplacement.text.length };
@@ -1520,12 +1538,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         if (retainedSelection && textReplacement.text !== "") {
           textInputRef.current?.setSelection(selection);
         }
-      }
-      if (textReplacement.text === "") {
-        // Clearing also lets the native input drop the sizing of its previous text.
-        textInputRef.current?.reset();
-      } else if (textReplacement.kind === "replace") {
-        textInputRef.current?.replaceText(textReplacement.text);
       }
     }, [textReplacement, updateLiveTextPresence]);
 

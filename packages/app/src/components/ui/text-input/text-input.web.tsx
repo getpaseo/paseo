@@ -149,10 +149,10 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         setSelection: (selection) => {
           domInput()?.setSelectionRange(selection.start, selection.end);
         },
-        reset: () => {
-          textRef.current = "";
+        reset: (nextText = "") => {
+          textRef.current = nextText;
           const input = domInput();
-          if (input) input.value = "";
+          if (input) input.value = nextText;
           undoableEditsRef.current = [];
         },
         getNativeRef: () => inputRef.current,
