@@ -7581,7 +7581,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       const asked = new Promise<void>((resolve) => store.subscribeHostConfirmation(resolve));
       const waiting = store.beginLinkPairing().submit(encodeOfferUrl(makeOffer()));
       await asked;
-      const newer = store.getPendingHostConfirmation();
+      const newer = requirePendingConfirmation(store);
 
       const stale = store
         .beginLinkPairing()
@@ -7589,7 +7589,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
       await expect(stale).resolves.toEqual({ status: "cancelled" });
       expect(store.getPendingHostConfirmation()).toBe(newer);
-      store.answerHostConfirmation(newer!.id, false);
+      store.answerHostConfirmation(newer.id, false);
       await expect(waiting).resolves.toEqual({ status: "cancelled" });
       store.syncHosts([]);
     });

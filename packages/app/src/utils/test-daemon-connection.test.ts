@@ -6,25 +6,13 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
 import { createHostLogger } from "@/runtime/host-logger";
-
-interface Deferred {
-  promise: Promise<void>;
-  resolve: () => void;
-}
+import { createDeferred, type Deferred } from "@/test-utils/deferred";
 
 interface HeldConnect {
   /** The host has admitted the client, which has not finished connecting yet. */
   admitted: boolean;
   started: Deferred;
   answer: Deferred;
-}
-
-function createDeferred(): Deferred {
-  let resolve = () => {};
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
 }
 
 class FakeDaemonClient implements DaemonProbeClient {
