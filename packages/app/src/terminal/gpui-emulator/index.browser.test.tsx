@@ -289,23 +289,18 @@ describe("GPUI terminal emulator", () => {
   });
 
   it("retries creating the terminal on the next size after a failure", async () => {
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const terminal = mount();
-      terminal.host.failNextCreation(new Error("boom"));
-      await terminal.render();
-      await terminal.measure(80, 24);
+    const terminal = mount();
+    terminal.host.failNextCreation(new Error("boom"));
+    await terminal.render();
+    await terminal.measure(80, 24);
 
-      expect(terminal.host.named("createSession")).toHaveLength(1);
-      expect(terminal.named("ready")).toEqual([]);
+    expect(terminal.host.named("createSession")).toHaveLength(1);
+    expect(terminal.named("ready")).toEqual([]);
 
-      await terminal.measure(90, 30);
+    await terminal.measure(90, 30);
 
-      expect(terminal.host.named("createSession")).toHaveLength(2);
-      expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: true }]);
-    } finally {
-      consoleError.mockRestore();
-    }
+    expect(terminal.host.named("createSession")).toHaveLength(2);
+    expect(terminal.named("ready")).toEqual([{ streamKey: "one", isReady: true }]);
   });
 
   it("resizes the terminal and claims the size only when asked", async () => {
