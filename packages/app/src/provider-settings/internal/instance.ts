@@ -1,3 +1,7 @@
+import {
+  DirectoryFieldValueSchema,
+  type ProviderInstanceSettingsSnapshot,
+} from "@getpaseo/protocol/provider-config";
 // A provider instance is a config entry that extends a registered provider. These are the rules for
 // making one.
 
@@ -53,7 +57,7 @@ export function newInstanceConfig({ baseId, name, instanceDir }: NewInstance): {
 
 /** What removing a provider deletes, as the words shown beside Remove and in its confirmation. */
 export function readRemovalCopy(
-  entry: { extends?: string },
+  entry: { extends?: string; instanceSettings?: ProviderInstanceSettingsSnapshot },
   configured: { instanceDir?: boolean } | undefined,
 ) {
   if (!entry.extends) {
@@ -62,13 +66,23 @@ export function readRemovalCopy(
       message: "settings.providers.remove.confirmMessage",
     } as const;
   }
-  if (configured?.instanceDir) {
+  const settings = entry.instanceSettings;
+  const modes =
+    settings?.fields.flatMap((field) =>
+      field.type === "directory"
+        ? [DirectoryFieldValueSchema.safeParse(settings.values[field.key]).data?.mode]
+        : [],
+    ) ?? [];
+  const keepsCustom = modes.includes("custom");
+  if (configured?.instanceDir || modes.includes("managed")) {
     return {
+      keepsCustom,
       hint: "settings.providers.instance.removeHint",
       message: "settings.providers.instance.removeMessage",
     } as const;
   }
   return {
+    keepsCustom,
     hint: "settings.providers.instance.removeHintWithoutFolder",
     message: "settings.providers.instance.removeMessageWithoutFolder",
   } as const;

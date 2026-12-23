@@ -1,6 +1,11 @@
 import { PROVIDER_ID_PATTERN } from "@getpaseo/protocol/provider-config";
 import { describe, expect, it } from "vitest";
-import { createInstanceId, newInstanceConfig, readBaseProviderId } from "./instance";
+import {
+  readRemovalCopy,
+  createInstanceId,
+  newInstanceConfig,
+  readBaseProviderId,
+} from "./instance";
 
 const taken = (...ids: string[]) => new Set(ids);
 
@@ -55,4 +60,23 @@ describe("newInstanceConfig", () => {
       label: "Work",
     });
   });
+});
+
+it("describes managed deletion and custom retention independently", () => {
+  const copy = (mode?: string, instanceDir = false) =>
+    readRemovalCopy(
+      {
+        extends: "base",
+        instanceSettings: {
+          fields: [{ type: "directory", key: "dir", label: "Folder" }],
+          values: mode ? { dir: { mode, path: "/work" } } : {},
+          secretStatus: {},
+        },
+      },
+      { instanceDir },
+    );
+  expect(copy("managed")).toEqual(copy(undefined, true));
+  expect(copy()).not.toEqual(copy("managed"));
+  expect(copy("custom")).not.toEqual(copy());
+  expect(copy("custom", true)).not.toEqual(copy("managed"));
 });

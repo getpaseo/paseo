@@ -1,3 +1,5 @@
+import { getStringAsync } from "expo-clipboard";
+import { InstanceName } from "./instance-sheet";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
@@ -163,4 +165,57 @@ describe("ProviderSettingsForm", () => {
     await expect.element(page.getByRole("alert")).toHaveTextContent("Secret store is read-only");
     await expect.element(page.getByLabelText("Token", { exact: true })).toHaveValue("sk-secret");
   });
+});
+
+it("switches directory modes and only saves a trimmed custom path on request", async () => {
+  const managedDirPath = "/home/" + "x".repeat(300);
+  const settings: Partial<ProviderInstanceSettingsSnapshot> = {
+    managedDirPath,
+    fields: [
+      { type: "directory", label: "Folder", key: "configDir", defaultLabel: "~/default" },
+      {
+        type: "toggle",
+        label: "Share",
+        key: "share",
+        visibleWhen: { key: "configDir", equals: { mode: "managed" } },
+      },
+    ],
+  };
+  const host = mount(settings);
+  await expect.element(page.getByText("Uses ~/default")).toBeVisible();
+  await page.getByText("Managed", { exact: true }).click();
+  expect(host.saved).toEqual([["configDir", { mode: "managed" }]]);
+  await expect.element(page.getByText("Share")).toBeVisible();
+  host.render({ ...settings, values: { configDir: { mode: "managed" } } });
+  await expect.element(page.getByText("Share")).toBeVisible();
+  const path = page.getByText(managedDirPath).element();
+  expect(path.getBoundingClientRect().height).toBeGreaterThan(24);
+  await button("Copy").click();
+  expect(await getStringAsync()).toBe(managedDirPath);
+  await page.getByText("Custom", { exact: true }).click();
+  await expect.element(page.getByText("Share")).not.toBeInTheDocument();
+  await textbox("Folder").fill("   ");
+  await expect.element(button("Save Folder")).toBeDisabled();
+  await textbox("Folder").fill(" /work ");
+  expect(host.saved).toHaveLength(1);
+  await button("Save Folder").click();
+  expect(host.saved.at(-1)).toEqual(["configDir", { mode: "custom", path: "/work" }]);
+  host.render({ ...settings, values: { configDir: { mode: "custom", path: "/work" } } });
+  await expect.element(button("Save Folder")).toBeDisabled();
+  await page.getByText("Default", { exact: true }).click();
+  expect(host.saved.at(-1)).toEqual(["configDir", undefined]);
+  host.render(settings);
+  await expect.element(page.getByText("Share")).not.toBeInTheDocument();
+});
+
+function noop() {}
+
+it("updates the full name example when the base changes", async () => {
+  const input = (baseLabel: string) => (
+    <InstanceName baseLabel={baseLabel} onChange={noop} onSubmit={noop} />
+  );
+  const render = renderInHost(input("Alpha"));
+  await expect.element(page.getByPlaceholder("e.g. Alpha (Work)")).toBeVisible();
+  render(input("Beta"));
+  await expect.element(page.getByPlaceholder("e.g. Beta (Work)")).toBeVisible();
 });

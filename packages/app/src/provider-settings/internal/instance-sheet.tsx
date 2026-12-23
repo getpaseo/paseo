@@ -156,12 +156,10 @@ export function InstanceSheet({
             searchable={false}
           />
         </SettingsRow>
-        <SettingsInput
-          label={t("settings.providers.instance.name")}
-          placeholder={t("settings.providers.instance.namePlaceholder")}
-          initialValue=""
-          onChangeText={form.setName}
-          onSubmitEditing={handleCreate}
+        <InstanceName
+          baseLabel={selectedDisplay?.label}
+          onChange={form.setName}
+          onSubmit={handleCreate}
         />
         <SettingsSwitch
           label={t("settings.providers.instance.separateFolder")}
@@ -207,3 +205,26 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
   },
 }));
+
+export function InstanceName({
+  baseLabel,
+  onChange,
+  onSubmit,
+}: {
+  baseLabel?: string;
+  onChange: (name: string) => void;
+  onSubmit: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsInput
+      label={t("settings.providers.instance.name")}
+      placeholder={
+        baseLabel ? t("settings.providers.instance.namePlaceholder", { baseLabel }) : undefined
+      }
+      initialValue=""
+      onChangeText={onChange}
+      onSubmitEditing={onSubmit}
+    />
+  );
+}

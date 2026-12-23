@@ -1,4 +1,5 @@
 import {
+  DirectoryFieldValueSchema,
   effectiveProviderSettings,
   visibleProviderConfigFields,
   type ProviderConfigField,
@@ -14,6 +15,7 @@ import {
 } from "@/components/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { toErrorMessage } from "@/utils/error-messages";
+import { DirectorySetting, type DirectoryMode } from "./directory-setting";
 import { DraftTextRow } from "./draft-text-row";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 
@@ -27,21 +29,50 @@ export function ProviderSettingsForm({
 }) {
   const { t } = useTranslation();
   const { fields, values, secretStatus } = settings;
-  const shown = visibleProviderConfigFields(fields, values);
+  // Visibility follows the selection immediately, including an unsaved Custom draft.
+  const [pending, setPending] = useState<ReadonlyMap<string, DirectoryMode>>(() => new Map());
+  const select = useCallback((key: string, mode?: DirectoryMode) => {
+    setPending((current) => {
+      const next = new Map(current);
+      if (mode) next.set(key, mode);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const preview = { ...values };
+  for (const [key, mode] of pending) {
+    const stored = DirectoryFieldValueSchema.safeParse(values[key]).data?.mode ?? "default";
+    if (stored === mode) select(key);
+    else if (mode === "default") delete preview[key];
+    else preview[key] = { mode };
+  }
+  const shown = visibleProviderConfigFields(fields, preview);
   const effective = effectiveProviderSettings(fields, values);
   if (shown.length === 0) return null;
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
       <SettingsCard testID="provider-settings-form">
-        {shown.map((field) => (
-          <SettingField
-            key={field.key}
-            field={field}
-            value={effective[field.key]}
-            secretStored={secretStatus[field.key] === true}
-            writer={writer}
-          />
-        ))}
+        {shown.map((field) =>
+          field.type === "directory" ? (
+            <DirectorySetting
+              key={field.key}
+              field={field}
+              path={settings.managedDirPath}
+              writer={writer}
+              value={values[field.key]}
+              pending={pending.get(field.key)}
+              select={select}
+            />
+          ) : (
+            <SettingField
+              key={field.key}
+              field={field}
+              value={effective[field.key]}
+              secretStored={secretStatus[field.key] === true}
+              writer={writer}
+            />
+          ),
+        )}
       </SettingsCard>
     </SettingsSection>
   );
@@ -58,14 +89,12 @@ function SettingField({
   secretStored,
   writer,
 }: {
-  field: ProviderConfigField;
+  field: Exclude<ProviderConfigField, { type: "directory" }>;
   value: unknown;
   secretStored: boolean;
   writer: ProviderSettingsWriter;
 }) {
   switch (field.type) {
-    case "directory":
-      return null;
     case "select":
       return <SelectSetting field={field} value={value} writer={writer} />;
     case "toggle":

@@ -2,13 +2,14 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import {
+  type DirectoryFieldValue,
   missingRequiredSecretFields,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
 
-export type SettingValue = string | boolean;
+export type SettingValue = string | boolean | DirectoryFieldValue;
 
 /** The label of a required secret the instance still needs, or null. */
 export function readMissingSecret(
