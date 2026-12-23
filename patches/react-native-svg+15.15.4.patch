@@ -82,7 +82,64 @@ diff --git a/node_modules/react-native-svg/android/build.gradle b/node_modules/r
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
 --- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
 +++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SvgView.java
-@@ -159,6 +159,8 @@
+@@ -19,6 +19,7 @@
+ import android.graphics.Typeface;
+ import android.util.Base64;
+ import android.view.View;
++import android.view.ViewGroup;
+ import android.view.ViewParent;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import com.facebook.react.bridge.Dynamic;
+@@ -131,6 +132,23 @@
+       return;
+     }
+     super.onDraw(canvas);
++    if (mBitmap == null
++        && canvas.isHardwareAccelerated()
++        && !mRemovalTransitionStarted
++        && toDataUrlTask == null
++        && getWidth() > 0 && getHeight() > 0
++        && canvas.getClipBounds().contains(0, 0, getWidth(), getHeight())
++        && canDrawDirectly(this)) {
++      int save = canvas.save();
++      try {
++        canvas.clipRect(0, 0, getWidth(), getHeight());
++        mCurrentBitmap = null;
++        drawChildren(canvas);
++      } finally {
++        canvas.restoreToCount(save);
++      }
++      return;
++    }
+     if (mBitmap == null) {
+       mBitmap = drawOutput();
+     }
+@@ -150,6 +168,24 @@
+     }
+   }
+
++  // Check before saveDefinition or property merging. Only plain groups and geometric
++  // primitives qualify. Definitions, nested SVGs and new node types keep bitmap semantics.
++  private static boolean canDrawDirectly(ViewGroup parent) {
++    for (int i = 0; i < parent.getChildCount(); i++) {
++      View child = parent.getChildAt(i);
++      Class<?> type = child.getClass();
++      if (type != GroupView.class && type != PathView.class && type != RectView.class
++          && type != CircleView.class && type != EllipseView.class && type != LineView.class) {
++        return false;
++      }
++      RenderableView node = (RenderableView) child;
++      if (!node.canDrawDirectly() || !canDrawDirectly(node)) {
++        return false;
++      }
++    }
++    return true;
++  }
++
+   private Runnable toDataUrlTask = null;
+
+   void setToDataUrlTask(Runnable task) {
+@@ -159,6 +195,8 @@
    @Override
    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
      super.onSizeChanged(w, h, oldw, oldh);
@@ -90,12 +147,191 @@ diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg
 +    clearChildCache();
      this.invalidate();
    }
- 
+
+@@ -176,6 +214,8 @@
+   private final Map<String, VirtualView> mDefinedFilters = new HashMap<>();
+   private final Map<String, Brush> mDefinedBrushes = new HashMap<>();
+   private Canvas mCanvas;
++  private Rect mCanvasBounds;
++  private Matrix mDirectViewBox;
+   private final float mScale;
+   private final Paint mPaint = new Paint();
+
+@@ -284,29 +324,32 @@
+   }
+
+   Rect getCanvasBounds() {
+-    return mCanvas.getClipBounds();
++    return mCanvas == null ? mCanvasBounds : mCanvas.getClipBounds();
+   }
+
+   float getCanvasWidth() {
+-    return mCanvas.getWidth();
++    return mCanvas == null ? getWidth() : mCanvas.getWidth();
+   }
+
+   float getCanvasHeight() {
+-    return mCanvas.getHeight();
++    return mCanvas == null ? getHeight() : mCanvas.getHeight();
+   }
+
+   Matrix getCtm() {
+-    return mCanvas.getMatrix();
++    return mCanvas == null ? new Matrix(mDirectViewBox) : mCanvas.getMatrix();
+   }
+
+   synchronized void drawChildren(final Canvas canvas) {
+     mRendered = true;
+-    mCanvas = canvas;
++    // A framework RecordingCanvas is borrowed for this draw only. Its dimensions can
++    // be those of an ancestor. Exports and nested SVGs still use their bitmap canvas.
++    boolean direct = canvas.isHardwareAccelerated();
++    mCanvas = direct ? null : canvas;
+     Matrix mViewBoxMatrix = new Matrix();
+     if (mAlign != null) {
+       RectF vbRect = getViewBox();
+-      float width = canvas.getWidth();
+-      float height = canvas.getHeight();
++      float width = getCanvasWidth();
++      float height = getCanvasHeight();
+       boolean nested = getParent() instanceof VirtualView;
+       if (nested) {
+         width = (float) PropHelper.fromRelative(mbbWidth, width, 0f, mScale, 12);
+@@ -319,6 +362,13 @@
+       mViewBoxMatrix = ViewBox.getTransform(vbRect, eRect, mAlign, mMeetOrSlice);
+       mInvertible = mViewBoxMatrix.invert(mInvViewBoxMatrix);
+       canvas.concat(mViewBoxMatrix);
++    } else {
++      mInvViewBoxMatrix.reset();
++      mInvertible = true;
++    }
++    if (direct) {
++      mCanvasBounds = canvas.getClipBounds();
++      mDirectViewBox = mViewBoxMatrix;
+     }
+
+     for (int i = 0; i < getChildCount(); i++) {
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/GroupView.java
+@@ -109,9 +109,8 @@
+       // Copy current matrix from original canvas
+       mLayerCanvas.save();
+       mLayerCanvas.setMatrix(canvas.getMatrix());
+-    } else {
+-      mLayerCanvas = canvas;
+-    }
++    }
++    Canvas target = mOpacity == 1 ? canvas : mLayerCanvas;
+
+     elements = new ArrayList<>();
+     for (int i = 0; i < getChildCount(); i++) {
+@@ -129,15 +128,15 @@
+           ((RenderableView) node).mergeProperties(self);
+         }
+
+-        int count = node.saveAndSetupCanvas(mLayerCanvas, mCTM);
+-        node.render(mLayerCanvas, paint, opacity);
++        int count = node.saveAndSetupCanvas(target, mCTM);
++        node.render(target, paint, opacity);
+         RectF r = node.getClientRect();
+
+         if (r != null) {
+           groupRect.union(r);
+         }
+
+-        node.restoreCanvas(mLayerCanvas, count);
++        node.restoreCanvas(target, count);
+
+         if (node instanceof RenderableView) {
+           ((RenderableView) node).resetProperties();
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/VirtualView.java
+@@ -62,7 +62,7 @@
+   private RectF mClientRect;
+
+   int mClipRule;
+-  private @Nullable String mClipPath;
++  @Nullable String mClipPath;
+   @Nullable String mMask;
+   @Nullable String mMarkerStart;
+   @Nullable String mMarkerMid;
+@@ -148,6 +148,8 @@
+     canvasWidth = -1;
+     fontSize = -1;
+     mStrokeRegion = null;
++    mStrokeBounds = null;
++    mStrokePath = null;
+     mMarkerRegion = null;
+     mRegion = null;
+     mPath = null;
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/RenderableView.java
+@@ -111,6 +111,31 @@
+
+   @Nullable String mFilter;
+
++  boolean canDrawDirectly() {
++    return mClipPath == null && mMask == null && mFilter == null
++        && mMarkerStart == null && mMarkerMid == null && mMarkerEnd == null
++        && mOpacity == 1 && vectorEffect == VECTOR_EFFECT_DEFAULT && strokeDasharray == null
++        && isSolid(fill) && isSolid(stroke);
++  }
++
++  private static boolean isSolid(@Nullable ReadableArray paint) {
++    if (paint == null || paint.size() == 0) {
++      return true;
++    }
++    int type = paint.getInt(0);
++    return type == 0 || type == 2; // solid color or currentColor
++  }
++
++  private Paint mStrokePaint;
++  private Path mStrokeSource;
++
++  @Override
++  void clearCache() {
++    super.clearCache();
++    mStrokePaint = null;
++    mStrokeSource = null;
++  }
++
+   private static final Pattern regex = Pattern.compile("[0-9.-]+");
+
+   @Nullable
+@@ -541,8 +566,10 @@
+     }
+     if (setupStrokePaint(paint, opacity * strokeOpacity)) {
+       if (computePaths) {
+-        mStrokePath = new Path();
+-        paint.getFillPath(path, mStrokePath);
++        // The paint is shared and the group restores inherited props after drawing.
++        // Keep the resolved stroke (including dashes) until a geometry query needs it.
++        mStrokePaint = new Paint(paint);
++        mStrokeSource = path;
+       }
+       canvas.drawPath(path, paint);
+     }
+@@ -734,6 +761,12 @@
+       mPath.computeBounds(mFillBounds, true);
+       mRegion = getRegion(mPath, mFillBounds);
+     }
++    if (mStrokePaint != null) {
++      mStrokePath = new Path();
++      mStrokePaint.getFillPath(mStrokeSource, mStrokePath);
++      mStrokePaint = null;
++      mStrokeSource = null;
++    }
+     if (mStrokeRegion == null && mStrokePath != null) {
+       mStrokeBounds = new RectF();
+       mStrokePath.computeBounds(mStrokeBounds, true);
 diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java
 new file mode 100644
 --- /dev/null
 +++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgResizeTest.java
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,180 @@
 +package com.horcrux.svg;
 +
 +import static org.junit.Assert.assertEquals;
@@ -104,7 +340,9 @@ new file mode 100644
 +import android.graphics.Bitmap;
 +import android.graphics.Canvas;
 +import android.graphics.Color;
++import android.graphics.RenderNode;
 +import android.view.View;
++import androidx.test.filters.SdkSuppress;
 +import androidx.test.ext.junit.runners.AndroidJUnit4;
 +import androidx.test.platform.app.InstrumentationRegistry;
 +import com.facebook.react.bridge.BridgeReactContext;
@@ -122,14 +360,7 @@ new file mode 100644
 +  @Test
 +  public void percentageFadeFollowsCanvasGrowthAndShrinkage() {
 +    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-+      android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
-+      DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
-+      try {
-+        SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
-+      } catch (java.io.IOException exception) {
-+        throw new RuntimeException(exception);
-+      }
-+      BridgeReactContext context = new DrawingContext(app);
++      BridgeReactContext context = drawingContext();
 +      SvgView svg = new SvgView(context);
 +      LinearGradientView gradient = new LinearGradientView(context);
 +      gradient.setName("fade");
@@ -156,6 +387,101 @@ new file mode 100644
 +      assertFade(svg, 60, 40);
 +      assertFade(svg, 160, 120);
 +    });
++  }
++
++  @Test
++  @SdkSuppress(minSdkVersion = 29)
++  public void hardwareIconDefersInheritedStrokeUntilTouchAndStillExports() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = drawingContext();
++      SvgView svg = new SvgView(context);
++      svg.setId(11);
++      svg.setAlign("xMidYMid");
++      svg.setVbWidth(24);
++      svg.setVbHeight(24);
++      GroupView group = new GroupView(context);
++      group.setStroke(JavaOnlyMap.of("type", 0, "payload", Color.RED));
++      group.setStrokeWidth(new DynamicFromObject(4.0));
++      group.setPropList(JavaOnlyArray.of("stroke", "strokeWidth"));
++      PathView line = new PathView(context);
++      line.setD("M4 12 H20");
++      line.setId(13);
++      line.setResponsible(true);
++      group.addView(line);
++      svg.addView(group);
++
++      record(svg, 120);
++      assertTrue("No icon bitmap", svg.getCurrentBitmap() == null);
++      assertTrue("No outline before touch", line.mStrokePath == null);
++      assertEquals(13, svg.reactTagForTouch(60, 67));
++      assertEquals(11, svg.reactTagForTouch(60, 80));
++      assertTrue("Export after hardware draw", !svg.toDataURL(48, 48).isEmpty());
++
++      record(svg, 240);
++      assertEquals(13, svg.reactTagForTouch(120, 134));
++      group.setOpacity(0.5f);
++      svg.invalidate();
++      record(svg, 240);
++      assertTrue("Group opacity needs compositing", svg.getCurrentBitmap() != null);
++    });
++  }
++
++  @Test
++  @SdkSuppress(minSdkVersion = 29)
++  public void queuedExportAndClipUseBitmapThenReturnToDirectDrawing() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = drawingContext();
++      SvgView svg = new SvgView(context);
++      RectView rect = new RectView(context);
++      rect.setX(new DynamicFromObject(0.0));
++      rect.setY(new DynamicFromObject(0.0));
++      rect.setWidth(new DynamicFromObject("100%"));
++      rect.setHeight(new DynamicFromObject("100%"));
++      rect.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
++      svg.addView(rect);
++      String[] png = new String[1];
++      svg.setToDataUrlTask(() -> {
++        assertTrue(svg.getCurrentBitmap() != null);
++        png[0] = svg.toDataURL();
++      });
++      record(svg, 120);
++      assertTrue(!png[0].isEmpty());
++
++      rect.setClipPath("clip");
++      record(svg, 120);
++      assertTrue(svg.getCurrentBitmap() != null);
++      rect.setClipPath(null);
++      svg.invalidate();
++      record(svg, 240);
++      assertTrue(svg.getCurrentBitmap() == null);
++      assertEquals(240, svg.getCanvasBounds().width());
++      assertEquals(240f, rect.getClientRect().right, 0.01f);
++    });
++  }
++
++  @android.annotation.TargetApi(29)
++  private static void record(SvgView svg, int size) {
++    svg.layout(0, 0, size, size);
++    RenderNode node = new RenderNode("svg");
++    Canvas canvas = node.beginRecording(400, 400);
++    try {
++      int count = canvas.getSaveCount();
++      svg.draw(canvas);
++      assertEquals(count, canvas.getSaveCount());
++    } finally {
++      node.endRecording();
++    }
++  }
++
++  private static BridgeReactContext drawingContext() {
++    android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
++    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
++    try {
++      SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
++    } catch (java.io.IOException exception) {
++      throw new RuntimeException(exception);
++    }
++    return new DrawingContext(app);
 +  }
 +
 +  // Pixel rendering needs a React context but does not send layout events to JavaScript.
