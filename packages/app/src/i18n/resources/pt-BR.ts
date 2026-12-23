@@ -2671,7 +2671,6 @@ export const ptBR: TranslationResources = {
       cameraPermissionBody:
         "Permita acesso à câmera para escanear o QR code de pareamento do daemon.",
       grantPermission: "Conceder permissão",
-      pairing: "Pareando...",
       unableToPair: "Não foi possível parear host",
       errorTitle: "Erro",
     },

@@ -17,10 +17,8 @@ export interface PairLinkState {
 }
 
 export interface PairLink {
-  /** The link the sheet starts with. */
-  initialLink: string | undefined;
-  /** Whether the app was opened with that link. */
-  opened: boolean;
+  /** The opened or scanned link the sheet starts with, paired at once. */
+  externalLink: string | undefined;
   state: StoreApi<PairLinkState>;
   /** Pairs a typed link. A password retry continues the same pairing. */
   submit(link: string, password?: string): Promise<void>;
@@ -31,21 +29,19 @@ export interface PairLink {
 export interface PairLinkOptions {
   pairing: LinkPairing;
   attempt<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T>;
-  /** A link the app was opened with, paired at once. */
-  openedLink?: string;
-  /** A link whose host has already asked for its password. */
-  passwordLink?: string;
+  /** A link that was opened or scanned rather than typed, paired at once. */
+  externalLink?: string;
   onConnected(serverId: string): void;
-  /** The user declined the host an opened link named. */
+  /** The user declined the host an external link named. */
   onDeclined?(): void;
 }
 
 /** The pairing sheet's work: one link, pairing until its host is saved. */
 export function openPairLink(options: PairLinkOptions): PairLink {
-  const { pairing, attempt, openedLink, passwordLink } = options;
+  const { pairing, attempt, externalLink } = options;
   const state = createStore<PairLinkState>(() => ({
     isPairing: false,
-    needsPassword: passwordLink !== undefined,
+    needsPassword: false,
     problem: null,
   }));
 
@@ -72,7 +68,7 @@ export function openPairLink(options: PairLinkOptions): PairLink {
     }
   }
 
-  async function pairOpened(link: string): Promise<void> {
+  async function pairExternal(link: string): Promise<void> {
     state.setState({ isPairing: true });
     const outcome = await attempt((signal) => pairing.submitExternal(link, signal));
     // With the host declined there is nothing left to show.
@@ -80,11 +76,10 @@ export function openPairLink(options: PairLinkOptions): PairLink {
     else settle(link, outcome);
   }
 
-  if (openedLink !== undefined) void pairOpened(openedLink);
+  if (externalLink !== undefined) void pairExternal(externalLink);
 
   return {
-    initialLink: openedLink ?? passwordLink,
-    opened: openedLink !== undefined,
+    externalLink,
     state,
     async submit(link, password) {
       if (state.getState().isPairing) return;

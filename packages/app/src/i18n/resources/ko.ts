@@ -2654,7 +2654,6 @@ export const ko: TranslationResources = {
       cameraPermissionTitle: "카메라 권한",
       cameraPermissionBody: "데몬에서 페어링 QR 코드를 스캔하려면 카메라 접근을 허용하세요.",
       grantPermission: "권한 허용",
-      pairing: "페어링 중...",
       unableToPair: "호스트를 페어링할 수 없습니다",
       errorTitle: "오류",
     },

@@ -2654,7 +2654,6 @@ export const en = {
       cameraPermissionTitle: "Camera permission",
       cameraPermissionBody: "Allow camera access to scan the pairing QR code from your daemon.",
       grantPermission: "Grant permission",
-      pairing: "Pairing...",
       unableToPair: "Unable to pair host",
       errorTitle: "Error",
     },

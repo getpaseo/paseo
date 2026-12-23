@@ -190,17 +190,6 @@ export type PairingOutcome =
   /** Anything else: an unreadable link, an unreachable host, a failed save. */
   | { status: "failed"; error: unknown };
 
-/** A pairing link the user confirmed whose host then asked for a password. */
-export interface PasswordRequiredPairing {
-  link: string;
-  pairing: LinkPairing;
-}
-
-export type ConnectionLinkImport =
-  | { status: "connected"; serverId: string }
-  | (Extract<PairingOutcome, { status: "password_required" }> & PasswordRequiredPairing)
-  | Extract<PairingOutcome, { status: "cancelled" | "refused" | "failed" }>;
-
 /** The one place a pairing attempt's errors are read; callers only see the outcome. */
 async function settlePairing(
   attempt: () => Promise<PairingOutcome>,
@@ -3011,22 +3000,6 @@ export class HostRuntimeStore {
       submit: (link, password, signal) => submit("typed", link, password, signal),
       submitExternal: (link, signal) => submit("external", link, undefined, signal),
     };
-  }
-
-  /** Pairs a scanned link. */
-  async importConnectionLink(url: string): Promise<ConnectionLinkImport> {
-    const pairing = this.beginLinkPairing();
-    const outcome = await pairing.submitExternal(url);
-    switch (outcome.status) {
-      case "connected":
-        return { status: "connected", serverId: outcome.serverId };
-      case "password_required":
-        return { ...outcome, link: url, pairing };
-      case "cancelled":
-      case "refused":
-      case "failed":
-        return outcome;
-    }
   }
 
   private async probeAndUpsertOffer(

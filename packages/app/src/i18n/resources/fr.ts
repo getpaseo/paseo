@@ -2709,7 +2709,6 @@ export const fr: TranslationResources = {
       cameraPermissionBody:
         "Autorisez l’accès à la caméra pour scanner le code QR d’association affiché par votre daemon.",
       grantPermission: "Accorder l’autorisation",
-      pairing: "Association…",
       unableToPair: "Impossible d’associer l’hôte",
       errorTitle: "Erreur",
     },
