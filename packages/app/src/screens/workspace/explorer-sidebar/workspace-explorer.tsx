@@ -56,11 +56,9 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
     </ExplorerFrame>
   ) : null;
   // Old elements still read the new workspace context. Give each drawer its own mount gate.
-  return isCompact ? (
-    <AfterWorkspaceSwitch key={workspaceKey} needed={requested}>
+  return (
+    <AfterWorkspaceSwitch key={workspaceKey} needed={!isCompact || requested}>
       {content}
     </AfterWorkspaceSwitch>
-  ) : (
-    content
   );
 });
