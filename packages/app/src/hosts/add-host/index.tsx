@@ -18,6 +18,10 @@ import { PairScanContent } from "./internal/scan";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { createAddHostFlow, type AddHostOptions, type AddHostSession } from "./internal/model";
 
+export { getAddHostCapabilities } from "./internal/capabilities";
+export { ADD_HOST_METHOD_PRESENTATION } from "./internal/method-presentation";
+export type { AddHostCapabilities, AddHostMethod } from "./internal/model";
+
 const Context = createContext<ReturnType<typeof createAddHostFlow> | null>(null);
 
 /** Owns the flow outside screen and appearance lifetimes. Callers own success navigation. */
@@ -39,14 +43,15 @@ export function AddHostFlowHost() {
 
 export function useAddHost({
   method,
+  menu,
   onAdded,
   onDismiss,
 }: Omit<AddHostOptions, "openedLink"> = {}) {
   const flow = useContext(Context);
   if (!flow) throw new Error("useAddHost requires AddHostProvider");
   return useCallback(
-    () => flow.open({ method, onAdded, onDismiss }),
-    [flow, method, onAdded, onDismiss],
+    () => flow.open({ method, menu, onAdded, onDismiss }),
+    [flow, method, menu, onAdded, onDismiss],
   );
 }
 
@@ -60,10 +65,6 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
   const { t } = useTranslation();
   const step = useStore(session.step);
   const { method } = step;
-  const direct = useCallback(() => session.choose("direct"), [session]);
-  const ssh = useCallback(() => session.choose("ssh"), [session]);
-  const link = useCallback(() => session.choose("link"), [session]);
-  const scan = useCallback(() => session.choose("scan"), [session]);
   const scanned = useCallback((serverId: string) => session.complete({ serverId }), [session]);
   const header = useMemo(
     () => ({ title: t("pairing.scan.title"), back: { onPress: session.back } }),
@@ -72,12 +73,10 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
   return (
     <>
       <AddHostMethodModal
+        menu={session.menu}
         visible={method === null}
         onClose={session.close}
-        onDirectConnection={direct}
-        onRemoteSsh={ssh}
-        onPasteLink={link}
-        onScanQr={scan}
+        onChoose={session.choose}
       />
       <AddHostModal
         visible={method === "direct"}

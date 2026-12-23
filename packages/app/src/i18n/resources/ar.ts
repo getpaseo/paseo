@@ -2067,6 +2067,28 @@ export const ar: TranslationResources = {
     actions: {
       settings: "إعدادات",
     },
+    install: {
+      npm: {
+        install: "ثبّت Paseo على جهاز الكمبيوتر",
+        start: "شغّله",
+        getPairingLink: "فعّل الترحيل للحصول على رابط اقتران",
+        getQrCode: "فعّل الترحيل للحصول على رمز QR",
+      },
+      docker: {
+        run: "عيّن كلمة مرور خاصة بك، ثم شغّل",
+        connect: "استخدم «{{label}}» مع كلمة المرور هذه",
+        guide: "الدليل",
+      },
+      desktop: {
+        label: "سطح المكتب",
+        install: "ثبّت التطبيق على جهاز الكمبيوتر",
+        download: "تحميل",
+        openSettings: "افتح الإعدادات",
+        selectHost: "اختر مضيفك",
+        pairDevice: "اختر «{{label}}»",
+      },
+    },
+    alreadyRunning: "هل يعمل Paseo لديك بالفعل؟",
   },
   modelSelector: {
     title: "حدد المزود",
@@ -2521,6 +2543,9 @@ export const ar: TranslationResources = {
     },
     connectionMethods: {
       title: "إضافة اتصال",
+      manual: {
+        title: "الاتصال يدويًا",
+      },
       direct: {
         title: "اتصال مباشر",
         description: "الشبكة المحلية أو VPN.",

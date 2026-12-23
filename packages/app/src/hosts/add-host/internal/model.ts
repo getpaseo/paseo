@@ -3,10 +3,37 @@ import type { LinkPairing } from "@/runtime/host-runtime";
 import { openPairLink, type PairLink } from "./pair-link-model";
 
 export type AddHostMethod = "direct" | "ssh" | "link" | "scan";
+
+/**
+ * Which methods the list offers. `"manual"` is the ones the user types or pastes, for a surface
+ * that already offers the QR scanner beside it.
+ */
+export type AddHostMenu = "all" | "manual";
+
+/** The methods that depend on where the app runs. Direct connections and links work everywhere. */
+export interface AddHostCapabilities {
+  scan: boolean;
+  ssh: boolean;
+}
+
+export function addHostMenuMethods(
+  menu: AddHostMenu,
+  capabilities: AddHostCapabilities,
+): AddHostMethod[] {
+  const methods: AddHostMethod[] = ["direct"];
+  if (menu === "all" && capabilities.ssh) methods.push("ssh");
+  if (menu === "all" && capabilities.scan) methods.push("scan");
+  methods.push("link");
+  return methods;
+}
+
 export interface AddHostOptions {
+  /** Opens this method. Without one the flow opens on the list of methods. */
   method?: AddHostMethod;
   /** A link the app was opened with. The session starts on the pairing sheet, already pairing it. */
   openedLink?: string;
+  /** The list the flow opens on and returns to. Defaults to every method. */
+  menu?: AddHostMenu;
   onAdded?: (serverId: string) => void;
   onDismiss?: () => void;
 }
@@ -18,6 +45,7 @@ export type AddHostStep =
 
 export interface AddHostSession {
   id: number;
+  menu: AddHostMenu;
   step: StoreApi<AddHostStep>;
   choose(method: AddHostMethod | null): void;
   /** Leaves a method for the list. An opened link came from no list, so this closes. */
@@ -41,6 +69,7 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
     let ended = false;
     const session: AddHostSession = {
       id: ++nextId,
+      menu: options.menu ?? "all",
       step,
       choose(method: AddHostMethod | null) {
         step.setState(stepFor(method), true);

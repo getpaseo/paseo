@@ -2081,11 +2081,33 @@ export const es: TranslationResources = {
         },
       },
     },
-    title: "Bienvenido aPaseo",
+    title: "Bienvenido a Paseo",
     subtitle: "Conecte su computadora para comenzar",
     actions: {
       settings: "Ajustes",
     },
+    install: {
+      npm: {
+        install: "Instala Paseo en tu ordenador",
+        start: "Inícialo",
+        getPairingLink: "Activa el relay para obtener un enlace de emparejamiento",
+        getQrCode: "Activa el relay para obtener un código QR",
+      },
+      docker: {
+        run: "Elige tu propia contraseña y ejecuta",
+        connect: "Usa «{{label}}» con esa contraseña",
+        guide: "Guía",
+      },
+      desktop: {
+        label: "Escritorio",
+        install: "Instala la app en tu ordenador",
+        download: "Descargar",
+        openSettings: "Abre Ajustes",
+        selectHost: "Selecciona tu host",
+        pairDevice: "Elige «{{label}}»",
+      },
+    },
+    alreadyRunning: "¿Ya tienes Paseo en marcha?",
   },
   modelSelector: {
     title: "Seleccionar proveedor",
@@ -2551,6 +2573,9 @@ export const es: TranslationResources = {
     },
     connectionMethods: {
       title: "Agregar conexión",
+      manual: {
+        title: "Conectar manualmente",
+      },
       direct: {
         title: "Conexión directa",
         description: "Red local o VPN.",

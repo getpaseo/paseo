@@ -2,6 +2,7 @@ import type { Route } from "@playwright/test";
 import { expect, type Page } from "../fixtures";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { wsRoutePatternForPort } from "./daemon-port";
+import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
 import { openPhoneHostsPicker, phoneFloatingControls } from "./phone-sidebar";
 import { readEvaluatedModules, recordModuleEvaluation } from "./module-evaluation";
 
@@ -10,6 +11,9 @@ const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const E2E_KEY = "@paseo:e2e";
 const STORAGE_SEED_HTML = "<!doctype html><html><body>storage seed</body></html>";
+
+/** What the desktop app finds behind its bridge: its own daemon still starting, or turned off. */
+type DesktopDaemon = "pending" | "disabled";
 
 interface SavedHostInput {
   serverId: string;
@@ -24,7 +28,7 @@ export function startupScenario(page: Page) {
 class StartupScenario {
   private readonly page: Page;
   private savedHosts: SavedHostInput[] = [];
-  private desktopBridge = false;
+  private desktopDaemon: DesktopDaemon | null = null;
   private blockedEndpointPorts = new Set<string>();
   private viewport: { width: number; height: number } | null = null;
   private newUser = false;
@@ -54,6 +58,12 @@ class StartupScenario {
     return this;
   }
 
+  /** The desktop app with its built-in daemon turned off, so it only connects to other hosts. */
+  asDesktopClient(): this {
+    this.desktopDaemon = "disabled";
+    return this;
+  }
+
   /** Records which modules the app evaluates, so assertions can budget the first screen. */
   withModuleEvaluationRecording(): this {
     this.recordsModuleEvaluation = true;
@@ -61,7 +71,7 @@ class StartupScenario {
   }
 
   withPendingDesktopDaemon(): this {
-    this.desktopBridge = true;
+    this.desktopDaemon = "pending";
     return this;
   }
 
@@ -92,8 +102,8 @@ class StartupScenario {
       await this.page.setViewportSize(this.viewport);
     }
 
-    if (this.desktopBridge) {
-      await installPendingDesktopBridge(this.page);
+    if (this.desktopDaemon) {
+      await installDesktopBridge(this.page, this.desktopDaemon);
     }
 
     if (this.newUser) {
@@ -260,11 +270,15 @@ async function blockDeveloperDaemon(page: Page): Promise<void> {
   });
 }
 
-async function installPendingDesktopBridge(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+async function installDesktopBridge(page: Page, daemon: DesktopDaemon): Promise<void> {
+  const settings = daemon === "disabled" ? DAEMONLESS_DESKTOP_SETTINGS : null;
+  await page.addInitScript((desktopSettings) => {
     (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
       platform: "darwin",
       invoke: async (command: string) => {
+        if (command === "get_desktop_settings") {
+          return desktopSettings;
+        }
         if (command === "start_desktop_daemon") {
           await new Promise(() => {
             // Keep the daemon in the startup phase until the test ends.
@@ -291,7 +305,7 @@ async function installPendingDesktopBridge(page: Page): Promise<void> {
       getPendingOpenProject: async () => null,
       events: { on: async () => () => undefined },
     };
-  });
+  }, settings);
 }
 
 function buildStoredHost(input: {
