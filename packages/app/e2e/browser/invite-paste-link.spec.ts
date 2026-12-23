@@ -11,6 +11,7 @@ import {
   replaceLogin,
 } from "../support/helpers/host-confirmation";
 import { expectPairingSheetClosed } from "../support/helpers/opened-link";
+import { renameHostFromSettings } from "../support/helpers/hosts";
 import { expectPendingInviteFor } from "../support/helpers/pair-device";
 import {
   confirmNewRouteToHost,
@@ -34,6 +35,7 @@ import {
 } from "../support/helpers/settings";
 
 const PASSWORD = "invite-link-password";
+const SAVED_LABEL = "Studio Mac";
 
 /** A password-protected daemon with a relay, and the address its owner types to add it. */
 async function startSharedHost(serverId: string) {
@@ -117,11 +119,13 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "Owner");
       demoLink = onAppUnderTest(await createInviteLinkFor(page, "demo"));
+      await openClientHostSettings(page, daemon.serverId);
+      await renameHostFromSettings(page, SAVED_LABEL);
     });
 
     await test.step("Cancel keeps the owner signed in and the invite unused", async () => {
       await reopenPairingLinkWithSavedHosts(page, demoLink);
-      await expectReplaceLoginQuestion(page, daemon);
+      await expectReplaceLoginQuestion(page, SAVED_LABEL);
       await cancelHostConfirmation(page);
       await expectPairingSheetClosed(page);
       await expectAppRoute(page, PAIRING_LANDING_ROUTE);
@@ -133,7 +137,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
 
     await test.step("Replace login switches to demo", async () => {
       await reopenPairingLinkWithSavedHosts(page, demoLink);
-      await expectReplaceLoginQuestion(page, daemon);
+      await expectReplaceLoginQuestion(page, SAVED_LABEL);
       await replaceLogin(page);
       await expectAppRoute(page, buildNewWorkspaceRoute({ serverId: daemon.serverId }));
       await openSettings(page);

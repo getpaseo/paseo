@@ -2475,6 +2475,7 @@ export const zhCN: TranslationResources = {
       hostLabel: "主机",
       fingerprintLabel: "密钥指纹",
       relayLabel: "中继",
+      addressLabel: "地址",
       connect: "连接",
       savedHostLabel: "已保存的主机",
       replaceLogin: {

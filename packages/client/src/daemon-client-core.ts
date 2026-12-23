@@ -764,6 +764,12 @@ export interface DaemonClientConfig {
   onInviteConsumed?: () => void;
   /** Expected daemon serverId; verified against hello.challenge and server_info when provided. */
   serverId?: string;
+  /**
+   * Whether to sign in to the daemon that answered. Asked about a daemon this client has not signed
+   * in to, before it signs the challenge, so an invitation is still unredeemed. False ends the
+   * attempt with `DAEMON_IDENTITY_MISMATCH` and no retry.
+   */
+  acceptServerId?: (serverId: string) => boolean;
   /** Expected daemon public key; verified against hello.challenge before signing. */
   pinnedDaemonPublicKeyB64?: string;
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
@@ -9361,6 +9367,10 @@ export class DaemonClientCore {
       return;
     }
 
+    if (this.turnedDown(effectiveServerId)) {
+      return;
+    }
+
     this.endpointServerId = effectiveServerId;
 
     const proof = {
@@ -9377,6 +9387,14 @@ export class DaemonClientCore {
       return;
     }
     void this.answerWithHostKey(perDaemon.getKeypair(effectiveServerId), deviceKey, proof);
+  }
+
+  /** Ends the attempt when `acceptServerId` says no to the daemon that answered. */
+  private turnedDown(serverId: string): boolean {
+    if (serverId === this.destinationServerId) return false;
+    if (this.config.acceptServerId?.(serverId) ?? true) return false;
+    this.failDeviceAuthHandshake("Daemon not accepted", "DAEMON_IDENTITY_MISMATCH");
+    return true;
   }
 
   /**
@@ -10287,6 +10305,10 @@ export class DaemonClientCore {
     }
     const proved = this.signedChallengeServerId !== null;
     this.signedChallengeServerId = null;
+    // A daemon that issued no challenge is first named here.
+    if (!proved && this.turnedDown(serverInfo.serverId)) {
+      return false;
+    }
     if (this.connectionState.status === "connecting" && this.passwordEnrolledNothing(serverInfo)) {
       // The session runs on a key nothing will keep, so sign in again with the saved one.
       this.pendingPassword = undefined;

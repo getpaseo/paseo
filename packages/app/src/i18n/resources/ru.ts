@@ -2548,6 +2548,7 @@ export const ru: TranslationResources = {
       hostLabel: "Хост",
       fingerprintLabel: "Отпечаток ключа",
       relayLabel: "Реле",
+      addressLabel: "Адрес",
       connect: "Подключить",
       savedHostLabel: "Сохранённый хост",
       replaceLogin: {

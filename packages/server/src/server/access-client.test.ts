@@ -257,15 +257,15 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
   });
 
-  test("a spent invite and a revoked device are each named, and only the device may fall back to a password", async () => {
+  /** A password-protected daemon whose owner has invited Alice, and a way to open more clients. */
+  async function inviteAliceToProtectedDaemon() {
     const daemon = await createTestPaseoDaemon({
       auth: { password: hashDaemonPassword("host-password") },
     });
     daemons.push(daemon);
-    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const open = (options: Partial<ConstructorParameters<typeof DaemonClient>[0]>) => {
       const client = new DaemonClient({
-        url: wsUrl,
+        url: `ws://127.0.0.1:${daemon.port}/ws`,
         clientId: `cid_${clients.length}`,
         deviceKeyStore: createMemoryDeviceKeyStore(),
         reconnect: { enabled: false },
@@ -274,12 +274,6 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       clients.push(client);
       return client;
     };
-    const refusalOf = (client: DaemonClient) =>
-      client.connect().then(
-        () => null,
-        (error: unknown) => error as DaemonHelloRejectedError,
-      );
-
     const owner = open({ password: "host-password" });
     await owner.connect();
     const invite = await owner.createAccessInvitation({
@@ -287,6 +281,38 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       targetLabel: "Alice",
       targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
     });
+    return { daemon, open, owner, invite };
+  }
+
+  test("an invitation stays pending when the client turns the daemon down, and is redeemed once it accepts", async () => {
+    const { daemon, open, owner, invite } = await inviteAliceToProtectedDaemon();
+
+    const asked: string[] = [];
+    const turnsDown = open({
+      invite: invite.token,
+      acceptServerId: (serverId) => {
+        asked.push(serverId);
+        return false;
+      },
+    });
+    await expect(turnsDown.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
+    expect(asked).toEqual([daemon.daemon.getServerId()]);
+    const pending = await owner.listAccessInvitations();
+    expect(pending.invitations.map((entry) => entry.id)).toEqual([invite.invitation.id]);
+
+    const accepts = open({ invite: invite.token, acceptServerId: () => true });
+    await accepts.connect();
+    expect(accepts.getLastServerInfoMessage()?.currentAccount?.label).toBe("Alice");
+  });
+
+  test("a spent invite and a revoked device are each named, and only the device may fall back to a password", async () => {
+    const { open, owner, invite } = await inviteAliceToProtectedDaemon();
+    const refusalOf = (client: DaemonClient) =>
+      client.connect().then(
+        () => null,
+        (error: unknown) => error as DaemonHelloRejectedError,
+      );
+
     const aliceKeys = createMemoryDeviceKeyStore();
     const alice = open({ deviceKeyStore: aliceKeys, invite: invite.token });
     await alice.connect();
