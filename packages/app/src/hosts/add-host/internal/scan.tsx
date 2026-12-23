@@ -131,7 +131,7 @@ export function PairScanContent({
 
   const [scan] = useState(() =>
     openPairScan({
-      importConnectionLink: (link) => getHostRuntimeStore().importConnectionLink(link, "hostRoot"),
+      importConnectionLink: (link) => getHostRuntimeStore().importConnectionLink(link),
       onConnected,
     }),
   );

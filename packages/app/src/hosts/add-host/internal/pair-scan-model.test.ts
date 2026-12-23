@@ -6,6 +6,7 @@ const LINK = "https://app.paseo.sh/#offer=abc";
 const PAIRING: LinkPairing = {
   submit: async () => ({ status: "cancelled" }),
   submitDirect: async () => ({ status: "cancelled" }),
+  submitExternal: async () => ({ status: "cancelled" }),
 };
 
 /** The host runtime's side of a scan: each import resolves with the next queued outcome. */

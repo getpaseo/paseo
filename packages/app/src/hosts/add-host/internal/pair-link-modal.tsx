@@ -1,12 +1,17 @@
-import { useCallback, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import Link from "lucide-react-native/icons/link";
 import type { HostProfile } from "@/types/host-connection";
-import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
-import type { AddHostSession } from "./model";
+import {
+  useHosts,
+  useHostMutations,
+  type PairingOutcome,
+  type PasswordRequiredPairing,
+} from "@/runtime/host-runtime";
+import type { AddHostSession, OpenedLinkPairing } from "./model";
 import { resolveFriendlyHostName } from "./direct-connection";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -17,6 +22,7 @@ import { PairingTargetTracker } from "@/components/pair-link-credentials";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { useStableEvent } from "@/hooks/use-stable-event";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
@@ -36,6 +42,8 @@ export interface PairLinkModalProps {
   visible: boolean;
   /** Continues a confirmed pairing whose host asked for a password. */
   passwordRequired?: PasswordRequiredPairing;
+  /** Shows the attempt an opened link already has under way. */
+  opened?: OpenedLinkPairing;
   onClose: () => void;
   onCancel?: () => void;
   onSaved?: (result: {
@@ -63,6 +71,7 @@ export function PairLinkModal(props: PairLinkModalProps) {
 function PairLinkModalContent({
   visible,
   passwordRequired,
+  opened,
   onClose,
   onCancel,
   onSaved,
@@ -71,14 +80,15 @@ function PairLinkModalContent({
   const { t } = useTranslation();
   const daemons = useHosts();
   const { beginLinkPairing } = useHostMutations();
-  const [pairing] = useState(() => passwordRequired?.pairing ?? beginLinkPairing());
-  const initialUrl = passwordRequired?.link;
+  const continued = opened ?? passwordRequired;
+  const [pairing] = useState(() => continued?.pairing ?? beginLinkPairing());
+  const initialUrl = continued?.link;
   const isMobile = useIsCompactFormFactor();
 
   const offerUrlRef = useRef(initialUrl ?? "");
   const targetTracker = useRef(new PairingTargetTracker(initialUrl));
   const inputRef = useRef<EditingTextInputHandle>(null);
-  const [isSaving, setIsSaving] = useState(false);
+  const [isSaving, setIsSaving] = useState(opened !== undefined);
   const [errorMessage, setErrorMessage] = useState("");
   const [refusalPresentation, setRefusalPresentation] = useState<HostRefusalPresentation | null>(
     null,
@@ -118,6 +128,46 @@ function PairLinkModalContent({
     [daemons, t],
   );
 
+  const showOutcome = useStableEvent((link: string, outcome: PairingOutcome) => {
+    switch (outcome.status) {
+      case "cancelled":
+        return;
+      case "connected": {
+        const { profile, serverId, hostname } = outcome;
+        const isNewHost = !daemons.some((daemon) => daemon.serverId === serverId);
+        onSaved?.({ profile, serverId, hostname, isNewHost });
+        onClose();
+        return;
+      }
+      case "password_required":
+      case "refused": {
+        const presentation = resolveHostRefusal({
+          rejection: outcome.rejection,
+          hostName: hostName(link),
+          t,
+          canUpdateApp: getIsElectron(),
+          canScanQr: !isWeb,
+        });
+        setRefusalPresentation(presentation);
+        setNeedsPassword(outcome.status === "password_required");
+        return;
+      }
+      case "failed": {
+        const message =
+          outcome.error instanceof Error
+            ? outcome.error.message
+            : t("pairing.link.errors.unableToPair");
+        setErrorMessage(message);
+        if (!isMobile) {
+          Alert.alert(t("pairing.link.alert.failedTitle"), message);
+        }
+        return;
+      }
+      default:
+        outcome satisfies never;
+    }
+  });
+
   const handleSave = useCallback(
     async (input?: string) => {
       if (isSaving) return;
@@ -135,52 +185,25 @@ function PairLinkModalContent({
         setIsSaving(true);
         setErrorMessage("");
         setRefusalPresentation(null);
-        const outcome = await attempt((signal) =>
-          pairing.submit(raw, password || undefined, signal),
+        showOutcome(
+          raw,
+          await attempt((signal) => pairing.submit(raw, password || undefined, signal)),
         );
-        switch (outcome.status) {
-          case "cancelled":
-            return;
-          case "connected": {
-            const { profile, serverId, hostname } = outcome;
-            const isNewHost = !daemons.some((daemon) => daemon.serverId === serverId);
-            onSaved?.({ profile, serverId, hostname, isNewHost });
-            handleClose();
-            return;
-          }
-          case "password_required":
-          case "refused": {
-            const presentation = resolveHostRefusal({
-              rejection: outcome.rejection,
-              hostName: hostName(raw),
-              t,
-              canUpdateApp: getIsElectron(),
-              canScanQr: !isWeb,
-            });
-            setRefusalPresentation(presentation);
-            setNeedsPassword(outcome.status === "password_required");
-            return;
-          }
-          case "failed": {
-            const message =
-              outcome.error instanceof Error
-                ? outcome.error.message
-                : t("pairing.link.errors.unableToPair");
-            setErrorMessage(message);
-            if (!isMobile) {
-              Alert.alert(t("pairing.link.alert.failedTitle"), message);
-            }
-            return;
-          }
-          default:
-            outcome satisfies never;
-        }
       } finally {
         setIsSaving(false);
       }
     },
-    [attempt, daemons, handleClose, hostName, isMobile, isSaving, onSaved, password, t, pairing],
+    [attempt, isSaving, password, showOutcome, t, pairing],
   );
+
+  useEffect(() => {
+    void opened?.outcome.then((outcome) => {
+      setIsSaving(false);
+      // Declining the host an opened link named leaves nothing to show.
+      if (outcome.status === "cancelled") return onClose();
+      return showOutcome(opened.link, outcome);
+    });
+  }, [opened, onClose, showOutcome]);
 
   const handleChangeOfferUrl = useCallback((next: string) => {
     if (targetTracker.current.changeUrl(next)) {
@@ -208,7 +231,7 @@ function PairLinkModalContent({
     >
       <Text style={styles.helper}>{t("pairing.link.helper")}</Text>
 
-      <Field label={t("pairing.link.label")} error={errorMessage || null}>
+      <Field label={t("pairing.link.label")} error={errorMessage || null} testID="pair-link-field">
         <FormTextInput
           ref={inputRef}
           initialValue={initialUrl}
@@ -217,7 +240,8 @@ function PairLinkModalContent({
           accessibilityLabel={t("pairing.link.label")}
           onChangeText={handleChangeOfferUrl}
           placeholder="https://app.paseo.sh/#offer=..."
-          autoFocus
+          // The keyboard would cover what an opened link brings up: its confirmation or refusal.
+          autoFocus={!opened}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"

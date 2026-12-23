@@ -1,6 +1,5 @@
 import { expect } from "@playwright/test";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
-import { startLocalRelayBridge } from "../../../server/src/server/test-utils/local-relay";
 import { test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
@@ -11,7 +10,7 @@ import {
   reopenPairingLinkWithSavedHosts,
   replaceLogin,
 } from "../support/helpers/host-confirmation";
-import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import { expectPairingSheetClosed } from "../support/helpers/opened-link";
 import { expectPendingInviteFor } from "../support/helpers/pair-device";
 import {
   confirmNewRouteToHost,
@@ -26,6 +25,7 @@ import {
   openPasteLink,
   submitPastedLink,
 } from "../support/helpers/paste-invite";
+import { startRelayHost } from "../support/helpers/relay-host";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import {
   addDirectHostFromSettings,
@@ -33,28 +33,12 @@ import {
   removeCurrentHostFromSettings,
 } from "../support/helpers/settings";
 
-/** A password-protected daemon with a relay of its own: a loopback address cannot be shared. */
+const PASSWORD = "invite-link-password";
+
+/** A password-protected daemon with a relay, and the address its owner types to add it. */
 async function startSharedHost(serverId: string) {
-  const password = "invite-link-password";
-  const relay = await startLocalRelayBridge();
-  const daemon = await startIsolatedHostDaemon(serverId, {
-    environment: { ...process.env, PASEO_PASSWORD: password },
-    mutableRelay: { enabled: true, endpoint: `127.0.0.1:${relay.port}` },
-  }).catch(async (error: unknown) => {
-    await relay.close();
-    throw error;
-  });
-  return {
-    daemon,
-    address: { host: "127.0.0.1", port: daemon.port, password },
-    async close(): Promise<void> {
-      try {
-        await daemon.close();
-      } finally {
-        await relay.close();
-      }
-    },
-  };
+  const host = await startRelayHost(serverId, { password: PASSWORD });
+  return { ...host, address: { host: "127.0.0.1", port: host.daemon.port, password: PASSWORD } };
 }
 
 test("an already paired device switches accounts by pasting invite links", async ({ page }) => {
@@ -139,6 +123,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await reopenPairingLinkWithSavedHosts(page, demoLink);
       await expectReplaceLoginQuestion(page, daemon);
       await cancelHostConfirmation(page);
+      await expectPairingSheetClosed(page);
       await expectAppRoute(page, PAIRING_LANDING_ROUTE);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "Owner");
