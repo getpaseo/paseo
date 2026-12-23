@@ -430,6 +430,9 @@ export class LocalSpeechWorkerClient {
       case "session.speech_started":
         emitter.emit("speech_started");
         return;
+      case "session.speech_sustained":
+        emitter.emit("speech_sustained");
+        return;
       case "session.speech_stopped":
         emitter.emit("speech_stopped");
         return;
@@ -704,6 +707,8 @@ class WorkerBackedTranscriptionSession
 
 class WorkerBackedTurnDetectionSession extends EventEmitter implements TurnDetectionSession {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
+  // The detector behind the worker is the Silero session, which emits `speech_sustained`.
+  public readonly deferBargeIn = true;
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
 

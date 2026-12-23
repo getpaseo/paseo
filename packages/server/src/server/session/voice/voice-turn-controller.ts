@@ -41,6 +41,28 @@ function isFillerOnlyPartial(transcript: string): boolean {
   return tokens.every((token) => FILLER_PARTIAL_WORDS.has(token));
 }
 
+// What speech recognition tends to make of a cough, a knock or a hum.
+const PHANTOM_PHRASES = new Set([
+  "thank you",
+  "thank you very much",
+  "thanks for watching",
+  "thank you for watching",
+  "you",
+]);
+
+function isNoiseTranscript(transcript: string): boolean {
+  const plain = transcript
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(" ");
+  return isFillerOnlyPartial(transcript) || PHANTOM_PHRASES.has(plain);
+}
+
+const WORD_CHECK_TIMEOUT_MS = 5000;
+const WORD_CHECK_AUDIO_SECONDS = 4;
+
 type VoiceInputState =
   | { status: "idle" }
   | { status: "listening" }
@@ -59,6 +81,8 @@ export interface VoiceTurnControllerCallbacks {
 }
 
 export interface VoiceTurnController {
+  // A sound that has not stopped the reply (yet): a new sentence should wait for it.
+  isHearingSound(): boolean;
   start(): Promise<void>;
   stop(): Promise<void>;
   appendClientChunk(input: { audioBase64: string; format: string }): Promise<void>;
@@ -90,6 +114,8 @@ interface FinalizingVoiceTurn {
   fired: boolean;
   // Earlier turns whose transcript was still pending when the user went on talking, in spoken order.
   carried: FinalizingVoiceTurn[];
+  // Whether the reply was already stopped for this turn.
+  announced: boolean;
 }
 
 export function createVoiceTurnController(params: {
@@ -116,6 +142,70 @@ export function createVoiceTurnController(params: {
   const sealedTranscriptSegmentIds = new Set<string>();
   let currentFinalizingTurn: FinalizingVoiceTurn | null = null;
   let carriedTurns: FinalizingVoiceTurn[] = [];
+  let announced = false;
+  let checkingWords = false;
+  let recent: Buffer[] = [];
+  let recentBytes = 0;
+
+  function remember(pcm16: Buffer): void {
+    recent.push(pcm16);
+    recentBytes += pcm16.length;
+    const limit = (sttSession?.requiredSampleRate ?? 16000) * 2 * WORD_CHECK_AUDIO_SECONDS;
+    while (recent.length > 1 && recentBytes > limit) {
+      recentBytes -= recent.shift()?.length ?? 0;
+    }
+  }
+
+  // A failed or slow check counts as words: a lost "stop" is worse than an interrupting cough.
+  async function soundsLikeWords(audio: Buffer): Promise<boolean> {
+    const probe = params.stt.createSession({
+      logger: params.logger.child({ component: "stt-word-check" }),
+      language: params.sttLanguage ?? "en",
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), WORD_CHECK_TIMEOUT_MS);
+        probe.on("transcript", (event) => {
+          if (event.isFinal) {
+            resolve(!event.isLowConfidence && !isNoiseTranscript(event.transcript));
+          }
+        });
+        probe.on("error", () => resolve(true));
+      });
+      await probe.connect();
+      probe.appendPcm16(audio);
+      probe.commit();
+      return await result;
+    } catch {
+      return true;
+    } finally {
+      clearTimeout(timer);
+      probe.close();
+    }
+  }
+
+  async function announce(): Promise<void> {
+    if (!announced) {
+      announced = true;
+      await params.callbacks.onSpeechStarted();
+    }
+  }
+
+  async function checkSustainedSpeech(): Promise<void> {
+    if (state.status !== "capturing" || announced || checkingWords) {
+      return;
+    }
+    const { utteranceId } = state;
+    checkingWords = true;
+    const words = await soundsLikeWords(Buffer.concat(recent));
+    checkingWords = false;
+    await runSerial(async () => {
+      if (words && state.status === "capturing" && state.utteranceId === utteranceId) {
+        await announce();
+      }
+    });
+  }
 
   function fail(error: unknown): void {
     params.callbacks.onError(error instanceof Error ? error : new Error(String(error)));
@@ -247,6 +337,19 @@ export function createVoiceTurnController(params: {
     }
 
     void runSerial(async () => {
+      if (!turn.announced) {
+        // Never stopped the reply while it lasted: it counts only if some part of it is words.
+        const hasWords = [...turn.carried, turn].some((part) => {
+          const own = assembleOwnTranscript(part);
+          return !own.isLowConfidence && !isNoiseTranscript(own.transcript);
+        });
+        if (!hasWords) {
+          params.logger.info({ turnId: turn.turnId }, "voice_turn.noise_ignored");
+          return;
+        }
+        await params.callbacks.onSpeechStarted();
+        await params.callbacks.onSpeechStopped();
+      }
       await params.callbacks.onFinalTranscript(finalTranscript);
     });
   }
@@ -432,7 +535,11 @@ export function createVoiceTurnController(params: {
       return;
     }
 
-    await params.callbacks.onSpeechStarted();
+    announced = false;
+    if (!detector.deferBargeIn) {
+      announced = true;
+      await params.callbacks.onSpeechStarted();
+    }
 
     const startedAt = Date.now();
     activeTranscriptSegmentId = null;
@@ -482,6 +589,7 @@ export function createVoiceTurnController(params: {
       }, VOICE_FINAL_TRANSCRIPT_TIMEOUT_MS),
       fired: false,
       carried: carriedTurns,
+      announced,
     };
     carriedTurns = [];
     currentFinalizingTurn = finalizingTurn;
@@ -493,7 +601,9 @@ export function createVoiceTurnController(params: {
       handleSttError(error);
     }
 
-    await params.callbacks.onSpeechStopped();
+    if (finalizingTurn.announced) {
+      await params.callbacks.onSpeechStopped();
+    }
 
     params.logger.info(
       {
@@ -506,12 +616,24 @@ export function createVoiceTurnController(params: {
   detector.on("speech_started", () => {
     void runSerial(handleSpeechStarted);
   });
+  detector.on("speech_sustained", () => {
+    void checkSustainedSpeech().catch(fail);
+  });
   detector.on("speech_stopped", () => {
     void runSerial(handleSpeechStopped);
   });
   detector.on("error", fail);
 
   return {
+    isHearingSound(): boolean {
+      return (
+        (state.status === "capturing" && !announced) ||
+        Boolean(
+          currentFinalizingTurn && !currentFinalizingTurn.fired && !currentFinalizingTurn.announced,
+        )
+      );
+    },
+
     async start(): Promise<void> {
       sttSession = createSttSession();
       await sttSession.connect();
@@ -571,6 +693,7 @@ export function createVoiceTurnController(params: {
         if (sttPcm16 && sttPcm16.length > 0) {
           try {
             currentSttSession?.appendPcm16(sttPcm16);
+            remember(sttPcm16);
           } catch (error) {
             handleSttError(error);
           }

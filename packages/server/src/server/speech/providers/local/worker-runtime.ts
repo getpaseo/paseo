@@ -286,6 +286,9 @@ export class LocalSpeechWorkerRuntime {
     session.on("speech_started", () => {
       this.sendToParent({ type: "session.speech_started", sessionId });
     });
+    session.on("speech_sustained", () => {
+      this.sendToParent({ type: "session.speech_sustained", sessionId });
+    });
     session.on("speech_stopped", () => {
       this.sendToParent({ type: "session.speech_stopped", sessionId });
     });

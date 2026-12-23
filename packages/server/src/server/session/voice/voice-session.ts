@@ -1097,6 +1097,11 @@ export class VoiceSession {
       const abortSignal = signal
         ? AbortSignal.any([signal, this.abortController.signal])
         : this.abortController.signal;
+      // Do not start over a sound that is still being judged for words.
+      for (let waited = 0; waited < 15_000 && !abortSignal.aborted; waited += 100) {
+        if (!this.voiceTurnController?.isHearingSound()) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       await this.ttsManager.generateAndWaitForPlayback(
         text,
         (msg) => this.emit(msg),

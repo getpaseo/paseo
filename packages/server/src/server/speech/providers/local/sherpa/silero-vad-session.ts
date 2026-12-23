@@ -18,6 +18,8 @@ const SILERO_MIN_SPEECH_DURATION = 0.1;
 // Our boundary detection thresholds (in milliseconds).
 const DEFAULT_CONFIRM_MS = 800;
 const DEFAULT_SILENCE_MS = 1000;
+// Voiced time after which a sound is checked for words, and again after each further multiple.
+const BARGE_IN_MS = 600;
 
 interface SherpaVadHandle {
   acceptWaveform(samples: Float32Array): void;
@@ -64,6 +66,7 @@ type VadPhase =
 
 export class SherpaSileroVadSession extends EventEmitter implements TurnDetectionSession {
   public readonly requiredSampleRate: number;
+  public readonly deferBargeIn = true;
 
   private readonly vad: SherpaVadHandle;
   private readonly inputBuffer: SherpaCircularBufferHandle;
@@ -74,6 +77,8 @@ export class SherpaSileroVadSession extends EventEmitter implements TurnDetectio
   private connected = false;
   private phase: VadPhase = { state: "idle" };
   private windowTimestamp = 0;
+  private voicedMs = 0;
+  private sustained = 0;
   private readonly logger;
 
   constructor(params: {
@@ -201,9 +206,24 @@ export class SherpaSileroVadSession extends EventEmitter implements TurnDetectio
     this.windowTimestamp = 0;
   }
 
+  private emitIfSustained(): void {
+    if (this.voicedMs >= BARGE_IN_MS * (this.sustained + 1)) {
+      this.sustained += 1;
+      this.emit("speech_sustained");
+    }
+  }
+
   private stepStateMachine(): void {
     const detected = this.vad.isDetected();
     const now = this.windowTimestamp;
+
+    if (this.phase.state === "idle") {
+      this.voicedMs = 0;
+      this.sustained = 0;
+    }
+    if (detected) {
+      this.voicedMs += this.msPerWindow;
+    }
 
     switch (this.phase.state) {
       case "idle": {
@@ -232,11 +252,13 @@ export class SherpaSileroVadSession extends EventEmitter implements TurnDetectio
           );
           this.phase = { state: "speaking" };
           this.emit("speech_started");
+          this.emitIfSustained();
         }
         break;
       }
 
       case "speaking": {
+        this.emitIfSustained();
         if (!detected) {
           this.logger.debug({ now }, "[VAD] speaking → ending (silence started)");
           this.phase = { state: "ending", startedAt: now };
