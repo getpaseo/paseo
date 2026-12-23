@@ -400,14 +400,12 @@ test.skipIf(!endpoint || !markdownFixture)(
     const [match] = await driver.query("testID", "selection-md");
     const { x: left, y: top, height } = match!.frame;
     const at = (dx: number, dy: number) => ({ x: left + dx, y: top + dy });
-    const clipboard = async () =>
-      (await driver.request<{ text: string | null }>("clipboardText")).text;
     const copy = async () => {
       await driver.request("setClipboardText", { text: "" });
       await driver.pressKey("secondary-c");
       // An emptied clipboard reads back as null on X11.
-      await expect.poll(clipboard).toBeTruthy();
-      return clipboard();
+      await expect.poll(driver.clipboardText).toBeTruthy();
+      return driver.clipboardText();
     };
     const releaseAt = async (point: { x: number; y: number }) => driver.request("mouseUp", point);
     const clickAt = async (point: { x: number; y: number }, clickCount: number) => {
@@ -457,7 +455,7 @@ test.skipIf(!endpoint || !markdownFixture)(
     ]);
     await driver.request("setClipboardText", { text: "" });
     await driver.chooseMenuItem(copyItem!.id);
-    await expect.poll(clipboard).toContain("Ada\tMaths");
+    await expect.poll(driver.clipboardText).toContain("Ada\tMaths");
 
     // A drag that starts on a link selects its text and does not follow it.
     const linkView = await nodeWithId("selection-link-md");

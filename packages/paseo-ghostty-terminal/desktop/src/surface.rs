@@ -58,8 +58,6 @@ pub struct TerminalSurface {
     focused: bool,
     /// The mouse button that went down on the grid and has not come up.
     pressed: Option<Pressed>,
-    /// Where the last move found the pointer.
-    moved_to: Option<Point<Pixels>>,
     /// The last [`SurfaceEvent::Selection`] sent.
     has_selection: bool,
     _wakeups: Task<()>,
@@ -70,6 +68,8 @@ struct Pressed {
     /// Where the pointer last was.
     at: Point<Pixels>,
     modifiers: Modifiers,
+    /// Where the first move with no button found the pointer since the press.
+    unheld_at: Option<Point<Pixels>>,
     /// Runs while the left button is down.
     _autoscroll: Option<Task<()>>,
 }
@@ -127,7 +127,6 @@ impl TerminalSurface {
             focus: None,
             focused: false,
             pressed: None,
-            moved_to: None,
             has_selection: false,
             _wakeups: task,
         }
@@ -293,6 +292,7 @@ impl TerminalSurface {
             button,
             at: event.position,
             modifiers: event.modifiers,
+            unheld_at: None,
             _autoscroll: autoscroll,
         });
         cx.emit(SurfaceEvent::Mouse(mouse));
@@ -306,13 +306,15 @@ impl TerminalSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let moved = self.moved_to.replace(event.position) != Some(event.position);
         match &mut self.pressed {
-            // After a layout the renderer replays the last position with no
-            // button. It says nothing about the button or the pointer.
-            Some(_) if event.pressed_button.is_none() && !moved => return,
-            // The release went to another window or a menu.
-            Some(_) if event.pressed_button.is_none() => {
+            // The release went to another window or a menu, unless this is the
+            // renderer: after a layout it replays where it last saw the pointer
+            // with no button, which stays put while one is held. Only a pointer
+            // that moves on from there has let go.
+            Some(pressed) if event.pressed_button.is_none() => {
+                if *pressed.unheld_at.get_or_insert(event.position) == event.position {
+                    return;
+                }
                 self.release(event.position, event.modifiers, window, cx);
             }
             Some(pressed) => {

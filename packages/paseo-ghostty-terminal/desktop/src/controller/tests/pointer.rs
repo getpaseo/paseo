@@ -175,8 +175,11 @@ fn a_release_that_never_arrives_ends_the_drag_at_the_next_move(cx: &mut TestAppC
     terminal.down(from, MouseButton::Left, 1, plain());
     terminal.move_to(to, Some(MouseButton::Left), plain());
 
-    let further = past(&mut terminal, 9, 0);
+    let (away, further) = (past(&mut terminal, 8, 0), past(&mut terminal, 9, 0));
+    terminal.move_to(away, None, plain());
     terminal.move_to(further, None, plain());
+    // The drag is over, so this takes nothing in.
+    terminal.move_to(further, Some(MouseButton::Left), plain());
 
     assert_eq!(terminal.selected().as_deref(), Some("hello"));
 }
@@ -232,18 +235,21 @@ fn any_motion_tracking_hears_the_pointer_without_a_button(cx: &mut TestAppContex
 fn a_position_replayed_without_a_button_does_not_release_it(cx: &mut TestAppContext) {
     let mut terminal = mount(cx);
     terminal.program("\x1b[?1002h\x1b[?1006h");
-    let (seen, position) = (at(&mut terminal, 0, 0), at(&mut terminal, 2, 0));
+    let (seen, from) = (at(&mut terminal, 0, 0), at(&mut terminal, 2, 0));
+    let (to, further) = (at(&mut terminal, 4, 0), at(&mut terminal, 6, 0));
     terminal.move_to(seen, None, plain());
-    terminal.down(position, MouseButton::Right, 1, plain());
+    terminal.down(from, MouseButton::Right, 1, plain());
+    terminal.move_to(to, Some(MouseButton::Right), plain());
 
-    // The renderer does this after a layout, to work out what is hovered.
+    // The renderer does this after a layout, to work out what is hovered: it
+    // repeats where it last saw the pointer with no button, not where it is.
     terminal.move_to(seen, None, plain());
-    assert_eq!(terminal.writes(), ["\x1b[<2;3;1M"]);
+    terminal.move_to(seen, None, plain());
+    assert_eq!(terminal.writes(), ["\x1b[<2;3;1M", "\x1b[<34;5;1M"]);
 
-    // A pointer that has moved on without it has let go.
-    let further = at(&mut terminal, 4, 0);
+    // A pointer that moves on without the button has let go of it.
     terminal.move_to(further, None, plain());
-    assert_eq!(terminal.writes(), ["\x1b[<2;5;1m"]);
+    assert_eq!(terminal.writes(), ["\x1b[<2;7;1m"]);
 }
 
 #[gpui::test]
@@ -359,6 +365,7 @@ fn a_button_let_go_while_the_view_is_hidden_is_released_on_return(cx: &mut TestA
     let mut terminal = mount(cx);
     terminal.program("\x1b[?1003h\x1b[?1006h");
     let (from, to) = (at(&mut terminal, 2, 0), at(&mut terminal, 3, 0));
+    let further = at(&mut terminal, 4, 0);
     terminal.down(from, MouseButton::Left, 1, plain());
     let surface = terminal
         .node
@@ -372,6 +379,7 @@ fn a_button_let_go_while_the_view_is_hidden_is_released_on_return(cx: &mut TestA
         terminal.settle();
     }
     terminal.move_to(to, None, plain());
+    terminal.move_to(further, None, plain());
 
-    assert_eq!(terminal.writes(), ["\x1b[<0;3;1M", "\x1b[<0;4;1m"]);
+    assert_eq!(terminal.writes(), ["\x1b[<0;3;1M", "\x1b[<0;5;1m"]);
 }

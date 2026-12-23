@@ -120,6 +120,8 @@ export interface GpuiDriver {
   typeText(tag: number, text: string): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
+  /** The clipboard's text, or `null` when it holds none. */
+  clipboardText(): Promise<string | null>;
   clipboardImage(): Promise<ClipboardImageResult>;
   setClipboardImage(input: SetClipboardImageInput): Promise<void>;
   setClipboardFiles(input: SetClipboardFilesInput): Promise<void>;
@@ -206,6 +208,10 @@ export async function connectGpuiDriver(options: {
     await pressKey("backspace");
     if (text) await typeText(tag, text);
     await expect.poll(() => getText(tag)).toBe(text);
+  }
+
+  async function clipboardText(): Promise<string | null> {
+    return (await request<{ text: string | null }>("clipboardText")).text;
   }
 
   function clipboardImage(): Promise<ClipboardImageResult> {
@@ -356,6 +362,7 @@ export async function connectGpuiDriver(options: {
     typeText,
     getText,
     replaceText,
+    clipboardText,
     clipboardImage,
     setClipboardImage,
     setClipboardFiles,

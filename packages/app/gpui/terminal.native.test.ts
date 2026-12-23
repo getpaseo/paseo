@@ -135,8 +135,6 @@ async function cellPoint(testID: string, column: number, row: number, dx = 0.5) 
   };
 }
 
-const clipboard = async () => (await driver.request<{ text: string }>("clipboardText")).text;
-
 /** `over` composited on `under` at `alpha`. */
 function blend(over: number, alpha: number, under: number) {
   const [top, bottom] = [rgb(over), rgb(under)];
@@ -436,7 +434,7 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
 
     await driver.request("setClipboardText", { text: "" });
     await driver.pressKey("secondary-c");
-    await expect.poll(clipboard).toBe("abcdefghijX");
+    await expect.poll(driver.clipboardText).toBe("abcdefghijX");
 
     await driver.request("setClipboardText", { text: "" });
     const items = await driver.openContextMenu(await cellPoint("scene", 5, row));
@@ -446,7 +444,7 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
       ["Select All", true],
     ]);
     await driver.chooseMenuItem(items[0]!.id);
-    await expect.poll(clipboard).toBe("abcdefghijX");
+    await expect.poll(driver.clipboardText).toBe("abcdefghijX");
 
     await click("scene");
     await expect.poll(() => reported("selection")).toBe("false");
@@ -488,7 +486,7 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
     await driver.request("setClipboardText", { text: "" });
     await choose("Select All");
     await choose("Copy");
-    await expect.poll(async () => (await clipboard())?.trimEnd()).toBe("mouse");
+    await expect.poll(async () => (await driver.clipboardText())?.trimEnd()).toBe("mouse");
 
     // None of that reached the program. Pasting does.
     expect(await reported("input")).toBe(sent);
