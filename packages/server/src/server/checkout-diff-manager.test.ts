@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
+import { writeFile, rm, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import pino from "pino";
 import { expect, test } from "vitest";
 import { DiffOpcode } from "@getpaseo/protocol/binary-frames/index";
+import { createGitFixture } from "../test-utils/git-fixture.js";
 import { CheckoutDiffManager, type CheckoutDiffSnapshotPayload } from "./checkout-diff-manager.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { createFileObserver } from "./file-observer/index.js";
@@ -16,7 +16,7 @@ async function withCheckout(
     git(...args: string[]): string;
   }) => Promise<void>,
 ): Promise<void> {
-  const cwd = await mkdtemp(join(tmpdir(), "legacy-diff-adapter-"));
+  const { dir: cwd } = await createGitFixture();
   const observer = createFileObserver();
   const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const manager = new CheckoutDiffManager({
@@ -38,17 +38,10 @@ async function withCheckout(
     },
   });
   try {
-    git("init", "-b", "main");
-    git("config", "user.email", "test@example.com");
-    git("config", "user.name", "Test");
-    await writeFile(join(cwd, "README"), "base\n");
-    git("add", ".");
-    git("-c", "commit.gpgsign=false", "commit", "-m", "base");
     await run({ cwd, manager, git });
   } finally {
     await manager.dispose();
     await observer.close();
-    await rm(cwd, { recursive: true, force: true });
   }
 }
 
@@ -159,7 +152,7 @@ test("legacy subscribers are not re-sent a snapshot that did not change", async 
       await waitForSubscriberCount(manager, 2);
       const before = revisions;
       await writeFile(join(cwd, "app.log"), "ignored\n");
-      await writeFile(join(cwd, "README"), "base\n");
+      await writeFile(join(cwd, "README.md"), "initial\n");
       await writeFile(join(cwd, "x.ts"), "const value = 1;\n");
       await manager.scheduleRefreshForCwd(cwd);
       await expect.poll(() => revisions, { timeout: 10_000 }).toBeGreaterThan(before);
