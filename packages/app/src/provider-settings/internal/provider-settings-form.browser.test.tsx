@@ -209,13 +209,11 @@ function connected(initial: Record<string, unknown> = {}) {
   });
   function Connected({ writer }: { writer: ProviderSettingsWriter }) {
     const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, queryFn: skipToken });
+    if (!data) return null;
     return (
       <ProviderSettingsForm
         settings={settings}
-        values={readSettingValues(
-          settings.fields,
-          data?.providers?.["claude-work"]?.instanceSettings ?? {},
-        )}
+        values={readSettingValues(settings.fields, data, "claude-work")}
         writer={writer}
       />
     );
@@ -244,6 +242,19 @@ function connected(initial: Record<string, unknown> = {}) {
 }
 
 describe("config-backed settings", () => {
+  it("clears an invalid stored directory directly with Default", async () => {
+    const host = connected({ dir: { mode: "custom", path: "" } });
+    await button("Shared").click();
+    await host.answer();
+    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([{}]);
+  });
+  it("previews edits to a saved Custom path before Save", async () => {
+    const host = connected({ dir: custom });
+    await textbox("Folder").fill("/new");
+    await expect.element(textbox("Work only")).toBeVisible();
+    expect(host.sent).toEqual([]);
+  });
   it("saves a Custom path only on Save and keeps refused input", async () => {
     const host = connected();
     await button("Custom").click();

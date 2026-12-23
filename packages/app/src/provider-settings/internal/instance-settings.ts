@@ -3,6 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import {
   missingRequiredSecretFields,
+  publicProviderSettings,
   type DirectoryFieldValue,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
@@ -14,18 +15,10 @@ export type SettingValue = string | boolean | DirectoryFieldValue;
 /** Match the host snapshot's public values while reading the latest accepted config. */
 export function readSettingValues(
   fields: ProviderInstanceSettingsSnapshot["fields"],
-  stored: Record<string, unknown>,
+  config: MutableDaemonConfig,
+  provider: string,
 ) {
-  return Object.fromEntries(
-    fields
-      .filter(
-        (field) =>
-          field.type !== "secret" &&
-          Object.hasOwn(stored, field.key) &&
-          stored[field.key] !== undefined,
-      )
-      .map(({ key }) => [key, stored[key]]),
-  );
+  return publicProviderSettings(fields, config.providers?.[provider]?.instanceSettings ?? {});
 }
 
 /** The label of a required secret the instance still needs, or null. */

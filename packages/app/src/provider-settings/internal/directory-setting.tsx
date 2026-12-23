@@ -14,7 +14,7 @@ import { useToast } from "@/contexts/toast-api-context";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { FormTextInput } from "@/components/ui/form-field";
 import { toErrorMessage } from "@/utils/error-messages";
-import { openTextDraft, typeText, followHostValue } from "./text-draft";
+import { openTextDraft, resetTextDraft, typeText, followHostValue } from "./text-draft";
 import type { ProviderSettingsWriter } from "./instance-settings";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { isWeb } from "@/constants/platform";
@@ -37,7 +37,7 @@ export function DirectorySetting({
 }) {
   const { t } = useTranslation();
   const saved = DirectoryFieldValueSchema.safeParse(value).data;
-  const savedMode = saved?.mode ?? "default";
+  const savedMode = saved?.mode ?? (value === undefined ? "default" : null);
   const savedPath = saved?.mode === "custom" ? saved.path : "";
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,8 +62,8 @@ export function DirectorySetting({
   }, [savedMode, savedPath, trimmed]);
   const mode = customOpen ? "custom" : savedMode;
   useLayoutEffect(() => {
-    previewCustom(field.key, mode === "custom" && savedMode !== "custom" ? trimmed : undefined);
-  }, [field.key, mode, savedMode, trimmed, previewCustom]);
+    previewCustom(field.key, customOpen ? trimmed : undefined);
+  }, [field.key, customOpen, trimmed, previewCustom]);
   const canSave = !saving && trimmed !== "" && (savedMode !== "custom" || trimmed !== savedPath);
   const save = useCallback(
     async (next: DirectoryFieldValue | undefined) => {
@@ -74,8 +74,7 @@ export function DirectorySetting({
         await writer.saveValue(field.key, next);
         if (!mounted.current) return;
         setCustomOpen(false);
-        const path = next?.mode === "custom" ? next.path : "";
-        setDraft((current) => ({ ...openTextDraft(path), revision: current.revision + 1 }));
+        setDraft((current) => resetTextDraft(current, next?.mode === "custom" ? next.path : ""));
       } catch (failure) {
         if (mounted.current) setError(toErrorMessage(failure));
       } finally {
@@ -120,7 +119,7 @@ export function DirectorySetting({
     default: field.description,
     managed: t("settings.providers.instance.managedHint"),
     custom: t("settings.providers.instance.customHint"),
-  }[mode];
+  }[mode ?? "default"];
   const typePath = useCallback(
     (text: string) => {
       setCustomOpen(savedMode !== "custom" || text !== savedPath);

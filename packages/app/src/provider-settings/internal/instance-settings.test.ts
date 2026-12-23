@@ -7,10 +7,12 @@ it("reads only declared non-secret values from accepted config", () => {
     readSettingValues(
       [
         { type: "secret", key: "token", label: "Token" },
+        { type: "text", key: "token", label: "Duplicate declaration" },
         { type: "toggle", key: "enabled", label: "Enabled" },
         { type: "text", key: "url", label: "URL" },
       ],
-      { token: "hidden", enabled: false, other: "undeclared" },
+      hostWith({}).config({ token: "hidden", enabled: false, other: "undeclared" }),
+      "claude-work",
     ),
   ).toStrictEqual({ enabled: false });
 });

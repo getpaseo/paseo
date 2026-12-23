@@ -275,10 +275,7 @@ function InstanceSettings({
   return (
     <ProviderSettingsForm
       settings={settings}
-      values={readSettingValues(
-        settings.fields,
-        config.providers?.[provider]?.instanceSettings ?? {},
-      )}
+      values={readSettingValues(settings.fields, config, provider)}
       writer={writer}
     />
   );

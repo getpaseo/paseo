@@ -1,6 +1,9 @@
 import { expandTilde } from "../../../utils/path.js";
 import path from "node:path";
-import { DirectoryFieldValueSchema } from "@getpaseo/protocol/provider-config";
+import {
+  DirectoryFieldValueSchema,
+  publicProviderSettings,
+} from "@getpaseo/protocol/provider-config";
 import type {
   ProviderInstanceContext,
   ProviderInstanceHooks,
@@ -233,13 +236,10 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     declared: NonNullable<InstanceHookAdapter["fields"]>,
     secretStatus: Record<string, boolean>,
   ): ProviderInstanceSettingsSnapshot {
-    const values = Object.entries(savedSettings()).filter(([key]) =>
-      declared.some((field) => field.key === key),
-    );
     return {
       ...(directoryFields.length ? { managedDirPath: storage.directoryPath(id) } : {}),
       fields: [...declared],
-      values: Object.fromEntries(values),
+      values: publicProviderSettings(declared, override.instanceSettings ?? {}),
       secretStatus,
     };
   }
