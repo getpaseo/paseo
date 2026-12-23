@@ -412,14 +412,14 @@ function NativeStreamViewport(
           shouldAnimateNativeScrollToBottom({
             distanceFromEnd: distanceFromEnd(metrics),
             viewportHeight: metrics.viewportHeight,
-            drawDistance: NATIVE_STREAM_DRAW_DISTANCE,
+            drawDistance,
           }),
       });
       const endOffsetY = Math.max(0, metrics.contentHeight - metrics.viewportHeight);
       streamViewportMetricsRef.current = { ...metrics, offsetY: endOffsetY };
       onNearBottomChange(true);
     },
-    [onNearBottomChange],
+    [drawDistance, onNearBottomChange],
   );
 
   const bottomAnchorController = useBottomAnchorController({

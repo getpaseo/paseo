@@ -52,8 +52,9 @@ function ExplorerFrameBase({
   // work does not compete with cold chat mount during a switch.
   const [previewReadyFor, setPreviewReadyFor] = useState<string | null>(null);
   const previewReady = previewReadyFor === persistenceKey;
+  const overlayNeeded = shouldMountExplorerContent({ defer: isNative, requested, previewReady });
   useEffect(() => {
-    if (!isNative || !overlay || requested || previewReady) return;
+    if (!overlay || overlayNeeded) return;
     return scheduleExplorerIdleMount({
       isSwitchActive: getIsSwitchActive,
       subscribeSwitch: subscribeSwitchActivity,
@@ -61,14 +62,7 @@ function ExplorerFrameBase({
       cancelIdle: (handle) => cancelIdleCallback(handle),
       onReady: () => setPreviewReadyFor(persistenceKey),
     });
-  }, [
-    overlay,
-    requested,
-    previewReady,
-    persistenceKey,
-    getIsSwitchActive,
-    subscribeSwitchActivity,
-  ]);
+  }, [overlay, overlayNeeded, persistenceKey, getIsSwitchActive, subscribeSwitchActivity]);
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
   // `trailing` follows the route, so during a switch it can still say "dock" for the last
   // workspace. Only this workspace's own visibility may build its content.
@@ -77,9 +71,7 @@ function ExplorerFrameBase({
   );
   // A docked Explorer needs content once it is on screen. An overlay also needs it before a swipe
   // reveals it, which only native can defer to idle time.
-  const contentNeeded = overlay
-    ? shouldMountExplorerContent({ defer: isNative, requested, previewReady })
-    : active && openHere;
+  const contentNeeded = overlay ? overlayNeeded : active && openHere;
   const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
   const resize = useWorkspaceLayoutStore((state) => state.resizeExplorerSidebar);

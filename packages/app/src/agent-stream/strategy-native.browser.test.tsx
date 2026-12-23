@@ -293,7 +293,7 @@ describe("NativeStreamViewport", () => {
       renderMountedHistory({
         strategy,
         agentId,
-        rows: makeRows(ROW_COUNT, agentId),
+        rows: makeRows(ROW_COUNT, agentId + "-"),
         onInitialHistoryVisibilityChange: (visible) => visibilityEvents.push(visible),
       });
     await render("agent-1");
@@ -317,23 +317,24 @@ describe("NativeStreamViewport", () => {
     const { afterPaint, render } = await placeListWithHeldFrame();
     act(() => afterPaint.run());
     await waitForCommitsToStop();
-    const expandedRows = countRenderedRows();
-    let coveredRows: number;
+    // With two 200 px rows in view, row 13 ends 1,800 px above the viewport.
+    // Even the forward-biased 1,000 px buffer reaches only 1,500 px.
+    const distantRow = (agent: string) =>
+      host.querySelector(`[data-testid="native-row-${agent}-msg-13"]`);
+    expect(distantRow("agent-1")).not.toBeNull();
     await act(async () => {
       usePanelStore.getState().snapMobileAgentList();
     });
     try {
       await render("agent-2");
       await waitForCommitsToStop();
-      // LegendList can retain spare slots after placement. Compare against the full reserve.
-      coveredRows = countRenderedRows();
-      expect(coveredRows).toBeLessThan(expandedRows);
+      expect(distantRow("agent-2")).toBeNull();
     } finally {
       await act(async () => {
         usePanelStore.getState().showMobileAgent();
       });
     }
-    await expect.poll(countRenderedRows).toBeGreaterThan(coveredRows + 4);
+    await expect.poll(() => distantRow("agent-2")).not.toBeNull();
   });
 
   it("keeps the pending commit when the tab retargets to another agent", async () => {
