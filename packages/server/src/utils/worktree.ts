@@ -1848,8 +1848,8 @@ async function isLinkedGitWorktree(directory: string): Promise<boolean> {
   const result = await runGitCommand(
     ["rev-parse", "--path-format=absolute", "--git-path", "commondir"],
     { cwd: directory, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => null);
-  return result !== null && (await pathExists(result.stdout.replace(/\r?\n$/, "")));
+  );
+  return pathExists(result.stdout.replace(/\r?\n$/, ""));
 }
 
 async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {

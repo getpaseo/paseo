@@ -187,6 +187,32 @@ test.each(["original", "renamed", "reused", "mixed"])(
   60_000,
 );
 
+test("archive retains a nested worktree when Git cannot read its config", async () => {
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, nestedPath } = await createNestedWorktree(capable);
+    const unsaved = path.join(nestedPath, "result.txt");
+    writeFileSync(unsaved, "keep me\n");
+    execFileSync("git", ["config", "extensions.worktreeConfig", "true"], { cwd: nestedPath });
+    const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+      cwd: nestedPath,
+      encoding: "utf8",
+    }).trim();
+    writeFileSync(path.join(gitDir, "config.worktree"), "[broken\n");
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked.archivedAt).toBeNull();
+    expect(blocked.error).toContain("Git could not check");
+    expect(readFileSync(unsaved, "utf8")).toBe("keep me\n");
+
+    const legacy = await ctx.client.archiveWorkspace(workspaceId);
+    expect(legacy.removedDirectory).toBe(false);
+    expect(readFileSync(unsaved, "utf8")).toBe("keep me\n");
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
 test("archive removes a worktree whose nested worktree is clean", async () => {
   const capable = await connectCapableClient();
   try {
