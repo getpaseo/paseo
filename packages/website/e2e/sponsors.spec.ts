@@ -1,7 +1,5 @@
 import {
   SPONSORS,
-  SPONSOR_CONTACT_HREF,
-  SPONSOR_TIERS,
   sponsorHref,
   tierAvailability,
   type Sponsor,
@@ -15,10 +13,26 @@ const CONTRIBUTORS_URL = "https://github.com/getpaseo/paseo/graphs/contributors"
 const GOLD = tierAvailability(SPONSORS, "gold").sponsors;
 const STANDARD = tierAvailability(SPONSORS, "standard").sponsors;
 const TIERS: ReadonlyArray<SponsorTier> = ["standard", "gold"];
-const CHECKOUT_LABEL: Record<SponsorTier, string> = {
-  standard: "Become a sponsor",
-  gold: "Become a Gold sponsor",
-};
+const CONTACT_HREF = "mailto:mo@paseo.sh?subject=Paseo%20sponsorship";
+/** What the site publishes for each tier, written out so a change to it fails here. */
+const PUBLISHED = {
+  standard: {
+    path: "/sponsor#spot",
+    card: "article#spot",
+    price: "$500",
+    spots: 8,
+    checkoutLabel: "Become a sponsor",
+    checkoutUrl: "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00",
+  },
+  gold: {
+    path: "/sponsor#gold",
+    card: "article#gold",
+    price: "$2,000",
+    spots: 3,
+    checkoutLabel: "Become a Gold sponsor",
+    checkoutUrl: "https://buy.stripe.com/fZu9AV2Zh3vx3ZWbra2sM01",
+  },
+} as const;
 
 function sponsorsBand(page: Page): Locator {
   return page.getByRole("region", { name: "Sponsors", exact: true });
@@ -29,22 +43,22 @@ function goldRail(page: Page): Locator {
 }
 
 function tierCard(page: Page, tier: SponsorTier): Locator {
-  return page.locator(`article#${SPONSOR_TIERS[tier].anchor}`);
+  return page.locator(PUBLISHED[tier].card);
 }
 
 /** What a tier's card offers: checkout while it has spots, an email link once it is sold out. */
 function cardOffer(tier: SponsorTier) {
-  const { spots, checkoutUrl } = SPONSOR_TIERS[tier];
+  const { spots, checkoutLabel, checkoutUrl } = PUBLISHED[tier];
   const { openSpots, shouldInvite } = tierAvailability(SPONSORS, tier);
   return shouldInvite
     ? {
-        action: CHECKOUT_LABEL[tier],
+        action: checkoutLabel,
         href: checkoutUrl,
         note: `${openSpots} of ${spots} spots open`,
       }
     : {
         action: "All spots filled",
-        href: SPONSOR_CONTACT_HREF,
+        href: CONTACT_HREF,
         note: "Email me to hear when one opens",
       };
 }
@@ -71,9 +85,10 @@ async function expectNoSponsorLinks(block: Locator, sponsors: ReadonlyArray<Spon
 
 /** A block links to a tier's card while the tier has spots, and drops the link once sold out. */
 async function expectInvitation(block: Locator, tier: SponsorTier) {
-  const links = block.getByRole("link", { name: CHECKOUT_LABEL[tier] });
+  const { path, checkoutLabel } = PUBLISHED[tier];
+  const links = block.getByRole("link", { name: checkoutLabel });
   const { shouldInvite } = tierAvailability(SPONSORS, tier);
-  const invites = shouldInvite ? [`/sponsor#${SPONSOR_TIERS[tier].anchor}`] : [];
+  const invites = shouldInvite ? [path] : [];
   await expect
     .poll(() => links.evaluateAll((found) => found.map((link) => link.getAttribute("href"))))
     .toEqual(invites);
@@ -274,16 +289,14 @@ test.describe("on a phone", () => {
 });
 
 for (const tier of TIERS) {
-  test(`/sponsor#${SPONSOR_TIERS[tier].anchor} opens on the ${tier} tier and its offer`, async ({
-    page,
-  }) => {
-    const plan = SPONSOR_TIERS[tier];
-    await page.goto(`/sponsor#${plan.anchor}`);
+  const { path, price, spots } = PUBLISHED[tier];
+  test(`${path} opens on the ${tier} tier and its offer`, async ({ page }) => {
+    await page.goto(path);
 
     const card = tierCard(page, tier);
     await expect(card).toBeInViewport();
-    await expect(card.getByText(plan.price, { exact: true })).toBeVisible();
-    await expect(card.getByText(`${plan.spots} spots`, { exact: true })).toBeVisible();
+    await expect(card.getByText(price, { exact: true })).toBeVisible();
+    await expect(card.getByText(`${spots} spots`, { exact: true })).toBeVisible();
     const offer = cardOffer(tier);
     await expect(card.getByText(offer.note, { exact: true })).toBeVisible();
     await expect(card.getByRole("link", { name: offer.action })).toHaveAttribute(
@@ -337,6 +350,6 @@ test("companies compare the two tiers on the sponsor page", async ({ page }) => 
   ).toBeVisible();
   await expect(offer.getByRole("link", { name: "mo@paseo.sh" })).toHaveAttribute(
     "href",
-    SPONSOR_CONTACT_HREF,
+    CONTACT_HREF,
   );
 });

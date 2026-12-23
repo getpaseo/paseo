@@ -479,10 +479,9 @@ const GOLD_BAND_STYLE = { "--gold-spots": SPONSOR_TIERS.gold.spots } as React.CS
  * sponsors leave, so the band keeps its shape. With no Gold sponsor yet it is the whole
  * band, and reads as one row.
  */
-function GoldInvite({ open }: { open: number }) {
+function GoldInvite({ open, alone }: { open: number; alone: boolean }) {
   const { t } = useTranslation();
   const localize = useLocalizePath();
-  const alone = open === SPONSOR_TIERS.gold.spots;
   const span = React.useMemo(() => ({ "--open-spots": open }) as React.CSSProperties, [open]);
   return (
     <a
@@ -535,7 +534,7 @@ function GoldBand() {
         {gold.map((sponsor) => (
           <GoldCard key={sponsor.url} sponsor={sponsor} />
         ))}
-        {shouldInvite ? <GoldInvite open={openSpots} /> : null}
+        {shouldInvite ? <GoldInvite open={openSpots} alone={gold.length === 0} /> : null}
       </div>
     </Section>
   );
@@ -596,17 +595,12 @@ const FOOTER_LABEL_CLASS =
 
 type BandSurface = Extract<SponsorSurface, "docs-footer" | "footer" | "sponsor-page">;
 
-/** Docs show Gold in their own rail, so their band lists the standard tier only. */
-const BAND_TIERS: Record<BandSurface, ReadonlyArray<SponsorTier>> = {
-  "docs-footer": ["standard"],
-  footer: ["gold", "standard"],
-  "sponsor-page": ["gold", "standard"],
-};
-
 /** The band above a page's footer: each sponsor's logo and description, four to a row. */
 export function SponsorsSection({ surface }: { surface: BandSurface }) {
   const { t } = useTranslation();
-  const sponsors = BAND_TIERS[surface].flatMap((tier) => tierAvailability(SPONSORS, tier).sponsors);
+  // Docs show Gold in their own rail, so their band lists the standard tier only.
+  const sponsors =
+    surface === "docs-footer" ? tierAvailability(SPONSORS, "standard").sponsors : SPONSORS;
   return (
     <section aria-labelledby="sponsors-heading" className="space-y-5 py-8">
       <div className="flex items-center justify-between gap-4">
