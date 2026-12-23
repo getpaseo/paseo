@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-context";
 import { useFilePicker } from "@/hooks/use-file-picker";
+import { IMAGE_UPLOAD_LIMIT } from "@/attachments/upload-limit";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useAccountAvatarUri } from "./avatar";
 import { MAX_NAME_LENGTH, openEditProfileForm, type ProfileFormError } from "./edit-profile-form";
@@ -70,7 +71,11 @@ function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetPr
   }, [isSaving, onClose]);
   const handleSubmit = useCallback(() => mutation.mutate(), [mutation]);
   const handleChooseImage = useCallback(() => {
-    void form.chooseImage(async () => (await pickFiles())?.[0] ?? null);
+    void form.chooseImage(async () => {
+      const file = (await pickFiles())?.[0];
+      if (!file) return null;
+      return { mimeType: file.mimeType, readBytes: () => file.readBytes(IMAGE_UPLOAD_LIMIT) };
+    });
   }, [form, pickFiles]);
 
   const header = useMemo<SheetHeader>(() => ({ title: t("accounts.profile.title") }), [t]);

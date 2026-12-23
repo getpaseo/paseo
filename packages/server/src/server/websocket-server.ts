@@ -113,6 +113,7 @@ import {
   PluginFrameOpcode,
 } from "@getpaseo/protocol/binary-frames/index";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
+import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import {
   safeParseSkippingUnknownVariants,
@@ -772,6 +773,7 @@ interface SocketSessionOptions {
   onBinaryMessage?: (frame: Uint8Array) => void;
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
   getTransportBufferedAmount?: (source?: object) => number | null;
+  getMaxUploadBytes?: (source: object) => number | null;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
@@ -959,6 +961,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
   private readonly socketLocalEndpoints = new WeakMap<object, string>();
   private readonly socketViaSessionIds = new WeakMap<WebSocketLike, string>();
+  private readonly relayCarriedHostChannels = new WeakSet<WebSocketLike>();
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
   private readonly externalSessionsByKey: Map<string, ReconnectableSessionConnection> = new Map();
   private readonly pluginSockets = new WeakMap<WebSocketLike, PluginSocketRegistration>();
@@ -2394,6 +2397,8 @@ export class VoiceAssistantWebSocketServer {
         }
         await this.sendBinaryToClientAndWait(source as WebSocketLike, frame);
       },
+      getMaxUploadBytes: (source) =>
+        this.socketCrossesRelay(source as WebSocketLike) ? MAX_RELAY_UPLOAD_BYTES : null,
       getTransportBufferedAmount: (source) => {
         if (!connection) {
           return null;
@@ -2506,6 +2511,7 @@ export class VoiceAssistantWebSocketServer {
       onBinaryMessage: options.onBinaryMessage,
       onBinaryMessageToSource: options.onBinaryMessageToSource,
       getTransportBufferedAmount: options.getTransportBufferedAmount,
+      getMaxUploadBytes: options.getMaxUploadBytes,
       onLifecycleIntent: options.onLifecycleIntent,
       logger: options.connectionLogger.child({ module: "session" }),
       publishWorkspaceArchiveUpdates: (workspaceIds) => this.publishWorkspaceUpdates(workspaceIds),
@@ -4356,6 +4362,13 @@ export class VoiceAssistantWebSocketServer {
     return this.connectionUsesRelayTransport(connection) ? "relay" : "direct";
   }
 
+  /** Whether this socket's bytes cross the relay, itself or through the host link that carries it. */
+  private socketCrossesRelay(ws: WebSocketLike): boolean {
+    return (
+      this.socketIdentities.get(ws)?.transport === "relay" || this.relayCarriedHostChannels.has(ws)
+    );
+  }
+
   private connectionUsesRelayTransport(connection: SessionConnection): boolean {
     if (connection.lastIdentity?.transport === "relay") {
       return true;
@@ -5224,6 +5237,7 @@ export class VoiceAssistantWebSocketServer {
         delivery: connection.session.delivery,
         admit: (socket, permissions) => {
           this.socketViaSessionIds.set(socket, connection.session.getSessionId());
+          if (this.socketCrossesRelay(ws)) this.relayCarriedHostChannels.add(socket);
           return this.attachSocket(socket, undefined, undefined, false, {
             principalId: connection.principalId,
             permissions,

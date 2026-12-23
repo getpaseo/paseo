@@ -23,6 +23,7 @@ import {
   FileTransferOpcode,
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
+import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import type { FileUploadResponse } from "../messages.js";
 import { FileUploadStore } from "./index.js";
 
@@ -112,6 +113,36 @@ describe("file uploads", () => {
     expect(file?.fileName).toBe(`${"绩".repeat(83)}.xlsx`);
     expect(Buffer.byteLength(file!.fileName)).toBeLessThanOrEqual(255);
     expect(readFileSync(file!.path, "utf8")).toBe("hello world");
+  });
+
+  it("rejects an upload over the connection's limit before writing it", async () => {
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome });
+
+    uploads.beginUpload(
+      {
+        type: "file.upload.request",
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        size: MAX_RELAY_UPLOAD_BYTES + 1,
+        modifiedAt: "2026-05-02T00:00:00.000Z",
+        requestId: "req-limit",
+      },
+      undefined,
+      undefined,
+      MAX_RELAY_UPLOAD_BYTES,
+    );
+
+    await expect(uploads.receiveFrame(uploadBegins("req-limit"))).resolves.toEqual({
+      type: "file.upload.response",
+      payload: {
+        requestId: "req-limit",
+        file: null,
+        error:
+          "Uploads over the relay are limited to 50MB. Use a direct or Tailscale connection for larger files.",
+      },
+    });
+    expect(existsSync(join(paseoHome, "uploads"))).toBe(false);
   });
 
   it("rejects chunks beyond the declared size and removes the partial file", async () => {

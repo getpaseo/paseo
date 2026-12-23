@@ -2,6 +2,8 @@ export interface DaemonTransport {
   /** False when the underlying socket cannot report write drain. */
   supportsDrain?: boolean;
   maxFrameBytes?: number;
+  /** Set by a transport routed through a connection that caps file uploads. */
+  maxUploadBytes?: number;
   /** True when bytes never leave this machine (loopback TCP, Unix socket, named pipe). */
   local?: boolean;
   send: (data: string | Uint8Array | ArrayBuffer) => void | Promise<void>;

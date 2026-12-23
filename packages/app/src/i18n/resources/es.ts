@@ -318,6 +318,8 @@ export const es: TranslationResources = {
         "No hay ninguna imagen en el portapapeles actual. Prueba a pegar desde el teclado.",
       pasteImageFailed: "No se pudo pegar la imagen",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      fileTooLargeOverRelay:
+        "{{fileName}} es demasiado grande. Las subidas a través del relay están limitadas a {{size}}. Usa una conexión directa o Tailscale para archivos más grandes.",
     },
     providerSwitch: {
       switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",

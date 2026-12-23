@@ -13,6 +13,7 @@ import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-context";
 import { useFilePicker } from "@/hooks/use-file-picker";
+import { IMAGE_UPLOAD_LIMIT } from "@/attachments/upload-limit";
 import {
   openProjectEditForm,
   type ProjectEditFormError,
@@ -80,7 +81,7 @@ export function ProjectEditSheet({
     form.setPickedImage({
       fileName: file.fileName,
       mimeType: file.mimeType,
-      data: Buffer.from(await file.readBytes()).toString("base64"),
+      data: Buffer.from(await file.readBytes(IMAGE_UPLOAD_LIMIT)).toString("base64"),
     });
   }, [form, pickFiles]);
 

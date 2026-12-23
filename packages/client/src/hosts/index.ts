@@ -119,6 +119,9 @@ export function createHostChannelTransport(
         return origin.supportsDrain;
       },
       maxFrameBytes: MAX_HOST_CHANNEL_FRAME_BYTES,
+      get maxUploadBytes() {
+        return origin.maxUploadBytes ?? undefined;
+      },
       send(data) {
         if (closed || !routeId)
           throw Object.assign(new Error(`Host ${serverId} is offline`), {

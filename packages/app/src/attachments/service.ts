@@ -11,7 +11,7 @@ import type {
   SaveAttachmentInput,
 } from "@/attachments/types";
 import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { assertWithinUploadLimit, IMAGE_UPLOAD_LIMIT } from "@/attachments/upload-limit";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
@@ -234,9 +234,7 @@ export async function uploadImageAttachments(input: {
         });
         continue;
       }
-      if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-        throw createFileTooLargeError(fileName);
-      }
+      assertWithinUploadLimit(fileName, bytes.byteLength, IMAGE_UPLOAD_LIMIT);
       const response = await input.client.uploadFile({
         fileName,
         mimeType: attachment.mimeType,

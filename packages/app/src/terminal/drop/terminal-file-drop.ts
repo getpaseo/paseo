@@ -1,5 +1,6 @@
 import { getMimeTypeFromPath } from "@/attachments/file-types";
 import { readDesktopFileBytes } from "@/attachments/selected-file";
+import type { UploadLimit } from "@/attachments/upload-limit";
 import type { DroppedItem } from "@/components/file-drop/types";
 import type { DesktopHostBridge } from "@/desktop/host";
 import { readTerminalFile, type TerminalFile } from "../file-paste";
@@ -29,11 +30,11 @@ function fileNameFromPath(path: string): string {
   return path.split(/[/\\]/).findLast((segment) => segment.length > 0) ?? path;
 }
 
-async function readDesktopFile(path: string): Promise<TerminalFile> {
+async function readDesktopFile(path: string, limit: UploadLimit | null): Promise<TerminalFile> {
   return {
     fileName: fileNameFromPath(path),
     mimeType: getMimeTypeFromPath(path),
-    bytes: await readDesktopFileBytes(path),
+    bytes: await readDesktopFileBytes(path, limit),
   };
 }
 
@@ -49,12 +50,12 @@ export type TerminalDropDelivery =
  */
 export function routeTerminalDrop(
   item: DroppedItem,
-  input: { hostIsLocal: boolean; bridge: DesktopHostBridge | null },
+  input: { hostIsLocal: boolean; bridge: DesktopHostBridge | null; limit: UploadLimit | null },
 ): TerminalDropDelivery {
   if (item.kind === "desktop-path") {
     return input.hostIsLocal
       ? { kind: "path", path: item.path }
-      : { kind: "upload", read: () => readDesktopFile(item.path) };
+      : { kind: "upload", read: () => readDesktopFile(item.path, input.limit) };
   }
   const clientPath = input.hostIsLocal ? getClientFilePath(item.file, input.bridge) : null;
   return clientPath

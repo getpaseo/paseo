@@ -239,6 +239,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { isReservedRelayRouteId } from "@getpaseo/protocol/connection-offer-wire";
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
+import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import {
   asUint8Array,
   decodeTerminalStreamFrame,
@@ -2667,6 +2668,12 @@ export class DaemonClientCore {
   // ============================================================================
   // Message Subscription
   // ============================================================================
+
+  /** Largest file upload this connection carries. Null when there is no limit. */
+  get maxUploadBytes(): number | null {
+    if (isRelayClientWebSocketUrl(this.config.url)) return MAX_RELAY_UPLOAD_BYTES;
+    return this.transport?.maxUploadBytes ?? null;
+  }
 
   /** Drain capability inherited by transports routed through this connection. */
   get supportsDrain(): boolean {

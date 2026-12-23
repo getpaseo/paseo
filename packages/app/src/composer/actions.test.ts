@@ -5,6 +5,7 @@ import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
 import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
+import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
 import type {
   AgentAttachment,
   ForgeSearchItem,
@@ -207,6 +208,7 @@ function createFakeSendClient(
   return {
     calls,
     uploadCalls,
+    maxUploadBytes: null,
     getLastServerInfoMessage: () => ({
       features: { uploadedImageAttachments: options.uploadedImageAttachments ?? true },
     }),
@@ -1422,6 +1424,12 @@ describe("findForgeItemByOption / isAttachmentSelectedForForgeItem", () => {
   });
 });
 
+const RELAY_MAX_BYTES = 50 * 1024 * 1024;
+
+function oversizedWebFile(): SelectedFile {
+  return selectedFileFromWebFile(new File([new Uint8Array(RELAY_MAX_BYTES + 1)], "video.mp4"));
+}
+
 describe("file upload preparation", () => {
   it("waits for file bytes and daemon acknowledgement before returning the attachment", async () => {
     let resolveRead!: (bytes: Uint8Array) => void;
@@ -1437,6 +1445,7 @@ describe("file upload preparation", () => {
     const sent: string[] = [];
     const upload = uploadFileAttachments({
       client: {
+        maxUploadBytes: null,
         uploadFile: async (file) => {
           sent.push(file.fileName);
           expect(file.bytes).toEqual(new Uint8Array([1, 2]));
@@ -1473,32 +1482,43 @@ describe("file upload preparation", () => {
     "does not upload a batch containing a later %s file",
     async (failure) => {
       let sends = 0;
+      const unreadable: SelectedFile = {
+        fileName: "missing.bin",
+        mimeType: "application/octet-stream",
+        readBytes: async () => {
+          throw new Error("read failed");
+        },
+      };
       await expect(
         uploadFileAttachments({
           client: {
+            maxUploadBytes: RELAY_MAX_BYTES,
             uploadFile: async () => {
               sends++;
               throw new Error("unexpected send");
             },
           },
           files: [
-            {
-              fileName: "valid.bin",
-              mimeType: "application/octet-stream",
-              readBytes: async () => new Uint8Array([1]),
-            },
-            {
-              fileName: "missing.bin",
-              mimeType: "application/octet-stream",
-              readBytes: async () => {
-                if (failure === "oversized") return new Uint8Array(50 * 1024 * 1024 + 1);
-                throw new Error("read failed");
-              },
-            },
+            selectedFileFromWebFile(new File([new Uint8Array([1])], "valid.bin")),
+            failure === "oversized" ? oversizedWebFile() : unreadable,
           ],
         }),
-      ).rejects.toThrow(failure === "unreadable" ? "read failed" : "too large");
+      ).rejects.toThrow(
+        failure === "unreadable"
+          ? "read failed"
+          : "video.mp4 is too large. Uploads over the relay are limited to 50MB. " +
+              "Use a direct or Tailscale connection for larger files.",
+      );
       expect(sends).toBe(0);
     },
   );
+
+  it("uploads a file over 50 MB when the connection has no upload limit", async () => {
+    const client = createFakeSendClient();
+
+    const attachments = await uploadFileAttachments({ client, files: [oversizedWebFile()] });
+
+    expect(attachments).toHaveLength(1);
+    expect(client.uploadCalls[0]?.bytes.byteLength).toBe(RELAY_MAX_BYTES + 1);
+  });
 });

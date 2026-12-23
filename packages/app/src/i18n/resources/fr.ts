@@ -319,6 +319,8 @@ export const fr: TranslationResources = {
         "Aucune image dans le presse-papiers. Essayez de coller depuis votre clavier.",
       pasteImageFailed: "Impossible de coller l’image",
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
+      fileTooLargeOverRelay:
+        "{{fileName}} est trop volumineux. Les envois via le relais sont limités à {{size}}. Utilisez une connexion directe ou Tailscale pour les fichiers plus volumineux.",
     },
     providerSwitch: {
       switchingNextMessage: "Passage à {{provider}} au prochain message",

@@ -323,6 +323,8 @@ export const ar: TranslationResources = {
       noClipboardImage: "لا توجد صورة في الحافظة الحالية. جرّب اللصق من لوحة المفاتيح.",
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      fileTooLargeOverRelay:
+        "{{fileName}} is too large. Uploads over the relay are limited to {{size}}. Use a direct or Tailscale connection for larger files.",
     },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",

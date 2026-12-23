@@ -1,6 +1,6 @@
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { fileUploadLimit } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
@@ -56,6 +56,7 @@ export interface AttachmentPersister {
 }
 
 export interface ComposerSendClient {
+  maxUploadBytes: number | null;
   sendAgentMessage: (
     agentId: string,
     text: string,
@@ -141,17 +142,15 @@ export async function pickAndPersistImages(input: {
 }
 
 export async function uploadFileAttachments(input: {
-  client: Pick<ComposerSendClient, "uploadFile">;
+  client: Pick<ComposerSendClient, "uploadFile" | "maxUploadBytes">;
   files: SelectedFile[];
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];
   const prepared: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
 
+  const limit = fileUploadLimit(input.client);
   for (const file of input.files) {
-    const bytes = await file.readBytes();
-    if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-      throw createFileTooLargeError(file.fileName);
-    }
+    const bytes = await file.readBytes(limit);
     prepared.push({
       fileName: file.fileName,
       mimeType: file.mimeType,

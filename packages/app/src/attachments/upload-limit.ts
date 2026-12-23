@@ -1,23 +1,48 @@
+import { MAX_UPLOADED_IMAGE_BYTES } from "@getpaseo/protocol/upload-limits";
 import { i18n } from "@/i18n/i18next";
 
-const FILE_UPLOAD_MAX_MEGABYTES = 50;
+/** A cap on an upload. The reason picks the message, because the way around it differs. */
+export interface UploadLimit {
+  reason: "relay" | "image";
+  maxBytes: number;
+}
 
-/** Largest file the app sends through `client.uploadFile`. */
-export const FILE_UPLOAD_MAX_BYTES = FILE_UPLOAD_MAX_MEGABYTES * 1024 * 1024;
+/** Images become part of the prompt, so the host caps them on every connection. */
+export const IMAGE_UPLOAD_LIMIT: UploadLimit = {
+  reason: "image",
+  maxBytes: MAX_UPLOADED_IMAGE_BYTES,
+};
 
-export const FILE_UPLOAD_MAX_LABEL = `${FILE_UPLOAD_MAX_MEGABYTES}MB`;
+/** The cap on a file upload through this client; null when its connection has none. */
+export function fileUploadLimit(client: { maxUploadBytes: number | null }): UploadLimit | null {
+  if (client.maxUploadBytes === null) return null;
+  return { reason: "relay", maxBytes: client.maxUploadBytes };
+}
 
-export function formatFileTooLargeMessage(fileName: string): string {
-  return i18n.t("composer.errors.fileTooLarge", { size: FILE_UPLOAD_MAX_LABEL, fileName });
+export function formatFileTooLargeMessage(fileName: string, limit: UploadLimit): string {
+  const size = `${limit.maxBytes / (1024 * 1024)}MB`;
+  if (limit.reason === "relay") {
+    return i18n.t("composer.errors.fileTooLargeOverRelay", { fileName, size });
+  }
+  return i18n.t("composer.errors.fileTooLarge", { fileName, size });
 }
 
 export class FileUploadTooLargeError extends Error {
-  constructor(readonly fileName: string) {
-    super(formatFileTooLargeMessage(fileName));
+  constructor(
+    readonly fileName: string,
+    limit: UploadLimit,
+  ) {
+    super(formatFileTooLargeMessage(fileName, limit));
     this.name = "FileUploadTooLargeError";
   }
 }
 
-export function createFileTooLargeError(fileName: string): FileUploadTooLargeError {
-  return new FileUploadTooLargeError(fileName);
+export function assertWithinUploadLimit(
+  fileName: string,
+  size: number,
+  limit: UploadLimit | null,
+): void {
+  if (limit && size > limit.maxBytes) {
+    throw new FileUploadTooLargeError(fileName, limit);
+  }
 }

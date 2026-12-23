@@ -313,6 +313,8 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      fileTooLargeOverRelay:
+        "{{fileName}} is too large. Uploads over the relay are limited to {{size}}. Use a direct or Tailscale connection for larger files.",
     },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",

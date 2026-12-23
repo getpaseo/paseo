@@ -315,6 +315,8 @@ export const zhCN: TranslationResources = {
       noClipboardImage: "当前剪贴板中没有图片。请尝试通过键盘粘贴。",
       pasteImageFailed: "无法粘贴图片",
       fileTooLarge: "{{fileName}} 太大（最大 {{size}}）",
+      fileTooLargeOverRelay:
+        "{{fileName}} 太大。通过中继上传的文件最大为 {{size}}。更大的文件请使用直接连接或 Tailscale。",
     },
     providerSwitch: {
       switchingNextMessage: "下一条消息将切换到 {{provider}}",

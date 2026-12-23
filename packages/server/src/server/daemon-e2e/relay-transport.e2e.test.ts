@@ -1,5 +1,5 @@
 import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
-import { createHostClient } from "@getpaseo/client/node";
+import { createHostChannelTransport, createHostClient } from "@getpaseo/client/node";
 import { hashSync } from "bcryptjs";
 import { once } from "node:events";
 import {
@@ -23,7 +23,7 @@ import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 
 import { generateLocalPairingOffer } from "../pairing-offer.js";
@@ -45,6 +45,7 @@ import {
 } from "@getpaseo/relay";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { ConnectionOfferSchema } from "@getpaseo/protocol/connection-offer";
+import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import { WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
@@ -468,6 +469,27 @@ async function waitForCapturedLog(
           .toBe("online");
         const admittedConnections = wire.connections();
         expect(wire.active()).toBe(1);
+        // The origin link is direct, so only the daemon behind the relay can refuse.
+        const routed = new HostClient({
+          url: "ws://routed/ws",
+          clientId: "routed-upload",
+          transportFactory: createHostChannelTransport(origin, serverId, "routed-upload", null),
+        });
+        try {
+          await routed.connect();
+          await expect(
+            routed.uploadFile({
+              fileName: "recording.bin",
+              mimeType: "application/octet-stream",
+              bytes: new Uint8Array(MAX_RELAY_UPLOAD_BYTES + 1),
+            }),
+          ).resolves.toMatchObject({
+            file: null,
+            error: expect.stringContaining("Uploads over the relay are limited to 50MB"),
+          });
+        } finally {
+          await routed.close();
+        }
         remote = await api.hosts.client(serverId);
         sibling = await api.hosts.client(serverId);
         expect(wire.connections()).toBe(admittedConnections);
@@ -613,6 +635,62 @@ async function waitForCapturedLog(
       }
     }
   }, 90000);
+
+  test("the relay rejects an upload over 50 MB that a direct connection accepts", async () => {
+    let daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+    const clients: HostClient[] = [];
+    try {
+      await startRelay({ useLocalRelay: true });
+      daemon = await createTestPaseoDaemon({
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relayPort}`,
+        relayUseTls: false,
+        relayPublicUseTls: false,
+      });
+      const offerUrl = await getPairingOfferUrl({
+        paseoHome: daemon.paseoHome,
+        relayEnabled: true,
+        relayEndpoint: daemon.config.relayEndpoint,
+      });
+      const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
+      const connection = new URL(`relay://127.0.0.1:${relayPort}/${serverId}`);
+      connection.searchParams.set("key", daemonPublicKeyB64);
+      const relayed = createHostClient(connection.toString(), { clientId: crypto.randomUUID() });
+      clients.push(relayed);
+      const direct = createHostClient(`127.0.0.1:${daemon.port}`, {
+        clientId: crypto.randomUUID(),
+      });
+      clients.push(direct);
+      await relayed.connect();
+      await direct.connect();
+      expect(relayed.maxUploadBytes).toBe(MAX_RELAY_UPLOAD_BYTES);
+      expect(direct.maxUploadBytes).toBeNull();
+
+      const oversized = {
+        fileName: "recording.bin",
+        mimeType: "application/octet-stream",
+        bytes: new Uint8Array(MAX_RELAY_UPLOAD_BYTES + 1).fill(7),
+      };
+      await expect(relayed.uploadFile(oversized)).resolves.toMatchObject({
+        file: null,
+        error:
+          "Uploads over the relay are limited to 50MB. Use a direct or Tailscale connection for larger files.",
+      });
+      const small = await relayed.uploadFile({ ...oversized, bytes: new Uint8Array(1024) });
+      expect(small.file).toMatchObject({ size: 1024 });
+
+      const accepted = await direct.uploadFile(oversized);
+      expect(accepted.error).toBeNull();
+      expect(Buffer.from(oversized.bytes).equals(await readFile(accepted.file!.path))).toBe(true);
+    } finally {
+      try {
+        await Promise.all(clients.map((client) => client.close()));
+        await daemon?.close();
+      } finally {
+        await stopRelay();
+      }
+    }
+  }, 120000);
 
   test.each([true, false])(
     "large messages cross the relay with unpaced upload admission preserved (supportsDrain=%s)",

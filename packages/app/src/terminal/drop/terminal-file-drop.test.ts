@@ -21,7 +21,10 @@ describe("terminal file drop routing", () => {
 
   it("pastes the file's own path when the host is the client's machine", () => {
     expect(
-      routeTerminalDrop({ kind: "web-file", file: notes }, { hostIsLocal: true, bridge: electron }),
+      routeTerminalDrop(
+        { kind: "web-file", file: notes },
+        { hostIsLocal: true, bridge: electron, limit: null },
+      ),
     ).toEqual({ kind: "path", path: "/Users/me/Desktop/notes.txt" });
   });
 
@@ -29,14 +32,17 @@ describe("terminal file drop routing", () => {
     expect(
       routeTerminalDrop(
         { kind: "web-file", file: notes },
-        { hostIsLocal: false, bridge: electron },
+        { hostIsLocal: false, bridge: electron, limit: null },
       ),
     ).toMatchObject({ kind: "upload" });
   });
 
   it("uploads browser files, which have no path on any machine", () => {
     expect(
-      routeTerminalDrop({ kind: "web-file", file: notes }, { hostIsLocal: true, bridge: null }),
+      routeTerminalDrop(
+        { kind: "web-file", file: notes },
+        { hostIsLocal: true, bridge: null, limit: null },
+      ),
     ).toMatchObject({ kind: "upload" });
   });
 
@@ -50,7 +56,9 @@ describe("terminal file drop routing", () => {
       },
     };
 
-    expect(routeTerminalDrop({ kind: "web-file", file }, { hostIsLocal: true, bridge })).toEqual({
+    expect(
+      routeTerminalDrop({ kind: "web-file", file }, { hostIsLocal: true, bridge, limit: null }),
+    ).toEqual({
       kind: "path",
       path: "/tmp/legacy-photo.png",
     });
@@ -59,11 +67,13 @@ describe("terminal file drop routing", () => {
   it("routes desktop paths by host locality too", () => {
     const item = { kind: "desktop-path", path: "/tmp/report.pdf" } as const;
 
-    expect(routeTerminalDrop(item, { hostIsLocal: true, bridge: null })).toEqual({
+    expect(routeTerminalDrop(item, { hostIsLocal: true, bridge: null, limit: null })).toEqual({
       kind: "path",
       path: "/tmp/report.pdf",
     });
-    expect(routeTerminalDrop(item, { hostIsLocal: false, bridge: null })).toMatchObject({
+    expect(
+      routeTerminalDrop(item, { hostIsLocal: false, bridge: null, limit: null }),
+    ).toMatchObject({
       kind: "upload",
     });
   });

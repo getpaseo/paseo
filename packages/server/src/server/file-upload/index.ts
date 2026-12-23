@@ -6,9 +6,9 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
+import { MAX_UPLOADED_IMAGE_BYTES } from "@getpaseo/protocol/upload-limits";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 
-export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
 const READ_UPLOAD_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
 
@@ -114,6 +114,7 @@ interface PendingUpload {
   fileName: string;
   mimeType: string;
   size: number;
+  maxBytes: number | null;
   path: string;
   receivedBytes: number;
   started: boolean;
@@ -136,10 +137,12 @@ export class FileUploadStore {
       options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
   }
 
+  /** `maxBytes` is the limit of the connection carrying the upload; null when it has none. */
   beginUpload(
     request: FileUploadRequest,
     source: object = this.defaultSource,
     finished: (response: FileUploadResponse | null) => void = () => {},
+    maxBytes: number | null = null,
   ): () => Promise<void> {
     const existingUpload = this.pending.get(source)?.get(request.requestId);
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
@@ -155,6 +158,7 @@ export class FileUploadStore {
       fileName,
       mimeType: request.mimeType,
       size: request.size,
+      maxBytes,
       path: join(uploadDir, fileName),
       receivedBytes: 0,
       started: false,
@@ -218,6 +222,13 @@ export class FileUploadStore {
 
   private async startWriting(upload: PendingUpload): Promise<void> {
     if (upload.started) throw new Error("Upload begin frame repeated.");
+    // Chunks may not exceed the declared size, so checking it here bounds the whole upload.
+    if (upload.maxBytes !== null && upload.size > upload.maxBytes) {
+      throw new Error(
+        `Uploads over the relay are limited to ${upload.maxBytes / (1024 * 1024)}MB. ` +
+          "Use a direct or Tailscale connection for larger files.",
+      );
+    }
     await mkdir(join(this.paseoHome, "uploads", upload.id), { recursive: true });
     await writeFile(upload.path, new Uint8Array());
     upload.started = true;

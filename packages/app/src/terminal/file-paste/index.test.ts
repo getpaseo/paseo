@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  FILE_UPLOAD_MAX_BYTES,
-  FileUploadTooLargeError,
-  formatFileTooLargeMessage,
-} from "@/attachments/upload-limit";
+import { FileUploadTooLargeError, type UploadLimit } from "@/attachments/upload-limit";
 import { TerminalFilePasteQueue, type TerminalFile, type TerminalFilePasteTarget } from "./index";
 
 function deferred<T>() {
@@ -27,6 +23,7 @@ function settle(): Promise<void> {
 class FakeHost implements TerminalFilePasteTarget {
   readonly uploads: TerminalFile[] = [];
   readonly pasted: string[] = [];
+  uploadLimit: UploadLimit | null = null;
   private readonly results = new Map<string, Promise<string>>();
 
   holdUpload(fileName: string): ReturnType<typeof deferred<string>> {
@@ -131,9 +128,10 @@ describe("terminal file paste queue", () => {
 
   it("reports unreadable and oversized files without uploading them", async () => {
     const { queue, host, events } = createQueue();
+    host.uploadLimit = { reason: "relay", maxBytes: 50 * 1024 * 1024 };
     const oversized = {
       ...file("big.png"),
-      bytes: new Uint8Array(FILE_UPLOAD_MAX_BYTES + 1),
+      bytes: new Uint8Array(50 * 1024 * 1024 + 1),
     };
 
     const unreadable = new Error("unreadable");
@@ -146,9 +144,21 @@ describe("terminal file paste queue", () => {
     expect(events.failures[1]).toBeInstanceOf(FileUploadTooLargeError);
     expect((events.failures[1] as FileUploadTooLargeError).fileName).toBe("big.png");
     expect((events.failures[1] as FileUploadTooLargeError).message).toBe(
-      formatFileTooLargeMessage("big.png"),
+      "big.png is too large. Uploads over the relay are limited to 50MB. " +
+        "Use a direct or Tailscale connection for larger files.",
     );
     expect(host.uploads).toEqual([]);
+  });
+
+  it("uploads a file over 50 MB when the connection has no upload limit", async () => {
+    const { queue, host, events } = createQueue();
+    const large = { ...file("big.png"), bytes: new Uint8Array(50 * 1024 * 1024 + 1) };
+
+    queue.add(Promise.resolve(large), host);
+    await settle();
+
+    expect(events.failures).toEqual([]);
+    expect(host.pasted).toEqual(["'/host/uploads/big.png' "]);
   });
 
   it("never pastes the path of an upload cancelled mid-flight", async () => {

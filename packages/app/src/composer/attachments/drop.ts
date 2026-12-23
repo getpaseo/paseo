@@ -8,10 +8,11 @@ import {
   selectedFileFromWebFile,
   type SelectedFile,
 } from "@/attachments/selected-file";
+import type { UploadLimit } from "@/attachments/upload-limit";
 import type { DroppedItem } from "@/components/file-drop/types";
 
 interface DroppedAttachmentsRuntime {
-  readDesktopFileBytes(path: string): Promise<Uint8Array>;
+  readDesktopFileBytes(path: string, limit: UploadLimit | null): Promise<Uint8Array>;
 }
 
 const defaultRuntime: DroppedAttachmentsRuntime = {
@@ -51,7 +52,7 @@ export function droppedItemsToSelectedFiles(
     files.push({
       fileName: fileNameFromPath(path),
       mimeType: getMimeTypeFromPath(path),
-      readBytes: () => runtime.readDesktopFileBytes(path),
+      readBytes: (limit) => runtime.readDesktopFileBytes(path, limit),
     });
   }
 

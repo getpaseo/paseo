@@ -9,6 +9,7 @@ import {
   type HostTarget,
   type HostTransportSpec,
 } from "@getpaseo/protocol/host-target";
+import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import type { SecurityMode } from "@getpaseo/relay/e2ee";
 import { createWebSocketTransportFactory } from "../daemon-client-websocket-transport.js";
 import type {
@@ -48,7 +49,11 @@ const PEER_CLOSE_GRACE_MS = 2000;
  * messages still in it.
  */
 function deferredTransport(
-  { local, drainOnClose = false }: { local: boolean; drainOnClose?: boolean },
+  {
+    local,
+    drainOnClose = false,
+    maxUploadBytes,
+  }: { local: boolean; drainOnClose?: boolean; maxUploadBytes?: number },
   open: (
     scope: AttemptScope,
   ) => Promise<{ transport: DaemonTransport; describeError?: (error: unknown) => unknown } | null>,
@@ -142,6 +147,9 @@ function deferredTransport(
     get maxFrameBytes() {
       return transport?.maxFrameBytes;
     },
+    get maxUploadBytes() {
+      return transport?.maxUploadBytes ?? maxUploadBytes;
+    },
     local,
     send(data) {
       if (closed || !transport) throw new Error("Host transport is unavailable");
@@ -184,8 +192,12 @@ export function createHostTransportFactory(
   let securityFloor: SecurityMode | undefined =
     target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined;
   const local = isLocalHostTarget(target);
+  // The client sees a placeholder URL, so the connector reports that it dials a relay.
+  const maxUploadBytes =
+    target.kind === "socket" && target.offer ? MAX_RELAY_UPLOAD_BYTES : undefined;
+  const drainOnClose = target.kind === "ssh";
   return (attemptOptions) =>
-    deferredTransport({ local, drainOnClose: target.kind === "ssh" }, async (scope) => {
+    deferredTransport({ local, drainOnClose, maxUploadBytes }, async (scope) => {
       let sshTunnel: SshTunnel | null = null;
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
       if (target.kind === "ssh") {

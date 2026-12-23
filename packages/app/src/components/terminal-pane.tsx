@@ -53,6 +53,7 @@ import {
   type TerminalFile,
 } from "@/terminal/file-paste";
 import { useToast } from "@/contexts/toast-context";
+import { fileUploadLimit } from "@/attachments/upload-limit";
 import type { DismissToast } from "@/components/toast-host";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
@@ -965,6 +966,7 @@ export function TerminalPane({
         return response.file.path;
       },
       paste: pasteTerminalText,
+      uploadLimit: client ? fileUploadLimit(client) : null,
     });
   });
 
@@ -972,7 +974,8 @@ export function TerminalPane({
     const bridge = getDesktopHost();
     const paths: string[] = [];
     for (const item of items) {
-      const delivery = routeTerminalDrop(item, { hostIsLocal: isLocalHost, bridge });
+      const limit = client ? fileUploadLimit(client) : null;
+      const delivery = routeTerminalDrop(item, { hostIsLocal: isLocalHost, bridge, limit });
       if (delivery.kind === "path") {
         paths.push(delivery.path);
       } else {

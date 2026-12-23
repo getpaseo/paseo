@@ -321,6 +321,8 @@ export const ru: TranslationResources = {
         "В текущем буфере обмена нет изображения. Попробуйте вставить его с клавиатуры.",
       pasteImageFailed: "Не удалось вставить изображение",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
+      fileTooLargeOverRelay:
+        "Файл {{fileName}} слишком большой. Загрузка через ретранслятор ограничена {{size}}. Для файлов большего размера используйте прямое подключение или Tailscale.",
     },
     providerSwitch: {
       switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",

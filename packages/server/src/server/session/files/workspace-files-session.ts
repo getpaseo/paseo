@@ -52,6 +52,7 @@ export interface WorkspaceFilesSessionHost {
   hasBinaryChannel(): boolean;
   retainWorkspaceDemand(key: string, cwd: string): () => void;
   isFilePathAllowed?(cwd: string, relativePath?: string): boolean;
+  maxUploadBytes(source: object): number | null;
 }
 
 export interface WorkspaceFilesSessionOptions {
@@ -464,12 +465,17 @@ export class WorkspaceFilesSession {
         message.type === "file.upload.response" && message.payload.requestId === request.requestId,
       () => cancel?.(),
     );
-    cancel = this.fileUploads.beginUpload(request, operation.source, (response) => {
-      if (response) operation.emit(response);
-      void operation
-        .release()
-        .catch((error) => this.logger.error({ err: error }, "Upload cleanup failed"));
-    });
+    cancel = this.fileUploads.beginUpload(
+      request,
+      operation.source,
+      (response) => {
+        if (response) operation.emit(response);
+        void operation
+          .release()
+          .catch((error) => this.logger.error({ err: error }, "Upload cleanup failed"));
+      },
+      this.host.maxUploadBytes(operation.source),
+    );
   }
 
   async handleFileTransferFrame(frame: FileTransferFrame, source: object): Promise<void> {

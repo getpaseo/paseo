@@ -2,7 +2,7 @@ import {
   createExpoAttachmentFileSystem,
   type AttachmentFileSystem,
 } from "@/attachments/attachment-file-system";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { assertWithinUploadLimit, type UploadLimit } from "@/attachments/upload-limit";
 import { getFileNameFromPath, pathToFileUri } from "@/attachments/utils";
 
 type DesktopByteReaderFileSystem = Pick<AttachmentFileSystem, "getInfo" | "readBytes">;
@@ -22,6 +22,7 @@ function getDefaultFileSystem(): DesktopByteReaderFileSystem {
  */
 export async function readDesktopFileBytes(
   path: string,
+  limit: UploadLimit | null,
   fileSystem: DesktopByteReaderFileSystem = getDefaultFileSystem(),
 ): Promise<Uint8Array> {
   const uri = pathToFileUri(path);
@@ -32,9 +33,11 @@ export async function readDesktopFileBytes(
   if (info.isDirectory) {
     throw new Error(`Cannot read directory as file: ${path}`);
   }
-  if (typeof info.size === "number" && info.size > FILE_UPLOAD_MAX_BYTES) {
-    const fileName = getFileNameFromPath(path) ?? path;
-    throw createFileTooLargeError(fileName);
+  const fileName = getFileNameFromPath(path) ?? path;
+  if (typeof info.size === "number") {
+    assertWithinUploadLimit(fileName, info.size, limit);
   }
-  return await fileSystem.readBytes(uri);
+  const bytes = await fileSystem.readBytes(uri);
+  assertWithinUploadLimit(fileName, bytes.byteLength, limit);
+  return bytes;
 }

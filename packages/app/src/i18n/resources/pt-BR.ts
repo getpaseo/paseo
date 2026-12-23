@@ -317,6 +317,8 @@ export const ptBR: TranslationResources = {
       noClipboardImage: "Não há imagem na área de transferência atual. Tente colar pelo teclado.",
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
+      fileTooLargeOverRelay:
+        "{{fileName}} é grande demais. Envios pelo relay são limitados a {{size}}. Use uma conexão direta ou Tailscale para arquivos maiores.",
     },
     providerSwitch: {
       switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",

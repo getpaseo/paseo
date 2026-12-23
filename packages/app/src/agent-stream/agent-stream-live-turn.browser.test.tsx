@@ -799,6 +799,7 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
           rejectSend = reject;
         });
       },
+      maxUploadBytes: null,
       uploadFile: async () => ({ requestId: "req-1", file: null, error: null }),
       getLastServerInfoMessage: () => null,
     };

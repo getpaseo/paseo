@@ -19,6 +19,7 @@ import {
   type PluginClientBundleStore,
 } from "./daemon-client";
 import { createHostChannelTransport } from "./hosts/index.js";
+import { MAX_RELAY_UPLOAD_BYTES } from "@getpaseo/protocol/upload-limits";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { ChunkedTransport } from "@getpaseo/protocol/chunked-transport";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
@@ -12226,6 +12227,31 @@ test.each([
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   },
 );
+
+test("only a relay connection limits uploads, including hosts routed through it", () => {
+  const connect = (url: string, transportFactory = () => createMockTransport().transport) => {
+    const client = new DaemonClient({
+      url,
+      clientId: "upload-limit",
+      transportFactory,
+      reconnect: { enabled: false },
+      logger: createMockLogger(),
+    });
+    clients.push(client);
+    return client;
+  };
+  const relayed = connect("ws://relay.test/ws?role=client&serverId=srv_test&v=2");
+  const direct = connect("ws://192.168.1.10:6767/ws");
+  const routed = (origin: DaemonClient) => {
+    const factory = createHostChannelTransport(origin, "child", "scope", null);
+    return factory({ url: "ws://routed-host/ws" });
+  };
+
+  expect(relayed.maxUploadBytes).toBe(MAX_RELAY_UPLOAD_BYTES);
+  expect(direct.maxUploadBytes).toBeNull();
+  expect(routed(relayed).maxUploadBytes).toBe(MAX_RELAY_UPLOAD_BYTES);
+  expect(routed(direct).maxUploadBytes).toBeUndefined();
+});
 
 test("disposing a route before its deferred close does not reopen it on origin recovery", async () => {
   vi.useFakeTimers();

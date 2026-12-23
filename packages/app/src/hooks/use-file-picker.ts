@@ -1,10 +1,11 @@
 import { useCallback, useRef } from "react";
 import * as DocumentPicker from "expo-document-picker";
-import { File } from "expo-file-system";
+import { File, FileMode } from "expo-file-system";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
 import { getMimeTypeFromPath } from "@/attachments/file-types";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { assertWithinUploadLimit } from "@/attachments/upload-limit";
+import { readInChunks } from "@/attachments/read-in-chunks";
 import {
   readDesktopFileBytes,
   selectedFileFromWebFile,
@@ -37,7 +38,11 @@ async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
   for (const filePath of paths) {
     const fileName = filePath.split("/").pop() ?? filePath.split("\\").pop() ?? filePath;
     const mimeType = getMimeTypeFromPath(filePath);
-    result.push({ fileName, mimeType, readBytes: () => readDesktopFileBytes(filePath) });
+    result.push({
+      fileName,
+      mimeType,
+      readBytes: (limit) => readDesktopFileBytes(filePath, limit),
+    });
   }
 
   return result;
@@ -94,7 +99,15 @@ export interface PickedFileAccess {
 
 const nativeFiles: PickedFileAccess = {
   size: (uri) => new File(uri).size,
-  bytes: (uri) => new File(uri).bytes(),
+  // Not File.bytes(): Android would hold the whole file in the Java heap and run out of memory.
+  bytes: async (uri) => {
+    const handle = new File(uri).open(FileMode.ReadOnly);
+    try {
+      return await readInChunks(handle);
+    } finally {
+      handle.close();
+    }
+  },
 };
 
 export function selectedFileFromPickerAsset(input: {
@@ -105,13 +118,10 @@ export function selectedFileFromPickerAsset(input: {
   return {
     fileName: asset.name,
     mimeType: asset.mimeType ?? getMimeTypeFromPath(asset.name),
-    readBytes: async () => {
-      // Android File.bytes() holds the whole file in the Java heap, so an oversized file must be
-      // rejected before it is read. The picker reports no size on Android when the provider has
-      // none, and 0 on iOS when it cannot stat the file, so fall back to the cached copy.
-      if ((asset.size || files.size(asset.uri)) > FILE_UPLOAD_MAX_BYTES) {
-        throw createFileTooLargeError(asset.name);
-      }
+    readBytes: async (limit) => {
+      // The picker reports no size on Android when the provider has none, and 0 on iOS when it
+      // cannot stat the file, so fall back to the cached copy.
+      assertWithinUploadLimit(asset.name, asset.size || files.size(asset.uri), limit);
       return files.bytes(asset.uri);
     },
   };
