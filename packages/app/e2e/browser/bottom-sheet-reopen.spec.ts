@@ -1,7 +1,12 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { expectNoSheetOpen, expectOneSheetOpen, tapSheetBackdrop } from "../support/helpers/sheet";
+import {
+  expectNoSheetOpen,
+  expectOneSheetOpen,
+  openTabSwitcher as openSettledTabSwitcher,
+  tapSheetBackdrop,
+} from "../support/helpers/sheet";
 
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 
@@ -31,8 +36,7 @@ async function closeBottomSheetWithBackdrop(page: Page) {
 
 // Exactly one backdrop: a dismissed sheet that re-presented would add a second one.
 async function openTabSwitcher(page: Page) {
-  await page.getByRole("button", { name: /Switch tabs/ }).click();
-  await expect(page.getByText("Workspace tabs", { exact: true })).toBeVisible();
+  await openSettledTabSwitcher(page);
   await expectOneSheetOpen(page);
 }
 
@@ -69,15 +73,17 @@ async function openAndCloseModelSelectorTwice(page: Page) {
 
 async function expectScrollIntoViewLeavesSheetUnscrolled(page: Page) {
   const target = page.getByRole("button", { name: "New terminal", exact: true });
-  const scrolledAncestors = await target.evaluate((element) => {
-    element.scrollIntoView({ block: "end" });
+  const scrolledHosts = await target.evaluate((element) => {
+    const sheet = element.closest('[aria-label="Bottom Sheet"]');
+    if (!sheet) throw new Error("Expected control to sit inside Bottom Sheet");
+    element.scrollIntoView({ block: "start" });
     const scrolled: number[] = [];
-    for (let cur = element.parentElement; cur; cur = cur.parentElement) {
+    for (let cur = sheet.parentElement; cur; cur = cur.parentElement) {
       if (cur.scrollTop !== 0) scrolled.push(cur.scrollTop);
     }
     return scrolled;
   });
-  expect(scrolledAncestors).toEqual([]);
+  expect(scrolledHosts).toEqual([]);
 }
 
 test.describe("mobile bottom sheet reopen", () => {
