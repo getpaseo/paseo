@@ -2673,6 +2673,11 @@ export class DaemonClientCore {
     return this.transport?.supportsDrain !== false;
   }
 
+  /** Whether frames to the daemon cross a relay, here or on the connection it is routed through. */
+  get isRelayed(): boolean {
+    return this.logConnectionPath === "relay" || this.transport?.relayed === true;
+  }
+
   subscribe(handler: DaemonEventHandler): () => void {
     this.eventListeners.add(handler);
     return () => {

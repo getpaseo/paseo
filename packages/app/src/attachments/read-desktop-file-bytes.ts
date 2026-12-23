@@ -11,7 +11,11 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-export async function readDesktopFileBytes(path: string): Promise<Uint8Array> {
+export async function readDesktopFileBytes(
+  path: string,
+  // Electron reads through IPC without sizing the file; the uploader checks the bytes.
+  _maxBytes: number | null,
+): Promise<Uint8Array> {
   const { path: managedPath } = await copyDesktopAttachmentFile({
     attachmentId: crypto.randomUUID(),
     sourcePath: path,
