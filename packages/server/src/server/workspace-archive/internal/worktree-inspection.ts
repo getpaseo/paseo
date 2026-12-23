@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import { runGitCommand } from "../../../utils/run-git-command.js";
-import { listWorktreesWithin } from "../../../utils/worktree.js";
+import { readWorktreeStatuses } from "../../../utils/worktree.js";
 
 const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -128,14 +128,14 @@ async function computeTrackedShortstat(
   }
 }
 
-async function countUncommittedChanges(
-  checkoutPath: string,
-): Promise<{ files: number; additions: number; deletions: number }> {
-  const status = await runGitCommand(
-    ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
-    { cwd: checkoutPath, envOverlay: READ_ONLY_GIT_ENV },
-  );
-  const { files, untrackedFiles } = parsePorcelainZStatus(status.stdout);
+async function countUncommittedChanges({
+  checkoutPath,
+  status,
+}: {
+  checkoutPath: string;
+  status: string;
+}): Promise<{ files: number; additions: number; deletions: number }> {
+  const { files, untrackedFiles } = parsePorcelainZStatus(status);
   if (files === 0) {
     return { files, additions: 0, deletions: 0 };
   }
@@ -164,7 +164,7 @@ export async function inspectWorktreeUncommittedChanges(
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
 
-  const changes = await listWorktreesWithin(worktreePath)
+  const changes = await readWorktreeStatuses(worktreePath)
     .then((checkouts) => Promise.all(checkouts.map(countUncommittedChanges)))
     .catch(() => {
       throw new Error("Git could not check the worktree for uncommitted changes.");

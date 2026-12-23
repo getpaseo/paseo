@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -109,66 +110,75 @@ async function runCli(
   }
 }
 
-test("archive is blocked while a worktree nested in an ignored folder has uncommitted changes", async () => {
+async function createNestedWorktree(capable: DaemonClient) {
   const repoDir = createGitRepo();
-  const capable = await connectCapableClient();
-  try {
-    const created = await capable.createPaseoWorktree({
-      cwd: repoDir,
-      worktreeSlug: "nested-e2e",
-      action: "branch-off",
-      refName: "main",
-    });
-    const workspaceId = created.workspace!.id;
-    const worktreePath = created.workspace!.workspaceDirectory;
-    writeFileSync(path.join(repoDir, ".git", "info", "exclude"), ".claude/\n");
-    const nestedPath = path.join(worktreePath, ".claude", "worktrees", "agent-1");
-    execFileSync("git", ["worktree", "add", "-b", "agent-1", nestedPath], {
-      cwd: worktreePath,
-      stdio: "pipe",
-    });
-    const unsaved = path.join(nestedPath, "result.txt");
-    writeFileSync(unsaved, "do not lose\n");
+  const created = await capable.createPaseoWorktree({
+    cwd: repoDir,
+    worktreeSlug: "nested-e2e",
+    action: "branch-off",
+    refName: "main",
+  });
+  const workspaceId = created.workspace!.id;
+  const worktreePath = created.workspace!.workspaceDirectory;
+  writeFileSync(path.join(repoDir, ".git", "info", "exclude"), ".claude/\n");
+  const nestedPath = path.join(worktreePath, ".claude", "worktrees", "agent-1");
+  execFileSync("git", ["worktree", "add", "-b", "agent-1", nestedPath], {
+    cwd: worktreePath,
+    stdio: "pipe",
+  });
+  return { workspaceId, worktreePath, nestedPath };
+}
 
-    const blocked = await capable.archiveWorkspace(workspaceId);
-    expect(blocked.archivedAt).toBeNull();
-    expect(blocked.warnings).toEqual([
-      {
-        code: "worktree.uncommitted_changes",
-        params: { files: 1, additions: 1, deletions: 0 },
-        message: "1 file has uncommitted changes that will be deleted.",
-      },
-    ]);
-    expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
+test.each(["original", "renamed", "mixed"])(
+  "archive protects dirty nested worktrees (%s)",
+  async (scenario) => {
+    const capable = await connectCapableClient();
+    try {
+      const {
+        workspaceId,
+        worktreePath,
+        nestedPath: original,
+      } = await createNestedWorktree(capable);
+      const nestedPath = scenario === "renamed" ? original + "-moved" : original;
+      if (scenario === "renamed") renameSync(original, nestedPath);
+      if (scenario === "mixed") writeFileSync(path.join(worktreePath, "parent.txt"), "parent\n");
+      const count = scenario === "mixed" ? 2 : 1;
+      const unsaved = path.join(nestedPath, "result.txt");
+      writeFileSync(unsaved, "do not lose\n");
 
-    // An older client gets no warnings, so the archive keeps the folder instead.
-    const legacy = await ctx.client.archiveWorkspace(workspaceId);
-    expect(legacy.error).toBeNull();
-    expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
-  } finally {
-    await capable.close();
-  }
-}, 60_000);
+      const blocked = await capable.archiveWorkspace(workspaceId);
+      expect(blocked.archivedAt).toBeNull();
+      expect(blocked.warnings).toEqual([
+        {
+          code: "worktree.uncommitted_changes",
+          params: { files: count, additions: count, deletions: 0 },
+          message:
+            scenario === "mixed"
+              ? "2 files have uncommitted changes that will be deleted."
+              : "1 file has uncommitted changes that will be deleted.",
+        },
+      ]);
+      expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
+
+      // An older client gets no warnings, so the archive keeps the folder instead.
+      const legacy = await ctx.client.archiveWorkspace(workspaceId);
+      expect(legacy.error).toBeNull();
+      expect(legacy.archivedAt).toBeTruthy();
+      expect(legacy.removedDirectory).toBe(false);
+      expect(legacy.directoryLeftBehind?.path).toBe(worktreePath);
+      expect(readFileSync(unsaved, "utf8")).toBe("do not lose\n");
+    } finally {
+      await capable.close();
+    }
+  },
+  60_000,
+);
 
 test("archive removes a worktree whose nested worktree is clean", async () => {
-  const repoDir = createGitRepo();
   const capable = await connectCapableClient();
   try {
-    const created = await capable.createPaseoWorktree({
-      cwd: repoDir,
-      worktreeSlug: "nested-clean-e2e",
-      action: "branch-off",
-      refName: "main",
-    });
-    const worktreePath = created.workspace!.workspaceDirectory;
-    writeFileSync(path.join(repoDir, ".git", "info", "exclude"), ".claude/\n");
-    execFileSync(
-      "git",
-      ["worktree", "add", "-b", "agent-1", path.join(worktreePath, ".claude", "agent-1")],
-      { cwd: worktreePath, stdio: "pipe" },
-    );
-
-    const archived = await capable.archiveWorkspace(created.workspace!.id);
+    const { workspaceId, worktreePath } = await createNestedWorktree(capable);
+    const archived = await capable.archiveWorkspace(workspaceId);
     expect(archived).toMatchObject({ error: null, archivedAt: expect.any(String) });
     expect(existsSync(worktreePath)).toBe(false);
   } finally {

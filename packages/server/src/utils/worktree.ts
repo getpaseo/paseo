@@ -1736,17 +1736,42 @@ async function deletePaseoWorktreeAtRepositoryRoot({
 
 /** The worktree and any other worktree of its repository inside it. Git status leaves those out when
  *  their folder is ignored, yet removing the outer folder deletes them too. */
-export async function listWorktreesWithin(worktreePath: string): Promise<string[]> {
+async function listWorktreesWithin(worktreePath: string): Promise<string[]> {
   const root = normalizePathForIdentity(worktreePath);
-  const { entries } = await readGitWorktreeEntries(worktreePath);
+  const { entries, exact } = await readGitWorktreeEntries(worktreePath);
   const nested: string[] = [];
-  for (const entry of entries) {
-    const path = normalizePathForIdentity(entry.path);
-    if (path !== root && isPathInsideRoot(root, path) && (await pathExists(join(path, ".git")))) {
-      nested.push(path);
+  if (exact) {
+    for (const entry of entries) {
+      if (entry.isBare) continue;
+      const path = normalizePathForIdentity(entry.path);
+      if (entry.unusable || !(await pathExists(join(path, ".git")))) {
+        // A manually moved checkout can still be active under a different path.
+        return scanWorktreesWithin(worktreePath);
+      }
+      if (path !== root && isPathInsideRoot(root, path)) nested.push(path);
     }
+    return [worktreePath, ...nested];
   }
-  return [worktreePath, ...nested];
+  return scanWorktreesWithin(worktreePath);
+}
+
+async function scanWorktreesWithin(worktreePath: string): Promise<string[]> {
+  const paths = [worktreePath];
+  for await (const path of nestedLinkedWorktrees(worktreePath)) paths.push(path);
+  return paths;
+}
+
+export async function readWorktreeStatuses(worktreePath: string) {
+  const paths = await listWorktreesWithin(worktreePath);
+  return Promise.all(
+    paths.map(async (checkoutPath) => {
+      const { stdout } = await runGitCommand(
+        ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
+        { cwd: checkoutPath, envOverlay: READ_ONLY_GIT_ENV },
+      );
+      return { checkoutPath, status: stdout };
+    }),
+  );
 }
 
 async function assertCleanWorktree(worktreePath: string): Promise<void> {
@@ -1755,15 +1780,8 @@ async function assertCleanWorktree(worktreePath: string): Promise<void> {
   }
   let clean: boolean;
   try {
-    const statuses = await Promise.all(
-      (await listWorktreesWithin(worktreePath)).map((cwd) =>
-        runGitCommand(
-          ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
-          { cwd, envOverlay: READ_ONLY_GIT_ENV },
-        ),
-      ),
-    );
-    clean = statuses.every((status) => status.stdout.length === 0);
+    const statuses = await readWorktreeStatuses(worktreePath);
+    clean = statuses.every(({ status }) => status.length === 0);
   } catch {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
@@ -1805,6 +1823,14 @@ async function removeCleanWorktree(cwd: string | null, worktreePath: string): Pr
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
+  for await (const directory of nestedLinkedWorktrees(worktreePath)) {
+    throw new Error(
+      `Refusing to delete worktree ${worktreePath}: contains nested Git worktree ${directory}`,
+    );
+  }
+}
+
+async function* nestedLinkedWorktrees(worktreePath: string): AsyncGenerator<string> {
   const pending = [worktreePath];
   for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
     let entries: Dirent[];
@@ -1819,9 +1845,7 @@ async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void
       entries.some((entry) => entry.name === ".git" && !entry.isDirectory()) &&
       (await isLinkedGitWorktree(directory))
     ) {
-      throw new Error(
-        `Refusing to delete worktree ${worktreePath}: contains nested Git worktree ${directory}`,
-      );
+      yield directory;
     }
     for (const entry of entries) {
       if (entry.name !== ".git" && entry.isDirectory()) {
