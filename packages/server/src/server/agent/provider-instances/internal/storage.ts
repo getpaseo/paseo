@@ -132,6 +132,7 @@ export function createProviderInstanceStorage(options: {
       current.set(id, generation);
       let retired = false;
       let claimed: Promise<void> | undefined;
+      let ensuring: Promise<string> | undefined;
 
       const isSuperseded = () => current.get(id) !== generation;
 
@@ -180,6 +181,13 @@ export function createProviderInstanceStorage(options: {
         assertNotRetired();
       }
 
+      async function createOrOpenDirectory(): Promise<string> {
+        const owned = await secrets.ownsDirectory(id);
+        return directories.ensure(id, {
+          recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
+        });
+      }
+
       return {
         track(work) {
           const entry = {
@@ -197,10 +205,11 @@ export function createProviderInstanceStorage(options: {
         isRetired: () => retired || isSuperseded(),
         async ensureDirectory() {
           await open();
-          const owned = await secrets.ownsDirectory(id);
-          return directories.ensure(id, {
-            recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
+          // Between creating the directory and recording it, it looks like a folder the user owns.
+          ensuring ??= createOrOpenDirectory().finally(() => {
+            ensuring = undefined;
           });
+          return ensuring;
         },
         async readSecrets() {
           await open();
