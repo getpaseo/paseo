@@ -13,12 +13,13 @@ import type {
   PromptPaste,
   PromptSelection,
   PromptSnapshot,
+  PromptToken,
 } from "../prompt/types";
 import { EditGrouping, markEdit } from "./edit-grouping.web";
 import {
+  documentChange,
   endOf,
   isEmptyPrompt,
-  positionOf,
   promptDocument,
   promptDocumentJSON,
   promptSelection,
@@ -28,6 +29,7 @@ import {
   sliceText,
   textBetween,
 } from "./prompt-document.web";
+import { retokenize, TokenBehavior, TokenNode, type TokenHost } from "./prompt-tokens.web";
 import {
   installPromptEditorStyles,
   PROMPT_EDITOR_CLASS,
@@ -40,30 +42,36 @@ import {
 // Marks a change the caller asked for through the handle. It is never reported back.
 const PROGRAMMATIC_META = "paseoProgrammatic";
 
-// Paragraphs of plain text and undo history. Everything else the kit offers stays off.
-const PROMPT_EXTENSIONS = [
-  StarterKit.configure({
-    blockquote: false,
-    bold: false,
-    bulletList: false,
-    code: false,
-    codeBlock: false,
-    dropcursor: false,
-    gapcursor: false,
-    hardBreak: false,
-    heading: false,
-    horizontalRule: false,
-    italic: false,
-    link: false,
-    listItem: false,
-    listKeymap: false,
-    orderedList: false,
-    strike: false,
-    trailingNode: false,
-    underline: false,
-  }),
-  EditGrouping,
-];
+// Paragraphs of text and tokens, and undo history. Everything else the kit offers stays off.
+const PROMPT_KIT = StarterKit.configure({
+  blockquote: false,
+  bold: false,
+  bulletList: false,
+  code: false,
+  codeBlock: false,
+  dropcursor: false,
+  gapcursor: false,
+  hardBreak: false,
+  heading: false,
+  horizontalRule: false,
+  italic: false,
+  link: false,
+  listItem: false,
+  listKeymap: false,
+  orderedList: false,
+  strike: false,
+  trailingNode: false,
+  underline: false,
+});
+
+function promptExtensions(host: TokenHost) {
+  return [
+    PROMPT_KIT,
+    EditGrouping,
+    TokenNode.configure({ host }),
+    TokenBehavior.configure({ host }),
+  ];
+}
 
 function readPaste(clipboard: DataTransfer | null): PromptPaste {
   return {
@@ -113,6 +121,12 @@ type KeyPress = Pick<PromptKeyEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" |
 
 const NO_MODIFIERS = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
 
+/** The prompt text of the last document read, kept until the document changes. */
+interface TextCache {
+  doc: Node;
+  text: string;
+}
+
 interface PendingEnter {
   press: KeyPress;
   /** The editor already applied this press as the browser's line break. */
@@ -135,6 +149,7 @@ export class PromptSession {
   /** What the caller knows: the text and selection it was last told or asked for. */
   private reported: PromptSnapshot;
   private appliedResetKey: string;
+  private appliedDocumentKey: string;
   private attributes: Record<string, string>;
   private attributesKey: string;
   private renderedLines: number | null = null;
@@ -145,17 +160,34 @@ export class PromptSession {
   private focusOnAttach = false;
   /** The last Enter key press, kept for when the engine replays it after the browser's own edit. */
   private pendingEnter: PendingEnter | null = null;
-  private textCache: { doc: Node; text: string } | null = null;
+  private textCache: TextCache | null = null;
+  /** What the token extensions asked to run once the composition that just ended is applied. */
+  private settlement: ((view: EditorView) => void) | null = null;
+  /** True while a settlement runs: its documents are not reported, only the one it leaves. */
+  private settling = false;
+  private readonly tokenHost: TokenHost;
 
   constructor(props: PromptEditorProps) {
     this.props = props;
     this.appliedResetKey = props.resetKey;
+    this.appliedDocumentKey = props.documentKey;
     this.reported = { text: props.initialText, selection: endOf(props.initialText) };
     this.attributes = editorAttributes(props);
     this.attributesKey = JSON.stringify(this.attributes);
+    const tokenHost: TokenHost = {
+      tokenizer: () => this.props.tokenize,
+      renderToken: () => this.props.renderToken,
+      textOf: (doc) => this.textOf(doc),
+      isComposing: () => this.view?.composing ?? false,
+      afterComposition: (settle) => {
+        this.settlement = settle;
+      },
+    };
+    this.tokenHost = tokenHost;
+    const initialText = normalizeLineBreaks(props.initialText);
     this.editorOptions = {
-      extensions: PROMPT_EXTENSIONS,
-      content: promptDocumentJSON(props.initialText),
+      extensions: promptExtensions(tokenHost),
+      content: promptDocumentJSON(initialText, this.tokensOf(initialText)),
       enableInputRules: false,
       enablePasteRules: false,
       editorProps: {
@@ -251,6 +283,8 @@ export class PromptSession {
     const { view } = editor;
     editor.on("transaction", this.handleTransaction);
     this.runHeld(view);
+    // The tokenizer may have changed while the editor was detached.
+    this.readTokens(view);
     // A screen shown again puts the caret back where the caller last saw it. Focusing reports the
     // engine's selection, so the caret is restored first.
     this.dispatchProgrammatic(
@@ -287,14 +321,32 @@ export class PromptSession {
       this.attributesKey = attributesKey;
       view.setProps({});
     }
+    if (props.resetKey !== this.appliedResetKey || props.documentKey !== this.appliedDocumentKey) {
+      this.appliedResetKey = props.resetKey;
+      this.appliedDocumentKey = props.documentKey;
+      this.loadWhenReady(this.props.initialText);
+    }
+    // After a reload, so a new listener hears the count of the text it was passed with.
     if (props.onRenderedLinesChange !== previous.onRenderedLinesChange) {
       this.renderedLines = null;
       this.measureLines();
     }
-    if (props.resetKey !== this.appliedResetKey) {
-      this.appliedResetKey = props.resetKey;
-      this.loadWhenReady(this.props.initialText);
-    }
+    if (props.tokenize !== previous.tokenize) this.readTokens(view);
+  }
+
+  private tokensOf(text: string): readonly PromptToken[] {
+    return this.props.tokenize?.(text) ?? [];
+  }
+
+  /**
+   * Reads the tokens again, as when the tokenizer changes or a composition ends. Pills come and go
+   * without an undo step of their own: undo still takes back the edit that last changed the text.
+   */
+  private readTokens(view: EditorView): void {
+    if (view.composing) return;
+    const transaction = retokenize(this.tokenHost, view.state);
+    if (!transaction) return;
+    view.dispatch(transaction.setMeta("addToHistory", false));
   }
 
   private textOf(doc: Node): string {
@@ -310,6 +362,7 @@ export class PromptSession {
     const view = this.view;
     if (!view) return;
     if (transaction.docChanged) this.measureLines();
+    if (this.settling) return;
     if (transaction.getMeta(PROGRAMMATIC_META)) {
       this.reported = this.snapshot(view.state);
       return;
@@ -331,11 +384,26 @@ export class PromptSession {
   private finishComposition = () => {
     const view = this.view;
     if (!view || view.composing) return;
+    this.settleComposition(view);
     // The caller already holds the text of a held replacement, so the composed text it replaces
     // is never reported.
     if (!this.held.some((work) => work.replacesText)) this.report(view);
     this.runHeld(view);
+    this.readTokens(view);
   };
+
+  /** Runs what the token extensions asked to settle, reporting only the document it leaves. */
+  private settleComposition(view: EditorView): void {
+    const settle = this.settlement;
+    this.settlement = null;
+    if (!settle) return;
+    this.settling = true;
+    try {
+      settle(view);
+    } finally {
+      this.settling = false;
+    }
+  }
 
   private takeFocus(view: EditorView): void {
     view.focus();
@@ -389,13 +457,11 @@ export class PromptSession {
     const transaction = state.tr;
     const text = normalizeLineBreaks(rawText);
     const selection = normalizeSelection(rawText, rawSelection);
-    const change = findTextChange(this.textOf(state.doc), text);
+    const current = this.textOf(state.doc);
+    const change = findTextChange(current, text);
     if (change) {
-      transaction.replace(
-        positionOf(state.doc, change.start),
-        positionOf(state.doc, change.end),
-        promptSlice(state.schema, change.insert),
-      );
+      const { from, to, insert } = documentChange({ doc: state.doc, text: current, change });
+      transaction.replace(from, to, promptSlice(state.schema, insert));
       if (undoable) {
         markEdit(transaction, "replacing");
       } else {
@@ -409,7 +475,8 @@ export class PromptSession {
   /** Shows `text` as a fresh document with no undo history. */
   private load(view: EditorView, text: string): void {
     const { state } = view;
-    const doc = promptDocument(state.schema, text);
+    const loaded = normalizeLineBreaks(text);
+    const doc = promptDocument(state.schema, loaded, this.tokensOf(loaded));
     view.updateState(
       EditorState.create({ doc, plugins: state.plugins, selection: TextSelection.atEnd(doc) }),
     );

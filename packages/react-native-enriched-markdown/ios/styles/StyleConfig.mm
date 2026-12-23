@@ -5,8 +5,7 @@
 #import <React/RCTFont.h>
 #import <React/RCTUtils.h>
 
-static const NSInteger kENRMCodeBlockSyntaxColorCount =
-    static_cast<NSInteger>(Markdown::HighlightTokenType::Embedded) + 1;
+static const NSInteger kENRMCodeBlockSyntaxColorCount = static_cast<NSInteger>(Markdown::kHighlightTokenTypeCount);
 
 static inline NSString *normalizedFontWeight(NSString *fontWeight)
 {

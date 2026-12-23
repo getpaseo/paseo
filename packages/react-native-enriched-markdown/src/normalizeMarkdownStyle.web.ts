@@ -12,6 +12,10 @@ import {
 } from './linkVariantUtils';
 import { resolveAdmonitionColors } from './admonitionDefaults';
 import {
+  DEFAULT_SYNTAX_COLORS,
+  PUBLIC_SYNTAX_TOKEN_KEYS,
+} from './codeSyntaxDefaults';
+import {
   DEFAULT_HEADING_FONT_WEIGHT,
   HEADING_DEFAULTS,
 } from './headingDefaults';
@@ -130,22 +134,7 @@ const DEFAULT_NORMALIZED_STYLE: MarkdownStyleInternal = Object.freeze({
     borderRadius: 8,
     borderWidth: 1,
     padding: 16,
-    syntaxColors: {
-      keyword: '#FF7B72',
-      operatorColor: '#F3F4F6',
-      punctuation: '#F3F4F6',
-      string: '#A5D6FF',
-      number: '#79C0FF',
-      constant: '#79C0FF',
-      comment: '#8B949E',
-      function: '#D2A8FF',
-      type: '#FFA657',
-      variable: '#F3F4F6',
-      property: '#79C0FF',
-      tag: '#7EE787',
-      attribute: '#79C0FF',
-      embedded: '#F3F4F6',
-    },
+    syntaxColors: { ...DEFAULT_SYNTAX_COLORS },
   },
   link: {
     fontFamily: '',
@@ -332,14 +321,15 @@ export const normalizeMarkdownStyle = (
       style.blockquote?.admonitions
     ) as MarkdownStyleInternal['blockquote']['admonitions'];
 
-  // The public API exposes `operator`, but the internal token is `operatorColor`
-  // (`operator` is reserved in the generated C++ struct). Remap it after merge.
+  // Public token names that differ from the internal ones. Remap them after merge.
   const syntaxColors = (
     result.codeBlock as { syntaxColors?: Record<string, unknown> }
   ).syntaxColors;
-  if (syntaxColors && 'operator' in syntaxColors) {
-    syntaxColors.operatorColor = syntaxColors.operator;
-    delete syntaxColors.operator;
+  for (const [token, publicKey] of Object.entries(PUBLIC_SYNTAX_TOKEN_KEYS)) {
+    if (syntaxColors && publicKey && publicKey in syntaxColors) {
+      syntaxColors[token] = syntaxColors[publicKey];
+      delete syntaxColors[publicKey];
+    }
   }
 
   const finalResult = Object.freeze(result) as unknown as MarkdownStyleInternal;

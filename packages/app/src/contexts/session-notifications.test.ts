@@ -201,6 +201,7 @@ describe("session OS notification filtering", () => {
     const attentionNotified = new Map<string, number>();
     const preferences: NotificationPreferences = {
       enabled: false,
+      hidePreviews: false,
       events: {
         agentPermission: true,
         agentError: true,
@@ -325,6 +326,7 @@ describe("session OS notification filtering", () => {
     // All built-in events off + plugins on -> delivers plugin notification
     const onlyPluginsPreferences: NotificationPreferences = {
       enabled: true,
+      hidePreviews: false,
       events: {
         agentPermission: false,
         agentError: false,

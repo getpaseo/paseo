@@ -1,10 +1,12 @@
 import type {
   AccessAccountEntry,
+  AccessAccountSummary,
   AccessInvitationRequest,
   AccessInvitationSummary,
   AccessPolicy,
 } from "@getpaseo/protocol/access";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
+import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClientCore } from "@getpaseo/client/node/lean";
 import {
@@ -26,7 +28,7 @@ export interface AccessSnapshot {
 
 export interface AccessStatus {
   policy: AccessPolicy;
-  account: { id: string; label: string };
+  account: Pick<AccessAccountSummary, "id" | "service" | "label">;
 }
 
 export interface AccessPolicyChange {
@@ -37,12 +39,6 @@ export interface AccessPolicyChange {
 export interface CreatedInvitation {
   invitation: AccessInvitationSummary;
   token: string;
-}
-
-export interface DirectEndpoint {
-  /** `host:port`, with IPv6 hosts bracketed. */
-  hostPort: string;
-  useTls: boolean;
 }
 
 export interface RevokeTarget {

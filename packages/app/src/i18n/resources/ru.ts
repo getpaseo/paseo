@@ -2156,6 +2156,19 @@ export const ru: TranslationResources = {
       hostDisconnected: "Хост не подключён",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Изменить",
+      title: "Изменить профиль",
+      name: "Имя",
+      avatar: "Аватар",
+      chooseImage: "Выбрать изображение",
+      useInitials: "Использовать инициалы",
+      save: "Сохранить изменения",
+      saved: "Профиль обновлён",
+      imageTooLarge: "Изображение слишком большое",
+    },
+  },
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",
@@ -2185,8 +2198,42 @@ export const ru: TranslationResources = {
       confirmMessage: "Это устройство подключено через Tailscale и потеряет соединение с хостом.",
       confirmAction: "Выключить",
     },
+    invite: {
+      title: "Подключить или пригласить",
+      addDeviceTitle: "Добавить устройство для {{name}}",
+      shareTitle: "Пригласить: {{name}}",
+      myDevice: "Моё устройство",
+      someoneElse: "Другой человек",
+      name: "Имя",
+      role: "Роль",
+      roleHint: "Владельцы могут приглашать людей и управлять доступом",
+      openRouteWarning:
+        "Управление доступом выключено. Любой, у кого есть этот адрес, сможет подключиться как владелец, пока вы не включите управление доступом.",
+      connection: "Подключение",
+      direct: "Прямое",
+      create: "Создать приглашение",
+      creating: "Создание...",
+      done: "Готово",
+      nameRequired: "Введите имя",
+      nameTooLong: "Не более {{max}} символов",
+      relayOff: "Ретрансляция отключена на этом хосте",
+      noAddress: "У этого хоста нет адреса для передачи",
+      connectionLost: "{{connection}} больше недоступно. Выберите другое подключение.",
+      shareHint: "Отсканируйте это в Paseo или откройте ссылку",
+      shareHintNamed: "{{name}} может отсканировать это в Paseo или открыть ссылку",
+      shareHintAddress: "Отсканируйте это в Paseo или вставьте ссылку в «Добавить хост»",
+      shareHintAddressNamed:
+        "{{name}} может отсканировать это в Paseo или вставить ссылку в «Добавить хост»",
+      expiresMinutes: "Одноразовое · Истекает через {{count}} мин",
+      expiresHours: "Одноразовое · Истекает через {{count}} ч",
+      expiresDays: "Одноразовое · Истекает через {{count}} д",
+      expired: "Срок приглашения истёк",
+      createNew: "Создать новое приглашение",
+      createFailed: "Не удалось создать приглашение",
+      noLink: "Адрес хоста изменился во время создания приглашения. Повторите попытку.",
+    },
     access: {
-      title: "Доступ",
+      title: "Управление доступом",
       passwordLabel: "Пароль",
       passwordNotSetSummary: "Не задан",
       passwordNotSetHint: "Подключиться может любой, у кого есть ссылка для сопряжения",
@@ -2194,6 +2241,67 @@ export const ru: TranslationResources = {
       passwordSetHint: "Требуется для удалённых подключений",
       passwordEnvSummary: "Задан через окружение",
       passwordEnvHint: "Управляется переменной PASEO_PASSWORD на этом хосте",
+      yourAccountTitle: "Ваш аккаунт",
+      sharedTitle: "Общий доступ",
+      enableLabel: "Включить управление доступом",
+      enableHint: "Подключаться могут только приглашённые аккаунты",
+      enableHintPassword: "Подключиться могут приглашённые аккаунты и все, кто знает пароль",
+      enableEnvHint: "Управляется переменной PASEO_PASSWORD",
+      relayUpgradeLabel: "Старые ссылки через relay всё ещё подключаются без приглашения.",
+      relayUpgradeAction: "Требовать приглашение через relay",
+      relayLatchWarning:
+        "Даже если позже отключить управление доступом, для подключения через relay всё равно потребуется приглашение.",
+      roleOwner: "Владелец",
+      roleCollaborator: "Участник",
+      deviceCountNone: "Нет устройств",
+      deviceCount_one: "{{count}} устройство",
+      deviceCount_few: "{{count}} устройства",
+      deviceCount_many: "{{count}} устройств",
+      deviceCount_other: "{{count}} устройства",
+      online: "В сети",
+      revoke: "Отозвать",
+      revokeAccess: "Отозвать доступ",
+      addDevice: "Добавить устройство",
+      inviteExpiresMinutes: "Приглашение истекает через {{count}} мин",
+      inviteExpiresHours: "Приглашение истекает через {{count}} ч",
+      inviteExpiresDays: "Приглашение истекает через {{count}} д",
+      inviteeUnnamed: "Приглашённый аккаунт",
+      loading: "Загрузка доступа...",
+      loadError: "Не удалось загрузить доступ",
+      disableTitle: "Отключить управление доступом?",
+      disableMessage: "Любой в вашей сети сможет подключиться без приглашения.",
+      disableRelayNote: "Для подключения через relay приглашение по-прежнему нужно.",
+      disableConfirm: "Отключить",
+      disableRemovePasswordMessage:
+        "Любой в вашей сети сможет подключиться без приглашения, а пароль хоста будет удалён.",
+      disabling: "Отключение...",
+      otherConnectionsTitle: "Другие подключения",
+      revokeDeviceTitle: "Отозвать {{name}}?",
+      revokeDeviceMessage: "Это устройство будет отключено и потеряет доступ.",
+      revokeAccountTitle: "Отозвать доступ для {{name}}?",
+      revokeAccountMessage: "Все устройства этого аккаунта будут отключены и потеряют доступ.",
+      revokeInviteTitle: "Отозвать приглашение для {{name}}?",
+      revokeInviteMessage: "Ссылка-приглашение перестанет работать.",
+      revokePasswordNote: "Любой, кто знает пароль хоста, по-прежнему сможет подключиться.",
+      changeError: "Не удалось изменить управление доступом",
+      revokeError: "Не удалось отозвать",
+    },
+    accessImpact: {
+      enableTitle: "Включить управление доступом",
+      enableIntro:
+        "Подключаться могут только приглашённые аккаунты. Остальные смогут переподключиться по приглашению.",
+      enableConfirm: "Включить управление доступом",
+      enabling: "Включение...",
+      relayTitle: "Требовать приглашение через relay",
+      relayIntro:
+        "Для подключения через relay понадобится приглашение. Подключения по LAN и Tailscale остаются открытыми. Это действие нельзя отменить.",
+      relayConfirm: "Требовать приглашения",
+      relayConfirming: "Обновление...",
+      staysConnected: "Останутся подключены",
+      disconnects: "Будут отключены",
+      clientsLoading: "Проверяем, кто подключён...",
+      clientsUnavailable:
+        "Не удалось проверить, кто подключён. Некоторые подключения могут отключиться.",
     },
     password: {
       setTitle: "Задать пароль",
@@ -2209,10 +2317,16 @@ export const ru: TranslationResources = {
       hide: "Скрыть пароль",
       setInfo:
         "Другие удалённые устройства немедленно отключатся и потребуют этот пароль. Это устройство останется подключённым.",
+      setInfoAccessControl:
+        "С паролем управление доступом остаётся включённым. Устройства с собственным доступом остаются подключёнными. Другие удалённые подключения немедленно разрываются, и для них нужен пароль или приглашение. Это устройство останется подключённым.",
       changeInfo:
         "Другие удалённые устройства немедленно отключатся и потребуют новый пароль. Это устройство останется подключённым.",
+      changeInfoAccessControl:
+        "Устройства с собственным доступом остаются подключёнными. Другие удалённые подключения немедленно разрываются, и для них нужен новый пароль или приглашение. Это устройство останется подключённым.",
       removeWarning:
         "Любой, у кого есть ссылка для сопряжения или доступ к сети, сможет подключаться без пароля.",
+      removeWarningKeepsAccessControl:
+        "Управление доступом остаётся включённым. Новым устройствам понадобится приглашение.",
       fields: {
         current: "Текущий пароль",
         new: "Новый пароль",
@@ -2334,6 +2448,38 @@ export const ru: TranslationResources = {
       title: "Требуется сопряжение",
       description: "Повторно выполните сопряжение этого устройства с хостом для подключения.",
     },
+    inviteRequired: {
+      title: "Требуется приглашение",
+      description:
+        "Пользоваться {{hostName}} могут только приглашённые аккаунты. Попросите приглашение у владельца.",
+    },
+    accessRevoked: {
+      title: "Доступ отозван",
+      description: "Владелец закрыл вам доступ к этому хосту. Попросите у него новое приглашение.",
+    },
+    deviceRevoked: {
+      title: "Доступ устройства отозван",
+      description:
+        "У этого устройства больше нет доступа к {{hostName}}. Попросите у владельца новое приглашение.",
+    },
+    deviceNotVerified: {
+      title: "Не удалось проверить устройство",
+      description:
+        "Не удалось проверить это устройство на {{hostName}}. Попросите у владельца новое приглашение.",
+    },
+    inviteUsed: {
+      title: "Приглашение уже использовано",
+      description: "Это приглашение уже использовано или отменено. Попросите у владельца новое.",
+    },
+    inviteExpired: {
+      title: "Приглашение истекло",
+      description: "Это приглашение больше не действует. Попросите у владельца новое приглашение.",
+    },
+    invalidInvite: {
+      title: "Недействительная ссылка-приглашение",
+      description:
+        "Эту ссылку-приглашение нельзя использовать. Попросите у владельца новое приглашение.",
+    },
     refusedByHost: {
       title: "Подключение отклонено хостом {{hostName}}",
       description: "Проверьте настройки этого хоста и повторите попытку.",
@@ -2343,13 +2489,16 @@ export const ru: TranslationResources = {
       passwordRequired: "Требуется пароль",
       updateRequired: "Требуется обновление",
       pairingRequired: "Требуется сопряжение",
+      inviteRequired: "Требуется приглашение",
+      accessRevoked: "Доступ отозван",
       refused: "Отклонено",
     },
     actions: {
       enterPassword: "Ввести пароль",
-      pairLink: "Вставить ссылку сопряжения",
+      pairLink: "Вставить ссылку-приглашение",
       scanQr: "Сканировать QR-код",
       checkForUpdates: "Проверить обновления",
+      openSignIn: "Войти",
     },
     passwordSheet: {
       title: "Пароль для {{hostName}}",
@@ -2361,6 +2510,7 @@ export const ru: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "этот хост",
     hostPassword: {
       title: "Пароль для {{host}}",
       label: "Пароль хоста",
@@ -2376,6 +2526,12 @@ export const ru: TranslationResources = {
       relayLabel: "Реле",
       connect: "Подключить",
       savedHostLabel: "Сохранённый хост",
+      replaceLogin: {
+        title: "Заменить ваш вход?",
+        description:
+          "В этой ссылке есть отдельный вход на «{{label}}». Если использовать её, вход, сохранённый на этом устройстве, будет заменён, и вы можете потерять имеющийся сейчас доступ.",
+        replace: "Заменить вход",
+      },
       keyChanged: {
         title: "Идентификатор хоста изменился",
         description:
@@ -2434,6 +2590,7 @@ export const ru: TranslationResources = {
         hostRequired: "Требуется хост",
         invalidPort: "Порт должен быть в диапазоне от 1 до 65535.",
         invalidConnection: "Неверное соединение",
+        emptyInvite: "В ссылке-приглашении нет приглашения",
         failedTitle: "Соединение не удалось",
         failedToConnect: "Не удалось подключиться к {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (дополнительные сведения отсутствуют)",
@@ -2957,6 +3114,11 @@ export const ru: TranslationResources = {
         pausedDescription:
           "Все уведомления, включая уведомления от плагинов, приостановлены на этом устройстве",
       },
+      hidePreviews: {
+        label: "Скрывать предпросмотр уведомлений",
+        description: "Отправлять общие push-уведомления без текста сообщений и команд",
+        info: "Мобильные push-уведомления проходят через серверы Expo и Google или Apple без шифрования. Включите этот параметр, чтобы код, промпты, пути и данные плагинов оставались на устройстве.",
+      },
       events: {
         title: "События",
         agentPermission: {
@@ -2991,6 +3153,9 @@ export const ru: TranslationResources = {
       legacyHostTitle: "Обновите хост для настроек push-уведомлений",
       legacyHostHint:
         "Обновите подключённые хосты для синхронизации настроек push-уведомлений с этого устройства",
+      legacyHidePreviewsHostTitle: "Обновите хост для скрытия предпросмотра",
+      legacyHidePreviewsHostHint:
+        "Обновите подключённые хосты, чтобы удалять предпросмотр из push-уведомлений до отправки с вашего компьютера",
       desktop: {
         title: "Система",
       },
@@ -3468,6 +3633,7 @@ export const ru: TranslationResources = {
         moveTabRight: "Переместить вкладку вправо",
         moveTabUp: "Переместить вкладку вверх",
         moveTabDown: "Переместить вкладку вниз",
+        toggleMaximizePane: "Развернуть или восстановить панель",
         closePane: "Закрыть панель",
         newTerminal: "Новый терминал",
         searchFiles: "Поиск файлов",
@@ -3920,6 +4086,46 @@ export const ru: TranslationResources = {
       loading: "Загрузка...",
       addErrorTitle: "Не удалось добавить провайдера",
       updateErrorTitle: "Не удалось обновить провайдера",
+      instance: {
+        saveField: "Сохранить {{label}}",
+        clear: "Очистить",
+        clearField: "Очистить {{label}}",
+        secretSaved: "Сохранено",
+        notSet: "Не задано",
+        settings: "Настройки",
+        name: "Название",
+        description: "Описание",
+        optional: "Необязательно",
+        namePlaceholder: "например, Работа",
+        signInTitle: "Вход из терминала",
+        command: "команда",
+        copySignInCommand: "Копировать команду входа",
+        duplicate: "Дублировать",
+        duplicateHint: "Ещё одна копия со своими настройками и входом",
+        duplicateProvider: "Дублировать провайдера",
+        base: "Провайдер",
+        separateFolder: "Отдельная папка",
+        separateFolderHint: "Свой вход и сеансы, если провайдер это поддерживает",
+        create: "Создать",
+        advanced: "Дополнительно",
+        advancedHint: "Читается из config.json",
+        on: "Вкл.",
+        off: "Выкл.",
+        launchCommand: "Команда запуска",
+        defaultValue: "По умолчанию",
+        environment: "Переменные окружения",
+        none: "Нет",
+        removeHint: "Удаляет вместе с папкой и сохранёнными ключами",
+        removeMessage:
+          "Будут удалены провайдер, его отдельная папка и сохранённые ключи. Это нельзя отменить.",
+        copyLabel: "Создать копию",
+        secretRequiredTitle: "Требуется: {{field}}",
+        secretRequiredDescription:
+          "Чтобы завершить настройку, укажите {{field}} в настройках ниже.",
+        removeHintWithoutFolder: "Удаляется вместе с сохранёнными ключами",
+        removeMessageWithoutFolder:
+          "Провайдер и сохранённые ключи будут удалены. Это нельзя отменить.",
+      },
       actions: {
         menu: "Действия с {{name}}",
         remove: "Удалить провайдера",

@@ -9,6 +9,7 @@ import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
+  toDaemonServerInfo,
   useSessionStore,
   type Agent,
   type WorkspaceDescriptor,
@@ -992,5 +993,20 @@ describe("updateSessionServerInfo", () => {
     const updated = useSessionStore.getState().sessions["test-server"]?.serverInfo;
     expect(updated?.passwordConfigured).toBe(true);
     expect(updated?.localCredentialAuth).toBe(true);
+  });
+
+  it("keeps a session with no credential apart from a host that does not name one", () => {
+    const info = {
+      status: "server_info",
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.22.4",
+    } as const;
+
+    expect(toDaemonServerInfo({ ...info, currentCredentialId: null })).toHaveProperty(
+      "currentCredentialId",
+      null,
+    );
+    expect(toDaemonServerInfo(info)).not.toHaveProperty("currentCredentialId");
   });
 });

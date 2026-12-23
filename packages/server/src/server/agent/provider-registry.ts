@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import { normalizeAgentModelCatalog, type ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
 import type {
   AgentClient,
@@ -25,6 +26,16 @@ import {
 } from "./create-agent-mode.js";
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
+import {
+  applyInstanceRuntime,
+  createInProcessInstancePort,
+  createInstanceRuntimeClient,
+  type CreateProviderInstancePortInput,
+  type ProviderInstanceOverride,
+  type ProviderInstancePort,
+  type ProviderInstanceRuntime,
+  type ProviderInstanceStorage,
+} from "./provider-instances/index.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import type {
@@ -87,6 +98,8 @@ export interface ProviderRuntimeConfig {
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
   configurationError?: string;
+  /** The saved instance configuration; changing it relaunches the provider. */
+  instance?: ProviderInstanceOverride;
 }
 
 export interface ProviderDefinition extends AgentProviderDefinition {
@@ -107,6 +120,14 @@ export interface ProviderDefinition extends AgentProviderDefinition {
   derivedFromProviderId: string | null;
   configurationError?: string;
   supportsLaunchWrap: boolean;
+  /** Resolves how this instance launches and owns its secrets and files. */
+  instancePort?: ProviderInstancePort;
+  /**
+   * The settings a launch of this provider uses: what the user configured plus what the instance
+   * adds. Rejects when the instance cannot resolve (a missing secret), so no caller falls back to
+   * the ambient environment. Clients and usage discovery launch from the same answer.
+   */
+  launchRuntimeSettings: () => Promise<ProviderRuntimeSettings | undefined>;
   createClient: (logger: Logger) => AgentClient;
   resolveCreateConfig: (input: ResolveAgentCreateConfigInput) => ResolveAgentCreateConfigResult;
   isCreateConfigUnattended: (input: AgentCreateConfigUnattendedInput) => boolean;
@@ -138,6 +159,8 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
   requiresConfiguration?: boolean;
   iconSvg?: string;
   supportsLaunchWrap: boolean;
+  /** Present when instances of this provider are configurable (it declares instance hooks). */
+  createInstancePort?: (input: CreateProviderInstancePortInput) => ProviderInstancePort;
   createClient: (
     logger: Logger,
     runtimeSettings?: ProviderRuntimeSettings,
@@ -154,6 +177,10 @@ export interface BuildProviderRegistryOptions {
   isDev?: boolean;
   ompRuntime?: OmpRuntime;
   openCodeBridge?: OpenCodeBridge;
+  /** Instance hooks of built-in providers, by provider id. */
+  builtinInstanceHooks?: Record<string, ProviderInstanceHooks>;
+  /** Where instance directories and secrets live. Without it, instances are not configurable. */
+  instanceStorage?: ProviderInstanceStorage;
 }
 
 interface ProviderClientFactoryOptions extends Pick<
@@ -183,7 +210,10 @@ interface ResolvedProvider {
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
   configurationError?: string;
-  createBaseClient: (logger: Logger) => AgentClient;
+  instance?: ProviderInstanceOverride;
+  instancePort?: ProviderInstancePort;
+  /** `settings` are the effective launch settings: configured ones plus what the instance added. */
+  createBaseClient: (logger: Logger, settings: ProviderRuntimeSettings | undefined) => AgentClient;
   contract: ProviderContract;
 }
 
@@ -375,40 +405,65 @@ function mapModel(
   return normalizeAgentModelDefinition({ ...model, provider });
 }
 
-function resolveConfiguredModels(
+/** Turns a configured model that no catalog row describes into a full definition. */
+type ConfiguredModelResolver = (model: ProviderProfileModel) => AgentModelDefinition;
+
+function configuredModelResolver(
   provider: AgentProvider,
   client: AgentClient,
-  models: ProviderProfileModel[],
-): AgentModelDefinition[] {
-  return models.map((model) => {
+  catalogModels: readonly AgentModelDefinition[],
+): ConfiguredModelResolver {
+  return (model) => {
     const mapped = mapModel(provider, model);
-    return client.resolveConfiguredModel?.(mapped) ?? mapped;
-  });
+    const resolved = client.resolveConfiguredModel?.(mapped, catalogModels) ?? mapped;
+    return normalizeAgentModelDefinition(resolved);
+  };
+}
+
+/**
+ * The fields a configured entry changes on a model already listed: the ones the user wrote. A label
+ * equal to the ID is the placeholder "Add custom" saves, so it does not rename the model.
+ */
+function configuredOverrides(
+  provider: AgentProvider,
+  model: ProviderProfileModel,
+): Partial<AgentModelDefinition> {
+  const { label, ...overrides } = mapModel(provider, model);
+  return label === model.id ? overrides : { ...overrides, label };
 }
 
 function mergeModels(
   provider: AgentProvider,
+  client: AgentClient,
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
   runtimeModels: AgentModelDefinition[],
   options?: { profileModelsAreAdditive?: boolean },
 ): AgentModelDefinition[] {
   const baseModels = runtimeModels.map((model) => mapModel(provider, model));
+  const resolveModel = configuredModelResolver(provider, client, baseModels);
   if (profileModels.length > 0 && options?.profileModelsAreAdditive !== true) {
     return mergeModelAdditions(
       provider,
-      profileModels.map((model) => mapModel(provider, model)),
+      profileModels.map(resolveModel),
       additionalModels,
+      resolveModel,
     );
   }
 
-  return mergeModelAdditions(provider, baseModels, [...profileModels, ...additionalModels]);
+  return mergeModelAdditions(
+    provider,
+    baseModels,
+    [...profileModels, ...additionalModels],
+    resolveModel,
+  );
 }
 
 function mergeModelAdditions(
   provider: AgentProvider,
   baseModels: AgentModelDefinition[],
-  modelAdditions: Array<ProviderProfileModel | AgentModelDefinition>,
+  modelAdditions: ProviderProfileModel[],
+  resolveModel: ConfiguredModelResolver,
 ): AgentModelDefinition[] {
   if (modelAdditions.length === 0) {
     return baseModels;
@@ -418,22 +473,20 @@ function mergeModelAdditions(
   let hasAdditionalDefault = false;
 
   for (const model of modelAdditions) {
-    const additionalModel = mapModel(provider, model);
-    hasAdditionalDefault ||= additionalModel.isDefault === true;
+    hasAdditionalDefault ||= model.isDefault === true;
 
     const existingIndex = mergedModels.findIndex((candidate) => candidate.id === model.id);
     if (existingIndex === -1) {
-      mergedModels.push(additionalModel);
+      mergedModels.push(resolveModel(model));
       continue;
     }
 
-    const existingModel = mergedModels[existingIndex];
-    const explicitlyEnablesCompatibilityModel =
-      existingModel?.isSelectable === false && additionalModel.isSelectable === undefined;
+    const existingModel = mergedModels[existingIndex]!;
     mergedModels[existingIndex] = {
       ...existingModel,
-      ...additionalModel,
-      ...(explicitlyEnablesCompatibilityModel ? { isSelectable: true } : {}),
+      ...configuredOverrides(provider, model),
+      // Listing a hidden compatibility entry in configuration makes it selectable.
+      ...(existingModel.isSelectable === false ? { isSelectable: true } : {}),
     };
   }
 
@@ -517,6 +570,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
 function bindClientDirectMethods(inner: AgentClient) {
   return {
     shutdown: inner.shutdown?.bind(inner),
+    retire: inner.retire?.bind(inner),
     resolveCreateConfig: inner.resolveCreateConfig?.bind(inner),
     resolveConfiguredModel: inner.resolveConfiguredModel?.bind(inner),
     isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
@@ -602,7 +656,7 @@ function wrapClientProvider(
       );
       return {
         ...catalog,
-        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
+        models: mergeModels(provider, inner, profileModels, additionalModels, catalog.models, {
           profileModelsAreAdditive,
         }),
         modes: catalog.modes,
@@ -695,16 +749,8 @@ function createRegistryEntry(
   resolved: ResolvedProvider,
 ): ProviderDefinition {
   const modelClient = createResolvedProviderClient(logger, provider, resolved);
-  const profileModels = resolveConfiguredModels(provider, modelClient, resolved.profileModels);
-  const additionalModels = resolveConfiguredModels(
-    provider,
-    modelClient,
-    resolved.additionalModels,
-  );
+  const { profileModels, additionalModels } = resolved;
   const hasReplacementModels = profileModels.length > 0 && !resolved.profileModelsAreAdditive;
-  const replacementModels = hasReplacementModels
-    ? profileModels.map((model) => mapModel(provider, model))
-    : [];
 
   const decorateModes = (modes: AgentMode[]): AgentMode[] =>
     modes.map((mode) => {
@@ -733,19 +779,13 @@ function createRegistryEntry(
   const hasStaticModes = resolved.definition.modes.length > 0;
 
   const applyCatalogConfig = (catalog: ProviderCatalog): ProviderCatalog => {
-    if (hasReplacementModels) {
-      return {
-        ...catalog,
-        models: mergeModelAdditions(provider, replacementModels, additionalModels),
-        modes: decorateModes(hasStaticModes ? resolved.definition.modes : catalog.modes),
-      };
-    }
+    const useStaticModes = hasReplacementModels && hasStaticModes;
     return {
       ...catalog,
-      models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
+      models: mergeModels(provider, modelClient, profileModels, additionalModels, catalog.models, {
         profileModelsAreAdditive: resolved.profileModelsAreAdditive,
       }),
-      modes: decorateModes(catalog.modes),
+      modes: decorateModes(useStaticModes ? resolved.definition.modes : catalog.modes),
     };
   };
 
@@ -799,10 +839,12 @@ function createRegistryEntry(
     enabled: resolved.enabled,
     derivedFromProviderId: resolved.derivedFromProviderId,
     providerOptions: resolved.providerOptions,
+    ...(resolved.instance ? { instance: resolved.instance } : {}),
     ...(resolved.configurationError ? { configurationError: resolved.configurationError } : {}),
   };
   return {
     ...resolved.definition,
+    ...(resolved.instancePort ? { instancePort: resolved.instancePort } : {}),
     nativeSessionStoreKey: modelClient.nativeSessionStoreKey,
     catalogRefresh:
       resolved.definition.catalogRefresh ?? modelClient.catalogRefresh ?? "background",
@@ -812,6 +854,8 @@ function createRegistryEntry(
     derivedFromProviderId: resolved.derivedFromProviderId,
     ...(resolved.configurationError ? { configurationError: resolved.configurationError } : {}),
     supportsLaunchWrap: resolved.contract.supportsLaunchWrap === true,
+    launchRuntimeSettings: async () =>
+      launchSettings(resolved, await resolved.instancePort?.resolveRuntime()),
     createClient: (providerLogger: Logger) =>
       createResolvedProviderClient(providerLogger, provider, resolved),
     resolveCreateConfig: modelClient.resolveCreateConfig ?? resolveDefaultAgentCreateConfig,
@@ -832,18 +876,46 @@ function createResolvedProviderClient(
   provider: AgentProvider,
   resolved: ResolvedProvider,
 ): AgentClient {
-  const inner = resolved.createBaseClient(logger);
-  const profileModels = resolveConfiguredModels(provider, inner, resolved.profileModels);
-  const additionalModels = resolveConfiguredModels(provider, inner, resolved.additionalModels);
+  // What configuration declares per ID, by the same rules that build the catalog.
+  const declare: ConfiguredModelResolver = (model) => mapModel(provider, model);
+  const configuredModels = normalizeAgentModelCatalog(
+    mergeModelAdditions(
+      provider,
+      resolved.profileModels.map(declare),
+      resolved.additionalModels,
+      declare,
+    ),
+  );
+  const createBaseClient = (settings: ProviderRuntimeSettings | undefined): AgentClient => {
+    const client = resolved.createBaseClient(logger, settings);
+    client.declareConfiguredModels?.(configuredModels);
+    return client;
+  };
+  const inner = resolved.instancePort
+    ? createInstanceRuntimeClient({
+        port: resolved.instancePort,
+        createClient: (runtime) => createBaseClient(launchSettings(resolved, runtime)),
+      })
+    : createBaseClient(resolved.runtimeSettings);
   return wrapClientProvider(
     provider,
     inner,
-    profileModels,
-    additionalModels,
+    resolved.profileModels,
+    resolved.additionalModels,
     resolved.profileModelsAreAdditive,
     resolved.providerOptions,
     resolved.contract.supportsLaunchWrap === true,
   );
+}
+
+/** What a launch uses: the configured settings, plus the instance's contribution once resolved. */
+function launchSettings(
+  resolved: ResolvedProvider,
+  runtime: ProviderInstanceRuntime | undefined,
+): ProviderRuntimeSettings | undefined {
+  return runtime
+    ? applyInstanceRuntime(resolved.runtimeSettings, runtime)
+    : resolved.runtimeSettings;
 }
 
 function createConfigurationErrorClient(
@@ -880,7 +952,12 @@ function createConfigurationErrorClient(
 function registerBuiltinProviders(
   options: Pick<
     BuildProviderRegistryOptions,
-    "workspaceGitService" | "managedProcesses" | "ompRuntime" | "openCodeBridge" | "isDev"
+    | "workspaceGitService"
+    | "managedProcesses"
+    | "ompRuntime"
+    | "openCodeBridge"
+    | "isDev"
+    | "builtinInstanceHooks"
   >,
 ): Map<string, RegisteredProviderDefinition> {
   const registered = new Map<string, RegisteredProviderDefinition>();
@@ -893,9 +970,13 @@ function registerBuiltinProviders(
     if (!factory) {
       throw new Error(`No provider client factory registered for '${definition.id}'`);
     }
+    const hooks = options.builtinInstanceHooks?.[definition.id];
     registered.set(definition.id, {
       ...definition,
       supportsLaunchWrap: PROVIDER_CONTRACTS[definition.id]?.supportsLaunchWrap === true,
+      ...(hooks
+        ? { createInstancePort: (input) => createInProcessInstancePort({ ...input, hooks }) }
+        : {}),
       createClient: (logger, runtimeSettings, providerInstance) =>
         factory(logger, runtimeSettings, {
           workspaceGitService: options.workspaceGitService,
@@ -915,6 +996,7 @@ function pickAgentProviderDefinition(
 ): ResolvedProviderDefinition {
   const {
     createClient: _createClient,
+    createInstancePort: _createInstancePort,
     supportsLaunchWrap: _supportsLaunchWrap,
     requiresConfiguration: _requiresConfiguration,
     ...providerDefinition
@@ -922,10 +1004,42 @@ function pickAgentProviderDefinition(
   return providerDefinition;
 }
 
+/**
+ * The port for one configured instance. A provider that declares instance hooks always has one;
+ * any other gets one only when the user configured an instance, so its files and secrets can be
+ * cleaned up when the instance is deleted. An instance whose base provider is not registered (its
+ * plugin is offline) always has one: the base may hold secrets for it, and deleting the instance
+ * must still remove them.
+ */
+function resolveInstance(input: {
+  id: string;
+  baseProvider: string;
+  base: RegisteredProviderDefinition | undefined;
+  override: ProviderOverride | undefined;
+  storage: ProviderInstanceStorage | undefined;
+}): { instance: ProviderInstanceOverride; instancePort: ProviderInstancePort } | undefined {
+  const { id, baseProvider, base, override, storage } = input;
+  const configured = override?.instanceDir === true || override?.instanceSettings !== undefined;
+  if (!storage || (base && !base.createInstancePort && !configured)) return undefined;
+  const instance: ProviderInstanceOverride = {
+    ...(override?.instanceDir ? { instanceDir: true } : {}),
+    ...(override?.instanceSettings ? { instanceSettings: override.instanceSettings } : {}),
+    ...(override?.env ? { env: override.env } : {}),
+  };
+  const portInput = { id, baseProvider, override: instance, storage };
+  return {
+    instance,
+    instancePort: base?.createInstancePort
+      ? base.createInstancePort(portInput)
+      : createInProcessInstancePort(portInput),
+  };
+}
+
 function resolveRegisteredProvider(input: {
   definition: RegisteredProviderDefinition;
   runtimeSettings?: ProviderRuntimeSettings;
   override?: ProviderOverride;
+  instanceStorage?: ProviderInstanceStorage;
 }): ResolvedProvider {
   const { definition, override } = input;
   const resolvedDefinition = applyOverrideToDefinition(
@@ -948,8 +1062,15 @@ function resolveRegisteredProvider(input: {
     enabled: override?.enabled ?? definition.enabledByDefault ?? true,
     derivedFromProviderId: null,
     providerOptions: configuredProviderOptions(override),
-    createBaseClient: (logger) =>
-      definition.createClient(logger, runtimeSettings, instanceIdentity),
+    ...resolveInstance({
+      id: definition.id,
+      baseProvider: definition.id,
+      base: definition,
+      override,
+      storage: input.instanceStorage,
+    }),
+    createBaseClient: (logger, settings) =>
+      definition.createClient(logger, settings, instanceIdentity),
     contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
   };
 }
@@ -986,6 +1107,7 @@ function addDerivedProviders(
   registeredBases: ReadonlyMap<string, RegisteredProviderDefinition>,
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
+  instanceStorage: ProviderInstanceStorage | undefined,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
     if (resolvedProviders.has(providerId) || BUILTIN_PROVIDER_IDS.includes(providerId)) {
@@ -1056,6 +1178,13 @@ function addDerivedProviders(
         derivedFromProviderId: null,
         providerOptions: configuredProviderOptions(override),
         configurationError: errorMessage,
+        ...resolveInstance({
+          id: providerId,
+          baseProvider: baseProviderId,
+          base: undefined,
+          override,
+          storage: instanceStorage,
+        }),
         createBaseClient: () => createConfigurationErrorClient(providerId, errorMessage),
         contract: NO_LAUNCH_WRAP_CONTRACT,
       });
@@ -1090,11 +1219,57 @@ function addDerivedProviders(
       enabled: override.enabled !== false,
       derivedFromProviderId: baseProviderId,
       providerOptions,
-      createBaseClient: (logger) =>
-        baseRegistered.createClient(logger, mergedRuntimeSettings, instanceIdentity),
+      ...resolveInstance({
+        id: providerId,
+        baseProvider: baseProviderId,
+        base: baseRegistered,
+        override,
+        storage: instanceStorage,
+      }),
+      createBaseClient: (logger, settings) =>
+        baseRegistered.createClient(logger, settings, instanceIdentity),
       contract: baseResolved.contract,
     });
   }
+}
+
+function registerPluginProviders(input: {
+  logger: Logger;
+  registeredBases: Map<string, RegisteredProviderDefinition>;
+  pluginProviders: Record<string, RegisteredProviderDefinition>;
+  providerOverrides: Record<string, ProviderOverride>;
+}): void {
+  const { logger, registeredBases, pluginProviders, providerOverrides } = input;
+  for (const [provider, definition] of Object.entries(pluginProviders)) {
+    if (registeredBases.has(provider)) {
+      throw new Error(`Plugin provider '${provider}' conflicts with a built-in provider`);
+    }
+    const override = providerOverrides[provider];
+    if (definition.requiresConfiguration && !override) continue;
+
+    if (override?.extends) {
+      logger.warn({ provider }, "Plugin provider shadowed by configured provider");
+      continue;
+    }
+    registeredBases.set(provider, definition);
+  }
+}
+
+/**
+ * The definition after an edit to presentation only. Nothing that launches changed, so the
+ * clients already running keep the port and client factory they were built from: a rebuilt port
+ * would take the instance over from the one those clients resolve through.
+ */
+export function applyPresentationEdit(
+  before: ProviderDefinition,
+  after: ProviderDefinition,
+): ProviderDefinition {
+  return {
+    ...after,
+    ...(before.instancePort ? { instancePort: before.instancePort } : {}),
+    launchRuntimeSettings: before.launchRuntimeSettings,
+    createClient: before.createClient,
+  };
 }
 
 export function buildProviderRegistry(
@@ -1109,21 +1284,15 @@ export function buildProviderRegistry(
     ompRuntime: options?.ompRuntime,
     openCodeBridge: options?.openCodeBridge,
     isDev: options?.isDev === true,
+    builtinInstanceHooks: options?.builtinInstanceHooks,
   });
 
-  for (const [provider, definition] of Object.entries(options?.pluginProviders ?? {})) {
-    if (registeredBases.has(provider)) {
-      throw new Error(`Plugin provider '${provider}' conflicts with a built-in provider`);
-    }
-    const override = providerOverrides[provider];
-    if (definition.requiresConfiguration && !override) continue;
-
-    if (override?.extends) {
-      logger.warn({ provider }, "Plugin provider shadowed by configured provider");
-      continue;
-    }
-    registeredBases.set(provider, definition);
-  }
+  registerPluginProviders({
+    logger,
+    registeredBases,
+    pluginProviders: options?.pluginProviders ?? {},
+    providerOverrides,
+  });
 
   const resolvedProviders = new Map<string, ResolvedProvider>();
   for (const [provider, definition] of registeredBases) {
@@ -1133,11 +1302,17 @@ export function buildProviderRegistry(
         definition,
         override: providerOverrides[provider],
         runtimeSettings: runtimeSettings?.[provider],
+        instanceStorage: options?.instanceStorage,
       }),
     );
   }
 
-  addDerivedProviders(registeredBases, resolvedProviders, providerOverrides);
+  addDerivedProviders(
+    registeredBases,
+    resolvedProviders,
+    providerOverrides,
+    options?.instanceStorage,
+  );
 
   return Object.fromEntries(
     [...resolvedProviders.entries()].map(([provider, resolved]) => [
