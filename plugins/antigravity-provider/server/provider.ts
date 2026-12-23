@@ -1,3 +1,4 @@
+import { parseTurnError } from "./turn-error.js";
 import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
 import {
@@ -21,17 +22,6 @@ const legacySession = z.object({
 const systemPromptCapability = z.object({
   antigravity: z.object({ systemPrompt: z.object({ append: z.literal(true) }) }),
 });
-
-// agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
-// ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19 for executor errors and on agy 1.6.2
-// for framed status errors such as "⚠ NOT_FOUND (code 404): ..."). A trailing frame after prose
-// requires both leading and trailing newlines; otherwise the frame only counts when it is the
-// whole message, and status errors always require the ⚠ frame so mid-reply quotes, closed code
-// blocks, and plain explanations stay replies.
-const trailingExecutorError =
-  /\r?\n⚠\ufe0f?[ \t]+((?:agent executor error|failed to construct executor|[A-Z][A-Z0-9_]+ \(code \d{3}\)): [^\r\n]+)\r?\n$/;
-const standaloneExecutorError =
-  /^(?:(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)|(?:\r?\n)?⚠\ufe0f?[ \t]*([A-Z][A-Z0-9_]+ \(code \d{3}\): [^\r\n]+))(?:\r?\n)?$/;
 
 // agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const builtInCommands = new Set([
@@ -77,10 +67,7 @@ const antigravity: AcpTransformer = {
   toolCallTimeline: mapToolCallTimeline,
   turnEnd({ stopReason, lastAssistantMessage }) {
     if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
-    const match =
-      trailingExecutorError.exec(lastAssistantMessage) ??
-      standaloneExecutorError.exec(lastAssistantMessage);
-    const message = match?.[1] ?? match?.[2];
+    const message = parseTurnError(lastAssistantMessage);
     return message ? { state: "failed", error: { message } } : null;
   },
   sessionOpen({ persistence, systemPrompt, agentMetadata }) {

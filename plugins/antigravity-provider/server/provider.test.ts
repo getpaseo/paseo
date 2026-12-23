@@ -1707,71 +1707,12 @@ it.each([
     expected: { state: "canceled" },
   },
   {
-    scenario:
-      "a legacy standalone agent executor error separated by a newline after the warning icon",
-    chunks: ["⚠\nagent executor error: bad"],
-    stopReason: "end_turn",
-    expected: { state: "failed", error: { message: "agent executor error: bad" } },
-  },
-  {
-    scenario:
-      "a legacy standalone failed-to-construct executor error separated by a non-breaking space",
-    chunks: ["⚠\u00a0failed to construct executor: bad"],
-    stopReason: "end_turn",
-    expected: { state: "failed", error: { message: "failed to construct executor: bad" } },
-  },
-  {
-    scenario: "a standalone framed status error without trailing newline",
-    chunks: ["⚠ NOT_FOUND (code 404): Requested entity was not found."],
+    scenario: "a standalone framed status error wrapped in newlines",
+    chunks: ["\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
     stopReason: "end_turn",
     expected: {
       state: "failed",
       error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
-    },
-  },
-  {
-    scenario: "a standalone framed status error with leading newline and no trailing newline",
-    chunks: ["\n⚠ NOT_FOUND (code 404): Requested entity was not found."],
-    stopReason: "end_turn",
-    expected: {
-      state: "failed",
-      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
-    },
-  },
-  {
-    scenario: "a standalone framed status error with trailing newline",
-    chunks: ["⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
-    stopReason: "end_turn",
-    expected: {
-      state: "failed",
-      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
-    },
-  },
-  {
-    scenario: "a standalone framed status error with emoji variation selector and CRLF",
-    chunks: ["⚠\ufe0f NOT_FOUND (code 404): Requested entity was not found.\r\n"],
-    stopReason: "end_turn",
-    expected: {
-      state: "failed",
-      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
-    },
-  },
-  {
-    scenario: "a standalone RESOURCE_EXHAUSTED framed status error",
-    chunks: ["⚠ RESOURCE_EXHAUSTED (code 429): Quota exceeded for model.\n"],
-    stopReason: "end_turn",
-    expected: {
-      state: "failed",
-      error: { message: "RESOURCE_EXHAUSTED (code 429): Quota exceeded for model." },
-    },
-  },
-  {
-    scenario: "a standalone INTERNAL framed status error",
-    chunks: ["⚠ INTERNAL (code 500): Internal error encountered."],
-    stopReason: "end_turn",
-    expected: {
-      state: "failed",
-      error: { message: "INTERNAL (code 500): Internal error encountered." },
     },
   },
   {
@@ -1782,46 +1723,6 @@ it.each([
       state: "failed",
       error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
     },
-  },
-  {
-    scenario: "a trailing framed status error with emoji variation selector and CRLF",
-    chunks: [
-      "Checking files.",
-      "\r\n⚠\ufe0f NOT_FOUND (code 404): Requested entity was not found.\r\n",
-    ],
-    stopReason: "end_turn",
-    expected: {
-      state: "failed",
-      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
-    },
-  },
-  {
-    scenario: "a trailing framed status error after prose without a terminal newline",
-    chunks: ["Checking files.\n⚠ NOT_FOUND (code 404): Requested entity was not found."],
-    stopReason: "end_turn",
-    expected: { state: "completed" },
-  },
-  {
-    scenario: "a framed status error inside a closed markdown code fence",
-    chunks: [
-      "Here is the error:\n```\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n```",
-    ],
-    stopReason: "end_turn",
-    expected: { state: "completed" },
-  },
-  {
-    scenario: "a quoted framed status error in the middle of a reply",
-    chunks: [
-      "I investigated:\n⚠ NOT_FOUND (code 404): Requested entity was not found.\nRoot cause is fixed.",
-    ],
-    stopReason: "end_turn",
-    expected: { state: "completed" },
-  },
-  {
-    scenario: "an unprefixed plain-text status error without the warning frame",
-    chunks: ["NOT_FOUND (code 404): here is why the endpoint returned 404."],
-    stopReason: "end_turn",
-    expected: { state: "completed" },
   },
 ])("settles a prompt with $scenario", async ({ chunks, stopReason, expected }) => {
   const { directory, launch } = await launchAgent(`
