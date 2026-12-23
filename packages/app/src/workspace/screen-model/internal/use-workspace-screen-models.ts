@@ -12,7 +12,7 @@ import { createWorkspaceHostPort } from "./production-host";
 
 /**
  * Owns the deck's per-workspace screen models, wiring each model's `onUserAction` to relinquish
- * an opening workspace switch cover only while that workspace is the active selection.
+ * an opening workspace switch only while that workspace is the active selection.
  */
 export function useWorkspaceScreenModels(
   activeSelection: WorkspaceRef | null,

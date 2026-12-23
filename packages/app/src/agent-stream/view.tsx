@@ -87,7 +87,6 @@ import type { LiveTurnInfo } from "./turn-collapse/model";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
-import { getInitialEndPinMode } from "./native-end-pin";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
 import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
@@ -249,13 +248,7 @@ export interface AgentStreamViewHandle {
   prepareForViewportChange(): void;
 }
 
-/**
- * True when the active stream viewport synchronously pins cached history to the end before Frame 1
- * paints, so the host pane can render cached history visible on Commit 1 without a loading cover.
- */
-export function hasSynchronousInitialStreamPlacement(): boolean {
-  return !isWeb && getInitialEndPinMode() === "synchronous";
-}
+export { getInitialEndPinMode, type InitialEndPinMode } from "./native-end-pin";
 
 export interface AgentStreamViewProps {
   agentId: string;
@@ -271,7 +264,6 @@ export interface AgentStreamViewProps {
   isAuthoritativeHistoryReady?: boolean;
   isInitialHistoryLoading?: boolean;
   revealInitialHistory?: boolean;
-  suppressInitialHide?: boolean;
   /** When supplied, the host pane owns the full-pane initial-fill loading overlay. */
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   /** Tail space required by a transparent overlay rendered at the bottom edge. */
@@ -440,7 +432,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       isAuthoritativeHistoryReady = true,
       isInitialHistoryLoading,
       revealInitialHistory,
-      suppressInitialHide,
       onInitialHistoryVisibilityChange,
       bottomOverlayTailClearance = 0,
       bottomOverlayControlClearance,
@@ -1318,7 +1309,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     isAuthoritativeHistoryReady,
                     isInitialHistoryLoading,
                     revealInitialHistory,
-                    suppressInitialHide,
                     onInitialHistoryVisibilityChange,
                     onNearBottomChange: nearBottom.set,
                     onReadingPositionChange: handleReadingPositionChange,
@@ -1459,7 +1449,6 @@ const STREAM_VIEW_SHALLOW_PROPS = [
   "isAuthoritativeHistoryReady",
   "isInitialHistoryLoading",
   "revealInitialHistory",
-  "suppressInitialHide",
   "onInitialHistoryVisibilityChange",
   "bottomOverlayTailClearance",
   "bottomOverlayControlClearance",

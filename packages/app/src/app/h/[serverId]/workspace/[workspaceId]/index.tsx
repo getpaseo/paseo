@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { WorkspaceSwitchDeck } from "@/mobile-panels/switch-cover";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
 import { ShellLayoutFreezeBoundary } from "@/shell-layout/provider";
@@ -132,7 +132,7 @@ function WorkspaceDeck({
 
   return (
     <RenderProfile id="WorkspaceDeck">
-      <View style={styles.deck}>
+      <WorkspaceSwitchDeck workspaceKey={activeSelectionKey ?? ""}>
         {renderedEntries.map(({ selection: workspace, active }) => {
           const slotKey = slots.deckSlotKey(workspace);
           return (
@@ -146,7 +146,7 @@ function WorkspaceDeck({
             />
           );
         })}
-      </View>
+      </WorkspaceSwitchDeck>
     </RenderProfile>
   );
 }
@@ -198,9 +198,3 @@ function WorkspaceDeckEntry({
     </RetainedPanel>
   );
 }
-
-const styles = StyleSheet.create({
-  deck: {
-    flex: 1,
-  },
-});

@@ -340,7 +340,6 @@ describe("NativeStreamViewport", () => {
     rows: StreamItem[];
     isInitialHistoryLoading?: boolean;
     revealInitialHistory: boolean;
-    suppressInitialHide: boolean;
     probe?: ReactNode;
     liveAuxiliary?: ReactNode;
     bottomOverlayInset?: number;
@@ -364,7 +363,6 @@ describe("NativeStreamViewport", () => {
             isAuthoritativeHistoryReady: !options.isInitialHistoryLoading,
             isInitialHistoryLoading: options.isInitialHistoryLoading,
             revealInitialHistory: options.revealInitialHistory,
-            suppressInitialHide: options.suppressInitialHide,
             onNearBottomChange: () => {},
             onNearHistoryStart: loadNoHistory,
             isLoadingOlderHistory: false,
@@ -382,40 +380,33 @@ describe("NativeStreamViewport", () => {
     );
   }
 
-  it.each([
-    { suppressInitialHide: false, opacityAtFirstRow: 0 },
-    { suppressInitialHide: true, opacityAtFirstRow: 1 },
-  ])(
-    "draws history at opacity $opacityAtFirstRow before the list is ready when suppressInitialHide is $suppressInitialHide",
-    async ({ suppressInitialHide, opacityAtFirstRow }) => {
-      const strategy = createNativeStreamStrategy();
-      const viewportRef = createRef<StreamViewportHandle | null>();
-      const firstRowOpacities: number[] = [];
-      // Read in the mutation that adds the first row, which is before the list can report ready.
-      const observer = new MutationObserver(() => {
-        const row = host.querySelector('[data-testid^="native-row-"]');
-        if (!row || firstRowOpacities.length > 0) return;
-        firstRowOpacities.push(effectiveOpacity(row));
-      });
-      observer.observe(host, { childList: true, subtree: true });
+  it("hides the first row until placement without a native end pin", async () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const firstRowOpacities: number[] = [];
+    // Read in the mutation that adds the first row, which is before the list can report ready.
+    const observer = new MutationObserver(() => {
+      const row = host.querySelector('[data-testid^="native-row-"]');
+      if (!row || firstRowOpacities.length > 0) return;
+      firstRowOpacities.push(effectiveOpacity(row));
+    });
+    observer.observe(host, { childList: true, subtree: true });
 
-      await act(async () => {
-        root.render(
-          renderShortHistoryViewport({
-            strategy,
-            viewportRef,
-            agentId: "agent-1",
-            rows: makeRows(ROW_COUNT),
-            revealInitialHistory: true,
-            suppressInitialHide,
-          }),
-        );
-      });
+    await act(async () => {
+      root.render(
+        renderShortHistoryViewport({
+          strategy,
+          viewportRef,
+          agentId: "agent-1",
+          rows: makeRows(ROW_COUNT),
+          revealInitialHistory: true,
+        }),
+      );
+    });
 
-      await expect.poll(() => firstRowOpacities).toEqual([opacityAtFirstRow]);
-      observer.disconnect();
-    },
-  );
+    await expect.poll(() => firstRowOpacities).toEqual([0]);
+    observer.disconnect();
+  });
 
   it.each([
     { turn: "idle", footerHeight: 0, liveAuxiliary: null },
@@ -439,7 +430,6 @@ describe("NativeStreamViewport", () => {
             agentId: "agent-1",
             rows: makeRows(ROW_COUNT),
             revealInitialHistory: true,
-            suppressInitialHide: true,
             bottomOverlayInset: OVERLAY_INSET,
             liveAuxiliary,
           }),
@@ -458,7 +448,7 @@ describe("NativeStreamViewport", () => {
     },
   );
 
-  it("draws cold-fetched history at opacity 1 in the same commit revealInitialHistory turns true", async () => {
+  it("reveals the scroller on fetch and the rows after placement without a native pin", async () => {
     const strategy = createNativeStreamStrategy();
     const viewportRef = createRef<StreamViewportHandle | null>();
     const layoutOpacities: number[] = [];
@@ -481,7 +471,6 @@ describe("NativeStreamViewport", () => {
           rows: [],
           isInitialHistoryLoading: true,
           revealInitialHistory: false,
-          suppressInitialHide: false,
           probe: <LayoutOpacityProbe active={false} />,
         }),
       );
@@ -500,7 +489,6 @@ describe("NativeStreamViewport", () => {
           rows: makeRows(ROW_COUNT),
           isInitialHistoryLoading: false,
           revealInitialHistory: true,
-          suppressInitialHide: true,
           probe: <LayoutOpacityProbe active />,
         }),
       );
@@ -511,7 +499,7 @@ describe("NativeStreamViewport", () => {
     await expect.poll(countRenderedRows).toBeGreaterThan(0);
     const firstRow = host.querySelector('[data-testid^="native-row-"]');
     expect(firstRow).not.toBeNull();
-    expect(effectiveOpacity(firstRow!)).toBe(1);
+    await expect.poll(() => effectiveOpacity(firstRow!)).toBe(1);
   });
 
   it("commits nothing while a reader scrolls between the thresholds", async () => {

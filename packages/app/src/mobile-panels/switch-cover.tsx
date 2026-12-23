@@ -22,6 +22,7 @@ import Animated, {
 import { runOnUISync } from "react-native-worklets";
 import { NavigationContainerRefContext } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
+import { useKeyedObject } from "@/hooks/use-keyed-state";
 import { LoadingState } from "@/components/ui/loading-state";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -88,32 +89,28 @@ function prepareHistory(destination: ActiveWorkspaceSelection) {
   return () => sync?.replaceVisibleAgentIds(owner, []);
 }
 
-/** Runs on the UI thread, so a busy JS thread neither delays the cover nor its spinner. */
-function applySwitchPresentation(
-  covering: SharedValue<boolean>,
-  spinnerOpacity: SharedValue<number>,
-  nextCovering: boolean,
-): void {
+// Zero cancels a press that may never commit. A successful switch never writes an off value.
+function applyEpoch(epoch: SharedValue<number>, spinnerOpacity: SharedValue<number>, id: number) {
   "worklet";
-  covering.value = nextCovering;
-  // The delay is not motion, so reduced-motion settings must not skip it.
-  spinnerOpacity.value = nextCovering
-    ? withDelay(
-        SWITCH_SPINNER_DELAY_MS,
-        withTiming(1, { duration: 0, reduceMotion: ReduceMotion.Never }),
-        ReduceMotion.Never,
-      )
-    : 0;
+  epoch.value = id;
+  spinnerOpacity.value = id === 0 ? 1 : 0;
+  if (id !== 0) {
+    spinnerOpacity.value = withDelay(
+      SWITCH_SPINNER_DELAY_MS,
+      withTiming(1, { duration: 0, reduceMotion: ReduceMotion.Never }),
+      ReduceMotion.Never,
+    );
+  }
 }
 
 interface SwitchControllerRuntime {
   controller: WorkspaceSwitchController;
-  covering: SharedValue<boolean>;
+  epoch: SharedValue<number>;
   spinnerOpacity: SharedValue<number>;
 }
 
 function createRuntime(
-  covering: SharedValue<boolean>,
+  epoch: SharedValue<number>,
   spinnerOpacity: SharedValue<number>,
   overrides?: {
     prepare?: (destination: ActiveWorkspaceSelection) => () => void;
@@ -121,12 +118,12 @@ function createRuntime(
   },
 ): SwitchControllerRuntime {
   const controller = createWorkspaceSwitch({
-    present(next) {
+    setEpoch(id) {
       if (isWeb) {
-        applySwitchPresentation(covering, spinnerOpacity, next.covering);
+        applyEpoch(epoch, spinnerOpacity, id);
         return;
       }
-      runOnUISync(applySwitchPresentation, covering, spinnerOpacity, next.covering);
+      runOnUISync(applyEpoch, epoch, spinnerOpacity, id);
     },
     prepare: overrides?.prepare ?? prepareHistory,
     navigate:
@@ -134,7 +131,7 @@ function createRuntime(
       (({ serverId, workspaceId }) => navigateToWorkspace({ serverId, workspaceId })),
     afterPaint: afterPaintScheduler,
   });
-  return { controller, covering, spinnerOpacity };
+  return { controller, epoch, spinnerOpacity };
 }
 
 const SwitchContext = createContext<SwitchControllerRuntime | null>(null);
@@ -158,9 +155,9 @@ export function WorkspaceSwitchProvider({
   /** Set false in isolated harnesses that mount outside a NavigationContainer. */
   bindNavigation?: boolean;
 }) {
-  const covering = useSharedValue(false);
-  const spinnerOpacity = useSharedValue(0);
-  const [runtime] = useState(() => createRuntime(covering, spinnerOpacity, overrides));
+  const epoch = useSharedValue(0);
+  const spinnerOpacity = useSharedValue(1);
+  const [runtime] = useState(() => createRuntime(epoch, spinnerOpacity, overrides));
   const { controller } = runtime;
   const settled = useContext(SettledPanelContext);
 
@@ -257,7 +254,7 @@ export function useWorkspaceSwitchControllerForTest(): WorkspaceSwitchController
 }
 
 /**
- * Returns a stable callback that relinquishes an active workspace switch cover for `workspace`
+ * Returns a stable callback that relinquishes an active workspace switch for `workspace`
  * when the user acts directly inside it. Never subscribes to switch state.
  */
 export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => void {
@@ -441,93 +438,111 @@ export function useSwitchDestinationReport(
   }, [destination, content]);
 }
 
-export function WorkspaceSwitchDeck({ children }: { children: ReactNode }) {
+export function WorkspaceSwitchDeck({
+  workspaceKey,
+  children,
+}: {
+  workspaceKey: string;
+  children: ReactNode;
+}) {
   const runtime = useContext(SwitchContext);
-  if (!runtime) {
-    return <View style={rnStyles.deck}>{children}</View>;
-  }
-  return <SwitchDeck runtime={runtime}>{children}</SwitchDeck>;
+  if (!runtime) return <View style={rnStyles.deck}>{children}</View>;
+  return (
+    <SwitchDeck runtime={runtime} workspaceKey={workspaceKey}>
+      {children}
+    </SwitchDeck>
+  );
 }
 
 function SwitchDeck({
-  runtime: { covering, spinnerOpacity },
+  runtime: { controller, epoch },
+  workspaceKey,
   children,
 }: {
   runtime: SwitchControllerRuntime;
+  workspaceKey: string;
   children: ReactNode;
 }) {
+  // The slot and its children survive a rebind. Only the outgoing mask must disappear
+  // in the transaction that installs the destination, even if JS is blocked afterwards.
+  // Read inside the initializer. React Compiler caches an eager controller.getEpoch() across keys.
+  const mountedEpoch = useKeyedObject(workspaceKey, controller.getEpoch);
   const deckProps = useAnimatedProps(
     () => ({
-      pointerEvents: covering.value ? ("none" as const) : ("auto" as const),
-      accessibilityElementsHidden: covering.value,
-      importantForAccessibility: covering.value
-        ? ("no-hide-descendants" as const)
-        : ("auto" as const),
+      accessibilityElementsHidden: epoch.value > mountedEpoch,
+      importantForAccessibility:
+        epoch.value > mountedEpoch ? ("no-hide-descendants" as const) : ("auto" as const),
     }),
-    null,
-    undefined,
+    [epoch, mountedEpoch],
   );
-  const maskStyle = useAnimatedStyle(
-    () => ({
-      opacity: covering.value ? 1 : 0,
-      pointerEvents: covering.value ? ("auto" as const) : ("none" as const),
-    }),
-    [covering],
-  );
-  const maskProps = useAnimatedProps(
-    () => ({
-      accessibilityViewIsModal: covering.value,
-      accessibilityElementsHidden: !covering.value,
-      importantForAccessibility: covering.value
-        ? ("auto" as const)
-        : ("no-hide-descendants" as const),
-    }),
-    null,
-    undefined,
-  );
-  const indicatorStyle = useAnimatedStyle(
-    () => ({
-      opacity: spinnerOpacity.value,
-    }),
-    [spinnerOpacity],
-  );
-  const indicatorProps = useAnimatedProps(
-    () => ({
-      accessibilityElementsHidden: !spinnerOpacity.value,
-      importantForAccessibility: spinnerOpacity.value
-        ? ("auto" as const)
-        : ("no-hide-descendants" as const),
-    }),
-    null,
-    undefined,
-  );
-  // Keep Animated.View hosts on plain RN styles; Unistyles-generated styles on
-  // Reanimated nodes can crash when both mutate the same Fabric node on theme change.
-  // Keep the centered indicator mounted at a fixed parent/index with constant props so
-  // Android's ProgressBarContainerView never recreates its inner ProgressBar mid-wait.
   return (
     <View style={rnStyles.deck} collapsable={false}>
       <Animated.View style={rnStyles.deck} animatedProps={deckProps} collapsable={false}>
         {children}
       </Animated.View>
-      <Animated.View
-        testID="workspace-switch-mask"
-        animatedProps={maskProps}
-        style={[rnStyles.overlay, maskStyle]}
-        collapsable={false}
-      >
-        <View style={styles.maskSurface} />
-      </Animated.View>
-      <Animated.View
-        testID="workspace-switch-indicator-host"
-        pointerEvents="none"
-        animatedProps={indicatorProps}
-        style={[rnStyles.overlay, indicatorStyle]}
-        collapsable={false}
-      >
-        <LoadingState testID="workspace-switch-indicator" />
-      </Animated.View>
+      <SwitchMask key={workspaceKey} epoch={epoch} mountedEpoch={mountedEpoch} />
     </View>
+  );
+}
+
+function SwitchMask({ epoch, mountedEpoch }: { epoch: SharedValue<number>; mountedEpoch: number }) {
+  const maskStyle = useAnimatedStyle(
+    () => ({
+      opacity: epoch.value > mountedEpoch ? 1 : 0,
+      pointerEvents: epoch.value > mountedEpoch ? ("auto" as const) : ("none" as const),
+    }),
+    [epoch, mountedEpoch],
+  );
+  // Unistyles and Reanimated must not mutate the same Fabric node on theme change.
+  return (
+    <Animated.View
+      testID="workspace-switch-mask"
+      style={[rnStyles.overlay, maskStyle]}
+      collapsable={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <View style={styles.maskSurface} />
+    </Animated.View>
+  );
+}
+
+/** All loading branches share the press clock, even if the host wait outlives the switch. */
+export function WorkspaceLoadingState(props: React.ComponentProps<typeof LoadingState>) {
+  const runtime = useContext(SwitchContext);
+  if (!runtime) return <LoadingState {...props} />;
+  return (
+    <DelayedLoadingState opacity={runtime.spinnerOpacity}>
+      <LoadingState {...props} />
+    </DelayedLoadingState>
+  );
+}
+
+function DelayedLoadingState({
+  opacity,
+  children,
+}: {
+  opacity: SharedValue<number>;
+  children: ReactNode;
+}) {
+  const style = useAnimatedStyle(() => ({ opacity: opacity.value }), [opacity]);
+  const accessibility = useAnimatedProps(
+    () => ({
+      accessibilityElementsHidden: !opacity.value,
+      importantForAccessibility: opacity.value
+        ? ("auto" as const)
+        : ("no-hide-descendants" as const),
+    }),
+    [opacity],
+  );
+  return (
+    <Animated.View
+      testID="workspace-switch-indicator-host"
+      style={[rnStyles.deck, style]}
+      animatedProps={accessibility}
+    >
+      {children}
+    </Animated.View>
   );
 }
 

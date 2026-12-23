@@ -27,7 +27,7 @@ function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstC
 }
 
 /**
- * Tells an opening workspace switch cover once the screen has a size. It covers the gate and is
+ * Tells an opening workspace switch once the screen has a size. It covers the gate and is
  * keyed by workspace, so a screen rebound to another workspace is measured again.
  */
 function SwitchLaidOutProbe({

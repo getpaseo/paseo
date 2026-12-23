@@ -200,9 +200,10 @@ definition, no longer eligible to begin.
 - Retention order and render order are separate concerns. LRU metadata may change on every switch;
   keyed retained roots must keep a stable sibling order. Moving large retained roots triggered Fabric
   Differ failures (`addViewAt` / `removeViewAt` view reuse) on Android.
-- A workspace switch holds a cover until the destination has laid out. Mount-time work that nothing
-  on screen needs waits until the revealed frame has painted, because work started on the tick that
-  lifts the cover delays that frame: `AfterWorkspaceSwitch` for views, and for host reads
+- The outgoing workspace owns the mask. A sidebar press advances the epoch on the UI thread.
+  Key only the mask by workspace so the destination replaces it in the same commit and the
+  deck slot survives. Waiting for layout to lift it would cost another trip through JS.
+  Layout and local placement still gate deferred work. Use `AfterWorkspaceSwitch` for views and
   `useRunAfterWorkspaceSwitch` (from an effect) or `useWaitForWorkspaceSwitch` (from an async read),
   all in `mobile-panels/switch-cover.tsx`. None re-renders the caller when a switch starts. Check what the revealed frame reads before holding a request: the header title waits on the
   first checkout status, so only its refresh can wait.

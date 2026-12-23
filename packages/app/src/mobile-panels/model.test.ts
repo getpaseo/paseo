@@ -1,8 +1,4 @@
-import {
-  createWorkspaceSwitch,
-  createWorkspaceSwitchCommand,
-  type SwitchPresentation,
-} from "./workspace-switch";
+import { createWorkspaceSwitch, createWorkspaceSwitchCommand } from "./workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { describe, expect, it } from "vitest";
 import type { MobilePanelView } from "@/stores/panel-store";
@@ -924,14 +920,10 @@ describe("mobile panel slide start", () => {
 describe("mobile workspace switch", () => {
   function scenario() {
     const events: string[] = [];
-    const presentations: SwitchPresentation[] = [];
     let shouldThrowPrepare = false;
     let shouldThrowNavigate = false;
     const controller = createWorkspaceSwitch({
-      present: (state) => {
-        presentations.push({ ...state });
-        events.push(`present covering=${state.covering}`);
-      },
+      setEpoch: (id) => events.push(`epoch ${id}`),
       prepare: ({ serverId, workspaceId }) => {
         events.push(`prepare ${serverId}:${workspaceId}`);
         if (shouldThrowPrepare) throw new Error("prepare boom");
@@ -948,7 +940,6 @@ describe("mobile workspace switch", () => {
     return {
       controller,
       events,
-      presentations,
       begin,
       failPrepare: () => {
         shouldThrowPrepare = true;
@@ -959,7 +950,7 @@ describe("mobile workspace switch", () => {
     };
   }
 
-  it("closes, prepares, opens immediately at t=0, and lifts once layout joins content", () => {
+  it("closes, prepares, opens immediately at t=0, and finishes once layout joins content", () => {
     const { controller, events, begin } = scenario();
     const seenDestinations: Array<string | null> = [];
     const unsub = controller.subscribe(() => {
@@ -970,11 +961,12 @@ describe("mobile workspace switch", () => {
     const secondId = begin("bravo");
     expect(secondId).toBeGreaterThan(firstId);
     expect(events).toEqual([
-      "present covering=true",
+      "epoch 1",
       "close",
       "prepare local:alpha",
       "open local:alpha",
       "release local:alpha",
+      "epoch 2",
       "close",
       "prepare local:bravo",
       "open local:bravo",
@@ -993,48 +985,42 @@ describe("mobile workspace switch", () => {
     expect(controller.getOpeningDestination("local", "bravo")).toBe(bravoDest);
 
     bravoDest!.present({ kind: "waiting", reason: "local" });
-    expect(controller.getPresentation()).toEqual({ covering: true });
 
-    // Root layout releases the history lease once but keeps the whole screen covered.
+    // Root layout releases the history lease once but keeps deferred work waiting.
     bravoDest!.laidOut();
     bravoDest!.laidOut();
-    expect(controller.getPresentation()).toEqual({ covering: true });
     expect(events.filter((e) => e === "release local:bravo")).toHaveLength(1);
 
-    // Content this device can draw lifts the cover in one step and ends the switch.
+    // Content this device can draw ends the switch.
     bravoDest!.present({ kind: "fallthrough", view: "chat" });
-    expect(events.at(-1)).toBe("present covering=false");
+    expect(events.filter((e) => e.startsWith("epoch"))).toEqual(["epoch 1", "epoch 2"]);
     expect(controller.getSnapshot()).toBeNull();
     expect(controller.getOpeningDestination("local", "bravo")).toBeNull();
     expect(seenDestinations.at(-1)).toBeNull();
     unsub();
   });
 
-  it("holds the cover for content that arrives before layout and lifts it on layout", () => {
+  it("waits for layout when content arrives first", () => {
     const { controller, begin } = scenario();
     begin("draft-ws");
     const dest = controller.getOpeningDestination("local", "draft-ws")!;
 
     dest.present({ kind: "fallthrough", view: "draft" });
     expect(controller.getSnapshot()).not.toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: true });
 
     dest.laidOut();
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
   });
 
   it.each(["chat", "empty", "draft", "other", "error", "recovery", "host-wait"] as const)(
-    "lifts the cover when a laid out destination falls through to %s",
+    "finishes when a laid out destination falls through to %s",
     (view) => {
       const { controller, begin } = scenario();
       begin(`ws-${view}`);
       const dest = controller.getOpeningDestination("local", `ws-${view}`)!;
       dest.laidOut();
-      expect(controller.getPresentation()).toEqual({ covering: true });
       dest.present({ kind: "fallthrough", view });
       expect(controller.getSnapshot()).toBeNull();
-      expect(controller.getPresentation()).toEqual({ covering: false });
     },
   );
 
@@ -1055,7 +1041,6 @@ describe("mobile workspace switch", () => {
     alphaDest1.laidOut();
     alphaDest1.present({ kind: "fallthrough", view: "chat" });
     expect(controller.getSnapshot()?.id).toBe(id3);
-    expect(controller.getPresentation()).toEqual({ covering: true });
 
     alphaDest2.laidOut();
     alphaDest2.present({ kind: "fallthrough", view: "chat" });
@@ -1066,10 +1051,8 @@ describe("mobile workspace switch", () => {
     const { begin, controller } = scenario();
     begin("bravo");
     controller.getOpeningDestination("local", "bravo")!.laidOut();
-    expect(controller.getPresentation()).toEqual({ covering: true });
     controller.select({ target: "file-explorer", revision: 8 });
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
   });
 
   it("ignores agent selection updates while keeping the opening wait active", () => {
@@ -1080,13 +1063,12 @@ describe("mobile workspace switch", () => {
       serverId: "local",
       workspaceId: "bravo",
     });
-    expect(controller.getPresentation()).toEqual({ covering: true });
   });
 
   it("cancels on external direct navigation without invalidating its own navigation", () => {
     const events: string[] = [];
     const controller = createWorkspaceSwitch({
-      present: (state) => events.push(`present ${state.covering}`),
+      setEpoch: (id) => events.push(`epoch ${id}`),
       prepare: ({ workspaceId }) => {
         events.push(`prepare ${workspaceId}`);
         return () => events.push(`release ${workspaceId}`);
@@ -1110,7 +1092,6 @@ describe("mobile workspace switch", () => {
     // External direct navigation during opening cancels cleanly.
     controller.beforeExternalNavigation();
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
   });
 
   it("clears the cover and history demand on rejected navigation or throw", () => {
@@ -1118,19 +1099,18 @@ describe("mobile workspace switch", () => {
     begin("alpha");
     controller.routeAction(true);
     expect(controller.getSnapshot()).toBeNull();
-    expect(controller.getPresentation()).toEqual({ covering: false });
 
     const prepFail = scenario();
     prepFail.failPrepare();
     expect(() => prepFail.begin("alpha")).toThrow("prepare boom");
     expect(prepFail.controller.getSnapshot()).toBeNull();
-    expect(prepFail.controller.getPresentation()).toEqual({ covering: false });
+    expect(prepFail.events.at(-1)).toBe("epoch 0");
 
     const navFail = scenario();
     navFail.failNavigate();
     expect(() => navFail.begin("alpha")).toThrow("navigate boom");
     expect(navFail.controller.getSnapshot()).toBeNull();
-    expect(navFail.controller.getPresentation()).toEqual({ covering: false });
+    expect(navFail.events.at(-1)).toBe("epoch 0");
     expect(navFail.events.filter((e) => e === "release local:alpha")).toHaveLength(1);
   });
 
@@ -1147,7 +1127,7 @@ describe("mobile workspace switch", () => {
     };
     const existing = new Set(["host-a:ws-1", "host-a:ws-2", "host-b:ws-1"]);
     const controller = createWorkspaceSwitch({
-      present: (p) => events.push(`present ${p.covering}`),
+      setEpoch: (id) => events.push(`epoch ${id}`),
       prepare: ({ serverId, workspaceId }) => {
         events.push(`prepare ${serverId}:${workspaceId}`);
         return () => events.push(`release ${serverId}:${workspaceId}`);
@@ -1192,7 +1172,7 @@ describe("mobile workspace switch", () => {
     command.openWorkspace({ serverId: "host-b", workspaceId: "ws-1" });
     expect(events).toEqual([
       "dismiss-kb",
-      "present true",
+      "epoch 1",
       "close r=4",
       "prepare host-b:ws-1",
       "navigate host-b:ws-1",
@@ -1234,7 +1214,7 @@ function activityScenario() {
   const activity: boolean[] = [];
   const afterPaint = createManualAfterPaintScheduler();
   const controller = createWorkspaceSwitch({
-    present() {},
+    setEpoch() {},
     prepare() {
       if (throwOnPrepare) throw new Error("prepare failed");
       return () => {};
@@ -1283,12 +1263,11 @@ it("notifies activity subscribers without flickering when replacing an active sw
   expect(activity).toEqual([true, false, true, false]);
 });
 
-it("lifts the cover at once and reports idle only after the revealed frame paints", () => {
+it("reports idle only after the revealed frame paints", () => {
   const { controller, activity, afterPaint, begin, reveal } = activityScenario();
   begin("ws-a");
 
   reveal("ws-a");
-  expect(controller.getPresentation()).toEqual({ covering: false });
   expect(controller.getSnapshot()).toBeNull();
   expect(controller.isActive()).toBe(true);
   expect(activity).toEqual([true]);

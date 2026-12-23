@@ -9,7 +9,6 @@ import { StyleSheet } from "react-native-unistyles";
 import { useArchivedWorkspace } from "@/archived-workspaces";
 import { ArchivedGlyph } from "@/components/archived-mark";
 import { Button } from "@/components/ui/button";
-import { LoadingState } from "@/components/ui/loading-state";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isWeb } from "@/constants/platform";
@@ -18,6 +17,7 @@ import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
 import { formatConnectionStatus } from "@/utils/daemons";
 import { useNativeSplashHold } from "@/native-splash";
 import {
+  WorkspaceLoadingState,
   loadingSwitchContent,
   useSwitchDestination,
   useSwitchDestinationReport,
@@ -128,10 +128,10 @@ export function WorkspaceLoading({ waitingFor }: { waitingFor: WorkspaceLoadingS
     loadingSwitchContent(waitingFor === "cache" ? "cache" : "host"),
   );
   if (waitingFor === "cache") {
-    return <LoadingState testID="workspace-loading" />;
+    return <WorkspaceLoadingState testID="workspace-loading" />;
   }
   return (
-    <LoadingState
+    <WorkspaceLoadingState
       testID="workspace-loading"
       accessibilityLabel={
         waitingFor === "connection" ? t("workspace.route.connecting") : t("workspace.route.loading")

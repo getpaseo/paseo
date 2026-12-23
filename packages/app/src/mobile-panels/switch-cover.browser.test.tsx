@@ -27,6 +27,7 @@ import {
 import { MobilePanelsProvider, useSettledMobilePanel } from "@/mobile-panels/provider";
 import {
   SWITCH_SPINNER_DELAY_MS,
+  WorkspaceLoadingState,
   useWorkspaceSwitchControllerForTest,
   useWorkspaceSwitchDestination,
   WorkspaceSwitchDeck,
@@ -122,9 +123,12 @@ function WorkspaceScreen({
   }, [destination, workspaceId]);
 
   return (
-    <View testID={`workspace-screen-${workspaceId}`}>
-      <Text>{`${serverId}:${workspaceId}`}</Text>
-    </View>
+    <WorkspaceSwitchDeck workspaceKey={workspaceId}>
+      <View testID={`workspace-screen-${workspaceId}`}>
+        <Text>{`${serverId}:${workspaceId}`}</Text>
+        <WorkspaceLoadingState />
+      </View>
+    </WorkspaceSwitchDeck>
   );
 }
 
@@ -184,17 +188,16 @@ function HarnessNavigator({
       <MobilePanelsProvider>
         <WorkspaceSwitchProvider overrides={overrides}>
           <SwitchProbe closeSidebar={closeSidebar} backPressSource={backPressSource} />
-          <WorkspaceSwitchDeck>
-            <RootStack.Navigator initialRouteName="h/[serverId]">
-              <RootStack.Screen
-                name="h/[serverId]"
-                component={HostRoute}
-                initialParams={INITIAL_HOST_PARAMS}
-              />
-              <RootStack.Screen name="settings/[section]" component={SettingsRoute} />
-              <RootStack.Screen name="new" component={NewWorkspaceRoute} />
-            </RootStack.Navigator>
-          </WorkspaceSwitchDeck>
+
+          <RootStack.Navigator initialRouteName="h/[serverId]">
+            <RootStack.Screen
+              name="h/[serverId]"
+              component={HostRoute}
+              initialParams={INITIAL_HOST_PARAMS}
+            />
+            <RootStack.Screen name="settings/[section]" component={SettingsRoute} />
+            <RootStack.Screen name="new" component={NewWorkspaceRoute} />
+          </RootStack.Navigator>
         </WorkspaceSwitchProvider>
       </MobilePanelsProvider>
     </NavigationContainer>
@@ -224,6 +227,7 @@ function dispatchWorkspaceRoute(
 function createHarnessOverrides(
   openedDestinations: ActiveWorkspaceSelection[],
   releasedLeases: string[],
+  delayNavigation = false,
 ) {
   return {
     prepare: (dest: ActiveWorkspaceSelection) => () => {
@@ -231,6 +235,7 @@ function createHarnessOverrides(
     },
     navigate(dest: ActiveWorkspaceSelection) {
       openedDestinations.push(dest);
+      if (delayNavigation) return;
       // Production navigateToWorkspace() dispatches synchronous REPLACE_PARAMS on our registered
       // NavigationContainer ref (via PR #14316).
       navigateToWorkspace({ serverId: dest.serverId, workspaceId: dest.workspaceId });
@@ -289,6 +294,7 @@ function openingDestination(runtime: HarnessRuntime, workspaceId: string) {
 }
 
 async function mountSwitchNavigationHarness(options?: {
+  delayNavigation?: boolean;
   autoLayoutWorkspace?: string | null;
   backPressSource?: BackPressSource;
 }) {
@@ -316,7 +322,11 @@ async function mountSwitchNavigationHarness(options?: {
       <HarnessProviders queryClient={queryClient}>
         <HarnessNavigator
           navRef={navRef}
-          overrides={createHarnessOverrides(openedDestinations, releasedLeases)}
+          overrides={createHarnessOverrides(
+            openedDestinations,
+            releasedLeases,
+            options?.delayNavigation,
+          )}
           closeSidebar={closeSidebar}
           backPressSource={options?.backPressSource}
         />
@@ -385,6 +395,33 @@ async function advanceFrames(ms: number): Promise<void> {
 }
 
 describe("t=0 compact mobile workspace switch cover", () => {
+  it("covers the outgoing workspace until a drawer catch cancels an uncommitted switch", async () => {
+    const h = await mountSwitchNavigationHarness({ delayNavigation: true });
+    const outgoing = h.maskHost();
+    act(() => {
+      h.openWorkspace("ws-2");
+    });
+    await expect.poll(() => opacityOf(outgoing)).toBe("1");
+    act(() => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => opacityOf(outgoing)).toBe("0");
+    expect(h.maskHost()).toBe(outgoing);
+    expect(h.getController().isActive()).toBe(false);
+  });
+
+  it("reveals C even when two presses share a commit and B never lays out", async () => {
+    const h = await mountSwitchNavigationHarness();
+    act(() => {
+      h.openWorkspace("ws-2");
+      h.openWorkspace("ws-3");
+    });
+    expect(h.openedDestinations.map((d) => d.workspaceId)).toEqual(["ws-2", "ws-3"]);
+    expect(getFocusedWorkspaceSelection()?.workspaceId).toBe("ws-3");
+    expect(opacityOf(h.maskHost())).toBe("0");
+    expect(h.releasedLeases).toEqual([SERVER_ID + ":ws-2"]);
+  });
+
   it("closes the sidebar and commits the destination workspace immediately at t=0", async () => {
     const h = await mountSwitchNavigationHarness();
 
@@ -406,8 +443,7 @@ describe("t=0 compact mobile workspace switch cover", () => {
       workspaceId: "ws-2",
     });
 
-    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("1");
-    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
+    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
   });
 
   it.each([
@@ -436,28 +472,26 @@ describe("t=0 compact mobile workspace switch cover", () => {
       expectedFocused: null,
     },
   ])(
-    "cancels the switch cover when external navigation moves to $label before laidOut()",
+    "cancels the switch when external navigation moves to $label before laidOut()",
     async ({ dispatch, expectedFocused }) => {
       const h = await mountSwitchNavigationHarness();
 
       act(() => {
         h.openWorkspace("ws-2");
       });
-      await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("1");
-      await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
+      await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
 
       act(() => {
         dispatch(h.navRef as ReturnType<typeof createNavigationContainerRef>);
       });
 
       await expect.poll(() => h.getController().getSnapshot()).toBeNull();
-      await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
-      await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("0");
+      expect(h.maskHost() ? opacityOf(h.maskHost()) : "0").toBe("0");
       expect(getFocusedWorkspaceSelection()).toEqual(expectedFocused);
     },
   );
 
-  it("covers at once and arms the spinner only after the delay", async () => {
+  it("reveals immediately and arms the panel spinner only after the press delay", async () => {
     const h = await mountSwitchNavigationHarness();
     freezeAnimationClock();
 
@@ -466,50 +500,46 @@ describe("t=0 compact mobile workspace switch cover", () => {
     });
 
     await advanceFrames(SWITCH_SPINNER_DELAY_MS - 1);
-    expect(opacityOf(h.maskHost())).toBe("1");
     expect(opacityOf(h.indicatorHost())).toBe("0");
+    expect(opacityOf(h.maskHost())).toBe("0");
 
     await advanceFrames(3 * FRAME_MS);
     expect(opacityOf(h.indicatorHost())).toBe("1");
   });
 
-  it("never arms the spinner when the destination is ready before the delay", async () => {
+  it("keeps the delay when a host wait ends the switch before the spinner appears", async () => {
     const h = await mountSwitchNavigationHarness();
     freezeAnimationClock();
-
     act(() => {
       h.openWorkspace("ws-2");
     });
-    await advanceFrames(SWITCH_SPINNER_DELAY_MS / 2);
     act(() => {
       h.laidOut("ws-2");
-      h.present("ws-2", { kind: "fallthrough", view: "chat" });
+      h.present("ws-2", { kind: "fallthrough", view: "host-wait" });
     });
-
-    await advanceFrames(SWITCH_SPINNER_DELAY_MS);
-    expect(opacityOf(h.maskHost())).toBe("0");
+    await advanceFrames(SWITCH_SPINNER_DELAY_MS - 1);
     expect(opacityOf(h.indicatorHost())).toBe("0");
+    await advanceFrames(3 * FRAME_MS);
+    expect(opacityOf(h.indicatorHost())).toBe("1");
   });
 
-  it("keeps the whole screen covered at layout and lifts it in one step with the content", async () => {
+  it("reveals the destination before local content is ready", async () => {
     const h = await mountSwitchNavigationHarness({ autoLayoutWorkspace: "ws-2" });
 
     act(() => {
       h.openWorkspace("ws-2");
     });
-    await expect.poll(() => opacityOf(h.indicatorHost())).toBe("1");
-    expect(opacityOf(h.maskHost())).toBe("1");
+    expect(opacityOf(h.maskHost())).toBe("0");
 
     act(() => {
       h.present("ws-2", { kind: "fallthrough", view: "host-wait" });
     });
 
     await expect.poll(() => opacityOf(h.maskHost())).toBe("0");
-    expect(opacityOf(h.indicatorHost())).toBe("0");
     expect(h.getController().getSnapshot()).toBeNull();
   });
 
-  it("clears closingWorkspaceSidebar through MobilePanelsProvider arrival while local placement keeps the cover up", async () => {
+  it("clears closingWorkspaceSidebar through MobilePanelsProvider arrival while local placement keeps the switch active", async () => {
     const h = await mountSwitchNavigationHarness({ autoLayoutWorkspace: "ws-2" });
 
     act(() => {
@@ -518,8 +548,7 @@ describe("t=0 compact mobile workspace switch cover", () => {
 
     const closingRevision = usePanelStore.getState().mobilePanel.revision;
     expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
-    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
-    expect(getComputedStyle(h.maskHost()).opacity).toBe("1");
+    expect(getComputedStyle(h.maskHost()).opacity).toBe("0");
 
     // Wait for MobilePanelsProvider's real drawer slide to arrive and clear closingWorkspaceSidebar.
     await expect
@@ -528,21 +557,19 @@ describe("t=0 compact mobile workspace switch cover", () => {
     await expect.poll(() => h.getSettledPanel().target).toBe("agent");
     expect(selectPresentedMobilePanel(usePanelStore.getState())).toBe("agent");
     expect(h.getController().getSnapshot()).not.toBeNull();
-    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
   });
 
-  it("consumes Back throughout the entire close slide without cancelling the cover or popping the stack", async () => {
+  it("consumes Back throughout the entire close slide without cancelling the switch or popping the stack", async () => {
     const backSource = createFakeBackPressSource();
     const h = await mountSwitchNavigationHarness({ backPressSource: backSource });
 
-    // 1. While covered: Back is consumed without ripping off the cover
+    // 1. Back is consumed without cancelling the switch
     //    or releasing the prepareHistory lease while the drawer slides shut onto ws-2.
     act(() => {
       h.openWorkspace("ws-2");
     });
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-2" });
     expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
-    expect(h.getController().getPresentation()).toEqual({ covering: true });
 
     let consumed = false;
     act(() => {
@@ -550,13 +577,11 @@ describe("t=0 compact mobile workspace switch cover", () => {
     });
     expect(consumed).toBe(true);
     expect(h.closeSidebar).not.toHaveBeenCalled();
-    expect(h.getController().getPresentation()).toEqual({ covering: true });
     expect(h.releasedLeases).toEqual([]);
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-2" });
-    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("1");
-    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("1");
+    await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
 
-    // 2. Wait for drawer close to settle, reopen sidebar, open ws-3, lift the cover, and press Back
+    // 2. Wait for drawer close to settle, reopen sidebar, open ws-3, finish the switch, and press Back
     //    synchronously after commit (uncovered while closingWorkspaceSidebar === true).
     await expect
       .poll(() => usePanelStore.getState().mobilePanel.closingWorkspaceSidebar, { timeout: 2000 })
@@ -575,7 +600,6 @@ describe("t=0 compact mobile workspace switch cover", () => {
       h.present("ws-3", { kind: "fallthrough", view: "chat" });
     });
     expect(usePanelStore.getState().mobilePanel.closingWorkspaceSidebar).toBe(true);
-    expect(h.getController().getPresentation()).toEqual({ covering: false });
 
     consumed = false;
     act(() => {
@@ -585,7 +609,6 @@ describe("t=0 compact mobile workspace switch cover", () => {
     expect(h.closeSidebar).not.toHaveBeenCalled();
     expect(getFocusedWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "ws-3" });
     await expect.poll(() => getComputedStyle(h.maskHost()).opacity).toBe("0");
-    await expect.poll(() => getComputedStyle(h.indicatorHost()).opacity).toBe("0");
 
     // 3. Wait for drawer close to settle, then reopen normally: Back closes the sidebar.
     await expect

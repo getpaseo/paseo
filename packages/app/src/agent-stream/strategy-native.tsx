@@ -193,7 +193,6 @@ function NativeStreamViewport(
     isAuthoritativeHistoryReady,
     isInitialHistoryLoading,
     revealInitialHistory,
-    suppressInitialHide,
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onNearHistoryStart,
@@ -847,8 +846,7 @@ function NativeStreamViewport(
     };
     bottomAnchorController.handleContentSizeChange();
     evaluateHistoryStart();
-    // Report readiness immediately when the list finishes placing rows so compact switches lift
-    // their cover without waiting on extra layout-effect commits.
+    // Report readiness immediately when the list finishes placing rows so deferred work can start without waiting on extra layout-effect commits.
     if (
       isNativeHistoryVisible(
         true,
@@ -972,7 +970,7 @@ function NativeStreamViewport(
         alignItemsAtEnd
         initialScrollAtEnd
         estimatedListSize={estimatedListSize}
-        suppressInitialHide={suppressInitialHide}
+        suppressInitialHide={usesInitialEndPin}
         estimatedItemSize={ESTIMATED_NATIVE_STREAM_ITEM_SIZE}
         drawDistance={drawDistance}
         getEstimatedItemSize={getEstimatedItemSize}

@@ -135,12 +135,17 @@ export default defineConfig({
       name: "compile-react-components",
       enforce: "pre",
       transform(source, id) {
-        // Exercise compiler-sensitive labels, overlay lifetime and timeline row revisions in the same
+        // Exercise compiler-sensitive labels, overlay lifetime, switch masks and timeline rows in the same
         // form as Expo.
         const usageComponent = id.includes("/src/usage/") && id.endsWith(".tsx");
         const overlayLayer = id.endsWith("/src/lib/overlay-root.ts");
         const streamRow = id.endsWith("/src/agent-stream/stream-row.tsx");
-        if ((!usageComponent && !overlayLayer && !streamRow) || id.includes(".test.")) return;
+        const switchMask = id.endsWith("/src/mobile-panels/switch-cover.tsx");
+        if (
+          (!usageComponent && !overlayLayer && !streamRow && !switchMask) ||
+          id.includes(".test.")
+        )
+          return;
         const result = transformSync(source, {
           filename: id,
           babelrc: false,

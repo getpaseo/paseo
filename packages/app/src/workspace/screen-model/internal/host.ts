@@ -127,7 +127,7 @@ export interface WorkspaceHostPort {
   revealTab(workspaceKey: string, tabId: string): string | null;
   /** Guarded tab/pane close and reopen operations. */
   tabs: WorkspaceTabCloseHost;
-  /** Called on user-initiated commands to relinquish an in-flight workspace switch cover. */
+  /** Called on user-initiated commands to relinquish an in-flight workspace switch. */
   onUserAction(): void;
   /** Schedules a callback on the next animation frame and returns a cancellation function. */
   scheduleNextFrame(callback: () => void): () => void;

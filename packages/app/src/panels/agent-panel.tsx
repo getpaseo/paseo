@@ -1,6 +1,7 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
 import {
+  WorkspaceLoadingState,
   loadingSwitchContent,
   SWITCH_ERROR_CONTENT,
   useSwitchDestination,
@@ -9,7 +10,6 @@ import {
 } from "@/mobile-panels/switch-cover";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { LoadingState } from "@/components/ui/loading-state";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
@@ -32,7 +32,7 @@ import { useAgentStreamTail } from "@/agent-stream/use-agent-stream-tail";
 import { useMountedAgentTimeline } from "@/timeline/use-mounted-agent-timeline";
 import {
   AgentStreamView,
-  hasSynchronousInitialStreamPlacement,
+  getInitialEndPinMode,
   type AgentStreamViewHandle,
 } from "@/agent-stream/view";
 import { CHAT_COLUMN_RAIL_DATASET, ChatColumnRailSurface } from "@/chat-rail";
@@ -268,13 +268,13 @@ const SWITCH_CHAT_CONTENT: FirstContent = { kind: "fallthrough", view: "chat" };
 
 function resolveReadyChatSwitchContent(input: {
   showHistorySyncOverlay: boolean;
-  isInitialHistoryHidden: boolean;
+  isAwaitingPlacement: boolean;
   /** Nothing on this device can draw the conversation; only the host can. */
   awaitsHostHistory: boolean;
   showHistorySyncError: boolean;
   hasDraft: boolean;
 }): FirstContent {
-  if (input.showHistorySyncOverlay || input.isInitialHistoryHidden) {
+  if (input.showHistorySyncOverlay || input.isAwaitingPlacement) {
     return loadingSwitchContent(input.awaitsHostHistory ? "host" : "cache");
   }
   if (input.showHistorySyncError) return SWITCH_ERROR_CONTENT;
@@ -802,9 +802,9 @@ function AgentLoadingState({
     reportWait ? switchDestination : null,
     loadingSwitchContent(wait.source),
   );
-  if (wait.source === "cache") return <LoadingState testID={testID} />;
+  if (wait.source === "cache") return <WorkspaceLoadingState testID={testID} />;
   return (
-    <LoadingState
+    <WorkspaceLoadingState
       testID={testID}
       accessibilityLabel={
         wait.waitingFor === "agent"
@@ -1449,7 +1449,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
             isInitialHistoryLoading={historyPresentation.isInitialHistoryLoading}
             revealInitialHistory={historyPresentation.revealInitialHistory}
-            suppressInitialHide={historyPresentation.suppressInitialHide}
             reservesTrack={showsTrack}
             onInitialHistoryVisibilityChange={historyPresentation.onInitialHistoryVisibilityChange}
             toast={toastApi}
@@ -1579,31 +1578,27 @@ function useHistoryPresentation({
   const { isRevealed, onVisibilityChange: onInitialHistoryOverlayVisibilityChange } =
     useInitialHistoryReveal(agentId);
   const switchDestination = useSwitchDestination();
-  // The destination exists exactly while the switch cover is up.
-  const isSwitchCovering = switchDestination !== null;
   const isHistorySourceHost = useSessionStore(
     (state) => selectAgentLoadingWait(state.sessions[serverId], agentId).source === "host",
   );
   const awaitsHostHistory = !hasCachedHistory && isHistorySourceHost;
   const presentationInput = {
     isNative,
-    hasSynchronousInitialPlacement: hasSynchronousInitialStreamPlacement(),
+    initialEndPin: getInitialEndPinMode(),
     isInitialHistoryLoading,
     hasDraft: draft !== null,
     showHistorySyncError,
     isHistoryUnavailable,
     showHistorySyncOverlay,
-    isSwitchCovering,
-    awaitsHostHistory,
   };
   const presentation = resolveHistoryPresentation({
     ...presentationInput,
     isRevealed,
   });
-  const resolveContent = (isHidden: boolean) =>
+  const resolveContent = (isAwaitingPlacement: boolean) =>
     resolveReadyChatSwitchContent({
       showHistorySyncOverlay,
-      isInitialHistoryHidden: isHidden,
+      isAwaitingPlacement,
       awaitsHostHistory,
       showHistorySyncError,
       hasDraft: draft !== null,
@@ -1615,25 +1610,21 @@ function useHistoryPresentation({
       ...presentationInput,
       isRevealed: visible,
     });
-    const nextContent = resolveContent(nextPresentation.isInitialHistoryHidden);
+    const nextContent = resolveContent(nextPresentation.isAwaitingPlacement);
     if (nextContent.kind === "fallthrough") {
       switchDestination.present(nextContent);
     }
   });
-  useSwitchDestinationReport(
-    switchDestination,
-    resolveContent(presentation.isInitialHistoryHidden),
-  );
+  useSwitchDestinationReport(switchDestination, resolveContent(presentation.isAwaitingPlacement));
   return {
     onInitialHistoryVisibilityChange,
-    suppressInitialHide: presentation.suppressInitialHide,
     showInitialHistoryOverlay: presentation.showInitialHistoryOverlay,
     isHistoryShown: presentation.isHistoryShown,
     historyReplacement,
     isInitialHistoryLoading,
     revealInitialHistory: hasCachedHistory || showHistorySyncError,
     timelineSync,
-    syncStatus: presentation.showsSyncStatus ? timelineSync : null,
+    syncStatus: presentation.isHistoryShown && !switchDestination ? timelineSync : null,
   };
 }
 
@@ -1682,7 +1673,7 @@ function ChatHistoryLoadingOverlay({
   if (showInitialHistoryOverlay) {
     return (
       <View style={[styles.historySyncOverlay, styles.initialHistoryOverlay]}>
-        <LoadingState
+        <WorkspaceLoadingState
           testID="agent-initial-fill"
           accessibilityLabel={t("agentPanel.states.loadingHistory")}
         />
@@ -1857,7 +1848,6 @@ const AgentStreamSection = memo(function AgentStreamSection({
   hasAppliedAuthoritativeHistory,
   isInitialHistoryLoading,
   revealInitialHistory,
-  suppressInitialHide,
   reservesTrack,
   onInitialHistoryVisibilityChange,
   toast,
@@ -1874,7 +1864,6 @@ const AgentStreamSection = memo(function AgentStreamSection({
   hasAppliedAuthoritativeHistory: boolean;
   isInitialHistoryLoading: boolean;
   revealInitialHistory: boolean;
-  suppressInitialHide: boolean;
   /** Whether the composer's track bar sits over the bottom of the stream. */
   reservesTrack: boolean;
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
@@ -1973,7 +1962,6 @@ const AgentStreamSection = memo(function AgentStreamSection({
       isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory}
       isInitialHistoryLoading={isInitialHistoryLoading}
       revealInitialHistory={revealInitialHistory}
-      suppressInitialHide={suppressInitialHide}
       onInitialHistoryVisibilityChange={onInitialHistoryVisibilityChange}
       bottomOverlayTailClearance={bottomOverlayTailClearance}
       bottomOverlayControlClearance={bottomOverlayControlClearance}

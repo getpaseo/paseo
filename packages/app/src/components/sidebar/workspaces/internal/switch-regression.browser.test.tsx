@@ -3,6 +3,7 @@ import React, {
   memo,
   Profiler,
   useCallback,
+  useLayoutEffect,
   useState,
   type ComponentProps,
   type PropsWithChildren,
@@ -37,7 +38,6 @@ import {
 import {
   createWorkspaceSwitch,
   createWorkspaceSwitchCommand,
-  type SwitchPresentation,
   type WorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
@@ -474,17 +474,13 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
       const fixture: SwitchCellFixture = SIX_CELL_FIXTURES[groupMode][placement];
       it(`orders ack -> cover -> close -> prepare -> open -> usable identically in ${fixture.label}`, async () => {
         const events: string[] = [];
-        const presentations: SwitchPresentation[] = [];
         const focused = { serverId: SERVER_A, workspaceId: "ws-1" };
         const settled: MobilePanelSelection = { target: "agent-list", revision: 1 };
         let revision = 1;
         const opened: Array<{ serverId: string; workspaceId: string }> = [];
 
         const controller = createWorkspaceSwitch({
-          present: (state) => {
-            presentations.push({ ...state });
-            events.push(`present:${state.covering}`);
-          },
+          setEpoch: (id) => events.push(`epoch ${id}`),
           prepare: (dest) => {
             events.push(`prepare:${dest.serverId}:${dest.workspaceId}`);
             return () => events.push(`release:${dest.serverId}:${dest.workspaceId}`);
@@ -549,7 +545,7 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(events).toEqual([
           "ack",
           "dismiss-kb",
-          "present:true",
+          "epoch 1",
           "close:r2",
           `prepare:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
           `open:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
@@ -557,9 +553,8 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(opened).toEqual([
           { serverId: fixture.targetServerId, workspaceId: fixture.targetWorkspaceId },
         ]);
-        expect(controller.getPresentation()).toEqual({ covering: true });
 
-        // 2. Layout releases the lease once; local placement keeps the whole screen covered.
+        // 2. Layout releases the lease once; local placement keeps deferred work waiting.
         const dest = controller.getOpeningDestination(
           fixture.targetServerId,
           fixture.targetWorkspaceId,
@@ -567,17 +562,15 @@ describe("6-cell unified sidebar row and workspace switch regression", () => {
         expect(dest).not.toBeNull();
         dest.present({ kind: "waiting", reason: "local" });
         dest.laidOut();
-        expect(controller.getPresentation()).toEqual({ covering: true });
         expect(
           events.filter(
             (e) => e === `release:${fixture.targetServerId}:${fixture.targetWorkspaceId}`,
           ),
         ).toHaveLength(1);
 
-        // 3. A drawable chat lifts the cover in one step.
+        // 3. A drawable chat finishes the switch.
         dest.present({ kind: "fallthrough", view: "chat" });
-        expect(controller.getPresentation()).toEqual({ covering: false });
-        expect(presentations).toEqual([{ covering: true }, { covering: false }]);
+        expect(events.filter((e) => e.startsWith("epoch"))).toEqual(["epoch 1"]);
         expect(controller.getSnapshot()).toBeNull();
       });
     }
@@ -664,6 +657,7 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
   const root = createRoot(container);
   mounted.push({ root, container });
 
+  let firstCommit: { text: string | null; opacity: string } | undefined;
   let setOpening!: (opening: boolean) => void;
   let begin!: () => void;
   let laidOut!: () => void;
@@ -692,13 +686,17 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
   function Harness() {
     const [opening, updateOpening] = useState(false);
     setOpening = updateOpening;
+    useLayoutEffect(() => {
+      if (!opening) return;
+      firstCommit ??= { text: container.textContent, opacity: opacityOf("workspace-switch-mask") };
+    }, [opening]);
     const controller = useWorkspaceSwitchControllerForTest()!;
     getController = () => controller;
     begin = () => {
       controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
     };
     return (
-      <WorkspaceSwitchDeck>
+      <WorkspaceSwitchDeck workspaceKey={opening ? "ws-2" : "ws-1"}>
         <Destination opening={opening} />
       </WorkspaceSwitchDeck>
     );
@@ -724,6 +722,7 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
     container,
     begin: () => act(() => begin()),
     laidOut: () => act(() => laidOut()),
+    firstCommit: () => firstCommit,
     switching: () => getController()!.getSnapshot(),
     cover: () => opacityOf("workspace-switch-mask"),
     spinner: () => opacityOf("workspace-switch-indicator-host"),
@@ -763,20 +762,20 @@ describe("switch cover over a real agent panel", () => {
     panel.begin();
     await expect.poll(() => panel.find("agent-loading")).not.toBeNull();
     panel.laidOut();
-    // Still covered once the delayed spinner has arrived.
+    expect(panel.spinner()).toBe("0");
     await expect.poll(panel.spinner).toBe("1");
-    expect(panel.cover()).toBe("1");
+    expect(panel.cover()).toBe("0");
 
     // The device has nothing for this agent, so only the host can answer.
     act(() => useSessionStore.getState().markCachedDirectoryRestored(SERVER_A));
     await expect.poll(panel.cover).toBe("0");
-    await expect.poll(panel.spinner).toBe("0");
+    await expect.poll(panel.switching).toBeNull();
     expect(
       panel.container.querySelector('[data-testid="agent-loading"] [role="progressbar"]'),
     ).not.toBeNull();
   });
 
-  it("keeps Updating messages off screen until a chat from this device is revealed", async () => {
+  it("reveals cached rows in the mount commit and defers Updating messages until layout", async () => {
     await seedSwitchTargetHost();
     const agent = makeAgent("agent-cached");
     act(() => {
@@ -797,11 +796,16 @@ describe("switch cover over a real agent panel", () => {
     // Toasts render in the overlay root, outside the panel's container.
     const updatingToast = () => document.querySelector('[data-testid="agent-updating-toast"]');
 
+    const outgoing = panel.find("workspace-switch-mask");
     panel.begin();
-    await expect.poll(() => panel.container.textContent).toContain("Cached question");
-    // The spinner arrives late, so the chat has been sitting under the cover since it mounted.
-    await expect.poll(panel.spinner).toBe("1");
-    expect(panel.cover()).toBe("1");
+    expect(panel.firstCommit()).toEqual({
+      text: expect.stringContaining("Cached question"),
+      opacity: "0",
+    });
+    expect(panel.find("workspace-switch-mask")).not.toBe(outgoing);
+    expect(panel.cover()).toBe("0");
+    expect(panel.switching()?.laidOut).toBe(false);
+    expect(panel.find("workspace-switch-indicator-host")).toBeNull();
     expect(updatingToast()).toBeNull();
     expect(panel.find("agent-initial-fill")).toBeNull();
 
@@ -830,8 +834,7 @@ describe("switch cover over a real agent panel", () => {
     const panel = mountAgentPanelSwitch(UNAVAILABLE_TARGET);
 
     panel.begin();
-    await expect.poll(panel.cover).toBe("1");
-    await expect.poll(panel.spinner).toBe("1");
+    expect(panel.cover()).toBe("0");
     await expect
       .poll(() => panel.container.textContent)
       .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
@@ -840,7 +843,7 @@ describe("switch cover over a real agent panel", () => {
     panel.laidOut();
     await expect.poll(panel.switching).toBeNull();
     await expect.poll(panel.cover).toBe("0");
-    await expect.poll(panel.spinner).toBe("0");
+    expect(panel.find("workspace-switch-indicator-host")).toBeNull();
   });
 });
 

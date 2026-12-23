@@ -4,14 +4,12 @@ import { resolveHistoryPresentation } from "./history-presentation";
 function resolve(overrides: Partial<Parameters<typeof resolveHistoryPresentation>[0]> = {}) {
   return resolveHistoryPresentation({
     isNative: true,
-    hasSynchronousInitialPlacement: false,
+    initialEndPin: "none",
     isInitialHistoryLoading: false,
     hasDraft: false,
     showHistorySyncError: false,
     isHistoryUnavailable: false,
     showHistorySyncOverlay: false,
-    isSwitchCovering: false,
-    awaitsHostHistory: false,
     isRevealed: false,
     ...overrides,
   });
@@ -22,113 +20,93 @@ describe("resolveHistoryPresentation", () => {
     it("renders cached history visible on Commit 1 without initial-fill overlay or LegendList hide", () => {
       const presentation = resolve({
         isNative: true,
-        hasSynchronousInitialPlacement: true,
+        initialEndPin: "synchronous",
         isInitialHistoryLoading: false,
         isRevealed: false,
       });
 
       expect(presentation).toEqual({
-        isInitialHistoryHidden: false,
+        isAwaitingPlacement: false,
         isHistoryShown: true,
-        suppressInitialHide: true,
         showInitialHistoryOverlay: false,
-        showsSyncStatus: true,
       });
     });
 
     it("keeps the loading overlay active when an uncached workspace is fetching initial history", () => {
       const presentation = resolve({
         isNative: true,
-        hasSynchronousInitialPlacement: true,
+        initialEndPin: "synchronous",
         isInitialHistoryLoading: true,
-        awaitsHostHistory: true,
         isRevealed: false,
       });
 
       expect(presentation).toEqual({
-        isInitialHistoryHidden: true,
+        isAwaitingPlacement: true,
         isHistoryShown: false,
-        suppressInitialHide: false,
         showInitialHistoryOverlay: true,
-        showsSyncStatus: false,
       });
     });
 
-    it("does not suppress initial hide while the history sync overlay is covering the pane", () => {
+    it("keeps history covered while the history sync overlay is covering the pane", () => {
       const presentation = resolve({
         isNative: true,
-        hasSynchronousInitialPlacement: true,
+        initialEndPin: "synchronous",
         isInitialHistoryLoading: false,
         showHistorySyncOverlay: true,
         isRevealed: false,
       });
 
-      expect(presentation.suppressInitialHide).toBe(false);
       expect(presentation.isHistoryShown).toBe(false);
-      expect(presentation.showsSyncStatus).toBe(false);
     });
   });
 
-  describe("on non-GPUI native (Android and iOS)", () => {
-    it("waits for placement and shows initial-fill overlay on Commit 1 when uncovered", () => {
+  describe("on native", () => {
+    it("waits for placement and shows initial-fill overlay on Commit 1 on iOS", () => {
       const presentation = resolve({
         isNative: true,
-        hasSynchronousInitialPlacement: false,
+        initialEndPin: "none",
         isInitialHistoryLoading: false,
-        isSwitchCovering: false,
         isRevealed: false,
       });
 
       expect(presentation).toEqual({
-        isInitialHistoryHidden: true,
+        isAwaitingPlacement: true,
         isHistoryShown: false,
-        suppressInitialHide: false,
         showInitialHistoryOverlay: true,
-        showsSyncStatus: false,
       });
     });
 
     it("reveals once the list reports placement", () => {
       const presentation = resolve({
         isNative: true,
-        hasSynchronousInitialPlacement: false,
+        initialEndPin: "none",
         isInitialHistoryLoading: false,
         isRevealed: true,
       });
 
       expect(presentation).toEqual({
-        isInitialHistoryHidden: false,
+        isAwaitingPlacement: false,
         isHistoryShown: true,
-        suppressInitialHide: false,
         showInitialHistoryOverlay: false,
-        showsSyncStatus: true,
       });
     });
 
-    it("suppresses LegendList hide and skips duplicate local overlay when the switch cover is up", () => {
-      const presentation = resolve({
-        isNative: true,
-        hasSynchronousInitialPlacement: false,
-        isInitialHistoryLoading: false,
-        isSwitchCovering: true,
-        awaitsHostHistory: false,
-        isRevealed: false,
-      });
-
-      expect(presentation).toEqual({
-        isInitialHistoryHidden: true,
-        isHistoryShown: false,
-        suppressInitialHide: true,
+    it("draws cached Android history immediately while placement still gates deferred work", () => {
+      expect(resolve({ initialEndPin: "native" })).toEqual({
+        isAwaitingPlacement: true,
+        isHistoryShown: true,
         showInitialHistoryOverlay: false,
-        showsSyncStatus: false,
       });
+      expect(
+        resolve({ initialEndPin: "native", isInitialHistoryLoading: true })
+          .showInitialHistoryOverlay,
+      ).toBe(true);
     });
 
     it("does not wait for placement when there is no history to place", () => {
       expect(resolve({ hasDraft: true }).showInitialHistoryOverlay).toBe(false);
       expect(resolve({ showHistorySyncError: true }).showInitialHistoryOverlay).toBe(false);
       expect(resolve({ isHistoryUnavailable: true }).showInitialHistoryOverlay).toBe(false);
-      expect(resolve({ isHistoryUnavailable: true }).showsSyncStatus).toBe(false);
       expect(resolve({ isHistoryUnavailable: true, isRevealed: true }).isHistoryShown).toBe(false);
     });
   });
@@ -138,29 +116,25 @@ describe("resolveHistoryPresentation", () => {
       expect(
         resolve({
           isNative: false,
-          hasSynchronousInitialPlacement: false,
+          initialEndPin: "none",
           isInitialHistoryLoading: false,
         }),
       ).toEqual({
-        isInitialHistoryHidden: false,
+        isAwaitingPlacement: false,
         isHistoryShown: true,
-        suppressInitialHide: false,
         showInitialHistoryOverlay: false,
-        showsSyncStatus: true,
       });
 
       expect(
         resolve({
           isNative: false,
-          hasSynchronousInitialPlacement: false,
+          initialEndPin: "none",
           isInitialHistoryLoading: true,
         }),
       ).toEqual({
-        isInitialHistoryHidden: true,
+        isAwaitingPlacement: true,
         isHistoryShown: false,
-        suppressInitialHide: false,
         showInitialHistoryOverlay: true,
-        showsSyncStatus: false,
       });
     });
   });

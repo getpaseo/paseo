@@ -10,7 +10,7 @@ function createSchedulerFixture(options?: { startActive?: boolean }) {
   const pending = new Map<number, () => void>();
   const afterPaint = createManualAfterPaintScheduler();
   const controller = createWorkspaceSwitch({
-    present() {},
+    setEpoch() {},
     prepare: () => () => {},
     navigate() {},
     afterPaint,

@@ -25,7 +25,7 @@ export interface WorkspaceBodyProps {
   /** The screen is focused and its panes are not hidden behind a route gate. */
   isPaneFocused: boolean;
   paneFocusSuspended: boolean;
-  /** A route gate covers the body, so the body reports nothing to the switch cover. */
+  /** A route gate covers the body, so the body reports nothing to the switch. */
   isGated: boolean;
   isMissingWorkspaceDirectory: boolean;
   compact: boolean;
@@ -52,7 +52,7 @@ export function rendersSplitPanes(input: {
 
 const SWITCH_EMPTY_CONTENT: FirstContent = { kind: "fallthrough", view: "empty" };
 
-/** What the body shows in place of a panel, reported to the switch cover for it. */
+/** What the body shows in place of a panel, reported to the switch for it. */
 function resolveBodySwitchReport(input: {
   isGated: boolean;
   isMissingWorkspaceDirectory: boolean;
