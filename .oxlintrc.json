@@ -496,7 +496,6 @@
               "server/bootstrap-web-ui.test.ts": ["mkdtemp", "rm"],
               "server/bootstrap.smoke.test.ts": ["mkdtemp", "rm"],
               "server/bootstrap.test.ts": ["mkdtempSync", "rmSync"],
-              "server/checkout-diff-manager.test.ts": ["mkdtemp", "rm"],
               "server/cli-agent-logs.test.ts": ["mkdtemp", "rm"],
               "server/cli-run-workspace-precedence.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/client-activity.e2e.test.ts": ["mkdtempSync", "rmSync"],
