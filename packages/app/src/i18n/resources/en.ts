@@ -313,6 +313,8 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} is over the {{size}} relay upload limit. Use a direct or Tailscale connection for larger uploads.",
     },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",
@@ -2506,6 +2508,12 @@ export const en = {
       relayLabel: "Relay",
       connect: "Connect",
       savedHostLabel: "Saved host",
+      replaceLogin: {
+        title: "Replace your login?",
+        description:
+          "This link has its own login for “{{label}}”. Using it replaces the login saved on this device, and you could lose access you have now.",
+        replace: "Replace login",
+      },
       keyChanged: {
         title: "Host identity changed",
         description:
@@ -3673,6 +3681,7 @@ export const en = {
         moveTabRight: "Move tab right",
         moveTabUp: "Move tab up",
         moveTabDown: "Move tab down",
+        toggleMaximizePane: "Toggle maximize pane",
         closePane: "Close pane",
         newTerminal: "New terminal",
         searchFiles: "Search files",
@@ -4092,6 +4101,12 @@ export const en = {
           errorTitle: "Error",
           errorMessage: "Unable to remove host",
           localErrorMessage: "Unable to remove localhost connection",
+        },
+        leave: {
+          title: "Leave host",
+          hint: "Revokes this device's access and removes its saved connections",
+          confirmMessage:
+            "Leave {{name}}? This revokes this device's access and deletes its saved connections.",
         },
       },
     },

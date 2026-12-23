@@ -344,7 +344,7 @@ const CASES = [
     label: "terminal find shortcut",
     origin: path.join(APP_DIR, "src/terminal/find/index.tsx"),
     specifier: "./terminal-find-shortcut",
-    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
+    gpui: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.gpui.ts"),
     native: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.ts"),
     web: path.join(APP_DIR, "src/terminal/find/terminal-find-shortcut.web.ts"),
   },

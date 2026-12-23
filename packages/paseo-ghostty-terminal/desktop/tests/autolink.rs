@@ -105,6 +105,10 @@ fn theme(background: u32) -> Value {
         ("background", Value::Number(f64::from(background))),
         ("cursor", Value::Number(f64::from(0xff_ffff))),
         (
+            "selectionBackground",
+            Value::Number(f64::from(0x33ff_ffff_u32)),
+        ),
+        (
             "ansi",
             Value::Array((0..16).map(|_| Value::Number(0.0)).collect()),
         ),

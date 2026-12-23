@@ -26,6 +26,7 @@ async function createInstanceFixturePlugin(root: string, logPath: string): Promi
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import type {
   ProviderEvent,
   ProviderInput,
@@ -45,8 +46,10 @@ const provider: ProviderRegistration = {
   instance: {
     instanceSettings: {
       // The schema, not the field descriptor, decides that an unset mode means API key.
-      schema: z.object({ mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
+      schema: z.object({ config: DirectoryFieldValueSchema.optional(), cache: DirectoryFieldValueSchema.optional(), mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
       fields: [
+        { type: "directory", key: "config", label: "Config" },
+        { type: "directory", key: "cache", label: "Cache" },
         {
           type: "select",
           key: "mode",
@@ -64,12 +67,14 @@ const provider: ProviderRegistration = {
           required: true,
           visibleWhen: { key: "mode", equals: "api_key" },
         },
-        { type: "secret", key: "token", label: "Token" },
+        { type: "secret", key: "token", label: "Token", required: true, visibleWhen: { key: "config", equals: { mode: "managed" } } },
       ],
     },
     resolveInstance: (ctx) => ({
       env: {
         FIXTURE_ID: ctx.id,
+        FIXTURE_CONFIG: ctx.directories.config?.path,
+        FIXTURE_CACHE: ctx.directories.cache?.path,
         FIXTURE_DIR: ctx.instanceDir ?? "",
         FIXTURE_REGION: String(ctx.settings.region),
         FIXTURE_KEY: ctx.secrets.apiKey ?? "",
@@ -190,7 +195,11 @@ test("a plugin provider's instance fails closed without its secret, then launche
         extends: BASE_PROVIDER,
         label: "Instance fixture (Work)",
         instanceDir: true,
-        instanceSettings: { region: "us" },
+        instanceSettings: {
+          region: "us",
+          config: { mode: "managed" },
+          cache: { mode: "custom", path: daemon.paseoHome },
+        },
         env: { FIXTURE_SHARED: "user" },
       },
     },
@@ -201,11 +210,15 @@ test("a plugin provider's instance fails closed without its secret, then launche
     status: "error",
     error: expect.stringContaining("apiKey"),
     instanceSettings: {
+      managedDirPath: path.join(daemon.paseoHome, "providers", WORK_PROVIDER),
       values: { region: "us" },
       secretStatus: { apiKey: false, token: false },
     },
   });
+  expect(failed?.error).toContain("token");
   expect(failed?.instanceSettings?.fields.map((field) => field.key)).toEqual([
+    "config",
+    "cache",
     "mode",
     "region",
     "apiKey",
@@ -249,6 +262,8 @@ test("a plugin provider's instance fails closed without its secret, then launche
   expect(launched?.args).toEqual(["--fixture-home", instanceDir]);
   expect(launched?.env).toMatchObject({
     FIXTURE_DIR: instanceDir,
+    FIXTURE_CONFIG: instanceDir,
+    FIXTURE_CACHE: daemon.paseoHome,
     FIXTURE_REGION: "us",
     FIXTURE_KEY: "sk-test-secret",
     FIXTURE_SHARED: "user",

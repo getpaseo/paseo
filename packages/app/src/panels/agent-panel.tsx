@@ -29,6 +29,7 @@ import invariant from "tiny-invariant";
 import { shallow, useShallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useAgentStreamTail } from "@/agent-stream/use-agent-stream-tail";
+import { useMountedAgentTimeline } from "@/timeline/use-mounted-agent-timeline";
 import {
   AgentStreamView,
   hasSynchronousInitialStreamPlacement,
@@ -224,6 +225,16 @@ function selectChatAgentState(
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
   };
+}
+
+export function useChatAgentState(serverId: string, agentId: string | undefined) {
+  // The outgoing focus cleanup writes to the store before React swaps subscriptions.
+  // Keep the old and new agent selectors' snapshots separate during that overlap.
+  return useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => selectChatAgentState(state, serverId, agentId),
+    shallow,
+  );
 }
 
 function buildChatAgentFromState(
@@ -555,6 +566,7 @@ export function AgentPanelContent({
   const resolvedServerId = serverId.trim() || undefined;
   const daemons = useHosts();
   const runtimeServerId = resolvedServerId ?? "";
+  useMountedAgentTimeline(runtimeServerId, resolvedAgentId);
   const runtimeClient = useHostRuntimeClient(runtimeServerId);
   const runtimeIsConnected = useHostRuntimeIsConnected(runtimeServerId);
   const runtimeConnectionStatus = useHostRuntimeConnectionStatus(runtimeServerId);
@@ -642,9 +654,7 @@ function AgentPanelBody({
     (state) => selectAgentProjectPlacement(state, serverId, agentId),
     (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b),
   );
-  const agentState = useSessionStore(
-    useShallow((state) => selectChatAgentState(state, serverId, agentId)),
-  );
+  const agentState = useChatAgentState(serverId, agentId);
   const [lookupState, setLookupState] = useKeyedState<AgentLookupState>(
     `${serverId}:${agentId ?? ""}`,
     IDLE_AGENT_LOOKUP,
@@ -862,9 +872,7 @@ function ChatAgentContent({
     routeKey: string;
     reason: "initial-entry" | "resume";
   } | null>(null);
-  const agentState = useSessionStore(
-    useShallow((state) => selectChatAgentState(state, serverId, agentId)),
-  );
+  const agentState = useChatAgentState(serverId, agentId);
   const projectPlacement = useStoreWithEqualityFn(
     useSessionStore,
     (state) => selectAgentProjectPlacement(state, serverId, agentId),

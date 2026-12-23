@@ -59,6 +59,7 @@ beforeEach(async () => {
   await page.viewport(1200, 600);
   await expect.poll(() => Dimensions.get("window").width).toBe(1200);
   useWorkspaceLayoutStore.setState({ explorerSidebarWidthByWorkspace: {} });
+  useWorkspaceLayoutStore.getState().showExplorerSidebar("workspace");
   host = document.createElement("div");
   host.style.cssText = "position: fixed; top: 0; left: 0; width: 1200px; height: 300px;";
   document.body.appendChild(host);

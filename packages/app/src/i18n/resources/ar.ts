@@ -323,6 +323,8 @@ export const ar: TranslationResources = {
       noClipboardImage: "لا توجد صورة في الحافظة الحالية. جرّب اللصق من لوحة المفاتيح.",
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "يتجاوز {{fileName}} حد الرفع عبر الترحيل البالغ {{size}}. استخدم اتصالاً مباشرًا أو Tailscale لرفع ملفات أكبر.",
     },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
@@ -2509,6 +2511,12 @@ export const ar: TranslationResources = {
       relayLabel: "المُرحّل",
       connect: "اتصال",
       savedHostLabel: "المضيف المحفوظ",
+      replaceLogin: {
+        title: "هل تريد استبدال تسجيل دخولك؟",
+        description:
+          "يحمل هذا الرابط تسجيل دخول خاصًا به إلى “{{label}}”. استخدامه يستبدل تسجيل الدخول المحفوظ على هذا الجهاز، وقد تفقد صلاحيات لديك الآن.",
+        replace: "استبدال تسجيل الدخول",
+      },
       keyChanged: {
         title: "تغيّرت هوية المضيف",
         description:
@@ -3584,6 +3592,7 @@ export const ar: TranslationResources = {
         moveTabRight: "نقل علامة التبويب إلى اليمين",
         moveTabUp: "حرك علامة التبويب لأعلى",
         moveTabDown: "حرك علامة التبويب لأسفل",
+        toggleMaximizePane: "تكبير الجزء أو استعادته",
         closePane: "إغلاق الجزء",
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",
@@ -3988,6 +3997,12 @@ export const ar: TranslationResources = {
           errorTitle: "خطأ",
           errorMessage: "غير قادر على إزالة المضيف",
           localErrorMessage: "Unable to remove localhost connection",
+        },
+        leave: {
+          title: "مغادرة المضيف",
+          hint: "يُلغي وصول هذا الجهاز ويزيل الاتصالات المحفوظة للمضيف",
+          confirmMessage:
+            "مغادرة {{name}}؟ سيؤدي هذا إلى إلغاء وصول هذا الجهاز وحذف الاتصالات المحفوظة للمضيف.",
         },
       },
     },

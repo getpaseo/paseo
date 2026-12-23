@@ -7,12 +7,14 @@ use gpui::{div, AnyElement, App, AppContext, Entity, IntoElement, Subscription, 
 
 use crate::controller::{Controller, Emit, Output};
 use crate::input::{AppShortcut, Platform};
+use crate::menu::register_view;
 use crate::painter::FontSpec;
 use crate::session::SessionRegistry;
 use crate::surface::TerminalSurface;
 use crate::{
-    shared_registry, OnTerminalInput, OnTerminalResize, PaseoGhosttyTerminalViewChanged,
-    PaseoGhosttyTerminalViewContext, PaseoGhosttyTerminalViewProps, PaseoGhosttyTerminalViewSpec,
+    shared_registry, OnTerminalInput, OnTerminalResize, OnTerminalSelectionChange,
+    PaseoGhosttyTerminalViewChanged, PaseoGhosttyTerminalViewContext,
+    PaseoGhosttyTerminalViewProps, PaseoGhosttyTerminalViewSpec,
 };
 
 /// Keeps a [`TerminalSurface`] and its [`Controller`] matching the node's props.
@@ -118,10 +120,15 @@ impl PaseoGhosttyTerminalViewSpec for TerminalView {
                 cols: cols.into(),
                 rows: rows.into(),
             }),
+            Output::Selection(has_selection) => {
+                events.terminal_selection_change(OnTerminalSelectionChange { has_selection })
+            }
         });
         let mut view = TerminalView::new(Platform::CURRENT, emit);
         view.apply(props, cx);
         cx.host_mut().set_interactive(view.controller().clone());
+        let tag = cx.tag();
+        register_view(tag, view.controller());
         view
     }
 

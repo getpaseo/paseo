@@ -6,15 +6,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, ElementInputHandler, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
-    Keystroke, Pixels, WeakEntity, Window,
+    App, Bounds, ClipboardItem, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, Pixels, WeakEntity, Window,
 };
 use react_native_gpui::extensions::input::EditCommand;
 use react_native_gpui::extensions::InteractiveComponent;
 
 use crate::input::{AppShortcut, Intent, Platform, TerminalInput, INTERRUPT};
 use crate::session::TerminalSession;
-use crate::surface::{SurfaceEvent, TerminalSurface};
+use crate::surface::{SurfaceEvent, TerminalSurface, TextInput};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
@@ -22,9 +22,30 @@ pub enum Output {
     Input(String),
     /// The grid that fits the node, when it changes.
     Resize { cols: u16, rows: u16 },
+    /// Whether anything is selected, when that changes.
+    Selection(bool),
 }
 
 pub type Emit = Rc<dyn Fn(Output)>;
+
+/// What the context menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCommand {
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl MenuCommand {
+    /// The Edit menu's command that does the same.
+    pub fn edit(self) -> EditCommand {
+        match self {
+            MenuCommand::Copy => EditCommand::Copy,
+            MenuCommand::Paste => EditCommand::Paste,
+            MenuCommand::SelectAll => EditCommand::SelectAll,
+        }
+    }
+}
 
 pub struct Controller {
     emit: Emit,
@@ -35,6 +56,8 @@ pub struct Controller {
     /// JS asked for focus before there was a node to give it to.
     focus_requested: Cell<bool>,
     grid: Cell<Option<(u16, u16)>>,
+    /// The last [`Output::Selection`].
+    selected: Cell<bool>,
 }
 
 struct Target {
@@ -51,6 +74,7 @@ impl Controller {
             focus: RefCell::default(),
             focus_requested: Cell::new(false),
             grid: Cell::new(None),
+            selected: Cell::new(false),
         }
     }
 
@@ -62,10 +86,17 @@ impl Controller {
         }));
         // The new session has not heard what fits.
         self.grid.set(None);
+        self.report_selection(false);
     }
 
     pub fn set_shortcuts(&self, shortcuts: Vec<AppShortcut>) {
         self.input.borrow_mut().set_shortcuts(shortcuts);
+    }
+
+    fn report_selection(&self, selected: bool) {
+        if self.selected.replace(selected) != selected {
+            (self.emit)(Output::Selection(selected));
+        }
     }
 
     pub fn surface_event(&self, event: &SurfaceEvent) {
@@ -74,6 +105,10 @@ impl Controller {
         };
         match event {
             SurfaceEvent::Focused(focused) => {
+                if !focused {
+                    // Their releases go elsewhere.
+                    self.input.borrow_mut().forget_held();
+                }
                 let report = session.read(|terminal| terminal.encode_focus(*focused));
                 self.send(report.unwrap_or_default());
             }
@@ -81,10 +116,17 @@ impl Controller {
                 let bytes = self.input.borrow_mut().wheel(&session, wheel);
                 self.send(bytes);
             }
-            SurfaceEvent::Text(text) => {
-                if let Some(text) = self.input.borrow().text(text) {
-                    self.type_bytes(&session, text.as_bytes().to_vec());
-                }
+            SurfaceEvent::Mouse(mouse) => {
+                let bytes = self.input.borrow_mut().mouse(&session, mouse);
+                self.send(bytes);
+            }
+            SurfaceEvent::Selection(selected) => self.report_selection(*selected),
+            SurfaceEvent::Text { text, key } => {
+                let bytes = session.read(|terminal| {
+                    let mut input = self.input.borrow_mut();
+                    input.committed(terminal, text, key.as_ref())
+                });
+                self.type_bytes(&session, bytes.unwrap_or_default());
             }
         }
     }
@@ -117,18 +159,59 @@ impl Controller {
         }
     }
 
-    fn paste_clipboard(&self, cx: &App) {
+    /// Carries out a command of the Edit menu or the context menu. Returns
+    /// whether it did anything.
+    pub fn run(&self, command: EditCommand, cx: &mut App) -> bool {
+        match command {
+            EditCommand::Paste => {
+                self.paste_clipboard(cx);
+                true
+            }
+            EditCommand::Copy => self.copy_selection(cx),
+            // A terminal cannot remove text, so cutting only copies.
+            EditCommand::Cut => {
+                self.copy_selection(cx);
+                true
+            }
+            EditCommand::SelectAll => {
+                self.select_all();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The commands a context menu opened with `modifiers` offers, and whether
+    /// each can be chosen now. `None` when the press belonged to a program that
+    /// tracks the mouse.
+    pub fn menu(&self, modifiers: Modifiers) -> Option<[(MenuCommand, bool); 3]> {
+        let session = self.session()?;
+        let input = self.input.borrow();
+        if session.read(|terminal| input.program_has_mouse(terminal, modifiers))? {
+            return None;
+        }
+        Some([
+            (MenuCommand::Copy, session.selected_text().is_some()),
+            (MenuCommand::Paste, true),
+            (MenuCommand::SelectAll, true),
+        ])
+    }
+
+    pub fn select_all(&self) {
+        if let Some(session) = self.session() {
+            session.select(|selection| selection.select_all());
+        }
+    }
+
+    pub fn paste_clipboard(&self, cx: &App) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.paste(&text);
         }
     }
 
     /// Returns whether there was a selection to copy.
-    fn copy_selection(&self, cx: &App) -> bool {
-        let text = self
-            .session()
-            .and_then(|session| session.selected_text())
-            .filter(|text| !text.is_empty());
+    pub fn copy_selection(&self, cx: &App) -> bool {
+        let text = self.session().and_then(|session| session.selected_text());
         let Some(text) = text else {
             return false;
         };
@@ -179,10 +262,12 @@ impl Controller {
         }
     }
 
-    /// Sends what the user typed, returning to where its output will appear.
+    /// Sends what the user typed, returning to where its output will appear and
+    /// dropping the selection, so that Ctrl+C interrupts again.
     fn type_bytes(&self, session: &TerminalSession, bytes: Vec<u8>) {
         if !bytes.is_empty() {
             session.scroll_to_bottom();
+            session.clear_selection();
         }
         self.send(bytes);
     }
@@ -214,8 +299,11 @@ impl Controller {
 }
 
 impl InteractiveComponent for Controller {
-    fn claims_keystroke(&self, keystroke: &Keystroke, _cx: &App) -> bool {
-        self.input.borrow().intent(keystroke).is_some()
+    fn claims_keystroke(&self, keystroke: &Keystroke, cx: &App) -> bool {
+        let composing = self
+            .surface()
+            .is_some_and(|surface| surface.read(cx).composing().is_some());
+        self.input.borrow().claims(keystroke, composing)
     }
 
     fn takes_text(&self, _cx: &App) -> bool {
@@ -232,22 +320,7 @@ impl InteractiveComponent for Controller {
 
     /// The Edit menu's commands.
     fn on_edit_command(&self, command: EditCommand, _window: &mut Window, cx: &mut App) -> bool {
-        match command {
-            EditCommand::Paste => {
-                self.paste_clipboard(cx);
-                true
-            }
-            EditCommand::Copy => self.copy_selection(cx),
-            // A terminal cannot remove text, so cutting only copies.
-            EditCommand::Cut => {
-                self.copy_selection(cx);
-                true
-            }
-            // A selection is not painted yet, and an unseen one would turn
-            // Ctrl+C into a copy.
-            EditCommand::SelectAll => true,
-            _ => false,
-        }
+        self.run(command, cx)
     }
 
     fn handle_input(
@@ -274,7 +347,7 @@ impl InteractiveComponent for Controller {
                 (self.emit)(Output::Resize { cols, rows });
             }
         }
-        window.handle_input(focus, ElementInputHandler::new(bounds, surface), cx);
+        window.handle_input(focus, TextInput::new(bounds, surface), cx);
     }
 }
 

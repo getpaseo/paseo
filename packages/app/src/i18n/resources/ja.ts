@@ -318,6 +318,8 @@ export const ja: TranslationResources = {
         "現在のクリップボードに画像がありません。キーボードから貼り付けてみてください。",
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
+      relayFileTooLarge:
+        "{{fileName}}はリレーのアップロード上限（{{size}}）を超えています。大きいファイルをアップロードするには、直接接続またはTailscaleを使用してください。",
     },
     providerSwitch: {
       switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
@@ -2506,6 +2508,12 @@ export const ja: TranslationResources = {
       relayLabel: "リレー",
       connect: "接続",
       savedHostLabel: "保存済みのホスト",
+      replaceLogin: {
+        title: "ログインを置き換えますか？",
+        description:
+          "このリンクには「{{label}}」への別のログインが含まれています。使用するとこのデバイスに保存されているログインが置き換えられ、現在のアクセス権を失う可能性があります。",
+        replace: "ログインを置き換える",
+      },
       keyChanged: {
         title: "ホストの識別情報が変わりました",
         description:
@@ -3551,6 +3559,7 @@ export const ja: TranslationResources = {
         moveTabRight: "タブを右に移動",
         moveTabUp: "タブを上に移動",
         moveTabDown: "タブを下に移動",
+        toggleMaximizePane: "ペインの最大化を切り替え",
         closePane: "ペインを閉じる",
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
@@ -3963,6 +3972,12 @@ export const ja: TranslationResources = {
           errorTitle: "エラー",
           errorMessage: "ホストを削除できません",
           localErrorMessage: "localhost接続を削除できません",
+        },
+        leave: {
+          title: "ホストから退出",
+          hint: "このデバイスのアクセス権を取り消し、保存された接続を削除します",
+          confirmMessage:
+            "{{name}}から退出しますか？このデバイスのアクセス権が取り消され、保存された接続が削除されます。",
         },
       },
     },

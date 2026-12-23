@@ -1,3 +1,9 @@
+import { CommandCenterProvider, useCommandCenterContributions } from "@/command-center/provider";
+import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
+import { createCoreRegistries } from "@/core-actions";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { createMemoryRouteLocationStore, RouteLocationProvider } from "@/navigation/route-location";
+import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-selected-workspace";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useMemo, type ReactNode } from "react";
@@ -297,4 +303,57 @@ describe("host reads during a switch", () => {
     await view.reveal();
     await vi.waitFor(() => expect(host.asked).toEqual(["subagents"]));
   });
+});
+
+it("holds the sidebar selection until reveal", async () => {
+  const view = await mount();
+  const routes = createMemoryRouteLocationStore("/h/srv-deferral/workspace/old");
+  function Selection() {
+    return <span>{useSidebarSelectedWorkspace()?.workspaceId}</span>;
+  }
+  await view.render(
+    <RouteLocationProvider store={routes}>
+      <Selection />
+    </RouteLocationProvider>,
+  );
+  expect(container?.textContent).toBe("old");
+  await view.startSwitch();
+  act(() => {
+    routes.setPathname("/h/srv-deferral/workspace/ws-1");
+  });
+  expect(container?.textContent).toBe("old");
+  await view.reveal();
+  expect(container?.textContent).toBe("ws-1");
+});
+
+it("publishes the destination's file search action after reveal", async () => {
+  const view = await mount();
+  const routes = createMemoryRouteLocationStore("/");
+  function Commands() {
+    const { contributions } = useCommandCenterContributions();
+    return (
+      <span>
+        {contributions.some((action) => action.id.startsWith("workspace-files:"))
+          ? "files"
+          : "none"}
+      </span>
+    );
+  }
+  await view.render(
+    <RouteLocationProvider store={routes}>
+      <ToastProvider>
+        <CoreRegistriesProvider registries={createCoreRegistries()}>
+          <CommandCenterProvider>
+            <CommandCenterWorkspaceActions />
+            <Commands />
+          </CommandCenterProvider>
+        </CoreRegistriesProvider>
+      </ToastProvider>
+    </RouteLocationProvider>,
+  );
+  await view.startSwitch();
+  act(() => routes.setPathname("/h/srv-deferral/workspace/ws-1"));
+  expect(container?.textContent).toBe("none");
+  await view.reveal();
+  expect(container?.textContent).toBe("files");
 });

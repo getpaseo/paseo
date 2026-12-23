@@ -21,7 +21,13 @@ import { mapToolCall } from "./tool-calls.js";
 const directories: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true })));
+  await Promise.all(
+    directories
+      .splice(0)
+      .map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+      ),
+  );
 });
 
 type ProviderEventPredicate = (event: ProviderEvent) => boolean;
@@ -6814,12 +6820,13 @@ it("delivers post-load updates as live rows when initialize reports Antigravity 
   }
 });
 
-it("rejects steer on active non-deferred turn, accepts steer while deferred, and completes cleanly after deferred expiry", async () => {
+it("steers one turn twice without cancelling its running tool", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
     let promptCount = 0;
-    let releaseFirst = null;
+    let firstPromptId = null;
+    let cancelCount = 0;
     createInterface({ input: process.stdin }).on("line", (line) => {
       const { id, method } = JSON.parse(line);
       if (method === "initialize") {
@@ -6851,16 +6858,15 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
       } else if (method === "session/set_config_option") {
         send({ id, result: { configOptions: [] } });
       } else if (method === "session/cancel") {
-        if (releaseFirst) {
-          const release = releaseFirst;
-          releaseFirst = null;
-          release();
+        cancelCount += 1;
+        if (firstPromptId !== null) {
+          send({ id: firstPromptId, result: { stopReason: "cancelled" } });
+          firstPromptId = null;
         }
       } else if (method === "session/prompt") {
         promptCount += 1;
         if (promptCount === 1) {
-          releaseFirst = () => send({ id, result: { stopReason: "cancelled" } });
-        } else if (promptCount === 2) {
+          firstPromptId = id;
           send({
             method: "session/update",
             params: {
@@ -6875,16 +6881,34 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
               },
             },
           });
-          send({ id, result: { stopReason: "end_turn" } });
-          // Emit a post-end_turn update on the same FIFO stream so the test observes
-          // deferred state deterministically without a fixed sleep.
+        } else if (promptCount === 2) {
+          // Concurrent steer joins the active turn: agy ends the pending prompt and answers
+          // the steer while bg-agy-1 keeps running.
+          if (firstPromptId !== null) {
+            send({ id: firstPromptId, result: { stopReason: "end_turn" } });
+            firstPromptId = null;
+          }
           send({
             method: "session/update",
             params: {
               sessionId: "agy-steer-test",
               update: {
                 sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: "Waiting on deferred job" },
+                messageId: "steer-ack",
+                content: { type: "text", text: "Acknowledged active steer" },
+              },
+            },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+          // agy keeps talking after the steer's reply while the job runs.
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-steer-test",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                messageId: "job-wait",
+                content: { type: "text", text: "Waiting on the job" },
               },
             },
           });
@@ -6908,7 +6932,7 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
                 sessionId: "agy-steer-test",
                 update: {
                   sessionUpdate: "agent_message_chunk",
-                  content: { type: "text", text: "Deferred steer done." },
+                  content: { type: "text", text: "Second steer done (cancels=" + cancelCount + ")." },
                 },
               },
             });
@@ -6947,7 +6971,7 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
       .poll(() => events.find((e) => e.type === "session.ready"), { timeout: 3_000 })
       .toBeDefined();
 
-    // 1. Active non-deferred turn: prompt.steer fails cleanly so AgentManager falls back to replace.
+    // 1. While bg-agy-1 runs and the first prompt is pending, prompt.steer joins the turn.
     await connection.send({
       type: "session.prompt",
       sessionId: "s-agy-steer",
@@ -6958,13 +6982,21 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
       },
     });
     await expect
-      .poll(() => events.find((e) => e.type === "session.turn" && e.state === "started"))
+      .poll(() =>
+        events.find(
+          (e) =>
+            e.type === "timeline.item" &&
+            e.item.type === "tool_call" &&
+            e.item.callId === "bg-agy-1" &&
+            e.item.status === "running",
+        ),
+      )
       .toBeDefined();
     await connection.send({
       type: "session.prompt",
       sessionId: "s-agy-steer",
       prompt: {
-        clientMessageId: "m-steer-fail",
+        clientMessageId: "m-steer-active",
         delivery: "steer",
         input: { type: "message", content: [{ type: "text", text: "steer active" }] },
       },
@@ -6972,62 +7004,52 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
     await expect
       .poll(() =>
         events.find(
-          (e) => e.type === "session.prompt_result" && e.clientMessageId === "m-steer-fail",
+          (e) => e.type === "session.prompt_result" && e.clientMessageId === "m-steer-active",
         ),
       )
-      .toMatchObject({ result: { type: "failed" } });
-
-    // Cancel T1 and start T2 which enters deferred state on running bg-agy-1.
-    await connection.send({
-      type: "session.interrupt",
-      requestId: "interrupt-1",
-      sessionId: "s-agy-steer",
-    });
-    await expect
-      .poll(() => events.find((e) => e.type === "session.turn" && e.state === "canceled"))
-      .toBeDefined();
-    await connection.send({
-      type: "session.prompt",
-      sessionId: "s-agy-steer",
-      prompt: {
-        clientMessageId: "m2",
-        delivery: "auto",
-        input: { type: "message", content: [{ type: "text", text: "second" }] },
-      },
-    });
+      .toMatchObject({ result: { type: "steer", turnId: "acp:m1" } });
     await expect
       .poll(() =>
         events.find(
           (e) =>
             e.type === "timeline.item" &&
             e.item.type === "assistant_message" &&
-            e.item.text === "Waiting on deferred job",
+            e.item.text === "Waiting on the job",
         ),
       )
       .toBeDefined();
 
-    // 2. While deferred on bg-agy-1, steer succeeds inside the same turn and completes bg-agy-1.
+    // 2. After that reply, another steer joins the same turn and bg-agy-1 completes.
     await connection.send({
       type: "session.prompt",
       sessionId: "s-agy-steer",
       prompt: {
         clientMessageId: "m3",
         delivery: "steer",
-        input: { type: "message", content: [{ type: "text", text: "steer deferred" }] },
+        input: { type: "message", content: [{ type: "text", text: "steer again" }] },
       },
     });
     await expect
       .poll(() =>
         events.find((e) => e.type === "session.prompt_result" && e.clientMessageId === "m3"),
       )
-      .toMatchObject({ result: { type: "steer" } });
+      .toMatchObject({ result: { type: "steer", turnId: "acp:m1" } });
 
-    // 3. After deferred tool completes and settles, turn completes cleanly.
+    // 3. The single turn completes with zero cancels.
     await expect
       .poll(() => events.find((e) => e.type === "session.turn" && e.state === "completed"), {
         timeout: 3_000,
       })
-      .toBeDefined();
+      .toMatchObject({ turnId: "acp:m1", state: "completed" });
+    expect(
+      events.some(
+        (e) =>
+          e.type === "timeline.item" &&
+          e.item.type === "assistant_message" &&
+          e.item.text.includes("cancels=0"),
+      ),
+    ).toBe(true);
+    expect(events.some((e) => e.type === "session.turn" && e.state === "canceled")).toBe(false);
   } finally {
     await connection.close();
   }

@@ -560,6 +560,14 @@ export function buildClientHostSettingsRoute(serverId: string) {
   return `/settings/device-hosts/${encodeSegment(normalized)}` as const;
 }
 
+/** Whether the path is one of the settings pages about this host. */
+export function isHostSettingsPathname(pathname: string, serverId: string): boolean {
+  return (
+    pathname === buildClientHostSettingsRoute(serverId) ||
+    pathname.startsWith(`${buildSettingsHostRoute(serverId)}/`)
+  );
+}
+
 export function buildSettingsHostRoute(serverId: string) {
   const normalized = trimNonEmpty(serverId);
   if (!normalized) {

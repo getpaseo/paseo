@@ -18,7 +18,7 @@ export interface NativeProps extends ViewProps {
   presented: boolean;
   /** Keys the terminal leaves to the app, so that they reach `onKeyDown`. */
   appShortcuts?: ReadonlyArray<TerminalAppShortcut>;
-  /** What to write to the program: keys, pasted text, wheel and focus reports. */
+  /** What to write to the program: keys, pasted text, mouse and focus reports. */
   onTerminalInput?: CodegenTypes.DirectEventHandler<Readonly<{ data: string }>>;
   /**
    * The grid that fits the view, when it changes. The view does not resize the
@@ -27,6 +27,8 @@ export interface NativeProps extends ViewProps {
   onTerminalResize?: CodegenTypes.DirectEventHandler<
     Readonly<{ cols: CodegenTypes.Int32; rows: CodegenTypes.Int32 }>
   >;
+  /** Whether anything is selected, when that changes. */
+  onTerminalSelectionChange?: CodegenTypes.DirectEventHandler<Readonly<{ hasSelection: boolean }>>;
 }
 
 type GhosttyTerminalViewType = HostComponent<NativeProps>;

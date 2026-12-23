@@ -142,6 +142,9 @@ function deferredTransport(
     get maxFrameBytes() {
       return transport?.maxFrameBytes;
     },
+    get relayed() {
+      return transport?.relayed;
+    },
     local,
     send(data) {
       if (closed || !transport) throw new Error("Host transport is unavailable");

@@ -69,12 +69,12 @@ const SCENES = [
     body: "This Deploys sheet is a plugin an agent wrote.",
     iphone: {
       capture: "plugin",
-      callout: { from: "plugin-sheet", crop: [0, 1340, 1320, 1400], zoom: 1.04, shift: -1400 },
+      callout: { from: "plugin-sheet", crop: [0, 1386, 1320, 1410], zoom: 0.96, shift: -1480 },
     },
     ipad: {
       capture: "plugin",
       body: "This Deploys panel is a plugin an agent wrote.",
-      callout: { from: "plugin-sheet", crop: [670, 1486, 844, 970], zoom: 1.3, shift: -900 },
+      callout: { from: "plugin-sheet", crop: [673, 1581, 802, 814], zoom: 1.3, shift: -810 },
     },
   },
   {
@@ -83,7 +83,7 @@ const SCENES = [
     body: "Every file the agent changed, on its own branch.",
     iphone: {
       capture: "diff",
-      callout: { from: "files", crop: [0, 1060, 1320, 870], zoom: 1.26, shift: 110 },
+      callout: { from: "files", crop: [0, 1070, 1320, 840], zoom: 1.26, shift: 110 },
     },
     ipad: { capture: "diff" },
   },
@@ -93,11 +93,11 @@ const SCENES = [
     body: "Run the tests yourself, on your own machine.",
     iphone: {
       capture: "terminal",
-      callout: { from: "terminal", crop: [0, 950, 1320, 460], zoom: 1.35, shift: 110 },
+      callout: { from: "terminal", crop: [0, 944, 1320, 475], zoom: 1.35, alignTop: true },
     },
     ipad: {
       capture: "terminal",
-      callout: { from: "terminal", crop: [596, 640, 1010, 412], zoom: 1.35, shift: 650 },
+      callout: { from: "terminal", crop: [645, 614, 858, 316], zoom: 1.5, shift: 860 },
     },
   },
 ];
@@ -202,19 +202,33 @@ function deviceLayout(store, device) {
   };
 }
 
+const TERMINAL_INSET = 18;
+
 function calloutLayout(callout, frame, store) {
   const [cropX, cropY, cropWidth, cropHeight] = callout.crop;
   const scale = Math.min(frame.scale * callout.zoom, (store.width - 2 * MARGIN) / cropWidth);
   const width = Math.round(cropWidth * scale);
   const height = Math.round(cropHeight * scale);
-  const centreX = frame.left + frame.bezel + (cropX + cropWidth / 2) * frame.scale;
-  const centreY = frame.top + frame.bezel + (cropY + cropHeight / 2 + callout.shift) * frame.scale;
+  // Both tablet callouts sit in the workspace beside the 640 px sidebar.
+  const centreX =
+    frame.left +
+    frame.bezel +
+    (store.device === "ipad" ? (DEVICES.ipad.capture.width + 640) / 2 : cropX + cropWidth / 2) *
+      frame.scale;
+  // Keep the command visible above the enlarged test output at either phone aspect ratio.
+  const top =
+    frame.top +
+    frame.bezel +
+    cropY * frame.scale +
+    (callout.alignTop
+      ? TERMINAL_INSET
+      : (cropHeight / 2 + callout.shift) * frame.scale - height / 2);
   const clamp = (value, max) => Math.round(Math.min(Math.max(value, MARGIN), max - MARGIN));
   return {
     width,
     height,
     left: clamp(centreX - width / 2, store.width - width),
-    top: clamp(centreY - height / 2, store.height - height),
+    top: clamp(top, store.height - height),
   };
 }
 
@@ -271,7 +285,7 @@ function page({ store, shot, frame, screen, callout, calloutImage, font, marks }
     ? `<div class="island" style="top:${island.top}px;width:${island.width}px;height:${island.height}px;margin-left:-${island.width / 2}px;border-radius:${island.height / 2}px"></div>`
     : "";
   const lifted = callout
-    ? `<img class="callout" src="${calloutImage}" style="left:${callout.left}px;top:${callout.top}px;width:${callout.width}px;height:${callout.height}px">`
+    ? `<img class="callout ${shot.id}" src="${calloutImage}" style="left:${callout.left}px;top:${callout.top}px;width:${callout.width}px;height:${callout.height}px">`
     : "";
   return `<!doctype html>
 <meta charset="utf-8">
@@ -289,6 +303,7 @@ function page({ store, shot, frame, screen, callout, calloutImage, font, marks }
   .screen { position: relative; width: ${frame.screenWidth}px; height: ${frame.screenHeight}px; border-radius: ${frame.radius}px; overflow: hidden; }
   .screen img { display: block; width: ${frame.screenWidth}px; height: ${frame.screenHeight}px; }
   .island { position: absolute; left: 50%; background: #000; }
+  .callout.terminal { box-sizing: content-box; padding: ${TERMINAL_INSET}px; margin: -${TERMINAL_INSET}px; background: #181b1a; }
   .callout { position: absolute; display: block; border-radius: 36px; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.14), 0 40px 100px rgba(0, 0, 0, 0.6); }
 </style>
 ${behind}

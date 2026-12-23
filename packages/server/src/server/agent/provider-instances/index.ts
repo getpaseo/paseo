@@ -1,3 +1,6 @@
+import { expandTilde } from "../../../utils/path.js";
+import path from "node:path";
+import { DirectoryFieldValueSchema } from "@getpaseo/protocol/provider-config";
 import type {
   ProviderInstanceContext,
   ProviderInstanceHooks,
@@ -153,6 +156,7 @@ interface ResolvedRuntime {
 export function createInstancePort(options: CreateInstancePortOptions): ProviderInstancePort {
   const { id, baseProvider, adapter, override, storage } = options;
   const fields = adapter.fields ?? [];
+  const directoryFields = fields.filter((field) => field.type === "directory");
   const secretKeys = fields.filter((field) => field.type === "secret").map((field) => field.key);
   const secretKeySet = new Set(secretKeys);
   const env = override.env ?? {};
@@ -188,6 +192,28 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     });
   }
 
+  function resolveDirectories(
+    settings: InstanceHookView["settings"],
+  ): ProviderInstanceContext["directories"] {
+    const entries = directoryFields.flatMap(({ key }) => {
+      const value = settings[key];
+      if (value === undefined || !Object.hasOwn(settings, key)) return [];
+      const parsed = DirectoryFieldValueSchema.safeParse(value);
+      if (!parsed.success) {
+        throw new ProviderInstanceConfigurationError(
+          `Provider "${id}" has an invalid directory setting "${key}".`,
+        );
+      }
+      const choice = parsed.data;
+      const resolved =
+        choice.mode === "managed"
+          ? storage.directoryPath(id)
+          : path.resolve(expandTilde(choice.path));
+      return [[key, { mode: choice.mode, path: resolved }] as const];
+    });
+    return Object.fromEntries(entries);
+  }
+
   function contextFrom(
     view: InstanceHookView,
     instanceDir: string | undefined,
@@ -196,6 +222,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       id,
       baseProvider,
       ...(instanceDir ? { instanceDir } : {}),
+      directories: resolveDirectories(view.settings),
       settings: view.settings,
       secrets: view.secrets,
       env,
@@ -209,7 +236,12 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     const values = Object.entries(savedSettings()).filter(([key]) =>
       declared.some((field) => field.key === key),
     );
-    return { fields: [...declared], values: Object.fromEntries(values), secretStatus };
+    return {
+      ...(directoryFields.length ? { managedDirPath: storage.directoryPath(id) } : {}),
+      fields: [...declared],
+      values: Object.fromEntries(values),
+      secretStatus,
+    };
   }
 
   function instanceDirectory(): string | undefined {
@@ -240,8 +272,14 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     const view = await readView();
     assertLaunchable(view);
     assertNotRemoved();
-    const instanceDir = override.instanceDir ? await state().ensureDirectory() : undefined;
-    const ctx = contextFrom(view, instanceDir);
+    const ctx = contextFrom(view, instanceDirectory());
+    if (
+      override.instanceDir ||
+      Object.values(ctx.directories).some((directory) => directory?.mode === "managed")
+    ) {
+      // Legacy instanceDir explicitly adopts an existing home. Directory fields only reuse owned homes.
+      await state().ensureDirectory({ reuseExisting: override.instanceDir === true });
+    }
     const resolved = (await adapter.resolve?.(ctx)) ?? {};
     await prepareInOrder(ctx, startedAt);
     return {

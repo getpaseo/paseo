@@ -317,6 +317,8 @@ export const ptBR: TranslationResources = {
       noClipboardImage: "Não há imagem na área de transferência atual. Tente colar pelo teclado.",
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} excede o limite de envio de {{size}} do relay. Use uma conexão direta ou Tailscale para enviar arquivos maiores.",
     },
     providerSwitch: {
       switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
@@ -2521,6 +2523,12 @@ export const ptBR: TranslationResources = {
       relayLabel: "Relay",
       connect: "Conectar",
       savedHostLabel: "Host salvo",
+      replaceLogin: {
+        title: "Substituir seu login?",
+        description:
+          "Este link traz um login próprio para “{{label}}”. Usá-lo substitui o login salvo neste dispositivo, e você pode perder o acesso que tem agora.",
+        replace: "Substituir login",
+      },
       keyChanged: {
         title: "A identidade do host mudou",
         description:
@@ -3571,6 +3579,7 @@ export const ptBR: TranslationResources = {
         moveTabRight: "Mover aba para a direita",
         moveTabUp: "Mover aba para cima",
         moveTabDown: "Mover aba para baixo",
+        toggleMaximizePane: "Maximizar ou restaurar painel",
         closePane: "Fechar painel",
         newTerminal: "Novo terminal",
         searchFiles: "Pesquisar arquivos",
@@ -3981,6 +3990,12 @@ export const ptBR: TranslationResources = {
           errorTitle: "Erro",
           errorMessage: "Não foi possível remover host",
           localErrorMessage: "Não foi possível remover a conexão localhost",
+        },
+        leave: {
+          title: "Sair do host",
+          hint: "Revoga o acesso deste dispositivo e remove as conexões salvas do host",
+          confirmMessage:
+            "Sair de {{name}}? Isso revogará o acesso deste dispositivo e excluirá as conexões salvas.",
         },
       },
     },

@@ -318,6 +318,8 @@ export const es: TranslationResources = {
         "No hay ninguna imagen en el portapapeles actual. Prueba a pegar desde el teclado.",
       pasteImageFailed: "No se pudo pegar la imagen",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} supera el límite de subida de {{size}} del relay. Usa una conexión directa o Tailscale para subir archivos más grandes.",
     },
     providerSwitch: {
       switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",
@@ -2539,6 +2541,12 @@ export const es: TranslationResources = {
       relayLabel: "Relay",
       connect: "Conectar",
       savedHostLabel: "Host guardado",
+      replaceLogin: {
+        title: "¿Reemplazar tu inicio de sesión?",
+        description:
+          "Este enlace trae su propio inicio de sesión para “{{label}}”. Si lo usas, reemplazará el inicio de sesión guardado en este dispositivo y podrías perder el acceso que tienes ahora.",
+        replace: "Reemplazar inicio de sesión",
+      },
       keyChanged: {
         title: "La identidad del host cambió",
         description:
@@ -3590,6 +3598,7 @@ export const es: TranslationResources = {
         moveTabRight: "Mover pestaña a la derecha",
         moveTabUp: "Mover pestaña hacia arriba",
         moveTabDown: "Mover pestaña hacia abajo",
+        toggleMaximizePane: "Maximizar o restaurar panel",
         closePane: "Cerrar panel",
         newTerminal: "Nueva terminal",
         searchFiles: "Buscar archivos",
@@ -3999,6 +4008,12 @@ export const es: TranslationResources = {
           errorTitle: "Error",
           errorMessage: "No se puede eliminar el host",
           localErrorMessage: "Unable to remove localhost connection",
+        },
+        leave: {
+          title: "Salir del host",
+          hint: "Revoca el acceso de este dispositivo y elimina las conexiones guardadas del host",
+          confirmMessage:
+            "¿Salir de {{name}}? Esto revocará el acceso de este dispositivo y eliminará sus conexiones guardadas.",
         },
       },
     },

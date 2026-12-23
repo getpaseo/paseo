@@ -319,6 +319,8 @@ export const fr: TranslationResources = {
         "Aucune image dans le presse-papiers. Essayez de coller depuis votre clavier.",
       pasteImageFailed: "Impossible de coller l’image",
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} dépasse la limite d’envoi de {{size}} du relais. Utilisez une connexion directe ou Tailscale pour envoyer des fichiers plus volumineux.",
     },
     providerSwitch: {
       switchingNextMessage: "Passage à {{provider}} au prochain message",
@@ -2559,6 +2561,12 @@ export const fr: TranslationResources = {
       relayLabel: "Relais",
       connect: "Se connecter",
       savedHostLabel: "Hôte enregistré",
+      replaceLogin: {
+        title: "Remplacer votre connexion ?",
+        description:
+          "Ce lien contient sa propre connexion à « {{label}} ». L’utiliser remplace la connexion enregistrée sur cet appareil, et vous pourriez perdre l’accès dont vous disposez actuellement.",
+        replace: "Remplacer la connexion",
+      },
       keyChanged: {
         title: "L’identité de l’hôte a changé",
         description:
@@ -3658,6 +3666,7 @@ export const fr: TranslationResources = {
         moveTabRight: "Déplacer l’onglet vers la droite",
         moveTabUp: "Déplacer l’onglet vers le haut",
         moveTabDown: "Déplacer l’onglet vers le bas",
+        toggleMaximizePane: "Agrandir/restaurer le panneau",
         closePane: "Fermer le panneau",
         newTerminal: "Nouveau terminal",
         searchFiles: "Rechercher des fichiers",
@@ -4076,6 +4085,12 @@ export const fr: TranslationResources = {
           errorTitle: "Erreur",
           errorMessage: "Impossible de supprimer l’hôte",
           localErrorMessage: "Impossible de supprimer la connexion localhost",
+        },
+        leave: {
+          title: "Quitter l’hôte",
+          hint: "Révoque l’accès de cet appareil et supprime les connexions enregistrées de l’hôte",
+          confirmMessage:
+            "Quitter {{name}} ? L’accès de cet appareil sera révoqué et les connexions enregistrées seront supprimées.",
         },
       },
     },

@@ -1,5 +1,5 @@
 import React, { act, Profiler } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { Dimensions, View } from "react-native";
 import { beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -20,9 +20,54 @@ beforeEach(() => {
   useWorkspaceLayoutStore.setState({ explorerSidebarWidthByWorkspace: {} });
 });
 
+interface ShownExplorer {
+  workspace: string;
+  /** Whether this workspace's Explorer is open. */
+  open: boolean;
+  /** What the shell solved for, when it trails the workspace by a commit during a switch. */
+  shellOpen?: boolean;
+  active?: boolean;
+  leadingDocked?: boolean;
+}
+
+async function showExplorer(root: Root, input: ShownExplorer) {
+  await act(async () => {
+    const layout = useWorkspaceLayoutStore.getState();
+    if (input.open) {
+      layout.showExplorerSidebar(input.workspace);
+    } else {
+      layout.hideExplorerSidebar(input.workspace);
+    }
+    root.render(
+      <ViewportProvider>
+        <ShellLayoutProvider
+          intent={makeShellIntent({
+            leadingWantedDocked: input.leadingDocked ?? false,
+            trailingWantedOpen: input.shellOpen ?? input.open,
+          })}
+          reconcileOverlayStore={false}
+        >
+          <MobilePanelsProvider>
+            <View style={WORKSPACE_STYLE}>
+              <View role="main" style={FILL} />
+              <ExplorerFrame
+                isWorkspaceActive={input.active ?? true}
+                persistenceKey={input.workspace}
+              >
+                <View role="complementary" style={FILL} />
+              </ExplorerFrame>
+            </View>
+          </MobilePanelsProvider>
+        </ShellLayoutProvider>
+      </ViewportProvider>,
+    );
+  });
+}
+
 it("sizes dock allocation synchronously on Frame 1 from ShellLayout without onLayout rerenders", async () => {
   await page.viewport(900, 600);
   await expect.poll(() => Dimensions.get("window").width).toBe(900);
+  useWorkspaceLayoutStore.getState().showExplorerSidebar("workspace");
   const host = document.createElement("div");
   host.style.width = "100%";
   document.body.appendChild(host);
@@ -83,42 +128,61 @@ it("eliminates #9465 narrow-then-wide jump when opening Explorer on an 800px por
   document.body.appendChild(host);
   const root = createRoot(host);
 
-  function renderWithOpen(open: boolean) {
-    return (
-      <ViewportProvider>
-        <ShellLayoutProvider
-          intent={makeShellIntent({
-            leadingWantedDocked: true,
-            trailingWantedOpen: open,
-          })}
-          reconcileOverlayStore={false}
-        >
-          <MobilePanelsProvider>
-            <View style={WORKSPACE_STYLE}>
-              <View role="main" style={FILL} />
-              <ExplorerFrame isWorkspaceActive persistenceKey="portrait-ws">
-                <View role="complementary" style={FILL} />
-              </ExplorerFrame>
-            </View>
-          </MobilePanelsProvider>
-        </ShellLayoutProvider>
-      </ViewportProvider>
-    );
-  }
-
   function dockWidth() {
     return host.querySelector('[role="complementary"]')?.getBoundingClientRect().width;
   }
 
+  const portrait = { workspace: "portrait-ws", leadingDocked: true };
+
   try {
-    await act(async () => {
-      root.render(renderWithOpen(false));
-    });
+    await showExplorer(root, { ...portrait, open: false });
     // Open Explorer in one commit: leading yields, Explorer lands directly at 320px (never 240px)
-    await act(async () => {
-      root.render(renderWithOpen(true));
-    });
+    await showExplorer(root, { ...portrait, open: true });
     expect(dockWidth()).toBe(320);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("mounts docked content on first open, per workspace, and keeps it through close", async () => {
+  await page.viewport(1200, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1200);
+  const host = document.createElement("div");
+  host.style.width = "100%";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+
+  function content() {
+    return host.querySelector('[role="complementary"]');
+  }
+
+  try {
+    await showExplorer(root, { workspace: "first", open: false });
+    expect(content()).toBeNull();
+
+    await showExplorer(root, { workspace: "first", open: true });
+    const opened = content();
+    expect(opened).not.toBeNull();
+
+    await showExplorer(root, { workspace: "first", open: false });
+    expect(content()).toBe(opened);
+    await showExplorer(root, { workspace: "first", open: true });
+    expect(content()).toBe(opened);
+
+    // The frame is rebound to a closed workspace while the shell still has the last one's dock.
+    await showExplorer(root, { workspace: "second", open: false, shellOpen: true });
+    expect(content()).toBeNull();
+    await showExplorer(root, { workspace: "second", open: false });
+    expect(content()).toBeNull();
+    await showExplorer(root, { workspace: "first", open: false });
+    expect(content()).toBeNull();
+
+    // A workspace that is not on screen waits, even with its Explorer open.
+    await showExplorer(root, { workspace: "background", open: true, active: false });
+    expect(content()).toBeNull();
+    await showExplorer(root, { workspace: "background", open: true });
+    expect(content()).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -128,6 +192,7 @@ it("eliminates #9465 narrow-then-wide jump when opening Explorer on an 800px por
 it("applies minWidth non-destructively across tab switches and clamps live resize drags", async () => {
   await page.viewport(1200, 800);
   await expect.poll(() => Dimensions.get("window").width).toBe(1200);
+  useWorkspaceLayoutStore.getState().showExplorerSidebar("srv:ws");
   const host = document.createElement("div");
   host.style.cssText = "position: fixed; top: 0; left: 0; width: 1200px; height: 200px;";
   document.body.appendChild(host);

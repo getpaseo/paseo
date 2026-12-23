@@ -29,7 +29,7 @@ export interface InstanceState {
   /** The instance's directory path, without creating it. */
   directoryPath(): string;
   /** Create the directory (mode 0700) if needed and return its path. */
-  ensureDirectory(): Promise<string>;
+  ensureDirectory(options?: { reuseExisting: boolean }): Promise<string>;
   /** Everything stored for the instance. */
   readSecrets(): Promise<Record<string, string>>;
   /** A string stores a secret, null clears it, and keys left out stay as they are. */
@@ -98,12 +98,16 @@ export function createProviderInstanceStorage(options: {
     return run;
   }
 
+  async function removeOwnedDirectory(id: string): Promise<void> {
+    if (await secrets.ownsDirectory(id)) await directories.remove(id);
+  }
+
   /** Delete both even when the first fails, so one stuck file never keeps the keys. */
   async function removeState(id: string): Promise<void> {
     const failures: unknown[] = [];
     let directoryRemoved = true;
     try {
-      await directories.remove(id);
+      await removeOwnedDirectory(id);
     } catch (error) {
       directoryRemoved = false;
       failures.push(error);
@@ -149,7 +153,7 @@ export function createProviderInstanceStorage(options: {
       /** Nothing is handed to this state while anything of the previous one may remain. */
       async function removePrevious(): Promise<void> {
         try {
-          await directories.remove(id);
+          await removeOwnedDirectory(id);
           await secrets.deleteInstance(id);
         } catch (error) {
           throw new ProviderInstanceConfigurationError(
@@ -193,9 +197,13 @@ export function createProviderInstanceStorage(options: {
         },
         isRetired: () => retired || isSuperseded(),
         directoryPath: () => directoryPath,
-        async ensureDirectory() {
+        async ensureDirectory(policy) {
           await open();
-          return directories.ensure(id);
+          const owned = await secrets.ownsDirectory(id);
+          return directories.ensure(id, {
+            legacy: policy?.reuseExisting === true,
+            recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
+          });
         },
         async readSecrets() {
           await open();

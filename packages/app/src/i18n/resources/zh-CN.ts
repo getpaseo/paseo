@@ -315,6 +315,8 @@ export const zhCN: TranslationResources = {
       noClipboardImage: "当前剪贴板中没有图片。请尝试通过键盘粘贴。",
       pasteImageFailed: "无法粘贴图片",
       fileTooLarge: "{{fileName}} 太大（最大 {{size}}）",
+      relayFileTooLarge:
+        "{{fileName}} 超过了中继的 {{size}} 上传限制。要上传更大的文件，请使用直接连接或 Tailscale。",
     },
     providerSwitch: {
       switchingNextMessage: "下一条消息将切换到 {{provider}}",
@@ -2461,6 +2463,12 @@ export const zhCN: TranslationResources = {
       relayLabel: "中继",
       connect: "连接",
       savedHostLabel: "已保存的主机",
+      replaceLogin: {
+        title: "替换你的登录信息？",
+        description:
+          "此链接带有它自己的“{{label}}”登录信息。使用它会替换此设备上保存的登录信息，你可能会失去现有的访问权限。",
+        replace: "替换登录信息",
+      },
       keyChanged: {
         title: "主机身份已更改",
         description:
@@ -3520,6 +3528,7 @@ export const zhCN: TranslationResources = {
         moveTabRight: "向右移动标签",
         moveTabUp: "向上移动标签",
         moveTabDown: "向下移动标签",
+        toggleMaximizePane: "切换最大化窗格",
         closePane: "关闭窗格",
         newTerminal: "新建终端",
         searchFiles: "搜索文件",
@@ -3927,6 +3936,11 @@ export const zhCN: TranslationResources = {
           errorTitle: "错误",
           errorMessage: "无法移除主机",
           localErrorMessage: "无法移除 localhost 连接",
+        },
+        leave: {
+          title: "退出主机",
+          hint: "撤销此设备的访问权限并移除已保存连接",
+          confirmMessage: "退出 {{name}}？这会撤销此设备的访问权限并删除已保存连接。",
         },
       },
     },

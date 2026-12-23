@@ -64,6 +64,7 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (
           specifier !== "zod" &&
           specifier !== "@getpaseo/protocol/agent-types" &&
+          specifier !== "@getpaseo/protocol/provider-config" &&
           specifier !== "@getpaseo/protocol/daemon-permissions" &&
           specifier !== "@getpaseo/protocol/session-scope"
         )
@@ -2267,10 +2268,13 @@ describe("provider instance SDK boundary", () => {
         ResolvedProviderInstance,
       } from "@getpaseo/plugin/server/provider";
 
+      import { DirectoryFieldValueSchema, type DirectoryFieldValue } from "@getpaseo/plugin";
+      const choice: DirectoryFieldValue = DirectoryFieldValueSchema.parse({ mode: "managed" });
       const settings = z.object({ authMode: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
       type Settings = z.infer<typeof settings>;
 
       const fields: ProviderConfigField[] = [
+        { type: "directory", key: "home", label: "Home", defaultLabel: "~" },
         { type: "select", key: "authMode", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
         { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "authMode", equals: "api_key" } },
         { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "authMode", equals: ["api_key"] } },
@@ -2282,6 +2286,7 @@ describe("provider instance SDK boundary", () => {
       const hooks: ProviderInstanceHooks<Settings> = {
         instanceSettings: { fields, schema: settings },
         resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
+          const resolved: string | undefined = ctx.directories.home?.path;
           const dir: string | undefined = ctx.instanceDir;
           const key: string | undefined = ctx.secrets.apiKey;
           // @ts-expect-error a secret may be missing

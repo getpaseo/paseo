@@ -98,6 +98,8 @@ selectors!(SearchOption(ffi::GhosttySearchOption) {
 });
 
 selectors!(SearchData(ffi::GhosttySearchData) {
+    STATUS: ffi::GhosttySearchStatus = GHOSTTY_SEARCH_DATA_STATUS,
+    NEEDLE: ffi::GhosttyString = GHOSTTY_SEARCH_DATA_NEEDLE,
     TOTAL_MATCHES: usize = GHOSTTY_SEARCH_DATA_TOTAL_MATCHES,
     SELECTED_INDEX: usize = GHOSTTY_SEARCH_DATA_SELECTED_INDEX,
     SELECTED_MATCH: ffi::GhosttySelection = GHOSTTY_SEARCH_DATA_SELECTED_MATCH,
@@ -106,6 +108,7 @@ selectors!(SearchData(ffi::GhosttySearchData) {
 
 selectors!(GestureData(ffi::GhosttySelectionGestureData) {
     AUTOSCROLL: ffi::GhosttySelectionGestureAutoscroll = GHOSTTY_SELECTION_GESTURE_DATA_AUTOSCROLL,
+    ANCHOR: ffi::GhosttyGridRef = GHOSTTY_SELECTION_GESTURE_DATA_ANCHOR,
 });
 
 selectors!(GestureOption(ffi::GhosttySelectionGestureEventOption) {

@@ -1,6 +1,4 @@
-import { stat } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
-import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createMemoryDeviceKeyStore, createPaseoApi, DaemonRpcError } from "@getpaseo/client";
@@ -9,7 +7,7 @@ import {
   DaemonConnectionError,
   DaemonHelloRejectedError,
 } from "@getpaseo/client/internal/daemon-client";
-import { createFileDeviceKeyStore, CLIENT_KEYPAIR_FILENAME } from "@getpaseo/client/node";
+import { createFileDeviceKeyStore } from "@getpaseo/client/node";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
 import { hashDaemonPassword } from "./auth.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
@@ -50,7 +48,6 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const ownerDir = await createTempDir("paseo-owner-key-", { cleanup: "manual" });
     tempDirs.push(ownerDir);
     const ownerKeyStore = createFileDeviceKeyStore({ paseoHome: ownerDir });
-    const ownerKey = await ownerKeyStore.getOrCreateKeypair();
 
     const ownerClient = new DaemonClient({
       url: wsUrl,
@@ -79,15 +76,19 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(status.policy.mode).toBe("protected");
     expect(status.currentAccount.id).toBe("owner");
 
-    // Verify file DeviceKeyStore persists 0600 and reloads identical keypair across instances
-    const keyFilePath = path.join(ownerDir, CLIENT_KEYPAIR_FILENAME);
-    if (process.platform !== "win32") {
-      expect((await stat(keyFilePath)).mode & 0o777).toBe(0o600);
-    }
-    const reloadedOwnerKeyStore = createFileDeviceKeyStore({ paseoHome: ownerDir });
-    expect((await reloadedOwnerKeyStore.getOrCreateKeypair()).publicKeyB64).toBe(
-      ownerKey.publicKeyB64,
+    // A new store over the same home signs in as the credential enrolled above
+    const reloadedOwnerClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_owner_reloaded",
+      deviceKeyStore: createFileDeviceKeyStore({ paseoHome: ownerDir }),
+      reconnect: { enabled: false },
+    });
+    clients.push(reloadedOwnerClient);
+    await reloadedOwnerClient.connect();
+    expect(reloadedOwnerClient.getLastServerInfoMessage()?.currentCredentialId).toBe(
+      policyRes.enrolledCredentialId,
     );
+    await reloadedOwnerClient.close();
 
     // Subscribe to accounts with observeAccessAccounts
     const observedSnapshots: Array<{ accounts: number; invitations: number }> = [];

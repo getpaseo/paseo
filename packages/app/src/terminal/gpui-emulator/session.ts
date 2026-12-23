@@ -3,16 +3,20 @@ import {
   DEFAULT_TERMINAL_INPUT_MODE_STATE,
   type TerminalInputModeState,
 } from "@getpaseo/protocol/terminal-input-mode";
-import type { TerminalResizeEvent } from "../../components/terminal-emulator-contract";
+import type {
+  TerminalFindResult,
+  TerminalResizeEvent,
+} from "../../components/terminal-emulator-contract";
 import type {
   InputModeChange,
   SessionConfig,
   TerminalPalette,
 } from "../../../../paseo-ghostty-terminal/src";
 import type { TerminalCharacterWidths } from "../character-widths";
+import { GhosttySearch, type GhosttySearchNative } from "./find";
 
 /** The native terminals, by session id. */
-export interface GhosttyTerminalNative {
+export interface GhosttyTerminalNative extends GhosttySearchNative {
   createSession(sessionId: string, config: SessionConfig): Promise<void>;
   destroySession(sessionId: string): void;
   writeOutput(sessionId: string, data: Uint8Array): void;
@@ -36,6 +40,7 @@ export interface TerminalSessionEvents {
   onResize(event: TerminalResizeEvent): void;
   onReady(isReady: boolean): void;
   onInputModeChange(state: TerminalInputModeState): void;
+  onFindResult(result: TerminalFindResult): void;
 }
 
 export interface TerminalSessionOptions {
@@ -57,6 +62,7 @@ let sessionCount = 0;
  */
 export class TerminalSession {
   readonly id: string;
+  readonly find: GhosttySearch;
   private readonly options: TerminalSessionOptions;
   private size: TerminalGridSize | null = null;
   private running = false;
@@ -70,6 +76,9 @@ export class TerminalSession {
     sessionCount += 1;
     this.id = `${options.streamKey}#${sessionCount}`;
     this.options = options;
+    this.find = new GhosttySearch(options.native, this.id, (result) =>
+      options.events.onFindResult(result),
+    );
   }
 
   start(): void {
@@ -84,11 +93,13 @@ export class TerminalSession {
       });
     });
     events.onInputModeChange(DEFAULT_TERMINAL_INPUT_MODE_STATE);
+    this.find.start();
     void this.create();
   }
 
   stop(): void {
     this.running = false;
+    this.find.stop();
     this.stopModes?.();
     this.stopModes = null;
     if (this.status === "none") return;

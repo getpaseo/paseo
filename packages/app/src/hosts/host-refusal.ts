@@ -261,6 +261,10 @@ function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadAction
   return { primaryAction: { kind: "pair_link" }, secondaryActions: password };
 }
 
+// Retry dials again with the same credentials, so it is offered only when something else can change
+// the answer: the host (a refusal that names no way in, or a version mismatch this app cannot update
+// away) or a sign-in page the refusal links to. A refusal fixed by a password or an invite,
+// revocation included, never offers it.
 function resolveActions(
   lead: RefusalLead,
   facts: RejectionFacts,

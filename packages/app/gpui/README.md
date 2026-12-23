@@ -359,7 +359,8 @@ resolves there, and the scene gives a cursor to the resize handle alone. No daem
 
 For the terminal painter, bundle `terminal-regression.fixture.js` the same way and set
 `PASEO_GPUI_TEST_SCENE=terminal` for `terminal.native.test.ts`. It checks the pixels of colors,
-attributes, box drawing, wide characters, every cursor shape and a theme change, and writes
+attributes, box drawing, wide characters, every cursor shape and a theme change, then drags a selection,
+copies it from the context menu and right-clicks a program that tracks the mouse. It writes
 screenshots to `.artifacts/gpui/terminal/`. It clicks to move focus, so it needs a driver that
 reaches an active window. No daemon is needed.
 

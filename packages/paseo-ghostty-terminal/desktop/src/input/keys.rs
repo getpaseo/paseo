@@ -130,6 +130,25 @@ pub fn intent(
     (physical_key(name).is_some() || types_text).then_some(Intent::Encode)
 }
 
+/// Whether the press types a character, by itself or with Shift or Option.
+pub fn types_character(keystroke: &Keystroke) -> bool {
+    let mods = keystroke.modifiers;
+    !(mods.control || mods.platform || mods.function)
+        && keystroke
+            .key_char
+            .as_deref()
+            .is_some_and(|typed| !typed.is_empty() && !typed.chars().any(char::is_control))
+}
+
+/// Whether a key that types on its own came without a character or a modifier to
+/// explain that.
+pub fn is_held_back(keystroke: &Keystroke) -> bool {
+    let mods = keystroke.modifiers;
+    !(mods.control || mods.alt || mods.platform || mods.function)
+        && keystroke.key_char.is_none()
+        && (keystroke.key.chars().count() == 1 || keystroke.key == "space")
+}
+
 pub fn is_app_shortcut(keystroke: &Keystroke, shortcuts: &[AppShortcut]) -> bool {
     let Some(key) = physical_key(&keystroke.key) else {
         return false;

@@ -5,9 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_channel::{Receiver, Sender};
-use paseo_ghostty_vt::{Error, MouseTracking, Palette, Terminal, TerminalOptions};
+use paseo_ghostty_vt::{Error, MouseTracking, Palette, Selection, Terminal, TerminalOptions};
 
-use crate::screen::Screen;
+use crate::screen::{Highlight, Screen};
+
+mod find;
+
+use find::Find;
+pub use find::{FindReport, FindStep};
 
 /// The most output parsed under one lock, so that a large write never holds up
 /// a view for long.
@@ -52,6 +57,22 @@ pub enum Wheeled {
     Scroll(isize),
 }
 
+/// Whose a press on the grid is.
+pub enum Pressed<S: FnOnce(&mut Selection<'_>)> {
+    /// The program's: it is told this, and the selection goes.
+    Report(Vec<u8>),
+    /// The selection's, which changes this way.
+    Select(S),
+    /// Nobody's.
+    Ignored,
+}
+
+fn clear(selection: &mut Selection<'_>) {
+    if selection.is_active() {
+        selection.clear();
+    }
+}
+
 #[derive(Default)]
 pub struct SessionRegistry {
     /// A session is listed while it has a terminal or a viewer. Lock this before
@@ -70,11 +91,12 @@ impl SessionRegistry {
         &self,
         id: &str,
         options: TerminalOptions,
+        highlight: Highlight,
     ) -> Result<Option<ReportedModes>, Error> {
         let terminal = Terminal::new(options)?;
         let mut sessions = lock(&self.sessions);
         let session = sessions.entry(id.to_string()).or_default();
-        Ok(session.install(terminal))
+        Ok(session.install(terminal, highlight))
     }
 
     /// Frees the terminal. Views of `id` stay attached.
@@ -195,12 +217,16 @@ struct State {
     terminal: Option<Terminal>,
     /// How many terminals the session has been given.
     installed: u64,
+    /// How many times what the session showed has been thrown away.
+    erased: u64,
     /// A replay is rebuilding the terminal.
     replaying: bool,
     /// What views last painted, and keep painting during a replay.
     screen: Option<Arc<Screen>>,
+    highlight: Highlight,
     modes: ReportedModes,
     viewers: Vec<ViewerSlot>,
+    find: Option<Find>,
 }
 
 struct ViewerSlot {
@@ -224,10 +250,33 @@ impl ViewerSlot {
 }
 
 impl State {
-    /// Wakes the viewers, unless a replay is still building the screen up.
+    /// Shows a change to the terminal: wakes the viewers and tells a search
+    /// to look again.
     fn repaint(&mut self) {
+        if self.replaying {
+            return;
+        }
+        if let Some(find) = &mut self.find {
+            find.look_again();
+        }
+        self.wake_viewers();
+    }
+
+    /// Wakes the viewers, unless a replay is still building the screen up.
+    fn wake_viewers(&mut self) {
         if !self.replaying {
             self.viewers.iter_mut().for_each(ViewerSlot::wake);
+        }
+    }
+
+    fn select(&mut self, change: impl FnOnce(&mut Selection<'_>)) {
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        let before = terminal.selection().shown();
+        change(&mut terminal.selection());
+        if terminal.selection().shown() != before {
+            self.repaint();
         }
     }
 
@@ -246,8 +295,22 @@ impl State {
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
+        let has_selection = terminal.selection().is_active();
+        // A held frame is the one from before, and so are its matches.
+        let held = terminal.render_hold().is_some();
+        let matches = match &self.find {
+            _ if held => None,
+            Some(_) => Some(terminal.search().results().viewport),
+            None => Some(Vec::new()),
+        };
         if let Ok(mut frame) = terminal.frame() {
-            self.screen = Some(Screen::capture(&mut frame, self.screen.as_ref()));
+            self.screen = Some(Screen::capture(
+                &mut frame,
+                self.screen.as_ref(),
+                self.highlight,
+                has_selection,
+                matches.as_deref(),
+            ));
         }
     }
 
@@ -267,7 +330,14 @@ impl TerminalSession {
     /// Feeds pty output. Sequences may be split across calls.
     pub fn write(&self, output: &[u8]) -> Option<ReportedModes> {
         for slice in output.chunks(WRITE_SLICE) {
-            lock(&self.state).terminal.as_mut()?.write(slice);
+            let mut state = lock(&self.state);
+            let hold_view = !state.replaying && state.find.as_ref().is_some_and(Find::holds_view);
+            let terminal = state.terminal.as_mut()?;
+            if hold_view {
+                terminal.write_in_place(slice);
+            } else {
+                terminal.write(slice);
+            }
         }
         lock(&self.state).publish()
     }
@@ -284,22 +354,50 @@ impl TerminalSession {
 
     pub fn replay_end(&self) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
-        state.replaying = false;
+        if std::mem::replace(&mut state.replaying, false) {
+            state.restart_find();
+        }
         state.publish()
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<Option<ReportedModes>, Error> {
-        self.change(|terminal| terminal.resize(cols, rows))
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return Ok(None);
+        };
+        let reflowed = (terminal.cols(), terminal.rows()) != (cols, rows);
+        terminal.resize(cols, rows)?;
+        if reflowed {
+            state.restart_find();
+        }
+        Ok(state.publish())
     }
 
-    pub fn set_palette(&self, palette: &Palette) -> Result<Option<ReportedModes>, Error> {
-        self.change(|terminal| terminal.set_palette(palette))
+    pub fn set_theme(
+        &self,
+        palette: &Palette,
+        highlight: Highlight,
+    ) -> Result<Option<ReportedModes>, Error> {
+        // One lock, so no view paints one theme's cells with another's selection.
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return Ok(None);
+        };
+        terminal.set_palette(palette)?;
+        state.highlight = highlight;
+        Ok(state.publish())
     }
 
     pub fn clear(&self) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
         state.terminal.as_mut()?.reset();
+        state.erased += 1;
         state.publish()
+    }
+
+    /// Changes when a new terminal or a clear replaces what the session showed.
+    pub fn erased(&self) -> u64 {
+        lock(&self.state).erased
     }
 
     /// Reads the terminal, for encoding input against its modes.
@@ -307,19 +405,44 @@ impl TerminalSession {
         lock(&self.state).terminal.as_ref().map(read)
     }
 
-    /// The selected text, or `None` with nothing selected.
+    /// The text there is to copy, or `None` with no selected text.
     pub fn selected_text(&self) -> Option<String> {
         // Ghostty reads a selection through its mutable handle.
-        lock(&self.state).terminal.as_mut()?.selection().text()
+        let text = lock(&self.state).terminal.as_mut()?.selection().text();
+        text.filter(|text| !text.is_empty())
     }
 
-    /// Stands in for the pointer selection that views do not have yet.
-    #[cfg(test)]
-    pub fn select_all(&self) {
+    /// Changes what is selected, and wakes the views if that shows.
+    pub fn select(&self, change: impl FnOnce(&mut Selection<'_>)) {
+        lock(&self.state).select(change);
+    }
+
+    /// Drops the selection, if there is one. A following Shift+click still
+    /// extends from where the last press was.
+    pub fn clear_selection(&self) {
+        self.select(clear);
+    }
+
+    /// Lets `route` decide whose a press is and carries that out before the
+    /// terminal can change. Returns what to send the program.
+    pub fn press<S: FnOnce(&mut Selection<'_>)>(
+        &self,
+        route: impl FnOnce(&Terminal) -> Pressed<S>,
+    ) -> Vec<u8> {
         let mut state = lock(&self.state);
-        if let Some(terminal) = state.terminal.as_mut() {
-            terminal.selection().select_all();
-            state.repaint();
+        let Some(terminal) = state.terminal.as_ref() else {
+            return Vec::new();
+        };
+        match route(terminal) {
+            Pressed::Report(bytes) => {
+                state.select(clear);
+                bytes
+            }
+            Pressed::Select(change) => {
+                state.select(change);
+                Vec::new()
+            }
+            Pressed::Ignored => Vec::new(),
         }
     }
 
@@ -378,22 +501,13 @@ impl TerminalSession {
         state.repaint();
     }
 
-    fn change(
-        &self,
-        change: impl FnOnce(&mut Terminal) -> Result<(), Error>,
-    ) -> Result<Option<ReportedModes>, Error> {
-        let mut state = lock(&self.state);
-        let Some(terminal) = state.terminal.as_mut() else {
-            return Ok(None);
-        };
-        change(terminal)?;
-        Ok(state.publish())
-    }
-
-    fn install(&self, terminal: Terminal) -> Option<ReportedModes> {
+    fn install(&self, terminal: Terminal, highlight: Highlight) -> Option<ReportedModes> {
         let mut state = lock(&self.state);
         state.terminal = Some(terminal);
+        state.find = None;
+        state.highlight = highlight;
         state.installed += 1;
+        state.erased += 1;
         state.replaying = false;
         state.screen = None;
         state.publish()
@@ -403,6 +517,7 @@ impl TerminalSession {
     fn close(&self) -> bool {
         let mut state = lock(&self.state);
         state.terminal = None;
+        state.find = None;
         state.replaying = false;
         state.screen = None;
         state.modes = ReportedModes::default();
@@ -472,9 +587,15 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn create(registry: &SessionRegistry, id: &str) {
+        registry
+            .create(id, options(), Highlight::default())
+            .unwrap();
+    }
+
     fn session() -> (Arc<SessionRegistry>, Arc<TerminalSession>) {
         let registry = Arc::<SessionRegistry>::default();
-        registry.create("a", options()).unwrap();
+        create(&registry, "a");
         let session = registry.get("a").unwrap();
         (registry, session)
     }
@@ -570,10 +691,14 @@ pub(crate) mod tests {
             background: Rgb { r: red, g: 0, b: 0 },
             ..Palette::default()
         };
-        session.set_palette(&themed(10)).unwrap();
+        session
+            .set_theme(&themed(10), Highlight::default())
+            .unwrap();
 
         session.replay_begin();
-        session.set_palette(&themed(20)).unwrap();
+        session
+            .set_theme(&themed(20), Highlight::default())
+            .unwrap();
         session.replay_begin();
         assert_eq!(
             background(session.screen()),
@@ -653,7 +778,7 @@ pub(crate) mod tests {
         assert_eq!(viewer.screen(), None);
         wakeups.try_recv().unwrap();
 
-        registry.create("a", options()).unwrap();
+        create(&registry, "a");
         wakeups.try_recv().unwrap();
         assert!(viewer.screen().is_some());
 
@@ -661,7 +786,7 @@ pub(crate) mod tests {
         wakeups.try_recv().unwrap();
         assert_eq!(viewer.screen(), None);
 
-        registry.create("a", options()).unwrap();
+        create(&registry, "a");
         assert!(wakeups.try_recv().is_ok());
     }
 
@@ -677,7 +802,7 @@ pub(crate) mod tests {
         drop(second);
         assert!(registry.is_empty());
 
-        registry.create("a", options()).unwrap();
+        create(&registry, "a");
         registry.destroy("a");
         assert!(registry.is_empty());
     }

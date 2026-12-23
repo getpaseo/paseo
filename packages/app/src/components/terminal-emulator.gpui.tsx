@@ -36,9 +36,22 @@ const terminal: GhosttyTerminalNative = {
     const subscription = native.onInputModeChange(listener);
     return () => subscription.remove();
   },
+  search: (id, query, step) => native.search(id, query, step),
+  clearSearch: (id) => native.clearSearch(id),
+  onSearchResult: (listener) => {
+    const subscription = native.onSearchResult(listener);
+    return () => subscription.remove();
+  },
 };
 
-function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurfaceProps) {
+function GhosttySurface({
+  ref,
+  onInput,
+  onGridResize,
+  onSelectionChange,
+  onViewResize,
+  ...props
+}: GhosttySurfaceProps) {
   const view = useRef<ElementRef<typeof GhosttyTerminalView>>(null);
 
   useImperativeHandle(
@@ -65,6 +78,15 @@ function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurface
     ({ nativeEvent: { cols, rows } }) => onGridResize({ cols, rows }),
     [onGridResize],
   );
+  const handleSelectionChange = useCallback<NonNullable<NativeProps["onTerminalSelectionChange"]>>(
+    ({ nativeEvent }) => onSelectionChange(nativeEvent.hasSelection),
+    [onSelectionChange],
+  );
+
+  const handleLayout = useCallback<NonNullable<NativeProps["onLayout"]>>(
+    ({ nativeEvent: { layout } }) => onViewResize({ width: layout.width, height: layout.height }),
+    [onViewResize],
+  );
 
   return (
     <GhosttyTerminalView
@@ -72,6 +94,8 @@ function GhosttySurface({ ref, onInput, onGridResize, ...props }: GhosttySurface
       ref={view}
       onTerminalInput={handleInput}
       onTerminalResize={handleResize}
+      onTerminalSelectionChange={handleSelectionChange}
+      onLayout={handleLayout}
     />
   );
 }
