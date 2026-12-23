@@ -1724,8 +1724,9 @@ test("waits its usual delay when 4401 arrives before the session is admitted", a
     first.triggerClose({ code: 4401, reason: "Credential revoked" });
 
     expect(client.getConnectionState().status).toBe("disconnected");
+    await vi.advanceTimersByTimeAsync(1_499);
     expect(transportsOpened()).toBe(1);
-    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(1);
     expect(transportsOpened()).toBe(2);
   } finally {
     vi.useRealTimers();

@@ -223,6 +223,9 @@ export async function leaveHostFromHostPage(page: Page, host: { serverId: string
   );
   const saidRemove = await watchForText(page, "Remove host", "remove-host-confirm-modal");
   await page.getByTestId("host-page-remove-host-button").click();
+  const dialog = page.getByTestId("remove-host-confirm-modal");
+  // Its title and its action.
+  await expect(dialog.getByText("Leave host", { exact: true })).toHaveCount(2);
   await confirmHostRemoval(page, host);
   expect(await saidRemove()).toBe(false);
 }
