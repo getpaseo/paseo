@@ -397,7 +397,7 @@ test("uses a tail fetch when an agent becomes visible", async () => {
   const fetch = await world.nextFetch("agent-a");
   expect(fetch.request).toEqual({
     direction: "tail",
-    limit: 40,
+    limit: 20,
     projection: "projected",
     wholeTurns: true,
   });
@@ -464,7 +464,7 @@ test("falls back to the latest tail when a restored cursor has more than one cat
   const fallback = await world.nextFetch("agent-a");
   expect(fallback.request).toEqual({
     direction: "tail",
-    limit: 40,
+    limit: 20,
     projection: "projected",
     wholeTurns: true,
   });
@@ -569,7 +569,7 @@ test("a chat without coverage that recovers a gap loads the latest tail when his
   const fallback = await world.nextFetch("agent-a");
   expect(fallback.request).toEqual({
     direction: "tail",
-    limit: 40,
+    limit: 20,
     projection: "projected",
     wholeTurns: true,
   });
