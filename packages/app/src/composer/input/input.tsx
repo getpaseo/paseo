@@ -117,7 +117,6 @@ import {
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
-  resolvePromptDocumentKey,
   resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -1367,9 +1366,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const [promptResetKey, setPromptResetKey] = useState(textReplacement.key);
     const nextPromptResetKey = resolvePromptResetKey(promptResetKey, textReplacement);
     if (nextPromptResetKey !== promptResetKey) setPromptResetKey(nextPromptResetKey);
-    const [promptDocumentKey, setPromptDocumentKey] = useState(textReplacement.key);
-    const nextPromptDocumentKey = resolvePromptDocumentKey(promptDocumentKey, textReplacement);
-    if (nextPromptDocumentKey !== promptDocumentKey) setPromptDocumentKey(nextPromptDocumentKey);
     // Counted per loaded text; the editor reports again for the next one.
     const [renderedLines, setRenderedLines] = useKeyedState(promptResetKey, 1);
     const updateLiveTextPresence = useCallback((text: string) => {
@@ -2188,7 +2184,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                   )
             }
             resetKey={nextPromptResetKey}
-            documentKey={nextPromptDocumentKey}
+            documentKey={textReplacement.documentKey}
             editorRef={textInputRef}
             monospace={mode.isMonospace}
             minHeight={MIN_INPUT_HEIGHT}
@@ -2228,7 +2224,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly,
         textReplacement,
         nextPromptResetKey,
-        nextPromptDocumentKey,
         mode.isMonospace,
         maxInputHeight,
         readOnlyTextStyle,

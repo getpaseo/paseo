@@ -128,7 +128,12 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   // The input shows another draft from the first render with its key: a composer that stays
   // mounted never draws the text of the draft it left.
   const initialTextReplacement = useMemo<TextReplacement>(
-    () => ({ kind: "initial", key: `${draftKey}:0`, text: textSource.getSnapshot() }),
+    () => ({
+      kind: "initial",
+      key: `${draftKey}:0`,
+      documentKey: draftKey,
+      text: textSource.getSnapshot(),
+    }),
     [draftKey, textSource],
   );
   const [textReplacement, setTextReplacement] = useKeyedState<TextReplacement>(
@@ -142,6 +147,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       setTextReplacement({
         kind,
         key: `${draftKey}:${textReplacementRevisionRef.current}`,
+        documentKey: draftKey,
         text: nextText,
       });
     },

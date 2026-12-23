@@ -81,11 +81,12 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   const attemptGuardRef = useRef(new AttemptGuard());
   // Advances when the dictation's target changes; work started before belongs to the old one.
   const targetGenerationRef = useRef(0);
-  const actionGateRef = useRef<{ starting: boolean; confirming: boolean; cancelling: boolean }>({
-    starting: false,
-    confirming: false,
-    cancelling: false,
-  });
+  // These guard the one microphone, so they stay held across a target change until it lets go.
+  const actionGateRef = useRef({ starting: false, cancelling: false });
+  // A confirm waits on the host, so each target gets a gate of its own.
+  const confirmGateRef = useRef({ busy: false });
+  // A recorder hands over its last audio as it stops, after the stream was already cancelled.
+  const discardsAudioRef = useRef(false);
 
   const senderRef = useRef<DictationStreamSender | null>(null);
   if (!senderRef.current) {
@@ -245,6 +246,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   const audio = useDictationAudioSource({
     onPcmSegment: (audioData) => {
+      if (discardsAudioRef.current) {
+        return;
+      }
       senderRef.current?.enqueueSegment(audioData);
     },
     onError: (err) => {
@@ -268,7 +272,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     if (
       status.kind === "empty" ||
       actionGateRef.current.starting ||
-      actionGateRef.current.confirming ||
+      confirmGateRef.current.busy ||
       actionGateRef.current.cancelling
     ) {
       return;
@@ -300,6 +304,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         return;
       }
       captureStarted = true;
+      discardsAudioRef.current = false;
       isRecordingRef.current = true;
       setIsRecording(true);
       if (enableDuration) {
@@ -373,7 +378,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   }, [audio, clearStreamingState, reportError, stopDurationTracking]);
 
   const confirmDictation = useCallback(async () => {
-    if (actionGateRef.current.confirming) {
+    const gate = confirmGateRef.current;
+    if (gate.busy) {
       return;
     }
     if (!isRecordingRef.current || isProcessingRef.current) {
@@ -384,7 +390,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       return;
     }
 
-    actionGateRef.current.confirming = true;
+    gate.busy = true;
     setError(null);
     stopDurationTracking();
     setIsProcessing(true);
@@ -415,7 +421,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       }
       handleDictationFailure(err);
     } finally {
-      actionGateRef.current.confirming = false;
+      gate.busy = false;
     }
   }, [
     audio,
@@ -487,22 +493,14 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   const abandon = useCallback(() => {
     targetGenerationRef.current += 1;
     attemptGuardRef.current.cancel();
-    const holdsMicrophone = isRecordingRef.current;
-    isRecordingRef.current = false;
-    isProcessingRef.current = false;
+    confirmGateRef.current = { busy: false };
+    discardsAudioRef.current = true;
     senderRef.current?.cancel();
-    stopDurationTracking();
-    if (holdsMicrophone) {
+    if (isRecordingRef.current) {
       void audioStopRef.current().catch(() => undefined);
     }
-    setIsRecording(false);
-    setIsProcessing(false);
-    setDuration(0);
-    setError(null);
-    setStartError(null);
-    setStatus({ kind: "idle" });
-    clearStreamingState();
-  }, [clearStreamingState, stopDurationTracking]);
+    reset();
+  }, [reset]);
 
   useLayoutEffect(() => abandon, [abandon, targetKey]);
 

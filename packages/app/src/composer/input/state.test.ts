@@ -9,7 +9,6 @@ import {
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
-  resolvePromptDocumentKey,
   resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -628,21 +627,36 @@ describe("stopRealtimeVoice", () => {
 
 describe("composer surface text", () => {
   it("measures a new nonempty replacement before it reaches the editing handle", () => {
-    const replacement = { kind: "replace" as const, key: "draft:2", text: "First\nSecond\nThird" };
+    const replacement = {
+      kind: "replace" as const,
+      key: "draft:2",
+      documentKey: "draft",
+      text: "First\nSecond\nThird",
+    };
     expect(resolveComposerSurfaceText("Short draft", replacement, "draft:1")).toBe(
       replacement.text,
     );
   });
 
   it("keeps live typing once the replacement is applied", () => {
-    const replacement = { kind: "replace" as const, key: "draft:2", text: "First\nSecond\nThird" };
+    const replacement = {
+      kind: "replace" as const,
+      key: "draft:2",
+      documentKey: "draft",
+      text: "First\nSecond\nThird",
+    };
     expect(resolveComposerSurfaceText("Edited live draft", replacement, "draft:2")).toBe(
       "Edited live draft",
     );
   });
 
   it("keeps the live buffer when the initial publication is already applied", () => {
-    const replacement = { kind: "initial" as const, key: "draft:0", text: "Stale publication" };
+    const replacement = {
+      kind: "initial" as const,
+      key: "draft:0",
+      documentKey: "draft",
+      text: "Stale publication",
+    };
     expect(resolveComposerSurfaceText("Live edited draft", replacement, "draft:0")).toBe(
       "Live edited draft",
     );
@@ -651,24 +665,23 @@ describe("composer surface text", () => {
 
 describe("prompt reset key", () => {
   it("reloads the editor, dropping its undo history, when a draft loads", () => {
-    const hydrated = { kind: "hydrated" as const, key: "agent:1", text: "Saved draft" };
+    const hydrated = {
+      kind: "hydrated" as const,
+      key: "agent:1",
+      documentKey: "agent",
+      text: "Saved draft",
+    };
     expect(resolvePromptResetKey("agent:0", hydrated)).toBe("agent:1");
   });
 
   it("keeps undo history when the composer rewrites the text being edited", () => {
-    const replaced = { kind: "replace" as const, key: "agent:2", text: "Rewritten" };
+    const replaced = {
+      kind: "replace" as const,
+      key: "agent:2",
+      documentKey: "agent",
+      text: "Rewritten",
+    };
     expect(resolvePromptResetKey("agent:1", replaced)).toBe("agent:1");
-  });
-});
-
-describe("prompt document key", () => {
-  it("moves to another document only for a draft shown for the first time", () => {
-    const initial = { kind: "initial" as const, key: "b:0", text: "" };
-    const hydrated = { kind: "hydrated" as const, key: "b:1", text: "Saved draft" };
-    const replaced = { kind: "replace" as const, key: "b:2", text: "Rewritten" };
-    expect(resolvePromptDocumentKey("a:0", initial)).toBe("b:0");
-    expect(resolvePromptDocumentKey("b:0", hydrated)).toBe("b:0");
-    expect(resolvePromptDocumentKey("b:0", replaced)).toBe("b:0");
   });
 });
 

@@ -2,6 +2,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -362,6 +363,40 @@ function fakeMicrophone(): void {
   });
 }
 
+/** A daemon that takes dictated audio and never gets round to the transcript. */
+function fakeDictationDaemon() {
+  const listeners = new Set<(message: SessionOutboundMessage) => void>();
+  const chunkStreams: string[] = [];
+  const finishing: string[] = [];
+  const started: string[] = [];
+  const cancelled: string[] = [];
+  const answers: Partial<DaemonClient> = {
+    subscribeRawMessages: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    startDictationStream: async (dictationId) => {
+      started.push(dictationId);
+    },
+    sendDictationStreamChunk: (dictationId, seq) => {
+      chunkStreams.push(dictationId);
+      queueMicrotask(() => {
+        for (const listener of listeners) {
+          listener({ type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } });
+        }
+      });
+    },
+    finishDictationStream: (dictationId) => {
+      finishing.push(dictationId);
+      return new Promise(() => {});
+    },
+    cancelDictationStream: (dictationId) => {
+      cancelled.push(dictationId);
+    },
+  };
+  return { answers, started, chunkStreams, finishing, cancelled };
+}
+
 async function connect(answers?: Partial<DaemonClient>) {
   const client = createConnectedHostClient({
     serverId: SERVER_ID,
@@ -387,8 +422,6 @@ async function connect(answers?: Partial<DaemonClient>) {
       ...answers,
     },
   });
-  // The composer asks the client itself whether it can take a pasted file.
-  Object.defineProperty(client, "isConnected", { value: true });
   runtimeStore = await connectHostRuntime({ serverId: SERVER_ID, client });
   const store = useSessionStore.getState();
   store.initializeSession(SERVER_ID, client, 1);
@@ -683,23 +716,36 @@ describe("a pane host that takes the next workspace in place", () => {
 
   it("cancels the dictation of the agent it leaves", async () => {
     fakeMicrophone();
-    const cancelled: string[] = [];
-    await connect({
-      startDictationStream: async () => {},
-      sendDictationStreamChunk: () => {},
-      cancelDictationStream: (dictationId) => {
-        cancelled.push(dictationId);
-      },
-    });
+    const daemon = fakeDictationDaemon();
+    await connect(daemon.answers);
     await switchTo(A);
     await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
-    await expect.element(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
+    await expect.poll(() => daemon.chunkStreams, { timeout: 5_000 }).not.toHaveLength(0);
 
     // The reset runs before the first paint, so look once the switch has flushed.
     await showAgent(B);
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
 
-    await expect.poll(() => cancelled).toHaveLength(1);
+    await expect.poll(() => daemon.cancelled).toEqual(daemon.started);
+    // The recorder hands over its last audio as it stops, which must not open another stream.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(daemon.started).toHaveLength(1);
+  });
+
+  it("dictates to the next agent while the last one's transcript is still on its way", async () => {
+    fakeMicrophone();
+    const daemon = fakeDictationDaemon();
+    await connect(daemon.answers);
+    await switchTo(A);
+    await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
+    await expect.poll(() => daemon.chunkStreams, { timeout: 5_000 }).not.toHaveLength(0);
+    await userEvent.click(page.getByRole("button", { name: "Insert transcription", exact: true }));
+    await expect.poll(() => daemon.finishing).toHaveLength(1);
+
+    await showAgent(B);
+    await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
+
+    await expect.element(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
   });
 
   it("keeps a recalled message to the agent it was recalled for", async () => {

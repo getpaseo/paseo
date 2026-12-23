@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import React, { act, createRef } from "react";
+import React, { act, createRef, type FormEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { TextInputProps } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PromptEditorHandle } from "./types";
 
-/** The props of each native input that reached the screen, oldest first. */
-const mountedInputs = vi.hoisted(() => [] as { onChangeText(text: string): void }[]);
+/** Edits the native side has reported and JavaScript has yet to handle. */
+const queuedEdits = vi.hoisted(
+  () => [] as { report: ((text: string) => void) | undefined; text: string }[],
+);
 
 // The unit project resolves web files first. These are the native editor and its native input.
 const { PromptEditor } =
@@ -15,15 +18,21 @@ vi.mock("@/components/ui/text-input", () => import("@/components/ui/text-input/t
 
 vi.mock("@gorhom/bottom-sheet", () => ({ BottomSheetTextInput: () => null }));
 
+// A native text view reports an edit to the listener it had then, even if it is gone on delivery.
 vi.mock("@mattermost/react-native-paste-input", async () => {
-  const ReactModule = await import("react");
+  const { forwardRef, useCallback } = await import("react");
+  type NativeInputProps = Pick<TextInputProps, "defaultValue" | "onChangeText">;
   return {
-    default: ReactModule.forwardRef<HTMLInputElement, Record<string, unknown>>((props, ref) => {
-      const [atMount] = ReactModule.useState(props);
-      ReactModule.useLayoutEffect(() => {
-        mountedInputs.push(atMount as unknown as (typeof mountedInputs)[number]);
-      }, [atMount]);
-      return ReactModule.createElement("input", { ref, defaultValue: props.defaultValue });
+    default: forwardRef<HTMLInputElement, NativeInputProps>(function NativeInput(props, ref) {
+      const { onChangeText } = props;
+      const report = useCallback(
+        (event: FormEvent<HTMLInputElement>) => {
+          const text = event.currentTarget.value;
+          queuedEdits.push({ report: onChangeText, text });
+        },
+        [onChangeText],
+      );
+      return <input ref={ref} defaultValue={props.defaultValue} onInput={report} />;
     }),
   };
 });
@@ -46,7 +55,7 @@ let changes: string[];
 const handle = createRef<PromptEditorHandle>();
 
 beforeEach(() => {
-  mountedInputs.length = 0;
+  queuedEdits.length = 0;
   changes = [];
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -98,13 +107,27 @@ function input(): HTMLInputElement {
   return container.querySelector("input")!;
 }
 
+function type(text: string) {
+  act(() => {
+    input().value = text;
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function deliverQueuedEdits() {
+  act(() => {
+    for (const edit of queuedEdits.splice(0)) edit.report?.(edit.text);
+  });
+}
+
 describe("native prompt editor", () => {
   it("shows another document in a fresh input, deaf to the last one", () => {
     show("a:0", "a:0", "from a");
     const first = input();
+    type("typed into a, reported late");
 
     show("b:0", "b:0", "from b");
-    act(() => mountedInputs[0].onChangeText("typed into a, reported late"));
+    deliverQueuedEdits();
 
     expect(input()).not.toBe(first);
     expect(input().value).toBe("from b");

@@ -282,11 +282,6 @@ export function resolvePromptResetKey(currentKey: string, replacement: TextRepla
   return replacement.kind === "replace" ? currentKey : replacement.key;
 }
 
-/** A draft shown for the first time is another document. Its hydration and rewrites stay in it. */
-export function resolvePromptDocumentKey(currentKey: string, replacement: TextReplacement): string {
-  return replacement.kind === "initial" ? replacement.key : currentKey;
-}
-
 /** A retained caret must fit the text the remounted editor shows. */
 export function resolveRetainedSelection(
   retained: { start: number; end: number },
