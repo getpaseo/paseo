@@ -33,6 +33,16 @@ class ExpoTwoWayAudioModule : Module() {
             }
         }
 
+         Function("startVoiceCall") {
+             appContext.reactContext?.let { VoiceCallService.start(it) }
+             null
+         }
+
+         Function("stopVoiceCall") {
+             appContext.reactContext?.let { VoiceCallService.stop(it) }
+             null
+         }
+
          Function("releaseAudioSession") {
              audioEngine?.releaseAudioSession()
              null

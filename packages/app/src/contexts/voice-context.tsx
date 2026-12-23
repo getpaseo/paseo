@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
+import { startVoiceCall, stopVoiceCall } from "@/voice/voice-call";
 import { useSessionStore } from "@/stores/session-store";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
@@ -139,9 +140,11 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       getServerInfo: (serverId) =>
         useSessionStore.getState().getSession(serverId)?.serverInfo ?? null,
       activateKeepAwake: async (tag) => {
+        startVoiceCall();
         await activateKeepAwakeAsync(tag);
       },
       deactivateKeepAwake: async (tag) => {
+        stopVoiceCall();
         await deactivateKeepAwake(tag);
       },
       loadThinkingCue,
