@@ -6,10 +6,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readImageDimensions } from "./image-dimensions.js";
 import { MAX_IMAGE_DIMENSION } from "./preprocess-image.js";
 
+import { MAX_UPLOADED_AUDIO_BYTES } from "../file-upload/index.js";
 import {
+  AUDIO_INPUT_NOT_ACCEPTED_MESSAGE,
   buildAgentBranchNameSeed,
   buildAgentPrompt,
+  promptHasAudio,
+  refuseAudioBlock,
   resolveAgentPrompt,
+  splitUploadedMedia,
 } from "./prompt-attachments.js";
 
 describe("prompt attachments", () => {
@@ -395,5 +400,110 @@ describe("resolveAgentPrompt uploaded images", () => {
     if (!imageBlock || imageBlock.type !== "image") throw new Error("Expected an image block");
     expect(imageBlock.mimeType).toBe("image/jpeg");
     expect(resolved.uploadedImages[0]?.mimeType).toBe("image/png");
+  });
+});
+
+describe("resolveAgentPrompt uploaded audio", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function makeHome() {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "paseo-prompt-audio-")));
+    tempDirs.push(home);
+    await mkdir(join(home, "uploads", "upload_a"), { recursive: true });
+    return home;
+  }
+
+  function audioAttachment(path: string, overrides: { mimeType?: string; size?: number } = {}) {
+    return {
+      type: "uploaded_file" as const,
+      id: "upload_a",
+      fileName: "note.m4a",
+      mimeType: overrides.mimeType ?? "audio/mp4",
+      size: overrides.size ?? 4,
+      path,
+      role: "audio" as const,
+    };
+  }
+
+  it("turns an uploaded audio file into an audio block and records it with the uploads", async () => {
+    const home = await makeHome();
+    const bytes = Buffer.from("m4a!");
+    const audioPath = join(home, "uploads", "upload_a", "note.m4a");
+    await writeFile(audioPath, bytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "What word did the audio say?",
+      attachments: [audioAttachment(audioPath)],
+    });
+
+    expect(resolved.prompt).toEqual([
+      { type: "text", text: "What word did the audio say?" },
+      {
+        type: "audio",
+        data: bytes.toString("base64"),
+        mimeType: "audio/mp4",
+        fileName: "note.m4a",
+      },
+    ]);
+    expect(splitUploadedMedia(resolved.uploadedImages)).toEqual({
+      images: [],
+      audio: [
+        {
+          id: "upload_a",
+          fileName: "note.m4a",
+          mimeType: "audio/mp4",
+          size: bytes.byteLength,
+          path: audioPath,
+        },
+      ],
+    });
+  });
+
+  it("refuses an audio role on a file that is not audio", async () => {
+    const home = await makeHome();
+    const filePath = join(home, "uploads", "upload_a", "note.m4a");
+    await writeFile(filePath, "text");
+
+    await expect(
+      resolveAgentPrompt({
+        paseoHome: home,
+        text: "",
+        attachments: [audioAttachment(filePath, { mimeType: "text/plain" })],
+      }),
+    ).rejects.toThrow("note.m4a is not an audio file (text/plain).");
+  });
+
+  it("refuses audio over the audio size limit", async () => {
+    const home = await makeHome();
+    const audioPath = join(home, "uploads", "upload_a", "note.m4a");
+    await writeFile(audioPath, Buffer.alloc(MAX_UPLOADED_AUDIO_BYTES + 1));
+
+    await expect(
+      resolveAgentPrompt({ paseoHome: home, text: "", attachments: [audioAttachment(audioPath)] }),
+    ).rejects.toThrow(`Uploaded audio file exceeds the ${MAX_UPLOADED_AUDIO_BYTES} byte limit`);
+  });
+
+  it("keeps audio outside the uploads directory out of the prompt", async () => {
+    const home = await makeHome();
+    const outside = join(home, "secret.m4a");
+    await writeFile(outside, "m4a!");
+
+    await expect(
+      resolveAgentPrompt({ paseoHome: home, text: "", attachments: [audioAttachment(outside)] }),
+    ).rejects.toThrow("Uploaded audio file path is outside the uploads directory.");
+  });
+
+  it("refuses audio in providers that cannot send it", () => {
+    expect(() => refuseAudioBlock()).toThrow(AUDIO_INPUT_NOT_ACCEPTED_MESSAGE);
+    expect(promptHasAudio([{ type: "audio", data: "", mimeType: "audio/wav" }])).toBe(true);
+    expect(promptHasAudio([{ type: "image", data: "", mimeType: "image/png" }])).toBe(false);
+    expect(promptHasAudio("text")).toBe(false);
   });
 });

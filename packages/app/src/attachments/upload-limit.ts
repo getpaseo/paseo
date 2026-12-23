@@ -21,3 +21,6 @@ export class FileUploadTooLargeError extends Error {
 export function createFileTooLargeError(fileName: string): FileUploadTooLargeError {
   return new FileUploadTooLargeError(fileName);
 }
+
+/** Largest audio file the app sends for a model to hear; the daemon enforces the same cap. */
+export const AUDIO_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;

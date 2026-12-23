@@ -6275,6 +6275,63 @@ process.stdin.on("data", (chunk) => {
     }
   });
 
+  test("maps audio prompt blocks to Codex localAudio files", async () => {
+    const bytes = Buffer.from("RIFF-audio-bytes");
+    const input = await codexAppServerTurnInputFromPrompt(
+      [
+        { type: "text", text: "What word did the audio say?" },
+        { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64"), fileName: "a.wav" },
+      ],
+      logger,
+    );
+    const localAudio = input[1] as { type: string; path: string };
+    try {
+      expect(input[0]).toEqual({
+        type: "text",
+        text: "What word did the audio say?",
+        text_elements: [],
+      });
+      expect(localAudio).toEqual({ type: "localAudio", path: expect.stringMatching(/\.wav$/) });
+      expect(readFileSync(localAudio.path)).toEqual(bytes);
+    } finally {
+      rmSync(localAudio.path, { force: true });
+    }
+  });
+
+  test("refuses audio in a format Codex cannot read before writing it", async () => {
+    await expect(
+      codexAppServerTurnInputFromPrompt(
+        [{ type: "audio", mimeType: "audio/flac", data: "ZmxhYw==", fileName: "take.flac" }],
+        logger,
+      ),
+    ).rejects.toThrow("Codex cannot read take.flac (audio/flac)");
+  });
+
+  test("maps localAudio in a replayed user message to its audio", async () => {
+    const item = await threadItemToTimeline({
+      type: "userMessage",
+      id: "user-1",
+      content: [
+        { type: "text", text: "Listen" },
+        { type: "localAudio", path: "/home/me/.paseo/paseo-attachments/abc.m4a" },
+      ],
+    });
+    expect(item).toEqual({
+      type: "user_message",
+      text: "Listen",
+      messageId: "user-1",
+      audio: [
+        {
+          id: "codex-audio:/home/me/.paseo/paseo-attachments/abc.m4a",
+          fileName: "abc.m4a",
+          mimeType: "audio/mp4",
+          size: 0,
+          path: "/home/me/.paseo/paseo-attachments/abc.m4a",
+        },
+      ],
+    });
+  });
+
   test("maps github_pr prompt attachments to Codex text input", async () => {
     const input = await codexAppServerTurnInputFromPrompt(
       [
@@ -12219,5 +12276,54 @@ describe("Codex interrupt recovery", () => {
         params: expect.objectContaining({ threadId: "thread-1" }),
       }),
     );
+  });
+});
+
+describe("Codex audio input", () => {
+  test("hears audio only when the model's catalog entry lists audio", async () => {
+    const modelList = () => ({
+      data: [
+        { id: "hears-audio", isDefault: true, inputModalities: ["text", "image", "audio"] },
+        { id: "sees-images", inputModalities: ["text", "image"] },
+      ],
+    });
+    const audioServer = createFakeCodexAppServer({ "model/list": modelList });
+    const audioSession = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project", model: "hears-audio" }),
+      null,
+      createTestLogger(),
+      async () => audioServer.child,
+    );
+    const imageServer = createFakeCodexAppServer({ "model/list": modelList });
+    const imageSession = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project", model: "sees-images" }),
+      null,
+      createTestLogger(),
+      async () => imageServer.child,
+    );
+    let audioPath: string | undefined;
+    try {
+      await audioSession.startTurn([
+        { type: "text", text: "What word did the audio say?" },
+        { type: "audio", mimeType: "audio/mp4", data: Buffer.from("m4a").toString("base64") },
+      ]);
+      const turnStart = audioServer.requests().find((request) => request.method === "turn/start");
+      const input = (turnStart?.params as { input?: Array<Record<string, unknown>> })?.input ?? [];
+      audioPath = input.find((entry) => entry.type === "localAudio")?.path as string | undefined;
+      expect(input).toEqual([
+        { type: "text", text: "What word did the audio say?", text_elements: [] },
+        { type: "localAudio", path: expect.stringMatching(/\.m4a$/) },
+      ]);
+      expect(audioSession.acceptsAudioInput()).toBe(true);
+
+      await imageSession.startTurn([{ type: "text", text: "hello" }]);
+      expect(imageSession.acceptsAudioInput()).toBe(false);
+      audioServer.assertNoErrors();
+      imageServer.assertNoErrors();
+    } finally {
+      if (audioPath) rmSync(audioPath, { force: true });
+      await audioSession.close();
+      await imageSession.close();
+    }
   });
 });

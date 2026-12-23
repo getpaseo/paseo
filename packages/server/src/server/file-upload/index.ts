@@ -5,10 +5,16 @@ import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
-import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
+import type {
+  UploadedAudio,
+  UploadedFileAttachment,
+  UploadedImage,
+} from "@getpaseo/protocol/messages";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 
 export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
+// OpenAI documents 25 MB as its audio file limit. The upload itself may be up to 50 MB.
+export const MAX_UPLOADED_AUDIO_BYTES = 25 * 1024 * 1024;
 const READ_UPLOAD_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
 
@@ -26,17 +32,45 @@ export async function readUploadedImageFile(input: {
   paseoHome: string;
   uploadedImage: UploadedImage;
 }): Promise<ResolvedUploadedImageFile> {
+  return await readUploadedMediaFile({
+    paseoHome: input.paseoHome,
+    file: input.uploadedImage,
+    kind: "image",
+    maxBytes: MAX_UPLOADED_IMAGE_BYTES,
+  });
+}
+
+/** Reads an uploaded audio file under the same containment checks as an uploaded image. */
+export async function readUploadedAudioFile(input: {
+  paseoHome: string;
+  uploadedAudio: UploadedAudio;
+}): Promise<ResolvedUploadedImageFile> {
+  return await readUploadedMediaFile({
+    paseoHome: input.paseoHome,
+    file: input.uploadedAudio,
+    kind: "audio file",
+    maxBytes: MAX_UPLOADED_AUDIO_BYTES,
+  });
+}
+
+async function readUploadedMediaFile(input: {
+  paseoHome: string;
+  file: UploadedImage;
+  kind: string;
+  maxBytes: number;
+}): Promise<ResolvedUploadedImageFile> {
+  const { kind } = input;
   const uploadsRootPath = join(input.paseoHome, "uploads");
   let uploadsRoot: string;
   try {
     uploadsRoot = await realpath(uploadsRootPath);
   } catch {
-    throw new Error("Uploaded image path is outside the uploads directory.");
+    throw new Error(`Uploaded ${kind} path is outside the uploads directory.`);
   }
 
-  const candidatePath = input.uploadedImage.path.trim();
+  const candidatePath = input.file.path.trim();
   if (!candidatePath) {
-    throw new Error("Uploaded image path is outside the uploads directory.");
+    throw new Error(`Uploaded ${kind} path is outside the uploads directory.`);
   }
 
   let resolvedPath: string;
@@ -45,7 +79,7 @@ export async function readUploadedImageFile(input: {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     if (code === "ENOENT" || code === "ENOTDIR") {
-      throw new Error(`Uploaded image not found: ${input.uploadedImage.fileName}`, {
+      throw new Error(`Uploaded ${kind} not found: ${input.file.fileName}`, {
         cause: error,
       });
     }
@@ -54,18 +88,18 @@ export async function readUploadedImageFile(input: {
 
   const rel = relative(uploadsRoot, resolvedPath);
   if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw new Error("Uploaded image path is outside the uploads directory.");
+    throw new Error(`Uploaded ${kind} path is outside the uploads directory.`);
   }
 
   const handle = await open(resolvedPath, READ_UPLOAD_OPEN_FLAGS);
   try {
     const stats = await handle.stat();
     if (!stats.isFile()) {
-      throw new Error("Uploaded image path is not a regular file.");
+      throw new Error(`Uploaded ${kind} path is not a regular file.`);
     }
-    if (stats.size > MAX_UPLOADED_IMAGE_BYTES) {
+    if (stats.size > input.maxBytes) {
       throw new Error(
-        `Uploaded image exceeds the ${MAX_UPLOADED_IMAGE_BYTES} byte limit (${stats.size} bytes).`,
+        `Uploaded ${kind} exceeds the ${input.maxBytes} byte limit (${stats.size} bytes).`,
       );
     }
     const bytes = await handle.readFile();

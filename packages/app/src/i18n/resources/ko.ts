@@ -283,6 +283,7 @@ export const ko: TranslationResources = {
       addImage: "이미지 추가",
       pasteImage: "이미지 붙여넣기",
       addFile: "파일 업로드",
+      addAudio: "오디오 추가",
       addIssueOrPr: "이슈 또는 PR 추가",
       addIssueOrPr_mr: "이슈 또는 MR 추가",
       attachPluginSource: "{{source}} 첨부",
@@ -315,6 +316,7 @@ export const ko: TranslationResources = {
       noClipboardImage: "현재 클립보드에 이미지가 없습니다. 키보드에서 붙여넣기를 시도해 보세요.",
       pasteImageFailed: "이미지를 붙여넣지 못했습니다.",
       fileTooLarge: "{{fileName}}이(가) 너무 큽니다 (최대 {{size}})",
+      notAudioFile: "{{fileName}}은(는) 오디오 파일이 아닙니다",
     },
     providerSwitch: {
       switchingNextMessage: "다음 메시지에서 {{provider}}(으)로 전환합니다",
@@ -469,6 +471,7 @@ export const ko: TranslationResources = {
       textAttachment: "텍스트 첨부",
       text: "텍스트",
       file: "파일",
+      audio: "오디오",
     },
     speak: {
       header: "말함",

@@ -1,6 +1,6 @@
 import { codexUpdateEnv } from "./codex-update-home.js";
 import { readCodexModelPages } from "./codex-model-pages.js";
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions, UploadedAudio } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
@@ -137,6 +137,7 @@ import {
   readCodexThreadHistory,
 } from "./codex/thread-history.js";
 import {
+  materializeProviderAudio,
   materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,
   type ProviderImageOutput,
@@ -1149,6 +1150,7 @@ interface CodexModel {
   defaultReasoningEffort?: string;
   supportedReasoningEfforts?: CodexReasoningEffortEntry[];
   serviceTiers?: CodexServiceTier[];
+  inputModalities?: string[];
 }
 
 const CodexModelListResponseSchema = z.object({
@@ -1170,6 +1172,7 @@ const CodexModelListResponseSchema = z.object({
             }),
           )
           .optional(),
+        inputModalities: z.array(z.string()).optional(),
       }),
     )
     .optional(),
@@ -1292,6 +1295,58 @@ function extractUserText(content: unknown): string | null {
     }
   }
   return parts.length > 0 ? parts.join("\n") : null;
+}
+
+const CODEX_AUDIO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  webm: "audio/webm",
+  flac: "audio/flac",
+};
+
+// codex-cli 0.177.4 reads these and refuses others with "unsupported audio format; use wav, mp3,
+// m4a, webm, or ogg".
+const CODEX_READABLE_AUDIO_MIME_TYPES = new Set([
+  "audio/wav",
+  "audio/wave",
+  "audio/x-wav",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/webm",
+  "audio/ogg",
+]);
+
+function codexUserAudioSource(record: Record<string, unknown> | undefined): string | null {
+  if (record?.type === "localAudio" && typeof record.path === "string") return record.path;
+  if (record?.type === "audio" && typeof record.url === "string") return record.url;
+  return null;
+}
+
+/** Audio a user turn carried, from Codex's `localAudio` and `audio` (URL) inputs. */
+function extractUserAudio(content: unknown): UploadedAudio[] {
+  if (!Array.isArray(content)) return [];
+  const audio: UploadedAudio[] = [];
+  for (const item of content) {
+    const record = toObjectRecord(item);
+    const source = codexUserAudioSource(record);
+    if (!source) continue;
+    const fileName = source.split(/[/\\]/).pop()?.split("?")[0] || "audio";
+    const extension = path.extname(fileName).slice(1).toLowerCase();
+    audio.push({
+      id: `codex-audio:${source}`,
+      fileName,
+      mimeType: CODEX_AUDIO_MIME_TYPE_BY_EXTENSION[extension] ?? "audio/*",
+      size: 0,
+      path: record?.type === "localAudio" ? source : "",
+    });
+  }
+  return audio;
 }
 
 function normalizePlanMarkdown(text: string): string {
@@ -2044,6 +2099,7 @@ function mapCodexThreadUserMessageItem(
     return null;
   }
   const text = extractUserText(normalizedItem.content) ?? "";
+  const audio = extractUserAudio(normalizedItem.content);
   const messageId = nonEmptyString(normalizedItem.id);
   const clientMessageId = nonEmptyString(
     normalizedItem.clientId ?? normalizedItem.client_id ?? normalizedItem.clientUserMessageId,
@@ -2053,6 +2109,7 @@ function mapCodexThreadUserMessageItem(
     text,
     ...(messageId ? { messageId } : {}),
     ...(clientMessageId ? { clientMessageId } : {}),
+    ...(audio.length > 0 ? { audio } : {}),
   };
 }
 
@@ -3829,6 +3886,11 @@ type CodexAppServerUserInput =
       type: "localImage";
       path: string;
     }
+  | {
+      // Codex's `audio` input takes a URL or an uploaded file id; a file on disk is `localAudio`.
+      type: "localAudio";
+      path: string;
+    }
   | CodexSkillPromptBlock;
 
 export async function codexAppServerTurnInputFromPrompt(
@@ -3868,6 +3930,21 @@ export async function codexAppServerTurnInputFromPrompt(
           ...toCodexTextInput(`User attached image (failed to write temp file): ${message}`),
         });
       }
+      previousTextBlock = false;
+      continue;
+    }
+    if (block.type === "audio") {
+      // Unlike an image, a clip the model cannot hear has no useful text stand-in: fail the turn.
+      if (!CODEX_READABLE_AUDIO_MIME_TYPES.has(block.mimeType.toLowerCase())) {
+        throw new Error(
+          `Codex cannot read ${block.fileName ?? "this audio"} (${block.mimeType}). Use WAV, MP3, M4A, WebM or Ogg audio.`,
+        );
+      }
+      const { path: filePath } = await materializeProviderAudio({
+        data: block.data,
+        mimeType: block.mimeType,
+      });
+      output.push({ type: "localAudio", path: filePath });
       previousTextBlock = false;
       continue;
     }
@@ -4582,12 +4659,23 @@ export class CodexAppServerAgentSession implements AgentSession {
    * below all read this, so what the control offers is what the session will run.
    */
   private offeredServiceTiers(): CodexServiceTier[] {
-    const selectedModel = this.config.model
+    return codexSpeedTiers(
+      this.selectedCatalogModel()?.serviceTiers ?? [],
+      this.supportsUnadvertisedFlex,
+    );
+  }
+
+  private selectedCatalogModel(): CodexModel | undefined {
+    return this.config.model
       ? this.speedModels.find(
           (model) => model.id === this.config.model || model.model === this.config.model,
         )
       : (this.speedModels.find((model) => model.isDefault) ?? this.speedModels[0]);
-    return codexSpeedTiers(selectedModel?.serviceTiers ?? [], this.supportsUnadvertisedFlex);
+  }
+
+  /** Codex lists what each model hears in `model/list`; only an explicit "audio" counts. */
+  acceptsAudioInput(): boolean {
+    return this.selectedCatalogModel()?.inputModalities?.includes("audio") === true;
   }
 
   /**
@@ -9618,6 +9706,7 @@ function buildCodexModelDefinition(
     isDefault: isDefaultModel,
     thinkingOptions: thinkingOptions.length > 0 ? thinkingOptions : undefined,
     defaultThinkingOptionId,
+    ...(model.inputModalities ? { inputModalities: model.inputModalities } : {}),
     metadata: {
       model: model.model,
       defaultReasoningEffort: model.defaultReasoningEffort,

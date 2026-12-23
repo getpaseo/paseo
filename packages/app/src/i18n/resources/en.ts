@@ -281,6 +281,7 @@ export const en = {
       addImage: "Add image",
       pasteImage: "Paste image",
       addFile: "Upload file",
+      addAudio: "Add audio",
       addIssueOrPr: "Add issue or PR",
       addIssueOrPr_mr: "Add issue or MR",
       attachPluginSource: "Attach {{source}}",
@@ -313,6 +314,7 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      notAudioFile: "{{fileName}} is not an audio file",
     },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",
@@ -467,6 +469,7 @@ export const en = {
       textAttachment: "Text attachment",
       text: "Text",
       file: "File",
+      audio: "Audio",
     },
     speak: {
       header: "Spoke",

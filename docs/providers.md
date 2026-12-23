@@ -205,6 +205,30 @@ Draft metadata lookups should avoid creating provider sessions when the upstream
 
 Provider session import has its own contract. The picker calls `listImportableSessions` and receives rows only: provider handle, cwd, title, prompt previews, and last activity. Import calls `importSession({ providerHandleId, cwd })` for the selected row and must not call listing again. The provider returns the resumed session, storage config, persistence handle, and hydrated timeline for that one native session; `AgentManager.importProviderSession` seeds the daemon timeline and publishes the Paseo agent only after it is ready.
 
+## Audio input
+
+A user can attach an audio file for the model to hear, beside images. The composer uploads it as an
+`uploaded_file` attachment with `role: "audio"` (25 MB cap, OpenAI's limit for one audio file), and
+`resolveAgentPrompt` turns it into an `{ type: "audio", data, mimeType, fileName }` prompt block.
+
+Only models that say they hear audio get it. A model definition carries `inputModalities` from its
+provider's catalog (Codex `model/list` reports `inputModalities`, for example
+`["text", "image", "audio"]`). The composer offers "Add audio" only when the selected model lists
+`"audio"` and the host advertises `server_info.features.audioAttachments`. `AgentManager` refuses an
+audio block before the turn starts unless the session's optional `acceptsAudioInput()` returns true,
+so a model without audio, or a provider that does not implement it, gets a clear error. Providers
+that cannot hear audio also refuse the block at their conversion site (`refuseAudioBlock`); never
+drop it or render it as text.
+
+Codex is the only provider that hears audio today. Its adapter writes the clip into the
+content-addressed attachment directory, like images, and sends `{ type: "localAudio", path }`
+(Codex's `audio` input takes only a URL or an uploaded file id). codex-cli reads WAV, MP3, M4A,
+WebM and Ogg, so other formats are refused before the turn. Replayed `localAudio` items map back to
+the user message's `audio`, which the timeline shows as an audio chip.
+
+To add audio to another provider: implement `acceptsAudioInput()` from the model's catalog entry,
+convert the `audio` block to the provider's input, and fill `inputModalities` in its catalog.
+
 ## Provider Helper Processes
 
 Provider-owned helper processes that can outlive an individual agent session must be recorded in the daemon's managed-process registry. Store provider/kind metadata, the PID, launch command/args, and process identity captured from the platform process table. Remove the record on normal exit or shutdown.

@@ -6,9 +6,9 @@ import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
 import {
   getAgentAttachmentPillContent,
-  getFilePillContent,
   getForgeItemPillContent,
   getForgeItemReference,
+  getUploadedFilePillContent,
   getWorkspaceFilePillContent,
   type AttachmentPillContent,
 } from "@/attachments/attachment-pill-content";
@@ -189,7 +189,7 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
     });
   }
   if (attachment.kind === "file") {
-    const content = getFilePillContent(attachment.attachment.fileName, t);
+    const content = getUploadedFilePillContent(attachment.attachment, t);
     return contentEntry({
       key: `file:${attachment.attachment.id}`,
       content,
@@ -198,7 +198,10 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
       openLabel: content.title,
       onRemove: remove,
       removeLabel: labels.removeFile,
-      testID: "composer-file-attachment-pill",
+      testID:
+        attachment.attachment.role === "audio"
+          ? "composer-audio-attachment-pill"
+          : "composer-file-attachment-pill",
     });
   }
   if (attachment.kind === "workspace_file") {

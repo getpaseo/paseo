@@ -3,7 +3,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
-import { getMimeTypeFromPath } from "@/attachments/file-types";
+import { AUDIO_FILE_EXTENSIONS, getMimeTypeFromPath } from "@/attachments/file-types";
 import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import {
   readDesktopFileBytes,
@@ -11,7 +11,10 @@ import {
   type SelectedFile,
 } from "@/attachments/selected-file";
 
-async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
+/** `"audio"` narrows the picker to audio files; the default offers every file. */
+export type FilePickerKind = "any" | "audio";
+
+async function pickFilesWithDesktopDialog(kind: FilePickerKind): Promise<SelectedFile[] | null> {
   const dialog = getDesktopHost()?.dialog;
   const dialogOpen = dialog?.open;
   if (typeof dialogOpen !== "function") {
@@ -21,6 +24,9 @@ async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
   const selection = await dialogOpen({
     directory: false,
     multiple: true,
+    ...(kind === "audio"
+      ? { filters: [{ name: "Audio", extensions: AUDIO_FILE_EXTENSIONS }] }
+      : {}),
   });
 
   if (!selection) {
@@ -43,11 +49,12 @@ async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
   return result;
 }
 
-function pickFilesWithWebInput(): Promise<SelectedFile[] | null> {
+function pickFilesWithWebInput(kind: FilePickerKind): Promise<SelectedFile[] | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
+    if (kind === "audio") input.accept = "audio/*";
     input.style.display = "none";
 
     input.addEventListener("change", async () => {
@@ -74,10 +81,11 @@ function pickFilesWithWebInput(): Promise<SelectedFile[] | null> {
   });
 }
 
-async function pickFilesWithDocumentPicker(): Promise<SelectedFile[] | null> {
+async function pickFilesWithDocumentPicker(kind: FilePickerKind): Promise<SelectedFile[] | null> {
   const result = await DocumentPicker.getDocumentAsync({
     multiple: true,
     copyToCacheDirectory: true,
+    ...(kind === "audio" ? { type: "audio/*" } : {}),
   });
 
   if (result.canceled || result.assets.length === 0) {
@@ -120,29 +128,32 @@ export function selectedFileFromPickerAsset(input: {
 export function useFilePicker() {
   const isPickingRef = useRef(false);
 
-  const pickFiles = useCallback(async (): Promise<SelectedFile[] | null> => {
-    if (isPickingRef.current) {
-      return null;
-    }
-    isPickingRef.current = true;
-
-    try {
-      if (isWeb && isElectronRuntime()) {
-        return await pickFilesWithDesktopDialog();
+  const pickFiles = useCallback(
+    async (kind: FilePickerKind = "any"): Promise<SelectedFile[] | null> => {
+      if (isPickingRef.current) {
+        return null;
       }
+      isPickingRef.current = true;
 
-      if (isWeb) {
-        return await pickFilesWithWebInput();
+      try {
+        if (isWeb && isElectronRuntime()) {
+          return await pickFilesWithDesktopDialog(kind);
+        }
+
+        if (isWeb) {
+          return await pickFilesWithWebInput(kind);
+        }
+
+        return await pickFilesWithDocumentPicker(kind);
+      } catch (error) {
+        console.error("[FilePicker] Failed to pick files:", error);
+        throw error;
+      } finally {
+        isPickingRef.current = false;
       }
-
-      return await pickFilesWithDocumentPicker();
-    } catch (error) {
-      console.error("[FilePicker] Failed to pick files:", error);
-      throw error;
-    } finally {
-      isPickingRef.current = false;
-    }
-  }, []);
+    },
+    [],
+  );
 
   return { pickFiles };
 }

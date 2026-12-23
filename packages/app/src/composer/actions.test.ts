@@ -1502,3 +1502,76 @@ describe("file upload preparation", () => {
     },
   );
 });
+
+describe("uploadFileAttachments audio", () => {
+  const uploaded = {
+    type: "uploaded_file" as const,
+    id: "file-1",
+    fileName: "note.m4a",
+    mimeType: "audio/mp4",
+    size: 2,
+    path: "/uploads/note.m4a",
+  };
+
+  it("marks audio for the model to hear and names its type by extension", async () => {
+    const sentTypes: string[] = [];
+    const result = await uploadFileAttachments({
+      client: {
+        uploadFile: async (file) => {
+          sentTypes.push(file.mimeType);
+          return { requestId: "req-1", file: uploaded, error: null };
+        },
+      },
+      files: [
+        { fileName: "note.m4a", mimeType: "", readBytes: async () => new Uint8Array([1, 2]) },
+      ],
+      role: "audio",
+    });
+
+    expect(sentTypes).toEqual(["audio/mp4"]);
+    expect(result).toEqual([{ kind: "file", attachment: { ...uploaded, role: "audio" } }]);
+  });
+
+  it("refuses a file that is not audio before uploading anything", async () => {
+    let sends = 0;
+    await expect(
+      uploadFileAttachments({
+        client: {
+          uploadFile: async () => {
+            sends++;
+            throw new Error("unexpected send");
+          },
+        },
+        files: [
+          {
+            fileName: "notes.txt",
+            mimeType: "text/plain",
+            readBytes: async () => new Uint8Array([1]),
+          },
+        ],
+        role: "audio",
+      }),
+    ).rejects.toThrow("notes.txt is not an audio file");
+    expect(sends).toBe(0);
+  });
+
+  it("holds audio to its own 25MB cap", async () => {
+    await expect(
+      uploadFileAttachments({
+        client: {
+          uploadFile: async () => {
+            throw new Error("unexpected send");
+          },
+        },
+        files: [
+          {
+            fileName: "meeting.wav",
+            mimeType: "audio/wav",
+            readBytes: async () => new Uint8Array(25 * 1024 * 1024 + 1),
+          },
+        ],
+        role: "audio",
+      }),
+    ).rejects.toThrow("max 25MB");
+  });
+});

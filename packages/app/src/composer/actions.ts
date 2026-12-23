@@ -1,6 +1,12 @@
 import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
-import { createFileTooLargeError, FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { i18n } from "@/i18n/i18next";
+import {
+  createFileTooLargeError,
+  AUDIO_UPLOAD_MAX_BYTES,
+  FILE_UPLOAD_MAX_BYTES,
+} from "@/attachments/upload-limit";
+import { resolveAudioMimeType } from "@/attachments/file-types";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
@@ -140,23 +146,36 @@ export async function pickAndPersistImages(input: {
   );
 }
 
+/**
+ * Uploads picked files to the host. With `role: "audio"` each file must be audio within the audio
+ * cap, and the attachment asks the host to let the model hear it instead of naming its path.
+ */
 export async function uploadFileAttachments(input: {
   client: Pick<ComposerSendClient, "uploadFile">;
   files: SelectedFile[];
+  role?: "audio";
 }): Promise<Extract<ComposerAttachment, { kind: "file" }>[]> {
   const result: Extract<ComposerAttachment, { kind: "file" }>[] = [];
   const prepared: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
+  const isAudio = input.role === "audio";
 
   for (const file of input.files) {
+    const mimeType = isAudio
+      ? resolveAudioMimeType({ mimeType: file.mimeType, path: file.fileName })
+      : file.mimeType;
+    if (!mimeType) {
+      throw new Error(i18n.t("composer.errors.notAudioFile", { fileName: file.fileName }));
+    }
     const bytes = await file.readBytes();
+    if (isAudio && bytes.byteLength > AUDIO_UPLOAD_MAX_BYTES) {
+      throw new Error(
+        i18n.t("composer.errors.fileTooLarge", { size: "25MB", fileName: file.fileName }),
+      );
+    }
     if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
       throw createFileTooLargeError(file.fileName);
     }
-    prepared.push({
-      fileName: file.fileName,
-      mimeType: file.mimeType,
-      bytes,
-    });
+    prepared.push({ fileName: file.fileName, mimeType, bytes });
   }
 
   for (const file of prepared) {
@@ -164,7 +183,10 @@ export async function uploadFileAttachments(input: {
     if (response.error || !response.file) {
       throw new Error(response.error ?? "Upload failed.");
     }
-    result.push({ kind: "file", attachment: response.file });
+    result.push({
+      kind: "file",
+      attachment: isAudio ? { ...response.file, role: "audio" } : response.file,
+    });
   }
 
   return result;

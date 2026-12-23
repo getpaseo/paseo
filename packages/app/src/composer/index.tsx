@@ -81,6 +81,7 @@ import AudioLines from "lucide-react-native/icons/audio-lines";
 import ImageIcon from "lucide-react-native/icons/image";
 import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
 import Paperclip from "lucide-react-native/icons/paperclip";
+import FileMusic from "lucide-react-native/icons/file-music";
 import * as Clipboard from "expo-clipboard";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import {
@@ -196,6 +197,7 @@ import { ComposerInputCap } from "@/composer/dock";
 import { useHostFeature } from "@/runtime/host-features";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
 import { droppedItemsToSelectedFiles } from "@/composer/attachments/drop";
+import { composerAcceptsAudio } from "@/composer/audio-input";
 import { ComposerGithubPicker } from "./github-picker";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -1002,6 +1004,16 @@ function ComposerContentImpl({
       ? rawStagedSwitch
       : null;
   const { entries: providerSnapshotEntries } = useProvidersSnapshot(serverId, { cwd });
+  const hostSupportsAudio = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.audioAttachments === true,
+  );
+  const acceptsAudio = composerAcceptsAudio({
+    hostSupportsAudio,
+    draft: agentControls,
+    stagedSwitch,
+    agent: agentState,
+    providerEntries: providerSnapshotEntries,
+  });
   const stagedProviderLabel = stagedSwitch
     ? resolveProviderLabel(stagedSwitch.provider, providerSnapshotEntries)
     : null;
@@ -1770,7 +1782,7 @@ function ComposerContentImpl({
   );
 
   const uploadSelectedFiles = useCallback(
-    async (files: SelectedFile[]) => {
+    async (files: SelectedFile[], role?: "audio") => {
       if (files.length === 0) return;
       if (!client) {
         toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
@@ -1784,7 +1796,7 @@ function ComposerContentImpl({
       }));
       setUploads((pending) => [...pending, ...placeholders]);
       try {
-        const uploaded = await uploadFileAttachments({ client, files });
+        const uploaded = await uploadFileAttachments({ client, files, role });
         addFiles(uploaded);
       } catch (error) {
         console.error("[Composer] Failed to upload file:", error);
@@ -1816,6 +1828,23 @@ function ComposerContentImpl({
       await uploadSelectedFiles(files);
     } catch (error) {
       console.error("[Composer] Failed to upload file:", error);
+      toastErrorRef.current(
+        error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
+      );
+    }
+  }, [client, pickFiles, t, uploadSelectedFiles]);
+
+  const handlePickAudio = useCallback(async () => {
+    if (!client) {
+      toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
+      return;
+    }
+    try {
+      const files = await pickFiles("audio");
+      if (!files) return;
+      await uploadSelectedFiles(files, "audio");
+    } catch (error) {
+      console.error("[Composer] Failed to upload audio:", error);
       toastErrorRef.current(
         error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
       );
@@ -2099,6 +2128,16 @@ function ComposerContentImpl({
         },
       },
     ];
+    if (acceptsAudio) {
+      items.push({
+        id: "audio",
+        label: t("composer.attachments.addAudio"),
+        icon: <ThemedFileMusic size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
+        onSelect: () => {
+          void handlePickAudio();
+        },
+      });
+    }
     if (isNative) {
       items.push({
         id: "paste-image",
@@ -2132,8 +2171,10 @@ function ComposerContentImpl({
     );
     return items;
   }, [
+    acceptsAudio,
     forgePresentation,
     handlePasteImage,
+    handlePickAudio,
     handlePickFile,
     handlePickImage,
     pluginAttachments.menuItems,
@@ -2686,6 +2727,7 @@ const ThemedAttachmentSpinner = withUnistyles(LoadingSpinner);
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedPaperclip = withUnistyles(Paperclip);
+const ThemedFileMusic = withUnistyles(FileMusic);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });

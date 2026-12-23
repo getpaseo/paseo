@@ -104,6 +104,8 @@ export interface AgentModelDefinition {
   defaultThinkingOptionId?: string;
   /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
   legacy?: boolean;
+  /** What the model accepts in a user turn ("text", "image", "audio"), when its provider says. */
+  inputModalities?: string[];
 }
 
 export interface AgentSelectOption {
@@ -460,6 +462,8 @@ export interface UploadedImage {
   path: string;
 }
 
+/** An uploaded audio file the model heard. Same shape as an uploaded image. */
+export type UploadedAudio = UploadedImage;
 export type UserMessageAuthor = z.infer<typeof UserMessageAuthorSchema>;
 
 export type AgentTimelineItem =
@@ -469,6 +473,7 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      audio?: UploadedAudio[];
       author?: UserMessageAuthor;
     }
   | { type: "assistant_message"; text: string; messageId?: string }

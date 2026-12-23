@@ -15,6 +15,7 @@ import {
   type ProviderSwitchContextSummary,
   type ProviderSwitchTimelineItem,
   type ToolPolicy,
+  type UploadedAudio,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
@@ -131,6 +132,8 @@ export interface AgentModelDefinition {
   defaultThinkingOptionId?: string;
   /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
   legacy?: boolean;
+  /** What the model accepts in a user turn ("text", "image", "audio"), when its provider says. */
+  inputModalities?: string[];
 }
 
 export interface AgentSelectOption {
@@ -245,6 +248,12 @@ export type AgentPromptContentBlock =
       type: "image";
       data: string;
       mimeType: string;
+    }
+  | {
+      type: "audio";
+      data: string;
+      mimeType: string;
+      fileName?: string;
     }
   | AgentAttachment;
 
@@ -458,6 +467,7 @@ export type AgentTimelineItem =
       text: string;
       messageId?: string;
       clientMessageId?: string;
+      audio?: UploadedAudio[];
       /** The account that sent it, stamped by the daemon and never taken from a client. */
       author?: UserMessageAuthor;
     }
@@ -971,6 +981,8 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
+  /** Whether the session's current model hears audio blocks. Without it, audio is refused. */
+  acceptsAudioInput?(): boolean;
   subscribe(
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     /** Only the timeline owner can decide and acknowledge delivery. */
