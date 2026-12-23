@@ -102,6 +102,16 @@ test("an active provider crash retains a canceled pending plan", async () => {
   });
 });
 
+function spawnFromQueue(servers: FakeCodexAppServer[]) {
+  return async () => {
+    const server = servers.shift();
+    if (!server) {
+      throw new Error("No fake Codex app-server available");
+    }
+    return server.child;
+  };
+}
+
 class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentClient {
   constructor(private readonly appServers: FakeCodexAppServer[]) {
     super(logger);
@@ -119,13 +129,7 @@ class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentC
       config,
       null,
       logger,
-      async () => {
-        const appServer = this.appServers.shift();
-        if (!appServer) {
-          throw new Error("No fake Codex app-server available");
-        }
-        return appServer.child;
-      },
+      spawnFromQueue(this.appServers),
       {},
       false,
       false,
@@ -709,7 +713,7 @@ test("a prompt prepared across a Codex exit cannot start on a reconnecting clien
     { provider: "codex", cwd: workdir, modeId: "auto", model: "gpt-5.4" },
     null,
     logger,
-    async () => servers.shift()!.child,
+    spawnFromQueue(servers),
     {
       async resolveSlashCommandInvocation(prompt) {
         if (typeof prompt !== "string") {
@@ -733,10 +737,13 @@ test("a prompt prepared across a Codex exit cannot start on a reconnecting clien
     const commands = expect(session.listCommands()).rejects.toThrow("reconnect failed");
     await replacement.waitForRequest("model/list");
     resume.resolve();
-    const outcome = await start.catch((error: Error) => error);
+    const [outcome] = await Promise.allSettled([start]);
     models.resolve();
     await commands;
-    expect(outcome).toEqual(new Error("Codex app-server client is closed"));
+    expect(outcome.status).toBe("rejected");
+    expect(replacement.requests()).not.toContainEqual(
+      expect.objectContaining({ method: "turn/start" }),
+    );
 
     const retry = session.run("retry");
     await recovered.waitForTurnStart();
