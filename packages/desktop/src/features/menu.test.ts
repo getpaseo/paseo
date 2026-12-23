@@ -151,3 +151,57 @@ describe("runEditCommand", () => {
     expect(items.slice(0, 2).map((item) => item.label)).toEqual(["Undo", "Redo"]);
   });
 });
+
+describe("buildApplicationMenuTemplate zoom shortcuts", () => {
+  function viewMenuItems(capturing: boolean) {
+    const template = buildApplicationMenuTemplate({ onNewWindow: () => {} }, capturing);
+    const viewMenu = template.find((item) => item.label === "View");
+    return Array.isArray(viewMenu?.submenu) ? viewMenu.submenu : [];
+  }
+
+  function zoomItems(label: string, capturing = false) {
+    return viewMenuItems(capturing).filter((item) => item.label === label);
+  }
+
+  function zoomShortcuts(label: string) {
+    return zoomItems(label).map((item) => ({
+      accelerator: item.accelerator,
+      visible: item.visible !== false,
+      enabled: item.enabled,
+    }));
+  }
+
+  it("zooms in from a dedicated plus key and the numeric keypad", () => {
+    expect(zoomShortcuts("Zoom In")).toEqual([
+      { accelerator: "CmdOrCtrl+=", visible: true, enabled: true },
+      { accelerator: "CmdOrCtrl+Plus", visible: false, enabled: true },
+      { accelerator: "CmdOrCtrl+numadd", visible: false, enabled: true },
+    ]);
+  });
+
+  it("zooms out and resets from the numeric keypad", () => {
+    expect(zoomShortcuts("Zoom Out")).toEqual([
+      { accelerator: "CmdOrCtrl+-", visible: true, enabled: true },
+      { accelerator: "CmdOrCtrl+numsub", visible: false, enabled: true },
+    ]);
+    expect(zoomShortcuts("Actual Size")).toEqual([
+      { accelerator: "CmdOrCtrl+0", visible: true, enabled: true },
+      { accelerator: "CmdOrCtrl+num0", visible: false, enabled: true },
+    ]);
+  });
+
+  it("keeps every zoom accelerator on the same click handler", () => {
+    for (const label of ["Zoom In", "Zoom Out", "Actual Size"]) {
+      const items = zoomItems(label);
+      expect(items[0]?.click).toBeTypeOf("function");
+      expect(new Set(items.map((item) => item.click)).size).toBe(1);
+    }
+  });
+
+  it("disables all zoom accelerators while capturing a shortcut", () => {
+    const items = ["Zoom In", "Zoom Out", "Actual Size"].flatMap((label) => zoomItems(label, true));
+
+    expect(items.length).toBe(7);
+    expect(items.every((item) => item.enabled === false)).toBe(true);
+  });
+});
