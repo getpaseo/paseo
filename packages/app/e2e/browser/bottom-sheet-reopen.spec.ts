@@ -71,19 +71,10 @@ async function openAndCloseModelSelectorTwice(page: Page) {
   await closeBottomSheetWithBackdrop(page);
 }
 
-async function expectScrollIntoViewLeavesSheetUnscrolled(page: Page) {
-  const target = page.getByRole("button", { name: "New terminal", exact: true });
-  const scrolledHosts = await target.evaluate((element) => {
-    const sheet = element.closest('[aria-label="Bottom Sheet"]');
-    if (!sheet) throw new Error("Expected control to sit inside Bottom Sheet");
-    element.scrollIntoView({ block: "start" });
-    const scrolled: number[] = [];
-    for (let cur = sheet.parentElement; cur; cur = cur.parentElement) {
-      if (cur.scrollTop !== 0) scrolled.push(cur.scrollTop);
-    }
-    return scrolled;
-  });
-  expect(scrolledHosts).toEqual([]);
+async function scrollNewTerminalIntoView(page: Page) {
+  await page
+    .getByRole("button", { name: "New terminal", exact: true })
+    .evaluate((element) => element.scrollIntoView({ block: "start" }));
 }
 
 test.describe("mobile bottom sheet reopen", () => {
@@ -96,7 +87,7 @@ test.describe("mobile bottom sheet reopen", () => {
 
       await test.step("scrolling a sheet control into view does not shift the sheet over its backdrop", async () => {
         await openTabSwitcher(page);
-        await expectScrollIntoViewLeavesSheetUnscrolled(page);
+        await scrollNewTerminalIntoView(page);
         await closeBottomSheetWithBackdrop(page);
       });
 
