@@ -1,5 +1,6 @@
 import { getStringAsync } from "expo-clipboard";
-import { InstanceName } from "./instance-sheet";
+import { useInstanceForm } from "./use-instance-form";
+import { InstanceFields } from "./instance-sheet";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
@@ -211,11 +212,42 @@ it("switches directory modes and only saves a trimmed custom path on request", a
 function noop() {}
 
 it("updates the full name example when the base changes", async () => {
-  const input = (baseLabel: string) => (
-    <InstanceName baseLabel={baseLabel} onChange={noop} onSubmit={noop} />
-  );
-  const render = renderInHost(input("Alpha"));
+  const bases = [
+    { provider: "a", label: "Alpha" },
+    { provider: "b", label: "Beta" },
+  ];
+  const ids = bases.map((base) => base.provider);
+  function Duplicate() {
+    const { form, state } = useInstanceForm({ bases: ids, creating: false });
+    return (
+      <InstanceFields serverId="test" bases={bases} state={state} form={form} onSubmit={noop} />
+    );
+  }
+  renderInHost(<Duplicate />);
   await expect.element(page.getByPlaceholder("e.g. Alpha (Work)")).toBeVisible();
-  render(input("Beta"));
+  await page.getByText("Alpha", { exact: true }).click();
+  await page.getByText("Beta", { exact: true }).click();
   await expect.element(page.getByPlaceholder("e.g. Beta (Work)")).toBeVisible();
+});
+
+it("keeps a newer Custom draft when the previous Managed write fails", async () => {
+  let rejectWrite!: (error: Error) => void;
+  const write = new Promise<void>((_, reject) => {
+    rejectWrite = reject;
+  });
+  const { writer } = recordingWriter();
+  writer.saveValue = () => write;
+  const settings = settingsFor({
+    fields: [{ type: "directory", label: "Folder", key: "configDir" }],
+  });
+  renderInHost(<ProviderSettingsForm settings={settings} writer={writer} />);
+  await page.getByText("Managed", { exact: true }).click();
+  await page.getByText("Custom", { exact: true }).click();
+  await textbox("Folder").fill("/keep");
+  rejectWrite(new Error("Managed unavailable"));
+  await write.catch(() => {});
+  await new Promise(requestAnimationFrame);
+  await expect.element(textbox("Folder")).toHaveValue("/keep");
+  await textbox("Folder").fill("/keep/editing");
+  await expect.element(button("Save Folder")).toBeEnabled();
 });

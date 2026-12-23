@@ -1,6 +1,8 @@
 import {
   DirectoryFieldValueSchema,
   type ProviderConfigField,
+  type ProviderInstanceSettingsSnapshot,
+  type DirectoryFieldValue,
 } from "@getpaseo/protocol/provider-config";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,46 +11,91 @@ import { DraftTextRow } from "./draft-text-row";
 import type { ProviderSettingsWriter } from "./instance-settings";
 import { SettingsRow } from "@/components/settings";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
+import { WrappedCode } from "./wrapped-code";
 import { Button } from "@/components/ui/button";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
-import { isWeb } from "@/constants/platform";
+
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-export type DirectoryMode = "default" | "managed" | "custom";
+type DirectoryMode = "default" | "managed" | "custom";
+type Selection = { mode: DirectoryMode } | { error: string };
+
+// Preview the selection until the host reports it. Custom can remain a local draft
+// indefinitely. A failed write only owns the selection it started with.
+export function useDirectorySettings(
+  { fields, values }: ProviderInstanceSettingsSnapshot,
+  writer: ProviderSettingsWriter,
+) {
+  const [selections, setSelections] = useState<ReadonlyMap<string, Selection>>(() => new Map());
+  const select = useCallback(
+    (key: string, mode: DirectoryMode) => {
+      const selection = { mode };
+      setSelections((current) => new Map(current).set(key, selection));
+      if (mode === "custom") return;
+      void writer
+        .saveValue(key, mode === "managed" ? { mode: "managed" } : undefined)
+        .catch((reason: unknown) => {
+          const error = toErrorMessage(reason);
+          setSelections((current) =>
+            current.get(key) === selection ? new Map(current).set(key, { error }) : current,
+          );
+        });
+    },
+    [writer],
+  );
+  const preview = { ...values };
+  const directories = new Map<string, DirectoryState>();
+  for (const field of fields) {
+    if (field.type !== "directory") continue;
+    const key = field.key;
+    const stored = DirectoryFieldValueSchema.safeParse(values[key]).data;
+    const selection = selections.get(key);
+    const savedMode = stored?.mode ?? "default";
+    const mode = selection && "mode" in selection ? selection.mode : savedMode;
+    if (selection && "mode" in selection && mode === savedMode) {
+      setSelections((current) => {
+        const next = new Map(current);
+        next.delete(key);
+        return next;
+      });
+    } else if (mode !== savedMode) {
+      if (mode === "default") delete preview[key];
+      else preview[key] = { mode };
+    }
+    directories.set(key, {
+      stored,
+      mode,
+      error: selection && "error" in selection ? selection.error : null,
+    });
+  }
+  return { preview, select, directories };
+}
+
+interface DirectoryState {
+  stored?: DirectoryFieldValue;
+  mode: DirectoryMode;
+  error: string | null;
+}
 export function DirectorySetting({
   field,
   path,
   writer,
-  value,
-  pending,
+  state,
   select,
 }: {
   field: Extract<ProviderConfigField, { type: "directory" }>;
   path?: string;
   writer: ProviderSettingsWriter;
-  value: unknown;
-  pending?: DirectoryMode;
-  select: (key: string, mode?: DirectoryMode) => void;
+  state: DirectoryState;
+  select: (key: string, mode: DirectoryMode) => void;
 }) {
   const { t } = useTranslation();
-  const stored = DirectoryFieldValueSchema.safeParse(value).data;
-  const mode = pending ?? stored?.mode ?? "default";
-  const [error, setError] = useState<string | null>(null);
+  const { stored, mode, error } = state;
   const choose = useCallback(
     (next: DirectoryMode) => {
-      if (next === mode) return;
-      setError(null);
-      select(field.key, next);
-      if (next !== "custom")
-        void writer
-          .saveValue(field.key, next === "managed" ? { mode: "managed" } : undefined)
-          .catch((reason: unknown) => {
-            select(field.key);
-            setError(toErrorMessage(reason));
-          });
+      if (next !== mode) select(field.key, next);
     },
-    [field.key, mode, select, writer],
+    [field.key, mode, select],
   );
   const save = useCallback(
     (customPath: string) => writer.saveValue(field.key, { mode: "custom", path: customPath }),
@@ -94,9 +141,7 @@ export function DirectorySetting({
       {mode === "managed" && path ? (
         <View style={styles.path}>
           <View style={styles.block}>
-            <ScrollableCodeSurface horizontal={false} textStyle={styles.text}>
-              {path}
-            </ScrollableCodeSurface>
+            <WrappedCode>{path}</WrappedCode>
           </View>
           <Button variant="outline" onPress={copy}>
             {t("common.actions.copy")}
@@ -115,8 +160,4 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   block: { flex: 1, minWidth: 0 },
-  text: {
-    lineHeight: 18,
-    ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : null),
-  },
 }));

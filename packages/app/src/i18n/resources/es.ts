@@ -4043,8 +4043,9 @@ export const es: TranslationResources = {
         uses: "Usa {{label}}",
         usesDefault: "Usa la carpeta predeterminada del proveedor",
         managedHint: "Paseo la gestiona y elimina",
-        customHint: "Carpeta existente que se conserva al eliminar el proveedor",
-        kept: "La carpeta personalizada permanece intacta en el disco.",
+        customHint: "Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
+        removeManaged:
+          "Se elimina cualquier carpeta que Paseo haya gestionado para este proveedor y todo su contenido.",
         signInTitle: "Iniciar sesión desde un terminal",
         command: "comando",
         copySignInCommand: "Copiar el comando de inicio de sesión",

@@ -62,28 +62,38 @@ export function readRemovalCopy(
 ) {
   if (!entry.extends) {
     return {
-      hint: "settings.providers.detail.removeHint",
-      message: "settings.providers.remove.confirmMessage",
+      hint: ["settings.providers.detail.removeHint"],
+      message: ["settings.providers.remove.confirmMessage"],
     } as const;
   }
   const settings = entry.instanceSettings;
-  const modes =
-    settings?.fields.flatMap((field) =>
-      field.type === "directory"
-        ? [DirectoryFieldValueSchema.safeParse(settings.values[field.key]).data?.mode]
-        : [],
-    ) ?? [];
-  const keepsCustom = modes.includes("custom");
-  if (configured?.instanceDir || modes.includes("managed")) {
-    return {
-      keepsCustom,
-      hint: "settings.providers.instance.removeHint",
-      message: "settings.providers.instance.removeMessage",
-    } as const;
-  }
+  const directories = settings?.fields.filter((field) => field.type === "directory") ?? [];
+  const modes = new Set(
+    directories.map(
+      (field) => DirectoryFieldValueSchema.safeParse(settings?.values[field.key]).data?.mode,
+    ),
+  );
+  const managed = configured?.instanceDir || modes.has("managed");
+  // The host remembers ownership after a mode switch. Its snapshot only gives the
+  // prospective path, so a default or custom selection cannot rule out deletion.
+  const consequences = [
+    ...(!managed && directories.length
+      ? ["settings.providers.instance.removeManaged" as const]
+      : []),
+    ...(modes.has("custom") ? ["settings.providers.instance.customHint" as const] : []),
+  ];
   return {
-    keepsCustom,
-    hint: "settings.providers.instance.removeHintWithoutFolder",
-    message: "settings.providers.instance.removeMessageWithoutFolder",
+    hint: [
+      managed
+        ? "settings.providers.instance.removeHint"
+        : "settings.providers.instance.removeHintWithoutFolder",
+      ...consequences,
+    ],
+    message: [
+      managed
+        ? "settings.providers.instance.removeMessage"
+        : "settings.providers.instance.removeMessageWithoutFolder",
+      ...consequences,
+    ],
   } as const;
 }

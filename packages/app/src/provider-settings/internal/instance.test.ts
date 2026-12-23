@@ -62,21 +62,43 @@ describe("newInstanceConfig", () => {
   });
 });
 
-it("describes managed deletion and custom retention independently", () => {
-  const copy = (mode?: string, instanceDir = false) =>
-    readRemovalCopy(
+describe("removal warnings", () => {
+  const managed = "settings.providers.instance.removeManaged";
+  const kept = "settings.providers.instance.customHint";
+  it.each([
+    { name: "plain", modes: [], legacy: false, suffix: "WithoutFolder", extra: [] },
+    { name: "legacy", modes: [], legacy: true, suffix: "", extra: [] },
+    {
+      name: "default after possible managed use",
+      modes: ["default"],
+      legacy: false,
+      suffix: "WithoutFolder",
+      extra: [managed],
+    },
+    { name: "managed", modes: ["managed"], legacy: false, suffix: "", extra: [] },
+    {
+      name: "custom",
+      modes: ["custom"],
+      legacy: false,
+      suffix: "WithoutFolder",
+      extra: [managed, kept],
+    },
+    { name: "mixed", modes: ["custom", "managed"], legacy: false, suffix: "", extra: [kept] },
+  ])("$name", ({ modes, legacy, suffix, extra }) => {
+    const copy = readRemovalCopy(
       {
         extends: "base",
         instanceSettings: {
-          fields: [{ type: "directory", key: "dir", label: "Folder" }],
-          values: mode ? { dir: { mode, path: "/work" } } : {},
+          fields: modes.map((key) => ({ type: "directory", label: key, key })),
+          values: { managed: { mode: "managed" }, custom: { mode: "custom", path: "/work" } },
           secretStatus: {},
         },
       },
-      { instanceDir },
+      { instanceDir: legacy },
     );
-  expect(copy("managed")).toEqual(copy(undefined, true));
-  expect(copy()).not.toEqual(copy("managed"));
-  expect(copy("custom")).not.toEqual(copy());
-  expect(copy("custom", true)).not.toEqual(copy("managed"));
+    expect(copy).toEqual({
+      hint: [`settings.providers.instance.removeHint${suffix}`, ...extra],
+      message: [`settings.providers.instance.removeMessage${suffix}`, ...extra],
+    });
+  });
 });

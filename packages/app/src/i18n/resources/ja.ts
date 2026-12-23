@@ -4007,8 +4007,9 @@ export const ja: TranslationResources = {
         uses: "{{label}} を使用",
         usesDefault: "プロバイダーの既定値を使用",
         managedHint: "Paseo が管理・削除します",
-        customHint: "既存のフォルダーはプロバイダーを削除しても残ります",
-        kept: "カスタムフォルダーはディスク上にそのまま残ります。",
+        customHint: "Paseo の管理フォルダーの外にあるフォルダーは残ります。",
+        removeManaged:
+          "このプロバイダー用に Paseo が管理していたフォルダーは中身ごと削除されます。",
         signInTitle: "ターミナルからサインイン",
         command: "コマンド",
         copySignInCommand: "サインインコマンドをコピー",

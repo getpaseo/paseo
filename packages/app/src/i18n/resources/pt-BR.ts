@@ -4025,8 +4025,9 @@ export const ptBR: TranslationResources = {
         uses: "Usa {{label}}",
         usesDefault: "Usa a pasta padrão do provedor",
         managedHint: "Gerenciada e excluída pelo Paseo",
-        customHint: "Pasta existente mantida ao remover o provedor",
-        kept: "A pasta personalizada permanece intacta no disco.",
+        customHint: "As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
+        removeManaged:
+          "Qualquer pasta que o Paseo tenha gerenciado para este provedor é excluída com todo o conteúdo.",
         signInTitle: "Entrar pelo terminal",
         command: "comando",
         copySignInCommand: "Copiar comando de login",

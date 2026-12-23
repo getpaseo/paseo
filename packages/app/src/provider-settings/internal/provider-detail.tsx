@@ -391,15 +391,13 @@ function DangerZone({
 }) {
   const { t } = useTranslation();
   const { config } = useDaemonConfig(serverId);
-  const { hint, keepsCustom } = readRemovalCopy(entry, config?.providers?.[entry.provider]);
+  const { hint } = readRemovalCopy(entry, config?.providers?.[entry.provider]);
   return (
     <SettingsSection title={t("settings.providers.detail.dangerZone")}>
       <SettingsCard>
         <SettingsRow
           label={t("settings.providers.actions.remove")}
-          hint={
-            keepsCustom ? [t(hint), t("settings.providers.instance.kept")].join(" · ") : t(hint)
-          }
+          hint={hint.map((key) => t(key)).join(" · ")}
         >
           <Button variant="outline" onPress={onRemove} loading={removing} testID="provider-remove">
             {removing

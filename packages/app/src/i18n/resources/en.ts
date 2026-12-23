@@ -4136,8 +4136,9 @@ export const en = {
         uses: "Uses {{label}}",
         usesDefault: "Uses the provider default",
         managedHint: "Managed and removed by Paseo",
-        customHint: "Existing folder — not deleted when removing this provider",
-        kept: "Your custom folder stays untouched on disk.",
+        customHint: "Folders outside Paseo’s managed folder are kept.",
+        removeManaged:
+          "Any folder Paseo managed for this provider and all its contents are deleted.",
         signInTitle: "Sign in from a terminal",
         command: "command",
         copySignInCommand: "Copy sign-in command",
@@ -4158,7 +4159,7 @@ export const en = {
         none: "None",
         removeHint: "Deletes the provider, its Paseo-managed folder and its saved keys",
         removeMessage:
-          "Paseo manages the separate folder. This deletes the provider, its separate folder and its saved keys. It cannot be undone.",
+          "This deletes the provider, its separate folder and its saved keys. Everything in the Paseo-managed folder is deleted. This cannot be undone.",
         copyLabel: "Create a copy",
         secretRequiredTitle: "{{field}} required",
         secretRequiredDescription: "Enter the {{field}} in Settings below to finish setup.",

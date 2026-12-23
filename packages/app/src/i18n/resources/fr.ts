@@ -4120,8 +4120,9 @@ export const fr: TranslationResources = {
         uses: "Utilise {{label}}",
         usesDefault: "Utilise le dossier par défaut du fournisseur",
         managedHint: "Géré et supprimé par Paseo",
-        customHint: "Dossier existant conservé à la suppression du fournisseur",
-        kept: "Le dossier personnalisé reste intact sur le disque.",
+        customHint: "Les dossiers hors du dossier géré par Paseo sont conservés.",
+        removeManaged:
+          "Tout dossier géré par Paseo pour ce fournisseur est supprimé avec son contenu.",
         signInTitle: "Se connecter depuis un terminal",
         command: "commande",
         copySignInCommand: "Copier la commande de connexion",

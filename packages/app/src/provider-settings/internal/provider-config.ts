@@ -95,9 +95,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         const copy = readRemovalCopy(entry, config?.providers?.[entry.provider]);
         const confirmed = await confirmDialog({
           title: t("settings.providers.remove.confirmTitle", { name: providerLabel }),
-          message: copy.keepsCustom
-            ? [t(copy.message), t("settings.providers.instance.kept")].join(" ")
-            : t(copy.message),
+          message: copy.message.map((key) => t(key)).join(" "),
           confirmLabel: t("settings.providers.remove.confirm"),
           destructive: true,
         });
