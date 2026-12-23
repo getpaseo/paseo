@@ -4007,9 +4007,21 @@ export const ja: TranslationResources = {
         uses: "{{label}} を使用",
         usesDefault: "プロバイダーの既定値を使用",
         managedHint: "Paseo が管理・削除します",
+        folderPath: "フォルダーのパス",
+        copyField: "{{label}}をコピー",
         customHint: "Paseo の管理フォルダーの外にあるフォルダーは残ります。",
-        removeManaged:
-          "このプロバイダー用に Paseo が管理していたフォルダーは中身ごと削除されます。",
+        removeHintPossible:
+          "プロバイダーと保存したキーを削除します。このプロバイダー用に Paseo が管理していたフォルダーは中身ごと削除されます。",
+        removeMessagePossible:
+          "プロバイダーと保存したキーを削除します。このプロバイダー用に Paseo が管理していたフォルダーは中身ごと削除されます。元に戻せません。",
+        removeHintCustom:
+          "プロバイダーと保存したキーを削除します。このプロバイダー用に Paseo が管理していたフォルダーは中身ごと削除されます。Paseo の管理フォルダーの外にあるフォルダーは残ります。",
+        removeMessageCustom:
+          "プロバイダーと保存したキーを削除します。このプロバイダー用に Paseo が管理していたフォルダーは中身ごと削除されます。Paseo の管理フォルダーの外にあるフォルダーは残ります。元に戻せません。",
+        removeHintMixed:
+          "プロバイダー、専用フォルダー、保存済みキーを削除します。Paseo の管理フォルダーの外にあるフォルダーは残ります。",
+        removeMessageMixed:
+          "プロバイダー、専用フォルダー、保存済みキーを削除します。Paseo の管理フォルダーの外にあるフォルダーは残ります。元に戻せません。",
         signInTitle: "ターミナルからサインイン",
         command: "コマンド",
         copySignInCommand: "サインインコマンドをコピー",

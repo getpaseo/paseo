@@ -4043,9 +4043,21 @@ export const es: TranslationResources = {
         uses: "Usa {{label}}",
         usesDefault: "Usa la carpeta predeterminada del proveedor",
         managedHint: "Paseo la gestiona y elimina",
+        folderPath: "Ruta de la carpeta",
+        copyField: "Copiar {{label}}",
         customHint: "Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
-        removeManaged:
-          "Se elimina cualquier carpeta que Paseo haya gestionado para este proveedor y todo su contenido.",
+        removeHintPossible:
+          "Se eliminarán el proveedor y sus claves guardadas. Se elimina cualquier carpeta que Paseo haya gestionado para este proveedor y todo su contenido.",
+        removeMessagePossible:
+          "Se eliminarán el proveedor y sus claves guardadas. Se elimina cualquier carpeta que Paseo haya gestionado para este proveedor y todo su contenido. No se puede deshacer.",
+        removeHintCustom:
+          "Se eliminarán el proveedor y sus claves guardadas. Se elimina cualquier carpeta que Paseo haya gestionado para este proveedor y todo su contenido. Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
+        removeMessageCustom:
+          "Se eliminarán el proveedor y sus claves guardadas. Se elimina cualquier carpeta que Paseo haya gestionado para este proveedor y todo su contenido. Se conservan las carpetas fuera de la carpeta gestionada por Paseo. No se puede deshacer.",
+        removeHintMixed:
+          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
+        removeMessageMixed:
+          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. Se conservan las carpetas fuera de la carpeta gestionada por Paseo. No se puede deshacer.",
         signInTitle: "Iniciar sesión desde un terminal",
         command: "comando",
         copySignInCommand: "Copiar el comando de inicio de sesión",

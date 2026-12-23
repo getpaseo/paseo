@@ -4050,8 +4050,21 @@ export const ko: TranslationResources = {
         uses: "{{label}} 사용",
         usesDefault: "공급자 기본값 사용",
         managedHint: "Paseo에서 관리 및 삭제",
+        folderPath: "폴더 경로",
+        copyField: "{{label}} 복사",
         customHint: "Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
-        removeManaged: "Paseo가 이 공급자를 위해 관리했던 모든 폴더와 그 내용이 삭제됩니다.",
+        removeHintPossible:
+          "제공자와 저장된 키를 삭제합니다. Paseo가 이 공급자를 위해 관리했던 모든 폴더와 그 내용이 삭제됩니다.",
+        removeMessagePossible:
+          "제공자와 저장된 키를 삭제합니다. Paseo가 이 공급자를 위해 관리했던 모든 폴더와 그 내용이 삭제됩니다. 되돌릴 수 없습니다.",
+        removeHintCustom:
+          "제공자와 저장된 키를 삭제합니다. Paseo가 이 공급자를 위해 관리했던 모든 폴더와 그 내용이 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
+        removeMessageCustom:
+          "제공자와 저장된 키를 삭제합니다. Paseo가 이 공급자를 위해 관리했던 모든 폴더와 그 내용이 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다. 되돌릴 수 없습니다.",
+        removeHintMixed:
+          "제공자와 별도 폴더, 저장된 키가 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
+        removeMessageMixed:
+          "제공자와 별도 폴더, 저장된 키가 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다. 되돌릴 수 없습니다.",
         signInTitle: "터미널에서 로그인",
         command: "명령",
         copySignInCommand: "로그인 명령 복사",

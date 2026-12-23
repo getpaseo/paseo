@@ -4,7 +4,7 @@ import {
   type ProviderConfigField,
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import {
   SettingsCard,
@@ -14,22 +14,28 @@ import {
 } from "@/components/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { toErrorMessage } from "@/utils/error-messages";
-import { DirectorySetting, useDirectorySettings } from "./directory-setting";
+import { DirectorySetting } from "./directory-setting";
+import { openDirectorySettingsModel } from "./directory-settings-model";
 import { DraftTextRow } from "./draft-text-row";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 
 /** The settings a provider declares, drawn from the snapshot alone. */
 export function ProviderSettingsForm({
-  settings,
+  settings: incoming,
   writer,
 }: {
   settings: ProviderInstanceSettingsSnapshot;
   writer: ProviderSettingsWriter;
 }) {
   const { t } = useTranslation();
+  const [model] = useState(() => openDirectorySettingsModel(incoming, writer));
+  const { settings, previewValues, fieldView } = useSyncExternalStore(
+    model.subscribe,
+    model.getSnapshot,
+  );
+  useEffect(() => model.applySnapshot(incoming), [model, incoming]);
   const { fields, values, secretStatus } = settings;
-  const { preview, select, directories } = useDirectorySettings(settings, writer);
-  const shown = visibleProviderConfigFields(fields, preview);
+  const shown = visibleProviderConfigFields(fields, previewValues);
   const effective = effectiveProviderSettings(fields, values);
   if (shown.length === 0) return null;
   return (
@@ -40,10 +46,8 @@ export function ProviderSettingsForm({
             <DirectorySetting
               key={field.key}
               field={field}
-              path={settings.managedDirPath}
-              writer={writer}
-              state={directories.get(field.key)!}
-              select={select}
+              model={model}
+              view={fieldView(field.key)}
             />
           ) : (
             <SettingField

@@ -9,8 +9,6 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
 
 interface DraftTextRowProps {
-  externalError?: string | null;
-  children?: ReactNode;
   label: string;
   hint?: string;
   labelAccessory?: ReactNode;
@@ -31,8 +29,6 @@ interface DraftTextRowProps {
  * value whenever that changes, and keeps the draft with the reason when a write fails.
  */
 export function DraftTextRow({
-  externalError,
-  children,
   label,
   hint,
   labelAccessory,
@@ -78,11 +74,10 @@ export function DraftTextRow({
       label={label}
       labelAccessory={labelAccessory}
       hint={hint}
-      error={error ?? externalError}
+      error={error}
       controlLayout="stacked"
       testID={testID}
     >
-      {children}
       <View style={styles.control}>
         <View style={styles.input}>
           <FormTextInput

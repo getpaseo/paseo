@@ -1,6 +1,14 @@
 import { getStringAsync } from "expo-clipboard";
-import { useInstanceForm } from "./use-instance-form";
-import { InstanceFields } from "./instance-sheet";
+import { act } from "react";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { providersSnapshotQueryKey } from "@/hooks/use-providers-snapshot";
+import { useSessionStore } from "@/stores/session-store";
+import { onTestFinished } from "vitest";
+const toast = { copied: noop, show: () => noop, error: noop };
+import { InstanceSheet } from "./instance-sheet";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
@@ -58,7 +66,9 @@ function recordingWriter() {
 function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
   const recording = recordingWriter();
   const form = (change: Partial<ProviderInstanceSettingsSnapshot>) => (
-    <ProviderSettingsForm settings={settingsFor(change)} writer={recording.writer} />
+    <ToastApiProvider api={toast}>
+      <ProviderSettingsForm settings={settingsFor(change)} writer={recording.writer} />
+    </ToastApiProvider>
   );
   const rerender = renderInHost(form(initial));
   return {
@@ -191,7 +201,7 @@ it("switches directory modes and only saves a trimmed custom path on request", a
   await expect.element(page.getByText("Share")).toBeVisible();
   const path = page.getByText(managedDirPath).element();
   expect(path.getBoundingClientRect().height).toBeGreaterThan(24);
-  await button("Copy").click();
+  await button("Copy Folder").click();
   expect(await getStringAsync()).toBe(managedDirPath);
   await page.getByText("Custom", { exact: true }).click();
   await expect.element(page.getByText("Share")).not.toBeInTheDocument();
@@ -216,14 +226,28 @@ it("updates the full name example when the base changes", async () => {
     { provider: "a", label: "Alpha" },
     { provider: "b", label: "Beta" },
   ];
-  const ids = bases.map((base) => base.provider);
-  function Duplicate() {
-    const { form, state } = useInstanceForm({ bases: ids, creating: false });
-    return (
-      <InstanceFields serverId="test" bases={bases} state={state} form={form} onSubmit={noop} />
-    );
-  }
-  renderInHost(<Duplicate />);
+  const client = new QueryClient();
+  const store = useSessionStore.getState();
+  store.initializeSession("test", null);
+  onTestFinished(() => store.clearSession("test"));
+  store.updateSessionServerInfo("test", {
+    serverId: "test",
+    hostname: "test",
+    version: null,
+    features: { providerInstances: true, providersSnapshot: true },
+  });
+  client.setQueryData(
+    daemonConfigQueryKey("test"),
+    MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } }),
+  );
+  client.setQueryData(providersSnapshotQueryKey("test", null), { entries: bases });
+  renderInHost(
+    <QueryClientProvider client={client}>
+      <ToastApiProvider api={toast}>
+        <InstanceSheet serverId="test" visible initialBaseId="a" onClose={noop} onCreated={noop} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
+  );
   await expect.element(page.getByPlaceholder("e.g. Alpha (Work)")).toBeVisible();
   await page.getByText("Alpha", { exact: true }).click();
   await page.getByText("Beta", { exact: true }).click();
@@ -235,18 +259,28 @@ it("keeps a newer Custom draft when the previous Managed write fails", async () 
   const write = new Promise<void>((_, reject) => {
     rejectWrite = reject;
   });
-  const { writer } = recordingWriter();
-  writer.saveValue = () => write;
+  const { writer, saved } = recordingWriter();
+  const record = writer.saveValue;
+  writer.saveValue = async (key, value) => {
+    await record(key, value);
+    return write;
+  };
   const settings = settingsFor({
     fields: [{ type: "directory", label: "Folder", key: "configDir" }],
   });
-  renderInHost(<ProviderSettingsForm settings={settings} writer={writer} />);
+  renderInHost(
+    <ToastApiProvider api={toast}>
+      <ProviderSettingsForm settings={settings} writer={writer} />
+    </ToastApiProvider>,
+  );
   await page.getByText("Managed", { exact: true }).click();
   await page.getByText("Custom", { exact: true }).click();
   await textbox("Folder").fill("/keep");
-  rejectWrite(new Error("Managed unavailable"));
-  await write.catch(() => {});
-  await new Promise(requestAnimationFrame);
+  expect(saved).toEqual([["configDir", { mode: "managed" }]]);
+  await act(async () => {
+    rejectWrite(new Error("Managed unavailable"));
+    await write.catch(() => {});
+  });
   await expect.element(textbox("Folder")).toHaveValue("/keep");
   await textbox("Folder").fill("/keep/editing");
   await expect.element(button("Save Folder")).toBeEnabled();

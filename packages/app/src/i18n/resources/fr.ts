@@ -4120,9 +4120,21 @@ export const fr: TranslationResources = {
         uses: "Utilise {{label}}",
         usesDefault: "Utilise le dossier par défaut du fournisseur",
         managedHint: "Géré et supprimé par Paseo",
+        folderPath: "Chemin du dossier",
+        copyField: "Copier {{label}}",
         customHint: "Les dossiers hors du dossier géré par Paseo sont conservés.",
-        removeManaged:
-          "Tout dossier géré par Paseo pour ce fournisseur est supprimé avec son contenu.",
+        removeHintPossible:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Tout dossier géré par Paseo pour ce fournisseur est supprimé avec son contenu.",
+        removeMessagePossible:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Tout dossier géré par Paseo pour ce fournisseur est supprimé avec son contenu. Elle est irréversible.",
+        removeHintCustom:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Tout dossier géré par Paseo pour ce fournisseur est supprimé avec son contenu. Les dossiers hors du dossier géré par Paseo sont conservés.",
+        removeMessageCustom:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Tout dossier géré par Paseo pour ce fournisseur est supprimé avec son contenu. Les dossiers hors du dossier géré par Paseo sont conservés. Elle est irréversible.",
+        removeHintMixed:
+          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Les dossiers hors du dossier géré par Paseo sont conservés.",
+        removeMessageMixed:
+          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Les dossiers hors du dossier géré par Paseo sont conservés. Elle est irréversible.",
         signInTitle: "Se connecter depuis un terminal",
         command: "commande",
         copySignInCommand: "Copier la commande de connexion",

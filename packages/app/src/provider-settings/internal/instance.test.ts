@@ -63,28 +63,24 @@ describe("newInstanceConfig", () => {
 });
 
 describe("removal warnings", () => {
-  const managed = "settings.providers.instance.removeManaged";
-  const kept = "settings.providers.instance.customHint";
   it.each([
-    { name: "plain", modes: [], legacy: false, suffix: "WithoutFolder", extra: [] },
-    { name: "legacy", modes: [], legacy: true, suffix: "", extra: [] },
+    { name: "plain", modes: [], legacy: false, suffix: "WithoutFolder" },
+    { name: "legacy", modes: [], legacy: true, suffix: "" },
     {
       name: "default after possible managed use",
       modes: ["default"],
       legacy: false,
-      suffix: "WithoutFolder",
-      extra: [managed],
+      suffix: "Possible",
     },
-    { name: "managed", modes: ["managed"], legacy: false, suffix: "", extra: [] },
+    { name: "managed", modes: ["managed"], legacy: false, suffix: "" },
     {
       name: "custom",
       modes: ["custom"],
       legacy: false,
-      suffix: "WithoutFolder",
-      extra: [managed, kept],
+      suffix: "Custom",
     },
-    { name: "mixed", modes: ["custom", "managed"], legacy: false, suffix: "", extra: [kept] },
-  ])("$name", ({ modes, legacy, suffix, extra }) => {
+    { name: "mixed", modes: ["custom", "managed"], legacy: false, suffix: "Mixed" },
+  ])("$name", ({ modes, legacy, suffix }) => {
     const copy = readRemovalCopy(
       {
         extends: "base",
@@ -97,8 +93,8 @@ describe("removal warnings", () => {
       { instanceDir: legacy },
     );
     expect(copy).toEqual({
-      hint: [`settings.providers.instance.removeHint${suffix}`, ...extra],
-      message: [`settings.providers.instance.removeMessage${suffix}`, ...extra],
+      hint: `settings.providers.instance.removeHint${suffix}`,
+      message: `settings.providers.instance.removeMessage${suffix}`,
     });
   });
 });

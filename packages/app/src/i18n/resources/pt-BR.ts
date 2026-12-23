@@ -4025,9 +4025,21 @@ export const ptBR: TranslationResources = {
         uses: "Usa {{label}}",
         usesDefault: "Usa a pasta padrão do provedor",
         managedHint: "Gerenciada e excluída pelo Paseo",
+        folderPath: "Caminho da pasta",
+        copyField: "Copiar {{label}}",
         customHint: "As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
-        removeManaged:
-          "Qualquer pasta que o Paseo tenha gerenciado para este provedor é excluída com todo o conteúdo.",
+        removeHintPossible:
+          "Isso exclui o provedor e suas chaves salvas. Qualquer pasta que o Paseo tenha gerenciado para este provedor é excluída com todo o conteúdo.",
+        removeMessagePossible:
+          "Isso exclui o provedor e suas chaves salvas. Qualquer pasta que o Paseo tenha gerenciado para este provedor é excluída com todo o conteúdo. Não pode ser desfeito.",
+        removeHintCustom:
+          "Isso exclui o provedor e suas chaves salvas. Qualquer pasta que o Paseo tenha gerenciado para este provedor é excluída com todo o conteúdo. As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
+        removeMessageCustom:
+          "Isso exclui o provedor e suas chaves salvas. Qualquer pasta que o Paseo tenha gerenciado para este provedor é excluída com todo o conteúdo. As pastas fora da pasta gerenciada pelo Paseo são mantidas. Não pode ser desfeito.",
+        removeHintMixed:
+          "Isso exclui o provedor, a pasta separada e as chaves salvas. As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
+        removeMessageMixed:
+          "Isso exclui o provedor, a pasta separada e as chaves salvas. As pastas fora da pasta gerenciada pelo Paseo são mantidas. Não pode ser desfeito.",
         signInTitle: "Entrar pelo terminal",
         command: "comando",
         copySignInCommand: "Copiar comando de login",

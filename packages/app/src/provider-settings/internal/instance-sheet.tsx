@@ -1,4 +1,3 @@
-import type { InstanceFormModel, InstanceFormState } from "./instance-form-model";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -55,7 +54,9 @@ export function InstanceSheet({
     creating: addingProviderId !== null,
     initialBaseId,
   });
-  const { creating, canCreate } = state;
+  const { baseId, instanceDir, creating, canCreate } = state;
+  const base = bases.find((entry) => entry.provider === baseId);
+
   const close = useCallback(() => {
     reopen();
     onClose();
@@ -103,6 +104,30 @@ export function InstanceSheet({
     [canCreate, creating, close, handleCreate, t],
   );
 
+  const options = useMemo(
+    () =>
+      bases.map((entry) => ({
+        id: entry.provider,
+        value: entry.provider,
+        label: entry.label ?? entry.provider,
+      })),
+    [bases],
+  );
+  const selectedDisplay = useMemo(
+    () => (base ? { label: base.label ?? base.provider } : null),
+    [base],
+  );
+  const baseIcon = useMemo(
+    () => (base ? <ProviderGlyph serverId={serverId} provider={base.provider} /> : null),
+    [base, serverId],
+  );
+  const renderOption = useCallback(
+    (input: SelectFieldRenderOptionInput<string>) => (
+      <BaseOption serverId={serverId} input={input} />
+    ),
+    [serverId],
+  );
+
   return (
     <AdaptiveModalSheet
       header={header}
@@ -115,14 +140,42 @@ export function InstanceSheet({
       snapPoints={frame.snapPoints}
       testID="provider-instance-sheet"
     >
-      <InstanceFields
-        key={opening}
-        serverId={serverId}
-        bases={bases}
-        state={state}
-        form={form}
-        onSubmit={handleCreate}
-      />
+      <SettingsCard key={opening}>
+        <SettingsRow label={t("settings.providers.instance.base")}>
+          <SelectField
+            field={false}
+            label={t("settings.providers.instance.base")}
+            value={baseId}
+            selectedDisplay={selectedDisplay}
+            options={options}
+            onChange={form.setBase}
+            placeholder={t("settings.providers.loading")}
+            emptyText={t("providerCatalog.noProviders")}
+            triggerLeading={baseIcon}
+            renderOption={renderOption}
+            searchable={false}
+          />
+        </SettingsRow>
+        <SettingsInput
+          label={t("settings.providers.instance.name")}
+          placeholder={
+            selectedDisplay
+              ? t("settings.providers.instance.namePlaceholder", {
+                  baseLabel: selectedDisplay.label,
+                })
+              : undefined
+          }
+          initialValue=""
+          onChangeText={form.setName}
+          onSubmitEditing={handleCreate}
+        />
+        <SettingsSwitch
+          label={t("settings.providers.instance.separateFolder")}
+          hint={t("settings.providers.instance.separateFolderHint")}
+          value={instanceDir}
+          onValueChange={form.setInstanceDir}
+        />
+      </SettingsCard>
     </AdaptiveModalSheet>
   );
 }
@@ -160,82 +213,3 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
   },
 }));
-
-export function InstanceFields({
-  serverId,
-  bases,
-  state,
-  form,
-  onSubmit,
-}: {
-  serverId: string;
-  bases: readonly { provider: string; label?: string | null }[];
-  state: InstanceFormState;
-  form: InstanceFormModel;
-  onSubmit: () => void;
-}) {
-  const { t } = useTranslation();
-  const { baseId, instanceDir } = state;
-  const base = bases.find((entry) => entry.provider === baseId);
-
-  const options = useMemo(
-    () =>
-      bases.map((entry) => ({
-        id: entry.provider,
-        value: entry.provider,
-        label: entry.label ?? entry.provider,
-      })),
-    [bases],
-  );
-  const selectedDisplay = useMemo(
-    () => (base ? { label: base.label ?? base.provider } : null),
-    [base],
-  );
-  const baseIcon = useMemo(
-    () => (base ? <ProviderGlyph serverId={serverId} provider={base.provider} /> : null),
-    [base, serverId],
-  );
-  const renderOption = useCallback(
-    (input: SelectFieldRenderOptionInput<string>) => (
-      <BaseOption serverId={serverId} input={input} />
-    ),
-    [serverId],
-  );
-
-  return (
-    <SettingsCard>
-      <SettingsRow label={t("settings.providers.instance.base")}>
-        <SelectField
-          field={false}
-          label={t("settings.providers.instance.base")}
-          value={baseId}
-          selectedDisplay={selectedDisplay}
-          options={options}
-          onChange={form.setBase}
-          placeholder={t("settings.providers.loading")}
-          emptyText={t("providerCatalog.noProviders")}
-          triggerLeading={baseIcon}
-          renderOption={renderOption}
-          searchable={false}
-        />
-      </SettingsRow>
-      <SettingsInput
-        label={t("settings.providers.instance.name")}
-        placeholder={
-          selectedDisplay
-            ? t("settings.providers.instance.namePlaceholder", { baseLabel: selectedDisplay.label })
-            : undefined
-        }
-        initialValue=""
-        onChangeText={form.setName}
-        onSubmitEditing={onSubmit}
-      />
-      <SettingsSwitch
-        label={t("settings.providers.instance.separateFolder")}
-        hint={t("settings.providers.instance.separateFolderHint")}
-        value={instanceDir}
-        onValueChange={form.setInstanceDir}
-      />
-    </SettingsCard>
-  );
-}

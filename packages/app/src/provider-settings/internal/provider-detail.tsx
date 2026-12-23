@@ -395,10 +395,7 @@ function DangerZone({
   return (
     <SettingsSection title={t("settings.providers.detail.dangerZone")}>
       <SettingsCard>
-        <SettingsRow
-          label={t("settings.providers.actions.remove")}
-          hint={hint.map((key) => t(key)).join(" · ")}
-        >
+        <SettingsRow label={t("settings.providers.actions.remove")} hint={t(hint)}>
           <Button variant="outline" onPress={onRemove} loading={removing} testID="provider-remove">
             {removing
               ? t("settings.providers.actions.removing")

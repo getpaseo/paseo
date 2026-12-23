@@ -3972,8 +3972,21 @@ export const zhCN: TranslationResources = {
         uses: "使用 {{label}}",
         usesDefault: "使用提供商默认值",
         managedHint: "由 Paseo 管理和删除",
+        folderPath: "文件夹路径",
+        copyField: "复制{{label}}",
         customHint: "Paseo 托管文件夹之外的文件夹将保留。",
-        removeManaged: "Paseo 为此提供商托管过的所有文件夹及其内容都将删除。",
+        removeHintPossible:
+          "这将删除该提供方及其已保存的密钥。Paseo 为此提供商托管过的所有文件夹及其内容都将删除。",
+        removeMessagePossible:
+          "这将删除该提供方及其已保存的密钥。Paseo 为此提供商托管过的所有文件夹及其内容都将删除。此操作无法撤销。",
+        removeHintCustom:
+          "这将删除该提供方及其已保存的密钥。Paseo 为此提供商托管过的所有文件夹及其内容都将删除。Paseo 托管文件夹之外的文件夹将保留。",
+        removeMessageCustom:
+          "这将删除该提供方及其已保存的密钥。Paseo 为此提供商托管过的所有文件夹及其内容都将删除。Paseo 托管文件夹之外的文件夹将保留。此操作无法撤销。",
+        removeHintMixed:
+          "将删除该提供商、其独立文件夹和已保存的密钥。Paseo 托管文件夹之外的文件夹将保留。",
+        removeMessageMixed:
+          "将删除该提供商、其独立文件夹和已保存的密钥。Paseo 托管文件夹之外的文件夹将保留。此操作无法撤销。",
         signInTitle: "在终端中登录",
         command: "命令",
         copySignInCommand: "复制登录命令",

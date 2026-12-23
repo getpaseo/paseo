@@ -4136,9 +4136,21 @@ export const en = {
         uses: "Uses {{label}}",
         usesDefault: "Uses the provider default",
         managedHint: "Managed and removed by Paseo",
+        folderPath: "Folder path",
+        copyField: "Copy {{label}}",
         customHint: "Folders outside Paseo’s managed folder are kept.",
-        removeManaged:
-          "Any folder Paseo managed for this provider and all its contents are deleted.",
+        removeHintPossible:
+          "This deletes the provider and its saved keys. Any folder Paseo managed for this provider and all its contents are deleted.",
+        removeMessagePossible:
+          "This deletes the provider and its saved keys. Any folder Paseo managed for this provider and all its contents are deleted. This cannot be undone.",
+        removeHintCustom:
+          "This deletes the provider and its saved keys. Any folder Paseo managed for this provider and all its contents are deleted. Folders outside Paseo’s managed folder are kept.",
+        removeMessageCustom:
+          "This deletes the provider and its saved keys. Any folder Paseo managed for this provider and all its contents are deleted. Folders outside Paseo’s managed folder are kept. This cannot be undone.",
+        removeHintMixed:
+          "This deletes the provider, its separate folder and its saved keys. Everything in the Paseo-managed folder is deleted. Folders outside Paseo’s managed folder are kept.",
+        removeMessageMixed:
+          "This deletes the provider, its separate folder and its saved keys. Everything in the Paseo-managed folder is deleted. Folders outside Paseo’s managed folder are kept. This cannot be undone.",
         signInTitle: "Sign in from a terminal",
         command: "command",
         copySignInCommand: "Copy sign-in command",
@@ -4165,7 +4177,7 @@ export const en = {
         secretRequiredDescription: "Enter the {{field}} in Settings below to finish setup.",
         removeHintWithoutFolder: "Deletes it and its saved keys",
         removeMessageWithoutFolder:
-          "This deletes the provider and its saved keys. It cannot be undone.",
+          "This deletes the provider and its saved keys. This cannot be undone.",
       },
       actions: {
         menu: "{{name}} actions",
