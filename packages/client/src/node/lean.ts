@@ -13,6 +13,7 @@ export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
 export { DaemonClientCore };
+export { getDaemonHelloRejection } from "../daemon-client-core.js";
 export {
   CLIENT_KEYPAIR_FILENAME,
   createFileDeviceKeyStore,

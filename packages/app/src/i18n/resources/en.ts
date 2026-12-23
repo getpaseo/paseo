@@ -313,6 +313,8 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} is over the {{size}} relay upload limit. Use a direct or Tailscale connection for larger uploads.",
     },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",
@@ -2187,7 +2189,7 @@ export const en = {
       role: "Role",
       roleHint: "Owners can invite people and manage access",
       openRouteWarning:
-        "Protection is off. Anyone with this address can connect as an owner until you turn Protection on.",
+        "Access control is off. Anyone with this address can connect as an owner until you enable access control.",
       connection: "Connection",
       direct: "Direct",
       create: "Create invite",
@@ -2211,7 +2213,7 @@ export const en = {
       noLink: "The host's address changed while the invite was created. Try again.",
     },
     access: {
-      title: "Access",
+      title: "Access control",
       passwordLabel: "Password",
       passwordNotSetSummary: "Not set",
       passwordNotSetHint: "Anyone with a pairing link can connect",
@@ -2221,12 +2223,14 @@ export const en = {
       passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
       yourAccountTitle: "Your account",
       sharedTitle: "Shared access",
-      protectionLabel: "Protection",
-      protectionHint: "Only invited accounts can connect",
-      relayOnlyLabel: "Invite only over relay",
-      relayOnlyHint: "Direct and Tailscale stay open",
-      protectionHintPassword: "Invited accounts and anyone with the password can connect",
-      relayOnlyHintPassword: "Relay needs an invite or the password",
+      enableLabel: "Enable access control",
+      enableHint: "Only invited accounts can connect",
+      enableHintPassword: "Invited accounts and anyone with the password can connect",
+      enableEnvHint: "Controlled by PASEO_PASSWORD",
+      relayUpgradeLabel: "Old relay links still connect without an invite.",
+      relayUpgradeAction: "Require invites over relay",
+      relayLatchWarning:
+        "If you disable access control later, relay connections will still need an invite.",
       roleOwner: "Owner",
       roleCollaborator: "Collaborator",
       deviceCountNone: "No devices",
@@ -2242,12 +2246,13 @@ export const en = {
       inviteeUnnamed: "Invited account",
       loading: "Loading access...",
       loadError: "Could not load access",
-      turnOffProtectionTitle: "Turn off protection?",
-      turnOffProtectionMessage:
-        "Anyone with a link or network access can connect without an invite.",
-      turnOffProtectionConfirm: "Turn off",
-      turnOffProtectionMessagePassword: "Anyone with the password can connect without an invite.",
-      turnOffProtectionRelayNote: "Invite only over relay stays on.",
+      disableTitle: "Disable access control?",
+      disableMessage: "Anyone on your network will be able to connect without an invite.",
+      disableRelayNote: "Relay connections still need an invite.",
+      disableConfirm: "Disable",
+      disableRemovePasswordMessage:
+        "Anyone on your network will be able to connect without an invite, and the host password will be removed.",
+      disabling: "Disabling...",
       otherConnectionsTitle: "Other connections",
       revokeDeviceTitle: "Revoke {{name}}?",
       revokeDeviceMessage: "This device disconnects and loses its access.",
@@ -2256,18 +2261,21 @@ export const en = {
       revokeInviteTitle: "Revoke invite for {{name}}?",
       revokeInviteMessage: "The invite link stops working.",
       revokePasswordNote: "Anyone with the host password can still connect.",
-      protectionError: "Unable to change protection",
+      changeError: "Unable to change access control",
       revokeError: "Unable to revoke",
     },
-    protection: {
-      title: "Turn on protection",
-      intro: "Only invited accounts can connect. Others can reconnect with an invite.",
+    accessImpact: {
+      enableTitle: "Enable access control",
+      enableIntro: "Only invited accounts can connect. Others can reconnect with an invite.",
+      enableConfirm: "Enable access control",
+      enabling: "Enabling...",
+      relayTitle: "Require invites over relay",
+      relayIntro:
+        "Relay connections will need an invite. LAN and Tailscale connections stay open. This can't be undone.",
+      relayConfirm: "Require invites",
+      relayConfirming: "Updating...",
       staysConnected: "Stays connected",
       disconnects: "Disconnects",
-      confirm: "Turn on protection",
-      confirming: "Turning on...",
-      introPassword:
-        "Invited accounts and anyone with the password can connect. Others can reconnect with an invite or the password.",
       clientsLoading: "Checking who is connected...",
       clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
@@ -2285,10 +2293,15 @@ export const en = {
       hide: "Hide password",
       setInfo:
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
+      setInfoAccessControl:
+        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      changeInfoAccessControl:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
+      removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
       fields: {
         current: "Current password",
         new: "New password",
@@ -2412,15 +2425,25 @@ export const en = {
     },
     inviteRequired: {
       title: "Invite required",
-      description: "{{hostName}} only accepts invited accounts. Ask an owner for an invite.",
+      description: "Only invited accounts can use {{hostName}}. Ask an owner for an invite.",
     },
     accessRevoked: {
       title: "Access revoked",
       description: "An owner removed your access to this host. Ask them for a new invite.",
     },
-    deviceNotRecognized: {
-      title: "Device not recognized",
-      description: "{{hostName}} does not recognize this device. Ask an owner for a new invite.",
+    deviceRevoked: {
+      title: "Device access revoked",
+      description:
+        "This device no longer has access to {{hostName}}. Ask an owner for a new invite.",
+    },
+    deviceNotVerified: {
+      title: "Device verification failed",
+      description:
+        "This device could not be verified by {{hostName}}. Ask an owner for a new invite.",
+    },
+    inviteUsed: {
+      title: "Invite already used",
+      description: "This invite was already used or cancelled. Ask an owner for a new one.",
     },
     inviteExpired: {
       title: "Invite expired",
@@ -2448,6 +2471,7 @@ export const en = {
       pairLink: "Paste invite link",
       scanQr: "Scan QR code",
       checkForUpdates: "Check for updates",
+      openSignIn: "Sign in",
     },
     passwordSheet: {
       title: "Password for {{hostName}}",
@@ -2459,6 +2483,7 @@ export const en = {
     },
   },
   pairing: {
+    unknownHost: "this host",
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",
@@ -2474,6 +2499,12 @@ export const en = {
       relayLabel: "Relay",
       connect: "Connect",
       savedHostLabel: "Saved host",
+      replaceLogin: {
+        title: "Replace your login?",
+        description:
+          "This link has its own login for “{{label}}”. Using it replaces the login saved on this device, and you could lose access you have now.",
+        replace: "Replace login",
+      },
       keyChanged: {
         title: "Host identity changed",
         description:
@@ -3641,6 +3672,7 @@ export const en = {
         moveTabRight: "Move tab right",
         moveTabUp: "Move tab up",
         moveTabDown: "Move tab down",
+        toggleMaximizePane: "Toggle maximize pane",
         closePane: "Close pane",
         newTerminal: "New terminal",
         searchFiles: "Search files",
@@ -4099,6 +4131,45 @@ export const en = {
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "Unable to update provider",
+      instance: {
+        saveField: "Save {{label}}",
+        clear: "Clear",
+        clearField: "Clear {{label}}",
+        secretSaved: "Saved",
+        notSet: "Not set",
+        settings: "Settings",
+        name: "Name",
+        description: "Description",
+        optional: "Optional",
+        namePlaceholder: "e.g. Work",
+        signInTitle: "Sign in from a terminal",
+        command: "command",
+        copySignInCommand: "Copy sign-in command",
+        duplicate: "Duplicate",
+        duplicateHint: "Another copy with its own settings and sign-in",
+        duplicateProvider: "Duplicate a provider",
+        base: "Provider",
+        separateFolder: "Separate folder",
+        separateFolderHint: "Its own sign-in and sessions, where the provider supports it",
+        create: "Create",
+        advanced: "Advanced",
+        advancedHint: "Read from config.json",
+        on: "On",
+        off: "Off",
+        launchCommand: "Launch command",
+        defaultValue: "Default",
+        environment: "Environment variables",
+        none: "None",
+        removeHint: "Deletes it with its folder and saved keys",
+        removeMessage:
+          "This deletes the provider, its separate folder and its saved keys. It cannot be undone.",
+        copyLabel: "Create a copy",
+        secretRequiredTitle: "{{field}} required",
+        secretRequiredDescription: "Enter the {{field}} in Settings below to finish setup.",
+        removeHintWithoutFolder: "Deletes it and its saved keys",
+        removeMessageWithoutFolder:
+          "This deletes the provider and its saved keys. It cannot be undone.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",

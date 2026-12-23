@@ -244,7 +244,9 @@ function AgentProfileAdvancedFields({
       if (!file) {
         return;
       }
-      const decoded = decodeSystemPromptImport(await file.readBytes());
+      const decoded = decodeSystemPromptImport(
+        await file.readBytes(SYSTEM_PROMPT_IMPORT_MAX_BYTES),
+      );
       if (!decoded.ok) {
         let message: string;
         if (decoded.reason === "too-large") {

@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { useTranslation } from "react-i18next";
@@ -11,7 +10,6 @@ import {
   collectKnownTerminalIds,
   collectScriptTerminalIds,
   collectStandaloneTerminalIds,
-  reconcilePendingScriptTerminals,
 } from "@/screens/workspace/terminals/state";
 
 interface UseWorkspaceTerminalsInput {
@@ -22,10 +20,29 @@ interface UseWorkspaceTerminalsInput {
   normalizedWorkspaceId: string;
   workspaceDirectory: string | null;
   workspaceScripts: WorkspaceDescriptor["scripts"];
-  onScriptTerminalSelected: (terminalId: string) => void;
+  /** Terminals that script starts created and the terminal list has not listed yet. */
+  pendingScriptTerminalIds: ReadonlySet<string>;
+  /** The list is read once this resolves. Left out, it is read at once. */
+  beforeRead?: () => Promise<void>;
 }
 
-export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
+/** What a workspace knows about its terminals. */
+export interface WorkspaceTerminals {
+  canCreateNow: boolean;
+  /** The host has answered, with the list or with a failure. */
+  hasSettled: boolean;
+  /** The list arrived. */
+  isListed: boolean;
+  /** When the list last arrived, in milliseconds since the epoch. Zero until it does. */
+  listedAt: number;
+  liveTerminalIds: string[];
+  /** Listed terminals, and those a script start created that are not listed yet. */
+  knownTerminalIds: string[];
+  /** Listed terminals that no script runs in. */
+  standaloneTerminalIds: string[];
+}
+
+export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): WorkspaceTerminals {
   const {
     client,
     isConnected,
@@ -34,10 +51,10 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     normalizedWorkspaceId,
     workspaceDirectory,
     workspaceScripts,
-    onScriptTerminalSelected,
+    pendingScriptTerminalIds,
+    beforeRead,
   } = input;
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
   const canCreateNow = useMemo(
     () => canCreateWorkspaceTerminal({ isRouteFocused, client, isConnected, workspaceDirectory }),
     [isRouteFocused, client, isConnected, workspaceDirectory],
@@ -60,6 +77,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       ...(paneWorkspaceId ? { workspaceId: paneWorkspaceId } : {}),
     }),
     queryFn: async () => {
+      await beforeRead?.();
       if (!client || !workspaceDirectory) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
@@ -73,18 +91,6 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   });
   const terminals = useMemo(() => query.data?.terminals ?? [], [query.data]);
   const liveTerminalIds = useMemo(() => terminals.map((terminal) => terminal.id), [terminals]);
-  const [pendingScriptTerminalIds, setPendingScriptTerminalIds] = useState<Map<string, number>>(
-    () => new Map(),
-  );
-
-  useEffect(() => {
-    setPendingScriptTerminalIds(new Map());
-  }, [normalizedServerId, normalizedWorkspaceId]);
-
-  const dataUpdatedAt = query.dataUpdatedAt;
-  useEffect(() => {
-    setPendingScriptTerminalIds(reconcilePendingScriptTerminals(liveTerminalIds, dataUpdatedAt));
-  }, [liveTerminalIds, dataUpdatedAt]);
 
   const knownTerminalIds = useMemo(
     () => collectKnownTerminalIds({ liveTerminalIds, pendingScriptTerminalIds }),
@@ -99,39 +105,13 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     [scriptTerminalIds, terminals],
   );
 
-  const handleScriptTerminalStarted = useCallback(
-    (terminalId: string) => {
-      setPendingScriptTerminalIds((pendingTerminalIds) => {
-        if (pendingTerminalIds.get(terminalId) === query.dataUpdatedAt) {
-          return pendingTerminalIds;
-        }
-        const nextTerminalIds = new Map(pendingTerminalIds);
-        nextTerminalIds.set(terminalId, query.dataUpdatedAt);
-        return nextTerminalIds;
-      });
-      onScriptTerminalSelected(terminalId);
-      void queryClient.invalidateQueries({ queryKey });
-    },
-    [onScriptTerminalSelected, query.dataUpdatedAt, queryClient, queryKey],
-  );
-
-  const handleViewScriptTerminal = useCallback(
-    (terminalId: string) => {
-      onScriptTerminalSelected(terminalId);
-    },
-    [onScriptTerminalSelected],
-  );
-
   return {
     canCreateNow,
-    handleScriptTerminalStarted,
-    handleViewScriptTerminal,
     hasSettled: query.isSuccess || query.isError,
+    isListed: query.isSuccess,
+    listedAt: query.dataUpdatedAt,
     knownTerminalIds,
     liveTerminalIds,
-    query,
-    queryKey,
     standaloneTerminalIds,
-    terminals,
   };
 }

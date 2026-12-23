@@ -17,16 +17,20 @@ export function withTerminalCreateHook(
     ...manager,
     async createTerminal({ origin, ...options }) {
       const args = options.args ?? [];
-      const request = await lifecycle.before("terminal.create.before", {
-        workspaceId: options.workspaceId,
-        cwd: options.cwd,
-        source: origin?.source ?? "client",
-        name: options.name ?? null,
-        command: options.command ?? null,
-        args,
-        input: origin?.input ?? null,
-        env: options.env ?? {},
-      });
+      const request = await lifecycle.before(
+        "terminal.create.before",
+        {
+          workspaceId: options.workspaceId,
+          cwd: options.cwd,
+          source: origin?.source ?? "client",
+          name: options.name ?? null,
+          command: options.command ?? null,
+          args,
+          input: origin?.input ?? null,
+          env: options.env ?? {},
+        },
+        origin?.caller,
+      );
       if (!request.wrap) return manager.createTerminal({ ...options, env: request.env });
       const command = options.command ?? resolveDefaultTerminalShell({ env: options.baseEnv });
       const launch = applyLaunchWrap({ command, args }, request.wrap);

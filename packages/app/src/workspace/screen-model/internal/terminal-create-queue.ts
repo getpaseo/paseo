@@ -2,7 +2,8 @@ import { paneLocalPlacement } from "@/stores/workspace-layout-store";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabCommands } from "./commands";
 import type { WorkspaceHostPort, WorkspaceTerminalCreateRequest } from "./host";
-import type { Readable } from "./readable";
+import { createObserverSlot } from "./observer-slot";
+import { createSubscribers, type Readable } from "./readable";
 
 /** What the mounted screen knows that decides whether a terminal can be created now. */
 export interface TerminalCreateConditions {
@@ -73,16 +74,14 @@ export function createTerminalCreateQueue(
   tabs: Pick<WorkspaceTabCommands, "open" | "replace">,
 ): TerminalCreateQueue {
   const { serverId, workspaceId } = workspace;
-  const listeners = new Set<() => void>();
+  const subscribers = createSubscribers();
   let state: QueueState = IDLE;
-  let observer: { conditions: TerminalCreateConditions } | null = null;
+  const observer = createObserverSlot<TerminalCreateConditions>();
   let isDisposed = false;
 
   function setState(next: QueueState): void {
     state = next;
-    for (const listener of Array.from(listeners)) {
-      listener();
-    }
+    subscribers.notify();
   }
 
   function openCreatedTerminal(terminalId: string, request: WorkspaceTerminalCreateRequest): void {
@@ -120,7 +119,7 @@ export function createTerminalCreateQueue(
     if (state.tag !== "queued") {
       return;
     }
-    const decision = decide(observer?.conditions ?? null);
+    const decision = decide(observer.current());
     if (decision.kind === "start") {
       void create(state.request, decision.directory);
     } else if (decision.kind === "drop") {
@@ -131,17 +130,12 @@ export function createTerminalCreateQueue(
 
   return {
     getSnapshot: () => PHASES[state.tag],
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: subscribers.subscribe,
     request(request) {
       if (isDisposed || state.tag !== "idle") {
         return;
       }
-      const decision = decide(observer?.conditions ?? null);
+      const decision = decide(observer.current());
       if (decision.kind === "start") {
         void create(request, decision.directory);
       } else if (decision.kind === "drop") {
@@ -155,18 +149,13 @@ export function createTerminalCreateQueue(
       if (isDisposed) {
         return () => {};
       }
-      const registration = { conditions: next };
-      observer = registration;
+      const release = observer.observe(next);
       drain();
-      return () => {
-        if (observer === registration) {
-          observer = null;
-        }
-      };
+      return release;
     },
     dispose() {
       isDisposed = true;
-      observer = null;
+      observer.clear();
       if (state.tag === "queued") {
         setState(IDLE);
       }

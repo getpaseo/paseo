@@ -168,7 +168,12 @@ import {
   useSettingsHostSelection,
   useSettingsSidebarScroll,
 } from "@/navigation/settings-presentation";
-import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
+import {
+  leaveRemovedHostSettings,
+  openProviderSettings,
+  returnFromSettings,
+  type SettingsView,
+} from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
@@ -1649,13 +1654,8 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
   );
 
   const handleHostRemoved = useCallback(() => {
-    const target = buildSettingsSectionRoute("hosts");
-    if (isCompactLayout) {
-      router.dismissTo(target);
-    } else {
-      router.replace(target);
-    }
-  }, [isCompactLayout, router]);
+    leaveRemovedHostSettings({ isCompact: isCompactLayout });
+  }, [isCompactLayout]);
 
   const handleBackFromDetail = useCallback(() => {
     guardNavigation(() => {
@@ -1666,6 +1666,14 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
       returnFromSettings(view);
     });
   }, [guardNavigation, isCompactLayout, router, view]);
+
+  const handleOpenProvider = useCallback(
+    (providerId: string) => {
+      if (view.kind !== "provider") return;
+      guardNavigation(() => openProviderSettings(view.serverId, providerId));
+    },
+    [guardNavigation, view],
+  );
 
   const handleBackToWorkspace = useCallback(() => {
     const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
@@ -1762,6 +1770,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
           serverId={view.serverId}
           provider={view.providerId}
           onBack={handleBackFromDetail}
+          onOpenProvider={handleOpenProvider}
         />
       );
     }

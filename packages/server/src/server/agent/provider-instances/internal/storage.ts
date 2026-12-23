@@ -29,7 +29,7 @@ export interface InstanceState {
   /** The instance's directory path, without creating it. */
   directoryPath(): string;
   /** Create the directory (mode 0700) if needed and return its path. */
-  ensureDirectory(): Promise<string>;
+  ensureDirectory(options?: { reuseExisting: boolean }): Promise<string>;
   /** Everything stored for the instance. */
   readSecrets(): Promise<Record<string, string>>;
   /** A string stores a secret, null clears it, and keys left out stay as they are. */
@@ -38,11 +38,10 @@ export interface InstanceState {
   secretStatus(keys: readonly string[]): Promise<Record<string, boolean>>;
   /**
    * End the instance: run `work` while its state still exists, then delete the directory and the
-   * secrets. A new instance with the same ID waits for it and is refused if the deletion failed,
-   * because what remains may still belong to the removed instance. An error from `work` is
-   * reported after the deletion and does not block the ID. A directory that cannot be deleted
-   * leaves the ID marked, so whichever provider claims it next removes the directory first,
-   * including after a daemon restart.
+   * secrets. A new instance with the same ID waits for it. An error from `work` is reported after
+   * the deletion and does not block the ID. A deletion that fails leaves the ID marked, so
+   * whichever provider claims it next deletes what remains first and is refused until that works.
+   * A directory left behind stays marked after a daemon restart.
    */
   retire(work: (owned: OwnedInstanceAccess) => Promise<void>): Promise<void>;
 }
@@ -51,6 +50,8 @@ export interface InstanceState {
 export interface ProviderInstanceStorage {
   /** The state of instance `id` when it runs as `baseProvider`. Throws on an invalid ID. */
   forInstance(id: string, baseProvider: string): InstanceState;
+  /** The directory of instance `id`, without claiming its state. Throws on an invalid ID. */
+  directoryPath(id: string): string;
 }
 
 export function createProviderInstanceStorage(options: {
@@ -75,7 +76,8 @@ export function createProviderInstanceStorage(options: {
     await Promise.all(waits);
   }
 
-  const failed = new Map<string, unknown>();
+  // IDs whose removal failed in this process: the next claim of one removes it first.
+  const failed = new Set<string>();
   const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
   const secrets = options.secrets ?? createInstanceSecrets(options.paseoHome);
 
@@ -96,12 +98,16 @@ export function createProviderInstanceStorage(options: {
     return run;
   }
 
+  async function removeOwnedDirectory(id: string): Promise<void> {
+    if (await secrets.ownsDirectory(id)) await directories.remove(id);
+  }
+
   /** Delete both even when the first fails, so one stuck file never keeps the keys. */
   async function removeState(id: string): Promise<void> {
     const failures: unknown[] = [];
     let directoryRemoved = true;
     try {
-      await directories.remove(id);
+      await removeOwnedDirectory(id);
     } catch (error) {
       directoryRemoved = false;
       failures.push(error);
@@ -118,6 +124,7 @@ export function createProviderInstanceStorage(options: {
   }
 
   return {
+    directoryPath: (id) => directories.pathFor(id),
     forInstance(id, baseProvider) {
       // An invalid ID never reaches the secrets file or the filesystem.
       const directoryPath = directories.pathFor(id);
@@ -137,24 +144,29 @@ export function createProviderInstanceStorage(options: {
 
       async function claim(): Promise<void> {
         const owner = await secrets.owner(id);
-        const deletionPending = await secrets.hasPendingDeletion(id);
+        const deletionPending = failed.has(id) || (await secrets.hasPendingDeletion(id));
         if (owner === baseProvider && !deletionPending) return;
-        if (owner !== undefined || deletionPending) {
-          await directories.remove(id);
-          await secrets.deleteInstance(id);
-        }
+        if (owner !== undefined || deletionPending) await removePrevious();
         await secrets.setOwner(id, baseProvider);
+      }
+
+      /** Nothing is handed to this state while anything of the previous one may remain. */
+      async function removePrevious(): Promise<void> {
+        try {
+          await removeOwnedDirectory(id);
+          await secrets.deleteInstance(id);
+        } catch (error) {
+          throw new ProviderInstanceConfigurationError(
+            `Provider "${id}" cannot start: removing the previous instance with this ID failed, so its files or keys may remain.`,
+            { cause: error },
+          );
+        }
+        failed.delete(id);
       }
 
       async function open(): Promise<void> {
         assertNotRetired();
         await (queues.get(id) ?? Promise.resolve());
-        if (failed.has(id)) {
-          throw new ProviderInstanceConfigurationError(
-            `Provider "${id}" cannot start: removing the previous instance with this ID failed, so its files or keys may remain.`,
-            { cause: failed.get(id) },
-          );
-        }
         assertNotRetired();
         claimed ??= enqueue(id, async () => {
           assertNotRetired();
@@ -185,9 +197,13 @@ export function createProviderInstanceStorage(options: {
         },
         isRetired: () => retired || isSuperseded(),
         directoryPath: () => directoryPath,
-        async ensureDirectory() {
+        async ensureDirectory(policy) {
           await open();
-          return directories.ensure(id);
+          const owned = await secrets.ownsDirectory(id);
+          return directories.ensure(id, {
+            legacy: policy?.reuseExisting === true,
+            recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
+          });
         },
         async readSecrets() {
           await open();
@@ -225,7 +241,7 @@ export function createProviderInstanceStorage(options: {
               await removeState(id);
               failed.delete(id);
             } catch (error) {
-              failed.set(id, error);
+              failed.add(id);
               throw error;
             }
             if (workFailure) throw workFailure.error;

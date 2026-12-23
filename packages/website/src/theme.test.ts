@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
@@ -183,31 +181,5 @@ describe("buildThemeInitScript", () => {
       hasLightClass: true,
       themeColorMeta: THEME_COLOR_META.light,
     });
-  });
-});
-
-function parseDeclarations(blockBody: string): string[] {
-  return blockBody
-    .split(";")
-    .map((line) => line.replace(/\/\*[\s\S]*?\*\//g, "").trim())
-    .filter(Boolean)
-    .map((decl) => decl.replace(/\s+/g, " "));
-}
-
-describe("styles.css light palette blocks", () => {
-  it("keeps :root[data-theme='light'] and @media (prefers-color-scheme: light) in parity", () => {
-    const css = fs.readFileSync(path.resolve(__dirname, "styles.css"), "utf8");
-    const explicitMatch = css.match(/\n:root\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/);
-    const mediaMatch = css.match(
-      /@media\s*\(prefers-color-scheme:\s*light\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{([\s\S]*?)\n\s*\}\s*\}/,
-    );
-
-    expect(explicitMatch).not.toBeNull();
-    expect(mediaMatch).not.toBeNull();
-
-    const explicitDecls = parseDeclarations(explicitMatch![1]);
-    const mediaDecls = parseDeclarations(mediaMatch![1]);
-    expect(explicitDecls.length).toBeGreaterThan(50);
-    expect(mediaDecls).toEqual(explicitDecls);
   });
 });

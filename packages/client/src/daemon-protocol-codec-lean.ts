@@ -65,7 +65,16 @@ function validateHelloRejectedOutbound(input: Record<string, unknown>): Outbound
   if (input.message !== undefined && typeof input.message !== "string") {
     return { success: false, error: { message: "Invalid hello.rejected message" } };
   }
+  // Keep `action` open to future action variants; callers validate known actions via `parseHelloRejectedAction`.
   return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
+}
+
+// Defaults seed prefault payloads (e.g. pull_request_timeline_response), so after
+// normalization every session type except browser.automation.execute.request — the
+// only outbound schema with no payload field — must carry a record payload. Anything
+// else would crash dispatch code that reads payload fields unguarded.
+function hasRecordPayloadForSessionType(message: Record<string, unknown>): boolean {
+  return message.type === "browser.automation.execute.request" || isRecord(message.payload);
 }
 
 function validateOutbound(input: unknown): OutboundValidationResult {
@@ -99,6 +108,9 @@ function validateOutbound(input: unknown): OutboundValidationResult {
       return { success: false, error: { message: "Invalid session outbound message" } };
     }
     const normalizedMessage = applySessionOutboundDefaults(input.message);
+    if (!hasRecordPayloadForSessionType(normalizedMessage)) {
+      return { success: false, error: { message: "Invalid session outbound message payload" } };
+    }
     const data =
       normalizedMessage === input.message ? input : { ...input, message: normalizedMessage };
     return { success: true, data: data as unknown as WSOutboundMessage, skipped: [] };

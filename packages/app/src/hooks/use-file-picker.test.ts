@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { SelectedFile } from "@/attachments/selected-file";
+import { FileUploadTooLargeError, RELAY_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import {
   firstPickedFile,
   type PickedFileAccess,
   selectedFileFromPickerAsset,
 } from "./use-file-picker";
 
-const LIMIT = 50 * 1024 * 1024;
+const LIMIT = RELAY_UPLOAD_MAX_BYTES;
 
 function fakeFiles(cachedSize: number): PickedFileAccess & { reads: string[] } {
   const reads: string[] = [];
@@ -36,8 +37,8 @@ describe("native document picker files", () => {
   it("rejects a pick over the upload limit without reading it", async () => {
     const files = fakeFiles(0);
 
-    await expect(pick({ size: LIMIT + 1, files }).readBytes()).rejects.toThrow(
-      "video.mp4 is too large (max 50MB)",
+    await expect(pick({ size: LIMIT + 1, files }).readBytes(LIMIT)).rejects.toThrow(
+      FileUploadTooLargeError,
     );
     expect(files.reads).toEqual([]);
   });
@@ -47,9 +48,7 @@ describe("native document picker files", () => {
     async (size) => {
       const files = fakeFiles(LIMIT + 1);
 
-      await expect(pick({ size, files }).readBytes()).rejects.toThrow(
-        "video.mp4 is too large (max 50MB)",
-      );
+      await expect(pick({ size, files }).readBytes(LIMIT)).rejects.toThrow(FileUploadTooLargeError);
       expect(files.reads).toEqual([]);
     },
   );
@@ -57,7 +56,7 @@ describe("native document picker files", () => {
   it("reads a pick the picker did not size when its cached copy is within the limit", async () => {
     const files = fakeFiles(LIMIT);
 
-    await expect(pick({ size: undefined, files }).readBytes()).resolves.toEqual(
+    await expect(pick({ size: undefined, files }).readBytes(LIMIT)).resolves.toEqual(
       new Uint8Array([1, 2, 3]),
     );
     expect(files.reads).toEqual(["file:///cache/video.mp4"]);
@@ -66,10 +65,18 @@ describe("native document picker files", () => {
   it("reads a pick at the upload limit", async () => {
     const files = fakeFiles(0);
 
-    await expect(pick({ size: LIMIT, files }).readBytes()).resolves.toEqual(
+    await expect(pick({ size: LIMIT, files }).readBytes(LIMIT)).resolves.toEqual(
       new Uint8Array([1, 2, 3]),
     );
     expect(files.reads).toEqual(["file:///cache/video.mp4"]);
+  });
+
+  it("reads an oversized pick when the connection has no limit", async () => {
+    const files = fakeFiles(0);
+
+    await expect(pick({ size: LIMIT + 1, files }).readBytes(null)).resolves.toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
   });
 });
 

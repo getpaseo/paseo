@@ -66,7 +66,16 @@ const styles = StyleSheet.create((theme) => {
   return {
     natural: { ...row, flexShrink: 0 },
     shrinking: { ...row, flexShrink: 1, minWidth: 0 },
-    naturalHidden: { ...row, flexShrink: 0, position: "absolute", top: 0, left: 0, ...concealed },
+    naturalHidden: {
+      ...row,
+      flexShrink: 0,
+      position: "absolute",
+      top: 0,
+      left: 0,
+      // Measure the full row even when its absolute container would shrink to fit.
+      _web: { width: "max-content", maxWidth: "none" },
+      ...concealed,
+    },
     shrinkingHidden: { ...row, flexShrink: 1, minWidth: 0, ...concealed },
   };
 });

@@ -1,12 +1,15 @@
 import type { CreateTerminalResponse, TerminalProfile } from "@getpaseo/protocol/messages";
 import type { OpenInSidePanePreferences } from "@/hooks/use-settings";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { BulkCloseScope } from "@/workspace-tabs/close";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type {
   ExplorerSidebarCommand,
   ExplorerSidebarQuery,
 } from "@/workspace-tabs/explorer-sidebar";
 import type {
+  OpenPreferredWorkspacePreviewInput,
   OpenPreferredWorkspaceTargetInput,
   OpenWorkspaceTargetInput,
 } from "@/workspace-tabs/open-beside";
@@ -18,6 +21,7 @@ import type { TerminalCreateQueue } from "./terminal-create-queue";
 export type WorkspaceLayoutStoreSnapshot = Pick<
   WorkspaceLayoutStore,
   | "layoutByWorkspace"
+  | "explorerSidebarPaneIdByWorkspace"
   | "focusRestorationByWorkspace"
   | "openTab"
   | "replaceTab"
@@ -33,6 +37,7 @@ export type WorkspaceLayoutStoreSnapshot = Pick<
 
 export interface WorkspaceLayoutStoreApi {
   getState(): WorkspaceLayoutStoreSnapshot;
+  subscribe(listener: () => void): () => void;
 }
 
 /** Tab and pane close/reopen capability supplied by the host environment. */
@@ -73,6 +78,28 @@ export type WorkspaceTerminalNotice =
   | { kind: "queued" }
   | { kind: "directoryUnavailable" }
   | { kind: "failed"; reason: string };
+
+/** A script as the daemon reports it on the workspace descriptor. */
+export type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
+
+/** The script list of a workspace, addressed by host and workspace. */
+export interface WorkspaceScriptsTarget {
+  serverId: string;
+  workspaceId: string;
+}
+
+/** The terminal list of a workspace as the screen cached it, so a script launch can refresh it. */
+export interface WorkspaceTerminalListTarget extends WorkspaceScriptsTarget {
+  directory: string | null;
+}
+
+/** The tab a rename addresses: a terminal of the workspace, or an agent of the host. */
+export type WorkspaceRenameSubject = Extract<WorkspaceTabTarget, { kind: "terminal" | "agent" }>;
+
+/** A rename, addressed by host and workspace so it never lands on another workspace's tab. */
+export type WorkspaceRenameTarget = WorkspaceTerminalListTarget & {
+  subject: WorkspaceRenameSubject;
+};
 
 export type WorkspaceExplorerView = "files" | "changes";
 
@@ -124,6 +151,35 @@ export interface WorkspaceHostPort {
     /** Tells the user how a terminal create is going. */
     notify(notice: WorkspaceTerminalNotice): void;
   };
+  /**
+   * Script and tunnel operations on the daemon. Every method that returns a promise rejects with
+   * an Error whose message is ready to show the user.
+   */
+  scripts: {
+    /** Starts a script and returns the terminal it runs in, when the daemon reports one. */
+    start(input: WorkspaceScriptsTarget & { scriptName: string }): Promise<{
+      terminalId: string | null;
+    }>;
+    /** Stops a script by killing its terminal. A script without a terminal cannot be stopped. */
+    stop(input: { serverId: string; scriptName: string; terminalId: string | null }): Promise<void>;
+    openTunnel(
+      input: WorkspaceScriptsTarget & { scriptName: string; providerId: string },
+    ): Promise<void>;
+    closeTunnel(input: WorkspaceScriptsTarget & { scriptName: string }): Promise<void>;
+    /** Reloads the terminal list, which gains the terminal a script just started. */
+    refreshTerminals(target: WorkspaceTerminalListTarget): void;
+    /** Tells the user an operation failed. */
+    notifyFailure(message: string): void;
+  };
+  renames: {
+    /** The title the subject has now, or "" when the host does not know it. */
+    currentTitle(target: WorkspaceRenameTarget): string;
+    /**
+     * Renames the subject and refreshes the lists that show its title. Rejects with an Error whose
+     * message is ready to show the user.
+     */
+    rename(input: WorkspaceRenameTarget & { title: string }): Promise<void>;
+  };
   browsers: {
     /** Browser tabs exist only where the host embeds a browser. */
     isSupported(): boolean;
@@ -139,6 +195,8 @@ export interface WorkspaceHostPort {
   openTarget: {
     preferred(input: OpenPreferredWorkspaceTargetInput): string | null;
     beside(input: OpenWorkspaceTargetInput): string | null;
+    /** Like `preferred`, reusing the destination pane's unmodified preview tab. */
+    preview(input: OpenPreferredWorkspacePreviewInput): string | null;
   };
 }
 

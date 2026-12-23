@@ -323,6 +323,8 @@ export const ar: TranslationResources = {
       noClipboardImage: "لا توجد صورة في الحافظة الحالية. جرّب اللصق من لوحة المفاتيح.",
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "يتجاوز {{fileName}} حد الرفع عبر الترحيل البالغ {{size}}. استخدم اتصالاً مباشرًا أو Tailscale لرفع ملفات أكبر.",
     },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
@@ -2189,7 +2191,7 @@ export const ar: TranslationResources = {
       role: "الدور",
       roleHint: "يمكن للمالكين دعوة الأشخاص وإدارة الوصول",
       openRouteWarning:
-        "الحماية متوقفة. يمكن لأي شخص لديه هذا العنوان الاتصال كمالك إلى أن تفعّل الحماية.",
+        "التحكم في الوصول معطّل. يمكن لأي شخص لديه هذا العنوان الاتصال كمالك إلى أن تفعّل التحكم في الوصول.",
       connection: "الاتصال",
       direct: "مباشر",
       create: "إنشاء دعوة",
@@ -2213,7 +2215,7 @@ export const ar: TranslationResources = {
       noLink: "تغيّر عنوان المضيف أثناء إنشاء الدعوة. حاول مرة أخرى.",
     },
     access: {
-      title: "الوصول",
+      title: "التحكم في الوصول",
       passwordLabel: "كلمة المرور",
       passwordNotSetSummary: "غير مضبوطة",
       passwordNotSetHint: "يمكن لأي شخص لديه رابط اقتران الاتصال",
@@ -2223,12 +2225,13 @@ export const ar: TranslationResources = {
       passwordEnvHint: "يتم التحكم بها عبر PASEO_PASSWORD على هذا المضيف",
       yourAccountTitle: "حسابك",
       sharedTitle: "الوصول المشترك",
-      protectionLabel: "الحماية",
-      protectionHint: "الحسابات المدعوة فقط يمكنها الاتصال",
-      relayOnlyLabel: "الدعوة فقط عبر الترحيل",
-      relayOnlyHint: "يبقى الاتصال المباشر وTailscale مفتوحًا",
-      protectionHintPassword: "يمكن للحسابات المدعوة ولمن لديه كلمة المرور الاتصال",
-      relayOnlyHintPassword: "يتطلب الترحيل دعوة أو كلمة المرور",
+      enableLabel: "تفعيل التحكم في الوصول",
+      enableHint: "الحسابات المدعوة فقط يمكنها الاتصال",
+      enableHintPassword: "يمكن للحسابات المدعوة ولمن لديه كلمة المرور الاتصال",
+      enableEnvHint: "يتحكم فيه PASEO_PASSWORD",
+      relayUpgradeLabel: "روابط الترحيل القديمة لا تزال تتصل بدون دعوة.",
+      relayUpgradeAction: "طلب الدعوات عبر الترحيل",
+      relayLatchWarning: "إذا عطّلت التحكم في الوصول لاحقًا، فستظل اتصالات الترحيل تتطلب دعوة.",
       roleOwner: "المالك",
       roleCollaborator: "متعاون",
       deviceCountNone: "لا توجد أجهزة",
@@ -2248,11 +2251,13 @@ export const ar: TranslationResources = {
       inviteeUnnamed: "حساب مدعو",
       loading: "جارٍ تحميل الوصول...",
       loadError: "تعذّر تحميل الوصول",
-      turnOffProtectionTitle: "إيقاف الحماية؟",
-      turnOffProtectionMessage: "يمكن لأي شخص لديه رابط أو وصول إلى الشبكة الاتصال بدون دعوة.",
-      turnOffProtectionConfirm: "إيقاف",
-      turnOffProtectionMessagePassword: "يمكن لأي شخص لديه كلمة المرور الاتصال بدون دعوة.",
-      turnOffProtectionRelayNote: "خيار الدعوة فقط عبر الترحيل يبقى مفعّلًا.",
+      disableTitle: "تعطيل التحكم في الوصول؟",
+      disableMessage: "سيتمكن أي شخص على شبكتك من الاتصال بدون دعوة.",
+      disableRelayNote: "لا تزال اتصالات الترحيل تتطلب دعوة.",
+      disableConfirm: "تعطيل",
+      disableRemovePasswordMessage:
+        "سيتمكن أي شخص على شبكتك من الاتصال بدون دعوة، وستتم إزالة كلمة مرور المضيف.",
+      disabling: "جارٍ التعطيل...",
       otherConnectionsTitle: "اتصالات أخرى",
       revokeDeviceTitle: "إلغاء {{name}}؟",
       revokeDeviceMessage: "سيُقطع اتصال هذا الجهاز ويفقد وصوله.",
@@ -2261,18 +2266,21 @@ export const ar: TranslationResources = {
       revokeInviteTitle: "إلغاء دعوة {{name}}؟",
       revokeInviteMessage: "سيتوقف رابط الدعوة عن العمل.",
       revokePasswordNote: "لا يزال بإمكان أي شخص لديه كلمة مرور المضيف الاتصال.",
-      protectionError: "تعذّر تغيير الحماية",
+      changeError: "تعذّر تغيير التحكم في الوصول",
       revokeError: "تعذّر الإلغاء",
     },
-    protection: {
-      title: "تشغيل الحماية",
-      intro: "الحسابات المدعوة فقط يمكنها الاتصال. يمكن للآخرين إعادة الاتصال بدعوة.",
+    accessImpact: {
+      enableTitle: "تفعيل التحكم في الوصول",
+      enableIntro: "الحسابات المدعوة فقط يمكنها الاتصال. يمكن للآخرين إعادة الاتصال بدعوة.",
+      enableConfirm: "تفعيل التحكم في الوصول",
+      enabling: "جارٍ التفعيل...",
+      relayTitle: "طلب الدعوات عبر الترحيل",
+      relayIntro:
+        "ستحتاج اتصالات الترحيل إلى دعوة. تبقى اتصالات الشبكة المحلية وTailscale مفتوحة. لا يمكن التراجع عن هذا.",
+      relayConfirm: "طلب الدعوات",
+      relayConfirming: "جارٍ التحديث...",
       staysConnected: "يبقى متصلًا",
       disconnects: "يُقطع اتصاله",
-      confirm: "تشغيل الحماية",
-      confirming: "جارٍ التشغيل...",
-      introPassword:
-        "يمكن للحسابات المدعوة ولمن لديه كلمة المرور الاتصال. يمكن للآخرين إعادة الاتصال بدعوة أو بكلمة المرور.",
       clientsLoading: "جارٍ التحقق من المتصلين...",
       clientsUnavailable: "تعذّر التحقق من المتصلين. قد تنقطع بعض الاتصالات.",
     },
@@ -2290,9 +2298,15 @@ export const ar: TranslationResources = {
       hide: "إخفاء كلمة المرور",
       setInfo:
         "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور هذه. سيبقى هذا الجهاز متصلًا.",
+      setInfoAccessControl:
+        "تُبقي كلمة المرور التحكم في الوصول مفعّلًا. تظل الأجهزة التي لديها وصول خاص بها متصلة. سيتم قطع الاتصالات البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور أو دعوة. سيبقى هذا الجهاز متصلًا.",
       changeInfo:
         "سيتم قطع اتصال الأجهزة البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة. سيبقى هذا الجهاز متصلًا.",
+      changeInfoAccessControl:
+        "تظل الأجهزة التي لديها وصول خاص بها متصلة. سيتم قطع الاتصالات البعيدة الأخرى فورًا وستحتاج إلى كلمة المرور الجديدة أو دعوة. سيبقى هذا الجهاز متصلًا.",
       removeWarning: "سيتمكن أي شخص لديه رابط اقتران أو وصول إلى الشبكة من الاتصال دون كلمة مرور.",
+      removeWarningKeepsAccessControl:
+        "يبقى التحكم في الوصول مفعّلًا. ستحتاج الأجهزة الجديدة إلى دعوة.",
       fields: {
         current: "كلمة المرور الحالية",
         new: "كلمة المرور الجديدة",
@@ -2415,15 +2429,24 @@ export const ar: TranslationResources = {
     },
     inviteRequired: {
       title: "الدعوة مطلوبة",
-      description: "{{hostName}} يقبل الحسابات المدعوة فقط. اطلب دعوة من أحد المالكين.",
+      description: "لا يمكن إلا للحسابات المدعوة استخدام {{hostName}}. اطلب دعوة من أحد المالكين.",
     },
     accessRevoked: {
       title: "تم إلغاء الوصول",
       description: "أزال أحد المالكين وصولك إلى هذا المضيف. اطلب منه دعوة جديدة.",
     },
-    deviceNotRecognized: {
-      title: "الجهاز غير معروف",
-      description: "{{hostName}} لا يتعرف على هذا الجهاز. اطلب دعوة جديدة من أحد المالكين.",
+    deviceRevoked: {
+      title: "تم إلغاء وصول الجهاز",
+      description:
+        "لم يعد بإمكان هذا الجهاز الوصول إلى {{hostName}}. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    deviceNotVerified: {
+      title: "فشل التحقق من الجهاز",
+      description: "تعذّر التحقق من هذا الجهاز على {{hostName}}. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    inviteUsed: {
+      title: "الدعوة مستخدمة بالفعل",
+      description: "استُخدمت هذه الدعوة بالفعل أو أُلغيت. اطلب دعوة جديدة من أحد المالكين.",
     },
     inviteExpired: {
       title: "انتهت صلاحية الدعوة",
@@ -2451,6 +2474,7 @@ export const ar: TranslationResources = {
       pairLink: "لصق رابط الدعوة",
       scanQr: "مسح رمز QR",
       checkForUpdates: "التحقق من التحديثات",
+      openSignIn: "تسجيل الدخول",
     },
     passwordSheet: {
       title: "كلمة مرور {{hostName}}",
@@ -2462,6 +2486,7 @@ export const ar: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "هذا المضيف",
     hostPassword: {
       title: "كلمة المرور لـ {{host}}",
       label: "كلمة مرور المضيف",
@@ -2477,6 +2502,12 @@ export const ar: TranslationResources = {
       relayLabel: "المُرحّل",
       connect: "اتصال",
       savedHostLabel: "المضيف المحفوظ",
+      replaceLogin: {
+        title: "هل تريد استبدال تسجيل دخولك؟",
+        description:
+          "يحمل هذا الرابط تسجيل دخول خاصًا به إلى “{{label}}”. استخدامه يستبدل تسجيل الدخول المحفوظ على هذا الجهاز، وقد تفقد صلاحيات لديك الآن.",
+        replace: "استبدال تسجيل الدخول",
+      },
       keyChanged: {
         title: "تغيّرت هوية المضيف",
         description:
@@ -3552,6 +3583,7 @@ export const ar: TranslationResources = {
         moveTabRight: "نقل علامة التبويب إلى اليمين",
         moveTabUp: "حرك علامة التبويب لأعلى",
         moveTabDown: "حرك علامة التبويب لأسفل",
+        toggleMaximizePane: "تكبير الجزء أو استعادته",
         closePane: "إغلاق الجزء",
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",
@@ -3994,6 +4026,45 @@ export const ar: TranslationResources = {
       loading: "تحميل...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "غير قادر على تحديث الموفر",
+      instance: {
+        saveField: "حفظ {{label}}",
+        clear: "مسح",
+        clearField: "مسح {{label}}",
+        secretSaved: "محفوظ",
+        notSet: "غير معيّن",
+        settings: "الإعدادات",
+        name: "الاسم",
+        description: "الوصف",
+        optional: "اختياري",
+        namePlaceholder: "مثلاً: العمل",
+        signInTitle: "تسجيل الدخول من الطرفية",
+        command: "الأمر",
+        copySignInCommand: "نسخ أمر تسجيل الدخول",
+        duplicate: "تكرار",
+        duplicateHint: "نسخة أخرى بإعداداتها وتسجيل دخولها",
+        duplicateProvider: "تكرار مزوّد",
+        base: "المزوّد",
+        separateFolder: "مجلد منفصل",
+        separateFolderHint: "تسجيل دخول وجلسات خاصة به، إن كان المزوّد يدعم ذلك",
+        create: "إنشاء",
+        advanced: "خيارات متقدمة",
+        advancedHint: "تُقرأ من config.json",
+        on: "مفعّل",
+        off: "متوقف",
+        launchCommand: "أمر التشغيل",
+        defaultValue: "افتراضي",
+        environment: "متغيرات البيئة",
+        none: "لا شيء",
+        removeHint: "يحذفه مع مجلده ومفاتيحه المحفوظة",
+        removeMessage:
+          "سيؤدي هذا إلى حذف المزوّد ومجلده المنفصل ومفاتيحه المحفوظة. لا يمكن التراجع عن ذلك.",
+        copyLabel: "إنشاء نسخة",
+        secretRequiredTitle: "{{field}} مطلوب",
+        secretRequiredDescription: "أدخل {{field}} في الإعدادات أدناه لإكمال الإعداد.",
+        removeHintWithoutFolder: "يحذفه مع مفاتيحه المحفوظة",
+        removeMessageWithoutFolder:
+          "سيؤدي هذا إلى حذف المزود ومفاتيحه المحفوظة. لا يمكن التراجع عن ذلك.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",

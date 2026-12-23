@@ -100,6 +100,11 @@ export type ProviderRegistration = ProviderRegistrationBase &
       }
   );
 
+export interface ResolvedDirectoryField {
+  readonly mode: "managed" | "custom";
+  readonly path: string;
+}
+
 /** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
 export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
   /** The ID the user's configuration gives this instance. */
@@ -112,6 +117,9 @@ export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
    * Absent unless the user's configuration turns it on.
    */
   readonly instanceDir?: string;
+  /** Absolute paths by field. Managed fields share one private directory until instance deletion,
+   * even across mode changes. Custom paths belong to the user. Unset fields use CLI defaults. */
+  readonly directories: Readonly<Record<string, ResolvedDirectoryField | undefined>>;
   /** Non-secret values, already validated by `instanceSettings.schema`. */
   readonly settings: S;
   /**
@@ -131,8 +139,6 @@ export interface ResolvedProviderInstance {
   unsetEnv?: readonly string[];
   /** Arguments added to the provider's launch command. */
   args?: readonly string[];
-  /** Instances that report the same key share one stored login and are signed in one at a time. */
-  credentialBindingKey?: string;
 }
 
 export interface ProviderInstanceHooks<
@@ -150,7 +156,11 @@ export interface ProviderInstanceHooks<
   resolveInstance?(
     ctx: ProviderInstanceContext<S>,
   ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
-  /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
+  /**
+   * Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use.
+   * Write no secrets here: clearing a key does not run this again, so a written copy would stay.
+   * Hand secrets to the launch through the `env` that `resolveInstance` returns.
+   */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
   /**
    * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
@@ -161,7 +171,11 @@ export interface ProviderInstanceHooks<
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
   ): Promise<void>;
-  /** The command a user runs in a terminal to sign this instance in. */
+  /**
+   * The command a user runs in a terminal to sign this instance in. Leading `NAME=value` entries
+   * set its environment. Paseo shows it as one line to copy, and shows nothing when the command
+   * contains a secret.
+   */
   signInCommand?(
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
@@ -1811,3 +1825,8 @@ export function parseProviderEvent(event: unknown): ProviderEvent | null {
   if (result.unknownVariant) return null;
   throw result.error;
 }
+
+export {
+  DirectoryFieldValueSchema,
+  type DirectoryFieldValue,
+} from "@getpaseo/protocol/provider-config";
