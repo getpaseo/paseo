@@ -8,7 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useCallback, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Dimensions, Keyboard, Pressable, Text, View } from "react-native";
+import { Keyboard, Pressable, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,7 +41,13 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import { takesTaps } from "@/test/workspace-switch";
+import {
+  advanceFrames,
+  FRAME_MS,
+  freezeAnimationClock,
+  resizeViewport,
+  takesTaps,
+} from "@/test/workspace-switch";
 import { buildHostWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 
 const SERVER_ID = "srv-t0";
@@ -259,8 +265,7 @@ function createHarnessOverrides(
 }
 
 beforeEach(async () => {
-  await page.viewport(390, 844);
-  await expect.poll(() => Dimensions.get("window").width).toBe(390);
+  await resizeViewport(390, 844);
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   usePanelStore.setState({ mobilePanel: { target: "agent-list", revision: 1 } });
@@ -399,18 +404,6 @@ async function mountSwitchNavigationHarness(options?: {
 
 function opacityOf(element: HTMLElement): string {
   return getComputedStyle(element).opacity;
-}
-
-/** How long a test watches to prove a spinner that should not arm never does. */
-const FRAME_MS = 16;
-
-/** Stops the clock Reanimated animates on, so only `advanceFrames` moves the spinner delay. */
-function freezeAnimationClock(): void {
-  vi.useFakeTimers({ toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame"] });
-}
-
-async function advanceFrames(ms: number): Promise<void> {
-  await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
 describe("t=0 compact mobile workspace switch cover", () => {
@@ -589,8 +582,7 @@ describe("t=0 compact mobile workspace switch cover", () => {
   });
 
   it("mounts no cover in the wide layout", async () => {
-    await page.viewport(1280, 800);
-    await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+    await resizeViewport(1280, 800);
     const h = await mountSwitchNavigationHarness();
 
     expect(h.maskHost()).toBeNull();

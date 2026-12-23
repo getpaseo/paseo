@@ -1,4 +1,7 @@
 import React, { act, useState, type ReactNode } from "react";
+import { Dimensions } from "react-native";
+import { expect, vi } from "vitest";
+import { page } from "vitest/browser";
 import {
   SwitchDestinationProvider,
   useWaitForWorkspaceSwitch,
@@ -15,6 +18,23 @@ const noop = () => {};
 
 function overridesNavigating(navigate: () => void) {
   return { prepare: () => noop, navigate };
+}
+
+export const FRAME_MS = 16;
+
+/** Resizes the page and resolves once React Native reads the new width, so layout can follow it. */
+export async function resizeViewport(width: number, height: number): Promise<void> {
+  await page.viewport(width, height);
+  await expect.poll(() => Dimensions.get("window").width).toBe(width);
+}
+
+/** Stops the clock Reanimated animates on, so only `advanceFrames` moves the spinner delay. */
+export function freezeAnimationClock(): void {
+  vi.useFakeTimers({ toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame"] });
+}
+
+export async function advanceFrames(ms: number): Promise<void> {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
 /** Whether a tap at the middle of `element` would reach it. */

@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { Dimensions } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
@@ -26,7 +25,14 @@ import {
 } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
-import { createSwitchDriver, takesTaps } from "@/test/workspace-switch";
+import {
+  advanceFrames,
+  createSwitchDriver,
+  FRAME_MS,
+  freezeAnimationClock,
+  resizeViewport,
+  takesTaps,
+} from "@/test/workspace-switch";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -368,8 +374,7 @@ describe("AgentPanel ChatHistoryLoadingOverlay scoping", () => {
 
 describe("AgentPanel during a phone workspace switch", () => {
   beforeEach(async () => {
-    await page.viewport(390, 844);
-    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    await resizeViewport(390, 844);
     container!.style.width = "390px";
     container!.style.height = "844px";
   });
@@ -402,22 +407,21 @@ describe("AgentPanel during a phone workspace switch", () => {
     // The device has read its own copy, so only the host can fill the chat.
     useSessionStore.getState().markCachedTimelineRestored(SERVER_ID, AGENT_ID);
     const panel = await mountAgentPanelSwitch();
-    vi.useFakeTimers({ toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame"] });
-    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    freezeAnimationClock();
 
     await panel.begin();
-    await advance(SWITCH_SPINNER_DELAY_MS - 80);
+    await advanceFrames(SWITCH_SPINNER_DELAY_MS - 80);
     expect(coverOpacity()).toBe("1");
 
     await panel.laidOut();
-    await advance(16);
+    await advanceFrames(FRAME_MS);
 
     expect(coverOpacity()).toBe("0");
     const loader = element("agent-history-overlay")!;
     expect(seenOpacity(loader)).toBe(0);
     expect(takesTaps(composerTextbox())).toBe(true);
     // Past the delay counted from the switch, short of one restarted at the handoff.
-    await advance(80 + 2 * 16);
+    await advanceFrames(80 + 2 * FRAME_MS);
     expect(seenOpacity(loader)).toBe(1);
   });
 
