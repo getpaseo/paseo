@@ -5,11 +5,12 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import {
   generateDeviceKeypair,
   serializeDeviceKeypairJson,
   type DeviceKeypair,
+  type DeviceKeyStore,
 } from "../device-auth.js";
 import { CLIENT_KEYPAIR_FILENAME, createFileDeviceKeyStore } from "./device-key-store.js";
 
@@ -110,6 +111,16 @@ describe("createFileDeviceKeyStore with a key file", () => {
     const regenerated = await freshStore.getOrCreateKeypair();
     expect(regenerated.publicKeyB64).not.toBe(a.publicKeyB64);
     expect(regenerated.privateKeyBytes).toHaveLength(32);
+  });
+
+  it("does not type a store with both inputs as per-daemon", async () => {
+    const home = await makeTempHome();
+    const config = { paseoHome: home, filePath: path.join(home, CLIENT_KEYPAIR_FILENAME) };
+
+    const store = createFileDeviceKeyStore(config);
+
+    expectTypeOf(store).toEqualTypeOf<DeviceKeyStore>();
+    expect(store.perDaemon).toBeUndefined();
   });
 
   // One store finishes its file access before another starts, so only processes can race.

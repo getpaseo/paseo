@@ -115,7 +115,11 @@ type PerDaemonDeviceKeyStore = DeviceKeyStore & { perDaemon: PerDaemonDeviceKeys
  * `filePath` names one key file, and the store holds that one key for every daemon.
  * `paseoHome` is a client's home, where the store holds one key per daemon.
  */
-export function createFileDeviceKeyStore(input: { paseoHome: string }): PerDaemonDeviceKeyStore;
+export function createFileDeviceKeyStore(input: {
+  paseoHome: string;
+  // `filePath` wins when both are given, and that store is not per-daemon.
+  filePath?: never;
+}): PerDaemonDeviceKeyStore;
 export function createFileDeviceKeyStore(input: FileDeviceKeyStoreInput): DeviceKeyStore;
 export function createFileDeviceKeyStore(input: FileDeviceKeyStoreInput): DeviceKeyStore {
   return "filePath" in input
