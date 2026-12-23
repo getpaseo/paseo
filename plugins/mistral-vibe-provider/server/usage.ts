@@ -35,7 +35,22 @@ const BudgetSchema = z.object({
   usage_percentage: z.number().finite().nonnegative(),
   reset_at: z.string().datetime({ offset: true }).nullish(),
   payg_enabled: z.boolean().nullish(),
+  // Parsed one entry at a time below, so a malformed window drops only itself.
+  windows: z.unknown().optional(),
 });
+const BudgetWindowSchema = z.object({
+  name: z.string(),
+  usage_percentage: z.number().finite().nonnegative(),
+  resets_at: z.string().datetime({ offset: true }).nullish(),
+});
+
+// Shorter allowances Vibe reports in `windows` next to the monthly one. The "month" entry
+// repeats the budget's top-level fields, which already back the monthly window. A name not
+// listed here does not establish a duration, so it is not shown.
+const WINDOW_NAMES: Readonly<Record<string, { id: string; label: string; shortLabel: string }>> = {
+  week: { id: "weekly", label: "Weekly", shortLabel: "wk" },
+  day: { id: "daily", label: "Daily", shortLabel: "day" },
+};
 const BudgetResponseSchema = z.object({
   vibe_budget: z.unknown().optional(),
   api_budget: z.unknown().optional(),
@@ -55,6 +70,9 @@ const BUDGETS = [
     id: "monthly",
     label: "Monthly",
     shortLabel: "mo",
+    windowIdPrefix: "",
+    windowLabelPrefix: "",
+    windowShortLabelPrefix: "",
     extraId: "extra_usage",
     extraLabel: "Extra usage",
   },
@@ -63,6 +81,9 @@ const BUDGETS = [
     id: "api_monthly",
     label: "API · Monthly",
     shortLabel: "API",
+    windowIdPrefix: "api_",
+    windowLabelPrefix: "API · ",
+    windowShortLabelPrefix: "API ",
     extraId: "api_extra_usage",
     extraLabel: "API extra usage",
   },
@@ -175,6 +196,31 @@ async function resolveOidcTenant(
   return discoverTenant(login.audience, login.idToken, login.workspaceId, env);
 }
 
+function budgetWindows(spec: (typeof BUDGETS)[number], raw: unknown): UsageWindow[] {
+  if (!Array.isArray(raw)) return [];
+  const windows: UsageWindow[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    const parsed = BudgetWindowSchema.safeParse(entry);
+    if (!parsed.success) continue;
+    const name = WINDOW_NAMES[parsed.data.name];
+    if (!name || seen.has(name.id)) continue;
+    seen.add(name.id);
+    windows.push(
+      windowFromUsedPct({
+        id: `${spec.windowIdPrefix}${name.id}`,
+        label: `${spec.windowLabelPrefix}${name.label}`,
+        shortLabel: `${spec.windowShortLabelPrefix}${name.shortLabel}`,
+        summary: true,
+        utilizationPct: parsed.data.usage_percentage,
+        resetsAt: parsed.data.resets_at,
+        tone: toneFromUsedPct(parsed.data.usage_percentage),
+      }),
+    );
+  }
+  return windows;
+}
+
 async function fetchBudgetReport({
   origin,
   bearerToken,
@@ -224,8 +270,9 @@ async function fetchBudgetReport({
   if (!response.success) throw new Error("Mistral returned an invalid billing response");
   const windows: UsageWindow[] = [];
   const details: UsageDetail[] = [];
-  // Vibe's billing contract describes monthly allowances. Preserve the original
-  // Vibe window ID so saved pins continue to identify the same quota.
+  // Each budget's top-level fields describe its monthly allowance, and `windows` lists it
+  // again beside any shorter ones. The monthly window keeps its original ID, read from the
+  // top-level fields, so saved pins continue to identify the same quota.
   // https://github.com/mistralai/mistral-vibe/blob/main/vibe/app_server/_billing.py
   for (const spec of BUDGETS) {
     const raw = response.data[spec.field];
@@ -251,6 +298,7 @@ async function fetchBudgetReport({
         tone: toneFromUsedPct(allowance.usage_percentage),
       }),
     );
+    windows.push(...budgetWindows(spec, allowance.windows));
     if (allowance.payg_enabled != null) {
       const value = allowance.payg_enabled ? "Enabled" : "Disabled";
       details.push({ id: spec.extraId, label: spec.extraLabel, value });
