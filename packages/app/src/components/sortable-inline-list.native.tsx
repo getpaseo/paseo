@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
+import { splitInlineItemSizing } from "./sortable-inline-item-sizing";
 import type {
   SortableInlineItemBounds,
   SortableInlineItemStyle,
@@ -51,12 +52,13 @@ function SortableInlineListItem<T>({
   itemStyle?: SortableInlineItemStyle;
   onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }): ReactElement {
+  const sizing = useMemo(() => splitInlineItemSizing(itemStyle ?? {}), [itemStyle]);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const { x, width } = event.nativeEvent.layout;
-      onItemLayout?.(id, { x, width });
+      onItemLayout?.(id, { x, width: width + sizing.box.minWidth });
     },
-    [id, onItemLayout],
+    [id, onItemLayout, sizing],
   );
   const info: DraggableRenderItemInfo<T> = {
     item,
@@ -64,20 +66,22 @@ function SortableInlineListItem<T>({
     drag: () => {},
     isActive: false,
   };
-  const wrapperStyle = useMemo(
-    () => (itemStyle ? [styles.item, itemStyle] : styles.item),
-    [itemStyle],
-  );
+  const slotStyle = useMemo(() => [styles.slot, sizing.slot], [sizing]);
+  const boxStyle = useMemo(() => [styles.box, sizing.box], [sizing]);
   return (
-    <View onLayout={onItemLayout ? handleLayout : undefined} style={wrapperStyle}>
-      {renderItem(info)}
+    <View onLayout={onItemLayout ? handleLayout : undefined} style={slotStyle}>
+      <View style={boxStyle}>{renderItem(info)}</View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  item: {
+  slot: {
     flexDirection: "row",
     flexGrow: 0,
+  },
+  box: {
+    flexDirection: "row",
+    flexShrink: 1,
   },
 });

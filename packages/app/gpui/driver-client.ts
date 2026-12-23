@@ -112,7 +112,8 @@ export type ImeStep = { mark: string } | { commit: string };
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
-  query(by: "testID" | "text", value: string): Promise<QueryMatch[]>;
+  /** Views whose `testID` or text contains `value`, or equals it with `exact`, in no fixed order. */
+  query(by: "testID" | "text", value: string, options?: { exact?: boolean }): Promise<QueryMatch[]>;
   nodeWithId(testID: string, requireLayout?: boolean): Promise<DriverNode>;
   /**
    * Screenshots one element and decodes it. A node can have layout before the renderer has a frame
@@ -175,8 +176,12 @@ export async function connectGpuiDriver(options: {
     return (await client.tree()).children.flatMap(flatten);
   }
 
-  async function query(by: "testID" | "text", value: string): Promise<QueryMatch[]> {
-    const matches = await client.query(by, value);
+  async function query(
+    by: "testID" | "text",
+    value: string,
+    options?: { exact?: boolean },
+  ): Promise<QueryMatch[]> {
+    const matches = await client.query(by, value, options);
     return matches.filter((node) => node.visible !== false);
   }
 

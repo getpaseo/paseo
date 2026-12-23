@@ -18,6 +18,8 @@ const screenshotDirectory = path.resolve(import.meta.dirname, "../../../.artifac
 
 const TAB_MIN_WIDTH = 64;
 const TAB_MAX_WIDTH = 160;
+/** The margin on each side of a chip, summed between two chips. */
+const TAB_GAP = 4;
 /** How long the app has to draw and measure the layout a check expects. */
 const LAYOUT_WAIT = { timeout: 5_000 };
 
@@ -44,7 +46,8 @@ afterAll(() => driver?.close());
  */
 async function drawn(testID: string, accepts: (box: Box) => boolean = () => true) {
   return vi.waitFor(async () => {
-    for (const { tag, frame } of await driver.query("testID", testID)) {
+    // Exact, because `strip-split` is also the start of `strip-splitwide`.
+    for (const { tag, frame } of await driver.query("testID", testID, { exact: true })) {
       if (frame && accepts(frame)) return { tag, box: frame };
     }
     throw new Error(`${testID} is not drawn where expected`);
@@ -68,6 +71,19 @@ function expectContentWidths(widths: Record<"hi" | "files" | "changes", number>)
   expect(widths.files).toBeLessThan(100);
   expect(widths.changes).toBeGreaterThan(widths.files);
   expect(widths.changes).toBeLessThan(120);
+}
+
+/** The box of the `testID` drawn inside one strip, for the IDs every strip repeats. */
+async function drawnIn(strip: Box, testID: string): Promise<Box> {
+  const match = await drawn(testID, (box) => box.y >= strip.y && box.y < strip.y + strip.height);
+  return match.box;
+}
+
+/** A pointer press and release where the renderer's own hit testing resolves it. */
+async function pressAt(x: number, y: number): Promise<void> {
+  await driver.request("mouseMove", { x, y });
+  await driver.request("mouseDown", { x, y });
+  await driver.request("mouseUp", { x, y });
 }
 
 /** `inner` lies within `outer`, give or take the pixel grid. */
@@ -156,11 +172,56 @@ test.skipIf(!endpoint || !tabStripScene)(
     }, LAYOUT_WAIT);
 
     const strip = await drawn("strip-tight");
-    const addButton = await drawn(
-      "workspace-new-tab-button",
-      (box) => box.y >= strip.box.y && box.y < strip.box.y + strip.box.height,
-    );
-    expectWithin(addButton.box, strip.box);
+    const row = await drawnIn(strip.box, "workspace-tabs-scroll");
+    expectWithin(await drawnIn(strip.box, "workspace-new-tab-button"), row);
+  },
+  30_000,
+);
+
+test.skipIf(!endpoint || !tabStripScene).each([
+  { name: "split", tabs: ["lead", "diff", "agent", "path"] },
+  { name: "splitwide", tabs: ["lead", "diff", "agent", "wide"] },
+  { name: "splitshort", tabs: ["hi", "files", "agent", "long"] },
+])(
+  "a narrow split pane fits its chips and add button beside the pane actions: $name",
+  async ({ name, tabs }) => {
+    await vi.waitFor(async () => {
+      const strip = (await drawn(`strip-${name}`)).box;
+      const row = await drawnIn(strip, "workspace-tabs-scroll");
+      const add = await drawnIn(strip, "workspace-new-tab-button");
+      const maximize = await drawnIn(strip, "workspace-maximize-pane");
+      expectWithin(add, row);
+      expect(add.x + add.width).toBeLessThanOrEqual(maximize.x);
+
+      let previousEnd = row.x;
+      for (const tab of tabs) {
+        const chip = (await drawn(`workspace-tab-${name}-${tab}`)).box;
+        expect(chip.width).toBeGreaterThanOrEqual(TAB_MIN_WIDTH - 0.5);
+        expect(chip.width).toBeLessThanOrEqual(TAB_MAX_WIDTH);
+        expect(chip.x).toBeGreaterThanOrEqual(previousEnd + TAB_GAP - 1);
+        previousEnd = chip.x + chip.width;
+      }
+      expect(previousEnd).toBeLessThanOrEqual(add.x);
+    }, LAYOUT_WAIT);
+  },
+  30_000,
+);
+
+test.skipIf(!endpoint || !tabStripScene)(
+  "a press anywhere on a chip selects its tab",
+  async () => {
+    const selected = await drawn("selected-tab");
+    // The minimum pill, and the far side of a chip at the maximum, short of its close button.
+    for (const { tab, fromRight } of [
+      { tab: "fit-hi", fromRight: TAB_MIN_WIDTH / 2 },
+      { tab: "fit-long", fromRight: 56 },
+    ]) {
+      const chip = (await drawn(`workspace-tab-${tab}`)).box;
+      await pressAt(chip.x + chip.width - fromRight, chip.y + chip.height / 2);
+      await vi.waitFor(async () => {
+        expect(await driver.getText(selected.tag)).toBe(tab);
+      }, LAYOUT_WAIT);
+    }
   },
   30_000,
 );

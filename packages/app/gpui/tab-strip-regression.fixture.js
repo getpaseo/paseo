@@ -6,7 +6,7 @@ import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import { I18nextProvider } from "react-i18next";
-import { AppRegistry, View } from "react-native";
+import { AppRegistry, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
@@ -21,6 +21,10 @@ import {
 
 const LONG_TITLE = "Performance Lead workspace switching blank frame investigation";
 
+// A split pane with its own actions beside the rail. These label mixes made Yoga under-shrink the
+// row, which pushed the add button under those actions.
+const SPLIT_STRIP = { width: 400, split: true };
+
 // Every chip is sized by Yoga from its own label, so each strip names its tabs after the label.
 const STRIPS = [
   // Room for every tab: the row hugs its chips and keeps the add button inline.
@@ -29,6 +33,11 @@ const STRIPS = [
   { name: "scroll", width: 360, tabs: ["hi", "files", "changes", "long", "more", "other"] },
   // Fits only if the long chips shrink.
   { name: "tight", width: 320, tabs: ["hi", "long", "longer"] },
+  { name: "split", ...SPLIT_STRIP, tabs: ["lead", "diff", "agent", "path"] },
+  // The same mix with a title far wider than the maximum tab.
+  { name: "splitwide", ...SPLIT_STRIP, tabs: ["lead", "diff", "agent", "wide"] },
+  // Short chips at or near the minimum beside a long one.
+  { name: "splitshort", ...SPLIT_STRIP, width: 380, tabs: ["hi", "files", "agent", "long"] },
 ];
 
 const LABELS = {
@@ -39,6 +48,11 @@ const LABELS = {
   longer: `${LONG_TITLE} and verification notes`,
   more: "More",
   other: "Other",
+  lead: "Performance Lead",
+  diff: "Diff",
+  agent: "New Agent",
+  path: "/home/moboudra/dev/leads/performance",
+  wide: `${LONG_TITLE}, then the notes, the traces and the follow-up plan`,
 };
 
 const resolveReady = createTestTabPresentationResolver(
@@ -62,14 +76,27 @@ function resolvePresentation(tab, render) {
 }
 
 const queryClient = new QueryClient();
+const NOOP = () => {};
+// Passing these is what draws the pane actions beside the rail.
+const SPLIT_PANE_ACTIONS = {
+  showPaneSplitActions: true,
+  showPaneMaximizeAction: true,
+  onSplitRight: NOOP,
+  onSplitDown: NOOP,
+  onTogglePaneMaximized: NOOP,
+};
 
 function TabStripRegression() {
+  const [selected, setSelected] = React.useState("none");
   return (
     <GestureHandlerRootView testID="scene" style={styles.root}>
+      <Text testID="selected-tab">{selected}</Text>
       {STRIPS.map((strip) => (
         <View key={strip.name} testID={`strip-${strip.name}`} style={{ width: strip.width }}>
           <TabStrip
             {...DEFAULT_TEST_TAB_STRIP_PROPS}
+            {...(strip.split ? SPLIT_PANE_ACTIONS : null)}
+            onSelect={setSelected}
             tabs={strip.tabs.map((tab) =>
               createTestTabStripItem(`${strip.name}-${tab}`, tab === "hi"),
             )}

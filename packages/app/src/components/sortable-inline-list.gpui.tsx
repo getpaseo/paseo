@@ -3,6 +3,7 @@ import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { useDragSource, useDropTarget } from "./gpui-tab-drag";
+import { splitInlineItemSizing } from "./sortable-inline-item-sizing";
 import type {
   SortableInlineItemBounds,
   SortableInlineItemStyle,
@@ -67,12 +68,13 @@ function SortableInlineListItem<T>({
   const itemData = useMemo(() => getItemData?.(item, index), [getItemData, item, index]);
   const source = useDragSource(itemData);
   const target = useDropTarget(itemData);
+  const sizing = useMemo(() => splitInlineItemSizing(itemStyle ?? {}), [itemStyle]);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const { x, width } = event.nativeEvent.layout;
-      onItemLayout?.(id, { x, width });
+      onItemLayout?.(id, { x, width: width + sizing.box.minWidth });
     },
-    [id, onItemLayout],
+    [id, onItemLayout, sizing],
   );
   const info: DraggableRenderItemInfo<T> = {
     item,
@@ -80,26 +82,28 @@ function SortableInlineListItem<T>({
     drag: () => {},
     isActive,
   };
-  const wrapperStyle = useMemo(
-    () => [styles.item, itemStyle, isActive && styles.dragged],
-    [itemStyle, isActive],
+  const slotStyle = useMemo(() => [styles.slot, sizing.slot], [sizing]);
+  const boxStyle = useMemo(
+    () => [styles.box, sizing.box, isActive && styles.dragged],
+    [sizing, isActive],
   );
   return (
-    <View
-      {...source}
-      {...target}
-      onLayout={onItemLayout ? handleLayout : undefined}
-      style={wrapperStyle}
-    >
-      {renderItem(info)}
+    <View onLayout={onItemLayout ? handleLayout : undefined} style={slotStyle}>
+      <View {...source} {...target} style={boxStyle}>
+        {renderItem(info)}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create(() => ({
-  item: {
+  slot: {
     flexDirection: "row",
     flexGrow: 0,
+  },
+  box: {
+    flexDirection: "row",
+    flexShrink: 1,
   },
   dragged: {
     opacity: 0.3,

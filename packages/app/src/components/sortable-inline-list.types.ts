@@ -22,8 +22,11 @@ export interface SortableInlineListProps<T> {
   externalDndContext?: boolean;
   activeId?: string | null;
   getItemData?: (item: T, index: number) => Record<string, unknown>;
-  /** Sizes each item's wrapper, which is the list's flex child. */
+  /**
+   * Sizes each item in the row: its content width, held between `minWidth` and `maxWidth`, shrunk
+   * toward `minWidth` when `flexShrink` is set and the row is short of space.
+   */
   itemStyle?: SortableInlineItemStyle;
-  /** Reports each item wrapper's horizontal bounds relative to its parent container. */
+  /** Reports each item's horizontal bounds relative to the list's parent container. */
   onItemLayout?: (id: string, bounds: SortableInlineItemBounds) => void;
 }
