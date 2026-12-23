@@ -72,6 +72,12 @@ selectors!(RowOption(ffi::GhosttyRenderStateRowOption) {
 
 selectors!(CellData(ffi::GhosttyCellData) {
     WIDE: ffi::GhosttyCellWide = GHOSTTY_CELL_DATA_WIDE,
+    HAS_HYPERLINK: bool = GHOSTTY_CELL_DATA_HAS_HYPERLINK,
+});
+
+selectors!(GridRowData(ffi::GhosttyRowData) {
+    WRAPS: bool = GHOSTTY_ROW_DATA_WRAP,
+    CONTINUES: bool = GHOSTTY_ROW_DATA_WRAP_CONTINUATION,
 });
 
 selectors!(CellsData(ffi::GhosttyRenderStateRowCellsData) {

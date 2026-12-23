@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_channel::{Receiver, Sender};
-use paseo_ghostty_vt::{Error, MouseTracking, Palette, Selection, Terminal, TerminalOptions};
+use paseo_ghostty_vt::{
+    Error, LogicalLine, MouseTracking, Palette, Selection, Terminal, TerminalOptions,
+};
 
 use crate::screen::{Highlight, Screen};
 
@@ -403,6 +405,18 @@ impl TerminalSession {
     /// Reads the terminal, for encoding input against its modes.
     pub fn read<T>(&self, read: impl FnOnce(&Terminal) -> T) -> Option<T> {
         lock(&self.state).terminal.as_ref().map(read)
+    }
+
+    /// The line through a cell of the viewport, or `None` while the screen
+    /// shown lags behind the terminal: during a replay, or a program's
+    /// unfinished frame.
+    pub fn painted_line(&self, column: u16, row: u16) -> Option<Option<LogicalLine>> {
+        let state = lock(&self.state);
+        let terminal = state.terminal.as_ref()?;
+        if state.replaying || terminal.render_hold().is_some() {
+            return None;
+        }
+        Some(terminal.logical_line(column, row))
     }
 
     /// The text there is to copy, or `None` with no selected text.

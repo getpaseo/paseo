@@ -16,6 +16,8 @@ use paseo_ghostty_vt::{Cursor, CursorPosition, CursorStyle, Rgb};
 pub use metrics::{FontSpec, Metrics};
 
 use crate::screen::{Highlight, Row, Screen};
+#[cfg(test)]
+pub use row::color;
 use row::{RowLayout, RowShaper};
 
 /// Keeps the layouts of the rows it has painted.
@@ -83,6 +85,21 @@ impl Prepared {
 
     pub fn metrics(&self) -> &Metrics {
         &self.metrics
+    }
+
+    #[cfg(test)]
+    pub fn layouts(&self) -> Vec<usize> {
+        let layout = |row: &LaidOut| Rc::as_ptr(&row.layout) as usize;
+        self.rows.iter().map(layout).collect()
+    }
+
+    pub fn screen(&self) -> &Arc<Screen> {
+        &self.screen
+    }
+
+    /// The lines of the grid.
+    pub fn lines(&self) -> usize {
+        self.rows.len()
     }
 
     pub fn has_selection(&self) -> bool {

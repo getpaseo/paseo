@@ -2,6 +2,7 @@
 //! painter decides how it looks.
 
 mod ime;
+mod link;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,8 +12,8 @@ use std::time::Duration;
 use gpui::{
     canvas, div, size, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle,
     Hitbox, HitboxBehavior, InteractiveElement, IntoElement, Keystroke, Modifiers, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Styled,
-    Subscription, Task, Window,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, Styled, Subscription, Task, Window,
 };
 use paseo_ghostty_vt::{CursorPosition, MouseButton};
 
@@ -21,6 +22,8 @@ use crate::painter::{cursor_mark, FontSpec, Painter, Prepared};
 use crate::session::{HoldId, SessionRegistry, TerminalSession, Viewer};
 use ime::Ime;
 pub use ime::TextInput;
+use link::{ActiveLink, LinkHover};
+pub use link::{HoveredLine, LineLink};
 
 /// The shortest time between two repaints of a view, however fast output arrives.
 pub const WAKE_INTERVAL: Duration = Duration::from_millis(4);
@@ -47,6 +50,14 @@ pub enum SurfaceEvent {
         /// The press it may have been typed for.
         key: Option<Keystroke>,
     },
+    /// The pointer came to a line it has not told of before.
+    LinkLine(HoveredLine),
+    /// The left button went down and came up on one link.
+    LinkClick {
+        line: i32,
+        offset: i32,
+        modifiers: Modifiers,
+    },
 }
 
 pub struct TerminalSurface {
@@ -67,6 +78,9 @@ pub struct TerminalSurface {
     pressed: Option<Pressed>,
     /// The last [`SurfaceEvent::Selection`] sent.
     has_selection: bool,
+    /// Where the pointer is while it is over the grid.
+    pointer: Option<Point<Pixels>>,
+    links: LinkHover,
     ime: Ime,
     /// The cell the platform was last told an input method types into.
     anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -78,6 +92,8 @@ struct Pressed {
     /// Where the pointer last was.
     at: Point<Pixels>,
     modifiers: Modifiers,
+    /// The link the left button went down on, as `(line, offset)`.
+    link: Option<(i32, i32)>,
     /// Where the first move with no button found the pointer since the press.
     unheld_at: Option<Point<Pixels>>,
     /// Runs while the left button is down.
@@ -138,6 +154,8 @@ impl TerminalSurface {
             focused: false,
             pressed: None,
             has_selection: false,
+            pointer: None,
+            links: LinkHover::default(),
             ime: Ime::default(),
             anchor: Rc::default(),
             _wakeups: task,
@@ -159,6 +177,12 @@ impl TerminalSurface {
         size(metrics.cell_width, metrics.line_height)
     }
 
+    /// Names the layout of each row, which changes when it is laid out again.
+    #[cfg(test)]
+    pub fn layouts(&self) -> Vec<usize> {
+        self.frame.as_ref().expect("a painted frame").layouts()
+    }
+
     /// The text an input method is composing here.
     pub fn composing(&self) -> Option<&str> {
         self.ime.composing()
@@ -171,6 +195,8 @@ impl TerminalSurface {
             self.ime.cancel();
             self.blink.stop();
             self.hold = None;
+            self.pointer = None;
+            self.links.leave();
             // A hidden view hears no release. The button stays held until the
             // pointer comes back without it, but nothing scrolls meanwhile.
             if let Some(pressed) = &mut self.pressed {
@@ -272,6 +298,51 @@ impl TerminalSurface {
         })
     }
 
+    /// The `(column, row)` of the grid at a window position, which may be past
+    /// the last of either.
+    fn cell_at(&self, position: Point<Pixels>) -> Option<(u16, u16)> {
+        let metrics = self.frame.as_ref()?.metrics();
+        let origin = self.bounds.get().origin;
+        let column = (position.x - origin.x) / metrics.cell_width;
+        let row = (position.y - origin.y) / metrics.line_height;
+        (column >= 0. && row >= 0.).then_some((column as u16, row as u16))
+    }
+
+    fn active_link(&self) -> Option<ActiveLink> {
+        self.links.active(self.frame.as_ref()?.lines())
+    }
+
+    /// Looks for a link where the pointer is, after it or the screen changed.
+    fn follow_link(&mut self, cx: &mut Context<Self>) {
+        let cell = self.pointer.and_then(|position| self.cell_at(position));
+        let (Some(cell), Some(frame)) = (cell, &self.frame) else {
+            self.links.leave();
+            return;
+        };
+        let session = self.viewer.session();
+        let hovered = self.links.follow(cell, frame.screen(), |column, row| {
+            session.painted_line(column, row)
+        });
+        if let Some(line) = hovered {
+            cx.emit(SurfaceEvent::LinkLine(line));
+        }
+    }
+
+    fn point_at(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let before = self.active_link();
+        self.pointer = pointer;
+        self.follow_link(cx);
+        if self.active_link() != before {
+            cx.notify();
+        }
+    }
+
+    /// The links of hovered line `line`, as pairs of UTF-16 offsets.
+    pub fn set_links(&mut self, line: i32, spans: &[i32], cx: &mut Context<Self>) {
+        self.links.set(line, spans);
+        cx.notify();
+    }
+
     fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Mouse {
             position,
@@ -314,10 +385,16 @@ impl TerminalSurface {
             window.focus(&focus.handle, cx);
         }
         let autoscroll = (button == MouseButton::Left).then(|| Self::autoscroll(window, cx));
+        self.point_at(Some(event.position), cx);
+        let link = self
+            .active_link()
+            .filter(|_| button == MouseButton::Left)
+            .map(|link| (link.line, link.offset));
         self.pressed = Some(Pressed {
             button,
             at: event.position,
             modifiers: event.modifiers,
+            link,
             unheld_at: None,
             _autoscroll: autoscroll,
         });
@@ -332,6 +409,7 @@ impl TerminalSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.point_at(over.then_some(event.position), cx);
         match &mut self.pressed {
             // The release went to another window or a menu, unless this is the
             // renderer: after a layout it replays where it last saw the pointer
@@ -356,9 +434,23 @@ impl TerminalSurface {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let held = self.pressed.as_ref().map(|pressed| pressed.button);
-        if held.is_some() && held == button(event.button) {
-            self.release(event.position, event.modifiers, window, cx);
+        let Some(pressed) = &self.pressed else {
+            return;
+        };
+        if Some(pressed.button) != button(event.button) {
+            return;
+        }
+        let link = pressed.link;
+        // Told of after the release, so that what it selected is in place.
+        self.release(event.position, event.modifiers, window, cx);
+        self.point_at(Some(event.position), cx);
+        let released_on = self.active_link().map(|link| (link.line, link.offset));
+        if let Some((line, offset)) = link.filter(|_| link == released_on) {
+            cx.emit(SurfaceEvent::LinkClick {
+                line,
+                offset,
+                modifiers: event.modifiers,
+            });
         }
     }
 
@@ -418,9 +510,9 @@ fn button(button: gpui::MouseButton) -> Option<MouseButton> {
     }
 }
 
-/// Follows a drag and its release wherever the pointer goes in the window, and
-/// the pointer's motion while it is over the grid. Called while painting, for
-/// one frame.
+/// Follows a drag and its release wherever the pointer goes in the window, the
+/// pointer's motion while it is over the grid, and its leaving the window.
+/// Called while painting, for one frame.
 fn follow_pointer(surface: Entity<TerminalSurface>, hitbox: Hitbox, window: &mut Window) {
     let moved = surface.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx: &mut App| {
@@ -429,6 +521,12 @@ fn follow_pointer(surface: Entity<TerminalSurface>, hitbox: Hitbox, window: &mut
             moved.update(cx, |surface, cx| {
                 surface.mouse_moved(event, over, window, cx);
             });
+        }
+    });
+    let left = surface.clone();
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx: &mut App| {
+        if phase == DispatchPhase::Capture {
+            left.update(cx, |surface, cx| surface.point_at(None, cx));
         }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx: &mut App| {
@@ -493,6 +591,10 @@ impl Render for TerminalSurface {
             cx.emit(SurfaceEvent::Selection(has_selection));
         }
         self.ime.cancel_if_erased(self.viewer.session().erased());
+        if self.presented {
+            self.follow_link(cx);
+        }
+        let link = self.active_link();
         let surface = div()
             .size_full()
             .on_scroll(cx.listener(Self::scrolled))
@@ -523,7 +625,11 @@ impl Render for TerminalSurface {
                 |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
                 move |painted, hitbox, window, cx| {
                     bounds.set(painted);
-                    frame.paint(painted, mark, window, cx);
+                    let underlined = link.as_ref().map_or(&[][..], |link| &link.cells);
+                    frame.paint(painted, underlined, mark, window, cx);
+                    if link.is_some() {
+                        window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
+                    }
                     let text = composing.as_deref().unwrap_or_default();
                     let preedit = frame.preedit(text, painted, window);
                     preedit.paint(window, cx);

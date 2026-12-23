@@ -7,6 +7,7 @@ import type {
   TerminalEmulatorHandle,
   TerminalEmulatorProps,
   TerminalFindHandle,
+  TerminalLocalFileLinkSource,
   TerminalTheme,
 } from "@/components/terminal-emulator-contract";
 import { i18n } from "@/i18n/i18next";
@@ -65,6 +66,7 @@ function createTerminalHost() {
     focus: record("focus"),
     blur: record("blur"),
     paste: record("paste"),
+    showLinks: record("showLinks"),
   };
 
   function Surface(props: GhosttySurfaceProps) {
@@ -112,6 +114,7 @@ function createTerminalHost() {
       },
     },
     Surface,
+    openExternalUrl: async (url) => record("openInBrowser")(url),
     subscribeAppShortcuts: (listener) => {
       shortcutListeners.add(listener);
       listener([]);
@@ -615,5 +618,188 @@ describe("GPUI terminal emulator", () => {
     act(() => terminal.host.reportSearch({ sessionId: first, query: "err", resultCount: 3 }));
 
     expect(terminal.named("find")).toEqual([]);
+  });
+
+  /** A view told of a hovered line, answering as the native one would. */
+  async function hover(
+    text: string,
+    options: Partial<TerminalEmulatorProps> & { hyperlinks?: [string, string][] } = {},
+  ) {
+    const { hyperlinks = [], ...props } = options;
+    const opened: unknown[][] = [];
+    const terminal = mount({
+      onOpenExternalUrl: (url) => void opened.push(["url", url]),
+      onOpenLocalFileLink: (target, disposition) => void opened.push(["file", target, disposition]),
+      ...props,
+    });
+    await terminal.render();
+    await terminal.measure(80, 24);
+    const spanOf = (needle: string) => {
+      const start = text.indexOf(needle);
+      return [start, start + needle.length];
+    };
+    const tell = (line: number, told = text) =>
+      act(async () => {
+        terminal.host.surface().onLinkLine({
+          line,
+          text: told,
+          hyperlinkUris: hyperlinks.map(([uri]) => uri),
+          hyperlinkSpans: hyperlinks.flatMap(([, needle]) => spanOf(needle)),
+        });
+      });
+    await tell(1);
+
+    /** The linked text the view was last told to underline. */
+    const links = (): string[] => {
+      const [, , spans] = terminal.host.named("showLinks").at(-1) as [string, number, number[]];
+      const found: string[] = [];
+      for (let at = 0; at < spans.length; at += 2) {
+        found.push(text.slice(spans[at], spans[at + 1]));
+      }
+      return found.sort();
+    };
+    const click = (needle: string, side = false, line = 1) =>
+      act(async () => {
+        terminal.host.surface().onLinkClick({ line, offset: text.indexOf(needle), side });
+      });
+    return { terminal, opened, links, click, tell };
+  }
+
+  const asTarget = ({ text, path }: TerminalLocalFileLinkSource) => ({ raw: text, path });
+  const resolveAsFile = async (source: TerminalLocalFileLinkSource) => asTarget(source);
+
+  it("links the URLs of a line, without the punctuation around them", async () => {
+    const line = await hover(
+      "👉 see https://paseo.sh/docs?q=1#a, (http://localhost:8081/x) and http:// nothing.",
+    );
+
+    expect(line.links()).toEqual(["http://localhost:8081/x", "https://paseo.sh/docs?q=1#a"]);
+    await line.click("https://paseo.sh", true);
+    expect(line.opened).toEqual([["url", "https://paseo.sh/docs?q=1#a"]]);
+  });
+
+  it("opens the target of an OSC 8 link, whatever its text says", async () => {
+    const line = await hover("docs and https://shown.example", {
+      hyperlinks: [
+        ["https://docs.example", "docs"],
+        ["https://real.example", "https://shown.example"],
+      ],
+    });
+
+    expect(line.links()).toEqual(["docs", "https://shown.example"]);
+    await line.click("docs");
+    await line.click("https://shown");
+    expect(line.opened).toEqual([
+      ["url", "https://docs.example"],
+      ["url", "https://real.example"],
+    ]);
+  });
+
+  it("ignores an OSC 8 link that is not to the web", async () => {
+    const line = await hover("run this or https://paseo.sh", {
+      hyperlinks: [
+        ["javascript:alert(1)", "run"],
+        ["file:///etc/passwd", "this"],
+        ["mailto:a@b.c", "https://paseo.sh"],
+      ],
+    });
+
+    // The text is still a link if it is one by itself.
+    expect(line.links()).toEqual(["https://paseo.sh"]);
+    await line.click("https://");
+    expect(line.opened).toEqual([["url", "https://paseo.sh"]]);
+  });
+
+  it("links the files the workspace resolves, and opens them beside on request", async () => {
+    const asked: unknown[] = [];
+    const target = { raw: "src/app.ts:12:3", path: "/w/src/app.ts", lineStart: 12 };
+    const line = await hover("at src/app.ts:12:3 and missing.ts, see https://x.example/a.ts", {
+      onResolveLocalFileLink: async (source) => {
+        asked.push(source);
+        return source.path === "src/app.ts" ? target : null;
+      },
+    });
+
+    expect(asked).toContainEqual({ text: "src/app.ts:12:3", path: "src/app.ts", lineStart: 12 });
+    expect(line.links()).toEqual(["https://x.example/a.ts", "src/app.ts:12:3"]);
+    await line.click("src/app.ts");
+    await line.click("src/app.ts", true);
+    expect(line.opened).toEqual([
+      ["file", target, "main"],
+      ["file", target, "side"],
+    ]);
+  });
+
+  it("shows URLs while files are still being looked for", async () => {
+    const line = await hover("src/app.ts https://paseo.sh", {
+      onResolveLocalFileLink: () => new Promise(() => {}),
+    });
+
+    expect(line.links()).toEqual(["https://paseo.sh"]);
+  });
+
+  it("drops files resolved for a line the pointer has left", async () => {
+    const answers: (() => void)[] = [];
+    const line = await hover("open src/old.ts", {
+      onResolveLocalFileLink: (source) =>
+        new Promise((resolve) => answers.push(() => resolve(asTarget(source)))),
+    });
+    await line.tell(2, "nothing here");
+
+    await act(async () => answers[0]?.());
+
+    expect(line.terminal.host.named("showLinks").at(-1)).toEqual(["showLinks", 2, []]);
+    await line.click("src/old.ts");
+    await line.click("src/old.ts", false, 2);
+    expect(line.opened).toEqual([]);
+  });
+
+  it("drops files resolved for a stream that was replaced", async () => {
+    const answers: (() => void)[] = [];
+    const line = await hover("open src/old.ts", {
+      onResolveLocalFileLink: (source) =>
+        new Promise((resolve) => answers.push(() => resolve(asTarget(source)))),
+    });
+    const shown = line.terminal.host.named("showLinks").length;
+    await line.terminal.update({ streamKey: "two" });
+
+    await act(async () => answers[0]?.());
+
+    expect(line.terminal.host.named("showLinks")).toHaveLength(shown);
+  });
+
+  it("keeps the other links of a line when resolving a file fails", async () => {
+    const line = await hover("src/app.ts https://paseo.sh", {
+      onResolveLocalFileLink: async () => {
+        throw new Error("the daemon is gone");
+      },
+    });
+
+    expect(line.links()).toEqual(["https://paseo.sh"]);
+  });
+
+  it("opens a URL in the browser when the app gives no opener", async () => {
+    const line = await hover("https://paseo.sh", { onOpenExternalUrl: undefined });
+
+    await line.click("https://");
+
+    expect(line.terminal.host.named("openInBrowser")).toEqual([
+      ["openInBrowser", "https://paseo.sh"],
+    ]);
+  });
+
+  it("asks for no files when the app cannot resolve them", async () => {
+    const line = await hover("src/app.ts", { onResolveLocalFileLink: undefined });
+
+    expect(line.links()).toEqual([]);
+  });
+
+  it("resolves a file with the workspace the app has now", async () => {
+    const line = await hover("src/app.ts", { onResolveLocalFileLink: async () => null });
+    await line.terminal.update({ onResolveLocalFileLink: resolveAsFile });
+
+    await line.tell(2);
+
+    expect(line.links()).toEqual(["src/app.ts"]);
   });
 });
