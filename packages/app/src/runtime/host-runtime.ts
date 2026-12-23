@@ -155,20 +155,29 @@ export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "of
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
 export type HostRegistryStatus = "loading" | "ready";
 
-/** One pairing flow started with `HostRuntimeStore.beginLinkPairing`. */
+/**
+ * One pairing flow started with `HostRuntimeStore.beginLinkPairing`.
+ *
+ * Aborting a submission's `signal` withdraws its question or closes its sign-in, saves nothing and
+ * reports `cancelled`. Once the host has admitted the sign-in it is too late: the host is saved and
+ * the submission reports `connected`. A sign-in closed after its invite reached the host, and before
+ * the answer came back, has spent the invite.
+ */
 export interface LinkPairing {
   /** Probes the linked host and saves it. */
-  submit(link: string, password?: string): Promise<PairingOutcome>;
+  submit(link: string, password?: string, signal?: AbortSignal): Promise<PairingOutcome>;
   /** Probes a direct address and saves it, redeeming the invite if there is one. */
   submitDirect(
     target: { endpoint: string; useTls: boolean; invite?: string },
     password?: string,
+    signal?: AbortSignal,
   ): Promise<PairingOutcome>;
 }
 
 /** How a pairing attempt ended. */
 export type PairingOutcome =
   | { status: "connected"; profile: HostProfile; serverId: string; hostname: string | null }
+  /** The user declined the host, or the submission's signal aborted. */
   | { status: "cancelled" }
   /** The host refused the sign-in, and a password is a way past it. */
   | { status: "password_required"; rejection: DaemonHelloRejection }
@@ -189,10 +198,14 @@ export type ConnectionLinkImport =
   | Extract<PairingOutcome, { status: "cancelled" | "refused" | "failed" }>;
 
 /** The one place a pairing attempt's errors are read; callers only see the outcome. */
-async function settlePairing(attempt: () => Promise<PairingOutcome>): Promise<PairingOutcome> {
+async function settlePairing(
+  attempt: () => Promise<PairingOutcome>,
+  signal?: AbortSignal,
+): Promise<PairingOutcome> {
   try {
     return await attempt();
   } catch (error) {
+    if (signal?.aborted) return { status: "cancelled" };
     const rejection = getConnectionHelloRejection(error);
     if (!rejection) return { status: "failed", error };
     const status = canRecoverWithPassword(rejection) ? "password_required" : "refused";
@@ -304,6 +317,8 @@ export interface HostRuntimeControllerDeps {
     invite?: string;
     enrollNewKey?: boolean;
     deviceKeys: DeviceKeyStore;
+    /** Ends the sign-in, unless the host has admitted it. */
+    signal?: AbortSignal;
   }) => Promise<DaemonProbeResult<DaemonClient>>;
   getClientId: () => Promise<string>;
   readInitialConnectionHint?: () => InitialDaemonConnectionHint | null;
@@ -855,7 +870,8 @@ function createDefaultDeps(
           enrollNewKey,
         }),
       ),
-    connectToDaemon: async ({ host, connection, timeoutMs, invite, enrollNewKey, deviceKeys }) => {
+    connectToDaemon: async (input) => {
+      const { host, connection, timeoutMs, invite, enrollNewKey, deviceKeys, signal } = input;
       if (connection.type === "routed") {
         const client = new DaemonClient(
           await buildRoutedProbeClientConfig({
@@ -881,6 +897,7 @@ function createDefaultDeps(
           ...(invite ? { invite } : {}),
           ...(enrollNewKey ? { enrollNewKey } : {}),
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(signal ? { signal } : {}),
           capabilities: appCapabilities,
           trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
           createPluginClientBundleStore: createHostPluginClientBundleStore,
@@ -2798,6 +2815,7 @@ export class HostRuntimeStore {
     invite?: string;
     label?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     if (input.connection.type === "relay") {
       throw new Error("Cannot probe a relay connection without a server id.");
@@ -2810,6 +2828,7 @@ export class HostRuntimeStore {
       password: input.password,
       label: input.label,
       timeoutMs: input.timeoutMs,
+      signal: input.signal,
     });
   }
 
@@ -2828,8 +2847,9 @@ export class HostRuntimeStore {
     password?: string;
     label?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
-    const { connection, invite, password } = input;
+    const { connection, invite, password, signal } = input;
     const probeHost: HostProfile = {
       serverId: input.serverId,
       ...(input.probePassword ? { password: input.probePassword } : {}),
@@ -2848,6 +2868,7 @@ export class HostRuntimeStore {
       // A password someone typed is a new login.
       ...(password ? { enrollNewKey: true } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(signal ? { signal } : {}),
       deviceKeys: this.deviceKeys,
     });
     const serverId = input.serverId || probe.serverId;
@@ -2870,12 +2891,14 @@ export class HostRuntimeStore {
     password?: string;
     invite?: string;
     label?: string;
+    signal?: AbortSignal;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     const endpoint = normalizeHostPort(input.endpoint);
     const password = input.password?.trim();
     return this.probeAndUpsertConnection({
       label: input.label,
       password,
+      signal: input.signal,
       ...(input.invite ? { invite: input.invite } : {}),
       connection: {
         id: `direct:${endpoint}`,
@@ -2906,9 +2929,13 @@ export class HostRuntimeStore {
   // confirm when it adds a new host or changes a saved host's key, relay, or
   // TLS setting. An opened or scanned link also asks before its login replaces a
   // saved one. The answer needs the saved hosts, so it waits for them to load.
-  private async confirmLink(offer: ConnectionOffer, submission: LinkSubmission): Promise<boolean> {
+  private async confirmLink(
+    offer: ConnectionOffer,
+    submission: LinkSubmission,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     await this.loadRegistry();
-    return this.hostConfirmations.confirmLink(offer, this.hosts, submission);
+    return this.hostConfirmations.confirmLink(offer, this.hosts, submission, signal);
   }
 
   getPendingHostConfirmation(): HostConfirmationRequest | null {
@@ -2944,13 +2971,17 @@ export class HostRuntimeStore {
     openExternalLink: (link: string) => Promise<PairingOutcome>;
   } {
     let approvedOffer: ConnectionOffer | null = null;
-    const approve = async (offer: ConnectionOffer, submission: LinkSubmission) => {
+    const approve = async (
+      offer: ConnectionOffer,
+      submission: LinkSubmission,
+      signal?: AbortSignal,
+    ) => {
       if (approvedOffer && isSameLinkedConnection(approvedOffer, offer)) return true;
-      if (!(await this.confirmLink(offer, submission))) return false;
+      if (!(await this.confirmLink(offer, submission, signal))) return false;
       approvedOffer = offer;
       return true;
     };
-    const submitDirect: LinkPairing["submitDirect"] = (target, password) =>
+    const submitDirect: LinkPairing["submitDirect"] = (target, password, signal) =>
       settlePairing(async () => {
         const { endpoint, useTls, invite } = target;
         const result = await this.probeAndUpsertDirectConnection({
@@ -2958,25 +2989,29 @@ export class HostRuntimeStore {
           useTls,
           invite,
           password,
+          signal,
         });
         return { status: "connected", ...result };
-      });
+      }, signal);
     const submit = (
-      link: string,
-      password: string | undefined,
       source: LinkSource,
+      link: string,
+      password?: string,
+      signal?: AbortSignal,
     ): Promise<PairingOutcome> =>
       settlePairing(async () => {
         const directInvite = readDirectInviteLink(link);
         if (directInvite.status === "valid") {
-          return submitDirect(directInvite, password ?? directInvite.password);
+          return submitDirect(directInvite, password ?? directInvite.password, signal);
         }
         const { offer, password: linkPassword, carriesLogin } = parseOfferConnectionUrl(link);
-        if (!(await approve(offer, { source, carriesLogin }))) return { status: "cancelled" };
+        if (!(await approve(offer, { source, carriesLogin }, signal))) {
+          return { status: "cancelled" };
+        }
         const effectivePassword = password ?? linkPassword;
-        const result = await this.probeAndUpsertOffer(offer, effectivePassword);
+        const result = await this.probeAndUpsertOffer(offer, effectivePassword, signal);
         return { status: "connected", ...result };
-      });
+      }, signal);
     const openExternalLink = (link: string): Promise<PairingOutcome> =>
       settlePairing(async () => {
         const { offer, password, carriesLogin } = parseOfferConnectionUrl(link);
@@ -2994,9 +3029,9 @@ export class HostRuntimeStore {
     return {
       pairing: {
         submitDirect,
-        submit: (link, password) => submit(link, password, "typed"),
+        submit: (link, password, signal) => submit("typed", link, password, signal),
       },
-      submitExternalLink: (link) => submit(link, undefined, "external"),
+      submitExternalLink: (link) => submit("external", link),
       openExternalLink,
     };
   }
@@ -3031,6 +3066,7 @@ export class HostRuntimeStore {
   private async probeAndUpsertOffer(
     offer: ConnectionOffer,
     password: string | undefined,
+    signal?: AbortSignal,
   ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     const baseConnection = relayConnectionFromOffer(offer);
     const savedHost = this.hosts.find((host) => host.serverId === offer.serverId);
@@ -3060,6 +3096,7 @@ export class HostRuntimeStore {
       invite: offer.invite,
       probePassword,
       password,
+      signal,
     });
   }
 

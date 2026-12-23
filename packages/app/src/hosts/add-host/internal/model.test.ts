@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { createAddHostFlow } from "./model";
+import { createAddHostFlow, type AddHostSession } from "./model";
+
+type AddHostFlow = ReturnType<typeof createAddHostFlow>;
 
 describe("add host flow", () => {
   it("closes before notifying the consumer and ignores duplicate completion", () => {
@@ -45,6 +47,37 @@ describe("add host flow", () => {
     session.choose(null);
     expect(flow.store.getState().session).toBe(session);
     expect(session.step.getState()).toEqual({ method: null });
+  });
+
+  it.each([
+    ["is closed", (session: AddHostSession) => session.close()],
+    ["completes", (session: AddHostSession) => session.complete({ serverId: "host-1" })],
+    ["is replaced by a new one", (_: AddHostSession, flow: AddHostFlow) => flow.open()],
+  ])("ends its pairing attempt when the session %s", async (_end, end) => {
+    const flow = createAddHostFlow();
+    flow.open({ method: "link" });
+    const session = flow.store.getState().session!;
+    const signal = await session.attempt(async (attempt) => attempt);
+    session.choose("direct");
+    expect(signal.aborted).toBe(false);
+
+    end(session, flow);
+
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("ends the previous pairing attempt when another starts, and starts none once over", async () => {
+    const flow = createAddHostFlow();
+    flow.open({ method: "link" });
+    const session = flow.store.getState().session!;
+
+    const first = await session.attempt(async (signal) => signal);
+    const second = await session.attempt(async (signal) => signal);
+    expect([first.aborted, second.aborted]).toEqual([true, false]);
+
+    flow.open();
+    const late = await session.attempt(async (signal) => signal);
+    expect(late.aborted).toBe(true);
   });
 
   it("notifies onDismiss once on close and does not notify it on completion", () => {

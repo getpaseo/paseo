@@ -6,6 +6,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import Link from "lucide-react-native/icons/link";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
+import type { AddHostSession } from "./model";
 import { resolveFriendlyHostName } from "./direct-connection";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -43,23 +44,18 @@ export interface PairLinkModalProps {
     hostname: string | null;
     isNewHost: boolean;
   }) => void;
+  /** The QR scan's password sheet has none yet, so nothing can end its attempt. */
+  attempt?: AddHostSession["attempt"];
 }
 
-export function PairLinkModal({
-  visible,
-  passwordRequired,
-  onClose,
-  onCancel,
-  onSaved,
-}: PairLinkModalProps) {
+const attemptOutsideASession: AddHostSession["attempt"] = (run) =>
+  run(new AbortController().signal);
+
+export function PairLinkModal(props: PairLinkModalProps) {
   return (
     <PairLinkModalContent
-      key={`${visible}:${passwordRequired?.link ?? ""}`}
-      visible={visible}
-      passwordRequired={passwordRequired}
-      onClose={onClose}
-      onCancel={onCancel}
-      onSaved={onSaved}
+      key={`${props.visible}:${props.passwordRequired?.link ?? ""}`}
+      {...props}
     />
   );
 }
@@ -70,6 +66,7 @@ function PairLinkModalContent({
   onClose,
   onCancel,
   onSaved,
+  attempt = attemptOutsideASession,
 }: PairLinkModalProps) {
   const { t } = useTranslation();
   const daemons = useHosts();
@@ -138,7 +135,9 @@ function PairLinkModalContent({
         setIsSaving(true);
         setErrorMessage("");
         setRefusalPresentation(null);
-        const outcome = await pairing.submit(raw, password || undefined);
+        const outcome = await attempt((signal) =>
+          pairing.submit(raw, password || undefined, signal),
+        );
         switch (outcome.status) {
           case "cancelled":
             return;
@@ -180,7 +179,7 @@ function PairLinkModalContent({
         setIsSaving(false);
       }
     },
-    [daemons, handleClose, hostName, isMobile, isSaving, onSaved, password, t, pairing],
+    [attempt, daemons, handleClose, hostName, isMobile, isSaving, onSaved, password, t, pairing],
   );
 
   const handleChangeOfferUrl = useCallback((next: string) => {

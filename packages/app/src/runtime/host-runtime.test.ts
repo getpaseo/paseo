@@ -172,7 +172,8 @@ class FakeDaemonClient {
   private daemonVersion: string | null = "0.8.0";
 
   getLastServerInfoMessage(): ReturnType<DaemonClient["getLastServerInfoMessage"]> {
-    if (this.daemonVersion === null) return null;
+    // As the real client: none until the host has admitted it.
+    if (this.daemonVersion === null || !this.isConnected) return null;
     return {
       status: "server_info",
       serverId: "srv_test",
@@ -7556,6 +7557,40 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         serverId: "srv_offer",
         hostname: "paired",
       });
+      store.syncHosts([]);
+    });
+
+    it("withdraws the question of an ended attempt", async () => {
+      const store = createPairingStore({});
+      const pairing = store.beginLinkPairing();
+      const ended = new AbortController();
+      const asked = new Promise<void>((resolve) => store.subscribeHostConfirmation(resolve));
+
+      const submitted = pairing.submit(encodeOfferUrl(makeOffer()), undefined, ended.signal);
+      await asked;
+      ended.abort();
+
+      await expect(submitted).resolves.toEqual({ status: "cancelled" });
+      expect(store.getPendingHostConfirmation()).toBeNull();
+      expect(store.getHosts()).toEqual([]);
+      store.syncHosts([]);
+    });
+
+    it("leaves a newer question alone when an ended attempt is submitted", async () => {
+      const store = createPairingStore({});
+      const asked = new Promise<void>((resolve) => store.subscribeHostConfirmation(resolve));
+      const waiting = store.beginLinkPairing().submit(encodeOfferUrl(makeOffer()));
+      await asked;
+      const newer = store.getPendingHostConfirmation();
+
+      const stale = store
+        .beginLinkPairing()
+        .submit(encodeOfferUrl(makeOffer()), undefined, AbortSignal.abort());
+
+      await expect(stale).resolves.toEqual({ status: "cancelled" });
+      expect(store.getPendingHostConfirmation()).toBe(newer);
+      store.answerHostConfirmation(newer!.id, false);
+      await expect(waiting).resolves.toEqual({ status: "cancelled" });
       store.syncHosts([]);
     });
 
