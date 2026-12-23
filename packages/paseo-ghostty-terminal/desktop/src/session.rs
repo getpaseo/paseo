@@ -52,6 +52,22 @@ pub enum Wheeled {
     Scroll(isize),
 }
 
+/// Whose a press on the grid is.
+pub enum Pressed<S: FnOnce(&mut Selection<'_>)> {
+    /// The program's: it is told this, and the selection goes.
+    Report(Vec<u8>),
+    /// The selection's, which changes this way.
+    Select(S),
+    /// Nobody's.
+    Ignored,
+}
+
+fn clear(selection: &mut Selection<'_>) {
+    if selection.is_active() {
+        selection.clear();
+    }
+}
+
 #[derive(Default)]
 pub struct SessionRegistry {
     /// A session is listed while it has a terminal or a viewer. Lock this before
@@ -233,6 +249,17 @@ impl State {
         }
     }
 
+    fn select(&mut self, change: impl FnOnce(&mut Selection<'_>)) {
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        let before = terminal.selection().shown();
+        change(&mut terminal.selection());
+        if terminal.selection().shown() != before {
+            self.repaint();
+        }
+    }
+
     fn render_hold(&self) -> Option<HoldId> {
         Some(HoldId {
             terminal: self.installed,
@@ -335,25 +362,36 @@ impl TerminalSession {
 
     /// Changes what is selected, and wakes the views if that shows.
     pub fn select(&self, change: impl FnOnce(&mut Selection<'_>)) {
-        let mut state = lock(&self.state);
-        let Some(terminal) = state.terminal.as_mut() else {
-            return;
-        };
-        let before = terminal.selection().shown();
-        change(&mut terminal.selection());
-        if terminal.selection().shown() != before {
-            state.repaint();
-        }
+        lock(&self.state).select(change);
     }
 
     /// Drops the selection, if there is one. A following Shift+click still
     /// extends from where the last press was.
     pub fn clear_selection(&self) {
-        self.select(|selection| {
-            if selection.is_active() {
-                selection.clear();
+        self.select(clear);
+    }
+
+    /// Lets `route` decide whose a press is and carries that out before the
+    /// terminal can change. Returns what to send the program.
+    pub fn press<S: FnOnce(&mut Selection<'_>)>(
+        &self,
+        route: impl FnOnce(&Terminal) -> Pressed<S>,
+    ) -> Vec<u8> {
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_ref() else {
+            return Vec::new();
+        };
+        match route(terminal) {
+            Pressed::Report(bytes) => {
+                state.select(clear);
+                bytes
             }
-        });
+            Pressed::Select(change) => {
+                state.select(change);
+                Vec::new()
+            }
+            Pressed::Ignored => Vec::new(),
+        }
     }
 
     /// Lets `route` decide where a turn of the wheel goes and carries that out

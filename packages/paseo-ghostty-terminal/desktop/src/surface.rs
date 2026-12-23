@@ -58,6 +58,8 @@ pub struct TerminalSurface {
     focused: bool,
     /// The mouse button that went down on the grid and has not come up.
     pressed: Option<Pressed>,
+    /// Where the last move found the pointer.
+    moved_to: Option<Point<Pixels>>,
     /// The last [`SurfaceEvent::Selection`] sent.
     has_selection: bool,
     _wakeups: Task<()>,
@@ -125,6 +127,7 @@ impl TerminalSurface {
             focus: None,
             focused: false,
             pressed: None,
+            moved_to: None,
             has_selection: false,
             _wakeups: task,
         }
@@ -303,7 +306,11 @@ impl TerminalSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let moved = self.moved_to.replace(event.position) != Some(event.position);
         match &mut self.pressed {
+            // After a layout the renderer replays the last position with no
+            // button. It says nothing about the button or the pointer.
+            Some(_) if event.pressed_button.is_none() && !moved => return,
             // The release went to another window or a menu.
             Some(_) if event.pressed_button.is_none() => {
                 self.release(event.position, event.modifiers, window, cx);

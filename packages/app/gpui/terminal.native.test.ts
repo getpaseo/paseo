@@ -136,9 +136,6 @@ async function cellPoint(testID: string, column: number, row: number, dx = 0.5) 
 }
 
 async function rightClick(point: { x: number; y: number }, modifiers?: { shift: boolean }) {
-  // The renderer takes two right presses at one point within 5ms for one press
-  // that two nodes saw, and the driver can send them that close together.
-  await new Promise((resolve) => setTimeout(resolve, 20));
   await driver.request("mouseDown", { ...point, button: "right", modifiers });
   await driver.request("mouseUp", { ...point, button: "right", modifiers });
 }
@@ -471,18 +468,30 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
 
   test("gives clicks to a program tracking the mouse, and Shift opens the menu", async () => {
     const point = await cellPoint("mouse", 2, 1);
-    // Buttons 0 and 2 in the third column of the second row, pressed and released.
-    const sent = JSON.stringify("\x1b[<0;3;2M\x1b[<0;3;2m\x1b[<2;3;2M\x1b[<2;3;2m");
+    const to = await cellPoint("mouse", 9, 1);
+    // Button 0 clicked in the third column of the second row, then button 2 dragged
+    // from there to the tenth.
+    const held = "\x1b[<0;3;2M\x1b[<0;3;2m\x1b[<2;3;2M";
+    const sent = JSON.stringify(`${held}\x1b[<2;10;2m`);
 
     await driver.request("mouseDown", point);
     await driver.request("mouseUp", point);
-    await rightClick(point);
+    await driver.request("mouseMove", point);
+    await driver.request("mouseDown", { ...point, button: "right" });
+    // Showing the press lays the window out again, which must not release it.
+    await expect.poll(() => reported("input")).toBe(JSON.stringify(held));
+    await driver.request("mouseMove", { ...to, button: "right" });
+    await driver.request("mouseUp", { ...to, button: "right" });
     await expect.poll(() => reported("input")).toBe(sent);
     expect((await menu()).open).toBe(false);
 
-    // Each entry is chosen as displayed, from the menu Shift opens here.
+    // Each entry is chosen as displayed, from the menu Shift opens. Each opens on
+    // its own cell: the renderer takes right presses at one point in quick
+    // succession for a single press.
+    let column = 2;
     const choose = async (label: string) => {
-      await rightClick(point, { shift: true });
+      column += 3;
+      await rightClick(await cellPoint("mouse", column, 1), { shift: true });
       await expect.poll(async () => (await menu()).open).toBe(true);
       const item = (await menu()).items!.find((entry) => entry.label === label)!;
       expect(item.enabled, label).toBe(true);

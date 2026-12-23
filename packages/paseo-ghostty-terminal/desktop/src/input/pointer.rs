@@ -5,11 +5,12 @@ use std::num::NonZeroU32;
 
 use gpui::{Modifiers, Pixels, Point, Size};
 use paseo_ghostty_vt::{
-    Click, MouseAction, MouseButton, MouseEvent, MouseTracking, Pointer, SurfaceGeometry, Terminal,
+    Click, MouseAction, MouseButton, MouseEvent, MouseTracking, Pointer, Selection,
+    SurfaceGeometry, Terminal,
 };
 
 use super::{encoded, mods, Platform, TerminalInput};
-use crate::session::TerminalSession;
+use crate::session::{Pressed, TerminalSession};
 
 /// The pointer doing something over the grid.
 #[derive(Clone, Copy, Debug)]
@@ -123,14 +124,14 @@ impl TerminalInput {
                     });
                     Vec::new()
                 }
-                None => {
-                    let hovers =
-                        session.read(|terminal| self.program_has_mouse(terminal, mouse.modifiers));
-                    if hovers != Some(true) {
-                        return Vec::new();
-                    }
-                    self.report(session, mouse, MouseAction::Motion(None), false)
-                }
+                None => session
+                    .read(|terminal| {
+                        if !self.program_has_mouse(terminal, mouse.modifiers) {
+                            return Vec::new();
+                        }
+                        self.encode_mouse(terminal, mouse, MouseAction::Motion(None), false)
+                    })
+                    .unwrap_or_default(),
             },
             Action::Up { button } => match self.press {
                 Some(Press::Program(pressed)) if pressed == button => {
@@ -167,35 +168,32 @@ impl TerminalInput {
         clicks: usize,
     ) -> Vec<u8> {
         self.press = None;
-        let claimed = session.read(|terminal| self.program_has_mouse(terminal, mouse.modifiers));
-        let Some(claimed) = claimed else {
-            return Vec::new();
-        };
-        if claimed {
-            self.press = Some(Press::Program(button));
-            session.clear_selection();
-            return self.report(session, mouse, MouseAction::Press(button), true);
-        }
-        // Control and a click is how macOS asks for the context menu.
-        let menu = self.platform == Platform::Mac && mouse.modifiers.control;
-        if button != MouseButton::Left || menu {
-            return Vec::new();
-        }
-        self.press = Some(Press::Selection);
-        session.select(|selection| {
-            let at = GridPointer::at(selection.grid(), mouse);
-            let extends = mouse.modifiers.shift && clicks == 1;
-            if extends && selection.extend(at.pointer, &at.geometry) {
-                return;
+        session.press(|terminal| {
+            if self.program_has_mouse(terminal, mouse.modifiers) {
+                self.press = Some(Press::Program(button));
+                let action = MouseAction::Press(button);
+                return Pressed::Report(self.encode_mouse(terminal, mouse, action, true));
             }
-            let click = match clicks {
-                0 | 1 => Click::Single,
-                2 => Click::Double,
-                _ => Click::Triple,
-            };
-            selection.press(at.pointer, &at.geometry, click);
-        });
-        Vec::new()
+            // Control and a click is how macOS asks for the context menu.
+            let menu = self.platform == Platform::Mac && mouse.modifiers.control;
+            if button != MouseButton::Left || menu {
+                return Pressed::Ignored;
+            }
+            self.press = Some(Press::Selection);
+            Pressed::Select(move |selection: &mut Selection<'_>| {
+                let at = GridPointer::at(selection.grid(), mouse);
+                let extends = mouse.modifiers.shift && clicks == 1;
+                if extends && selection.extend(at.pointer, &at.geometry) {
+                    return;
+                }
+                let click = match clicks {
+                    0 | 1 => Click::Single,
+                    2 => Click::Double,
+                    _ => Click::Triple,
+                };
+                selection.press(at.pointer, &at.geometry, click);
+            })
+        })
     }
 
     fn report(
@@ -205,17 +203,28 @@ impl TerminalInput {
         action: MouseAction,
         any_button_pressed: bool,
     ) -> Vec<u8> {
-        let report = session.read(|terminal| {
-            let grid = (terminal.cols(), terminal.rows());
-            let at = GridPointer::at(grid, mouse).clamped();
-            let event = MouseEvent {
-                action,
-                mods: mods(mouse.modifiers, false),
-                pointer: at.pointer,
-                any_button_pressed,
-            };
-            self.mouse.encode(terminal, &at.geometry, &event)
-        });
-        report.map_or_else(Vec::new, |report| encoded("mouse", report))
+        session
+            .read(|terminal| self.encode_mouse(terminal, mouse, action, any_button_pressed))
+            .unwrap_or_default()
+    }
+
+    /// What to tell a program that tracks the mouse.
+    fn encode_mouse(
+        &mut self,
+        terminal: &Terminal,
+        mouse: &Mouse,
+        action: MouseAction,
+        any_button_pressed: bool,
+    ) -> Vec<u8> {
+        let grid = (terminal.cols(), terminal.rows());
+        let at = GridPointer::at(grid, mouse).clamped();
+        let event = MouseEvent {
+            action,
+            mods: mods(mouse.modifiers, false),
+            pointer: at.pointer,
+            any_button_pressed,
+        };
+        let report = self.mouse.encode(terminal, &at.geometry, &event);
+        encoded("mouse", report)
     }
 }

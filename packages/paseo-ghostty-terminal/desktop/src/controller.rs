@@ -28,6 +28,25 @@ pub enum Output {
 
 pub type Emit = Rc<dyn Fn(Output)>;
 
+/// What the context menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuCommand {
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl MenuCommand {
+    /// The Edit menu's command that does the same.
+    pub fn edit(self) -> EditCommand {
+        match self {
+            MenuCommand::Copy => EditCommand::Copy,
+            MenuCommand::Paste => EditCommand::Paste,
+            MenuCommand::SelectAll => EditCommand::SelectAll,
+        }
+    }
+}
+
 pub struct Controller {
     emit: Emit,
     input: RefCell<TerminalInput>,
@@ -159,16 +178,16 @@ impl Controller {
     /// The commands a context menu opened with `modifiers` offers, and whether
     /// each can be chosen now. `None` when the press belonged to a program that
     /// tracks the mouse.
-    pub fn menu(&self, modifiers: Modifiers) -> Option<[(EditCommand, bool); 3]> {
+    pub fn menu(&self, modifiers: Modifiers) -> Option<[(MenuCommand, bool); 3]> {
         let session = self.session()?;
         let input = self.input.borrow();
         if session.read(|terminal| input.program_has_mouse(terminal, modifiers))? {
             return None;
         }
         Some([
-            (EditCommand::Copy, session.selected_text().is_some()),
-            (EditCommand::Paste, true),
-            (EditCommand::SelectAll, true),
+            (MenuCommand::Copy, session.selected_text().is_some()),
+            (MenuCommand::Paste, true),
+            (MenuCommand::SelectAll, true),
         ])
     }
 

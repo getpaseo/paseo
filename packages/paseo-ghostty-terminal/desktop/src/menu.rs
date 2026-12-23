@@ -8,11 +8,11 @@ use std::rc::{Rc, Weak};
 
 use gpui::{AnyElement, App, Modifiers, Window};
 use react_native_gpui::extensions::input::{
-    ContextMenuItem, ContextMenuTrigger, EditCommand, InputContext, InputSpec, Propagation,
+    ContextMenuItem, ContextMenuTrigger, InputContext, InputSpec, Propagation,
 };
 use react_native_gpui::extensions::{ComponentNode, ComponentRenderer};
 
-use crate::controller::Controller;
+use crate::controller::{Controller, MenuCommand};
 
 thread_local! {
     /// The mounted views' controllers, by node tag. Views and their menus live
@@ -33,26 +33,22 @@ fn view(tag: i32) -> Option<Rc<Controller>> {
     VIEWS.with_borrow(|views| views.get(&tag)?.upgrade())
 }
 
-/// What each command the menu offers is called.
-const ENTRIES: [(EditCommand, &str, &str); 3] = [
-    (EditCommand::Copy, "copy", "Copy"),
-    (EditCommand::Paste, "paste", "Paste"),
-    (EditCommand::SelectAll, "selectAll", "Select All"),
-];
-
-fn item((command, enabled): (EditCommand, bool)) -> Option<ContextMenuItem> {
-    let (_, id, label) = ENTRIES.into_iter().find(|entry| entry.0 == command)?;
-    let item = ContextMenuItem::new(id, label);
-    Some(if enabled { item } else { item.disabled() })
+/// The ID and label the menu shows a command with.
+fn entry(command: MenuCommand) -> (&'static str, &'static str) {
+    match command {
+        MenuCommand::Copy => ("copy", "Copy"),
+        MenuCommand::Paste => ("paste", "Paste"),
+        MenuCommand::SelectAll => ("selectAll", "Select All"),
+    }
 }
 
-/// Carries out the entry `id` on the view of node `tag`.
-pub fn choose(tag: i32, id: &str, cx: &mut App) {
-    let Some(view) = view(tag) else {
-        return;
-    };
-    if let Some((command, ..)) = ENTRIES.into_iter().find(|entry| entry.1 == id) {
-        view.run(command, cx);
+fn item((command, enabled): (MenuCommand, bool)) -> ContextMenuItem {
+    let (id, label) = entry(command);
+    let item = ContextMenuItem::new(id, label);
+    if enabled {
+        item
+    } else {
+        item.disabled()
     }
 }
 
@@ -85,8 +81,15 @@ impl ComponentRenderer for TerminalMenu {
         };
         if let Some(offered) = view(node.tag).and_then(|view| view.menu(modifiers)) {
             let tag = node.tag;
-            let items = offered.into_iter().filter_map(item).collect();
-            context.show_menu(items, trigger.position, move |id, cx| choose(tag, id, cx));
+            let items = offered.into_iter().map(item).collect();
+            context.show_menu(items, trigger.position, move |id, cx| {
+                let chosen = offered
+                    .into_iter()
+                    .find(|&(command, _)| entry(command).0 == id);
+                if let (Some(view), Some((command, _))) = (view(tag), chosen) {
+                    view.run(command.edit(), cx);
+                }
+            });
         }
         Propagation::Stop
     }

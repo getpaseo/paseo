@@ -229,6 +229,24 @@ fn any_motion_tracking_hears_the_pointer_without_a_button(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_position_replayed_without_a_button_does_not_release_it(cx: &mut TestAppContext) {
+    let mut terminal = mount(cx);
+    terminal.program("\x1b[?1002h\x1b[?1006h");
+    let (seen, position) = (at(&mut terminal, 0, 0), at(&mut terminal, 2, 0));
+    terminal.move_to(seen, None, plain());
+    terminal.down(position, MouseButton::Right, 1, plain());
+
+    // The renderer does this after a layout, to work out what is hovered.
+    terminal.move_to(seen, None, plain());
+    assert_eq!(terminal.writes(), ["\x1b[<2;3;1M"]);
+
+    // A pointer that has moved on without it has let go.
+    let further = at(&mut terminal, 4, 0);
+    terminal.move_to(further, None, plain());
+    assert_eq!(terminal.writes(), ["\x1b[<2;5;1m"]);
+}
+
+#[gpui::test]
 fn shift_takes_the_mouse_back_from_a_program_to_select(cx: &mut TestAppContext) {
     let mut terminal = mount(cx);
     terminal.program("hello world\x1b[?1002h\x1b[?1006h");
@@ -299,9 +317,9 @@ fn the_menu_offers_copy_with_a_selection_and_leaves_a_tracking_program_its_click
     terminal.program("text");
     let offered = |copy| {
         Some([
-            (EditCommand::Copy, copy),
-            (EditCommand::Paste, true),
-            (EditCommand::SelectAll, true),
+            (MenuCommand::Copy, copy),
+            (MenuCommand::Paste, true),
+            (MenuCommand::SelectAll, true),
         ])
     };
     assert_eq!(terminal.controller.menu(plain()), offered(false));
