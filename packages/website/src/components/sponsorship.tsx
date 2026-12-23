@@ -13,10 +13,10 @@ import {
   SPONSOR_CONTACT_EMAIL,
   SPONSOR_CONTACT_HREF,
   SPONSOR_TIERS,
-  openSpotCount,
+  SPONSORS,
   sponsorDomain,
   sponsorHref,
-  sponsorsInTier,
+  tierAvailability,
   type Sponsor,
   type SponsorSurface,
   type SponsorTier,
@@ -221,13 +221,13 @@ function TierCard({ tier }: { tier: SponsorTier }) {
   const { t } = useTranslation();
   const headingId = React.useId();
   const plan = SPONSOR_TIERS[tier];
-  const open = openSpotCount(tier);
+  const { openSpots, shouldInvite } = tierAvailability(SPONSORS, tier);
   const gold = tier === "gold";
   return (
     <article
       id={plan.anchor}
       aria-labelledby={headingId}
-      className={`relative flex scroll-mt-8 flex-col items-start px-6 pt-7 pb-6 md:px-[34px] md:pt-[34px] md:pb-[30px] ${gold ? "sponsor-gold-tier" : "bg-background"}`}
+      className={`relative row-span-5 grid scroll-mt-8 grid-cols-1 grid-rows-subgrid justify-items-start gap-y-0 px-6 pt-7 pb-6 md:px-[34px] md:pt-[34px] md:pb-[30px] ${gold ? "sponsor-gold-tier" : "bg-background"}`}
     >
       <div className="flex w-full items-center justify-between gap-3">
         <h3
@@ -254,7 +254,7 @@ function TierCard({ tier }: { tier: SponsorTier }) {
       <p className="mt-3.5 text-[14.5px] leading-[1.55] text-pretty text-muted-foreground">
         {t(`sponsor.${tier}.description`)}
       </p>
-      <ul className="mt-6 grid w-full gap-3 border-t border-hairline pt-6">
+      <ul className="mt-6 grid w-full content-start gap-3 border-t border-hairline pt-6">
         {TIER_PERKS[tier].map((perk) => (
           <li key={perk} className="flex gap-2.5 text-[14.5px] leading-normal text-prose-strong">
             <Check
@@ -265,14 +265,14 @@ function TierCard({ tier }: { tier: SponsorTier }) {
           </li>
         ))}
       </ul>
-      <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-3 pt-8">
-        {open > 0 ? (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 pt-8">
+        {shouldInvite ? (
           <>
             <a href={plan.checkoutUrl} className={PRIMARY_BUTTON_CLASS}>
               {t(`sponsor.${tier}.checkout`)}
             </a>
             <span className="text-[13px] text-muted-foreground">
-              {t("sponsor.company.spotsOpen", { open, count: plan.spots })}
+              {t("sponsor.company.spotsOpen", { open: openSpots, count: plan.spots })}
             </span>
           </>
         ) : (
@@ -471,29 +471,28 @@ function GoldCard({ sponsor }: { sponsor: Sponsor }) {
   );
 }
 
-/** The open spots take the columns the Gold sponsors leave, so the band keeps its shape. */
-const OPEN_GOLD_SPAN: Record<number, string> = {
-  1: "md:col-span-1",
-  2: "md:col-span-2",
-  3: "md:col-span-3",
-};
+/** The homepage's Gold band has one column per spot the tier sells. */
+const GOLD_BAND_STYLE = { "--gold-spots": SPONSOR_TIERS.gold.spots } as React.CSSProperties;
 
 /**
- * One card for every open Gold spot, inviting the next sponsor. With no Gold
- * sponsor yet it is the whole band, and reads as one row.
+ * One card for every open Gold spot, inviting the next sponsor. It takes the columns the
+ * sponsors leave, so the band keeps its shape. With no Gold sponsor yet it is the whole
+ * band, and reads as one row.
  */
 function GoldInvite({ open }: { open: number }) {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   const alone = open === SPONSOR_TIERS.gold.spots;
+  const span = React.useMemo(() => ({ "--open-spots": open }) as React.CSSProperties, [open]);
   return (
     <a
       href={localize(`/sponsor#${SPONSOR_TIERS.gold.anchor}`)}
-      className={`group flex flex-col items-start gap-6 rounded-xl border p-7 transition-colors ${
+      style={span}
+      className={`group flex flex-col items-start gap-6 rounded-xl border p-7 transition-colors md:col-span-(--open-spots) ${
         alone
           ? "sponsor-gold-card border-hairline hover:border-hairline-strong md:flex-row md:items-center md:justify-between md:gap-8"
           : "border-dashed border-gold-soft hover:border-gold-line"
-      } ${OPEN_GOLD_SPAN[open]} ${LINK_FOCUS_CLASS}`}
+      } ${LINK_FOCUS_CLASS}`}
     >
       <span>
         <span className="block font-display text-lg font-semibold tracking-[-0.015em] text-foreground">
@@ -519,8 +518,7 @@ function GoldInvite({ open }: { open: number }) {
 function GoldBand() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
-  const gold = sponsorsInTier("gold");
-  const open = openSpotCount("gold");
+  const { sponsors: gold, openSpots, shouldInvite } = tierAvailability(SPONSORS, "gold");
   return (
     <Section gap="strip">
       <div className="flex items-center justify-between gap-6">
@@ -530,20 +528,35 @@ function GoldBand() {
         </SectionTitle>
         <QuietLink href={localize("/sponsor")}>{t("sponsor.title")}</QuietLink>
       </div>
-      <div className="mt-7 grid gap-4 md:grid-cols-3">
+      <div
+        className="mt-7 grid gap-4 md:grid-cols-[repeat(var(--gold-spots),minmax(0,1fr))]"
+        style={GOLD_BAND_STYLE}
+      >
         {gold.map((sponsor) => (
           <GoldCard key={sponsor.url} sponsor={sponsor} />
         ))}
-        {open > 0 ? <GoldInvite open={open} /> : null}
+        {shouldInvite ? <GoldInvite open={openSpots} /> : null}
       </div>
     </Section>
+  );
+}
+
+/** The homepage strip and the footer bands link to the standard card while it has a spot. */
+function StandardInvite() {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
+  if (!tierAvailability(SPONSORS, "standard").shouldInvite) return null;
+  return (
+    <QuietLink href={localize(`/sponsor#${SPONSOR_TIERS.standard.anchor}`)}>
+      {t("sponsor.becomeSponsor")}
+    </QuietLink>
   );
 }
 
 /** The homepage's company sponsors: the Gold band, then the strip with a link for the next one. */
 export function SponsorShowcase() {
   const { t } = useTranslation();
-  const localize = useLocalizePath();
+  const { sponsors } = tierAvailability(SPONSORS, "standard");
   return (
     <>
       <GoldBand />
@@ -552,10 +565,10 @@ export function SponsorShowcase() {
           <SectionTitle className="text-sm text-muted-foreground">
             {t("sponsor.sponsors")}
           </SectionTitle>
-          <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.becomeSponsor")}</QuietLink>
+          <StandardInvite />
         </div>
         <ul className="mt-7 grid gap-x-10 gap-y-9 sm:grid-cols-2 lg:grid-cols-4">
-          {sponsorsInTier("standard").map((sponsor) => (
+          {sponsors.map((sponsor) => (
             <li key={sponsor.url}>
               <SponsorLink
                 sponsor={sponsor}
@@ -578,23 +591,26 @@ export function SponsorShowcase() {
   );
 }
 
+const FOOTER_LABEL_CLASS =
+  "flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-extra-muted-foreground";
+
+type BandSurface = Extract<SponsorSurface, "docs-footer" | "footer" | "sponsor-page">;
+
+/** Docs show Gold in their own rail, so their band lists the standard tier only. */
+const BAND_TIERS: Record<BandSurface, ReadonlyArray<SponsorTier>> = {
+  "docs-footer": ["standard"],
+  footer: ["gold", "standard"],
+  "sponsor-page": ["gold", "standard"],
+};
+
 /** The band above a page's footer: each sponsor's logo and description, four to a row. */
-export function SponsorsSection({
-  surface,
-  sponsors,
-}: {
-  surface: SponsorSurface;
-  sponsors: ReadonlyArray<Sponsor>;
-}) {
+export function SponsorsSection({ surface }: { surface: BandSurface }) {
   const { t } = useTranslation();
-  const localize = useLocalizePath();
+  const sponsors = BAND_TIERS[surface].flatMap((tier) => tierAvailability(SPONSORS, tier).sponsors);
   return (
     <section aria-labelledby="sponsors-heading" className="space-y-5 py-8">
       <div className="flex items-center justify-between gap-4">
-        <h2
-          id="sponsors-heading"
-          className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-extra-muted-foreground"
-        >
+        <h2 id="sponsors-heading" className={FOOTER_LABEL_CLASS}>
           <Heart
             aria-hidden="true"
             className="size-3 fill-rose-400/85 text-rose-400/85"
@@ -602,11 +618,7 @@ export function SponsorsSection({
           />
           {t("sponsor.sponsors")}
         </h2>
-        {openSpotCount("standard") > 0 ? (
-          <QuietLink href={localize(`/sponsor#${SPONSOR_TIERS.standard.anchor}`)}>
-            {t("sponsor.becomeSponsor")}
-          </QuietLink>
-        ) : null}
+        <StandardInvite />
       </div>
       <ul className="grid grid-cols-2 items-start gap-x-6 gap-y-[26px] md:grid-cols-4">
         {sponsors.map((sponsor) => (
@@ -638,16 +650,20 @@ export function GoldSponsorsRail({ surface }: { surface: SponsorSurface }) {
   const localize = useLocalizePath();
   const labelId = React.useId();
   const plan = SPONSOR_TIERS.gold;
-  const gold = sponsorsInTier("gold");
-  const open = openSpotCount("gold");
+  const { sponsors: gold, openSpots, shouldInvite } = tierAvailability(SPONSORS, "gold");
+  // In the docs footer the label sits above the standard one and takes its style.
+  const inFooter = surface === "docs-footer";
   const sponsorPage = localize(`/sponsor#${plan.anchor}`);
   return (
     <div role="group" aria-labelledby={labelId}>
       <div
         id={labelId}
-        className="mb-3.5 flex items-center gap-2 text-xs font-medium text-muted-foreground"
+        className={`mb-3.5 ${inFooter ? FOOTER_LABEL_CLASS : "flex items-center gap-2 text-xs font-medium text-muted-foreground"}`}
       >
-        <GoldMark />
+        {/* The footer's box matches the heart's, so both labels start on one line. */}
+        <span className={inFooter ? "grid size-3 place-items-center" : "contents"}>
+          <GoldMark />
+        </span>
         {t("sponsor.gold.heading")}
       </div>
       {gold.length > 0 ? (
@@ -673,7 +689,7 @@ export function GoldSponsorsRail({ surface }: { surface: SponsorSurface }) {
           className={`group block rounded-lg border border-dashed border-gold-soft p-3 transition-colors hover:border-gold-line ${LINK_FOCUS_CLASS}`}
         >
           <span className="block font-mono text-[10.5px] text-gold">
-            {t("sponsor.company.spotsOpen", { open, count: plan.spots })}
+            {t("sponsor.company.spotsOpen", { open: openSpots, count: plan.spots })}
           </span>
           <span className="mt-1.5 block text-[11.5px] leading-[1.45] text-pretty text-muted-foreground">
             {t("sponsor.gold.railInvite")}
@@ -687,7 +703,7 @@ export function GoldSponsorsRail({ surface }: { surface: SponsorSurface }) {
           </span>
         </a>
       )}
-      {gold.length > 0 && open > 0 ? (
+      {gold.length > 0 && shouldInvite ? (
         <QuietLink href={sponsorPage} className="mt-4">
           {t("sponsor.gold.checkout")}
         </QuietLink>

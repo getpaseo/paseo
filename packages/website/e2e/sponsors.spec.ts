@@ -2,9 +2,8 @@ import {
   SPONSORS,
   SPONSOR_CONTACT_HREF,
   SPONSOR_TIERS,
-  openSpotCount,
   sponsorHref,
-  sponsorsInTier,
+  tierAvailability,
   type Sponsor,
   type SponsorSurface,
   type SponsorTier,
@@ -13,8 +12,8 @@ import contributors from "./contributors.fixture.json" with { type: "json" };
 import { expect, test, type Locator, type Page } from "./fixtures";
 
 const CONTRIBUTORS_URL = "https://github.com/getpaseo/paseo/graphs/contributors";
-const GOLD = sponsorsInTier("gold");
-const STANDARD = sponsorsInTier("standard");
+const GOLD = tierAvailability(SPONSORS, "gold").sponsors;
+const STANDARD = tierAvailability(SPONSORS, "standard").sponsors;
 const TIERS: ReadonlyArray<SponsorTier> = ["standard", "gold"];
 const CHECKOUT_LABEL: Record<SponsorTier, string> = {
   standard: "Become a sponsor",
@@ -36,9 +35,13 @@ function tierCard(page: Page, tier: SponsorTier): Locator {
 /** What a tier's card offers: checkout while it has spots, an email link once it is sold out. */
 function cardOffer(tier: SponsorTier) {
   const { spots, checkoutUrl } = SPONSOR_TIERS[tier];
-  const open = openSpotCount(tier);
-  return open > 0
-    ? { action: CHECKOUT_LABEL[tier], href: checkoutUrl, note: `${open} of ${spots} spots open` }
+  const { openSpots, shouldInvite } = tierAvailability(SPONSORS, tier);
+  return shouldInvite
+    ? {
+        action: CHECKOUT_LABEL[tier],
+        href: checkoutUrl,
+        note: `${openSpots} of ${spots} spots open`,
+      }
     : {
         action: "All spots filled",
         href: SPONSOR_CONTACT_HREF,
@@ -69,10 +72,19 @@ async function expectNoSponsorLinks(block: Locator, sponsors: ReadonlyArray<Spon
 /** A block links to a tier's card while the tier has spots, and drops the link once sold out. */
 async function expectInvitation(block: Locator, tier: SponsorTier) {
   const links = block.getByRole("link", { name: CHECKOUT_LABEL[tier] });
-  const invites = openSpotCount(tier) > 0 ? [`/sponsor#${SPONSOR_TIERS[tier].anchor}`] : [];
+  const { shouldInvite } = tierAvailability(SPONSORS, tier);
+  const invites = shouldInvite ? [`/sponsor#${SPONSOR_TIERS[tier].anchor}`] : [];
   await expect
     .poll(() => links.evaluateAll((found) => found.map((link) => link.getAttribute("href"))))
     .toEqual(invites);
+}
+
+/** Makes one block far taller than any viewport, so a scroll test does not depend on page copy. */
+async function stretch(block: Locator) {
+  await block.evaluate((element) => {
+    element.style.display = "block";
+    element.style.minHeight = "3000px";
+  });
 }
 
 async function expectGoldRail(rail: Locator, surface: SponsorSurface) {
@@ -92,11 +104,7 @@ test("the homepage shows the Gold band above the standard sponsors", async ({ pa
   const standard = sponsorsBand(page);
   await expectSponsorLinks(standard, STANDARD, "home");
   await expectNoSponsorLinks(standard, GOLD);
-  // The strip keeps its link when the tier is sold out: the card it opens offers email instead.
-  await expect(standard.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
-    "href",
-    "/sponsor#spot",
-  );
+  await expectInvitation(standard, "standard");
 
   await expect(page.getByRole("main")).toMatchAriaSnapshot(`
     - region "Gold sponsors"
@@ -125,7 +133,8 @@ test("the docs sponsors sit in one row", async ({ page }) => {
   const tops = await logos.evaluateAll((images) =>
     images.map((image) => Math.round(image.getBoundingClientRect().top)),
   );
-  expect(new Set(tops).size).toBe(1);
+  // Four to a row: a fifth sponsor starts the second one.
+  expect(new Set(tops.slice(0, 4)).size).toBe(1);
 });
 
 test("the docs right rail holds the page outline and the Gold sponsors", async ({ page }) => {
@@ -141,6 +150,7 @@ test("the docs right rail holds the page outline and the Gold sponsors", async (
   await expect(rail).toBeInViewport({ ratio: 1 });
 
   // A long outline scrolls inside itself, so the Gold sponsors stay on screen.
+  await stretch(outline.getByRole("link").first());
   const lastHeading = outline.getByRole("link").last();
   await expect(lastHeading).not.toBeInViewport();
   await lastHeading.scrollIntoViewIfNeeded();
@@ -194,7 +204,8 @@ test("the changelog keeps the Gold sponsors beside the releases", async ({ page 
   await expectGoldRail(rail, "changelog-rail");
   await expect(rail).toBeInViewport({ ratio: 1 });
 
-  await page.getByRole("article").nth(2).scrollIntoViewIfNeeded();
+  await stretch(page.getByRole("article").first());
+  await page.evaluate(() => window.scrollTo(0, 2000));
   await expect(page.getByRole("heading", { name: "Changelog", level: 1 })).not.toBeInViewport();
   await expect(rail).toBeInViewport({ ratio: 1 });
 });

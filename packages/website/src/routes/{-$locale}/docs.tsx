@@ -3,7 +3,6 @@ import { useState } from "react";
 import { DocsOutline } from "~/components/docs-outline";
 import { DocsMobileHeader, DocsSidebar } from "~/components/docs-sidebar";
 import { GoldSponsorsRail, SponsorsSection } from "~/components/sponsorship";
-import { sponsorsInTier } from "~/data/sponsors";
 import { getDoc } from "~/docs";
 import { splitLocalePath, useLocale } from "~/i18n";
 import "~/styles.css";
@@ -35,7 +34,7 @@ function DocsLayout() {
             <div className="pt-8 xl:hidden">
               <GoldSponsorsRail surface="docs-footer" />
             </div>
-            <SponsorsSection surface="docs-footer" sponsors={sponsorsInTier("standard")} />
+            <SponsorsSection surface="docs-footer" />
           </div>
         </main>
 

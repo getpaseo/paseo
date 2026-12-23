@@ -36,7 +36,6 @@ export interface Sponsor {
 }
 
 export interface SponsorTierPlan {
-  tier: SponsorTier;
   /** How many sponsors the tier sells to at once. */
   spots: number;
   /** Monthly price, as shown. */
@@ -49,14 +48,12 @@ export interface SponsorTierPlan {
 
 export const SPONSOR_TIERS: Readonly<Record<SponsorTier, SponsorTierPlan>> = {
   gold: {
-    tier: "gold",
     spots: 3,
     price: "$2,000",
     checkoutUrl: "https://buy.stripe.com/fZu9AV2Zh3vx3ZWbra2sM01",
     anchor: "gold",
   },
   standard: {
-    tier: "standard",
     spots: 8,
     price: "$500",
     checkoutUrl: "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00",
@@ -108,12 +105,21 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
   },
 ];
 
-export function sponsorsInTier(tier: SponsorTier): ReadonlyArray<Sponsor> {
-  return SPONSORS.filter((sponsor) => sponsor.tier === tier);
+export interface TierAvailability {
+  sponsors: ReadonlyArray<Sponsor>;
+  openSpots: number;
+  /** Whether the site asks for the next sponsor in this tier. */
+  shouldInvite: boolean;
 }
 
-export function openSpotCount(tier: SponsorTier): number {
-  return Math.max(0, SPONSOR_TIERS[tier].spots - sponsorsInTier(tier).length);
+/** Who holds a tier in a sponsor list, and whether it has a spot left to sell. */
+export function tierAvailability(
+  inventory: ReadonlyArray<Sponsor>,
+  tier: SponsorTier,
+): TierAvailability {
+  const sponsors = inventory.filter((sponsor) => sponsor.tier === tier);
+  const openSpots = Math.max(0, SPONSOR_TIERS[tier].spots - sponsors.length);
+  return { sponsors, openSpots, shouldInvite: openSpots > 0 };
 }
 
 /** Where on the website a sponsor link is shown. Becomes the link's `utm_content`. */

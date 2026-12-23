@@ -1,7 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { PAGE_CONTAINER_CLASS, PAGE_INSET_CLASS, PAGE_RAIL_CLASS } from "~/components/page-frame";
 import { SponsorsSection } from "~/components/sponsorship";
-import { SPONSORS } from "~/data/sponsors";
 import { getAlternativePages } from "~/data/alternative-pages";
 import { appStoreUrl, playStoreUrl, webAppUrl } from "~/downloads";
 import { useLocale, useLocalizePath } from "~/i18n";
@@ -129,7 +128,7 @@ export function SiteFooter({
         {sponsors ? (
           <div className="border-b border-hairline">
             <div className={`${PAGE_RAIL_CLASS} ${PAGE_INSET_CLASS}`}>
-              <SponsorsSection surface={sponsors} sponsors={SPONSORS} />
+              <SponsorsSection surface={sponsors} />
             </div>
           </div>
         ) : null}
@@ -140,7 +139,7 @@ export function SiteFooter({
 
   return (
     <footer className={`${NON_DEFAULT_WIDTH_CLASSES[width]} mx-auto mt-12 md:mt-16`}>
-      {sponsors ? <SponsorsSection surface={sponsors} sponsors={SPONSORS} /> : null}
+      {sponsors ? <SponsorsSection surface={sponsors} /> : null}
       <div className="border-t border-hairline pt-8 pb-4">{columns}</div>
     </footer>
   );
