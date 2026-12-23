@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
+import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
 import { openSettings, gotoAppShell } from "./app";
 import {
   openSettingsHost,
@@ -27,40 +28,40 @@ export async function prepareLocalPairingHost(
   daemon: IsolatedHostDaemon | OutdatedDaemon,
   additionalHosts: PairingHostInput[] = [],
 ): Promise<void> {
-  await page.addInitScript((localServerId) => {
-    (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
-      platform: "darwin",
-      invoke: async (command: string) => {
-        if (command === "desktop_daemon_status") {
-          return {
-            serverId: localServerId,
-            status: "running",
-            listen: null,
-            hostname: null,
-            pid: null,
-            home: "",
-            version: null,
-            desktopManaged: true,
-            error: null,
-          };
-        }
-        if (command === "get_desktop_settings") {
-          return {
-            releaseChannel: "stable",
-            daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
-          };
-        }
-        return null;
-      },
-      getPendingOpenProject: async () => null,
-      events: { on: async () => () => undefined },
-      opener: {
-        openUrl: async (url: string) => {
-          localStorage.setItem("@paseo:e2e-opened-url", url);
+  await page.addInitScript(
+    ({ localServerId, desktopSettings }) => {
+      (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
+        platform: "darwin",
+        invoke: async (command: string) => {
+          if (command === "desktop_daemon_status") {
+            return {
+              serverId: localServerId,
+              status: "running",
+              listen: null,
+              hostname: null,
+              pid: null,
+              home: "",
+              version: null,
+              desktopManaged: true,
+              error: null,
+            };
+          }
+          if (command === "get_desktop_settings") {
+            return desktopSettings;
+          }
+          return null;
         },
-      },
-    };
-  }, daemon.serverId);
+        getPendingOpenProject: async () => null,
+        events: { on: async () => () => undefined },
+        opener: {
+          openUrl: async (url: string) => {
+            localStorage.setItem("@paseo:e2e-opened-url", url);
+          },
+        },
+      };
+    },
+    { localServerId: daemon.serverId, desktopSettings: DAEMONLESS_DESKTOP_SETTINGS },
+  );
 
   await preparePairingHost(page, daemon, additionalHosts);
 }

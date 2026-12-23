@@ -39,9 +39,11 @@ export type InstallMethod = (typeof INSTALL_METHODS)[number];
 export const DOWNLOAD_URL = "https://paseo.sh/download";
 export const DOCKER_GUIDE_URL = "https://paseo.sh/docs/server/docker";
 
+// A shell reads the angle brackets as redirections, so pasting this without filling in a password
+// starts nothing. A plain example value would publish a daemon anyone could sign in to.
 const DOCKER_COMMAND = `docker run -d --name paseo \\
   -p 6767:6767 \\
-  -e PASEO_PASSWORD=change-me \\
+  -e PASEO_PASSWORD=<your-password> \\
   -v "$PWD/paseo-home:/home/paseo" \\
   -v "$PWD:/workspace" \\
   ghcr.io/getpaseo/paseo:latest`;

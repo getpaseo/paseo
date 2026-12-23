@@ -8,7 +8,7 @@ import { DockerIcon } from "@/components/icons/docker-icon";
 import { NpmIcon } from "@/components/icons/npm-icon";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
-import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { isNative } from "@/constants/platform";
 import { getAddHostCapabilities } from "@/hosts/add-host";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -21,23 +21,29 @@ import {
   type InstallStep,
 } from "./model";
 
+function MonitorIcon({ color, size }: { color: string; size: number }) {
+  return <Monitor color={color} size={size} />;
+}
+
+const METHOD_ICONS = { npm: NpmIcon, docker: DockerIcon, desktop: MonitorIcon };
+
 /** How to get Paseo running on a computer: one tab per way to install it. */
 export function InstallGuide() {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<InstallMethod>("npm");
-  const options = useMemo<SegmentedControlOption<InstallMethod>[]>(
-    () => [
-      { value: "npm", label: "npm", icon: NpmIcon, testID: "welcome-install-npm" },
-      { value: "docker", label: "Docker", icon: DockerIcon, testID: "welcome-install-docker" },
-      {
-        value: "desktop",
-        label: t("onboarding.install.desktop.label"),
-        icon: MonitorIcon,
-        testID: "welcome-install-desktop",
-      },
-    ],
-    [t],
-  );
+  const options = useMemo(() => {
+    const labels: Record<InstallMethod, string> = {
+      npm: "npm",
+      docker: "Docker",
+      desktop: t("onboarding.install.desktop.label"),
+    };
+    return INSTALL_METHODS.map((method) => ({
+      value: method,
+      label: labels[method],
+      icon: METHOD_ICONS[method],
+      testID: `welcome-install-${method}`,
+    }));
+  }, [t]);
   return (
     <View style={styles.guide}>
       <SegmentedControl
@@ -54,10 +60,6 @@ export function InstallGuide() {
       </View>
     </View>
   );
-}
-
-function MonitorIcon({ color, size }: { color: string; size: number }) {
-  return <Monitor color={color} size={size} />;
 }
 
 /**
