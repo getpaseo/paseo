@@ -37,7 +37,9 @@ development libraries, and Vulkan. The tested Linux x86_64 host already had
 most build tools; it additionally needed `libxkbcommon-x11-dev`. Microphone capture links ALSA, so
 install `libasound2-dev` (Debian, Ubuntu) or `alsa-lib-devel` (Fedora). A clean-machine
 prerequisite check is still needed. The first native build downloads dependencies
-and builds Rust/C++; allow several minutes and several GB of disk.
+and builds Rust/C++; allow several minutes and several GB of disk. It also fetches
+`libghostty-vt` for the [terminal host](../../paseo-ghostty-terminal/README.md), which
+needs libclang.
 
 `dev:gpui` bundles the app, autolinks native modules, builds, and opens the window.
 Restart after editing. It uses an offline production JavaScript bundle (`paseo.bundle`)
@@ -199,7 +201,7 @@ The following are not feature-parity claims:
 | Voice/camera/push/power inhibition | Unavailable. Requests either report the missing capability or use the app's existing unavailable-capability implementation.                                   |
 | Image conversion/image clipboard   | Unavailable. The picker accepts PNG/JPEG without conversion.                                                                                                  |
 | Mermaid/HTML/document previews     | Mermaid and HTML show source. Document previews report unavailable. No embedded browser backend.                                                              |
-| Terminals                          | The mobile view expects an Expo `PaseoTerminal` component. No GPUI implementation yet.                                                                        |
+| Terminals                          | No GPUI terminal yet. GPUI falls through to the mobile view, which expects an Expo `PaseoTerminal` component.                                                 |
 | Diffs                              | `surface.gpui.tsx` lays diff lines out with React Native views and text. No inline review, drag selection, or scroll-to-file yet.                             |
 | Plugins                            | The existing loader evaluates JS and injects host React/RN. No end-to-end plugin verification on GPUI yet.                                                    |
 | Other platforms                    | Linux x86_64 and macOS arm64 have been exercised. Windows remains unverified.                                                                                 |
@@ -213,12 +215,15 @@ does not establish memory usage or a size advantage over another renderer.
 
 Each experiment should preserve the real app and demonstrate a user workflow.
 
-1. **Native terminal.** Implement a GPUI component for the existing
-   [`PaseoTerminalView`](../modules/paseo-terminal/index.tsx) frame contract.
-   Keep the JS headless xterm emulator, transport, and frame generation initially.
+1. **Native terminal.** Add `terminal-emulator.gpui.tsx` beside
+   [`terminal-emulator.tsx`](../src/components/terminal-emulator.tsx), implementing
+   the raw byte-stream contract in
+   [`terminal-emulator-contract.ts`](../src/components/terminal-emulator-contract.ts)
+   with native `libghostty-vt` as the emulator. Do not port the mobile
+   `PaseoTerminalView`: its cell frames come from a headless xterm running in JS.
    Verify resize/replay, keyboard/IME/paste, scrollback/selection, and the existing
    Unicode corpus. [Terminal rendering](../../../docs/terminal-rendering.md)
-   explains why shaping must preserve xterm's cell columns.
+   describes the behavior to match.
 2. **Diff surface.** Keep `src/git/diff-document`'s model and review actions;
    add GPUI text measurement and painting instead of the Skia surface. Test
    unified/split views, wrapping, scrolling, selection, and inline reviews on
@@ -351,6 +356,18 @@ the same way and set `PASEO_GPUI_TEST_SCENE=pane-surface` for `pane-surface.nati
 not report a node's cursor, so also launch the binary with `RUST_LOG=react_native_gpui::style=debug`, redirect
 its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
 resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
+
+For the terminal painter, bundle `terminal-regression.fixture.js` the same way and set
+`PASEO_GPUI_TEST_SCENE=terminal` for `terminal.native.test.ts`. It checks the pixels of colors,
+attributes, box drawing, wide characters, every cursor shape and a theme change, then drags a selection,
+copies it from the context menu and right-clicks a program that tracks the mouse. It writes
+screenshots to `.artifacts/gpui/terminal/`. It clicks to move focus, so it needs a driver that
+reaches an active window. No daemon is needed.
+
+For tab drag and drop, run the full app against an isolated daemon with a disposable workspace listed
+first in the sidebar, then set `PASEO_GPUI_TEST_SCENE=tab-drag` for `tab-drag.native.test.ts`. It
+rearranges tabs and expects a single pane to start with. Run it after upgrading the renderer: it checks
+that a drop still arrives before the dragged tab's drag end. CI does not run it.
 
 On macOS, test WebSocket cleanup against a compiled native executable:
 

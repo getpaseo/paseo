@@ -14,7 +14,7 @@ import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import {
   createProviderSnapshotManagerStub,
-  createTestProjectConfigResources,
+  createTestServerResources,
 } from "./test-utils/session-stubs.js";
 import {
   asUint8Array,
@@ -79,6 +79,13 @@ const sessionMock = vi.hoisted(() => {
     setPermissions = (permissions: string[]) => {
       this.args.permissions = permissions;
     };
+    setScope = (scope: unknown) => {
+      this.args.scope = scope;
+    };
+    getScope = () => this.args.scope;
+    applyScope = vi.fn(async (scope: unknown) => {
+      this.args.scope = scope;
+    });
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;
@@ -294,7 +301,7 @@ function createServer(options?: {
     {
       allowedOrigins: new Set(),
       startPaused: options?.startPaused,
-      ...createTestProjectConfigResources(),
+      ...createTestServerResources(),
     },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
@@ -1243,6 +1250,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
     expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
     expect(serverInfo.features?.agentMessageQueue).toBe(true);
+    expect(serverInfo.features?.providerInstances).toBe(true);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
     expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     await server.close();

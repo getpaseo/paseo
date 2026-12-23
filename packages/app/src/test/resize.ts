@@ -6,22 +6,37 @@ export async function nextFrames(count = 2): Promise<void> {
 }
 
 /**
+ * Waits for the layout already pending inside `element` to reach its `onLayout` handlers. Run it
+ * inside `act` so the updates those handlers make are flushed when it returns. `isExpected` skips
+ * deliveries that came before the one to wait for.
+ */
+export async function layoutDelivery(
+  element: Element,
+  isExpected: (entry: ResizeObserverEntry) => boolean = () => true,
+): Promise<void> {
+  // Observers are notified in the order they were created, so react-native-web's runs before this
+  // new one, and the timeout it measures in is queued ahead of ours.
+  await new Promise<void>((resolve) => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (!isExpected(entry)) return;
+      observer.disconnect();
+      setTimeout(resolve, 0);
+    });
+    observer.observe(element);
+  });
+}
+
+/**
  * Resizes `element` and waits until the browser has delivered that size to resize observers, so
  * the `onLayout` of everything inside it has run.
  */
 export async function resizeTo(element: HTMLElement, width: number): Promise<void> {
-  const delivered = new Promise<void>((resolve) => {
-    const observer = new ResizeObserver(([entry]) => {
-      if (Math.round(entry.borderBoxSize[0].inlineSize) !== width) return;
-      observer.disconnect();
-      resolve();
-    });
-    observer.observe(element);
-  });
+  const delivered = layoutDelivery(
+    element,
+    (entry) => Math.round(entry.borderBoxSize[0].inlineSize) === width,
+  );
   element.style.width = `${width}px`;
   await delivered;
-  // react-native-web measures in a timeout after its observer fires.
-  await new Promise((resolve) => setTimeout(resolve, 0));
   await nextFrames();
 }
 

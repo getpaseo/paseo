@@ -33,6 +33,7 @@ import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { TerminalSession } from "../../../terminal/terminal.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import { createTestEnsureAgentInitialized } from "../test-utils/agent-loading.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
@@ -75,6 +76,8 @@ function createAgent(id: string, overrides: Partial<IdleManagedAgent> = {}): Idl
     activeForegroundTurnId: null,
     activeTurnId: null,
     activeTurnStartedAt: null,
+    turnCallers: new Map(),
+    permissionCallers: new Map(),
     pendingTurnClaim: null,
     currentModeId: "default",
     availableModes: [{ id: "default", label: "Default" }],
@@ -389,14 +392,21 @@ function createConformanceDeps(options?: {
     },
     reloadStalePluginSession: async () => undefined,
     getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
     getAgentBackgroundWorkSummary: () => undefined,
-    assertSettingsMutationAllowedDuringSwitch: () => {},
+    ensureAgentInitialized: createTestEnsureAgentInitialized((agentId) => agents.get(agentId)),
+    effectiveOptionsFor: (_provider, own) => own ?? {},
+    resolveCapabilitiesFor: () => null,
     createAgent: async () => targetAgent,
-    setAgentMode: async () => null,
+    applyAgentConfig: async () => null,
     updateAgentMetadata: async () => {},
+    getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
     cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
+    stopPendingResume: async () => {},
+    supersedePendingResume: () => false,
+    hasPendingActivity: () => false,
     respondToPermission: async () => {},
     listDraftControls: async () => ({ controls: [], options: {} }),
     listProviderSubagentActivity: async () => [],
@@ -414,14 +424,21 @@ function createConformanceDeps(options?: {
     | "streamAgent"
     | "reloadStalePluginSession"
     | "getAgentWaitingOn"
+    | "getAgentLocalWaitingOn"
     | "getAgentBackgroundWorkSummary"
-    | "assertSettingsMutationAllowedDuringSwitch"
+    | "ensureAgentInitialized"
+    | "effectiveOptionsFor"
+    | "resolveCapabilitiesFor"
     | "createAgent"
-    | "setAgentMode"
+    | "applyAgentConfig"
     | "updateAgentMetadata"
+    | "getActiveCaller"
     | "archiveAgentForClient"
     | "cancelAgentRun"
     | "closeAgent"
+    | "stopPendingResume"
+    | "supersedePendingResume"
+    | "hasPendingActivity"
     | "respondToPermission"
     | "listDraftControls"
     | "listProviderSubagentActivity"
@@ -457,6 +474,7 @@ function createConformanceDeps(options?: {
     },
   ];
   const providerSnapshotManager = {
+    listRegisteredProviderIds: () => providerEntries.map((entry) => entry.provider),
     listProviders: async () => providerEntries,
     getProvider: async ({ provider }) =>
       providerEntries.find((entry) => entry.provider === provider) ?? providerEntries[0],
@@ -467,7 +485,11 @@ function createConformanceDeps(options?: {
     }),
   } satisfies Pick<
     ProviderSnapshotManager,
-    "listProviders" | "getProvider" | "listModels" | "resolveCreateConfig"
+    | "listRegisteredProviderIds"
+    | "listProviders"
+    | "getProvider"
+    | "listModels"
+    | "resolveCreateConfig"
   > as unknown as ProviderSnapshotManager;
 
   const workspaceRegistry = {
@@ -775,7 +797,7 @@ const WORKSPACE_BROWSER_TOOL_NAMES = Object.entries(BUILTIN_TOOL_METADATA)
 
 function assertOutputSchemaConforms(
   name: string,
-  tool: PaseoToolDefinition,
+  tool: Pick<PaseoToolDefinition, "outputSchema">,
   payload: unknown,
 ): void {
   expect(tool.outputSchema, `${name} missing outputSchema`).toBeDefined();
@@ -973,6 +995,103 @@ describe("Paseo built-in tool output schema conformance", () => {
     };
     expect(shotZod.safeParse(mixedBranch).success).toBe(false);
     expect(shotValidate(mixedBranch).valid).toBe(false);
+  });
+
+  test("browser_screenshot inlineImageOutput conforms under Zod and AJV without leaking dataBase64", async () => {
+    const okCatalog = createPaseoToolCatalog(createConformanceDeps());
+    const okTool = okCatalog.getTool("browser_screenshot")!;
+    expect(okTool.inlineImageOutput).toBeDefined();
+
+    const okRaw = await okCatalog.executeTool("browser_screenshot", TOOL_INPUTS.browser_screenshot);
+    const okRawSnapshot = structuredClone(okRaw);
+    expect(okRaw.structuredContent).not.toHaveProperty("image");
+
+    const okProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: okRaw.content,
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(okRaw).toEqual(okRawSnapshot);
+    expect(okProjected).toMatchObject({
+      ok: true,
+      result: { command: "screenshot", browserId: BROWSER_ID, mimeType: "image/png" },
+      image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    });
+    expect(JSON.stringify((okProjected as { result: unknown }).result)).not.toContain("dataBase64");
+
+    assertOutputSchemaConforms(
+      "browser_screenshot.inlineImageOutput(ok)",
+      okTool.inlineImageOutput!,
+      okProjected,
+    );
+
+    const inlineValidate = conformanceAjv.getValidator(
+      serializePaseoToolOutputSchema(okTool.inlineImageOutput!) as Parameters<
+        AjvJsonSchemaValidator["getValidator"]
+      >[0],
+    );
+    const leakedResultBase64 = {
+      ...(okProjected as Record<string, unknown>),
+      result: {
+        ...(okProjected as { result: Record<string, unknown> }).result,
+        dataBase64: "iVBORw0KGgo=",
+      },
+    };
+    expect(
+      toPaseoToolOutputZodSchema(okTool.inlineImageOutput!.outputSchema).safeParse(
+        leakedResultBase64,
+      ).success,
+    ).toBe(false);
+    expect(inlineValidate(leakedResultBase64).valid).toBe(false);
+
+    const noImageProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: [{ type: "text", text: "metadata only" }],
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(noImageProjected).toEqual(okRawSnapshot.structuredContent);
+    expect(noImageProjected).not.toHaveProperty("image");
+
+    const nonPngProjected = okTool.inlineImageOutput!.projectStructuredContent({
+      content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/jpeg" }],
+      structuredContent: okRaw.structuredContent,
+    });
+    expect(nonPngProjected).toEqual(okRawSnapshot.structuredContent);
+    expect(nonPngProjected).not.toHaveProperty("image");
+
+    const errorCatalog = createPaseoToolCatalog(
+      createConformanceDeps({
+        browser: {
+          hostError: {
+            code: "browser_timeout",
+            message: "Timed out waiting for browser host.",
+            retryable: true,
+          },
+          dialogs: SAMPLE_DIALOGS,
+        },
+      }),
+    );
+    const errorTool = errorCatalog.getTool("browser_screenshot")!;
+    const errorRaw = await errorCatalog.executeTool(
+      "browser_screenshot",
+      TOOL_INPUTS.browser_screenshot,
+    );
+    const errorRawSnapshot = structuredClone(errorRaw);
+    const errorProjected = errorTool.inlineImageOutput!.projectStructuredContent({
+      content: errorRaw.content,
+      structuredContent: errorRaw.structuredContent,
+    });
+    expect(errorRaw).toEqual(errorRawSnapshot);
+    expect(errorProjected).toEqual(errorRawSnapshot.structuredContent);
+    assertOutputSchemaConforms(
+      "browser_screenshot.inlineImageOutput(error)",
+      errorTool.inlineImageOutput!,
+      errorProjected,
+    );
+
+    const errorWithImage = {
+      ...(errorProjected as Record<string, unknown>),
+      image: { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    };
+    expect(inlineValidate(errorWithImage).valid).toBe(false);
   });
 
   test("list_providers explicitly declares status and error in its serialized outputSchema", async () => {

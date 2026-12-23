@@ -32,9 +32,9 @@ import {
   SLOW_TUNNEL_LABEL,
   startAppSignIn,
   stopTunnel,
-  stripMcpServerFeature,
   tunnelProviderOption,
 } from "../support/helpers/mcp-server";
+import { stripServerFeature } from "../support/helpers/server-features";
 import { openSettingsHost, seedSavedSettingsHosts } from "../support/helpers/settings";
 
 test.describe("MCP Server settings", () => {
@@ -357,7 +357,10 @@ test.describe("MCP Server settings", () => {
   });
 
   test("hides MCP Server for a host without the feature", async ({ page, outdatedDaemon }) => {
-    await stripMcpServerFeature(page, outdatedDaemon.endpoint);
+    await stripServerFeature(page, {
+      port: outdatedDaemon.endpoint.split(":")[1],
+      feature: "mcpServer",
+    });
     await seedSavedSettingsHosts(page, [outdatedDaemon]);
     await page.reload();
     await openSettings(page);

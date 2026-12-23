@@ -44,6 +44,11 @@ starts every configured, enabled plugin, while disabling tears them down without
 daemon unless an enabled plugin is marked `required: true`. Plugin source entries remain
 lifecycle-owned and do not reload from manual config edits.
 
+At daemon startup and on global enable, plugins start concurrently and publish in a fixed order:
+built-ins in their listed order, then configured plugins in `config.json` order. A duplicate
+provider, usage source, tunnel provider or authentication source ID goes to the plugin published
+first, so do not rely on another plugin's contributions existing while yours initializes.
+
 Setting `required: true` on an enabled plugin makes it a hard dependency of the daemon. During
 startup, `scheduleService.recover()` runs before plugins so downtime recovery keeps its cutoff,
 `pluginRuntime.start()` starts plugins before `scheduleService.start()`, `restartRecovery`, and
@@ -110,8 +115,13 @@ The author contract is in [runtime translations](../public-docs/reference/plugin
 
 Built-in plugins ship from `plugins/<id>/`, with `paseo-plugin.json`, `index.server.ts`,
 `server/`, and optional client entry and icon. Add the plugin ID to `builtinPlugins` in
-`packages/server/src/server/plugins/builtin/index.ts`; the workspace, build copy, and CI
+`packages/server/src/server/plugins/builtin/index.ts`; the workspace, build, and CI
 checks cover that registry. Unlisted directories do not load.
+
+The server build compiles each listed built-in into `paseo-plugin.bundles.json` beside its
+manifest, and a daemon that finds the file runs it without starting the compiler. A source
+checkout has no such file, so it compiles at startup. An invalid bundle file fails that built-in
+instead of falling back to the source.
 
 The `worktree-include` built-in copies gitignored files selected by
 [`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)
@@ -384,6 +394,15 @@ may be async; Paseo waits for it when stopping the server plugin. Cleanup errors
 not interrupt host teardown. Client installation retention and disposal follow the public
 [hosts and lifecycle contract](../public-docs/reference/plugins.md#hosts-and-lifecycle).
 
+A server entry may be async, and startup waits for it
+([author contract](../public-docs/reference/plugins.md#server-entry)). Serve anything the entry can
+await before the plugin reports ready: handle such a child message in the launch handler in
+`plugins/runtime.ts`, as `notification.send` is.
+
+Remove deletes a plugin's settings and leaves `<PASEO_HOME>/plugin-data/<pluginId>`, because plugins
+keep user data there that a reinstall, or a switch between a registry and a local source, must not
+lose.
+
 Paseo owns the route, screen header, icon validation, close action, theme DTO, layout facts,
 and render error boundary. The contributed component owns the complete body below the header.
 The plugin owns the header's text through the screen's `title` (`resolvePluginScreenTitle` in
@@ -570,8 +589,11 @@ fails. The guarantee does not cover:
    lookup during create when no model is set.
 3. Host-side operations run unwrapped: availability and capability probes (the ACP connection's
    initialize probe included), catalog and session listing, version and update commands, usage
-   queries, and Codex native archive and unarchive.
-4. Optional plugins can fail or exit while the daemon keeps running, so a later open runs unwrapped
+   queries, and Codex native archive and unarchive. The version check Claude runs while opening a
+   session is the exception: it goes through the wrap.
+4. Daemon Git (`runGitCommand`) and forge CLIs (`gh`, `glab`, `tea`) run on the host, outside any
+   wrap.
+5. Optional plugins can fail or exit while the daemon keeps running, so a later open runs unwrapped
    unless you mark the wrap plugin as required (`required: true`). Required plugins block startup
    until they load and stop the daemon if they exit unexpectedly.
 
@@ -593,7 +615,7 @@ change requests; `remove` and `restore` fall back to built-in Git when the plugi
 [worktree managers reference](../public-docs/reference/plugins.md#worktree-managers) and
 `plugin-examples/worktrunk`.
 
-`terminal.create.before` runs in `withTerminalCreateHook`, which wraps the daemon's one terminal manager, so every creation path is covered and adopted terminals are not; callers pass an `origin` to name the source. `command.run.before` runs inside the setup and teardown runners through `commandRunHook`. Setup and archive dependencies take `lifecycle` as a required field so a new caller cannot skip the hook by omission; pass `null` only where no plugins run.
+`terminal.create.before` runs in `withTerminalCreateHook`, which wraps the daemon's one terminal manager, so every creation path is covered and adopted terminals are not; callers pass an `origin` to name the source. `command.run.before` runs inside the setup and teardown runners and the service port allocator through `commandRunHook`. Setup, archive, and workspace script dependencies take `lifecycle` as a required field so a new caller cannot skip the hook by omission; pass `null` only where no plugins run.
 
 Both hooks change only `env` and a [launch wrap](#launch-wrap); `keepSelectedWrap` in the lifecycle
 module applies the one-wrap rule to all three wrap hooks. The terminal wrap becomes the terminal's
@@ -766,7 +788,7 @@ string is never inline SVG or a URL.
 
 ## Usage sources
 
-Register a usage source from `index.server.ts` with `server.registerUsageSource()`. Import `UsageSourceRegistration` and normalization helpers from `@getpaseo/plugin/server/usage`. The plugin owns account discovery, harness labels, and credential-store reads; the daemon owns account grouping and the fetch cache. Agent popovers use only the agent's own login. The host-wide Usage modal falls back across an account's logins; any success shows usage only, and all failures show every login's labeled error and remedy. Follow the [usage source discovery contract](../public-docs/reference/plugins.md#usage-sources). The resolved launch environment crosses into the trusted, unsandboxed plugin subprocess for session discovery. Usage queries never run lifecycle hooks. Inputs are validated in the plugin process and remain daemon-side. `icon` uses the same SVG file rules as provider icons.
+Register a usage source from `index.server.ts` with `server.registerUsageSource()`. Import `UsageSourceRegistration` and normalization helpers from `@getpaseo/plugin/server/usage`. The plugin owns account discovery, harness labels, and credential-store reads; the daemon owns account grouping, the fetch cache, and which providers each login is named after. Agent popovers use only the agent's own login. The host-wide Usage modal falls back across an account's logins; any success shows usage only, and all failures show every login's labeled error and remedy. Follow the [usage source discovery contract](../public-docs/reference/plugins.md#usage-sources). The resolved launch environment crosses into the trusted, unsandboxed plugin subprocess for session discovery. Usage queries never run lifecycle hooks. Inputs are validated in the plugin process and remain daemon-side. `icon` uses the same SVG file rules as provider icons.
 
 When the host’s **Check usage** switch is off, the daemon rejects usage requests before discovery, without reading logins or calling vendors. Otherwise, the daemon calls discovery for `usage.list_reports`; the client gates this RPC on `server_info.features.usageSources`. The old `provider.usage.list` RPC maps discovered reports for older clients.
 

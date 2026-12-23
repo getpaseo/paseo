@@ -4,7 +4,6 @@
     "untranslated": "此页面尚未翻译成你的语言，因此以英文显示。",
     "notFound": "页面不存在。",
     "notFoundTitle": "页面不存在 - Paseo",
-    "more": "还有 {{count}} 个",
     "copy": "复制",
     "copied": "已复制",
     "close": "关闭",
@@ -398,84 +397,76 @@
     "intro": "Paseo 原生支持许多 Agent，还可以运行任何 <acp>ACP Agent</acp>，你也可以通过<plugins>插件</plugins>添加新的 Provider。"
   },
   "landing": {
-    "hubEyebrow": {
-      "product": "Paseo Hub",
-      "label": "在你自己的机器上自动化运行"
+    "intro": "<lead>Paseo 是一个与编程 Agent 协作的开源环境。</lead>启动它们、查看每个 Agent 在做什么、审查它们的变更并合并，全部在一处完成。",
+    "agents": {
+      "title": "带上你的 Agent 和订阅",
+      "description": "Paseo 按你安装时的样子运行它们，沿用你的技能和配置。",
+      "all": "全部 {{count}} 个 Provider"
     },
-    "eyebrows": {
-      "providers": "Provider",
-      "plugins": "插件",
-      "openSource": "开源理念"
+    "showcase": {
+      "heading": "桌面上有的，手机上都有",
+      "subheading": "iOS 和 Android 应用都是原生的。无论身在何处，都能启动 Agent、审查变更并合并。",
+      "sidebarLabel": "Paseo 工作区抽屉",
+      "chatLabel": "Paseo Agent 对话",
+      "diffLabel": "Paseo diff 视图"
     },
-    "closingCta": {
-      "title": "开始使用 Paseo",
-      "description": "下载桌面应用，或在任意机器上运行 daemon。基于 Apache 2.0 开源。"
-    },
-    "socialProof": {
-      "title": "深受开发者喜爱",
-      "description": "看看开发者们怎么评价 Paseo",
-      "readPost": "阅读 {{name}} 的原帖"
-    },
-    "providers": {
-      "title": "与你的工具协同工作",
-      "description": "沿用你的订阅、技能和配置"
-    },
-    "runAnywhere": {
-      "title": "随处运行",
-      "description": "在本机、在另一台机器上，或与团队一起使用 Paseo",
-      "desktopTitle": "桌面应用",
-      "desktopDescription": "一键体验，下载应用即可使用，无需服务器",
-      "mobileTitle": "移动端",
-      "mobileDescription": "功能完整的原生客户端，不是 WebView",
-      "mobileCta": "下载",
-      "remoteTitle": "远程机器",
-      "remoteDescription": "在家庭实验室或云主机上运行 Paseo",
-      "remoteCta": "文档",
-      "teamsTitle": "团队与触发器",
-      "teamsDescription": "通过 Paseo Hub 与团队共享 daemon 并自动化运行 Agent",
-      "teamsCta": "Paseo Hub"
-    },
-    "hubSection": {
-      "description": "通过 GitHub、Linear、Slack、Discord、定时任务或 webhook 在你的机器上运行 Agent。",
-      "flowTriggers": "触发来源",
-      "flowDaemons": "已连接的 daemon",
-      "flowOpenSession": "在 Paseo 中打开实时会话",
-      "exploreCta": "了解 Paseo Hub",
-      "docsCta": "自托管文档"
-    },
-    "automation": {
-      "title": "为自动化而生",
-      "description": "使用 MCP、CLI 或 TypeScript SDK 自动化 Paseo",
-      "mcpCaption": "由另一个 Agent 调用",
-      "cliCaption": "在终端中使用",
-      "sdkCaption": "在代码中使用",
-      "mcpDocs": "MCP 文档",
-      "cliDocs": "CLI 文档",
-      "sdkDocs": "SDK 文档",
-      "transcriptRequest": "把标记为 ready 的 GitHub 未关闭 issue 分发给各自独立的 worktree Agent。",
-      "transcriptPlan": "我找到了两个 ready 的 issue，会分别在各自的 worktree 中运行。",
-      "transcriptDone": "完成，两个 Agent 正在运行。它们结束时我会通知你。",
-      "otherHostComment": "# 指定另一台主机"
+    "machines": {
+      "title": "在任何机器上运行 Agent，从任何设备访问",
+      "description": "先从笔记本上的桌面应用开始。需要更多时，在家庭实验室或云主机上运行同一个服务端。",
+      "pictureLabel": "Agent 运行在笔记本、devbox、Mac mini 和工作站上，都可以从笔记本和手机访问",
+      "laptopTitle": "在你的笔记本上",
+      "laptopDescription": "下载桌面应用即可开始工作，无需任何设置。",
+      "laptopCta": "下载",
+      "serverTitle": "在你自己的机器上",
+      "serverDescription": "在家里或云端运行服务端，通过 SSH、Tailscale 或中继连接。",
+      "serverCta": "服务端文档",
+      "teamTitle": "与你的团队一起",
+      "teamDescription": "共享机器，从 GitHub、Linear 或 Slack 启动 Agent。",
+      "teamCta": "Paseo Hub"
     },
     "plugins": {
       "title": "让 Paseo 修改 Paseo",
-      "description": "插件只需在你的服务器上构建或安装一次，即可在 <desktop>桌面端</desktop>、<web>Web 端</web>和 <mobile>原生移动端</mobile>运行，无需重启。",
-      "request": "在侧边栏加一个面板，列出等待我审查的 PR。",
-      "plan": "我会把它做成本地插件并安装。",
-      "done": "审查队列已出现在你的侧边栏。",
-      "panelTitle": "审查队列",
-      "libraryTitle": "社区插件",
-      "libraryTitleCount_one": "{{count}} 个社区插件",
-      "libraryTitleCount_other": "{{count}} 个社区插件",
-      "libraryDescription": "开发者用的是和你的 Agent 相同的插件 API",
+      "description": "你的 Agent 可以改变应用本身。它们构建的内容会作为插件安装到桌面端、Web 端和移动端，无需重启。",
+      "pictureLabel": "Agent 添加了一个面板之后的 Paseo 桌面应用，随后手机上显示同一个面板",
+      "communityTitle": "社区插件",
+      "communityDescription": "Provider、面板、主题和命令，与你的 Agent 使用同一套插件 API。",
       "browse": "浏览插件",
+      "browseAll": "浏览全部 {{total}} 个插件",
       "docs": "插件文档",
-      "license": "Paseo 采用 Apache 2.0 许可证。",
       "fork": "Fork 仓库"
     },
+    "automation": {
+      "title": "从一开始就为自动化而设计",
+      "description": "桌面端和移动端应用都是同一套服务端 API 的客户端，这套 API 也向你开放。",
+      "mcpTitle": "由另一个 Agent 调用",
+      "mcpDescription": "Agent 通过 Paseo 的 MCP 工具启动和管理其他 Agent。",
+      "mcpDocs": "MCP 文档",
+      "cliTitle": "在终端中使用",
+      "cliDescription": "用 paseo 命令在任何主机上启动、列出和跟踪 Agent。",
+      "cliDocs": "CLI 文档",
+      "sdkTitle": "在代码中使用",
+      "sdkDescription": "TypeScript 客户端与应用连接的是同一个服务端。",
+      "sdkDocs": "SDK 文档",
+      "transcriptRequest": "修复标记为 ready 的 issue，每个用一个 worktree。",
+      "transcriptPlan": "我找到了两个 ready 的 issue，会分别在各自的 worktree 中运行。",
+      "transcriptDone": "完成，两个 Agent 正在运行。"
+    },
+    "hubSection": {
+      "description": "一个 GitHub issue、一条 Slack 消息或一个定时任务就能在你的机器上启动运行。",
+      "flowTriggers": "触发来源",
+      "flowOpenSession": "在 Paseo 中打开实时会话",
+      "exploreCta": "了解 Paseo Hub",
+      "docsCta": "自托管文档",
+      "title": "事情一发生就启动 Agent，即使你不在",
+      "flowMachines": "你的机器"
+    },
+    "quotes": {
+      "title": "每天有数千名开发者使用 Paseo",
+      "readPost": "阅读 {{name}} 的原帖"
+    },
     "philosophy": {
-      "title": "理念",
-      "description": "Paseo 的立场，也是每项功能的基础",
+      "title": "Paseo 的立场",
+      "description": "每项功能都建立在这六点之上。",
       "privateTitle": "私密",
       "privateDescription": "没有遥测、没有追踪、不强制登录。代码留在你的机器上。",
       "independentTitle": "独立",
@@ -488,29 +479,6 @@
       "composableDescription": "在笔记本或服务器上运行 Agent，从任何设备连接。",
       "extensibleTitle": "可扩展",
       "extensibleDescription": "如果 Paseo 不符合你的工作方式，用插件或 fork 来改变它。"
-    },
-    "getStarted": {
-      "supports": "支持",
-      "downloadFor": "下载 {{platform}} 版",
-      "getStoreApp": "获取 {{store}} 应用",
-      "desktopApp": "桌面应用",
-      "serverInstallLabel": "在远程机器上安装 daemon",
-      "serverInstallTitle": "在远程机器上运行 Agent",
-      "serverInstallDescription": "适用于你想从 Paseo 应用连接的无界面机器。桌面应用已内置 daemon",
-      "serverInstallFootnote": "需要 Node.js 18+。运行 <code>paseo</code> 启动 daemon。"
-    },
-    "showcase": {
-      "heading": "想离开桌前时，随时都可以。",
-      "subheading": "原生移动应用的功能与桌面端完全一致。",
-      "sidebarLabel": "Paseo 工作区抽屉",
-      "chatLabel": "Paseo Agent 对话",
-      "diffLabel": "Paseo diff 视图"
-    },
-    "trustStrip": {
-      "noTelemetry": "无遥测",
-      "e2eeRelay": "内置端到端加密中继",
-      "openSource": "开源",
-      "independent": "独立项目"
     },
     "faq": {
       "title": "常见问题",
@@ -535,6 +503,19 @@
       "worktreesQuestion": "worktree 如何工作？",
       "worktreesAnswer": "当你使用 worktree 选项启动 Agent 时（无论从应用、桌面端还是 CLI），Paseo 会创建一个 git worktree 并在其中运行 Agent。Agent 在隔离的分支上工作，不会影响你的主工作目录。详见<worktrees>worktree 文档</worktrees>。"
     },
+    "closingCta": {
+      "title": "开始使用 Paseo",
+      "description": "下载桌面应用，或在任意机器上运行服务端。基于 Apache 2.0 开源。"
+    },
+    "getStarted": {
+      "downloadFor": "下载 {{platform}} 版",
+      "getStoreApp": "获取 {{store}} 应用",
+      "desktopApp": "桌面应用",
+      "serverInstallLabel": "在远程机器上安装 daemon",
+      "serverInstallTitle": "在远程机器上运行 Agent",
+      "serverInstallDescription": "适用于你想从 Paseo 应用连接的无界面机器。桌面应用已内置 daemon",
+      "serverInstallFootnote": "需要 Node.js 18+。运行 <code>paseo</code> 启动 daemon。"
+    },
     "mockup": {
       "alt": "Paseo 桌面应用，并排打开了编程 Agent、一段对话和一份代码 diff",
       "orchestrate": "编排",
@@ -542,6 +523,8 @@
       "review": "代码审查",
       "ship": "Pull Request",
       "extend": "插件",
+      "onPhone": "插件在手机上也能用",
+      "replay": "重新播放演示",
       "app": {
         "newWorkspace": "新建工作区",
         "history": "历史",
@@ -595,20 +578,20 @@
   },
   "sponsor": {
     "metaTitle": "赞助 Paseo",
-    "metaDescription": "Paseo 是一个独立项目，每天有数万名开发者在使用。它只有一位维护者，由社区共同塑造，没有投资人。你可以通过 GitHub Sponsors、Open Collective 或 Buy Me a Coffee 支持这项工作，也可以以公司身份赞助。",
+    "metaDescription": "Paseo 是一个独立项目，每天有数万名开发者在使用。它由社区共同塑造，没有投资人。你可以通过 GitHub Sponsors、Open Collective 或 Buy Me a Coffee 支持这项工作，也可以以公司身份赞助。",
     "title": "支持 Paseo",
     "sponsors": "赞助商",
     "becomeSponsor": "成为赞助商",
     "maintainer": "维护者 <maintainer>Mo</maintainer>",
     "note": {
       "independent": "Paseo 是一个独立项目，每天有数万名开发者在使用。",
-      "maintained": "它只有一位维护者，并由社区共同塑造。没有投资人、没有董事会，背后也没有公司。为了保持这一点，我拒绝过融资邀约。",
+      "maintained": "它由社区共同塑造。背后没有大公司，也没有风投。为了保持这一点，我拒绝过融资邀约。",
       "community": "社区通过反馈、测试、问题报告、代码贡献和插件帮助 Paseo 成长。你的赞助让我能够持续改进和维护它。",
       "neutral": "一个位于你与代码、密钥和机器之间的工具必须保持中立，而一旦有人要从中获得回报，这就很难做到。融资会带来变现的压力，这种压力会改变产品的方向。",
       "selfFunded": "Paseo 自筹资金：开发工作由赞助和可选的托管服务 <hub>Paseo Hub</hub> 支付。正是你的支持让我能够继续投入。"
     },
     "shortNote": {
-      "maintained": "它只有一位维护者，并由社区共同塑造。没有投资人，背后也没有公司。为了保持这一点，我拒绝过融资。一个位于你与代码、密钥和机器之间的工具必须保持中立，而融资会带来变现的压力。",
+      "maintained": "它由社区共同塑造。背后没有大公司，也没有风投。为了保持这一点，我拒绝过融资。一个位于你与代码、密钥和机器之间的工具必须保持中立，而融资会带来变现的压力。",
       "selfFunded": "Paseo 通过赞助和 <hub>Paseo Hub</hub> 自筹资金。正是你的支持让我能够继续投入。"
     },
     "company": {
@@ -642,7 +625,7 @@
       "note": "赞助仅包含网站和 README 中的展示位，不包含社交媒体或 Discord 上的宣传。直接在上方订阅即可。每位赞助商在上线前都会经过我的审核；如果不合适，我会全额退款。想先问问题？发邮件到 <email>{{email}}</email>。"
     },
     "contributors": {
-      "count": "<count>{{count}}</count> 位贡献者",
+      "count": "{{count}} 位贡献者。",
       "all": "所有贡献者",
       "thanks": "感谢每一位为 Paseo 做出贡献的人。",
       "list": "贡献者",

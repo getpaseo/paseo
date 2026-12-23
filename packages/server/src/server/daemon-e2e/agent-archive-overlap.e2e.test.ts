@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect, test } from "vitest";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -19,9 +19,7 @@ test.each([
 ])(
   "an archive overlapping $name reports the outcome to both callers",
   async ({ closeOnly, failChildClose, running }) => {
-    const artifactRoot = path.resolve(".artifacts");
-    mkdirSync(artifactRoot, { recursive: true });
-    const cwd = mkdtempSync(path.join(artifactRoot, "archive-overlap-"));
+    const cwd = createTempDirSync("archive-overlap-");
     const closeStarted = Promise.withResolvers<void>();
     const releaseClose = Promise.withResolvers<void>();
     let closeCount = 0;
@@ -105,7 +103,6 @@ test.each([
       releaseClose.resolve();
       await Promise.all(clients.map((client) => client.close()));
       await daemon?.close();
-      rmSync(cwd, { force: true, recursive: true });
     }
   },
 );

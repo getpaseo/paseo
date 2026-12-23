@@ -61,7 +61,13 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (runtime !== "server" && serverModule.test(module)) violations.push(label);
         pending.push(local);
       } else if (runtime === "shared") {
-        if (specifier !== "zod" && specifier !== "@getpaseo/protocol/agent-types")
+        if (
+          specifier !== "zod" &&
+          specifier !== "@getpaseo/protocol/agent-types" &&
+          specifier !== "@getpaseo/protocol/provider-config" &&
+          specifier !== "@getpaseo/protocol/daemon-permissions" &&
+          specifier !== "@getpaseo/protocol/session-scope"
+        )
           violations.push(label);
       } else if (runtime === "server") {
         if (uiDependency.test(specifier) || /^@getpaseo\/plugin\/client(\/|$)/.test(specifier))
@@ -115,6 +121,105 @@ describe("plugin SDK import boundaries", () => {
       "terminateProcess",
     ]);
   });
+
+  it("does not export DEFAULT_PLUGIN_RPC_PERMISSIONS from the public root", async () => {
+    const root = await import("./index.js");
+    expect("DEFAULT_PLUGIN_RPC_PERMISSIONS" in root).toBe(false);
+  });
+
+  it("typechecks caller-scoped ctx.paseo, server.paseo, permissions, and access audit hooks", () => {
+    expect(
+      typeErrors(`
+      import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+      import type {
+        PluginAccount,
+        PluginCallOrigin,
+        PluginServerContext,
+      } from "@getpaseo/plugin/server";
+      import { z } from "zod";
+      const ping = defineRpc({
+        name: "ping",
+        permissions: ["workspace.write"],
+        input: z.object({}),
+        output: z.object({ accountId: z.string(), service: z.boolean() }),
+      });
+      const events = defineSubscription({
+        name: "events",
+        permissions: "workspace.read",
+        input: z.object({}),
+        event: z.object({ sessionId: z.string().optional() }),
+      });
+      export default function contribute(server: PluginServerContext) {
+        void server.paseo.access.accounts.list();
+        server.handle(ping, (_input, ctx) => {
+          const account: PluginAccount = ctx.account;
+          const origin: PluginCallOrigin = ctx.origin;
+          void origin;
+          void ctx.paseo.agents.list();
+          return { accountId: account.id, service: account.service };
+        });
+        server.handle(events, (_input, ctx) => {
+          void ctx.push({ sessionId: ctx.origin.sessionId });
+        });
+        server.addHook("access.admit.after", async (event, ctx) => {
+          if (event.outcome === "rejected") {
+            const method: string = event.authMethod;
+            void method;
+          }
+          void ctx.account.id;
+          void ctx.origin.transport;
+        });
+        server.addHook("access.session.close.after", async (event) => {
+          void event.sessionId;
+          void event.reason;
+        });
+        server.addHook("access.account.change.after", async (event) => {
+          void event.action;
+        });
+        server.addHook("access.invitation.change.after", async (event) => {
+          void event.action;
+          void event.invitationId;
+          void event.targetAccountId;
+        });
+        server.addHook("access.policy.change.after", async (event) => {
+          void event.previousMode;
+          void event.mode;
+          void event.relayRequiresAuth;
+        });
+        server.addHook("access.denied.after", async (event) => {
+          void event.operation;
+          void event.requirement;
+          void event.reason;
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+
+  it("typechecks an async server entry using its host and data directory", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginServerContribution,
+        PluginServerHost,
+      } from "@getpaseo/plugin/server";
+      const contribute: PluginServerContribution = async (server) => {
+        const host: PluginServerHost = server.host;
+        const label: string = host.id + host.label + server.dataDir;
+        // @ts-expect-error the host identity is read-only
+        server.host.id = label;
+        // @ts-expect-error the data directory is read-only
+        server.dataDir = label;
+        return async () => {};
+      };
+      const synchronous: PluginServerContribution = () => () => {};
+      // @ts-expect-error an async entry still resolves to its cleanup
+      const withoutCleanup: PluginServerContribution = async () => {};
+      export { contribute, synchronous, withoutCleanup };
+    `),
+    ).toEqual([]);
+  }, 30_000);
 
   it("classifies every published entry", () => {
     expect(Object.keys(manifest.exports).sort()).toEqual(
@@ -800,7 +905,8 @@ describe("lifecycle hook SDK types", () => {
         });
         server.addHook("command.run.before", async ({ request }) => {
           const workspace: string | null = request.workspaceId;
-          const purpose: "setup" | "teardown" = request.purpose;
+          const purpose: "setup" | "teardown" | "port" = request.purpose;
+          const runsPortScript: boolean = request.purpose === "port";
           // @ts-expect-error A command's purpose is read-only.
           request.purpose = "setup";
           // @ts-expect-error The configured command is read-only; return a wrap instead.
@@ -2162,10 +2268,13 @@ describe("provider instance SDK boundary", () => {
         ResolvedProviderInstance,
       } from "@getpaseo/plugin/server/provider";
 
+      import { DirectoryFieldValueSchema, type DirectoryFieldValue } from "@getpaseo/plugin";
+      const choice: DirectoryFieldValue = DirectoryFieldValueSchema.parse({ mode: "managed" });
       const settings = z.object({ authMode: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
       type Settings = z.infer<typeof settings>;
 
       const fields: ProviderConfigField[] = [
+        { type: "directory", key: "home", label: "Home", defaultLabel: "~" },
         { type: "select", key: "authMode", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
         { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "authMode", equals: "api_key" } },
         { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "authMode", equals: ["api_key"] } },
@@ -2177,6 +2286,7 @@ describe("provider instance SDK boundary", () => {
       const hooks: ProviderInstanceHooks<Settings> = {
         instanceSettings: { fields, schema: settings },
         resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
+          const resolved: string | undefined = ctx.directories.home?.path;
           const dir: string | undefined = ctx.instanceDir;
           const key: string | undefined = ctx.secrets.apiKey;
           // @ts-expect-error a secret may be missing
@@ -2188,7 +2298,6 @@ describe("provider instance SDK boundary", () => {
             env: { TOOL_HOME: dir ?? "", TOOL_KEY: key ?? "" },
             unsetEnv: ["TOOL_TOKEN"],
             args: ["--home", dir ?? ""],
-            credentialBindingKey: dir,
           };
         },
         async prepareInstance() {},

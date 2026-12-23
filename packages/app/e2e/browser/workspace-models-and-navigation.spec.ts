@@ -19,6 +19,7 @@ import {
   expectWorkspaceTabVisible,
   openWorkspaceWithAgents,
 } from "../support/helpers/archive-tab";
+import { expectChatLoaded } from "../support/helpers/agent-stream";
 import { openCommandCenter } from "../support/helpers/command-center";
 import {
   chooseCommandCenterAgentControl,
@@ -91,6 +92,7 @@ import {
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
 import {
+  clickAgentNotification,
   expectHostConnectingOrOffline,
   expectMenuButtonVisible,
   expectReconnectingToastGone,
@@ -744,20 +746,6 @@ async function waitForTwoAnimationFrames(page: Page): Promise<void> {
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
-}
-
-async function dispatchWebNotificationClick(
-  page: Page,
-  input: { serverId: string; workspaceId: string; agentId: string },
-): Promise<void> {
-  await page.evaluate((data) => {
-    globalThis.dispatchEvent(
-      new CustomEvent("paseo:web-notification-click", {
-        detail: { data: { ...data, reason: "finished" } },
-        cancelable: true,
-      }),
-    );
-  }, input);
 }
 
 function parseWorkspaceIdFromPageUrl(page: Page, serverId: string): string | null {
@@ -1422,7 +1410,7 @@ test.describe("Workspace navigation regression", () => {
       timeout: 30_000,
     });
 
-    await dispatchWebNotificationClick(page, target);
+    await clickAgentNotification(page, target);
 
     await expectAppRoute(page, buildHostAgentDetailRoute(target.serverId, target.agentId), {
       timeout: 30_000,
@@ -1504,6 +1492,7 @@ test.describe("Workspace navigation regression", () => {
       await waitForWorkspaceTabsVisible(page);
       await expectWorkspaceTabVisible(page, agent.id);
       await expectComposerVisible(page);
+      await expectChatLoaded(page, agent.id);
 
       await daemonGate.drop();
       await daemonGate.waitForBlockedConnection();
@@ -1746,7 +1735,7 @@ test.describe("Workspace navigation regression", () => {
       });
 
       await test.step("stale notification keeps the active workspace selected and tabs isolated across reload", async () => {
-        await dispatchWebNotificationClick(page, {
+        await clickAgentNotification(page, {
           agentId: secondAgent.id,
           serverId,
           workspaceId: firstWorkspace.workspaceId,

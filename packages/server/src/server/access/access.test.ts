@@ -10,6 +10,7 @@ import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
 import { hashDaemonPasswordAsync } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
+import { gate } from "../test-utils/gate.js";
 import {
   DatabaseSchemaTooNewError,
   openDaemonDatabase,
@@ -95,6 +96,7 @@ describe("AccessService", () => {
     daemonPublicKeyB64?: string;
     password?: string;
     passwordFromEnv?: boolean;
+    passwordStore?: DaemonPasswordStore;
     now?: () => Date;
   }) {
     const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
@@ -115,10 +117,14 @@ describe("AccessService", () => {
       },
       close: () => realDatabase.close(),
     };
-    const passwordStore = new DaemonPasswordStore({
-      initialHash: options?.password ? await hashDaemonPasswordAsync(options.password) : undefined,
-      managedByEnv: options?.passwordFromEnv,
-    });
+    const passwordStore =
+      options?.passwordStore ??
+      new DaemonPasswordStore({
+        initialHash: options?.password
+          ? await hashDaemonPasswordAsync(options.password)
+          : undefined,
+        managedByEnv: options?.passwordFromEnv,
+      });
     const serverId = options?.serverId ?? `srv_${randomBytes(6).toString("hex")}`;
     const daemonPublicKeyB64 = options?.daemonPublicKeyB64 ?? makeDeviceKeyPair().publicKeyB64;
     const service = new AccessService({
@@ -134,6 +140,16 @@ describe("AccessService", () => {
       await removeTempDir(dir);
     });
     return { dir, database, writes, passwordStore, serverId, daemonPublicKeyB64, service };
+  }
+
+  /** Holds each password check until the test lets it through. */
+  class HeldPasswordStore extends DaemonPasswordStore {
+    readonly check = gate();
+
+    override async verify(candidate: string) {
+      await this.check.pass();
+      return super.verify(candidate);
+    }
   }
 
   async function admitNewAccount(
@@ -245,6 +261,7 @@ describe("AccessService", () => {
       kind: "rejected",
       reason: "invalid_invite",
       message: expect.any(String),
+      authMethod: "invite",
     });
   });
 
@@ -417,7 +434,7 @@ describe("AccessService", () => {
         clientType: "browser",
       },
     });
-    expect(replay).toMatchObject({ kind: "rejected", reason: "invalid_invite" });
+    expect(replay).toMatchObject({ kind: "rejected", reason: "invite_used" });
 
     // Expired invite fails cleanly
     const { token: expToken } = service.createInvitation(ownerCaller, {
@@ -635,6 +652,60 @@ describe("AccessService", () => {
     expect(followup).toMatchObject({
       kind: "admitted",
       admission: { accountId: "owner", authMethod: "device_key" },
+    });
+  });
+
+  test("reports the credential that a password sign-in replaces, so its sessions close", async () => {
+    const passwordStore = new HeldPasswordStore({
+      initialHash: await hashDaemonPasswordAsync("secret-pass"),
+    });
+    const { service } = await createHarness({ passwordStore });
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const { token } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "demo",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const provenDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Browser",
+      clientType: "browser",
+    };
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientType: "browser" as const,
+      capabilities: { device_auth: true },
+    };
+
+    // The same key redeems an invitation while its password is still being checked.
+    const passwordSignIn = service.resolveHello({
+      hello: {
+        ...hello,
+        clientId: "cid-password",
+        auth: { kind: "password", password: "secret-pass" },
+      },
+      provenDevice,
+    });
+    await passwordStore.check.entered;
+    const invited = await service.resolveHello({
+      hello: { ...hello, clientId: "cid-invite", invite: token },
+      provenDevice,
+    });
+    passwordStore.check.release();
+    const signedIn = await passwordSignIn;
+
+    if (invited.kind !== "admitted" || signedIn.kind !== "admitted") {
+      throw new Error("expected both sign-ins to be admitted");
+    }
+    expect(signedIn.admission.accountId).toBe("owner");
+    expect(events).toContainEqual({
+      kind: "credential_revoked",
+      credentialId: invited.admission.credentialId,
+      accountId: invited.admission.accountId,
     });
   });
 
@@ -987,7 +1058,7 @@ describe("AccessService", () => {
     expect(service.listInvitations(ownerCaller)).toEqual([]);
     expect(await redeem(fromRevoked.token, "guest-a")).toMatchObject({
       kind: "rejected",
-      reason: "invalid_invite",
+      reason: "invite_used",
     });
 
     const downgraded = await admitNewAccount(service, "Downgraded Issuer", [
@@ -1443,6 +1514,12 @@ describe("AccessService", () => {
         accountId: alice.accountId,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: ownerCaller.accountId,
+          provenDevice: undefined,
+          transport: ownerCaller.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1718,7 +1795,19 @@ describe("AccessService", () => {
     });
     expect(created.created).toBe(true);
     expect(created.account.metadata).toEqual({ team: "core" });
-    expect(events).toEqual([{ kind: "accounts_changed" }]);
+    expect(events).toEqual([
+      {
+        kind: "account_created",
+        accountId: created.account.id,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
+      },
+      { kind: "accounts_changed" },
+    ]);
     events.length = 0;
 
     const updated = service.upsertExternalAccount(LOCAL_OWNER, {
@@ -1739,6 +1828,12 @@ describe("AccessService", () => {
         accountId: created.account.id,
         labelChanged: true,
         permissionsChanged: true,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1764,6 +1859,12 @@ describe("AccessService", () => {
         accountId: created.account.id,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
       {
@@ -1771,6 +1872,12 @@ describe("AccessService", () => {
         accountId: created.account.id,
         labelChanged: false,
         permissionsChanged: false,
+        actor: {
+          accountId: LOCAL_OWNER.accountId,
+          provenDevice: undefined,
+          transport: LOCAL_OWNER.transport,
+          sessionId: undefined,
+        },
       },
       { kind: "accounts_changed" },
     ]);
@@ -1854,5 +1961,83 @@ describe("AccessService", () => {
     expect(reactivated.account.id).toBe(created.account.id);
     expect(reactivated.account.label).toBe("Ada Back");
     expect(service.getAccountPermissions(created.account.id)).toEqual(["workspace.read"]);
+  });
+
+  test("resolveAccount strictly intersects live DB permissions with the session ceiling and respects revocation", async () => {
+    const { service } = await createHarness();
+    expect(service.resolveAccount("missing")).toBeNull();
+
+    const { account } = service.upsertExternalAccount(LOCAL_OWNER, {
+      provider: "github",
+      subject: "ceiling-user",
+      label: "Alice",
+      permissions: ["workspace.read", "workspace.write"],
+      metadata: { team: "ops" },
+    });
+
+    // Ceiling narrows permissions without widening them.
+    expect(service.resolveAccount(account.id, ["workspace.read", "daemon.manage"])).toMatchObject({
+      id: account.id,
+      service: false,
+      label: "Alice",
+      permissions: ["workspace.read"],
+      metadata: { team: "ops" },
+    });
+
+    // Live narrowing takes effect even when ceiling still contains the removed permission.
+    service.updateAccount(LOCAL_OWNER, {
+      accountId: account.id,
+      permissions: ["workspace.read"],
+    });
+    expect(
+      service.resolveAccount(account.id, ["workspace.read", "workspace.write"])?.permissions,
+    ).toEqual(["workspace.read"]);
+
+    // Revocation clears effective permissions even when a ceiling is supplied.
+    await service.revokeAccount(LOCAL_OWNER, account.id);
+    const revoked = service.resolveAccount(account.id, ["workspace.read", "workspace.write"]);
+    expect(revoked?.revokedAt).not.toBeNull();
+    expect(revoked?.permissions).toEqual([]);
+  });
+
+  test("AccessSession.promptAuthor skips service accounts", async () => {
+    const { service } = await createHarness();
+    const { AccessSession } = await import("./session.js");
+    const { SessionDelivery } = await import("../session/owned-subscriptions/index.js");
+
+    service.ensureServiceAccount({
+      id: "plugin:helper",
+      label: "helper",
+      permissions: OWNER_PERMISSIONS,
+      metadata: { pluginId: "helper" },
+    });
+    // Even after creating an invitation, a service account is not a human chat author.
+    service.createInvitation(
+      { accountId: "plugin:helper", permissions: OWNER_PERMISSIONS, transport: "local_ipc" },
+      {
+        targetKind: "new_account",
+        targetLabel: "Guest",
+        targetPermissions: ["workspace.read"],
+      },
+    );
+
+    const delivery = new SessionDelivery(() => {});
+    const serviceSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "plugin:helper", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(serviceSession.promptAuthor()).toBeUndefined();
+
+    const ownerSession = new AccessSession({
+      accessService: service,
+      delivery,
+      emit: () => {},
+      caller: () => ({ accountId: "owner", permissions: OWNER_PERMISSIONS }),
+      logger: pino({ level: "silent" }),
+    });
+    expect(ownerSession.promptAuthor()).toMatchObject({ accountId: "owner", label: "Owner" });
   });
 });

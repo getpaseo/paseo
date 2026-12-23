@@ -9,6 +9,7 @@ const SecretsFileSchema = z.object({
   instances: z.record(z.string(), z.record(z.string(), z.string())),
   /** The provider each instance ID was last used with. Its secrets are only ever shown to it. */
   owners: z.record(z.string(), z.string()).default({}),
+  managedDirectories: z.array(z.string()).optional(),
   /** IDs whose directory could not be deleted: whoever claims one next removes it first. */
   pendingDeletion: z.array(z.string()).optional(),
 });
@@ -28,6 +29,8 @@ export interface InstanceSecrets {
   abandon(id: string): Promise<void>;
   /** Whether a failed directory deletion is still waiting to be redone for this ID. */
   hasPendingDeletion(id: string): Promise<boolean>;
+  ownsDirectory(id: string): Promise<boolean>;
+  recordDirectory(id: string): Promise<void>;
   /** The base provider this ID was last used with, or undefined when it never was. */
   owner(id: string): Promise<string | undefined>;
   setOwner(id: string, baseProvider: string): Promise<void>;
@@ -53,6 +56,9 @@ function withoutInstance(
     ...file,
     instances,
     owners,
+    managedDirectories: options.deletionPending
+      ? file.managedDirectories
+      : file.managedDirectories?.filter((key) => key !== id),
     pendingDeletion: options.deletionPending ? [...others, id] : others,
   };
 }
@@ -74,14 +80,17 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
       raw = await readFile(filePath, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { version: 1, instances: {}, owners: {} };
+        return { version: 1, instances: {}, owners: {}, managedDirectories: [] };
       }
       throw error;
     }
     // A file we cannot read is never replaced: writing over it would destroy the user's secrets.
     // The parser's own message can echo a fragment of the file, so it is left out of the error.
     try {
-      return SecretsFileSchema.parse(JSON.parse(raw));
+      const file = SecretsFileSchema.parse(JSON.parse(raw));
+      // Older daemons reserved the directory of every recorded owner, including pending deletions.
+      file.managedDirectories ??= [...Object.keys(file.owners), ...(file.pendingDeletion ?? [])];
+      return file;
     } catch {
       throw new Error(`Cannot read ${filePath} (provider-secrets): the file is not valid.`);
     }
@@ -128,6 +137,14 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
       }),
     hasPendingDeletion: (id) =>
       serialized(async () => ((await read()).pendingDeletion ?? []).includes(id)),
+    ownsDirectory: (id) =>
+      serialized(async () => (await read()).managedDirectories?.includes(id) ?? false),
+    recordDirectory: (id) =>
+      serialized(async () => {
+        const file = await read();
+        const ids = file.managedDirectories ?? [];
+        if (!ids.includes(id)) await write({ ...file, managedDirectories: [...ids, id] });
+      }),
     owner: (id) =>
       serialized(async () => {
         const { owners } = await read();
