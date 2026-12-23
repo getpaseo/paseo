@@ -63,6 +63,8 @@ import {
   selectComposerDraftRange,
   selectGithubOption,
   sendComposerWithButton,
+  composerError,
+  dismissComposerError,
   sendDraftToQueue,
   startRunningMockAgent,
   submitMessage,
@@ -879,27 +881,23 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
       title: "Dismiss send error",
       featureValues: { mockPromptRejections: 2 },
     });
-    const composerError = page.getByTestId("composer-error").filter({ visible: true });
-    const dismiss = composerError.getByRole("button", { name: "Dismiss", exact: true });
     try {
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
       await fillComposerDraft(page, "Rejected twice, then accepted.");
 
       await sendComposerWithButton(page);
-      await expect(composerError).toContainText("Requested mock prompt rejection");
-      await dismiss.click();
-      await expect(composerError).toHaveCount(0);
+      await expect(composerError(page)).toContainText("Requested mock prompt rejection");
+      await dismissComposerError(page);
       await expectComposerText(page, "Rejected twice, then accepted.");
 
       await sendComposerWithButton(page);
-      await expect(composerError).toContainText("Requested mock prompt rejection");
-      await dismiss.click();
-      await expect(composerError).toHaveCount(0);
+      await expect(composerError(page)).toContainText("Requested mock prompt rejection");
+      await dismissComposerError(page);
 
       await sendComposerWithButton(page);
       await expectComposerText(page, "");
-      await expect(composerError).toHaveCount(0);
+      await expect(composerError(page)).toHaveCount(0);
     } finally {
       await agent.cleanup();
     }

@@ -1036,21 +1036,21 @@ function ComposerContentImpl({
   }, [agentId, serverId, setSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
-    setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");
-  }, [agentId, serverId, setSendError]);
+  }, [agentId, serverId]);
 
   const handleDismissFailedStartupSettings = useCallback(() => {
-    setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
-  }, [agentId, serverId, setSendError]);
+  }, [agentId, serverId]);
 
-  // A failed create reports the same failure to the caller and to this composer, so one press
-  // clears both.
+  // Clears the message on screen. The caller's error takes precedence over the composer's own.
   const handleDismissError = useCallback(() => {
+    if (externalError) {
+      dismissExternalError?.();
+      return;
+    }
     setSendError(null);
-    dismissExternalError?.();
-  }, [dismissExternalError, setSendError]);
+  }, [dismissExternalError, externalError, setSendError]);
 
   const isCompactFormFactor = useIsCompactFormFactor();
   const { width: viewportWidth } = useViewportSnapshot();
@@ -1535,16 +1535,14 @@ function ComposerContentImpl({
               );
             }
             if (stagedProviderSwitch) {
-              const settled = await settleCommittedProviderSwitch({
+              // A failure is kept as failed startup settings, which the error slot renders.
+              await settleCommittedProviderSwitch({
                 serverId,
                 agentId: targetAgentId,
                 sentDraft: stagedProviderSwitch,
                 committedProvider: agent?.provider ?? null,
                 client,
               });
-              if (!settled.applied) {
-                setSendError(settled.errorMessage);
-              }
             }
           },
           onProviderSwitchQueued: () => {
@@ -2335,7 +2333,10 @@ function ComposerContentImpl({
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
-  const displayError = externalError || sendError || failedStartupSettings?.errorMessage;
+  // The message and its buttons come from one source. A command error is shown first; dismissing
+  // it reveals any failed startup settings with their Retry and Dismiss.
+  const commandError = externalError || sendError;
+  const displayError = commandError || failedStartupSettings?.errorMessage;
   const sendErrorNode = useMemo(
     () =>
       displayError ? (
@@ -2343,11 +2344,10 @@ function ComposerContentImpl({
           variant="error"
           size="sm"
           description={displayError}
-          // Failed startup settings bring their own Retry and Dismiss actions.
-          onDismiss={failedStartupSettings ? undefined : handleDismissError}
+          onDismiss={commandError ? handleDismissError : undefined}
           testID="composer-error"
         >
-          {failedStartupSettings ? (
+          {!commandError && failedStartupSettings ? (
             <>
               <Button
                 variant="secondary"
@@ -2370,6 +2370,7 @@ function ComposerContentImpl({
         </Alert>
       ) : null,
     [
+      commandError,
       displayError,
       failedStartupSettings,
       handleDismissError,

@@ -5,6 +5,7 @@ import {
   resolveComposerAttachmentSubmitFormat,
   splitComposerAttachmentsForSubmit,
 } from "@/composer/attachments/submit";
+import { SubmitErrorShownByCaller } from "@/composer/submit";
 import { isActiveCreateFlowForDraft, useCreateFlowStore } from "@/stores/create-flow-store";
 import { handoffCreatedAgentMessageSubmission } from "@/composer/submission/writer";
 import { useSessionStore } from "@/stores/session-store";
@@ -153,25 +154,30 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   const isSubmitting = machine.tag === "creating";
 
   const draftAgent = machine.tag === "creating" ? machine.draftAgent : null;
+  const rejectSubmission = useCallback((message: string): never => {
+    dispatch({ type: "DRAFT_SET_ERROR", message });
+    throw new SubmitErrorShownByCaller(message);
+  }, []);
+  const dismissFormError = useCallback(() => {
+    dispatch({ type: "DISMISS_ERROR" });
+    dismissPendingCreateError({ draftId });
+  }, [dismissPendingCreateError, draftId]);
   const startCreateAttempt = useCallback(
     (attempt: CreateAttempt) => {
       const prepared = prepareCreateAttempt(attempt, buildDraftAgent);
       if (prepared.tag === "draft") {
-        dispatch({ type: "DRAFT_SET_ERROR", message: prepared.errorMessage });
-        throw new Error(prepared.errorMessage);
+        return rejectSubmission(prepared.errorMessage);
       }
       dispatch({ type: "SUBMIT", attempt, draftAgent: prepared.draftAgent });
     },
-    [buildDraftAgent],
+    [buildDraftAgent, rejectSubmission],
   );
 
   const runCreateAttempt = useCallback(
     async ({ attempt, cwd }: { attempt: CreateAttempt; cwd: string }) => {
       const pendingServerId = getPendingServerId();
       if (!pendingServerId) {
-        const error = new Error(t("composer.errors.noHostSelected"));
-        dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
-        throw error;
+        return rejectSubmission(t("composer.errors.noHostSelected"));
       }
 
       try {
@@ -217,7 +223,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
           errorMessage: resolved.message,
         });
         onCreateError?.(resolved);
-        throw error;
+        throw new SubmitErrorShownByCaller(resolved.message, { cause: error });
       }
     },
     [
@@ -228,6 +234,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       onBeforeSubmit,
       onCreateError,
       onCreateSuccess,
+      rejectSubmission,
       t,
       updatePendingAgentId,
     ],
@@ -243,13 +250,12 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         throw new Error(t("composer.errors.alreadyLoading"));
       }
 
-      dispatch({ type: "DRAFT_SET_ERROR", message: "" });
+      // A new submission replaces the previous failure, including one held in the shared store.
+      dismissFormError();
       const trimmedPrompt = text.trim();
       const pendingServerId = getPendingServerId();
       if (!pendingServerId) {
-        const error = new Error(t("composer.errors.noHostSelected"));
-        dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
-        throw error;
+        return rejectSubmission(t("composer.errors.noHostSelected"));
       }
       const supportsForgeSearch =
         useSessionStore.getState().sessions[pendingServerId]?.serverInfo?.features?.forgeSearch ===
@@ -263,9 +269,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
 
       const hasAttachmentContent = images.length > 0 || wirePayload.attachments.length > 0;
       if (!trimmedPrompt && !hasAttachmentContent && !allowEmptyText) {
-        const error = new Error(t("composer.errors.initialPromptRequired"));
-        dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
-        throw error;
+        return rejectSubmission(t("composer.errors.initialPromptRequired"));
       }
 
       const validationError = validateBeforeSubmit?.({
@@ -274,9 +278,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         cwd,
       });
       if (validationError) {
-        const error = new Error(validationError);
-        dispatch({ type: "DRAFT_SET_ERROR", message: validationError });
-        throw error;
+        return rejectSubmission(validationError);
       }
 
       const attempt: CreateAttempt = {
@@ -306,10 +308,12 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
     },
     [
       allowEmptyText,
+      dismissFormError,
       draftId,
       getPendingServerId,
       isSubmitting,
       onCreateStart,
+      rejectSubmission,
       runCreateAttempt,
       setPendingCreateAttempt,
       startCreateAttempt,
@@ -327,11 +331,6 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
     },
     [isSubmitting, runCreateAttempt, startCreateAttempt],
   );
-
-  const dismissFormError = useCallback(() => {
-    dispatch({ type: "DISMISS_ERROR" });
-    dismissPendingCreateError({ draftId });
-  }, [dismissPendingCreateError, draftId]);
 
   return {
     machine,
