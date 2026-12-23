@@ -2607,7 +2607,6 @@ export const zhCN: TranslationResources = {
       cameraPermissionTitle: "相机权限",
       cameraPermissionBody: "允许相机访问，以扫描守护进程提供的配对二维码。",
       grantPermission: "授予权限",
-      pairing: "正在配对...",
       unableToPair: "无法配对主机",
       errorTitle: "错误",
     },

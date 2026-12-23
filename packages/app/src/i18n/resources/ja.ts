@@ -2655,7 +2655,6 @@ export const ja: TranslationResources = {
       cameraPermissionBody:
         "デーモンからのペアリングQRコードをスキャンするためにカメラへのアクセスを許可してください。",
       grantPermission: "権限を許可",
-      pairing: "ペアリング中...",
       unableToPair: "ホストをペアリングできません",
       errorTitle: "エラー",
     },

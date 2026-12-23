@@ -2689,7 +2689,6 @@ export const es: TranslationResources = {
       cameraPermissionBody:
         "Permita el acceso a la cámara para escanear el códigoQRde emparejamiento de su demonio.",
       grantPermission: "Conceder permiso",
-      pairing: "Emparejamiento...",
       unableToPair: "No se puede emparejar el host",
       errorTitle: "Error",
     },

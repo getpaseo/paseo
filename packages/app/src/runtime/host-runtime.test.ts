@@ -5673,11 +5673,8 @@ describe("HostRuntimeStore", () => {
     const offerUrl = encodeOfferUrl(makeOffer());
     const relayLink = "relay://relay.example:443/srv_relay?key=AAAA&ssl=true";
 
-    // `#offer=` in the app URL, then a QR scan, then the pair-link and add-host modals.
+    // An opened or scanned link, then the pair-link and add-host modals.
     await expect(store.beginLinkPairing().submitExternal(offerUrl)).resolves.toEqual({
-      status: "cancelled",
-    });
-    await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
       status: "cancelled",
     });
     await expect(store.beginLinkPairing().submit(offerUrl)).resolves.toEqual({
@@ -5688,7 +5685,7 @@ describe("HostRuntimeStore", () => {
     });
 
     expect(requests).toEqual([
-      ...Array.from({ length: 3 }, () => ({
+      ...Array.from({ length: 2 }, () => ({
         id: expect.any(Number),
         serverId: "srv_offer",
         keyFingerprint: "pkte stof fer",
@@ -5716,10 +5713,6 @@ describe("HostRuntimeStore", () => {
     expect(requests).toHaveLength(1);
 
     await expect(store.beginLinkPairing().submitExternal(offerUrl)).resolves.toMatchObject({
-      status: "connected",
-      serverId: "srv_offer",
-    });
-    await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
       status: "connected",
       serverId: "srv_offer",
     });
@@ -6386,12 +6379,13 @@ describe("HostRuntimeStore", () => {
     const requests = answerHostConfirmations(store, true);
     const link = "relay://relay.example:443/srv_pair?key=AAAA&ssl=true";
 
-    const outcome = await store.importConnectionLink(link);
-    expect(outcome).toMatchObject({ status: "password_required", link });
+    const pairing = store.beginLinkPairing();
+    await expect(pairing.submitExternal(link)).resolves.toMatchObject({
+      status: "password_required",
+    });
     expect(store.getHosts()).toHaveLength(0);
-    if (outcome.status !== "password_required") throw new Error("expected password_required");
 
-    await outcome.pairing.submit(outcome.link, "correct-password");
+    await pairing.submit(link, "correct-password");
     expect(requests).toHaveLength(1);
     expect(store.getHosts()[0]).toMatchObject({
       serverId: "srv_pair",
@@ -7503,30 +7497,12 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
     );
 
-    const scannedLink = `${relayLink}&password=stale`;
-
-    it.each(probeEndings)("reports $ending from a scanned link", async ({ error, outcome }) => {
-      const store = createFailingStore(error);
-      // Only a password refusal hands back the flow to continue.
-      const retry =
-        outcome.status === "password_required"
-          ? { link: scannedLink, pairing: expect.anything() }
-          : {};
-
-      await expect(store.importConnectionLink(scannedLink)).resolves.toEqual({
-        ...outcome,
-        ...retry,
-      });
-      store.syncHosts([]);
-    });
-
     it("reports a scanned link it cannot read as failed", async () => {
       const store = createFailingStore(failure);
 
-      await expect(store.importConnectionLink("https://app.paseo.sh/#offer=%")).resolves.toEqual({
-        status: "failed",
-        error: expect.any(Error),
-      });
+      await expect(
+        store.beginLinkPairing().submitExternal("https://app.paseo.sh/#offer=%"),
+      ).resolves.toEqual({ status: "failed", error: expect.any(Error) });
       store.syncHosts([]);
     });
 
@@ -7535,9 +7511,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       const requests = answerHostConfirmations(store, true);
       const link = "relay://relay.example:443/srv_offer?key=AAAA&ssl=true&password=stale";
 
-      const imported = await store.importConnectionLink(link);
-      if (imported.status !== "password_required") throw new Error(imported.status);
-      const retried = await imported.pairing.submit(imported.link, "correct-password");
+      const pairing = store.beginLinkPairing();
+      await expect(pairing.submitExternal(link)).resolves.toMatchObject({
+        status: "password_required",
+      });
+      const retried = await pairing.submit(link, "correct-password");
 
       expect(retried).toMatchObject({ status: "connected", serverId: "srv_offer" });
       expect(requests).toHaveLength(1);
@@ -8458,7 +8436,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       status: "connected",
       serverId: "srv_invite_probe",
     });
-    await expect(store.importConnectionLink(link)).resolves.toEqual({
+    await expect(store.beginLinkPairing().submitExternal(link)).resolves.toMatchObject({
       status: "connected",
       serverId: "srv_invite_probe",
     });

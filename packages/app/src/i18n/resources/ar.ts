@@ -2657,7 +2657,6 @@ export const ar: TranslationResources = {
       cameraPermissionTitle: "إذن الكاميرا",
       cameraPermissionBody: "اسمح بالوصول إلى الكاميرا لمسح رمز الاقتران QR من البرنامج الخفي لديك.",
       grantPermission: "منح الإذن",
-      pairing: "الاقتران...",
       unableToPair: "غير قادر على إقران المضيف",
       errorTitle: "خطأ",
     },

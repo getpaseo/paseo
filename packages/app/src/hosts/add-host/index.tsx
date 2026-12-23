@@ -65,7 +65,6 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
   const { t } = useTranslation();
   const step = useStore(session.step);
   const { method } = step;
-  const scanned = useCallback((serverId: string) => session.complete({ serverId }), [session]);
   const header = useMemo(
     () => ({ title: t("pairing.scan.title"), back: { onPress: session.back } }),
     [t, session],
@@ -103,7 +102,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
           snapPoints={SCAN_SNAP_POINTS}
           desktopHeight="85%"
         >
-          <PairScanContent onConnected={scanned} onClose={session.back} />
+          <PairScanContent onScan={session.scan} onClose={session.back} />
         </AdaptiveModalSheet>
       ) : null}
     </>
