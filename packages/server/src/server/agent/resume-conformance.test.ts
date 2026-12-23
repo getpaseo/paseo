@@ -564,6 +564,66 @@ describe("AgentManager.loadAgentFromRecord", () => {
 });
 
 describe("Provider disk round-trip resume conformance", () => {
+  test("Claude: a resumed agent keeps showing the model its alias resolved to until the model changes", async () => {
+    await withTempStorage(
+      "resume-claude-model-alias-",
+      async ({ root, storage, reopenStorage, logger }) => {
+        const sessionId = "claude-alias-session";
+        const client = new ClaudeAgentClient({
+          logger,
+          queryFactory: createQueryFactoryForTurns([
+            [
+              { ...createInitMessage(sessionId), model: "claude-sonnet-5-6" },
+              createSuccessResult({ session_id: sessionId }),
+            ],
+          ]),
+          resolveBinary: async () => "/test/claude/bin",
+        });
+        const agentId = "00000000-0000-4000-8000-000000001464";
+        const manager = new AgentManager({
+          clients: { claude: client },
+          registry: storage,
+          logger,
+        });
+        await manager.createAgent({ provider: "claude", cwd: root, model: "sonnet" }, agentId, {
+          workspaceId: "ws-1",
+        });
+        await manager.runAgent(agentId, "hi");
+        await manager.closeAgent(agentId);
+        await manager.flush();
+        await storage.flush();
+
+        // Twice: the second resume reads what the first one saved without running a turn.
+        for (let resume = 0; resume < 2; resume += 1) {
+          const reopened = reopenStorage();
+          const resumedManager = new AgentManager({
+            clients: { claude: client },
+            registry: reopened,
+            logger,
+          });
+          const resumed = await resumedManager.loadAgentFromRecord(agentId);
+          expect(resumed.config.model).toBe("sonnet");
+          expect(resumed.runtimeInfo?.model).toBe("claude-sonnet-5-6");
+          await resumedManager.closeAgent(agentId);
+          await resumedManager.flush();
+          await reopened.flush();
+        }
+
+        const edited = reopenStorage();
+        const record = await edited.get(agentId);
+        await edited.upsert({ ...record!, config: { ...record!.config, model: "opus" } });
+        const changedManager = new AgentManager({
+          clients: { claude: client },
+          registry: edited,
+          logger,
+        });
+        const changed = await changedManager.loadAgentFromRecord(agentId);
+        expect(changed.runtimeInfo?.model).toBe("opus");
+        await changedManager.closeAgent(agentId);
+      },
+    );
+  });
+
   test("Claude: set -> close -> clear -> reload storage -> resume resets fields, invalidates persistence on thinking change, and recovers from bad thinking or stale mode", async () => {
     await withTempStorage(
       "resume-conformance-claude-",
