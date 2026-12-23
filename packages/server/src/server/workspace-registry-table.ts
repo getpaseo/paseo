@@ -71,6 +71,16 @@ const LegacyImportSchema = z.object({
 
 export type LegacyImport = z.infer<typeof LegacyImportSchema>;
 
+interface ArchivedRow {
+  workspace_id: string;
+  project_id: string | null;
+  background: number;
+  archived_at: string;
+  display_name: string;
+  title: string | null;
+  branch: string | null;
+}
+
 interface RecordRow {
   record_json: string;
 }
@@ -213,11 +223,27 @@ export class WorkspaceRegistryTable {
       params.push(before.archivedAt, before.archivedAt, before.workspaceId);
     }
     params.push(limit);
-    return this.readRecords(
-      `SELECT record_json FROM workspaces WHERE ${conditions.join(" AND ")} ` +
-        "ORDER BY archived_at DESC, workspace_id ASC LIMIT ?",
-      ...params,
-    ) as ArchivedWorkspaceRecord[];
+    // Search walks every archive, so this takes the names out in SQL instead of parsing records.
+    const rows = this.database.read((sql) =>
+      sql.all<ArchivedRow>(
+        "SELECT workspace_id, project_id, background, archived_at, " +
+          "json_extract(record_json, '$.displayName') AS display_name, " +
+          "json_extract(record_json, '$.title') AS title, " +
+          "json_extract(record_json, '$.branch') AS branch " +
+          `FROM workspaces WHERE ${conditions.join(" AND ")} ` +
+          "ORDER BY archived_at DESC, workspace_id ASC LIMIT ?",
+        ...params,
+      ),
+    );
+    return rows.map((row) => ({
+      workspaceId: row.workspace_id,
+      projectId: row.project_id,
+      displayName: row.display_name,
+      title: row.title,
+      branch: row.branch,
+      background: row.background === 1,
+      archivedAt: row.archived_at,
+    }));
   }
 
   count(): number {
