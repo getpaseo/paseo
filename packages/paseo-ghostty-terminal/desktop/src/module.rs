@@ -6,6 +6,7 @@ use std::sync::Arc;
 use paseo_ghostty_vt::{CharacterWidths, CursorStyle, Palette, Rgb, TerminalOptions};
 use rn_gpui_module::{log_error, ArrayBuffer, ModuleError};
 
+use crate::screen::Highlight;
 use crate::session::{ReportedModes, SessionRegistry, TerminalSession};
 use crate::{
     shared_registry, InputModeChange, NativeGhosttyTerminalEvents, NativeGhosttyTerminalSpec,
@@ -74,7 +75,7 @@ impl NativeGhosttyTerminalSpec for GhosttyTerminalModule {
         };
         let modes = self
             .registry
-            .create(&session_id, options)
+            .create(&session_id, options, highlight(&config.theme))
             .map_err(|error| ModuleError::new(error.to_string()))?;
         self.report(session_id, modes);
         Ok(())
@@ -114,7 +115,7 @@ impl NativeGhosttyTerminalSpec for GhosttyTerminalModule {
     fn set_theme(&self, session_id: String, theme: TerminalPalette) {
         self.with_session(session_id, |session| match palette(&theme) {
             Ok(palette) => session
-                .set_palette(&palette)
+                .set_theme(&palette, highlight(&theme))
                 .unwrap_or_else(|error| failed("setTheme", error)),
             Err(error) => failed("setTheme", error),
         });
@@ -152,6 +153,13 @@ fn palette(theme: &TerminalPalette) -> Result<Palette, ModuleError> {
     })
 }
 
+fn highlight(theme: &TerminalPalette) -> Highlight {
+    Highlight {
+        background: theme.selection_background as u32,
+        foreground: theme.selection_foreground.map(color),
+    }
+}
+
 fn color(rgb: f64) -> Rgb {
     let [_, r, g, b] = (rgb as u32).to_be_bytes();
     Rgb { r, g, b }
@@ -168,6 +176,8 @@ mod tests {
             background: f64::from(0x10_2030),
             cursor: f64::from(0xff_ffff),
             ansi: vec![0.0; 16],
+            selection_background: f64::from(0x33ff_ffff_u32),
+            selection_foreground: None,
         };
 
         assert_eq!(
@@ -178,5 +188,7 @@ mod tests {
                 b: 0x30
             }
         );
+        assert_eq!(highlight(&theme).background, 0x33ff_ffff);
+        assert_eq!(highlight(&theme).foreground, None);
     }
 }

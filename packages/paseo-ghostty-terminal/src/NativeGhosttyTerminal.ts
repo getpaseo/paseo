@@ -1,12 +1,16 @@
 import type { CodegenTypes, TurboModule } from "react-native";
 import { TurboModuleRegistry } from "react-native";
 
-/** Colors are 0xRRGGBB. `ansi` is the eight normal colors, then the eight bright ones. */
+/** Colors are 0xRRGGBB unless said otherwise. `ansi` is the eight normal colors, then the eight bright ones. */
 export interface TerminalPalette {
   foreground: number;
   background: number;
   cursor: number;
   ansi: Array<number>;
+  /** 0xAARRGGBB, painted over selected cells. */
+  selectionBackground: number;
+  /** The color of selected text. Without it each character keeps its own. */
+  selectionForeground?: number;
 }
 
 export interface SessionConfig {

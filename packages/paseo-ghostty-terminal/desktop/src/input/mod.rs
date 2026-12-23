@@ -2,6 +2,7 @@
 //! delivery are the caller's.
 
 mod keys;
+mod pointer;
 mod wheel;
 
 #[cfg(test)]
@@ -10,13 +11,15 @@ mod tests;
 use gpui::{Keystroke, Modifiers, Pixels, Point, ScrollDelta, Size};
 use paseo_ghostty_vt::{
     Error, Key, KeyAction, KeyEncoder, KeyEvent, Mods, MouseAction, MouseEncoder, MouseEvent,
-    MouseTracking, Pointer, SurfaceGeometry, Terminal, WheelDirection,
+    MouseTracking, Terminal, WheelDirection,
 };
 use rn_gpui_module::{log_error, ModuleError};
 
 use crate::session::{TerminalSession, Wheeled};
 use keys::{is_app_shortcut, physical_key, PhysicalKey};
 pub use keys::{AppShortcut, Intent, Platform, INTERRUPT};
+pub use pointer::{program_has_mouse, Action, Mouse};
+use pointer::{GridPointer, Press};
 use wheel::WheelAccumulator;
 
 /// One wheel or trackpad event over the grid.
@@ -40,6 +43,8 @@ pub struct TerminalInput {
     shortcuts: Vec<AppShortcut>,
     /// The keys whose press the program was sent, so that their release is too.
     held: Vec<String>,
+    /// The mouse button that is down, and whose it is.
+    press: Option<Press>,
 }
 
 impl TerminalInput {
@@ -52,6 +57,7 @@ impl TerminalInput {
             platform,
             shortcuts: Vec::new(),
             held: Vec::new(),
+            press: None,
         }
     }
 
@@ -163,30 +169,7 @@ impl TerminalInput {
         up: bool,
         steps: usize,
     ) -> Vec<u8> {
-        let size = |logical: Pixels| {
-            std::num::NonZeroU32::new((f32::from(logical) * wheel.scale).round().max(1.) as u32)
-                .expect("at least a pixel")
-        };
-        let cell_width = size(wheel.cell.width);
-        let cell_height = size(wheel.cell.height);
-        let geometry = SurfaceGeometry {
-            screen_width: u32::from(terminal.cols()) * cell_width.get(),
-            screen_height: std::num::NonZeroU32::new(
-                u32::from(terminal.rows()) * cell_height.get(),
-            )
-            .expect("a terminal has a row"),
-            cell_width,
-            cell_height,
-            padding_top: 0,
-            padding_bottom: 0,
-            padding_left: 0,
-            padding_right: 0,
-        };
-        // In cells, then pixels, so that rounding the cell cannot move a column.
-        let pointer = Pointer {
-            x: wheel.position.x / wheel.cell.width * cell_width.get() as f32,
-            y: wheel.position.y / wheel.cell.height * cell_height.get() as f32,
-        };
+        let at = GridPointer::new(terminal, wheel.position, wheel.cell, wheel.scale);
         let event = MouseEvent {
             action: MouseAction::Wheel(if up {
                 WheelDirection::Up
@@ -194,10 +177,10 @@ impl TerminalInput {
                 WheelDirection::Down
             }),
             mods: mods(wheel.modifiers, false),
-            pointer,
+            pointer: at.pointer,
             any_button_pressed: false,
         };
-        let report = self.mouse.encode(terminal, &geometry, &event);
+        let report = self.mouse.encode(terminal, &at.geometry, &event);
         encoded("mouse", report).repeat(steps)
     }
 

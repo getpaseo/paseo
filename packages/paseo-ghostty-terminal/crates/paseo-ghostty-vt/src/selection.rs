@@ -91,6 +91,11 @@ pub struct Selection<'a> {
 }
 
 impl Selection<'_> {
+    /// The terminal being selected in.
+    pub fn terminal(&self) -> &Terminal {
+        self.terminal
+    }
+
     /// Starts a selection. A single click only clears the previous one.
     pub fn press(&mut self, pointer: Pointer, geometry: &SurfaceGeometry, click: Click) {
         let behavior = match click {
@@ -119,6 +124,24 @@ impl Selection<'_> {
         self.shape(event, geometry, rectangle);
         let selection = self.apply(event);
         self.terminal.select(selection.as_ref());
+    }
+
+    /// Selects from where the last press was to the pointer, as a Shift+click
+    /// does. Returns `false` and changes nothing without a press to extend from,
+    /// or with nothing between the two.
+    pub fn extend(&mut self, pointer: Pointer, geometry: &SurfaceGeometry) -> bool {
+        let mut anchor = ffi::GhosttyGridRef::default();
+        if !self.get(GestureData::ANCHOR, &mut anchor) {
+            return false;
+        }
+        let event = self.terminal.gesture.drag;
+        self.point_at(event, pointer, geometry);
+        self.shape(event, geometry, false);
+        let selection = self.apply(event);
+        if let Some(selection) = &selection {
+            self.terminal.select(Some(selection));
+        }
+        selection.is_some()
     }
 
     pub fn release(&mut self) {
@@ -173,6 +196,11 @@ impl Selection<'_> {
         self.terminal.select(None);
     }
 
+    /// Whether anything is selected, in view or not.
+    pub fn is_active(&self) -> bool {
+        self.terminal.selected().is_some()
+    }
+
     /// The selected text as it would be copied: wrapped lines joined and
     /// trailing spaces removed.
     pub fn text(&self) -> Option<String> {
@@ -180,7 +208,8 @@ impl Selection<'_> {
         Some(format(self.terminal.raw(), &selection))
     }
 
-    fn get<T>(&self, data: GestureData<T>, out: &mut T) {
+    /// Returns whether the gesture has a value for `data`.
+    fn get<T>(&self, data: GestureData<T>, out: &mut T) -> bool {
         let out = ptr::from_mut(out).cast();
         // SAFETY: the selector fixes `T`.
         present(unsafe {
@@ -190,7 +219,7 @@ impl Selection<'_> {
                 data.raw(),
                 out,
             )
-        });
+        })
     }
 
     fn cell(&self, pointer: Pointer, geometry: &SurfaceGeometry) -> ffi::GhosttyPointCoordinate {

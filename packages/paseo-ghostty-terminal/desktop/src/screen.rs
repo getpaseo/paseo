@@ -7,6 +7,15 @@ use std::sync::Arc;
 
 use paseo_ghostty_vt::{CellStyle, CellWidth, Cursor, Dirty, Frame, Rgb, RowId};
 
+/// How selected cells are painted.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Highlight {
+    /// 0xAARRGGBB, over the cells' own fill.
+    pub background: u32,
+    /// The color of selected text. `None` leaves each character its own.
+    pub foreground: Option<Rgb>,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct Screen {
     pub foreground: Rgb,
@@ -16,6 +25,12 @@ pub struct Screen {
     /// Top to bottom. A row that did not change is the same `Arc` as before,
     /// even if it scrolled.
     pub rows: Vec<Arc<Row>>,
+    pub highlight: Highlight,
+    /// The selected columns of each row. Kept apart from `rows`, so that a
+    /// selection never costs a row its layout.
+    pub selected: Vec<Option<Range<u16>>>,
+    /// Whether anything is selected, in view or not.
+    pub has_selection: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -77,11 +92,25 @@ impl Row {
     pub fn cell(&self, column: u16) -> Option<ScreenCell<'_>> {
         self.cells().nth(usize::from(column))
     }
+
+    /// The columns to highlight for a selection from `first` through `last`,
+    /// taking wide characters whole.
+    fn highlighted(&self, first: u16, last: u16) -> Range<u16> {
+        let width = |column: u16| self.cells.get(usize::from(column)).map(|cell| cell.width);
+        let start = first - u16::from(width(first) == Some(CellWidth::SpacerTail) && first > 0);
+        let end = last + 1 + u16::from(width(last) == Some(CellWidth::Wide));
+        start..end
+    }
 }
 
 impl Screen {
     /// Copies what changed since `previous` and marks the terminal clean.
-    pub fn capture(frame: &mut Frame<'_>, previous: Option<&Arc<Screen>>) -> Arc<Screen> {
+    pub fn capture(
+        frame: &mut Frame<'_>,
+        previous: Option<&Arc<Screen>>,
+        highlight: Highlight,
+        has_selection: bool,
+    ) -> Arc<Screen> {
         let dirty = frame.dirty();
         let colors = frame.colors();
         let (foreground, background) = (colors.foreground, colors.background);
@@ -90,13 +119,19 @@ impl Screen {
         let previous_rows = previous.map_or(&[][..], |screen| &screen.rows);
 
         let mut rows = Vec::with_capacity(previous_rows.len());
+        let mut selected = Vec::with_capacity(previous_rows.len());
         let mut source = frame.rows();
         while let Some(mut row) = source.next() {
             let id = row.id();
+            let selection = row.selection();
+            let mut push = |row: Arc<Row>| {
+                selected.push(selection.map(|(first, last)| row.highlighted(first, last)));
+                rows.push(row);
+            };
             let in_place = previous_rows.get(usize::from(row.index()));
             let untouched = dirty != Dirty::Full && !row.is_dirty();
             if let Some(same) = in_place.filter(|old| untouched && old.id == id) {
-                rows.push(same.clone());
+                push(same.clone());
                 continue;
             }
             let mut text = String::new();
@@ -119,7 +154,7 @@ impl Screen {
                 .filter(|old| old.id == id)
                 .or_else(|| previous_rows.iter().find(|old| old.id == id))
                 .filter(|old| ***old == copy);
-            rows.push(unchanged.cloned().unwrap_or_else(|| Arc::new(copy)));
+            push(unchanged.cloned().unwrap_or_else(|| Arc::new(copy)));
         }
         frame.mark_clean();
 
@@ -129,6 +164,9 @@ impl Screen {
             cursor_color,
             cursor,
             rows,
+            highlight,
+            selected,
+            has_selection,
         };
         match previous {
             Some(previous) if **previous == screen => previous.clone(),
@@ -151,7 +189,14 @@ mod tests {
     }
 
     fn capture(terminal: &mut Terminal, previous: Option<&Arc<Screen>>) -> Arc<Screen> {
-        Screen::capture(&mut terminal.frame().unwrap(), previous)
+        let has_selection = terminal.selection().is_active();
+        let highlight = Highlight::default();
+        Screen::capture(
+            &mut terminal.frame().unwrap(),
+            previous,
+            highlight,
+            has_selection,
+        )
     }
 
     fn text(row: &Row) -> String {
@@ -230,6 +275,27 @@ mod tests {
         let second = capture(&mut terminal, Some(&first));
 
         assert!(second.rows.iter().all(|row| text(row).is_empty()));
+    }
+
+    #[test]
+    fn a_selection_is_read_without_copying_rows_again() {
+        let mut terminal = terminal("ab 漢字\r\nnext");
+        let first = capture(&mut terminal, None);
+        assert_eq!(first.selected, vec![None; 24]);
+        assert!(!first.has_selection);
+
+        terminal.selection().select_all();
+        let second = capture(&mut terminal, Some(&first));
+
+        // A wide character at the end is highlighted across both its columns.
+        assert_eq!(second.selected[..3], [Some(0..80), Some(0..4), None]);
+        assert!(second.has_selection);
+        assert!(replaced(&first, &second).is_empty());
+
+        terminal.selection().clear();
+        let third = capture(&mut terminal, Some(&second));
+        assert_eq!(third.selected, vec![None; 24]);
+        assert!(!third.has_selection);
     }
 
     #[test]

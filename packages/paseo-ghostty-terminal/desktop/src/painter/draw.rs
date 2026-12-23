@@ -4,8 +4,8 @@
 use std::ops::Range;
 
 use gpui::{
-    fill, point, px, size, App, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, ShapedLine,
-    TextAlign, UnderlineStyle, Window,
+    fill, point, px, rgba, size, App, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point,
+    ShapedLine, TextAlign, UnderlineStyle, Window,
 };
 use paseo_ghostty_vt::{CursorStyle, Underline};
 
@@ -30,18 +30,50 @@ impl Prepared {
             window.paint_quad(fill(bounds, color(self.screen.background)));
             // All fills first, so none covers a glyph overhanging from above.
             for (line, row) in self.rows.iter().enumerate() {
-                for background in &row.backgrounds {
+                for background in &row.layout.backgrounds {
                     let rect = grid.cells(background.columns.clone(), line);
                     window.paint_quad(fill(grid.bounds(rect), color(background.color)));
                 }
             }
+            let highlight = argb(self.screen.highlight.background);
+            for (columns, line) in self.selection_quads() {
+                window.paint_quad(fill(grid.bounds(grid.cells(columns, line)), highlight));
+            }
             for (line, row) in self.rows.iter().enumerate() {
-                grid.paint_row(row, line, window, cx);
+                match (&self.screen.selected[line], &row.selected) {
+                    (Some(columns), Some(recolored)) => {
+                        // Each glyph is drawn in one color or the other by
+                        // where it falls; neither layout depends on where the
+                        // selection ends.
+                        let inside = grid.bounds(grid.cells(columns.clone(), line));
+                        for (area, layout) in grid
+                            .outside(inside, bounds)
+                            .into_iter()
+                            .map(|area| (area, &row.layout))
+                            .chain([(inside, recolored)])
+                        {
+                            let mask = ContentMask { bounds: area };
+                            window.with_content_mask(Some(mask), |window| {
+                                grid.paint_row(layout, line, window, cx);
+                            });
+                        }
+                    }
+                    _ => grid.paint_row(&row.layout, line, window, cx),
+                }
             }
             if let Some(mark) = cursor {
                 self.paint_cursor(&grid, mark, window, cx);
             }
         });
+    }
+
+    /// The columns painted as selected, and on which line.
+    pub(super) fn selection_quads(&self) -> impl Iterator<Item = (Range<u16>, usize)> + '_ {
+        self.screen
+            .selected
+            .iter()
+            .enumerate()
+            .filter_map(|(line, columns)| Some((columns.clone()?, line)))
     }
 
     fn paint_cursor(&self, grid: &Grid, mark: CursorMark, window: &mut Window, cx: &mut App) {
@@ -98,6 +130,7 @@ impl Prepared {
                     metrics: grid.metrics,
                     text_system: window.text_system(),
                     default_background: screen.background,
+                    recolor: None,
                 };
                 let glyph = shaper.glyph(&cell, screen.background);
                 let mask = ContentMask {
@@ -109,6 +142,10 @@ impl Prepared {
             }
         }
     }
+}
+
+fn argb(color: u32) -> Hsla {
+    rgba(color.rotate_left(8)).into()
 }
 
 /// Where cells fall. `x` and `y` are in device pixels.
@@ -149,6 +186,14 @@ impl Grid<'_> {
                 self.length(rect.y1 - rect.y0),
             ),
         )
+    }
+
+    /// What `clip` holds left and right of `inside`.
+    fn outside(&self, inside: Bounds<Pixels>, clip: Bounds<Pixels>) -> [Bounds<Pixels>; 2] {
+        [
+            Bounds::from_corners(clip.origin, point(inside.left(), clip.bottom())),
+            Bounds::from_corners(point(inside.right(), clip.top()), clip.bottom_right()),
+        ]
     }
 
     fn paint_row(&self, row: &RowLayout, line: usize, window: &mut Window, cx: &mut App) {

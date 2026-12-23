@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, size, Bounds, Context, EntityInputHandler, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, Styled,
-    Subscription, Task, UTF16Selection, Window,
+    canvas, div, size, App, Bounds, Context, DispatchPhase, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Hitbox, HitboxBehavior, InteractiveElement, IntoElement, Modifiers,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollEvent, Styled, Subscription, Task, UTF16Selection, Window,
 };
-use paseo_ghostty_vt::CursorPosition;
+use paseo_ghostty_vt::{CursorPosition, MouseButton};
 
-use crate::input::Wheel;
+use crate::input::{Action, Mouse, Wheel};
 use crate::painter::{cursor_mark, FontSpec, Painter, Prepared};
 use crate::session::{HoldId, SessionRegistry, TerminalSession, Viewer};
 
@@ -25,6 +26,8 @@ pub const WAKE_INTERVAL: Duration = Duration::from_millis(4);
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the cursor stays on, and then off.
 pub const BLINK_INTERVAL: Duration = Duration::from_millis(600);
+/// How often a drag past the top or bottom scrolls another row.
+pub const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug)]
 pub enum SurfaceEvent {
@@ -32,6 +35,9 @@ pub enum SurfaceEvent {
     /// active window.
     Focused(bool),
     Wheel(Wheel),
+    Mouse(Mouse),
+    /// Whether the frame last painted has anything selected.
+    Selection(bool),
     /// Typed through the platform's input method, not as a key press.
     Text(String),
 }
@@ -50,7 +56,20 @@ pub struct TerminalSurface {
     focus: Option<Focus>,
     /// The last [`SurfaceEvent::Focused`] sent.
     focused: bool,
+    /// The mouse button that went down on the grid and has not come up.
+    pressed: Option<Pressed>,
+    /// The last [`SurfaceEvent::Selection`] sent.
+    has_selection: bool,
     _wakeups: Task<()>,
+}
+
+struct Pressed {
+    button: MouseButton,
+    /// Where the pointer last was.
+    at: Point<Pixels>,
+    modifiers: Modifiers,
+    /// Runs while the left button is down.
+    _autoscroll: Option<Task<()>>,
 }
 
 struct Hold {
@@ -105,6 +124,8 @@ impl TerminalSurface {
             },
             focus: None,
             focused: false,
+            pressed: None,
+            has_selection: false,
             _wakeups: task,
         }
     }
@@ -117,12 +138,24 @@ impl TerminalSurface {
         self.viewer.session()
     }
 
+    /// The size of a cell of the grid last painted.
+    #[cfg(test)]
+    pub fn cell(&self) -> gpui::Size<Pixels> {
+        let metrics = self.frame.as_ref().expect("a painted frame").metrics();
+        size(metrics.cell_width, metrics.line_height)
+    }
+
     pub fn set_presented(&mut self, presented: bool) {
         self.presented = presented;
         self.viewer.set_presented(presented);
         if !presented {
             self.blink.stop();
             self.hold = None;
+            // A hidden view hears no release. The button stays held until the
+            // pointer comes back without it, but nothing scrolls meanwhile.
+            if let Some(pressed) = &mut self.pressed {
+                pressed._autoscroll = None;
+            }
         }
     }
 
@@ -188,24 +221,143 @@ impl TerminalSurface {
         cx.notify();
     }
 
-    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(frame) = &self.frame else {
-            return;
-        };
-        let metrics = frame.metrics();
+    /// A window position as the grid has it, and the cells it is measured in.
+    /// `None` before there is a grid.
+    fn mouse(
+        &self,
+        action: Action,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        window: &Window,
+    ) -> Option<Mouse> {
+        let metrics = self.frame.as_ref()?.metrics();
         let origin = self.bounds.get().origin;
-        cx.emit(SurfaceEvent::Wheel(Wheel {
-            delta: event.delta,
-            modifiers: event.modifiers,
+        Some(Mouse {
+            action,
+            modifiers,
             position: Point {
-                x: event.position.x - origin.x,
-                y: event.position.y - origin.y,
+                x: position.x - origin.x,
+                y: position.y - origin.y,
             },
             cell: size(metrics.cell_width, metrics.line_height),
             scale: window.scale_factor(),
+        })
+    }
+
+    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Mouse {
+            position,
+            cell,
+            scale,
+            ..
+        }) = self.mouse(Action::Move, event.position, event.modifiers, window)
+        else {
+            return;
+        };
+        cx.emit(SurfaceEvent::Wheel(Wheel {
+            delta: event.delta,
+            modifiers: event.modifiers,
+            position,
+            cell,
+            scale,
         }));
         // Nothing around the terminal scrolls with it.
         cx.stop_propagation();
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(button) = button(event.button) else {
+            return;
+        };
+        let action = Action::Down {
+            button,
+            clicks: event.click_count,
+        };
+        let Some(mouse) = self.mouse(action, event.position, event.modifiers, window) else {
+            return;
+        };
+        // One button is followed at a time, so another press ends this one.
+        if let Some(held) = &self.pressed {
+            let (at, modifiers) = (held.at, held.modifiers);
+            self.release(at, modifiers, window, cx);
+        }
+        // Core focuses the node for a left press only.
+        if let Some(focus) = &self.focus {
+            window.focus(&focus.handle, cx);
+        }
+        let autoscroll = (button == MouseButton::Left).then(|| Self::autoscroll(window, cx));
+        self.pressed = Some(Pressed {
+            button,
+            at: event.position,
+            modifiers: event.modifiers,
+            _autoscroll: autoscroll,
+        });
+        cx.emit(SurfaceEvent::Mouse(mouse));
+    }
+
+    /// `over` says whether the pointer is over the grid and nothing covers it.
+    fn mouse_moved(
+        &mut self,
+        event: &MouseMoveEvent,
+        over: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &mut self.pressed {
+            // The release went to another window or a menu.
+            Some(_) if event.pressed_button.is_none() => {
+                self.release(event.position, event.modifiers, window, cx);
+            }
+            Some(pressed) => {
+                pressed.at = event.position;
+                pressed.modifiers = event.modifiers;
+            }
+            None if !over => return,
+            None => {}
+        }
+        if let Some(mouse) = self.mouse(Action::Move, event.position, event.modifiers, window) {
+            cx.emit(SurfaceEvent::Mouse(mouse));
+        }
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.pressed.as_ref().map(|pressed| pressed.button);
+        if held.is_some() && held == button(event.button) {
+            self.release(event.position, event.modifiers, window, cx);
+        }
+    }
+
+    fn release(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Pressed { button, .. }) = self.pressed.take() else {
+            return;
+        };
+        if let Some(mouse) = self.mouse(Action::Up { button }, position, modifiers, window) {
+            cx.emit(SurfaceEvent::Mouse(mouse));
+        }
+    }
+
+    fn autoscroll(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |surface, cx| loop {
+            cx.background_executor().timer(AUTOSCROLL_INTERVAL).await;
+            let ticked = surface.update_in(cx, |surface, window, cx| {
+                let Some(pressed) = &surface.pressed else {
+                    return;
+                };
+                let (at, modifiers) = (pressed.at, pressed.modifiers);
+                if let Some(mouse) = surface.mouse(Action::Autoscroll, at, modifiers, window) {
+                    cx.emit(SurfaceEvent::Mouse(mouse));
+                }
+            });
+            if ticked.is_err() {
+                break;
+            }
+        })
     }
 
     fn wake(&mut self, cx: &mut Context<Self>) {
@@ -220,6 +372,35 @@ impl TerminalSurface {
         self.hold = held.map(|id| Hold::time(id, cx));
         cx.notify();
     }
+}
+
+fn button(button: gpui::MouseButton) -> Option<MouseButton> {
+    match button {
+        gpui::MouseButton::Left => Some(MouseButton::Left),
+        gpui::MouseButton::Middle => Some(MouseButton::Middle),
+        gpui::MouseButton::Right => Some(MouseButton::Right),
+        gpui::MouseButton::Navigate(_) => None,
+    }
+}
+
+/// Follows a drag and its release wherever the pointer goes in the window, and
+/// the pointer's motion while it is over the grid. Called while painting, for
+/// one frame.
+fn follow_pointer(surface: Entity<TerminalSurface>, hitbox: Hitbox, window: &mut Window) {
+    let moved = surface.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx: &mut App| {
+        if phase == DispatchPhase::Capture {
+            let over = hitbox.is_hovered(window);
+            moved.update(cx, |surface, cx| {
+                surface.mouse_moved(event, over, window, cx);
+            });
+        }
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx: &mut App| {
+        if phase == DispatchPhase::Capture {
+            surface.update(cx, |surface, cx| surface.mouse_up(event, window, cx));
+        }
+    });
 }
 
 /// The input method's view of the terminal: somewhere to type, with nothing to
@@ -347,7 +528,14 @@ impl Render for TerminalSurface {
                 .screen()
                 .map(|screen| self.painter.prepare(&screen, window));
         }
-        let surface = div().size_full().on_scroll(cx.listener(Self::scrolled));
+        let has_selection = self.frame.as_ref().is_some_and(Prepared::has_selection);
+        if std::mem::replace(&mut self.has_selection, has_selection) != has_selection {
+            cx.emit(SurfaceEvent::Selection(has_selection));
+        }
+        let surface = div()
+            .size_full()
+            .on_scroll(cx.listener(Self::scrolled))
+            .on_any_mouse_down(cx.listener(Self::mouse_down));
         let Some(frame) = self.frame.clone() else {
             self.blink.stop();
             return surface;
@@ -362,13 +550,15 @@ impl Render for TerminalSurface {
         }
         let mark = mark.filter(|mark| !mark.blinks || self.blink.on);
         let bounds = self.bounds.clone();
+        let surface_entity = cx.entity();
 
         surface.child(
             canvas(
-                |_, _, _| (),
-                move |painted, _, window, cx| {
+                |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                move |painted, hitbox, window, cx| {
                     bounds.set(painted);
                     frame.paint(painted, mark, window, cx);
+                    follow_pointer(surface_entity, hitbox, window);
                 },
             )
             .size_full(),

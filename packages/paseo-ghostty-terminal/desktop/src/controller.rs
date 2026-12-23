@@ -22,6 +22,8 @@ pub enum Output {
     Input(String),
     /// The grid that fits the node, when it changes.
     Resize { cols: u16, rows: u16 },
+    /// Whether anything is selected, when that changes.
+    Selection(bool),
 }
 
 pub type Emit = Rc<dyn Fn(Output)>;
@@ -35,6 +37,8 @@ pub struct Controller {
     /// JS asked for focus before there was a node to give it to.
     focus_requested: Cell<bool>,
     grid: Cell<Option<(u16, u16)>>,
+    /// The last [`Output::Selection`].
+    selected: Cell<bool>,
 }
 
 struct Target {
@@ -51,6 +55,7 @@ impl Controller {
             focus: RefCell::default(),
             focus_requested: Cell::new(false),
             grid: Cell::new(None),
+            selected: Cell::new(false),
         }
     }
 
@@ -62,10 +67,17 @@ impl Controller {
         }));
         // The new session has not heard what fits.
         self.grid.set(None);
+        self.report_selection(false);
     }
 
     pub fn set_shortcuts(&self, shortcuts: Vec<AppShortcut>) {
         self.input.borrow_mut().set_shortcuts(shortcuts);
+    }
+
+    fn report_selection(&self, selected: bool) {
+        if self.selected.replace(selected) != selected {
+            (self.emit)(Output::Selection(selected));
+        }
     }
 
     pub fn surface_event(&self, event: &SurfaceEvent) {
@@ -81,6 +93,11 @@ impl Controller {
                 let bytes = self.input.borrow_mut().wheel(&session, wheel);
                 self.send(bytes);
             }
+            SurfaceEvent::Mouse(mouse) => {
+                let bytes = self.input.borrow_mut().mouse(&session, mouse);
+                self.send(bytes);
+            }
+            SurfaceEvent::Selection(selected) => self.report_selection(*selected),
             SurfaceEvent::Text(text) => {
                 if let Some(text) = self.input.borrow().text(text) {
                     self.type_bytes(&session, text.as_bytes().to_vec());
@@ -117,14 +134,20 @@ impl Controller {
         }
     }
 
-    fn paste_clipboard(&self, cx: &App) {
+    pub fn select_all(&self) {
+        if let Some(session) = self.session() {
+            session.select(|selection| selection.select_all());
+        }
+    }
+
+    pub fn paste_clipboard(&self, cx: &App) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.paste(&text);
         }
     }
 
     /// Returns whether there was a selection to copy.
-    fn copy_selection(&self, cx: &App) -> bool {
+    pub fn copy_selection(&self, cx: &App) -> bool {
         let text = self
             .session()
             .and_then(|session| session.selected_text())
@@ -179,10 +202,12 @@ impl Controller {
         }
     }
 
-    /// Sends what the user typed, returning to where its output will appear.
+    /// Sends what the user typed, returning to where its output will appear and
+    /// dropping the selection, so that Ctrl+C interrupts again.
     fn type_bytes(&self, session: &TerminalSession, bytes: Vec<u8>) {
         if !bytes.is_empty() {
             session.scroll_to_bottom();
+            session.clear_selection();
         }
         self.send(bytes);
     }
@@ -243,9 +268,10 @@ impl InteractiveComponent for Controller {
                 self.copy_selection(cx);
                 true
             }
-            // A selection is not painted yet, and an unseen one would turn
-            // Ctrl+C into a copy.
-            EditCommand::SelectAll => true,
+            EditCommand::SelectAll => {
+                self.select_all();
+                true
+            }
             _ => false,
         }
     }

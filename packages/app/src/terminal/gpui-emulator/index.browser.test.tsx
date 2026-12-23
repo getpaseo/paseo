@@ -182,6 +182,7 @@ function mount(initial: Partial<TerminalEmulatorProps> = {}) {
     onInput: (input) => void events.push(["input", input]),
     onFocus: () => void events.push(["focus"]),
     onInputModeChange: (state) => void events.push(["modes", state]),
+    onSelectionChange: (hasSelection) => void events.push(["selection", hasSelection]),
     ...initial,
   };
   let active = true;
@@ -243,6 +244,8 @@ describe("GPUI terminal emulator", () => {
             cursor: 0x03,
             // Black to bright white, in the terminal's color order.
             ansi: Array.from({ length: 16 }, (_, index) => 0x10 + index),
+            selectionBackground: 0xff000005,
+            selectionForeground: 0x06,
           },
         },
       ],
@@ -380,6 +383,38 @@ describe("GPUI terminal emulator", () => {
     expect(terminal.host.named("clear")).toHaveLength(1);
     expect(terminal.host.named("setTheme").at(-1)?.[2]).toMatchObject({ background: 0xffffff });
     expect(terminal.host.named("createSession")).toHaveLength(1);
+  });
+
+  it("passes the view's selection changes on", async () => {
+    const terminal = mount();
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    act(() => {
+      terminal.host.surface().onSelectionChange(true);
+      terminal.host.surface().onSelectionChange(false);
+    });
+
+    expect(terminal.named("selection")).toEqual([true, false]);
+  });
+
+  it("gives the terminal the theme's selection colors", async () => {
+    const terminal = mount({
+      terminalTheme: { ...THEME, selectionBackground: "rgba(255, 255, 255, 0.2)" },
+    });
+    await terminal.render();
+    await terminal.measure(80, 24);
+
+    expect(terminal.host.named("createSession")[0]?.[2]).toMatchObject({
+      theme: { selectionBackground: 0x33ffffff, selectionForeground: 0x000006 },
+    });
+
+    await terminal.update({ terminalTheme: { ...THEME, selectionForeground: "#000007" } });
+
+    expect(terminal.host.named("setTheme").at(-1)?.[2]).toMatchObject({
+      selectionBackground: 0xff000005,
+      selectionForeground: 0x000007,
+    });
   });
 
   it("reports the input modes of its own terminal", async () => {
