@@ -3979,6 +3979,12 @@ export const ptBR: TranslationResources = {
           errorMessage: "Não foi possível remover host",
           localErrorMessage: "Não foi possível remover a conexão localhost",
         },
+        leave: {
+          title: "Sair do host",
+          hint: "Revoga o acesso deste dispositivo e remove as conexões salvas do host",
+          confirmMessage:
+            "Sair de {{name}}? Isso revogará o acesso deste dispositivo e excluirá as conexões salvas.",
+        },
       },
     },
     providers: {

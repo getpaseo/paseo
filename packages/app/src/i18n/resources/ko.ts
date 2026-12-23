@@ -4004,6 +4004,12 @@ export const ko: TranslationResources = {
           errorMessage: "호스트를 제거할 수 없습니다",
           localErrorMessage: "localhost 연결을 제거할 수 없습니다",
         },
+        leave: {
+          title: "호스트 나가기",
+          hint: "이 기기의 액세스 권한을 취소하고 저장된 연결을 제거합니다",
+          confirmMessage:
+            "{{name}}에서 나갈까요? 이 기기의 액세스 권한이 취소되고 저장된 연결이 삭제됩니다.",
+        },
       },
     },
     providers: {

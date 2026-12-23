@@ -3986,6 +3986,12 @@ export const ar: TranslationResources = {
           errorMessage: "غير قادر على إزالة المضيف",
           localErrorMessage: "Unable to remove localhost connection",
         },
+        leave: {
+          title: "مغادرة المضيف",
+          hint: "يُلغي وصول هذا الجهاز ويزيل الاتصالات المحفوظة للمضيف",
+          confirmMessage:
+            "مغادرة {{name}}؟ سيؤدي هذا إلى إلغاء وصول هذا الجهاز وحذف الاتصالات المحفوظة للمضيف.",
+        },
       },
     },
     providers: {
