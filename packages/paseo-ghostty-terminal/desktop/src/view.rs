@@ -128,9 +128,7 @@ impl PaseoGhosttyTerminalViewSpec for TerminalView {
         view.apply(props, cx);
         cx.host_mut().set_interactive(view.controller().clone());
         let tag = cx.tag();
-        if let Some(app) = cx.host_mut().app() {
-            register_view(tag, view.controller(), app);
-        }
+        register_view(tag, view.controller());
         view
     }
 

@@ -91,9 +91,9 @@ pub struct Selection<'a> {
 }
 
 impl Selection<'_> {
-    /// The terminal being selected in.
-    pub fn terminal(&self) -> &Terminal {
-        self.terminal
+    /// The columns and rows a pointer can be over.
+    pub fn grid(&self) -> (u16, u16) {
+        (self.terminal.cols(), self.terminal.rows())
     }
 
     /// Starts a selection. A single click only clears the previous one.

@@ -169,7 +169,8 @@ impl TerminalInput {
         up: bool,
         steps: usize,
     ) -> Vec<u8> {
-        let at = GridPointer::new(terminal, wheel.position, wheel.cell, wheel.scale);
+        let grid = (terminal.cols(), terminal.rows());
+        let at = GridPointer::new(grid, wheel.position, wheel.cell, wheel.scale);
         let event = MouseEvent {
             action: MouseAction::Wheel(if up {
                 WheelDirection::Up

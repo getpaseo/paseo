@@ -305,8 +305,14 @@ impl TerminalSession {
         palette: &Palette,
         highlight: Highlight,
     ) -> Result<Option<ReportedModes>, Error> {
-        lock(&self.state).highlight = highlight;
-        self.change(|terminal| terminal.set_palette(palette))
+        // One lock, so no view paints one theme's cells with another's selection.
+        let mut state = lock(&self.state);
+        let Some(terminal) = state.terminal.as_mut() else {
+            return Ok(None);
+        };
+        terminal.set_palette(palette)?;
+        state.highlight = highlight;
+        Ok(state.publish())
     }
 
     pub fn clear(&self) -> Option<ReportedModes> {
@@ -320,18 +326,22 @@ impl TerminalSession {
         lock(&self.state).terminal.as_ref().map(read)
     }
 
-    /// The selected text, or `None` with nothing selected.
+    /// The text there is to copy, or `None` with no selected text.
     pub fn selected_text(&self) -> Option<String> {
         // Ghostty reads a selection through its mutable handle.
-        lock(&self.state).terminal.as_mut()?.selection().text()
+        let text = lock(&self.state).terminal.as_mut()?.selection().text();
+        text.filter(|text| !text.is_empty())
     }
 
-    /// Changes what is selected, and shows it.
-    pub fn select<T>(&self, change: impl FnOnce(&mut Selection<'_>) -> T) -> Option<T> {
+    /// Changes what is selected. `change` returns whether that shows.
+    pub fn select(&self, change: impl FnOnce(&mut Selection<'_>) -> bool) {
         let mut state = lock(&self.state);
-        let changed = change(&mut state.terminal.as_mut()?.selection());
-        state.repaint();
-        Some(changed)
+        let Some(terminal) = state.terminal.as_mut() else {
+            return;
+        };
+        if change(&mut terminal.selection()) {
+            state.repaint();
+        }
     }
 
     /// Drops the selection, if there is one. A following Shift+click still

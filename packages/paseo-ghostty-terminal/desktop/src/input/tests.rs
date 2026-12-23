@@ -4,6 +4,8 @@ use paseo_ghostty_vt::{MouseButton, Terminal};
 use super::keys::Platform::{Linux, Mac, Windows};
 use super::*;
 use crate::session::tests::{create, options};
+use std::sync::Arc;
+
 use crate::session::SessionRegistry;
 
 /// A press as the platform delivers it, such as `ctrl-shift-c` or `A`.
@@ -307,4 +309,31 @@ fn option_takes_the_mouse_back_on_macos_only() {
 
     assert_eq!(sent(Linux), b"\x1b[<8;1;1M");
     assert_eq!(sent(Mac), b"");
+}
+
+#[test]
+fn a_press_held_still_does_not_wake_the_views() {
+    let registry = Arc::<SessionRegistry>::default();
+    create(&registry, "a");
+    let session = registry.get("a").unwrap();
+    let (viewer, wakeups) = registry.attach("a", true);
+    let mut input = TerminalInput::new(Linux);
+    let mut held = Mouse {
+        action: Action::Down {
+            button: MouseButton::Left,
+            clicks: 1,
+        },
+        modifiers: Modifiers::default(),
+        position: point(px(4.), px(8.)),
+        cell: size(px(8.), px(16.)),
+        scale: 1.,
+    };
+    input.mouse(&session, &held);
+    wakeups.try_recv().unwrap();
+    viewer.claim_repaint();
+
+    held.action = Action::Autoscroll;
+    input.mouse(&session, &held);
+
+    assert!(wakeups.try_recv().is_err());
 }

@@ -1,5 +1,5 @@
-// Pixel checks of the terminal painter in the real renderer, over
-// terminal-regression.fixture.js. The tests share one window, so each starts it
+// Pixel checks of the terminal painter and its pointer input in the real
+// renderer, over terminal-regression.fixture.js. The tests share one window, so each starts it
 // over in the dark theme with no cursor focused.
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -116,6 +116,46 @@ async function themed(theme: Theme) {
     solid(image, cells(70, 3, 8), rgb(theme.background)) &&
     solid(image, cells(0, 13, 30, 2), rgb(theme.foreground))
   );
+}
+
+/** The text of the node the fixture reports into. */
+async function reported(testID: string) {
+  return driver.getText((await driver.nodeWithId(testID, true)).tag);
+}
+
+/** Where the middle of a cell of the view's grid is in the window, `dx` cells across it. */
+async function cellPoint(testID: string, column: number, row: number, dx = 0.5) {
+  const [match] = await driver.query("testID", testID);
+  const { x, y, width } = match!.frame;
+  // Cells are measured in captured pixels, and pointers move in logical ones.
+  const scale = (await capture(testID)).width / width;
+  return {
+    x: x + ((column + dx) * cell.width) / scale,
+    y: y + ((row + 0.5) * cell.height) / scale,
+  };
+}
+
+async function rightClick(point: { x: number; y: number }, modifiers?: { shift: boolean }) {
+  await driver.request("mouseDown", { ...point, button: "right", modifiers });
+  await driver.request("mouseUp", { ...point, button: "right", modifiers });
+}
+
+interface Menu {
+  open: boolean;
+  items?: { id: string; label: string; enabled: boolean }[];
+}
+
+const menu = () => driver.request<Menu>("gpuiMenuState");
+
+const clipboard = async () => (await driver.request<{ text: string }>("clipboardText")).text;
+
+/** `over` composited on `under` at `alpha`. */
+function blend(over: number, alpha: number, under: number) {
+  const [top, bottom] = [rgb(over), rgb(under)];
+  const [r, g, b] = top.map((channel, i) =>
+    Math.round(channel * alpha + bottom[i]! * (1 - alpha)),
+  ) as [number, number, number];
+  return (r << 16) | (g << 8) | b;
 }
 
 async function screenshot(name: string) {
@@ -361,5 +401,90 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal painter", () =
     }
     // Program-chosen colors do not follow the theme.
     expect(solid(image, cells(0, 0, 40), [255, 0, 255])).toBe(true);
+  });
+});
+
+describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () => {
+  beforeEach(async () => {
+    if (!cell) await measureGrid();
+    await click("theme-dark");
+    await expect.poll(() => themed(DARK)).toBe(true);
+  });
+
+  test("selects by dragging and copies with the keyboard and the context menu", async () => {
+    // "abcdefghijX" on row 18.
+    const [row, columns] = [18, 11];
+    const before = await capture("scene");
+
+    await driver.request("mouseDown", await cellPoint("scene", 0, row, 0.2));
+    const end = await cellPoint("scene", columns - 1, row, 0.8);
+    await driver.request("mouseMove", end);
+    await driver.request("mouseUp", end);
+    await expect.poll(() => reported("selection")).toBe("true");
+
+    const tinted = blend(0xffffff, (DARK.selectionBackground >>> 24) / 255, DARK.background);
+    const corner = (column: number) => {
+      const area = cells(column, row);
+      return [area.x0 + 1, area.y0 + 1] as const;
+    };
+    await expect
+      .poll(async () => near(await capture("scene"), ...corner(0), rgb(tinted)))
+      .toBe(true);
+    const after = await capture("scene");
+    await screenshot("selection");
+    expect(near(after, ...corner(columns), rgb(DARK.background))).toBe(true);
+
+    // The text takes the selection's color and stays where it was.
+    const selected = points(cells(0, row, columns));
+    const white = (image: ElementCapture) =>
+      selected.some(({ x, y }) => near(image, x, y, rgb(DARK.selectionForeground), 8));
+    expect([white(before), white(after)]).toEqual([false, true]);
+    for (let column = 0; column < columns; column++) {
+      const was = inkBounds(before, column, row, DARK.background);
+      const is = inkBounds(after, column, row, tinted);
+      expect(Math.abs(is.left - was.left), `column ${column}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(is.right - was.right), `column ${column}`).toBeLessThanOrEqual(1);
+    }
+
+    await driver.request("setClipboardText", { text: "" });
+    await driver.pressKey("secondary-c");
+    await expect.poll(clipboard).toBe("abcdefghijX");
+
+    await driver.request("setClipboardText", { text: "" });
+    await rightClick(await cellPoint("scene", 5, row));
+    await expect.poll(async () => (await menu()).open).toBe(true);
+    const items = (await menu()).items!;
+    expect(items.map(({ label, enabled }) => [label, enabled])).toEqual([
+      ["Copy", true],
+      ["Paste", true],
+      ["Select All", true],
+    ]);
+    await driver.request("selectGpuiMenuItem", { id: items[0]!.id });
+    await expect.poll(clipboard).toBe("abcdefghijX");
+
+    await click("scene");
+    await expect.poll(() => reported("selection")).toBe("false");
+  });
+
+  test("gives clicks to a program tracking the mouse, and Shift opens the menu", async () => {
+    const point = await cellPoint("mouse", 2, 1);
+    // Buttons 0 and 2 in the third column of the second row, pressed and released.
+    const sent = JSON.stringify("\x1b[<0;3;2M\x1b[<0;3;2m\x1b[<2;3;2M\x1b[<2;3;2m");
+
+    await driver.request("mouseDown", point);
+    await driver.request("mouseUp", point);
+    await rightClick(point);
+    await expect.poll(() => reported("input")).toBe(sent);
+    expect((await menu()).open).toBe(false);
+
+    await rightClick(point, { shift: true });
+    await expect.poll(async () => (await menu()).open).toBe(true);
+    expect((await menu()).items!.map(({ label }) => label)).toEqual([
+      "Copy",
+      "Paste",
+      "Select All",
+    ]);
+    await driver.request("dismissGpuiMenu");
+    expect(await reported("input")).toBe(sent);
   });
 });

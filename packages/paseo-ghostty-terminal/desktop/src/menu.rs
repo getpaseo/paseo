@@ -2,12 +2,13 @@
 //! renderer only answers the request for a menu, which a component renderer is
 //! the one thing core asks.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use gpui::{AnyElement, App, Global, Modifiers, Window};
+use gpui::{AnyElement, App, Modifiers, Window};
 use react_native_gpui::extensions::input::{
-    ContextMenuItem, ContextMenuTrigger, InputContext, InputSpec, Propagation,
+    ContextMenuItem, ContextMenuTrigger, EditCommand, InputContext, InputSpec, Propagation,
 };
 use react_native_gpui::extensions::{ComponentNode, ComponentRenderer};
 
@@ -15,57 +16,38 @@ use crate::controller::Controller;
 use crate::input::{program_has_mouse, Platform};
 use crate::session::TerminalSession;
 
-/// The mounted views' controllers, by node tag.
-#[derive(Default)]
-struct Views(HashMap<i32, Weak<Controller>>);
-
-impl Global for Views {}
+thread_local! {
+    /// The mounted views' controllers, by node tag. Views and their menus live
+    /// on the UI thread. The menu hook is given the node, but not the app and
+    /// not the node's typed props, so the tag is how it finds the view.
+    static VIEWS: RefCell<HashMap<i32, Weak<Controller>>> = RefCell::default();
+}
 
 /// Lets the menu of node `tag` reach `controller`, until it is dropped.
-pub fn register_view(tag: i32, controller: &Rc<Controller>, cx: &mut App) {
-    let views = &mut cx.default_global::<Views>().0;
-    views.retain(|_, view| view.strong_count() > 0);
-    views.insert(tag, Rc::downgrade(controller));
+pub fn register_view(tag: i32, controller: &Rc<Controller>) {
+    VIEWS.with_borrow_mut(|views| {
+        views.retain(|_, view| view.strong_count() > 0);
+        views.insert(tag, Rc::downgrade(controller));
+    });
 }
 
-fn view(tag: i32, cx: &App) -> Option<Rc<Controller>> {
-    cx.try_global::<Views>()?.0.get(&tag)?.upgrade()
+fn view(tag: i32) -> Option<Rc<Controller>> {
+    VIEWS.with_borrow(|views| views.get(&tag)?.upgrade())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Choice {
-    Copy,
-    Paste,
-    SelectAll,
-}
-
-impl Choice {
-    /// In the order the desktop app's terminal shows them.
-    const ALL: [Choice; 3] = [Choice::Copy, Choice::Paste, Choice::SelectAll];
-
-    fn id(self) -> &'static str {
-        match self {
-            Choice::Copy => "copy",
-            Choice::Paste => "paste",
-            Choice::SelectAll => "selectAll",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Choice::Copy => "Copy",
-            Choice::Paste => "Paste",
-            Choice::SelectAll => "Select All",
-        }
-    }
-}
+/// The entries, in the order the desktop app's terminal shows them.
+const ENTRIES: [(&str, &str, EditCommand); 3] = [
+    ("copy", "Copy", EditCommand::Copy),
+    ("paste", "Paste", EditCommand::Paste),
+    ("selectAll", "Select All", EditCommand::SelectAll),
+];
 
 fn items(has_selection: bool) -> Vec<ContextMenuItem> {
-    Choice::ALL
+    ENTRIES
         .into_iter()
-        .map(|choice| {
-            let item = ContextMenuItem::new(choice.id(), choice.label());
-            if choice == Choice::Copy && !has_selection {
+        .map(|(id, label, command)| {
+            let item = ContextMenuItem::new(id, label);
+            if command == EditCommand::Copy && !has_selection {
                 item.disabled()
             } else {
                 item
@@ -76,16 +58,11 @@ fn items(has_selection: bool) -> Vec<ContextMenuItem> {
 
 /// Carries out the entry `id` on the view of node `tag`.
 pub fn choose(tag: i32, id: &str, cx: &mut App) {
-    let Some(view) = view(tag, cx) else {
+    let Some(view) = view(tag) else {
         return;
     };
-    match Choice::ALL.into_iter().find(|choice| choice.id() == id) {
-        Some(Choice::Copy) => {
-            view.copy_selection(cx);
-        }
-        Some(Choice::Paste) => view.paste_clipboard(cx),
-        Some(Choice::SelectAll) => view.select_all(),
-        None => {}
+    if let Some((.., command)) = ENTRIES.into_iter().find(|entry| entry.0 == id) {
+        view.run(command, cx);
     }
 }
 
@@ -109,12 +86,7 @@ impl ComponentRenderer for TerminalMenu {
         trigger: &ContextMenuTrigger,
         context: &mut InputContext<'_>,
     ) -> Propagation {
-        // This hook is not given the app, and the press has to be judged now.
-        let session = node
-            .props
-            .get("sessionId")
-            .and_then(|id| id.as_str())
-            .and_then(|id| crate::shared_registry().get(id));
+        let session = view(node.tag).and_then(|view| view.session());
         let modifiers = Modifiers {
             shift: trigger.modifiers.shift,
             alt: trigger.modifiers.alt,
@@ -141,8 +113,7 @@ fn menu_for(
     if session.read(|terminal| program_has_mouse(terminal, modifiers, platform))? {
         return None;
     }
-    let has_selection = session.selected_text().is_some_and(|text| !text.is_empty());
-    Some(items(has_selection))
+    Some(items(session.selected_text().is_some()))
 }
 
 #[cfg(test)]
@@ -178,7 +149,10 @@ mod tests {
         let open = || entries(menu_for(&session, Modifiers::default(), Platform::Linux));
 
         assert_eq!(open(), menu(false));
-        session.select(|selection| selection.select_all());
+        session.select(|selection| {
+            selection.select_all();
+            true
+        });
         assert_eq!(open(), menu(true));
     }
 

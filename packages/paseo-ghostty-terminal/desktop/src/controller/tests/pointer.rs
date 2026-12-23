@@ -92,10 +92,8 @@ impl Terminal<'_> {
 
     fn choose(&mut self, id: &str) {
         let controller = self.controller.clone();
-        self.cx.update(|_, cx| {
-            register_view(7, &controller, cx);
-            choose(7, id, cx);
-        });
+        register_view(7, &controller);
+        self.cx.update(|_, cx| choose(7, id, cx));
         self.settle();
     }
 }

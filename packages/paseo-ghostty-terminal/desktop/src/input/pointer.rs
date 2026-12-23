@@ -60,8 +60,9 @@ pub(super) struct GridPointer {
 }
 
 impl GridPointer {
+    /// `grid` is the terminal's columns and rows.
     pub fn new(
-        terminal: &Terminal,
+        (cols, rows): (u16, u16),
         position: Point<Pixels>,
         cell: Size<Pixels>,
         scale: f32,
@@ -72,8 +73,8 @@ impl GridPointer {
         };
         let (cell_width, cell_height) = (size(cell.width), size(cell.height));
         let geometry = SurfaceGeometry {
-            screen_width: u32::from(terminal.cols()) * cell_width.get(),
-            screen_height: NonZeroU32::new(u32::from(terminal.rows()) * cell_height.get())
+            screen_width: u32::from(cols) * cell_width.get(),
+            screen_height: NonZeroU32::new(u32::from(rows) * cell_height.get())
                 .expect("a terminal has a row"),
             cell_width,
             cell_height,
@@ -88,6 +89,10 @@ impl GridPointer {
             y: position.y / cell.height * cell_height.get() as f32,
         };
         GridPointer { geometry, pointer }
+    }
+
+    fn at(grid: (u16, u16), mouse: &Mouse) -> GridPointer {
+        GridPointer::new(grid, mouse.position, mouse.cell, mouse.scale)
     }
 
     /// The nearest point on the grid. A program is only told about cells it has.
@@ -113,8 +118,9 @@ impl TerminalInput {
                 }
                 Some(Press::Selection) => {
                     session.select(|selection| {
-                        let at = session_point(selection.terminal(), mouse);
+                        let at = GridPointer::at(selection.grid(), mouse);
                         selection.drag(at.pointer, &at.geometry, false);
+                        true
                     });
                     Vec::new()
                 }
@@ -135,7 +141,10 @@ impl TerminalInput {
                 }
                 Some(Press::Selection) if button == MouseButton::Left => {
                     self.press = None;
-                    session.select(|selection| selection.release());
+                    session.select(|selection| {
+                        selection.release();
+                        false
+                    });
                     Vec::new()
                 }
                 _ => Vec::new(),
@@ -143,10 +152,12 @@ impl TerminalInput {
             Action::Autoscroll => {
                 if self.press == Some(Press::Selection) {
                     session.select(|selection| {
-                        if selection.autoscroll().is_some() {
-                            let at = session_point(selection.terminal(), mouse);
-                            selection.autoscroll_tick(at.pointer, &at.geometry, false);
+                        if selection.autoscroll().is_none() {
+                            return false;
                         }
+                        let at = GridPointer::at(selection.grid(), mouse);
+                        selection.autoscroll_tick(at.pointer, &at.geometry, false);
+                        true
                     });
                 }
                 Vec::new()
@@ -179,10 +190,10 @@ impl TerminalInput {
         }
         self.press = Some(Press::Selection);
         session.select(|selection| {
-            let at = session_point(selection.terminal(), mouse);
+            let at = GridPointer::at(selection.grid(), mouse);
             let extends = mouse.modifiers.shift && clicks == 1;
             if extends && selection.extend(at.pointer, &at.geometry) {
-                return;
+                return true;
             }
             let click = match clicks {
                 0 | 1 => Click::Single,
@@ -190,6 +201,7 @@ impl TerminalInput {
                 _ => Click::Triple,
             };
             selection.press(at.pointer, &at.geometry, click);
+            true
         });
         Vec::new()
     }
@@ -202,7 +214,8 @@ impl TerminalInput {
         any_button_pressed: bool,
     ) -> Vec<u8> {
         let report = session.read(|terminal| {
-            let at = GridPointer::new(terminal, mouse.position, mouse.cell, mouse.scale).clamped();
+            let grid = (terminal.cols(), terminal.rows());
+            let at = GridPointer::at(grid, mouse).clamped();
             let event = MouseEvent {
                 action,
                 mods: mods(mouse.modifiers, false),
@@ -213,8 +226,4 @@ impl TerminalInput {
         });
         report.map_or_else(Vec::new, |report| encoded("mouse", report))
     }
-}
-
-fn session_point(terminal: &Terminal, mouse: &Mouse) -> GridPointer {
-    GridPointer::new(terminal, mouse.position, mouse.cell, mouse.scale)
 }

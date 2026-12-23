@@ -1,6 +1,6 @@
 /* oxlint-disable import/no-unassigned-import, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Minimal terminal native regression scene. */
 import "./bootstrap";
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { AppRegistry, Pressable, Text, View } from "react-native";
 import {
   GhosttyTerminalView,
@@ -40,13 +40,20 @@ function Button({ testID, onPress }) {
 }
 
 function TerminalRegression() {
+  // What the views report, for the test to read.
+  const [hasSelection, setHasSelection] = useState(false);
+  const [input, setInput] = useState("");
+
   useEffect(() => {
     void createSession("scene", 80, 24, OUTPUT);
     // A cursor on the "b".
     void createSession("cursor", 12, 2, `abc${CSI}1;2H`);
+    // A program that asks for button presses, reported as SGR sequences.
+    void createSession("mouse", 40, 3, `${CSI}?25l${CSI}?1000h${CSI}?1006hmouse`);
     return () => {
       NativeGhosttyTerminal.destroySession("scene");
       NativeGhosttyTerminal.destroySession("cursor");
+      NativeGhosttyTerminal.destroySession("mouse");
     };
   }, []);
 
@@ -58,17 +65,33 @@ function TerminalRegression() {
           fontFamily={FONT}
           fontSize={14}
           presented
+          onTerminalSelectionChange={(event) => setHasSelection(event.nativeEvent.hasSelection)}
           style={{ flex: 1 }}
         />
       </View>
-      <View testID="cursor" style={{ width: 160, height: 48 }}>
-        <GhosttyTerminalView
-          sessionId="cursor"
-          fontFamily={FONT}
-          fontSize={14}
-          presented
-          style={{ flex: 1 }}
-        />
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <View testID="cursor" style={{ width: 160, height: 48 }}>
+          <GhosttyTerminalView
+            sessionId="cursor"
+            fontFamily={FONT}
+            fontSize={14}
+            presented
+            style={{ flex: 1 }}
+          />
+        </View>
+        <View testID="mouse" style={{ width: 360, height: 48 }}>
+          <GhosttyTerminalView
+            sessionId="mouse"
+            fontFamily={FONT}
+            fontSize={14}
+            presented
+            onTerminalInput={(event) => {
+              const { data } = event.nativeEvent;
+              setInput((sent) => sent + data);
+            }}
+            style={{ flex: 1 }}
+          />
+        </View>
       </View>
       <View style={{ flexDirection: "row", gap: 8 }}>
         {Object.entries(CURSOR_STYLES).map(([name, style]) => (
@@ -88,6 +111,8 @@ function TerminalRegression() {
             }}
           />
         ))}
+        <Text testID="selection">{String(hasSelection)}</Text>
+        <Text testID="input">{JSON.stringify(input)}</Text>
       </View>
     </View>
   );

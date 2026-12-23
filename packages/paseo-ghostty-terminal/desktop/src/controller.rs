@@ -134,9 +134,34 @@ impl Controller {
         }
     }
 
+    /// Carries out a command of the Edit menu or the context menu. Returns
+    /// whether it did anything.
+    pub fn run(&self, command: EditCommand, cx: &mut App) -> bool {
+        match command {
+            EditCommand::Paste => {
+                self.paste_clipboard(cx);
+                true
+            }
+            EditCommand::Copy => self.copy_selection(cx),
+            // A terminal cannot remove text, so cutting only copies.
+            EditCommand::Cut => {
+                self.copy_selection(cx);
+                true
+            }
+            EditCommand::SelectAll => {
+                self.select_all();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn select_all(&self) {
         if let Some(session) = self.session() {
-            session.select(|selection| selection.select_all());
+            session.select(|selection| {
+                selection.select_all();
+                true
+            });
         }
     }
 
@@ -148,10 +173,7 @@ impl Controller {
 
     /// Returns whether there was a selection to copy.
     pub fn copy_selection(&self, cx: &App) -> bool {
-        let text = self
-            .session()
-            .and_then(|session| session.selected_text())
-            .filter(|text| !text.is_empty());
+        let text = self.session().and_then(|session| session.selected_text());
         let Some(text) = text else {
             return false;
         };
@@ -226,7 +248,7 @@ impl Controller {
         }
     }
 
-    fn session(&self) -> Option<Arc<TerminalSession>> {
+    pub(crate) fn session(&self) -> Option<Arc<TerminalSession>> {
         self.target
             .borrow()
             .as_ref()
@@ -257,23 +279,7 @@ impl InteractiveComponent for Controller {
 
     /// The Edit menu's commands.
     fn on_edit_command(&self, command: EditCommand, _window: &mut Window, cx: &mut App) -> bool {
-        match command {
-            EditCommand::Paste => {
-                self.paste_clipboard(cx);
-                true
-            }
-            EditCommand::Copy => self.copy_selection(cx),
-            // A terminal cannot remove text, so cutting only copies.
-            EditCommand::Cut => {
-                self.copy_selection(cx);
-                true
-            }
-            EditCommand::SelectAll => {
-                self.select_all();
-                true
-            }
-            _ => false,
-        }
+        self.run(command, cx)
     }
 
     fn handle_input(
