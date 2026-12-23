@@ -2177,6 +2177,49 @@ const x = 1;
     expect(diff.structured).toEqual([]);
   });
 
+  it("compares a worktree with an explicit local base against the further-ahead origin base", async () => {
+    const { cloneUpstream } = setupRemoteTrackingMain(repoDir, tempDir);
+    const worktree = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "feature/local-base",
+      baseBranch: "refs/heads/main",
+      worktreeSlug: "local-base",
+      paseoHome,
+      runSetup: false,
+    });
+    expect(await readPaseoWorktreeMetadata(worktree.worktreePath)).toMatchObject({
+      baseRef: "refs/heads/main",
+    });
+
+    const cloneDir = cloneUpstream();
+    commitFile(cloneDir, "upstream.txt", "upstream 1\nupstream 2\nupstream 3\n", "main moves");
+    execFileSync("git", ["push"], { cwd: cloneDir });
+    execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
+
+    commitFile(worktree.worktreePath, "feature.txt", "feature\n", "feature commit");
+    execFileSync("git", ["-c", "commit.gpgsign=false", "merge", "--no-edit", "origin/main"], {
+      cwd: worktree.worktreePath,
+    });
+
+    const shortstat = await getCheckoutShortstat(worktree.worktreePath, { paseoHome });
+    expect(shortstat).toEqual({ additions: 1, deletions: 0 });
+
+    const status = await getCheckoutStatus(worktree.worktreePath, { paseoHome });
+    expect(status.isGit).toBe(true);
+    if (!status.isGit) {
+      return;
+    }
+    expect(status.baseRef).toBe("main");
+    expect(status.comparisonBaseRef).toBe("refs/remotes/origin/main");
+    expect(status.aheadBehind).toEqual({ ahead: 2, behind: 0 });
+
+    const history = await listCheckoutCommits({
+      cwd: worktree.worktreePath,
+      context: { paseoHome },
+    });
+    expect(history.baseRef).toBe("origin/main");
+  });
+
   it.each([
     { contents: "hello\n", expectedFiles: [], patch: "" },
     {

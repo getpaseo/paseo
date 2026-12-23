@@ -367,6 +367,52 @@ function resolveComparisonBaseFromSnapshot(
   return resolveBareComparisonBaseFromSnapshot(s, exactBase);
 }
 
+// A local base branch compares against its remote branch when the remote is further ahead, so a
+// stale local branch does not count the remote's commits as the workspace's own. Explicit remote
+// bases, tags, and commits are already exact and stay untouched.
+async function resolveMostAheadComparisonRef(
+  cwd: string,
+  s: RepoRefsSnapshot,
+  localRef: string,
+  git: RunGitCommand,
+): Promise<string | null> {
+  if (!localRef.startsWith("refs/heads/")) return null;
+  const branch = localRef.slice("refs/heads/".length);
+  const originRef = `refs/remotes/origin/${branch}`;
+  const upstream = s.upstreams.get(localRef);
+  const trackedRef =
+    upstream?.startsWith("refs/remotes/") && upstream.endsWith(`/${branch}`) && s.refs.has(upstream)
+      ? upstream
+      : null;
+  if (trackedRef && trackedRef !== originRef) return trackedRef;
+  if (!s.refs.has(originRef) || !s.refs.has(localRef)) return null;
+  try {
+    const { stdout } = await git(
+      ["rev-list", "--left-right", "--count", `${localRef}...${originRef}`],
+      { cwd },
+    );
+    const [localOnlyRaw, originOnlyRaw] = stdout.trim().split(/\s+/);
+    const localOnly = Number.parseInt(localOnlyRaw ?? "0", 10);
+    const originOnly = Number.parseInt(originOnlyRaw ?? "0", 10);
+    if (Number.isNaN(localOnly) || Number.isNaN(originOnly)) return null;
+    return originOnly > localOnly ? originRef : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveMostAheadSnapshotComparisonBase(
+  cwd: string,
+  s: RepoRefsSnapshot,
+  comparison: SnapshotComparisonBase,
+  git: RunGitCommand,
+): Promise<SnapshotComparisonBase> {
+  const aheadRef = comparison.comparisonBaseRef
+    ? await resolveMostAheadComparisonRef(cwd, s, comparison.comparisonBaseRef, git)
+    : null;
+  return aheadRef ? resolvedComparisonBase(s, aheadRef) : comparison;
+}
+
 /**
  * Single owner for resolving a branch base ref (qualified or bare) into a verified
  * fully-qualified comparison ref using `for-each-ref`.
@@ -377,7 +423,12 @@ export async function resolveBranchComparisonBaseRef(
   git: RunGitCommand = runGitCommand,
 ): Promise<SnapshotComparisonBase> {
   const s = await readRefs(cwd, git);
-  return resolveComparisonBaseFromSnapshot(s, baseRef);
+  return resolveMostAheadSnapshotComparisonBase(
+    cwd,
+    s,
+    resolveComparisonBaseFromSnapshot(s, baseRef),
+    git,
+  );
 }
 
 function checkoutBaseBranch(
@@ -422,7 +473,12 @@ export async function resolveCheckoutBase(
         baseRef,
       )
     : null;
-  const comparison = resolveComparisonBaseFromSnapshot(s, exactComparisonBase);
+  const comparison = await resolveMostAheadSnapshotComparisonBase(
+    cwd,
+    s,
+    resolveComparisonBaseFromSnapshot(s, exactComparisonBase),
+    git,
+  );
   const currentBranchFullRef = checkout.currentBranch
     ? `refs/heads/${checkout.currentBranch}`
     : null;

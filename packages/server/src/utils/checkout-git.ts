@@ -2006,10 +2006,19 @@ async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<Se
     return { ref, name: ref };
   }
   if (isQualifiedBranchRef(baseRef)) {
-    if (await doesGitRefExist(cwd, baseRef)) {
-      return { ref: baseRef, name: baseRef };
+    if (!(await doesGitRefExist(cwd, baseRef))) {
+      throw new Error(`Base ref not found: ${baseRef}`);
     }
-    throw new Error(`Base ref not found: ${baseRef}`);
+    if (baseRef.startsWith("refs/heads/")) {
+      const resolved = await resolveBranchComparisonBaseRef(cwd, baseRef);
+      if (resolved.comparisonBaseRef && resolved.comparisonBaseRef !== baseRef) {
+        return {
+          ref: resolved.comparisonBaseRef,
+          name: resolved.comparisonBaseRef.slice("refs/remotes/".length),
+        };
+      }
+    }
+    return { ref: baseRef, name: baseRef };
   }
   // Keep short names for display only. Git resolves a same-named tag before either branch.
   const name = branchNameFromRef(baseRef);
