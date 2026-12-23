@@ -3984,9 +3984,9 @@ export const zhCN: TranslationResources = {
         removeMessageCustom:
           "这将删除该提供方及其已保存的密钥。Paseo 为此提供商托管过的所有文件夹及其内容都将删除。Paseo 托管文件夹之外的文件夹将保留。此操作无法撤销。",
         removeHintMixed:
-          "将删除该提供商、其独立文件夹和已保存的密钥。Paseo 托管文件夹之外的文件夹将保留。",
+          "将删除该提供商、其独立文件夹和已保存的密钥。Paseo 托管文件夹中的所有内容都将被删除。Paseo 托管文件夹之外的文件夹将保留。",
         removeMessageMixed:
-          "将删除该提供商、其独立文件夹和已保存的密钥。Paseo 托管文件夹之外的文件夹将保留。此操作无法撤销。",
+          "将删除该提供商、其独立文件夹和已保存的密钥。Paseo 托管文件夹中的所有内容都将被删除。Paseo 托管文件夹之外的文件夹将保留。此操作无法撤销。",
         signInTitle: "在终端中登录",
         command: "命令",
         copySignInCommand: "复制登录命令",
@@ -4005,8 +4005,9 @@ export const zhCN: TranslationResources = {
         defaultValue: "默认",
         environment: "环境变量",
         none: "无",
-        removeHint: "同时删除其文件夹和已保存的密钥",
-        removeMessage: "将删除该提供商、其独立文件夹和已保存的密钥。此操作无法撤销。",
+        removeHint: "删除该提供商、由 Paseo 托管的提供商文件夹及已保存的密钥",
+        removeMessage:
+          "将删除该提供商、其独立文件夹和已保存的密钥。Paseo 托管文件夹中的所有内容都将被删除。此操作无法撤销。",
         copyLabel: "创建副本",
         secretRequiredTitle: "需要{{field}}",
         secretRequiredDescription: "在下方设置中填写{{field}}即可完成设置。",

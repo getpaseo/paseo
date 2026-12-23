@@ -4132,9 +4132,9 @@ export const fr: TranslationResources = {
         removeMessageCustom:
           "Cette action supprime le fournisseur et ses clés enregistrées. Tout dossier géré par Paseo pour ce fournisseur est supprimé avec son contenu. Les dossiers hors du dossier géré par Paseo sont conservés. Elle est irréversible.",
         removeHintMixed:
-          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Les dossiers hors du dossier géré par Paseo sont conservés.",
+          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Tout le contenu du dossier géré par Paseo sera supprimé. Les dossiers hors du dossier géré par Paseo sont conservés.",
         removeMessageMixed:
-          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Les dossiers hors du dossier géré par Paseo sont conservés. Elle est irréversible.",
+          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Tout le contenu du dossier géré par Paseo sera supprimé. Les dossiers hors du dossier géré par Paseo sont conservés. Cette action est irréversible.",
         signInTitle: "Se connecter depuis un terminal",
         command: "commande",
         copySignInCommand: "Copier la commande de connexion",
@@ -4153,9 +4153,9 @@ export const fr: TranslationResources = {
         defaultValue: "Par défaut",
         environment: "Variables d'environnement",
         none: "Aucune",
-        removeHint: "Le supprime avec son dossier et ses clés enregistrées",
+        removeHint: "Supprime le fournisseur, son dossier géré par Paseo et ses clés enregistrées",
         removeMessage:
-          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Cette action est irréversible.",
+          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Tout le contenu du dossier géré par Paseo sera supprimé. Cette action est irréversible.",
         copyLabel: "Créer une copie",
         secretRequiredTitle: "{{field}} requis",
         secretRequiredDescription:

@@ -18,7 +18,7 @@ export function typeText(draft: TextDraft, text: string): TextDraft {
 /** A new host value replaces the input's text unless the user has an edit of their own in it. */
 export function followHostValue(draft: TextDraft, hostValue: string): TextDraft {
   const unedited = draft.text === draft.hostValue || draft.text.trim() === hostValue;
-  if (!unedited) return { ...draft, hostValue };
+  if (!unedited) return preserveText(draft, hostValue);
   return { hostValue, text: hostValue, revision: draft.revision + 1 };
 }
 
@@ -26,4 +26,8 @@ export function followHostValue(draft: TextDraft, hostValue: string): TextDraft 
 export function finishSecretSave(draft: TextDraft, saved: string): TextDraft {
   if (draft.text.trim() !== saved) return draft;
   return { ...draft, text: "", revision: draft.revision + 1 };
+}
+
+export function preserveText(draft: TextDraft, hostValue: string): TextDraft {
+  return { ...draft, hostValue };
 }

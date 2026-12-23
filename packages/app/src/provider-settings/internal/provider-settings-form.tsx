@@ -8,7 +8,6 @@ import {
   useCallback,
   useMemo,
   useState,
-  useEffect,
   useLayoutEffect,
   useRef,
   useSyncExternalStore,
@@ -46,7 +45,7 @@ export function ProviderSettingsForm({
     }),
   );
   const { previewValues, fieldView } = useSyncExternalStore(model.subscribe, model.getSnapshot);
-  useEffect(() => model.applySnapshot(settings), [model, settings]);
+  useLayoutEffect(() => model.applySnapshot(settings), [model, settings]);
   const { fields, values, secretStatus } = settings;
   const shown = visibleProviderConfigFields(fields, previewValues(values));
   const effective = effectiveProviderSettings(fields, values);

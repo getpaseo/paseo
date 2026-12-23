@@ -4055,9 +4055,9 @@ export const es: TranslationResources = {
         removeMessageCustom:
           "Se eliminarán el proveedor y sus claves guardadas. Se elimina cualquier carpeta que Paseo haya gestionado para este proveedor y todo su contenido. Se conservan las carpetas fuera de la carpeta gestionada por Paseo. No se puede deshacer.",
         removeHintMixed:
-          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
+          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. Se eliminará todo el contenido de la carpeta gestionada por Paseo. Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
         removeMessageMixed:
-          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. Se conservan las carpetas fuera de la carpeta gestionada por Paseo. No se puede deshacer.",
+          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. Se eliminará todo el contenido de la carpeta gestionada por Paseo. Se conservan las carpetas fuera de la carpeta gestionada por Paseo. No se puede deshacer.",
         signInTitle: "Iniciar sesión desde un terminal",
         command: "comando",
         copySignInCommand: "Copiar el comando de inicio de sesión",
@@ -4076,9 +4076,9 @@ export const es: TranslationResources = {
         defaultValue: "Predeterminado",
         environment: "Variables de entorno",
         none: "Ninguna",
-        removeHint: "Lo elimina junto con su carpeta y sus claves guardadas",
+        removeHint: "Elimina el proveedor, su carpeta gestionada por Paseo y sus claves guardadas",
         removeMessage:
-          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. No se puede deshacer.",
+          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. Se eliminará todo el contenido de la carpeta gestionada por Paseo. No se puede deshacer.",
         copyLabel: "Crear una copia",
         secretRequiredTitle: "Falta {{field}}",
         secretRequiredDescription:

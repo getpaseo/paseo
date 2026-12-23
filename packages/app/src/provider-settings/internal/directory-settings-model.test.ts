@@ -114,3 +114,54 @@ it("does not publish unrelated host updates", () => {
   model.applySnapshot({ ...snapshot(), values: { toggle: true } });
   expect(model.getSnapshot()).toBe(before);
 });
+it.each([undefined, managed])("discards a Custom preview locally for %o", (value) => {
+  const { model, writes, view } = open(value);
+  model.chooseMode("dir", "custom");
+  const mode = value?.mode ?? "default";
+  model.chooseMode("dir", mode);
+  expect(writes).toHaveLength(0);
+  expect(view()).toMatchObject({ mode, error: null, saving: false });
+});
+it.each([true, false])(
+  "writes Default after previewing Custom with Managed unconfirmed (settled: %s)",
+  async (settled) => {
+    const { model, writes } = open();
+    const first = model.chooseMode("dir", "managed");
+    model.chooseMode("dir", "custom");
+    if (settled) {
+      writes[0].resolve();
+      await first;
+    }
+    model.chooseMode("dir", "default");
+    expect(writes).toHaveLength(2);
+  },
+);
+it("ignores a superseded Managed failure", async () => {
+  const { model, writes, view } = open();
+  const first = model.chooseMode("dir", "managed");
+  model.chooseMode("dir", "custom");
+  writes[0].reject(new Error("failed"));
+  await first;
+  expect(view()).toMatchObject({ mode: "custom", error: null });
+  model.chooseMode("dir", "default");
+  expect(writes).toHaveLength(1);
+});
+it.each([true, false])(
+  "keeps a trimmed Custom save across whitespace edits (reject: %s)",
+  async (reject) => {
+    const { model, writes, view } = open(custom);
+    model.typeCustomPath("dir", "/new");
+    const save = model.saveCustomPath("dir");
+    model.typeCustomPath("dir", " /new ");
+    expect(view()).toMatchObject({ saving: true, canSave: false });
+    if (reject) writes[0].reject(new Error("failed"));
+    else writes[0].resolve();
+    await save;
+    model.typeCustomPath("dir", "/new ");
+    expect(view()).toMatchObject({
+      saving: false,
+      canSave: reject,
+      error: reject ? "failed" : null,
+    });
+  },
+);

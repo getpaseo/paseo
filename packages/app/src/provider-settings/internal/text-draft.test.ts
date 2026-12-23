@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { finishSecretSave, followHostValue, openTextDraft, typeText } from "./text-draft";
+import {
+  preserveText,
+  finishSecretSave,
+  followHostValue,
+  openTextDraft,
+  typeText,
+} from "./text-draft";
 
 describe("text draft", () => {
+  it("preserves an explicit draft even when it matches the previous host", () => {
+    expect(preserveText(openTextDraft("Work"), "Client")).toEqual({
+      hostValue: "Client",
+      text: "Work",
+      revision: 0,
+    });
+  });
   it("follows the host while the user has not edited", () => {
     expect(followHostValue(openTextDraft("Work"), "Client")).toEqual({
       hostValue: "Client",

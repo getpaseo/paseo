@@ -4037,9 +4037,9 @@ export const ptBR: TranslationResources = {
         removeMessageCustom:
           "Isso exclui o provedor e suas chaves salvas. Qualquer pasta que o Paseo tenha gerenciado para este provedor é excluída com todo o conteúdo. As pastas fora da pasta gerenciada pelo Paseo são mantidas. Não pode ser desfeito.",
         removeHintMixed:
-          "Isso exclui o provedor, a pasta separada e as chaves salvas. As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
+          "Isso exclui o provedor, a pasta separada e as chaves salvas. Todo o conteúdo da pasta gerenciada pelo Paseo será excluído. As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
         removeMessageMixed:
-          "Isso exclui o provedor, a pasta separada e as chaves salvas. As pastas fora da pasta gerenciada pelo Paseo são mantidas. Não pode ser desfeito.",
+          "Isso exclui o provedor, a pasta separada e as chaves salvas. Todo o conteúdo da pasta gerenciada pelo Paseo será excluído. As pastas fora da pasta gerenciada pelo Paseo são mantidas. Não pode ser desfeito.",
         signInTitle: "Entrar pelo terminal",
         command: "comando",
         copySignInCommand: "Copiar comando de login",
@@ -4058,9 +4058,9 @@ export const ptBR: TranslationResources = {
         defaultValue: "Padrão",
         environment: "Variáveis de ambiente",
         none: "Nenhuma",
-        removeHint: "Exclui junto com a pasta e as chaves salvas",
+        removeHint: "Exclui o provedor, sua pasta gerenciada pelo Paseo e suas chaves salvas",
         removeMessage:
-          "Isso exclui o provedor, a pasta separada e as chaves salvas. Não é possível desfazer.",
+          "Isso exclui o provedor, a pasta separada e as chaves salvas. Todo o conteúdo da pasta gerenciada pelo Paseo será excluído. Não é possível desfazer.",
         copyLabel: "Criar uma cópia",
         secretRequiredTitle: "{{field}} obrigatório",
         secretRequiredDescription: "Informe {{field}} nas configurações abaixo para concluir.",

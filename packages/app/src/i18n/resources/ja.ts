@@ -4019,9 +4019,9 @@ export const ja: TranslationResources = {
         removeMessageCustom:
           "プロバイダーと保存したキーを削除します。このプロバイダー用に Paseo が管理していたフォルダーは中身ごと削除されます。Paseo の管理フォルダーの外にあるフォルダーは残ります。元に戻せません。",
         removeHintMixed:
-          "プロバイダー、専用フォルダー、保存済みキーを削除します。Paseo の管理フォルダーの外にあるフォルダーは残ります。",
+          "プロバイダー、専用フォルダー、保存済みキーを削除します。Paseo の管理フォルダー内のすべてのデータが削除されます。Paseo の管理フォルダーの外にあるフォルダーは残ります。",
         removeMessageMixed:
-          "プロバイダー、専用フォルダー、保存済みキーを削除します。Paseo の管理フォルダーの外にあるフォルダーは残ります。元に戻せません。",
+          "プロバイダー、専用フォルダー、保存済みキーを削除します。Paseo の管理フォルダー内のすべてのデータが削除されます。Paseo の管理フォルダーの外にあるフォルダーは残ります。元に戻せません。",
         signInTitle: "ターミナルからサインイン",
         command: "コマンド",
         copySignInCommand: "サインインコマンドをコピー",
@@ -4041,8 +4041,9 @@ export const ja: TranslationResources = {
         defaultValue: "デフォルト",
         environment: "環境変数",
         none: "なし",
-        removeHint: "フォルダーと保存済みキーも削除します",
-        removeMessage: "プロバイダー、専用フォルダー、保存済みキーを削除します。元に戻せません。",
+        removeHint: "プロバイダー、Paseo が管理するフォルダー、保存済みキーを削除します",
+        removeMessage:
+          "プロバイダー、専用フォルダー、保存済みキーを削除します。Paseo の管理フォルダー内のすべてのデータが削除されます。元に戻せません。",
         copyLabel: "コピーを作成",
         secretRequiredTitle: "{{field}}が必要です",
         secretRequiredDescription: "下の設定で{{field}}を入力すると、セットアップが完了します。",

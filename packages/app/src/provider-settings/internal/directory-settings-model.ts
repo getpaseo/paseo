@@ -5,7 +5,13 @@ import {
 } from "@getpaseo/protocol/provider-config";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { ProviderSettingsWriter } from "./instance-settings";
-import { type TextDraft, openTextDraft, typeText, followHostValue } from "./text-draft";
+import {
+  type TextDraft,
+  openTextDraft,
+  typeText,
+  preserveText,
+  followHostValue,
+} from "./text-draft";
 
 type Value = DirectoryFieldValue | undefined;
 type Mode = "default" | DirectoryFieldValue["mode"];
@@ -25,6 +31,9 @@ interface Field {
     | { kind: "custom-draft" }
     | { kind: "saving"; writeId: number; target: Value }
     | { kind: "awaiting-snapshot"; target: Value };
+  // A local Custom draft can replace the visible phase while writes remain unconfirmed.
+  awaitingSnapshot: boolean;
+  inFlight: number;
   nextWriteId: number;
   draft: TextDraft;
   error: string | null;
@@ -100,6 +109,8 @@ export function openDirectorySettingsModel(
           hostValue,
           phase: { kind: "synced" },
           draft: openTextDraft(hostPath(hostValue)),
+          awaitingSnapshot: false,
+          inFlight: 0,
           nextWriteId: 0,
           error: null,
         });
@@ -108,10 +119,11 @@ export function openDirectorySettingsModel(
       if (equalDirectoryValue(field.hostValue, hostValue)) continue;
       changed = true;
       field.hostValue = hostValue;
+      field.awaitingSnapshot = false;
       const path = hostPath(hostValue);
       field.draft =
         field.phase.kind === "custom-draft"
-          ? { ...field.draft, hostValue: path }
+          ? preserveText(field.draft, path)
           : followHostValue(field.draft, path);
       if (field.phase.kind === "awaiting-snapshot") field.phase = { kind: "synced" };
     }
@@ -120,6 +132,7 @@ export function openDirectorySettingsModel(
   }
   async function write(key: string, field: Field, target: Value) {
     const writeId = ++field.nextWriteId;
+    field.inFlight++;
     field.phase = { kind: "saving", writeId, target };
     field.error = null;
     publish();
@@ -129,6 +142,9 @@ export function openDirectorySettingsModel(
     } catch (reason) {
       error = toErrorMessage(reason);
     }
+    field.inFlight--;
+    if (error === null && !equalDirectoryValue(field.hostValue, target))
+      field.awaitingSnapshot = true;
     const { phase } = field;
     if (fields.get(key) !== field || phase.kind !== "saving" || phase.writeId !== writeId) return;
     field.error = error;
@@ -153,16 +169,29 @@ export function openDirectorySettingsModel(
     chooseMode(key: string, mode: Mode) {
       const field = fields.get(key);
       if (!field) return;
-      if (mode !== "custom") return write(key, field, mode === "managed" ? { mode } : undefined);
+      if (mode !== "custom") {
+        const target: Value = mode === "managed" ? { mode } : undefined;
+        if (
+          field.inFlight ||
+          field.awaitingSnapshot ||
+          !equalDirectoryValue(field.hostValue, target)
+        )
+          return write(key, field, target);
+        field.phase = { kind: "synced" };
+      } else field.phase = { kind: "custom-draft" };
       field.error = null;
-      field.phase = { kind: "custom-draft" };
       publish();
     },
     typeCustomPath(key: string, text: string) {
       const field = fields.get(key);
       if (!field) return;
       field.draft = typeText(field.draft, text);
-      field.phase = { kind: "custom-draft" };
+      const { phase } = field;
+      const sameSave =
+        (phase.kind === "saving" || phase.kind === "awaiting-snapshot") &&
+        phase.target?.mode === "custom" &&
+        phase.target.path === text.trim();
+      if (!sameSave) field.phase = { kind: "custom-draft" };
       publish();
     },
     saveCustomPath(key: string) {

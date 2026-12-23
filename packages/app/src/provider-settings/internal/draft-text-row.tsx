@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -69,10 +69,11 @@ export function DraftTextRow({
       if (secret) setDraft((current) => finishSecretSave(current, next));
     });
   }, [canSave, next, onSave, secret, write]);
-  const clearRun = clear?.run;
-  const clearValue = useCallback(() => {
-    if (clearRun) write("clear", clearRun);
-  }, [clearRun, write]);
+  const clearControl = useMemo(
+    () =>
+      clear ? { enabled: clear.enabled, onPress: () => write("clear", clear.run) } : undefined,
+    [clear, write],
+  );
 
   return (
     <SettingsRow
@@ -92,8 +93,7 @@ export function DraftTextRow({
         save={save}
         canSave={canSave}
         busy={busy}
-        clearEnabled={clear?.enabled}
-        onClear={clear ? clearValue : undefined}
+        clear={clearControl}
       />
     </SettingsRow>
   );
@@ -108,8 +108,7 @@ export function DraftTextControls({
   save,
   canSave,
   busy,
-  clearEnabled,
-  onClear,
+  clear,
 }: {
   label: string;
   draft: TextDraft;
@@ -119,8 +118,7 @@ export function DraftTextControls({
   save: () => void;
   canSave: boolean;
   busy: "save" | "clear" | null;
-  clearEnabled?: boolean;
-  onClear?: () => void;
+  clear?: { enabled: boolean; onPress: () => void };
 }) {
   const { t } = useTranslation();
   return (
@@ -139,11 +137,11 @@ export function DraftTextControls({
         />
       </View>
       {/* Save comes last, so it sits on the same rail in every row, with or without Clear. */}
-      {onClear ? (
+      {clear ? (
         <Button
           variant="ghost"
-          onPress={onClear}
-          disabled={!clearEnabled || busy !== null}
+          onPress={clear.onPress}
+          disabled={!clear.enabled || busy !== null}
           loading={busy === "clear"}
           accessibilityLabel={t("settings.providers.instance.clearField", { label })}
         >

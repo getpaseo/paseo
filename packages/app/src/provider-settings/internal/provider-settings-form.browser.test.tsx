@@ -6,10 +6,8 @@ import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { providersSnapshotQueryKey } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
-import { onTestFinished } from "vitest";
-const toast = { copied: noop, show: () => noop, error: noop };
 import { InstanceSheet } from "./instance-sheet";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import type {
   ProviderConfigField,
@@ -18,6 +16,9 @@ import type {
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 import { ProviderSettingsForm } from "./provider-settings-form";
 import { renderInHost } from "./render-in-host";
+
+function noop() {}
+const toast = { copied: noop, show: () => noop, error: noop };
 
 const FIELDS: ProviderConfigField[] = [
   {
@@ -178,130 +179,137 @@ describe("ProviderSettingsForm", () => {
   });
 });
 
-it("switches directory modes and only saves a trimmed custom path on request", async () => {
-  const managedDirPath = "/home/" + "x".repeat(300);
-  const settings: Partial<ProviderInstanceSettingsSnapshot> = {
-    managedDirPath,
-    fields: [
-      { type: "directory", label: "Folder", key: "configDir", defaultLabel: "~/default" },
-      {
-        type: "toggle",
-        label: "Share",
-        key: "share",
-        visibleWhen: { key: "configDir", equals: { mode: "managed" } },
-      },
-    ],
-  };
-  const host = mount(settings);
-  await expect.element(page.getByText("Uses ~/default")).toBeVisible();
-  await page.getByText("Managed", { exact: true }).click();
-  expect(host.saved).toEqual([["configDir", { mode: "managed" }]]);
-  await expect.element(page.getByText("Share")).toBeVisible();
-  host.render({ ...settings, values: { configDir: { mode: "managed" } } });
-  await expect.element(page.getByText("Share")).toBeVisible();
-  const path = page.getByText(managedDirPath).element();
-  expect(path.getBoundingClientRect().height).toBeGreaterThan(24);
-  await button("Copy Folder").click();
-  expect(await getStringAsync()).toBe(managedDirPath);
-  await page.getByText("Custom", { exact: true }).click();
-  await expect.element(page.getByText("Share")).not.toBeInTheDocument();
-  await textbox("Folder").fill("   ");
-  await expect.element(button("Save Folder")).toBeDisabled();
-  await textbox("Folder").fill(" /work ");
-  expect(host.saved).toHaveLength(1);
-  await button("Save Folder").click();
-  expect(host.saved.at(-1)).toEqual(["configDir", { mode: "custom", path: "/work" }]);
-  host.render({ ...settings, values: { configDir: { mode: "custom", path: "/work" } } });
-  await expect.element(button("Save Folder")).toBeDisabled();
-  await page.getByText("Default", { exact: true }).click();
-  expect(host.saved.at(-1)).toEqual(["configDir", undefined]);
-  host.render(settings);
-  await expect.element(page.getByText("Share")).not.toBeInTheDocument();
-});
-
-function noop() {}
-
-it("updates the full name example when the base changes", async () => {
-  const bases = [
-    { provider: "a", label: "Alpha" },
-    { provider: "b", label: "Beta" },
-  ];
-  const client = new QueryClient();
-  const store = useSessionStore.getState();
-  store.initializeSession("test", null);
-  onTestFinished(() => store.clearSession("test"));
-  store.updateSessionServerInfo("test", {
-    serverId: "test",
-    hostname: "test",
-    version: null,
-    features: { providerInstances: true, providersSnapshot: true },
+describe("ProviderSettingsForm directory settings", () => {
+  it("switches directory modes and only saves a trimmed custom path on request", async () => {
+    const managedDirPath = "/home/" + "x".repeat(300);
+    const settings: Partial<ProviderInstanceSettingsSnapshot> = {
+      managedDirPath,
+      fields: [
+        { type: "directory", label: "Folder", key: "configDir", defaultLabel: "~/default" },
+        {
+          type: "toggle",
+          label: "Share",
+          key: "share",
+          visibleWhen: { key: "configDir", equals: { mode: "managed" } },
+        },
+      ],
+    };
+    const host = mount(settings);
+    await expect.element(page.getByText("Uses ~/default")).toBeVisible();
+    await page.getByText("Managed", { exact: true }).click();
+    expect(host.saved).toEqual([["configDir", { mode: "managed" }]]);
+    await expect.element(page.getByText("Share")).toBeVisible();
+    host.render({ ...settings, values: { configDir: { mode: "managed" } } });
+    await expect.element(page.getByText("Share")).toBeVisible();
+    const path = page.getByText(managedDirPath).element();
+    expect(path.getBoundingClientRect().height).toBeGreaterThan(24);
+    await button("Copy Folder").click();
+    expect(await getStringAsync()).toBe(managedDirPath);
+    await page.getByText("Custom", { exact: true }).click();
+    await expect.element(page.getByText("Share")).not.toBeInTheDocument();
+    await textbox("Folder").fill("   ");
+    await expect.element(button("Save Folder")).toBeDisabled();
+    await textbox("Folder").fill(" /work ");
+    expect(host.saved).toHaveLength(1);
+    await button("Save Folder").click();
+    expect(host.saved.at(-1)).toEqual(["configDir", { mode: "custom", path: "/work" }]);
+    host.render({ ...settings, values: { configDir: { mode: "custom", path: "/work" } } });
+    await expect.element(button("Save Folder")).toBeDisabled();
+    await page.getByText("Default", { exact: true }).click();
+    expect(host.saved.at(-1)).toEqual(["configDir", undefined]);
+    host.render(settings);
+    await expect.element(page.getByText("Share")).not.toBeInTheDocument();
   });
-  client.setQueryData(
-    daemonConfigQueryKey("test"),
-    MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } }),
-  );
-  client.setQueryData(providersSnapshotQueryKey("test", null), { entries: bases });
-  renderInHost(
-    <QueryClientProvider client={client}>
+  it("keeps a newer Custom draft when the previous Managed write fails", async () => {
+    let rejectWrite!: (error: Error) => void;
+    const write = new Promise<void>((_, reject) => {
+      rejectWrite = reject;
+    });
+    const { writer, saved } = recordingWriter();
+    const record = writer.saveValue;
+    writer.saveValue = async (key, value) => {
+      await record(key, value);
+      return write;
+    };
+    const settings = settingsFor({
+      fields: [{ type: "directory", label: "Folder", key: "configDir" }],
+    });
+    renderInHost(
       <ToastApiProvider api={toast}>
-        <InstanceSheet serverId="test" visible initialBaseId="a" onClose={noop} onCreated={noop} />
+        <ProviderSettingsForm settings={settings} writer={writer} />
+      </ToastApiProvider>,
+    );
+    await page.getByText("Managed", { exact: true }).click();
+    await page.getByText("Custom", { exact: true }).click();
+    await textbox("Folder").fill("/keep");
+    expect(saved).toEqual([["configDir", { mode: "managed" }]]);
+    await act(async () => {
+      rejectWrite(new Error("Managed unavailable"));
+      await write.catch(noop);
+    });
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    await expect.element(textbox("Folder")).toHaveValue("/keep");
+    await textbox("Folder").fill("/keep/editing");
+    await expect.element(button("Save Folder")).toBeEnabled();
+  });
+
+  it("saves the existing Custom draft through the replacement connection", async () => {
+    const first = recordingWriter(),
+      second = recordingWriter();
+    const settings = settingsFor({
+      fields: [{ type: "directory", label: "Folder", key: "configDir" }],
+    });
+    const form = (writer: ProviderSettingsWriter) => (
+      <ToastApiProvider api={toast}>
+        <ProviderSettingsForm settings={settings} writer={writer} />
       </ToastApiProvider>
-    </QueryClientProvider>,
-  );
-  await expect.element(page.getByPlaceholder("e.g. Alpha (Work)")).toBeVisible();
-  await page.getByText("Alpha", { exact: true }).click();
-  await page.getByText("Beta", { exact: true }).click();
-  await expect.element(page.getByPlaceholder("e.g. Beta (Work)")).toBeVisible();
+    );
+    const render = renderInHost(form(first.writer));
+    await page.getByText("Custom", { exact: true }).click();
+    await textbox("Folder").fill("/keep");
+    render(form(second.writer));
+    await button("Save Folder").click();
+    expect(second.saved).toEqual([["configDir", { mode: "custom", path: "/keep" }]]);
+    expect(first.saved).toEqual([]);
+  });
 });
-
-it("keeps a newer Custom draft when the previous Managed write fails", async () => {
-  let rejectWrite!: (error: Error) => void;
-  const write = new Promise<void>((_, reject) => {
-    rejectWrite = reject;
+describe("InstanceSheet", () => {
+  it("updates the full name example when the base changes", async () => {
+    const bases = [
+      { provider: "a", label: "Alpha" },
+      { provider: "b", label: "Beta" },
+    ];
+    const client = new QueryClient();
+    const store = useSessionStore.getState();
+    store.initializeSession("test", null);
+    onTestFinished(() => store.clearSession("test"));
+    store.updateSessionServerInfo("test", {
+      serverId: "test",
+      hostname: "test",
+      version: null,
+      features: { providerInstances: true, providersSnapshot: true },
+    });
+    client.setQueryData(
+      daemonConfigQueryKey("test"),
+      MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } }),
+    );
+    client.setQueryData(providersSnapshotQueryKey("test", null), { entries: bases });
+    renderInHost(
+      <QueryClientProvider client={client}>
+        <ToastApiProvider api={toast}>
+          <InstanceSheet
+            serverId="test"
+            visible
+            initialBaseId="a"
+            onClose={noop}
+            onCreated={noop}
+          />
+        </ToastApiProvider>
+      </QueryClientProvider>,
+    );
+    await expect.element(page.getByPlaceholder("e.g. Alpha (Work)")).toBeVisible();
+    await page.getByText("Alpha", { exact: true }).click();
+    await page.getByText("Beta", { exact: true }).click();
+    await expect.element(page.getByPlaceholder("e.g. Beta (Work)")).toBeVisible();
   });
-  const { writer, saved } = recordingWriter();
-  const record = writer.saveValue;
-  writer.saveValue = async (key, value) => {
-    await record(key, value);
-    return write;
-  };
-  const settings = settingsFor({
-    fields: [{ type: "directory", label: "Folder", key: "configDir" }],
-  });
-  renderInHost(
-    <ToastApiProvider api={toast}>
-      <ProviderSettingsForm settings={settings} writer={writer} />
-    </ToastApiProvider>,
-  );
-  await page.getByText("Managed", { exact: true }).click();
-  await page.getByText("Custom", { exact: true }).click();
-  await textbox("Folder").fill("/keep");
-  expect(saved).toEqual([["configDir", { mode: "managed" }]]);
-  await act(async () => {
-    rejectWrite(new Error("Managed unavailable"));
-    await write.catch(() => {});
-  });
-  await expect.element(textbox("Folder")).toHaveValue("/keep");
-  await textbox("Folder").fill("/keep/editing");
-  await expect.element(button("Save Folder")).toBeEnabled();
-});
-
-it("saves the existing Custom draft through the replacement connection", async () => {
-  const first = recordingWriter(),
-    second = recordingWriter();
-  const settings = settingsFor({
-    fields: [{ type: "directory", label: "Folder", key: "configDir" }],
-  });
-  const form = (writer: ProviderSettingsWriter) => (
-    <ToastApiProvider api={toast}>
-      <ProviderSettingsForm settings={settings} writer={writer} />
-    </ToastApiProvider>
-  );
-  const render = renderInHost(form(first.writer));
-  await page.getByText("Custom", { exact: true }).click();
-  await textbox("Folder").fill("/keep");
-  render(form(second.writer));
-  await button("Save Folder").click();
-  expect(second.saved).toEqual([["configDir", { mode: "custom", path: "/keep" }]]);
-  expect(first.saved).toEqual([]);
 });

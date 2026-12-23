@@ -4062,9 +4062,9 @@ export const ko: TranslationResources = {
         removeMessageCustom:
           "제공자와 저장된 키를 삭제합니다. Paseo가 이 공급자를 위해 관리했던 모든 폴더와 그 내용이 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다. 되돌릴 수 없습니다.",
         removeHintMixed:
-          "제공자와 별도 폴더, 저장된 키가 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
+          "제공자와 별도 폴더, 저장된 키가 삭제됩니다. Paseo 관리 폴더의 모든 내용이 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
         removeMessageMixed:
-          "제공자와 별도 폴더, 저장된 키가 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다. 되돌릴 수 없습니다.",
+          "제공자와 별도 폴더, 저장된 키가 삭제됩니다. Paseo 관리 폴더의 모든 내용이 삭제됩니다. Paseo 관리 폴더 외부의 폴더는 유지됩니다. 되돌릴 수 없습니다.",
         signInTitle: "터미널에서 로그인",
         command: "명령",
         copySignInCommand: "로그인 명령 복사",
@@ -4083,8 +4083,9 @@ export const ko: TranslationResources = {
         defaultValue: "기본값",
         environment: "환경 변수",
         none: "없음",
-        removeHint: "폴더와 저장된 키까지 삭제합니다",
-        removeMessage: "제공자와 별도 폴더, 저장된 키가 삭제됩니다. 되돌릴 수 없습니다.",
+        removeHint: "제공자와 Paseo가 관리하는 폴더, 저장된 키를 삭제합니다",
+        removeMessage:
+          "제공자와 별도 폴더, 저장된 키가 삭제됩니다. Paseo 관리 폴더의 모든 내용이 삭제됩니다. 되돌릴 수 없습니다.",
         copyLabel: "복사본 만들기",
         secretRequiredTitle: "{{field}} 필요",
         secretRequiredDescription: "아래 설정에서 {{field}} 항목을 입력해 설정을 마치세요.",
