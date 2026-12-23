@@ -138,18 +138,18 @@ test("sidebar switch records the destination commit, readiness and root renders 
     "workspace.switch.cover_on",
   ]);
   advance(17);
-  recorder.workspaceSwitch.committed(destination.id);
-  recorder.workspaceSwitch.rows(destination.id, 7);
+  destination.measure?.("committed");
+  destination.measure?.({ rows: 7 });
   render(5, "WorkspaceDeck");
   render(16);
   advance(10);
   await Promise.resolve();
-  recorder.workspaceSwitch.rows(destination.id, 11);
+  destination.measure?.({ rows: 11 });
   render(3.5);
   advance(80);
   destination.laidOut();
   advance(20);
-  recorder.workspaceSwitch.listReady(destination.id);
+  destination.measure?.("listReady");
   destination.present({ kind: "fallthrough", view: "chat" });
   render(4);
   advance(18);
@@ -195,16 +195,33 @@ test("a replacement ignores the prior destination's microtask, rows, readiness a
   const trace = recorder.workspaceSwitch;
   trace.begin(1);
   trace.committed(1);
-  trace.smallCommit(8);
+  recorder.render({ id: "App", phase: "update", actualDuration: 8, startTime: 0, commitTime: 8 });
   trace.begin(2);
+  const afterReplacement = events.length;
   trace.rows(1, 7);
   trace.listReady(1);
   await Promise.resolve();
   trace.finish();
-  expect(events.slice(2)).toEqual([
+  expect(events.slice(afterReplacement)).toEqual([
     {
       name: "workspace.switch.finished",
       fields: { switchId: "2", jsMonoMs: "0", smallCommitCount: "0", smallCommitTotalMs: "0" },
+    },
+  ]);
+});
+
+test("the loading commit closes the row sample before cached history mounts", async () => {
+  const { recorder, events } = fixture();
+  const trace = recorder.workspaceSwitch;
+  trace.begin(1);
+  trace.committed(1);
+  recorder.render({ id: "App", phase: "update", actualDuration: 32, startTime: 0, commitTime: 32 });
+  await Promise.resolve();
+  trace.rows(1, 7);
+  expect(events.filter((event) => event.name === "workspace.switch.first_commit_rows")).toEqual([
+    {
+      name: "workspace.switch.first_commit_rows",
+      fields: { switchId: "1", jsMonoMs: "0", count: "0" },
     },
   ]);
 });

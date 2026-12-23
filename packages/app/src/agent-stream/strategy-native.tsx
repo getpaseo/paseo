@@ -132,7 +132,7 @@ function RowLayoutSync(props: {
 function FirstCommitRows({ registry }: { registry: RowLayoutSyncRegistry }) {
   const destination = useSwitchDestination();
   useLayoutEffect(() => {
-    if (destination) watchdog?.workspaceSwitch.rows(destination.id, registry.size);
+    destination?.measure?.({ rows: registry.size });
   }, [destination, registry]);
   return null;
 }

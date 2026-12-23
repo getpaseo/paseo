@@ -403,6 +403,11 @@ export function useScopedSwitchDestination(
       activeScopeRef.current.parent === parent && activeScopeRef.current.scopeKey === scopeKey;
     return {
       id: parent.id,
+      measure: parent.measure
+        ? (signal) => {
+            if (isCurrent()) parent.measure?.(signal);
+          }
+        : undefined,
       laidOut() {
         if (!isCurrent()) return;
         parent.laidOut();

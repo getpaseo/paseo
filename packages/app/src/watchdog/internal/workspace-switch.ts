@@ -17,7 +17,7 @@ export function createSwitchDiagnostics(
     };
   }
   let current: ReturnType<typeof start> | undefined;
-  return {
+  const diagnostics = {
     begin(id: number, pressMs?: number) {
       current = start(id);
       current.mark("press", undefined, pressMs);
@@ -46,11 +46,7 @@ export function createSwitchDiagnostics(
       current.ready = true;
       current.mark("list_ready");
     },
-    smallCommit(ms: number) {
-      if (!current) return;
-      current.count++;
-      current.totalMs += ms;
-    },
+
     finish() {
       if (!current) return;
       current.mark("finished", {
@@ -58,6 +54,18 @@ export function createSwitchDiagnostics(
         smallCommitTotalMs: String(current.totalMs),
       });
       current = undefined;
+    },
+  };
+  return {
+    diagnostics,
+    appCommit(duration: number, slow: boolean) {
+      if (!current) return;
+      // The App profiler runs after the probe and all mounted row layout effects.
+      if (current.committed && !current.rowsReported) diagnostics.rows(current.id, 0);
+      if (!slow) {
+        current.count++;
+        current.totalMs += duration;
+      }
     },
   };
 }

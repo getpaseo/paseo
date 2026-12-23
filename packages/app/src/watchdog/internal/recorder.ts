@@ -20,7 +20,7 @@ export function createRecorder(write: (name: string, fields: Fields) => void, no
   return {
     record,
     now,
-    workspaceSwitch,
+    workspaceSwitch: workspaceSwitch.diagnostics,
     trace(context: Fields): DaemonClientTrace {
       const client = String(++nextClient);
       let sequence = 0;
@@ -51,7 +51,10 @@ export function createRecorder(write: (name: string, fields: Fields) => void, no
       };
     },
     render(sample: RenderSample) {
-      if (sample.actualDuration >= 16) {
+      const slow = sample.actualDuration >= 16;
+      // The root includes every nested region in the commit.
+      if (sample.id === "App") workspaceSwitch.appCommit(sample.actualDuration, slow);
+      if (slow) {
         record("react.render.slow", {
           region: sample.id,
           phase: sample.phase,
@@ -59,9 +62,6 @@ export function createRecorder(write: (name: string, fields: Fields) => void, no
           startMs: String(sample.startTime),
           commitMs: String(sample.commitTime),
         });
-      } else if (sample.id === "App") {
-        // The root includes every nested region in the commit.
-        workspaceSwitch.smallCommit(sample.actualDuration);
       }
       // Dynamic agent/tab IDs cannot grow this map without bound.
       const key = renders.has(sample.id) || renders.size < 128 ? sample.id : "other";

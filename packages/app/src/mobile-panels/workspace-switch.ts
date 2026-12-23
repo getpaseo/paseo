@@ -38,6 +38,7 @@ export interface SwitchPresentation {
 
 export interface SwitchDestination {
   readonly id: number;
+  measure?(signal: "committed" | "listReady" | { rows: number }): void;
   laidOut(): void;
   present(content: FirstContent): void;
   relinquish(): void;
@@ -165,6 +166,13 @@ export function createWorkspaceSwitch(deps: {
   ): ActiveSwitch {
     const handle: SwitchDestination = {
       id,
+      measure: deps.diagnostics
+        ? (signal) => {
+            if (active?.id !== id) return;
+            if (typeof signal === "string") deps.diagnostics?.[signal](id);
+            else deps.diagnostics?.rows(id, signal.rows);
+          }
+        : undefined,
       laidOut() {
         if (!active || active.id !== id || active.laidOut) return;
         active.laidOut = true;

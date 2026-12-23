@@ -1,4 +1,3 @@
-import { watchdog } from "@/watchdog";
 import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -55,7 +54,7 @@ function SwitchLaidOutProbe({
     [isRouteFocused],
   );
   useLayoutEffect(() => {
-    if (destination && isRouteFocused) watchdog?.workspaceSwitch.committed(destination.id);
+    if (isRouteFocused) destination?.measure?.("committed");
     if (destination && isRouteFocused && hasLaidOutRef.current) {
       destination.laidOut();
     }
