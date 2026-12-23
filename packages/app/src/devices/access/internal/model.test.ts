@@ -10,6 +10,7 @@ import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import {
   buildDevicesScreenModel,
   describeInviteExpiry,
+  describeSignedInAccount,
   type AccessSnapshot,
   type DevicesScreenInput,
   type DevicesScreenModel,
@@ -665,5 +666,37 @@ describe("requiring invites over the relay", () => {
 
   it("offers nothing once the host already requires them", () => {
     expect(openWith(true)).toBeNull();
+  });
+});
+
+describe("the signed-in account on the host page", () => {
+  const alex = { id: "acct_alex", label: "Alex", avatarRevision: null };
+
+  function describeAccount(overrides: Partial<Parameters<typeof describeSignedInAccount>[0]> = {}) {
+    return describeSignedInAccount({
+      isConnected: true,
+      currentAccount: alex,
+      serverPermissions: COLLABORATOR_PERMISSIONS,
+      ...overrides,
+    });
+  }
+
+  it("names an owner who may manage access", () => {
+    expect(describeAccount({ serverPermissions: OWNER_PERMISSIONS })).toEqual({
+      ...alex,
+      role: "owner",
+    });
+  });
+
+  it("names a collaborator who may not", () => {
+    expect(describeAccount()).toEqual({ ...alex, role: "collaborator" });
+  });
+
+  it("says nothing while the host is disconnected", () => {
+    expect(describeAccount({ isConnected: false })).toBeNull();
+  });
+
+  it("says nothing on a host that names no account", () => {
+    expect(describeAccount({ currentAccount: undefined })).toBeNull();
   });
 });
