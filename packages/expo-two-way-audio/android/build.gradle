@@ -44,6 +44,8 @@ android {
 }
 
 dependencies {
+  // HeadlessJsTaskContext, used to keep JavaScript timers running during a voice call
+  implementation 'com.facebook.react:react-android'
   androidTestImplementation 'androidx.test:runner:1.6.2'
   androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 }
