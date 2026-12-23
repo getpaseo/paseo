@@ -38,9 +38,12 @@ export async function expectHostPageAccount(
   account: { name: string; role: "Owner" | "Collaborator" },
 ): Promise<void> {
   await openClientHostSettings(page, host.serverId);
-  await expect(page.getByTestId("host-page-account-card")).toContainText(
-    `${account.name}${account.role}`,
-  );
+  // The owner account is named like its role, so both labels have to show, not just one of them.
+  const labels = page
+    .getByTestId("host-page-account-card")
+    .getByText(new RegExp(`^(${account.name}|${account.role})$`))
+    .filter({ visible: true });
+  await expect(labels).toHaveText([account.name, account.role]);
 }
 
 /** Submits the open invite sheet and returns the link the owner would send. */
