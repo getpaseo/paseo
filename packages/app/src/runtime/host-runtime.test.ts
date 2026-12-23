@@ -601,25 +601,55 @@ function requirePendingConfirmation(store: HostRuntimeStore): HostConfirmationRe
   return pending;
 }
 
+interface RelayDial {
+  daemonPublicKeyB64: string;
+  password: string | undefined;
+  invite?: string;
+}
+
+/** A host saved with a password, reached through one relay route. */
+function savedRelayHost(daemonPublicKeyB64: string) {
+  const relay: HostConnection = {
+    id: "relay:relay.paseo.sh:443",
+    type: "relay",
+    relayEndpoint: "relay.paseo.sh:443",
+    useTls: false,
+    daemonPublicKeyB64,
+  };
+  const storage = () =>
+    createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "MacBook Pro",
+          password: "saved-secret",
+          connections: [relay],
+          preferredConnectionId: relay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+  return { relay, storage };
+}
+
 function createPairingStore(
   input: {
     hostname?: string;
     password?: string;
     connectAttempts?: string[];
-    /** Every relay key the store dialed, with the password it sent. */
-    relayDials?: Array<{ daemonPublicKeyB64: string; password: string | undefined }>;
-    /** The invite or password of every sign-in attempt. */
-    sentLogins?: string[];
+    /** Every relay key the store dialed, with the password and invite it sent. */
+    relayDials?: RelayDial[];
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
   } = {},
 ): HostRuntimeStore {
-  const recordRelayDial = (host: HostProfile, connection: HostConnection): void => {
+  const recordRelayDial = (host: HostProfile, connection: HostConnection, invite?: string) => {
     if (connection.type !== "relay") return;
     input.relayDials?.push({
       daemonPublicKeyB64: connection.daemonPublicKeyB64,
       password: host.password,
+      invite,
     });
   };
   return new HostRuntimeStore({
@@ -631,9 +661,7 @@ function createPairingStore(
       },
       connectToDaemon: async ({ host, connection, invite }) => {
         input.connectAttempts?.push(connection.id);
-        recordRelayDial(host, connection);
-        const login = invite ?? host.password;
-        if (login) input.sentLogins?.push(login);
+        recordRelayDial(host, connection, invite);
         if (input.password && host.password !== input.password) {
           throw new DaemonAuthenticationError("password_required");
         }
@@ -5714,42 +5742,25 @@ describe("HostRuntimeStore", () => {
   });
 
   describe("a pairing link that carries a login for a saved host", () => {
-    const savedRelay: HostConnection = {
-      id: "relay:relay.paseo.sh:443",
-      type: "relay",
-      relayEndpoint: "relay.paseo.sh:443",
-      useTls: false,
-      daemonPublicKeyB64: "pk_test_offer",
-    };
-    const savedStorage = () =>
-      createMemoryHostRuntimeStorage({
-        "@paseo:daemon-registry": JSON.stringify([
-          makeHost({
-            serverId: "srv_offer",
-            label: "MacBook Pro",
-            password: "saved-secret",
-            connections: [savedRelay],
-            preferredConnectionId: savedRelay.id,
-          }),
-        ]),
-        "@paseo:e2e": "1",
-      });
+    const { storage: savedStorage } = savedRelayHost("pk_test_offer");
     const inviteLink = encodeOfferUrl({ ...makeOffer(), invite: "paseo_inv_test" });
     const passwordLink =
       "relay://relay.paseo.sh:443/srv_offer?key=pk_test_offer&ssl=false&password=link-secret";
 
-    const handedLinks = [
-      ["an opened invite link", inviteLink, "openProject", "paseo_inv_test"],
-      ["a scanned invite link", inviteLink, "hostRoot", "paseo_inv_test"],
-      ["an opened password link", passwordLink, "openProject", "link-secret"],
-      ["a scanned password link", passwordLink, "hostRoot", "link-secret"],
+    const invited = { password: undefined, invite: "paseo_inv_test" };
+    const passworded = { password: "link-secret", invite: undefined };
+    const externalLinks = [
+      ["an opened invite link", inviteLink, "openProject", invited],
+      ["a scanned invite link", inviteLink, "hostRoot", invited],
+      ["an opened password link", passwordLink, "openProject", passworded],
+      ["a scanned password link", passwordLink, "hostRoot", passworded],
     ] as const;
 
-    it.each(handedLinks)(
+    it.each(externalLinks)(
       "asks before %s replaces the saved login, and Cancel sends nothing",
       async (_name, link, target, login) => {
-        const sentLogins: string[] = [];
-        const store = createPairingStore({ storage: savedStorage(), sentLogins });
+        const relayDials: RelayDial[] = [];
+        const store = createPairingStore({ storage: savedStorage(), relayDials });
         const requests = answerHostConfirmations(store, false);
 
         await expect(store.importConnectionLink(link, target)).resolves.toEqual({
@@ -5766,17 +5777,18 @@ describe("HostRuntimeStore", () => {
             relayEndpoint: "relay.paseo.sh:443",
           },
         ]);
-        expect(sentLogins).not.toContain(login);
+        // The saved route is still probed in the background, with the saved password only.
+        expect(relayDials).not.toContainEqual({ daemonPublicKeyB64: "pk_test_offer", ...login });
         expect(store.getHosts()[0]?.password).toBe("saved-secret");
         store.syncHosts([]);
       },
     );
 
-    it.each(handedLinks)(
+    it.each(externalLinks)(
       "signs in with the login of %s once confirmed",
       async (_name, link, target, login) => {
-        const sentLogins: string[] = [];
-        const store = createPairingStore({ storage: savedStorage(), sentLogins });
+        const relayDials: RelayDial[] = [];
+        const store = createPairingStore({ storage: savedStorage(), relayDials });
         answerHostConfirmations(store, true);
 
         await expect(store.importConnectionLink(link, target)).resolves.toEqual({
@@ -5784,7 +5796,7 @@ describe("HostRuntimeStore", () => {
           serverId: "srv_offer",
         });
 
-        expect(sentLogins).toContain(login);
+        expect(relayDials).toContainEqual({ daemonPublicKeyB64: "pk_test_offer", ...login });
         store.syncHosts([]);
       },
     );
@@ -5807,26 +5819,7 @@ describe("HostRuntimeStore", () => {
   });
 
   describe("a pairing link with a different key for a saved host", () => {
-    const savedRelay: HostConnection = {
-      id: "relay:relay.paseo.sh:443",
-      type: "relay",
-      relayEndpoint: "relay.paseo.sh:443",
-      useTls: false,
-      daemonPublicKeyB64: "pk_saved_key",
-    };
-    const savedStorage = () =>
-      createMemoryHostRuntimeStorage({
-        "@paseo:daemon-registry": JSON.stringify([
-          makeHost({
-            serverId: "srv_offer",
-            label: "MacBook Pro",
-            password: "saved-secret",
-            connections: [savedRelay],
-            preferredConnectionId: savedRelay.id,
-          }),
-        ]),
-        "@paseo:e2e": "1",
-      });
+    const { relay: savedRelay, storage: savedStorage } = savedRelayHost("pk_saved_key");
 
     it.each([
       ["the same relay", "relay.paseo.sh:443"],

@@ -6,6 +6,8 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   cancelHostConfirmation,
   expectReplaceLoginQuestion,
+  onAppUnderTest,
+  PAIRING_LANDING_ROUTE,
   reopenPairingLinkWithSavedHosts,
   replaceLogin,
 } from "../support/helpers/host-confirmation";
@@ -19,7 +21,6 @@ import {
   expectPastedLinkAccepted,
   expectSignedInAs,
   listPendingInvitees,
-  onAppUnderTest,
   openHostDevices,
   openPasteLink,
   submitPastedLink,
@@ -135,7 +136,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await reopenPairingLinkWithSavedHosts(page, demoLink);
       await expectReplaceLoginQuestion(page, daemon);
       await cancelHostConfirmation(page);
-      await expectAppRoute(page, "/settings/general");
+      await expectAppRoute(page, PAIRING_LANDING_ROUTE);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "Owner");
       await expectPendingInviteFor(page, "demo", "Collaborator");

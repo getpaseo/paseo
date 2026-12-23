@@ -33,6 +33,16 @@ export type HostConfirmationRequest = HostConfirmationQuestion & {
   id: number;
 };
 
+/** `external` was opened or scanned; `typed` was pasted or typed into the pairing form. */
+export type LinkSource = "external" | "typed";
+
+/** What the rule needs to know about a link besides where it connects. */
+export interface LinkSubmission {
+  source: LinkSource;
+  /** The link has an invite or password of its own. */
+  carriesLogin: boolean;
+}
+
 interface PendingConfirmation {
   request: HostConfirmationRequest;
   resolve: (approved: boolean) => void;
@@ -69,16 +79,15 @@ export class HostConfirmations {
   }
 
   /**
-   * Resolves true without asking when the link matches a saved host exactly and
-   * brings no login of its own. `opensWithLogin` says the app was handed a link
-   * with an invite or password, rather than the user typing it in.
+   * Resolves true without asking when the link matches a saved host exactly,
+   * unless it is an external link with a login of its own.
    */
   confirmLink(
     offer: ConnectionOffer,
     savedHosts: HostProfile[],
-    { opensWithLogin }: { opensWithLogin: boolean },
+    submission: LinkSubmission,
   ): Promise<boolean> {
-    const question = describeLink(offer, savedHosts, opensWithLogin);
+    const question = describeLink(offer, savedHosts, submission);
     if (!question) return Promise.resolve(true);
     return this.ask({ ...question, id: this.nextRequestId++ });
   }
@@ -103,7 +112,7 @@ export class HostConfirmations {
 function describeLink(
   offer: ConnectionOffer,
   savedHosts: HostProfile[],
-  opensWithLogin: boolean,
+  { source, carriesLogin }: LinkSubmission,
 ): HostConfirmationQuestion | null {
   const connection = relayConnectionFromOffer(offer);
   const link = {
@@ -125,7 +134,9 @@ function describeLink(
   if (!hostHasConnection(savedHost, connection)) {
     return { ...link, kind: "changedConnection", savedLabel: savedHost.label };
   }
-  if (opensWithLogin) return { ...link, kind: "replaceLogin", savedLabel: savedHost.label };
+  if (source === "external" && carriesLogin) {
+    return { ...link, kind: "replaceLogin", savedLabel: savedHost.label };
+  }
   return null;
 }
 

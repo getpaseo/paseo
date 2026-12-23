@@ -30,21 +30,18 @@ export async function expectSignedInAs(page: Page, account: string): Promise<voi
   await expectThisDeviceListedOnce(page);
 }
 
-/** Creates an invite on the open Devices page that adds one more device to the owner's account. */
-export async function createOwnDeviceInviteLink(page: Page): Promise<string> {
-  await openPairOrInviteSheet(page);
+/** Submits the open invite sheet and returns the link the owner would send. */
+async function takeInviteLink(page: Page): Promise<string> {
   await submitInvite(page);
   const link = await readPairingLink(page);
   await closePairOrInviteSheet(page);
   return link;
 }
 
-/**
- * A shared link as the app under test receives it. It lands on a settings page, which never
- * navigates by itself.
- */
-export function onAppUnderTest(link: string): string {
-  return `/settings/general${new URL(link).hash}`;
+/** Creates an invite on the open Devices page that adds one more device to the owner's account. */
+export async function createOwnDeviceInviteLink(page: Page): Promise<string> {
+  await openPairOrInviteSheet(page);
+  return takeInviteLink(page);
 }
 
 /** Who the host itself still holds an unredeemed invite for, as `paseo access ls` reports it. */
@@ -54,14 +51,11 @@ export async function listPendingInvitees(daemon: IsolatedHostDaemon): Promise<s
   return view.invitations.map((invitation) => invitation.target);
 }
 
-/** Creates an invite on the open Devices page and returns the link the owner would send. */
+/** Creates a collaborator invite on the open Devices page. */
 export async function createInviteLinkFor(page: Page, name: string): Promise<string> {
   await openPairOrInviteSheet(page);
   await chooseSomeoneElseAsCollaborator(page, name);
-  await submitInvite(page);
-  const link = await readPairingLink(page);
-  await closePairOrInviteSheet(page);
-  return link;
+  return takeInviteLink(page);
 }
 
 export async function openPasteLink(page: Page): Promise<void> {

@@ -69,7 +69,12 @@ import { resolveAppVersion } from "@/utils/app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
 import { getAppDeviceKeyStore, type AppDeviceKeyStore } from "@/devices/device-key-store";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
-import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
+import {
+  HostConfirmations,
+  type HostConfirmationRequest,
+  type LinkSource,
+  type LinkSubmission,
+} from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
 import {
@@ -2288,7 +2293,19 @@ function isSameLinkedConnection(left: ConnectionOffer, right: ConnectionOffer): 
   );
 }
 
-function parseOfferConnectionUrl(input: string): { offer: ConnectionOffer; password?: string } {
+interface OfferLink {
+  offer: ConnectionOffer;
+  password?: string;
+  /** The link has an invite or password of its own. */
+  carriesLogin: boolean;
+}
+
+function parseOfferConnectionUrl(input: string): OfferLink {
+  const { offer, password } = readOfferConnectionUrl(input);
+  return { offer, password, carriesLogin: Boolean(offer.invite || password) };
+}
+
+function readOfferConnectionUrl(input: string): { offer: ConnectionOffer; password?: string } {
   if (input.trim().startsWith("relay://") || input.includes("#connect=")) {
     return parseRelayConnectionUri(input);
   }
@@ -2870,12 +2887,9 @@ export class HostRuntimeStore {
   // confirm when it adds a new host or changes a saved host's key, relay, or
   // TLS setting. An opened or scanned link also asks before its login replaces a
   // saved one. The answer needs the saved hosts, so it waits for them to load.
-  private async confirmLink(
-    offer: ConnectionOffer,
-    options: { opensWithLogin: boolean },
-  ): Promise<boolean> {
+  private async confirmLink(offer: ConnectionOffer, submission: LinkSubmission): Promise<boolean> {
     await this.loadRegistry();
-    return this.hostConfirmations.confirmLink(offer, this.hosts, options);
+    return this.hostConfirmations.confirmLink(offer, this.hosts, submission);
   }
 
   getPendingHostConfirmation(): HostConfirmationRequest | null {
@@ -2896,11 +2910,17 @@ export class HostRuntimeStore {
    * password retry) does not ask again. A new flow asks again.
    */
   beginLinkPairing(): LinkPairing {
-    return this.createLinkPairing(null);
+    return this.createLinkPairing().pairing;
   }
 
-  /** `handedLink` was opened or scanned; a link typed into the flow is never it. */
-  private createLinkPairing(handedLink: string | null): LinkPairing {
+  /**
+   * One pairing flow. `submitExternalLink` takes the opened or scanned link that started it;
+   * everything submitted through `pairing` was typed into the form.
+   */
+  private createLinkPairing(): {
+    pairing: LinkPairing;
+    submitExternalLink: (link: string) => Promise<LinkPairingResult>;
+  } {
     let approvedOffer: ConnectionOffer | null = null;
     const submitDirectInvite: LinkPairing["submitDirectInvite"] = async (target, password) => {
       const { endpoint, useTls, invite } = target;
@@ -2912,23 +2932,32 @@ export class HostRuntimeStore {
       });
       return { status: "connected", ...result };
     };
+    const submit = async (
+      link: string,
+      password: string | undefined,
+      source: LinkSource,
+    ): Promise<LinkPairingResult> => {
+      const directInvite = readDirectInviteLink(link);
+      if (directInvite.status === "valid") {
+        return submitDirectInvite(directInvite, password ?? directInvite.password);
+      }
+      const { offer, password: linkPassword, carriesLogin } = parseOfferConnectionUrl(link);
+      if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
+        if (!(await this.confirmLink(offer, { source, carriesLogin }))) {
+          return { status: "cancelled" };
+        }
+        approvedOffer = offer;
+      }
+      const effectivePassword = password ?? linkPassword;
+      const result = await this.probeAndUpsertOffer(offer, effectivePassword);
+      return { status: "connected", ...result };
+    };
     return {
-      submitDirectInvite,
-      submit: async (link, password) => {
-        const directInvite = readDirectInviteLink(link);
-        if (directInvite.status === "valid") {
-          return submitDirectInvite(directInvite, password ?? directInvite.password);
-        }
-        const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
-        if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
-          const opensWithLogin = link === handedLink && Boolean(offer.invite || linkPassword);
-          if (!(await this.confirmLink(offer, { opensWithLogin }))) return { status: "cancelled" };
-          approvedOffer = offer;
-        }
-        const effectivePassword = password ?? linkPassword;
-        const result = await this.probeAndUpsertOffer(offer, effectivePassword);
-        return { status: "connected", ...result };
+      pairing: {
+        submitDirectInvite,
+        submit: (link, password) => submit(link, password, "typed"),
       },
+      submitExternalLink: (link) => submit(link, undefined, "external"),
     };
   }
 
@@ -2937,20 +2966,20 @@ export class HostRuntimeStore {
     target: PairingNavigationTarget,
   ): Promise<ConnectionLinkImport> {
     if (target === "openProject") {
-      const { offer, password } = parseOfferConnectionUrl(url);
-      const opensWithLogin = Boolean(offer.invite || password);
-      if (!(await this.confirmLink(offer, { opensWithLogin }))) return { status: "cancelled" };
+      const { offer, password, carriesLogin } = parseOfferConnectionUrl(url);
+      const submission: LinkSubmission = { source: "external", carriesLogin };
+      if (!(await this.confirmLink(offer, submission))) return { status: "cancelled" };
       // A credential is checked with the host before anything is saved.
-      if (opensWithLogin) {
+      if (carriesLogin) {
         const result = await this.probeAndUpsertOffer(offer, password);
         return { status: "connected", serverId: result.serverId };
       }
       const profile = await this.upsertConnectionFromOffer(offer);
       return { status: "connected", serverId: profile.serverId };
     }
-    const pairing = this.createLinkPairing(url);
+    const { pairing, submitExternalLink } = this.createLinkPairing();
     try {
-      const result = await pairing.submit(url);
+      const result = await submitExternalLink(url);
       if (result.status === "cancelled") return result;
       return { status: "connected", serverId: result.serverId };
     } catch (error) {
