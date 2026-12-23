@@ -9,17 +9,15 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import {
-  Archive,
-  CircleAlert,
-  File,
-  Folder,
-  Puzzle,
-  RotateCw,
-  Sparkles,
-  SquarePen,
-  SquareSlash,
-} from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import File from "lucide-react-native/icons/file";
+import Folder from "lucide-react-native/icons/folder";
+import Puzzle from "lucide-react-native/icons/puzzle";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import SquarePen from "lucide-react-native/icons/square-pen";
+import SquareSlash from "lucide-react-native/icons/square-slash";
 import type { MatchRange } from "@getpaseo/protocol/search/text-match";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";

@@ -24,6 +24,7 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
   readonly fetchAgentCalls: string[] = [];
   fetchAgentsCallCount = 0;
   fetchAgentError: Error | null = null;
+  ambiguousPrefix?: string;
   closed = false;
 
   constructor(
@@ -39,6 +40,7 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
   async fetchAgent({ agentId }: { agentId: string }) {
     this.fetchAgentCalls.push(agentId);
     if (this.fetchAgentError) throw this.fetchAgentError;
+    if (agentId === this.ambiguousPrefix) throw new Error("Ambiguous agent prefix");
     const found =
       this.stored.find((e) => e.id === agentId) ??
       this.stored.find((e) => e.id.startsWith(agentId)) ??
@@ -79,6 +81,7 @@ describe("unlisted agent resolution", () => {
       status: "archived",
       archivedAt: "2026-11-15T00:00:00.000Z",
     });
+    expect(client.fetchAgentsCallCount).toBe(0);
     expect(client.fetchAgentCalls).toEqual([unlistedId]);
     expect(client.archived).toEqual([unlistedId]);
     expect(client.closed).toBe(true);
@@ -152,5 +155,39 @@ describe("unlisted agent resolution", () => {
       code: "DETACH_FAILED",
       message: 'Failed to detach agent: Agent identifier "9eac" is ambiguous',
     });
+  });
+
+  it.each(["AAAA", "AaAa", "aaaa"])("rejects %s when a second match is unlisted", async (query) => {
+    const client = new FakeAgentClient([
+      makeAgent("aaaa1111"),
+      makeAgent(otherId, { title: "AAAA" }),
+    ]);
+    client.ambiguousPrefix = "aaaa";
+    const connect = async () => client;
+    await expect(archiveAgent(query, {}, connect)).rejects.toThrow("Ambiguous agent prefix");
+    await expect(detachAgent(query, {}, connect)).rejects.toThrow("Ambiguous agent prefix");
+    await expect(reloadAgent(query, {}, connect)).rejects.toThrow("Ambiguous agent prefix");
+    expect(client.archived).toEqual([]);
+    expect(client.detached).toEqual([]);
+    expect(client.refreshed).toEqual([]);
+  });
+
+  it("does not mistake a lowercase title for a prefix match", async () => {
+    const client = new FakeAgentClient([
+      makeAgent(otherId, { title: "aaaa" }),
+      makeAgent(unlistedId, { title: "AAAA" }),
+    ]);
+    await archiveAgent("AAAA", {}, async () => client);
+    expect(client.archived).toEqual([unlistedId]);
+  });
+
+  it("still resolves unique case-insensitive and partial titles via directory fallback", async () => {
+    const target = makeAgent("def56780-1111-4111-8111-111111111111", { title: "Fix Archive Flow" });
+    const client = new FakeAgentClient([target]);
+
+    const result = await archiveAgent("archive flow", {}, async () => client);
+
+    expect(result.data.agentId).toBe(target.id);
+    expect(client.archived).toEqual([target.id]);
   });
 });

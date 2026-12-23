@@ -7,10 +7,16 @@ export interface LinkedHost {
 }
 
 /**
- * A pairing link that opens on the settings page. `/` redirects to
- * `/open-project` on its own, so starting in settings leaves the pairing link
- * as the only thing that can move the app to `/open-project`.
+ * Where pairing links open. `/` redirects to `/new` on its own, so starting in
+ * settings leaves the pairing link as the only thing that can move the app.
  */
+export const PAIRING_LANDING_ROUTE = "/settings/general";
+
+/** A shared link as the app under test receives it. */
+export function onAppUnderTest(link: string): string {
+  return `${PAIRING_LANDING_ROUTE}${new URL(link).hash}`;
+}
+
 export function buildPairingLink(host: LinkedHost): string {
   const offer = {
     v: 2,
@@ -19,7 +25,7 @@ export function buildPairingLink(host: LinkedHost): string {
     relay: { endpoint: host.relayEndpoint, useTls: false },
   };
   const encoded = Buffer.from(JSON.stringify(offer), "utf8").toString("base64url");
-  return `/settings/general#offer=${encoded}`;
+  return `${PAIRING_LANDING_ROUTE}#offer=${encoded}`;
 }
 
 /** Loads the app from a pairing link, the way opening the link in a browser does. */
@@ -53,6 +59,48 @@ export async function expectHostConfirmationFor(page: Page, host: LinkedHost): P
   });
   await expect(sheet.getByTestId("host-confirmation-server-id")).toHaveText(host.serverId);
   await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(host.relayEndpoint);
+}
+
+/** The warning shown when a link names a saved host but carries a different daemon key. */
+export async function expectHostIdentityChangedWarning(
+  page: Page,
+  expected: { savedHost: string; savedKey: string; newKey: string; relayEndpoint: string },
+): Promise<void> {
+  const sheet = hostConfirmation(page);
+  await expect(sheet.getByText("Host identity changed", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(sheet.getByTestId("host-confirmation-saved-host")).toHaveText(expected.savedHost);
+  await expect(sheet.getByTestId("host-confirmation-saved-fingerprint")).toHaveText(
+    expected.savedKey,
+  );
+  await expect(sheet.getByTestId("host-confirmation-fingerprint")).toHaveText(expected.newKey);
+  await expect(sheet.getByTestId("host-confirmation-relay")).toHaveText(expected.relayEndpoint);
+  await expect(sheet.getByText(/clears any saved password for this host/)).toBeVisible();
+}
+
+/** The question shown when an opened link would sign in to a saved host again. */
+export async function expectReplaceLoginQuestion(
+  page: Page,
+  host: { serverId: string },
+): Promise<void> {
+  const sheet = hostConfirmation(page);
+  await expect(sheet.getByText("Replace your login?", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(sheet.getByTestId("host-confirmation-saved-host")).toContainText(host.serverId);
+}
+
+export async function replaceLogin(page: Page): Promise<void> {
+  await hostConfirmation(page).getByRole("button", { name: "Replace login", exact: true }).click();
+  await expect(hostConfirmation(page)).toHaveCount(0);
+}
+
+export async function replaceHostIdentity(page: Page): Promise<void> {
+  await hostConfirmation(page)
+    .getByRole("button", { name: "Replace host identity", exact: true })
+    .click();
+  await expect(hostConfirmation(page)).toHaveCount(0);
 }
 
 export async function cancelHostConfirmation(page: Page): Promise<void> {

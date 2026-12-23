@@ -1,7 +1,17 @@
-import { mkdtemp, readFile as readFsFile, rm, writeFile as writeFsFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir as makeDir,
+  mkdtemp,
+  readFile as readFsFile,
+  realpath,
+  rm,
+  writeFile as writeFsFile,
+} from "node:fs/promises";
+import { z } from "zod";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { AgentStorage } from "./agent-storage.js";
+import { basename, join } from "node:path";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import { relative } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -14,25 +24,32 @@ import type {
   ProviderEvent,
   ProviderInput,
   ProviderRegistration,
+  ProviderStatus,
 } from "@getpaseo/plugin/server/provider";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
+import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import type { AgentClient, AgentStreamEvent } from "./agent-sdk-types.js";
+import {
+  RewindNotAppliedError,
+  type AgentClient,
+  type AgentStreamEvent,
+} from "./agent-sdk-types.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
-import { ToolPolicyUnsupportedError } from "./provider-options.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
 import {
   isStaleProviderSessionError,
   StaleProviderSessionError,
 } from "./stale-provider-session-error.js";
 
-test("long concurrent plugin and child streams retain text-sized history and release it on archive", () => {
+test("long concurrent plugin and child streams retain text-sized history through archive and release it on delete", () => {
   const fixture = fileURLToPath(new URL("./test-utils/plugin-stream-memory.ts", import.meta.url));
   const output = execFileSync(
     process.execPath,
@@ -42,8 +59,12 @@ test("long concurrent plugin and child streams retain text-sized history and rel
       timeout: 20_000,
     },
   );
-  const memory = JSON.parse(output) as { retained: number; closed: number };
+  const memory = JSON.parse(output) as { retained: number; archived: number; closed: number };
   expect(memory.retained).toBeLessThan(24 * 1024 * 1024);
+  // Archiving closes the runtimes and keeps the stored history; it adds nothing.
+  expect(memory.archived).toBeLessThanOrEqual(memory.retained);
+  // Deleting the agents releases their histories and their children's.
+  expect(memory.closed).toBeLessThan(memory.archived);
   expect(memory.closed).toBeLessThan(6 * 1024 * 1024);
 });
 
@@ -279,6 +300,218 @@ function eventsOfType(events: AgentStreamEvent[], type: AgentStreamEvent["type"]
   return events.filter((event) => event.type === type);
 }
 
+test("a replaced instance client keeps running its sessions and is shut down when the last one ends", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  const closedBefore = harness.closeCount();
+
+  replaced.retire!();
+  expect(harness.closeCount()).toBe(closedBefore);
+
+  await session.close();
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client with no sessions is shut down at once", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+
+  replaced.retire!();
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is shut down when its only session fails to open", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type !== "session.open") return false;
+      retireWhileOpening();
+      throw new Error("open failed");
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+  retireWhileOpening = () => replaced.retire!();
+
+  await expect(
+    replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
+  ).rejects.toThrow("open failed");
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is released once, however often it is retired", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type === "session.open") retireWhileOpening();
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const shutdown = replaced.shutdown!.bind(replaced);
+  let stops = 0;
+  replaced.shutdown = () => {
+    stops += 1;
+    return shutdown();
+  };
+  retireWhileOpening = () => replaced.retire!();
+
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  expect(stops).toBe(0);
+  await session.close();
+  replaced.retire!();
+
+  expect(stops).toBe(1);
+});
+
+test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-capabilities-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
+  try {
+    const harness = createProviderHarness();
+    plugins.replace([harness.registration]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: {
+        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+      },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+    });
+    const client = providers.work.createClient(logger);
+    expect(client.capabilities.supportsDynamicModes).toBe(false);
+
+    const session = await client.createSession({
+      provider: "work",
+      cwd: tmpdir(),
+    });
+    try {
+      expect(client.capabilities.supportsDynamicModes).toBe(true);
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await plugins.shutdown();
+  }
+});
+
+test("a rotated key of an instance keeps the old plugin connection until its session ends, then shuts it down", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-rotation-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
+  // Each client the registry builds connects on its own, so each gets its own provider process.
+  const connections: ReturnType<typeof createProviderHarness>[] = [];
+  const template = createProviderHarness().registration;
+  try {
+    plugins.replace([
+      {
+        ...template,
+        command: [process.execPath],
+        instance: {
+          instanceSettings: {
+            schema: z.object({}),
+            fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+          },
+          resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+        },
+        async connect(request) {
+          const harness = createProviderHarness();
+          connections.push(harness);
+          return harness.registration.connect(request);
+        },
+      },
+    ]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: { work: { extends: template.id, label: "Work" } },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+    });
+    const { instancePort, createClient } = providers.work;
+    const client = createClient(logger);
+    await instancePort!.setSecrets({ apiKey: "one" });
+    const first = await client.createSession({ provider: "work", cwd: tmpdir() });
+
+    await instancePort!.setSecrets({ apiKey: "two" });
+    const second = await client.createSession({ provider: "work", cwd: tmpdir() });
+    expect(connections).toHaveLength(2);
+    expect(connections[0]!.closeCount()).toBe(0);
+
+    await first.close();
+    await expect.poll(() => connections[0]!.closeCount()).toBeGreaterThan(0);
+    expect(connections[1]!.closeCount()).toBe(0);
+    await second.close();
+  } finally {
+    await plugins.shutdown();
+  }
+});
+
+test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const session = await registry.clients()[harness.registration.id]!.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+  try {
+    const open = harness.inputs.find((input) => input.type === "session.open")!;
+    harness.emit({
+      type: "timeline.item",
+      sessionId: open.sessionId,
+      item: {
+        id: "call-1",
+        type: "tool_call",
+        callId: "call-1",
+        name: "mcp_test_mcp_echo_ping",
+        mcp,
+        detail: { type: "unknown", input: {}, output: null },
+        status: "running",
+        error: null,
+      },
+    });
+    harness.emit({
+      type: "session.permission",
+      sessionId: open.sessionId,
+      request: { id: "permission-mcp", name: "mcp_test_mcp_echo_ping", kind: "tool", mcp },
+    });
+
+    await vi.waitFor(() => {
+      expect(eventsOfType(events, "timeline")).toMatchObject([{ item: { mcp } }]);
+      expect(eventsOfType(events, "permission_requested")).toMatchObject([{ request: { mcp } }]);
+    });
+  } finally {
+    await session.close();
+  }
+});
+
 test("preserves skills in a plugin session's command list", async () => {
   const harness = createProviderHarness();
   const registry = new PluginAgentClientRegistry(createTestLogger());
@@ -434,7 +667,7 @@ async function withRewindAgent(
     manager: AgentManager;
     agentId: string;
     nativeMessages: string[];
-    messages: () => string[];
+    messages: () => Promise<string[]>;
   }) => Promise<void>,
   options: Parameters<typeof createRewindProviderHarness>[0] = {},
 ) {
@@ -452,17 +685,15 @@ async function withRewindAgent(
     undefined,
     { workspaceId: undefined },
   );
-  const messages = () =>
-    manager
-      .getTimeline(agent.id)
-      .flatMap((item) =>
-        item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
-      );
+  const messages = async () =>
+    (await manager.getTimeline(agent.id)).flatMap((item) =>
+      item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
+    );
   try {
     await manager.runAgent(agent.id, "A", { clientMessageId: "client-A" });
     await manager.runAgent(agent.id, "B", { clientMessageId: "client-B" });
     await manager.runAgent(agent.id, "C", { clientMessageId: "client-C" });
-    expect(messages()).toEqual(["A", "Reply A", "B", "Reply B", "C", "Reply C"]);
+    expect(await messages()).toEqual(["A", "Reply A", "B", "Reply B", "C", "Reply C"]);
     await run({ manager, agentId: agent.id, nativeMessages: harness.nativeMessages, messages });
   } finally {
     await manager.closeAgent(agent.id);
@@ -472,11 +703,11 @@ async function withRewindAgent(
 
 test("conversation rewind discards withdrawn plugin turns before and after a replacement prompt", async () => {
   await withRewindAgent(async ({ manager, agentId, nativeMessages, messages }) => {
-    await manager.rewind(agentId, "user-B", "conversation");
-    const afterRewind = messages();
+    await manager.rewind(agentId, "client-B", "conversation");
+    const afterRewind = await messages();
     expect(nativeMessages).toEqual(["A"]);
     await manager.runAgent(agentId, "D", { clientMessageId: "client-D" });
-    const afterReplacement = messages();
+    const afterReplacement = await messages();
     expect(nativeMessages).toEqual(["A", "D"]);
     expect({ afterRewind, afterReplacement }).toEqual({
       afterRewind: ["A", "Reply A"],
@@ -487,11 +718,20 @@ test("conversation rewind discards withdrawn plugin turns before and after a rep
 
 test("file-only plugin rewind preserves the conversation before and after a replacement prompt", async () => {
   await withRewindAgent(async ({ manager, agentId, nativeMessages, messages }) => {
-    await manager.rewind(agentId, "user-B", "files");
+    await manager.rewind(agentId, "client-B", "files");
     expect(nativeMessages).toEqual(["A", "B", "C"]);
-    expect(messages()).toEqual(["A", "Reply A", "B", "Reply B", "C", "Reply C"]);
+    expect(await messages()).toEqual(["A", "Reply A", "B", "Reply B", "C", "Reply C"]);
     await manager.runAgent(agentId, "D", { clientMessageId: "client-D" });
-    expect(messages()).toEqual(["A", "Reply A", "B", "Reply B", "C", "Reply C", "D", "Reply D"]);
+    expect(await messages()).toEqual([
+      "A",
+      "Reply A",
+      "B",
+      "Reply B",
+      "C",
+      "Reply C",
+      "D",
+      "Reply D",
+    ]);
   });
 });
 
@@ -835,18 +1075,24 @@ test("failed plugin rewind replay blocks prompts until retry without repeating n
   );
 });
 
-test("retrying a failed plugin rewind replay replaces the manager timeline before prompting", async () => {
+test("a failed plugin rewind replay blocks prompts until reload reopens the rewound session", async () => {
   let failReplay = true;
   await withRewindAgent(
     async ({ manager, agentId, messages }) => {
-      await expect(manager.rewind(agentId, "user-B", "conversation")).rejects.toThrow(
+      // The native revert committed at target, then reopening the session for replay failed.
+      await expect(manager.rewind(agentId, "client-B", "conversation")).rejects.toThrow(
         "replay failed",
       );
+      expect(await messages()).toEqual(["A", "Reply A"]);
       await expect(manager.runAgent(agentId, "D")).rejects.toThrow("Retry the rewind or reload");
-      await manager.rewind(agentId, "user-B", "conversation");
-      expect(messages()).toEqual(["A", "Reply A"]);
+      await manager.reloadAgentSession(agentId);
       await manager.runAgent(agentId, "D");
-      expect(messages()).toEqual(["A", "Reply A", "D", "Reply D"]);
+      expect((await messages()).filter((text) => !text.startsWith("[System Error]"))).toEqual([
+        "A",
+        "Reply A",
+        "D",
+        "Reply D",
+      ]);
     },
     {
       handleInput: async (input, emit) => {
@@ -868,12 +1114,11 @@ test("reload after failed plugin rewind replay resumes the committed fork", asyn
   let failReplay = true;
   await withRewindAgent(
     async ({ manager, agentId, messages }) => {
-      await expect(manager.rewind(agentId, "user-B", "conversation")).rejects.toThrow(
+      await expect(manager.rewind(agentId, "client-B", "conversation")).rejects.toThrow(
         "replay failed",
       );
       await manager.reloadAgentSession(agentId, undefined, { rehydrateFromDisk: true });
-      await manager.hydrateTimelineFromProvider(agentId, { force: true });
-      expect(messages()).toEqual(["A", "Reply A"]);
+      expect(await messages()).toEqual(["A", "Reply A"]);
     },
     {
       forkOnRevert: true,
@@ -882,6 +1127,47 @@ test("reload after failed plugin rewind replay resumes the committed fork", asyn
           emit({ type: "request.completed", requestId: input.requestId });
           return true;
         }
+        if (input.type !== "session.open" || input.history !== "replay" || !failReplay)
+          return false;
+        failReplay = false;
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "replay failed" },
+        });
+        return true;
+      },
+    },
+  );
+});
+
+test("rewinding a plugin agent to its first prompt empties the chat and accepts the next prompt", async () => {
+  await withRewindAgent(async ({ manager, agentId, messages }) => {
+    await manager.rewind(agentId, "client-A", "conversation");
+    expect(await messages()).toEqual([]);
+    await manager.runAgent(agentId, "D");
+    expect(await messages()).toEqual(["D", "Reply D"]);
+  });
+});
+
+test("a failed replay after rewinding the first prompt still recovers on reload", async () => {
+  let failReplay = true;
+  await withRewindAgent(
+    async ({ manager, agentId, messages }) => {
+      await expect(manager.rewind(agentId, "client-A", "conversation")).rejects.toThrow(
+        "replay failed",
+      );
+      expect(await messages()).toEqual([]);
+      await expect(manager.runAgent(agentId, "D")).rejects.toThrow("Retry the rewind or reload");
+      await manager.reloadAgentSession(agentId);
+      await manager.runAgent(agentId, "D");
+      expect((await messages()).filter((text) => !text.startsWith("[System Error]"))).toEqual([
+        "D",
+        "Reply D",
+      ]);
+    },
+    {
+      handleInput: async (input, emit) => {
         if (input.type !== "session.open" || input.history !== "replay" || !failReplay)
           return false;
         failReplay = false;
@@ -930,6 +1216,44 @@ test("closing during plugin rewind replay closes each native binding once", asyn
   );
 });
 
+test("a replaced instance client keeps its connection while a rewind of its only session reopens", async () => {
+  const replayStarted = Promise.withResolvers<void>();
+  const replayAllowed = Promise.withResolvers<void>();
+  const harness = createRewindProviderHarness({
+    handleInput: async (input) => {
+      if (input.type === "session.open" && input.history === "replay") {
+        replayStarted.resolve();
+        await replayAllowed.promise;
+      }
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const client = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await client.createSession({ provider: harness.registration.id, cwd: tmpdir() });
+  try {
+    await session.run("A");
+    await session.run("B");
+    const closedBefore = harness.closeCount();
+
+    const rewind = session.revertConversation!({ messageId: "user-B" });
+    await replayStarted.promise;
+    // A key change replaces the client while the rewound session is between native bindings.
+    client.retire!();
+    replayAllowed.resolve();
+    await rewind;
+
+    expect(harness.closeCount()).toBe(closedBefore);
+    await session.close();
+    await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+  } finally {
+    replayAllowed.resolve();
+    await registry.shutdown();
+  }
+});
+
 test("plugin rewind retries a failed close before reopening the native writer", async () => {
   let failClose = true;
   await withPluginRewindSession(
@@ -954,6 +1278,167 @@ test("plugin rewind retries a failed close before reopening the native writer", 
       expect(harness.inputs.filter((input) => input.type === "session.revert")).toHaveLength(1);
     },
   );
+});
+
+function failFirstClose() {
+  let failClose = true;
+  return {
+    handleInput: async (
+      input: ProviderInput,
+      emit: (event: ProviderEvent) => void,
+    ): Promise<boolean> => {
+      if (input.type !== "session.close" || !failClose) return false;
+      failClose = false;
+      emit({
+        type: "request.failed",
+        requestId: input.requestId,
+        error: { message: "close failed" },
+      });
+      return true;
+    },
+  };
+}
+
+test("a plugin session whose close failed keeps delivering live events and closes again on retry", async () => {
+  await withPluginRewindSession(failFirstClose(), async (session, harness) => {
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await expect(session.close()).rejects.toThrow("close failed");
+
+    // The provider may still be running, so the agent keeps following it.
+    const root = harness.inputs.find((input) => input.type === "session.open")!;
+    if (root.type !== "session.open") throw new Error("Missing root");
+    harness.emit({
+      type: "timeline.item",
+      sessionId: root.sessionId,
+      item: { type: "assistant_message", id: "late-reply", text: "Late reply" },
+    });
+    expect(JSON.stringify(events)).toContain("Late reply");
+    expect(await pluginMessages(session)).toContain("Late reply");
+
+    await session.close();
+    expect(harness.inputs.filter((input) => input.type === "session.close")).toHaveLength(2);
+    await session.close();
+    expect(harness.inputs.filter((input) => input.type === "session.close")).toHaveLength(2);
+  });
+});
+
+test("a plugin session keeps an unclosed child until a retried close releases it", async () => {
+  let childCloses = 0;
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close" || input.sessionId !== "stuck-child") return false;
+        if (childCloses++ > 0) return false;
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "child close failed" },
+        });
+        return true;
+      },
+    },
+    async (session, harness) => {
+      const root = harness.inputs.find((input) => input.type === "session.open")!;
+      if (root.type !== "session.open") throw new Error("Missing root");
+      harness.emit({
+        type: "session.opened",
+        sessionId: "stuck-child",
+        parentSessionId: root.sessionId,
+        capabilities: [],
+        restoration: "core",
+        cwd: tmpdir(),
+      });
+      const rootCloses = () =>
+        harness.inputs.filter(
+          (input) => input.type === "session.close" && input.sessionId === root.sessionId,
+        );
+
+      await expect(session.close()).rejects.toThrow("child close failed");
+      expect(rootCloses()).toHaveLength(1);
+
+      await session.close();
+      expect(
+        harness.inputs.filter(
+          (input) => input.type === "session.close" && input.sessionId === "stuck-child",
+        ),
+      ).toHaveLength(2);
+      // The root's native session was already released and is not closed again.
+      expect(rootCloses()).toHaveLength(1);
+    },
+  );
+});
+
+test("a plugin session hides teardown events from a close that succeeds", async () => {
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close") return false;
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "teardown", text: "Teardown noise" },
+        });
+        return false;
+      },
+    },
+    async (session) => {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await session.close();
+      expect(JSON.stringify(events)).not.toContain("Teardown noise");
+    },
+  );
+});
+
+test("a plugin session delivers events held during a close that fails", async () => {
+  let failClose = true;
+  await withPluginRewindSession(
+    {
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.close" || !failClose) return false;
+        failClose = false;
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "during-close", text: "Reply during close" },
+        });
+        emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: "close failed" },
+        });
+        return true;
+      },
+    },
+    async (session) => {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      await expect(session.close()).rejects.toThrow("close failed");
+      expect(JSON.stringify(events)).toContain("Reply during close");
+      expect(await pluginMessages(session)).toContain("Reply during close");
+      await session.close();
+    },
+  );
+});
+
+test("a plugin session whose close failed rejects prompts and configuration as stale until a retried close succeeds", async () => {
+  await withPluginRewindSession(failFirstClose(), async (session, harness) => {
+    const prompts = () => harness.inputs.filter((input) => input.type === "session.prompt");
+    await expect(session.close()).rejects.toThrow("close failed");
+    const promptsBefore = prompts().length;
+
+    await expect(
+      session.startTurn("after failed close", { clientMessageId: "after-failed-close" }),
+    ).rejects.toBeInstanceOf(StaleProviderSessionError);
+    await expect(session.setModel("another-model")).rejects.toBeInstanceOf(
+      StaleProviderSessionError,
+    );
+    expect(prompts()).toHaveLength(promptsBefore);
+
+    await session.close();
+  });
 });
 
 test("plugin rewind retries permission settlement before retiring its session", async () => {
@@ -1691,6 +2176,47 @@ describe("PluginAgentClientRegistry", () => {
     },
   );
 
+  test("publishes reopened child sessions in replay order", async () => {
+    const harness = createProviderHarness({
+      openChildren(parentSessionId, emit) {
+        for (const title of ["First child run", "Latest child run"]) {
+          emit({
+            type: "session.opened",
+            sessionId: "reused-child",
+            parentSessionId,
+            capabilities: [],
+            restoration: "parent",
+            cwd: "/workspace",
+            title,
+          });
+          emit({ type: "session.closed", sessionId: "reused-child" });
+        }
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    try {
+      const session = await registry.clients()[harness.registration.id]!.createSession({
+        provider: harness.registration.id,
+        cwd: "/workspace",
+      });
+      const titles: string[] = [];
+      for await (const event of session.streamHistory()) {
+        if (
+          event.type === "provider_subagent" &&
+          event.event.type === "upsert" &&
+          event.event.id === "reused-child" &&
+          event.event.title
+        ) {
+          titles.push(event.event.title);
+        }
+      }
+      expect(titles.at(-1)).toBe("Latest child run");
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("preserves nested provider child ownership during opening", async () => {
     const harness = createProviderHarness({ openChildren: openNestedChildren });
     const registry = new PluginAgentClientRegistry(createTestLogger());
@@ -1771,7 +2297,7 @@ describe("PluginAgentClientRegistry", () => {
           state: "completed",
         });
         await nextTurn();
-        const [child] = manager.listProviderSubagents(agent.id);
+        const [child] = await manager.listProviderSubagents(agent.id);
         expect(child).toMatchObject({
           id: "reusable-child",
           title: "Plugin child",
@@ -1785,7 +2311,7 @@ describe("PluginAgentClientRegistry", () => {
           state: "started",
         });
         await nextTurn();
-        expect(manager.listProviderSubagents(agent.id)).toMatchObject([
+        expect(await manager.listProviderSubagents(agent.id)).toMatchObject([
           { id: child.id, title: child.title, status: "running" },
         ]);
 
@@ -1796,12 +2322,12 @@ describe("PluginAgentClientRegistry", () => {
           state: outcome,
         });
         await nextTurn();
-        expect(manager.listProviderSubagents(agent.id)).toMatchObject([
+        expect(await manager.listProviderSubagents(agent.id)).toMatchObject([
           { id: child.id, title: child.title, status: outcome },
         ]);
         harness.emit({ type: "session.closed", sessionId: "reusable-child" });
         await nextTurn();
-        expect(manager.listProviderSubagents(agent.id)).toMatchObject([
+        expect(await manager.listProviderSubagents(agent.id)).toMatchObject([
           { id: child.id, title: child.title, status: outcome },
         ]);
       } finally {
@@ -2414,6 +2940,127 @@ describe("PluginAgentClientRegistry", () => {
       registry.replace([]);
     }
   });
+
+  const OUTPUT_SCHEMA = {
+    type: "object",
+    properties: { answer: { type: "string" } },
+    required: ["answer"],
+  };
+
+  test("runs a structured-output turn on a provider without prompt.output_schema, sending no schema", async () => {
+    const harness = createProviderHarness({ capabilities: CAPABILITIES });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    try {
+      await expect(
+        session.startTurn("answer as JSON", { outputSchema: OUTPUT_SCHEMA }),
+      ).resolves.toEqual({ turnId: "turn-1" });
+      const prompt = harness.inputs.find((input) => input.type === "session.prompt");
+      expect(prompt).toMatchObject({ prompt: { input: { type: "message" } } });
+      expect(prompt).not.toMatchObject({ prompt: { outputSchema: expect.anything() } });
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
+
+  test("hands the schema to a provider that negotiated prompt.output_schema", async () => {
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "prompt.output_schema"],
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    try {
+      await session.startTurn("answer as JSON", { outputSchema: OUTPUT_SCHEMA });
+      expect(harness.inputs.find((input) => input.type === "session.prompt")).toMatchObject({
+        prompt: { outputSchema: OUTPUT_SCHEMA },
+      });
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
+});
+
+describe("plugin conversation rewind", () => {
+  async function openRevertableSession(reply: "request.completed" | "request.failed") {
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "session.revert.conversation"],
+      openChildren: (sessionId, emit) => {
+        emit({
+          type: "timeline.item",
+          sessionId,
+          item: { type: "user_message", id: "prompt-b", text: "B", revertToken: "before-b" },
+        });
+      },
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.revert") return false;
+        emit(
+          reply === "request.completed"
+            ? { type: "request.completed", requestId: input.requestId }
+            : { type: "request.failed", requestId: input.requestId, error: { message: "Busy" } },
+        );
+        return true;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    return { harness, registry, session };
+  }
+
+  // Completing `session.revert` guarantees the plugin rewound to the supplied revert token.
+  test("a completed revert reports an exact cut at the target", async () => {
+    const { harness, registry, session } = await openRevertableSession("request.completed");
+    try {
+      await expect(session.revertConversation!({ messageId: "prompt-b" })).resolves.toEqual({
+        kind: "at_target",
+      });
+      expect(harness.inputs.filter((input) => input.type === "session.revert")).toEqual([
+        expect.objectContaining({ token: "before-b", scope: "conversation" }),
+      ]);
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
+
+  // A failed request may still have removed messages.
+  test("a failed revert leaves the outcome unknown", async () => {
+    const { registry, session } = await openRevertableSession("request.failed");
+    try {
+      const rewind = session.revertConversation!({ messageId: "prompt-b" });
+      await expect(rewind).rejects.toThrow("Busy");
+      await expect(rewind).rejects.not.toBeInstanceOf(RewindNotAppliedError);
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
+
+  test("a message without a revert token is not sent to the plugin", async () => {
+    const { harness, registry, session } = await openRevertableSession("request.completed");
+    try {
+      await expect(session.revertConversation!({ messageId: "unknown" })).rejects.toBeInstanceOf(
+        RewindNotAppliedError,
+      );
+      expect(harness.inputs.filter((input) => input.type === "session.revert")).toEqual([]);
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
 });
 
 type RequestKind = "session.open" | "catalog" | "session.configure" | "session.prompt";
@@ -2786,6 +3433,105 @@ describe("plugin provider launch and status", () => {
         "  Error: node not found on PATH",
       ]);
     } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("falls back to ~/.local/bin and %USERPROFILE%\\.local\\bin when PATH misses a default command", async () => {
+    const originalPath = process.env.PATH;
+    const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
+    const originalXdgBinHome = process.env.XDG_BIN_HOME;
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+
+    try {
+      // Canonicalize mkdtemp so Windows 8.3 short temp paths (RUNNER~1) match realpath().
+      const home = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-")));
+      try {
+        const emptyPathDir = join(home, "empty-path");
+        const localBinDir = join(home, ".local", "bin");
+        const commandName = "paseo-test-local-bin-cli";
+        const binFile = join(
+          localBinDir,
+          process.platform === "win32" ? `${commandName}.cmd` : commandName,
+        );
+        await makeDir(emptyPathDir, { recursive: true });
+        await makeDir(localBinDir, { recursive: true });
+        await writeFsFile(
+          binFile,
+          process.platform === "win32" ? "@echo off\r\necho 1.0.0\r\n" : "#!/bin/sh\necho 1.0.0\n",
+        );
+        if (process.platform !== "win32") await chmod(binFile, 0o755);
+
+        process.env.PATH = emptyPathDir;
+        process.env.HOME = home;
+        process.env.USERPROFILE = home;
+        delete process.env.XDG_BIN_HOME;
+
+        const harness = createProviderHarness();
+        const registration: ProviderRegistration = {
+          ...harness.registration,
+          command: [commandName],
+        };
+        registry.replace([registration]);
+
+        const definition = registry.definitions()[registration.id]!;
+        const defaultClient = definition.createClient(logger);
+        expect(await defaultClient.isAvailable()).toBe(true);
+        const report = (await defaultClient.getDiagnostic!(NO_INSTALLATION)).diagnostic.split("\n");
+        expect(report).toContain(`  Resolved path: ${await realpath(binFile)}`);
+
+        // Empty XDG_BIN_HOME override ignores daemon XDG_BIN_HOME and uses provider HOME.
+        const daemonXdgDir = join(home, "daemon-xdg-bin");
+        const providerHome = join(home, "provider-home");
+        const providerBinFile = join(providerHome, ".local", "bin", basename(binFile));
+        await makeDir(daemonXdgDir, { recursive: true });
+        await makeDir(join(providerHome, ".local", "bin"), { recursive: true });
+        await writeFsFile(
+          join(daemonXdgDir, basename(binFile)),
+          process.platform === "win32"
+            ? "@echo off\r\necho daemon\r\n"
+            : "#!/bin/sh\necho daemon\n",
+        );
+        await writeFsFile(
+          providerBinFile,
+          process.platform === "win32"
+            ? "@echo off\r\necho provider\r\n"
+            : "#!/bin/sh\necho provider\n",
+        );
+        if (process.platform !== "win32") {
+          await chmod(join(daemonXdgDir, basename(binFile)), 0o755);
+          await chmod(providerBinFile, 0o755);
+        }
+        process.env.XDG_BIN_HOME = daemonXdgDir;
+        const overriddenHomeClient = definition.createClient(logger, {
+          env: {
+            XDG_BIN_HOME: "",
+            HOME: providerHome,
+            USERPROFILE: providerHome,
+          },
+        });
+        expect(await overriddenHomeClient.isAvailable()).toBe(true);
+        const overriddenReport = (
+          await overriddenHomeClient.getDiagnostic!(NO_INSTALLATION)
+        ).diagnostic.split("\n");
+        expect(overriddenReport).toContain(`  Resolved path: ${await realpath(providerBinFile)}`);
+
+        // Explicit PATH override disables user-local bin fallback.
+        const restrictedClient = definition.createClient(logger, { env: { PATH: emptyPathDir } });
+        expect(await restrictedClient.isAvailable()).toBe(false);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    } finally {
+      process.env.PATH = originalPath;
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+      if (originalXdgBinHome === undefined) delete process.env.XDG_BIN_HOME;
+      else process.env.XDG_BIN_HOME = originalXdgBinHome;
       await registry.shutdown();
     }
   });
@@ -3202,7 +3948,7 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
-test.each(["goose", "hermes"])(
+test.each(["goose", "hermes", "mistral-vibe"])(
   "resumes a %s session saved by the generic ACP provider",
   async (provider) => {
     const logger = createTestLogger();
@@ -3476,7 +4222,7 @@ test("preserves a deferred ACP background job on steer and cancels it on explici
     expect(promptCount).toBe(promptsBeforeStop);
 
     // Changing mode immediately after stopping a deferred turn must transparently reopen the session.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(currentMode).toBe("plan");
   } finally {
@@ -3565,7 +4311,7 @@ test("reopens cleanly for mode changes and follow-up sends initiated while Stop 
     // Start Stop (takes 250ms to terminate the child on SIGTERM) and trigger a mode change mid-shutdown.
     const stopPromise = manager.cancelAgentRun(agent.id);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    const modePromise = manager.setAgentMode(agent.id, "plan");
+    const modePromise = manager.applyAgentConfig(agent.id, { modeId: "plan" });
     await Promise.all([stopPromise, modePromise]);
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
@@ -3685,7 +4431,7 @@ test("does not block mode changes after a plugin refuses Stop by ignoring sessio
     expect(cancelResult.status).toBe("refused");
 
     // Settings change must not hang behind the unacknowledged session.interrupt.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
   } finally {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
@@ -3808,7 +4554,7 @@ test("bounds settings wait when Stop is queued behind an unanswered steer", asyn
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     // Mode change must complete within the bounded interrupt timeout even while Stop is queued.
-    await manager.setAgentMode(agent.id, "plan");
+    await manager.applyAgentConfig(agent.id, { modeId: "plan" });
     expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
 
     releaseSteer?.();
@@ -3877,7 +4623,7 @@ describe("plugin provider tool policy", () => {
 
   async function createWithToolPolicy(
     capabilities: ProviderConnection["capabilities"],
-    toolPolicy: { preapproved: (typeof grants)["preapproved"] },
+    toolPolicy: ToolPolicy,
   ) {
     const logger = createTestLogger();
     const harness = createProviderHarness({ capabilities });
@@ -3910,31 +4656,26 @@ describe("plugin provider tool policy", () => {
     ["exact grants", grants],
     ["an empty grant list", { preapproved: [] }],
   ])(
-    "a plugin without permission.tool_policy refuses %s with ToolPolicyUnsupportedError",
+    "a plugin without permission.tool_policy opens without the %s hint",
     async (_label, toolPolicy) => {
       const result = await createWithToolPolicy(CAPABILITIES, toolPolicy);
 
-      expect(result.error).toBeInstanceOf(ToolPolicyUnsupportedError);
-      expect(result.error).toMatchObject({
-        code: "tool_policy_unsupported",
-        provider: "plugin-direct",
-      });
-      expect(result.opened).toEqual([]);
+      expect(result.error).toBeNull();
+      expect(result.agent?.config.toolPolicy).toEqual(toolPolicy);
+      expect(result.opened).toHaveLength(1);
+      expect(result.opened[0]).not.toHaveProperty("config.toolPolicy");
     },
   );
 
-  test.each([
-    ["exact grants", grants],
-    ["an empty grant list", { preapproved: [] }],
-  ])("a plugin with permission.tool_policy opens with %s", async (_label, toolPolicy) => {
-    const result = await createWithToolPolicy(
-      [...CAPABILITIES, "permission.tool_policy"],
-      toolPolicy,
-    );
+  test("a plugin with permission.tool_policy is told the MCP grants only", async () => {
+    const result = await createWithToolPolicy([...CAPABILITIES, "permission.tool_policy"], {
+      preapproved: [...grants.preapproved, { kind: "tool", name: "Bash" }],
+      unmatched: "deny",
+    });
 
     expect(result.error).toBeNull();
     expect(result.opened).toHaveLength(1);
-    expect(result.opened[0]).toMatchObject({ config: { toolPolicy } });
+    expect(result.opened[0]).toHaveProperty("config.toolPolicy", grants);
   });
 });
 
@@ -4094,4 +4835,1183 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("plugin provider receives only { type, data, mimeType } for uploaded images while timeline retains uploadedImage metadata", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-uploaded-img-")));
+  const logger = createTestLogger();
+  const uploadDir = join(dir, "uploads", "upload_img_1");
+  await makeDir(uploadDir, { recursive: true });
+  const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const imagePath = join(uploadDir, "screenshot.png");
+  await writeFsFile(imagePath, rawBytes);
+
+  const receivedPromptInputs: ProviderInput[] = [];
+  let completeTurnOne!: () => void;
+  const turnOneDone = new Promise<void>((resolve) => {
+    completeTurnOne = resolve;
+  });
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "prompt.image", "prompt.steer"],
+    completeTurn: false,
+    async handleInput(input, emit) {
+      if (input.type !== "session.prompt") return false;
+      receivedPromptInputs.push(input);
+      if (input.prompt.delivery === "steer") {
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "steer", turnId: "turn-img-1" },
+        });
+        completeTurnOne();
+        return true;
+      }
+      emit({
+        type: "session.prompt_result",
+        sessionId: input.sessionId,
+        clientMessageId: input.prompt.clientMessageId,
+        result: { type: "turn", turnId: "turn-img-1" },
+      });
+      emit({
+        type: "session.turn",
+        sessionId: input.sessionId,
+        turnId: "turn-img-1",
+        state: "started",
+      });
+      void turnOneDone.then(() => {
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "assistant_message", id: "img-answer", text: "Saw screenshot" },
+        });
+        emit({
+          type: "session.turn",
+          sessionId: input.sessionId,
+          turnId: "turn-img-1",
+          state: "completed",
+        });
+        return undefined;
+      });
+      return true;
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...harness.registration,
+      id: "image-plugin",
+      label: "Image Plugin",
+    },
+  ]);
+  const manager = new AgentManager({
+    logger,
+    clients: plugins.clients(),
+    providerDefinitions: plugins.definitions(),
+  });
+
+  try {
+    const agent = await manager.createAgent({ provider: "image-plugin", cwd: dir }, undefined, {
+      workspaceId: undefined,
+    });
+
+    const firstResolved = await resolveAgentPrompt({
+      paseoHome: dir,
+      text: "Inspect this screenshot",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+    const steerResolved = await resolveAgentPrompt({
+      paseoHome: dir,
+      text: "Check the top corner too",
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    const runPromise = manager.runAgent(agent.id, firstResolved.prompt, {
+      clientMessageId: "client-img-1",
+      uploadedImages: firstResolved.uploadedImages,
+    });
+
+    await expect.poll(() => receivedPromptInputs.length, { timeout: 2_000 }).toBe(1);
+
+    const steerResult = await manager.steerAgentRun(agent.id, steerResolved.prompt, {
+      clientMessageId: "client-img-steer",
+      uploadedImages: steerResolved.uploadedImages,
+    });
+    expect(steerResult.status).toBe("accepted");
+
+    await runPromise;
+
+    expect(receivedPromptInputs).toHaveLength(2);
+    for (const promptInput of receivedPromptInputs) {
+      expect(promptInput.type).toBe("session.prompt");
+      if (promptInput.type !== "session.prompt") continue;
+      expect(promptInput.prompt.input.type).toBe("message");
+      if (promptInput.prompt.input.type !== "message") continue;
+      const imageBlock = promptInput.prompt.input.content.find((block) => block.type === "image");
+      expect(imageBlock).toEqual({
+        type: "image",
+        data: rawBytes.toString("base64"),
+        mimeType: "image/png",
+      });
+      expect(Object.keys(imageBlock!)).toEqual(["type", "data", "mimeType"]);
+      expect(JSON.stringify(promptInput)).not.toContain(imagePath);
+      expect(JSON.stringify(promptInput)).not.toContain("uploadedImage");
+    }
+
+    const timeline = await manager.getTimeline(agent.id);
+    const firstUser = timeline.find(
+      (item) => item.type === "user_message" && item.clientMessageId === "client-img-1",
+    );
+    const steeredUser = timeline.find(
+      (item) => item.type === "user_message" && item.clientMessageId === "client-img-steer",
+    );
+    expect(firstUser).toMatchObject({
+      type: "user_message",
+      text: "Inspect this screenshot",
+      images: [
+        {
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+        },
+      ],
+    });
+    expect(steeredUser).toMatchObject({
+      type: "user_message",
+      text: "Check the top corner too",
+      images: [
+        {
+          id: "upload_img_1",
+          fileName: "screenshot.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+        },
+      ],
+    });
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("surfaces inline session.runtime_failed before session.prompt_result without retrying as stale", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-inline-failure-"));
+  const logger = createTestLogger();
+  let promptAttempts = 0;
+
+  const harness = createProviderHarness({
+    capabilities: CAPABILITIES,
+    completeTurn: false,
+    async handleInput(input, emit) {
+      if (input.type !== "session.prompt") return false;
+      promptAttempts += 1;
+      emit({
+        type: "session.runtime_failed",
+        sessionId: input.sessionId,
+        error: {
+          message:
+            "Provider stdout line exceeds 67108864 bytes. Start a new thread or reduce the provider response size.",
+        },
+      });
+      emit({
+        type: "session.closed",
+        sessionId: input.sessionId,
+      });
+      return true;
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...harness.registration,
+      id: "inline-failure-plugin",
+      label: "Inline Failure Plugin",
+    },
+  ]);
+  const manager = new AgentManager({
+    logger,
+    clients: plugins.clients(),
+    providerDefinitions: plugins.definitions(),
+  });
+
+  try {
+    const agent = await manager.createAgent(
+      { provider: "inline-failure-plugin", cwd: dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    await expect(manager.runAgent(agent.id, "trigger-inline-failure")).rejects.toThrow(
+      /Start a new thread or reduce the provider response size/,
+    );
+    expect(promptAttempts).toBe(1);
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("propagates ACP createSessionObserver subsessions, nested timelines, replay, and close through AgentManager", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-acp-subsession-e2e-"));
+  const logger = createTestLogger();
+  const executable = join(dir, "acp-subsession.cjs");
+  await writeFsFile(
+    executable,
+    `
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "acp-root-1" } });
+  } else if (message.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: message.params.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "spawn-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { Role: "Researcher", Prompt: "Find docs" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-root-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "spawn-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "in_progress",
+          rawInput: { Role: "Researcher", Prompt: "Find docs" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-root-1",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "spawn-1", status: "completed" },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`,
+  );
+
+  let closeObserverCalls = 0;
+  const registration = runAcpProvider({
+    id: "acp-subsession-e2e",
+    label: "ACP Subsession E2E",
+    command: [process.execPath, executable],
+    transformers: [
+      {
+        createSessionObserver(context) {
+          let emittedLive = false;
+          const emitSubtree = (status: "running" | "completed") => {
+            context.emit({
+              type: "session.opened",
+              sessionId: "child-1",
+              parentSessionId: context.sessionId,
+              toolCallId: "spawn-1",
+              capabilities: ["session.subsession"],
+              restoration: "parent",
+              title: "Researcher",
+              description: "Find docs",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "child-1",
+              turnId: "child-1:turn:1",
+              state: "started",
+            });
+            context.emit({
+              type: "timeline.item",
+              sessionId: "child-1",
+              item: { type: "assistant_message", id: "c1-msg", text: "Checking nested worker" },
+            });
+            context.emit({
+              type: "session.opened",
+              sessionId: "grandchild-1",
+              parentSessionId: "child-1",
+              toolCallId: "child-spawn-1",
+              capabilities: [],
+              restoration: "parent",
+              title: "Deep Worker",
+              description: "Read detail",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "grandchild-1",
+              turnId: "grandchild-1:turn:1",
+              state: "started",
+            });
+            context.emit({
+              type: "timeline.item",
+              sessionId: "grandchild-1",
+              item: { type: "assistant_message", id: "gc1-msg", text: "Grandchild result" },
+            });
+            if (status === "completed") {
+              context.emit({
+                type: "session.turn",
+                sessionId: "grandchild-1",
+                turnId: "grandchild-1:turn:1",
+                state: "completed",
+              });
+              context.emit({
+                type: "session.turn",
+                sessionId: "child-1",
+                turnId: "child-1:turn:1",
+                state: "completed",
+              });
+            }
+          };
+          return {
+            onToolCall(toolCall) {
+              if (
+                context.history === "skip" &&
+                toolCall.id === "spawn-1" &&
+                toolCall.status === "completed" &&
+                !emittedLive
+              ) {
+                emittedLive = true;
+                emitSubtree("running");
+              }
+            },
+            onReady() {
+              if (context.history === "replay") emitSubtree("completed");
+            },
+            onClose() {
+              closeObserverCalls += 1;
+              context.emit({
+                type: "session.turn",
+                sessionId: "grandchild-1",
+                turnId: "grandchild-1:turn:1",
+                state: "canceled",
+              });
+              context.emit({ type: "session.closed", sessionId: "grandchild-1" });
+              context.emit({
+                type: "session.turn",
+                sessionId: "child-1",
+                turnId: "child-1:turn:1",
+                state: "canceled",
+              });
+              context.emit({ type: "session.closed", sessionId: "child-1" });
+            },
+          };
+        },
+      },
+    ],
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const manager = new AgentManager({
+    logger,
+    clients: { [registration.id]: registry[registration.id].createClient(logger) },
+    providerDefinitions: { [registration.id]: registry[registration.id] },
+  });
+
+  try {
+    const liveAgent = await manager.createAgent(
+      { provider: registration.id, cwd: dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await manager.runAgent(liveAgent.id, "Run subagent");
+    await expect.poll(() => manager.listProviderSubagents(liveAgent.id)).toHaveLength(2);
+
+    expect(await manager.listProviderSubagents(liveAgent.id)).toMatchObject([
+      {
+        id: "child-1",
+        parentSubagentId: null,
+        toolCallId: "spawn-1",
+        title: "Researcher",
+        description: "Find docs",
+        status: "running",
+      },
+      {
+        id: "grandchild-1",
+        parentSubagentId: "child-1",
+        toolCallId: "child-spawn-1",
+        title: "Deep Worker",
+        description: "Read detail",
+        status: "running",
+      },
+    ]);
+
+    const childTimeline = await manager.fetchProviderSubagentTimeline(liveAgent.id, "child-1");
+    expect(childTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Checking nested worker" }),
+    );
+    const grandchildTimeline = await manager.fetchProviderSubagentTimeline(
+      liveAgent.id,
+      "grandchild-1",
+    );
+    expect(grandchildTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Grandchild result" }),
+    );
+
+    const persistence = liveAgent.persistence!;
+    await manager.closeAgent(liveAgent.id);
+    expect(closeObserverCalls).toBe(1);
+
+    const imported = await manager.importProviderSession({
+      provider: registration.id,
+      cwd: dir,
+      providerHandleId: persistence.sessionId,
+      workspaceId: liveAgent.workspaceId ?? "",
+    });
+    expect(await manager.listProviderSubagents(imported.id)).toMatchObject([
+      { id: "child-1", parentSubagentId: null, status: "completed" },
+      { id: "grandchild-1", parentSubagentId: "child-1", status: "completed" },
+    ]);
+    const replayedTimeline = await manager.fetchProviderSubagentTimeline(
+      imported.id,
+      "grandchild-1",
+    );
+    expect(replayedTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Grandchild result" }),
+    );
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("extending a plugin provider launches the plugin command with the override env", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-extends-")));
+  const logger = createTestLogger();
+  const recordedLaunches: Array<ProviderLaunch | undefined> = [];
+  const baseHarness = createProviderHarness();
+  const executablePath = join(dir, "plugin-agent-bin");
+  await writeFsFile(executablePath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...baseHarness.registration,
+      id: "acme-plugin",
+      label: "Acme Plugin",
+      command: [executablePath, "--plugin-flag"],
+      async connect(context) {
+        recordedLaunches.push(context.launch);
+        return await baseHarness.registration.connect(context);
+      },
+    },
+  ]);
+
+  try {
+    const registry = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: {
+        "acme-work": {
+          extends: "acme-plugin",
+          label: "Acme Work",
+          env: { ACME_ACCOUNT: "work" },
+        },
+      },
+    });
+
+    const client = registry["acme-work"].createClient(logger);
+    const session = await client.createSession({ provider: "acme-work", cwd: dir });
+    expect(session.provider).toBe("acme-work");
+    expect(recordedLaunches).toHaveLength(1);
+    expect(recordedLaunches[0]).toMatchObject({
+      command: await realpath(executablePath),
+      args: ["--plugin-flag"],
+      env: expect.objectContaining({ ACME_ACCOUNT: "work" }),
+    });
+    await session.close();
+  } finally {
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("deferred ACP (AGY-shaped) mid-turn send: non-deferred replaces with prompt before turn_started, deferred steers T1, and expired deferred starts T2", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-agy-midturn-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  let notifyAgent: ((message: AcpStreamMessage) => void) | null = null;
+  let promptCount = 0;
+  let cancelCount = 0;
+  let releaseActivePrompt: ((stopReason: "cancelled" | "end_turn") => void) | null = null;
+  const registration = runAcpProvider({
+    id: "agy-deferred-acp",
+    label: "AGY Deferred ACP",
+    acpOptions: {
+      deferTurnOnRunningTools: { settleDelayMs: 30, quietLimitMs: 1_000 },
+    },
+    connector() {
+      let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
+      const readable = new ReadableStream<AcpStreamMessage>({
+        start(ctrl) {
+          controller = ctrl;
+        },
+      });
+      const send = (message: AcpStreamMessage) => controller.enqueue(message);
+      notifyAgent = send;
+      const writable = new WritableStream<AcpStreamMessage>({
+        write(message) {
+          if (!("method" in message)) return;
+          if (message.method === "session/cancel") {
+            cancelCount += 1;
+            const release = releaseActivePrompt;
+            releaseActivePrompt = null;
+            release?.("cancelled");
+            return;
+          }
+          if (!("id" in message)) return;
+          if (message.method === "initialize") {
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+            });
+            return;
+          }
+          if (message.method === "session/new") {
+            send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "acp-agy-1" } });
+            return;
+          }
+          if (message.method === "session/prompt") {
+            promptCount += 1;
+            if (promptCount === 1) {
+              // Active non-deferred turn: stays open until cancelled.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Working on Turn 1" },
+                  },
+                },
+              });
+              releaseActivePrompt = (stopReason) => {
+                send({ jsonrpc: "2.0", id: message.id, result: { stopReason } });
+              };
+              return;
+            }
+            if (promptCount === 2) {
+              // Replacement T2 enters deferred state with an in-progress background tool.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Turn 2 reply" },
+                  },
+                },
+              });
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId: "bg-deferred-1",
+                    name: "run_command",
+                    title: "Deferred job",
+                    status: "in_progress",
+                  },
+                },
+              });
+              send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+              // Emit a post-end_turn update on the same FIFO stream so the test observes
+              // deferred state deterministically without a fixed sleep.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Waiting on deferred job" },
+                  },
+                },
+              });
+              return;
+            }
+            if (promptCount === 3) {
+              // Steer admitted while deferred on bg-deferred-1.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Deferred steer reply" },
+                  },
+                },
+              });
+              send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+              return;
+            }
+            // Prompt 4 after deferred turn expires -> fresh turn T3.
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "acp-agy-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Post-expiry reply" },
+                },
+              },
+            });
+            send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+            return;
+          }
+          if (message.method === "session/close") {
+            send({ jsonrpc: "2.0", id: message.id, result: {} });
+          }
+        },
+      });
+      return { readable, writable };
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const manager = new AgentManager({ clients: plugins.clients(), registry: storage, logger });
+  const observed: Array<{ label: string; turnId?: string }> = [];
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type !== "agent_stream") return;
+    if (event.event.type === "turn_started") {
+      observed.push({ label: "turn_started", turnId: event.event.turnId });
+    } else if (event.event.type === "turn_canceled") {
+      observed.push({ label: "turn_canceled", turnId: event.event.turnId });
+    } else if (event.event.type === "turn_completed") {
+      observed.push({ label: "turn_completed", turnId: event.event.turnId });
+    } else if (event.event.type === "timeline" && event.event.item.type === "user_message") {
+      observed.push({
+        label: `user:${event.event.item.clientMessageId}`,
+        turnId: event.event.turnId,
+      });
+    } else if (event.event.type === "timeline" && event.event.item.type === "assistant_message") {
+      observed.push({
+        label: `assistant:${event.event.item.text}`,
+        turnId: event.event.turnId,
+      });
+    }
+  });
+
+  try {
+    const agent = await manager.createAgent({ provider: registration.id, cwd: home }, undefined, {
+      workspaceId: undefined,
+    });
+
+    // 1. Active non-deferred AGY turn -> mid-turn steer rejects & replaces T1 -> T2.
+    const first = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Start active task",
+      runOptions: { clientMessageId: "agy-u1" },
+      logger,
+    });
+    expect(first.disposition).toBe("turn_started");
+    if (first.disposition === "turn_started") await first.started;
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Working on Turn 1"))
+      .toBe(true);
+
+    const replaceSend = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Replace active turn",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u2" },
+      logger,
+    });
+    expect(replaceSend.disposition).toBe("turn_started");
+    if (replaceSend.disposition === "turn_started") await replaceSend.started;
+    expect(cancelCount).toBe(1);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Turn 2 reply"))
+      .toBe(true);
+
+    const u2Idx = observed.findIndex((entry) => entry.label === "user:agy-u2");
+    const t2TurnId = observed[u2Idx]?.turnId;
+    const t2StartIdx = observed.findIndex(
+      (entry) => entry.label === "turn_started" && entry.turnId === t2TurnId,
+    );
+    const t2ReplyIdx = observed.findIndex((entry) => entry.label === "assistant:Turn 2 reply");
+    expect(t2TurnId).toBeDefined();
+    expect(t2TurnId).not.toBe(observed.find((entry) => entry.label === "user:agy-u1")?.turnId);
+    expect(u2Idx).toBeGreaterThanOrEqual(0);
+    expect(t2StartIdx).toBeGreaterThan(u2Idx);
+    expect(t2ReplyIdx).toBeGreaterThan(t2StartIdx);
+
+    // 2. Wait for the post-end_turn update proving T2 is deferred on bg-deferred-1, then steer.
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Waiting on deferred job"))
+      .toBe(true);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+    const deferredSteer = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Steer deferred turn",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u3" },
+      logger,
+    });
+    expect(deferredSteer.disposition).toBe("steered");
+    expect(cancelCount).toBe(1);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Deferred steer reply"))
+      .toBe(true);
+    expect(observed.find((entry) => entry.label === "user:agy-u3")?.turnId).toBe(t2TurnId);
+
+    // 3. Deferred tool completes and settleDelayMs expires -> T2 completes -> next prompt starts T3.
+    notifyAgent!({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-agy-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-deferred-1",
+          status: "completed",
+        },
+      },
+    });
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
+
+    const afterExpiry = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "After deferred expiry",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u4" },
+      logger,
+    });
+    expect(afterExpiry.disposition).toBe("turn_started");
+    if (afterExpiry.disposition === "turn_started") await afterExpiry.started;
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
+
+    const u4Idx = observed.findIndex((entry) => entry.label === "user:agy-u4");
+    const t3TurnId = observed[u4Idx]?.turnId;
+    const t3StartIdx = observed.findIndex(
+      (entry) => entry.label === "turn_started" && entry.turnId === t3TurnId,
+    );
+    const t3ReplyIdx = observed.findIndex((entry) => entry.label === "assistant:Post-expiry reply");
+    expect(t3TurnId).toBeDefined();
+    expect(t3TurnId).not.toBe(t2TurnId);
+    expect(t3StartIdx).toBeGreaterThan(u4Idx);
+    expect(t3ReplyIdx).toBeGreaterThan(t3StartIdx);
+  } finally {
+    unsubscribe();
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await storage.flush();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("lazily connects command-backed plugin providers for session listing", async () => {
+  const logger = createTestLogger();
+  const cwd = tmpdir();
+  let listableStatusCalls = 0;
+  let listableConnects = 0;
+  let missingConnects = 0;
+  let noListConnects = 0;
+  let gatedAvailable = false;
+  let gatedConnects = 0;
+
+  const listableHarness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list"],
+    handleInput: async (input, emit) => {
+      if (input.type !== "sessions") return false;
+      emit({
+        type: "sessions",
+        requestId: input.requestId,
+        sessions: [
+          {
+            persistence: { version: 1, data: { sessionId: "native-lazy-1" } },
+            cwd,
+            title: "Lazy listed session",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+      });
+      return true;
+    },
+  });
+  const noListHarness = createProviderHarness({
+    capabilities: ["prompt.message"],
+  });
+  const gatedHarness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list"],
+    handleInput: async (input, emit) => {
+      if (input.type !== "sessions") return false;
+      emit({
+        type: "sessions",
+        requestId: input.requestId,
+        sessions: [
+          {
+            persistence: { version: 1, data: { sessionId: "native-gated-1" } },
+            cwd,
+            title: "Gated session",
+            updatedAt: "2026-04-02T00:00:00.000Z",
+          },
+        ],
+      });
+      return true;
+    },
+  });
+
+  const listableRegistration: ProviderRegistration = {
+    ...listableHarness.registration,
+    id: "lazy-listable",
+    label: "Lazy Listable",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      listableStatusCalls += 1;
+      await nextTurn();
+      return { available: true };
+    },
+    async connect(request) {
+      listableConnects += 1;
+      return listableHarness.registration.connect(request);
+    },
+  };
+  const missingRegistration: ProviderRegistration = {
+    id: "lazy-missing",
+    label: "Lazy Missing",
+    command: [join(cwd, `paseo-missing-binary-${process.pid}`)],
+    async connect() {
+      missingConnects += 1;
+      throw new Error("should not connect when executable is missing");
+    },
+  };
+  const noListRegistration: ProviderRegistration = {
+    ...noListHarness.registration,
+    id: "lazy-no-list",
+    label: "Lazy No List",
+    command: [process.execPath, "-e", ""],
+    async connect(request) {
+      noListConnects += 1;
+      return noListHarness.registration.connect(request);
+    },
+  };
+  const gatedRegistration: ProviderRegistration = {
+    ...gatedHarness.registration,
+    id: "lazy-gated",
+    label: "Lazy Gated",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      return gatedAvailable
+        ? { available: true }
+        : { available: false, diagnostic: "Sign in first" };
+    },
+    async connect(request) {
+      gatedConnects += 1;
+      return gatedHarness.registration.connect(request);
+    },
+  };
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    listableRegistration,
+    missingRegistration,
+    noListRegistration,
+    gatedRegistration,
+  ]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const clients = {
+    "lazy-listable": registry["lazy-listable"].createClient(logger),
+    "lazy-missing": registry["lazy-missing"].createClient(logger),
+    "lazy-no-list": registry["lazy-no-list"].createClient(logger),
+    "lazy-gated": registry["lazy-gated"].createClient(logger),
+  };
+  const manager = new AgentManager({
+    logger,
+    clients,
+    providerDefinitions: {
+      "lazy-listable": registry["lazy-listable"],
+      "lazy-missing": registry["lazy-missing"],
+      "lazy-no-list": registry["lazy-no-list"],
+      "lazy-gated": registry["lazy-gated"],
+    },
+  });
+
+  try {
+    expect(listableConnects).toBe(0);
+    expect(noListConnects).toBe(0);
+
+    // Concurrent cold listings share one availability probe and connection attempt.
+    const [listing, concurrentListing] = await Promise.all([
+      manager.listImportableSessions({ limit: 20 }),
+      manager.listImportableSessions({ limit: 20 }),
+    ]);
+    for (const result of [listing, concurrentListing]) {
+      expect(result.providerErrors).toEqual([]);
+      expect(result.sessions).toEqual([
+        expect.objectContaining({
+          provider: "lazy-listable",
+          cwd,
+          title: "Lazy listed session",
+        }),
+      ]);
+    }
+    expect(listableStatusCalls).toBe(1);
+    expect(listableConnects).toBe(1);
+    expect(missingConnects).toBe(0);
+    expect(noListConnects).toBe(1);
+    expect(gatedConnects).toBe(0);
+    expect(clients["lazy-listable"].capabilities.supportsSessionListing).toBe(true);
+    expect(clients["lazy-no-list"].capabilities.supportsSessionListing).toBe(false);
+
+    // Once an unavailable provider becomes available, cold listing connects and returns its rows.
+    gatedAvailable = true;
+    const afterSignIn = await manager.listImportableSessions({ limit: 20 });
+    expect(afterSignIn.providerErrors).toEqual([]);
+    expect(afterSignIn.sessions).toEqual([
+      expect.objectContaining({
+        provider: "lazy-gated",
+        cwd,
+        title: "Gated session",
+      }),
+      expect.objectContaining({
+        provider: "lazy-listable",
+        cwd,
+        title: "Lazy listed session",
+      }),
+    ]);
+    expect(listableConnects).toBe(1);
+    expect(noListConnects).toBe(1);
+    expect(gatedConnects).toBe(1);
+    expect(noListHarness.inputs).toEqual([]);
+  } finally {
+    await plugins.shutdown();
+  }
+
+  expect(clients["lazy-listable"].capabilities.supportsSessionListing).toBe(false);
+  await expect(clients["lazy-missing"].listImportableSessions?.()).rejects.toThrow(
+    "Provider runtime is closed",
+  );
+});
+
+test("coalesces cold listings during a concurrent launch-wrap connection", async () => {
+  const statusStarted = Promise.withResolvers<void>();
+  const finishStatus = Promise.withResolvers<ProviderStatus>();
+  const connectionStarted = Promise.withResolvers<void>();
+  const finishConnection = Promise.withResolvers<void>();
+  const unavailable: ProviderStatus = { available: false, diagnostic: "Sign in first" };
+  const harness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list", "session.launch_wrap"],
+    async handleInput(input) {
+      throw new Error(`Unexpected provider input: ${input.type}`);
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([
+    {
+      ...harness.registration,
+      command: [process.execPath],
+      launchWrap: true,
+      status() {
+        statusStarted.resolve();
+        return finishStatus.promise;
+      },
+      async connect(request) {
+        connectionStarted.resolve();
+        await finishConnection.promise;
+        return harness.registration.connect(request);
+      },
+    },
+  ]);
+  const client = registry.clients()[harness.registration.id]!;
+  try {
+    const first = client.listImportableSessions!();
+    await statusStarted.promise;
+    const wrap = client.requireLaunchWrap!();
+    await connectionStarted.promise;
+    const second = client.listImportableSessions!();
+
+    finishStatus.resolve(unavailable);
+    finishConnection.resolve();
+    await Promise.all([
+      expect(Promise.all([first, second])).resolves.toEqual([[], []]),
+      expect(wrap).resolves.toBeUndefined(),
+    ]);
+    expect(harness.inputs).toEqual([]);
+  } finally {
+    finishStatus.resolve(unavailable);
+    finishConnection.resolve();
+    await registry.shutdown();
+  }
+});
+
+test("listing started after launch-wrap connects still waits for the pending status check", async () => {
+  const statusStarted = Promise.withResolvers<void>();
+  const finishStatus = Promise.withResolvers<ProviderStatus>();
+  const unavailable: ProviderStatus = { available: false, diagnostic: "Sign in first" };
+  const harness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list", "session.launch_wrap"],
+    async handleInput(input) {
+      throw new Error(`Unexpected provider input: ${input.type}`);
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([
+    {
+      ...harness.registration,
+      command: [process.execPath],
+      launchWrap: true,
+      status() {
+        statusStarted.resolve();
+        return finishStatus.promise;
+      },
+    },
+  ]);
+  const client = registry.clients()[harness.registration.id]!;
+  try {
+    const first = client.listImportableSessions!();
+    await statusStarted.promise;
+    await client.requireLaunchWrap!();
+    const second = client.listImportableSessions!();
+
+    finishStatus.resolve(unavailable);
+    await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+    expect(harness.inputs).toEqual([]);
+  } finally {
+    finishStatus.resolve(unavailable);
+    await registry.shutdown();
+  }
+});
+
+test("cold listing surfaces status() failures and does not block shutdown", async () => {
+  const logger = createTestLogger();
+  const statusStarted = Promise.withResolvers<void>();
+  let resolveHangingStatus: ((value: { available: true }) => void) | undefined;
+  let hangingConnects = 0;
+
+  const failingRegistration: ProviderRegistration = {
+    id: "lazy-status-error",
+    label: "Lazy Status Error",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      throw new Error("Plugin RPC timed out");
+    },
+    async connect() {
+      throw new Error("should not connect after status() failure");
+    },
+  };
+  const hangingRegistration: ProviderRegistration = {
+    id: "lazy-status-hang",
+    label: "Lazy Status Hang",
+    command: [process.execPath, "-e", ""],
+    status() {
+      return new Promise((resolve) => {
+        resolveHangingStatus = resolve;
+        statusStarted.resolve();
+      });
+    },
+    async connect() {
+      hangingConnects += 1;
+      throw new Error("should not connect after shutdown");
+    },
+  };
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([failingRegistration, hangingRegistration]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const clients = {
+    "lazy-status-error": registry["lazy-status-error"].createClient(logger),
+    "lazy-status-hang": registry["lazy-status-hang"].createClient(logger),
+  };
+  const manager = new AgentManager({
+    logger,
+    clients,
+    providerDefinitions: {
+      "lazy-status-error": registry["lazy-status-error"],
+      "lazy-status-hang": registry["lazy-status-hang"],
+    },
+  });
+
+  const errorListing = await manager.listImportableSessions({
+    limit: 20,
+    providerFilter: new Set(["lazy-status-error"]),
+  });
+  expect(errorListing.sessions).toEqual([]);
+  expect(errorListing.providerErrors).toEqual([
+    {
+      provider: "lazy-status-error",
+      message: "Plugin RPC timed out",
+    },
+  ]);
+
+  const hangingListing = clients["lazy-status-hang"].listImportableSessions?.();
+  await statusStarted.promise;
+
+  // Shutdown must complete without waiting on an in-flight cold status() probe.
+  await plugins.shutdown();
+  resolveHangingStatus?.({ available: true });
+  await expect(hangingListing).rejects.toThrow("Provider runtime is closed");
+  expect(hangingConnects).toBe(0);
 });

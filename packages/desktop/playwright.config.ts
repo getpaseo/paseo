@@ -13,6 +13,8 @@ export default defineConfig({
   },
   fullyParallel: false,
   workers: Number(process.env.E2E_WORKERS ?? (process.env.CI ? "2" : "1")),
+  // Load compiled workspace packages directly to avoid shared transform cache writes.
+  build: { external: ["**/packages/*/dist/**"] },
   retries: process.env.CI ? 1 : 0,
   reporter: [["list"]],
   use: {

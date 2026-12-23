@@ -1,9 +1,8 @@
-import { PackagePlus } from "lucide-react-native";
+import PackagePlus from "lucide-react-native/icons/package-plus";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { rankProviderCatalog } from "@/components/provider-catalog-search";
 import { SettingsCard, SettingsRow } from "@/components/settings";
@@ -13,7 +12,6 @@ import {
   type AcpProviderCatalogItem,
 } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useProviderConfigActions } from "./provider-config";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
@@ -42,7 +40,7 @@ export function AddProviderSheet({
   const { t } = useTranslation();
   const { entries: catalog } = useAcpProviderCatalog();
   const { entries: providers } = useProvidersSnapshot(serverId);
-  const { add, addingProviderId } = useProviderConfigActions(serverId);
+  const { addFromCatalog, addingProviderId } = useProviderConfigActions(serverId);
   const [search, setSearch] = useState("");
   // Each opening starts from an empty search; the field clears when this changes.
   const [session, setSession] = useState(0);
@@ -69,7 +67,7 @@ export function AddProviderSheet({
   const handleAdd = useCallback(
     (entry: AcpProviderCatalogItem) => {
       const startedIn = sessionRef.current;
-      void add(entry).then((added) => {
+      void addFromCatalog(entry).then((added) => {
         // Closed before the add finished: the provider is added, but the user has moved on.
         if (!added || sessionRef.current !== startedIn) return added;
         endSession();
@@ -77,7 +75,7 @@ export function AddProviderSheet({
         return added;
       });
     },
-    [add, endSession, onAdded],
+    [addFromCatalog, endSession, onAdded],
   );
 
   const header = useMemo<SheetHeader>(
@@ -112,9 +110,7 @@ export function AddProviderSheet({
     >
       <SettingsCard>
         {available.length === 0 ? (
-          <View style={settingsStyles.row}>
-            <Text style={styles.empty}>{t("providerCatalog.noProviders")}</Text>
-          </View>
+          <SettingsRow hint={t("providerCatalog.noProviders")} />
         ) : (
           available.map((entry) => (
             <CatalogRow
@@ -178,10 +174,3 @@ function CatalogRow({
     </SettingsRow>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  empty: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
-}));

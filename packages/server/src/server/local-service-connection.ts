@@ -25,3 +25,24 @@ export function requestLocalService(
   };
   return http.request(requestOptions, onResponse);
 }
+
+export type LocalServiceHost = "127.0.0.1" | "::1";
+
+/**
+ * Finds the loopback address a local service accepts connections on, so a
+ * consumer that cannot try both families (a tunnel provider) gets one that works.
+ */
+export function resolveLocalServiceHost(port: number): Promise<LocalServiceHost> {
+  return new Promise((resolve, reject) => {
+    const socket = connectToLocalService(port);
+    socket.once("connect", () => {
+      const host = socket.remoteFamily === "IPv6" ? "::1" : "127.0.0.1";
+      socket.destroy();
+      resolve(host);
+    });
+    socket.once("error", (error) => {
+      socket.destroy();
+      reject(error);
+    });
+  });
+}

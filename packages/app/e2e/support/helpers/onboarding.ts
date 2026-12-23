@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type {
+  MutableDaemonToolGroups,
+  MutableDaemonToolsConfigPatch,
+} from "@getpaseo/protocol/messages";
 import { addProjectFlow, addProjectFlowInput, expectAddProjectTab } from "./add-project-flow";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
@@ -41,7 +45,7 @@ interface FirstLaunchRecord {
 
 /**
  * Watches the page from its first paint: whether the app's sidebar or home showed before setup,
- * and how opaque setup was when it arrived. Call before `openAppAsNewUser`.
+ * and how opaque setup looked when it arrived, counting the fade of the layer that holds it. Call before `openAppAsNewUser`.
  */
 export async function recordFirstLaunch(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -50,13 +54,19 @@ export async function recordFirstLaunch(page: Page): Promise<void> {
     const observer = new MutationObserver(() => {
       const setup = document.querySelector('[data-testid="onboarding-modal"] [role="dialog"]');
       if (setup) {
-        record.setupOpacityOnArrival = Number(getComputedStyle(setup).opacity);
+        // The card rides its dialog layer's fade, so what the user sees is every ancestor's opacity
+        // multiplied together.
+        let shown = 1;
+        for (let node: Element | null = setup; node; node = node.parentElement) {
+          shown *= Number(getComputedStyle(node).opacity);
+        }
+        record.setupOpacityOnArrival = shown;
         observer.disconnect();
         return;
       }
       if (
         document.querySelector(
-          '[data-testid="open-project-submit"], [data-testid="sidebar-settings"]',
+          '[data-testid="new-workspace-project-picker-trigger"], [data-testid="sidebar-settings"]',
         )
       ) {
         record.appBeforeSetup = true;
@@ -79,7 +89,7 @@ export function loadingScreen(page: Page): Locator {
 
 /** The empty home a host with no projects lands on. */
 export function emptyHome(page: Page): Locator {
-  return page.getByTestId("open-project-submit");
+  return page.getByTestId("new-workspace-project-picker-trigger");
 }
 
 export function setupModal(page: Page): Locator {
@@ -130,7 +140,7 @@ export async function addProjectFromSetup(page: Page, projectPath: string): Prom
 
 export async function showSetupAgainFromSettings(page: Page): Promise<void> {
   await page.locator('[data-testid="sidebar-settings"]:visible').first().click();
-  await page.getByRole("button", { name: "Show setup again", exact: true }).click();
+  await page.getByRole("button", { name: "Show", exact: true }).click();
 }
 
 export async function goToSetupStep(page: Page, label: string): Promise<void> {
@@ -138,7 +148,7 @@ export async function goToSetupStep(page: Page, label: string): Promise<void> {
 }
 
 export function paseoToolsSwitch(scope: Page | Locator): Locator {
-  return scope.getByRole("switch", { name: "Inject Paseo tools", exact: true });
+  return scope.getByRole("switch", { name: "Enable tools", exact: true });
 }
 
 /** Whether the host gives its agents Paseo tools, read from the host itself. */
@@ -147,7 +157,37 @@ export async function hostGivesAgentsPaseoTools(host: { port: number }): Promise
     Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
   >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
   try {
-    return (await client.getDaemonConfig()).config.mcp.injectIntoAgents !== false;
+    const config = (await client.getDaemonConfig()).config;
+    return config.tools?.enabled ?? config.mcp.injectIntoAgents !== false;
+  } finally {
+    await client.close();
+  }
+}
+
+/** The host's saved tool groups, read from the host itself. */
+export async function hostToolGroups(host: {
+  port: number;
+}): Promise<MutableDaemonToolGroups | undefined> {
+  const client = await connectDaemonClient<
+    Pick<InternalDaemonClient, "connect" | "close" | "getDaemonConfig">
+  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
+  try {
+    return (await client.getDaemonConfig()).config.tools?.groups;
+  } finally {
+    await client.close();
+  }
+}
+
+/** Saves tool settings on the host, the way Settings does. */
+export async function setHostTools(
+  host: { port: number },
+  tools: MutableDaemonToolsConfigPatch,
+): Promise<void> {
+  const client = await connectDaemonClient<
+    Pick<InternalDaemonClient, "connect" | "close" | "patchDaemonConfig">
+  >({ clientIdPrefix: "app-e2e-onboarding", port: host.port });
+  try {
+    await client.patchDaemonConfig({ tools });
   } finally {
     await client.close();
   }

@@ -3,8 +3,18 @@ import { useOverlayRegistration } from "@/keyboard";
 import React, { useCallback, useEffect, useRef, type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { Modal } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cdp } from "vitest/browser";
 import { hasOpenDomPopover, keyBelongsToDomPopover } from "@/keyboard/internal/dom-popover";
+import { createRegistriesRoot } from "@/core-actions/testing";
+import {
+  ActionRegistryProvider,
+  ActionScope,
+  createActionRegistry,
+  createActionScopeStore,
+  useActionHandler,
+} from "@/actions";
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -18,7 +28,7 @@ function OverlayHarness({ active, showScope }: { active: boolean; showScope: boo
     onKeyDown: () => false,
   });
   return showScope ? (
-    <div data-testid="scope" ref={setScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+    <div data-testid="scope" ref={setScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
       <input data-testid="overlay-input" />
     </div>
   ) : null;
@@ -39,10 +49,35 @@ function InnerOverlay({
     restoreFocusRef,
   });
   return active ? (
-    <div ref={setScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+    <div ref={setScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
       <input data-testid="overlay-search" />
     </div>
   ) : null;
+}
+
+function ExternalModalHarness({ showExternal }: { showExternal: boolean }) {
+  const [actions, setActions] = React.useState(0);
+  const handleAction = useCallback(() => {
+    setActions((count) => count + 1);
+  }, []);
+  return (
+    <>
+      <OverlayHarness active showScope />
+      <Modal visible={showExternal} transparent animationType="none">
+        <div role="dialog" aria-modal="true">
+          <input data-testid="external-modal-input" />
+          <button
+            data-actions={actions}
+            data-testid="external-modal-action"
+            type="button"
+            onClick={handleAction}
+          >
+            Continue
+          </button>
+        </div>
+      </Modal>
+    </>
+  );
 }
 
 function TextareaOverlayHarness({
@@ -157,7 +192,7 @@ describe("useOverlayRegistration in the browser", () => {
     opener = document.createElement("button");
     opener.textContent = "Open";
     document.body.append(opener, container);
-    root = createRoot(container);
+    root = createRegistriesRoot(container);
     opener.focus();
   });
 
@@ -172,6 +207,34 @@ describe("useOverlayRegistration in the browser", () => {
     });
     await nextFrame();
   }
+
+  function focusTemporaryOpener() {
+    const button = document.body.appendChild(document.createElement("button"));
+    button.focus();
+    return new WeakRef(button);
+  }
+
+  async function expectOpenerReleased(previous: WeakRef<HTMLButtonElement>) {
+    expect(document.activeElement).toBe(previous.deref());
+    previous.deref()?.remove();
+    await nextFrame();
+    await cdp().send("HeapProfiler.collectGarbage");
+    expect(previous.deref()).toBeUndefined();
+  }
+
+  it("releases the opener after restoring focus on close", async () => {
+    const previous = focusTemporaryOpener();
+    await renderHarness(true, true);
+    expect(document.activeElement).not.toBe(previous.deref());
+    await renderHarness(false, false);
+    await expectOpenerReleased(previous);
+  });
+
+  it("does not retain the focused element while a keys-only overlay is open", async () => {
+    const previous = focusTemporaryOpener();
+    flushSync(() => root.render(<LayerHarness active child />));
+    await expectOpenerReleased(previous);
+  });
 
   it("skips focus restoration for active scope detach but restores focus when closing", async () => {
     await renderHarness(true, true);
@@ -311,11 +374,11 @@ describe("useOverlayRegistration in the browser", () => {
       return (
         <div>
           {which === "first" ? (
-            <div ref={firstScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+            <div ref={firstScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
               <input data-testid="first-input" />
             </div>
           ) : (
-            <div ref={secondScope as RefCallback<HTMLDivElement>} tabIndex={-1}>
+            <div ref={secondScope.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
               <input data-testid="second-input" />
             </div>
           )}
@@ -383,6 +446,140 @@ describe("useOverlayRegistration in the browser", () => {
     expect(document.activeElement).toBe(trigger);
     expect(openedAfterClose).toEqual([]);
   });
+
+  it("restores focus to the non-first opener button when a fading upper overlay closes over a lower overlay", async () => {
+    function StackedHarness({ upperActive }: { upperActive: boolean }) {
+      const setLowerScope = useOverlayRegistration({
+        keys: ["Escape"],
+        active: true,
+        layer: 10,
+        onKeyDown: () => false,
+      });
+      const setUpperScope = useOverlayRegistration({
+        keys: ["Escape"],
+        active: upperActive,
+        layer: 30,
+        onKeyDown: () => false,
+      });
+      return (
+        <>
+          <div
+            data-testid="lower-scope"
+            ref={setLowerScope.ref as RefCallback<HTMLDivElement>}
+            tabIndex={-1}
+          >
+            <button data-testid="lower-first" type="button">
+              Back
+            </button>
+            <button data-testid="lower-second" type="button">
+              Settings
+            </button>
+          </div>
+          <div
+            data-testid="upper-scope"
+            ref={setUpperScope.ref as RefCallback<HTMLDivElement>}
+            tabIndex={-1}
+          >
+            <button data-testid="upper-close" type="button">
+              Close
+            </button>
+          </div>
+        </>
+      );
+    }
+
+    flushSync(() => {
+      root.render(<StackedHarness upperActive={false} />);
+    });
+    await nextFrame();
+
+    const lowerSecond = document.querySelector<HTMLButtonElement>('[data-testid="lower-second"]');
+    expect(lowerSecond).toBeTruthy();
+    lowerSecond?.focus();
+    expect(document.activeElement).toBe(lowerSecond);
+
+    flushSync(() => {
+      root.render(<StackedHarness upperActive />);
+    });
+    await nextFrame();
+
+    const upperClose = document.querySelector<HTMLButtonElement>('[data-testid="upper-close"]');
+    expect(document.activeElement).toBe(upperClose);
+
+    // Keep upper-scope mounted while closing (mirrors AdaptiveModalSheet's web fade-out).
+    flushSync(() => {
+      root.render(<StackedHarness upperActive={false} />);
+    });
+    await nextFrame();
+
+    expect(document.activeElement).toBe(lowerSecond);
+  });
+
+  it("does not freeze and keeps focus interactive when an unmanaged React Native Modal opens alongside an active overlay", async () => {
+    flushSync(() => root.render(<ExternalModalHarness showExternal={false} />));
+    await nextFrame();
+    const overlayInput = document.querySelector<HTMLInputElement>('[data-testid="overlay-input"]')!;
+    expect(document.activeElement).toBe(overlayInput);
+
+    flushSync(() => root.render(<ExternalModalHarness showExternal />));
+
+    const externalInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="external-modal-input"]',
+    )!;
+    const externalButton = document.querySelector<HTMLButtonElement>(
+      '[data-testid="external-modal-action"]',
+    )!;
+    // react-native-web activates the Modal's focus trap a render after it mounts, and the trap pulls
+    // focus into the modal. Focusing the input before then races the two traps.
+    const externalDialog = externalInput.closest('[role="dialog"]')!;
+    await expect.poll(() => externalDialog.contains(document.activeElement)).toBe(true);
+
+    externalInput.focus();
+    await nextFrame();
+    expect(document.activeElement).toBe(externalInput);
+
+    externalButton.focus();
+    externalButton.click();
+    await nextFrame();
+    expect(externalButton.dataset.actions).toBe("1");
+    expect(document.activeElement).toBe(externalButton);
+
+    flushSync(() => root.render(<ExternalModalHarness showExternal={false} />));
+    await nextFrame();
+    opener.focus();
+    await nextFrame();
+    expect(document.activeElement).toBe(overlayInput);
+  });
+
+  it("bounds focus redirection when an external microtask trap competes with the overlay", async () => {
+    const trapTarget = document.createElement("button");
+    trapTarget.textContent = "Trap target";
+    document.body.append(trapTarget);
+    let redirects = 0;
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target !== trapTarget && redirects < 20) {
+        queueMicrotask(() => {
+          redirects += 1;
+          trapTarget.focus();
+        });
+      }
+    };
+
+    try {
+      flushSync(() => root.render(<OverlayHarness active showScope />));
+      await nextFrame();
+
+      document.addEventListener("focusin", onFocusIn, true);
+      trapTarget.focus();
+      await nextFrame();
+
+      expect(redirects).toBeGreaterThan(0);
+      expect(redirects).toBeLessThan(10);
+    } finally {
+      document.removeEventListener("focusin", onFocusIn, true);
+      trapTarget.remove();
+    }
+  });
 });
 
 describe("hasOpenDomPopover", () => {
@@ -422,21 +619,17 @@ describe("DOM source through the shared resolver", () => {
     const { attachDomKeyboardSource } = await import("@/keyboard/internal/sources/dom.web");
     const { createKeyboardPipeline } = await import("@/keyboard/internal/pipeline");
     const { createOverlayRegistry } = await import("@/keyboard/internal/overlays");
-    const { buildEffectiveBindings } = await import("@/keyboard/keyboard-shortcuts");
-    const actions: string[] = [];
+    const { createRecordingCoreRegistries } = await import("@/core-actions/testing");
+    const core = createRecordingCoreRegistries({ "command-center-toggle-cmd-k-mac": "Cmd+J" });
     const input = document.createElement("textarea");
     input.dataset.testid = "message-input-root";
     document.body.append(input);
     input.focus();
     const pipeline = createKeyboardPipeline({
       getContext: () => ({ isMac: true, usesDesktopBindings: false, commandCenterOpen: false }),
-      getBindings: () => buildEffectiveBindings({ "command-center-toggle-cmd-k-mac": "Cmd+J" }),
+      keybindings: core.keybindings,
       isCapturing: () => false,
       overlays: createOverlayRegistry(),
-      dispatch: (match) => {
-        actions.push(match.action);
-        return true;
-      },
     });
     const detach = attachDomKeyboardSource({
       keyDown: pipeline.keyDown,
@@ -444,6 +637,8 @@ describe("DOM source through the shared resolver", () => {
       blur() {},
       commandCenterOpen: () => false,
       subscribeCommandCenter: () => () => {},
+      activeScopes: () => [],
+      subscribeScopes: () => () => {},
     });
     const event = new KeyboardEvent("keydown", {
       key: "j",
@@ -453,7 +648,7 @@ describe("DOM source through the shared resolver", () => {
       cancelable: true,
     });
     input.dispatchEvent(event);
-    expect(actions).toEqual(["command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
     expect(event.defaultPrevented).toBe(true);
     detach();
     pipeline.dispose();
@@ -490,7 +685,7 @@ function LayerHarness({ active, child }: { active: boolean; child: boolean }) {
 it("keeps the opening layer across rerenders and captures a new layer on reopening", () => {
   const container = document.createElement("div");
   document.body.append(container);
-  const root = createRoot(container);
+  const root = createRegistriesRoot(container);
   function render(active: boolean, child: boolean) {
     flushSync(() => root.render(<LayerHarness active={active} child={child} />));
     return container.textContent;
@@ -506,4 +701,175 @@ it("keeps the opening layer across rerenders and captures a new layer on reopeni
     root.unmount();
     container.remove();
   }
+});
+
+const ARCHIVE = "test/workspace.archive";
+
+function CoveringOverlay({
+  manageFocus,
+  inside,
+  ran,
+}: {
+  manageFocus: boolean;
+  inside: boolean;
+  ran: string[];
+}) {
+  const overlay = useOverlayRegistration({
+    name: "paseo/dialog",
+    keys: ["Escape"],
+    active: true,
+    layer: 20,
+    manageFocus,
+    onKeyDown: () => false,
+  });
+  return (
+    <div ref={overlay.ref as RefCallback<HTMLDivElement>} tabIndex={-1}>
+      <ActionScope activation={overlay.actionScope}>
+        <ArchiveHandler name="inside" ran={ran} enabled={inside} />
+      </ActionScope>
+    </div>
+  );
+}
+
+function ArchiveHandler({ name, ran, enabled }: { name: string; ran: string[]; enabled: boolean }) {
+  useActionHandler(
+    ARCHIVE,
+    () => {
+      ran.push(name);
+    },
+    { enabled },
+  );
+  return null;
+}
+
+describe("an overlay registration covers the app while it holds focus", () => {
+  function setup() {
+    const scopes = createActionScopeStore();
+    const actions = createActionRegistry({ scopes });
+    actions.registerAction({ id: ARCHIVE, title: "Archive" });
+    const ran: string[] = [];
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const show = (overlay: "none" | "dialog" | "dialog with handler" | "keys only") =>
+      flushSync(() =>
+        root.render(
+          <ActionRegistryProvider actions={actions} scopes={scopes}>
+            <ArchiveHandler name="beneath" ran={ran} enabled />
+            {overlay === "none" ? null : (
+              <CoveringOverlay
+                manageFocus={overlay !== "keys only"}
+                inside={overlay === "dialog with handler"}
+                ran={ran}
+              />
+            )}
+          </ActionRegistryProvider>,
+        ),
+      );
+    const teardown = () => {
+      root.unmount();
+      container.remove();
+    };
+    return { actions, ran, show, teardown };
+  }
+
+  it("hides a handler mounted in no scope beneath a dialog, and keeps the one inside it", () => {
+    const { actions, ran, show, teardown } = setup();
+    try {
+      show("dialog");
+      expect(actions.dispatch(ARCHIVE)).toBe(false);
+      show("dialog with handler");
+      actions.dispatch(ARCHIVE);
+      show("none");
+      actions.dispatch(ARCHIVE);
+      expect(ran).toEqual(["inside", "beneath"]);
+    } finally {
+      teardown();
+    }
+  });
+
+  it("leaves the app uncovered when the registration only claims keys", () => {
+    const { actions, ran, show, teardown } = setup();
+    try {
+      show("keys only");
+      actions.dispatch(ARCHIVE);
+      expect(ran).toEqual(["beneath"]);
+    } finally {
+      teardown();
+    }
+  });
+
+  it("wraps plain Tab inside an overlay focus trap while letting Ctrl+Tab pass through", async () => {
+    const container = document.createElement("div");
+    const opener = document.createElement("button");
+    opener.textContent = "Open";
+    document.body.append(opener, container);
+    const root = createRegistriesRoot(container);
+
+    function TwoButtonOverlay({ active }: { active: boolean }) {
+      const overlay = useOverlayRegistration({
+        keys: ["Escape"],
+        active,
+        layer: 20,
+        onKeyDown: () => false,
+      });
+      return active ? (
+        <div
+          data-testid="modal-scope"
+          ref={overlay.ref as RefCallback<HTMLDivElement>}
+          tabIndex={-1}
+        >
+          <button data-testid="modal-first" type="button">
+            First
+          </button>
+          <button data-testid="modal-last" type="button">
+            Last
+          </button>
+        </div>
+      ) : null;
+    }
+
+    try {
+      opener.focus();
+
+      flushSync(() => root.render(<TwoButtonOverlay active />));
+      await nextFrame();
+
+      const first = document.querySelector<HTMLButtonElement>('[data-testid="modal-first"]')!;
+      const last = document.querySelector<HTMLButtonElement>('[data-testid="modal-last"]')!;
+      expect(document.activeElement).toBe(first);
+
+      // Plain Tab at the end of the overlay's focus order wraps to the first focusable element.
+      last.focus();
+      const tabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(tabEvent);
+      expect(tabEvent.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(first);
+
+      // Ctrl+Tab at the end of an overlay's focus order must not wrap focus.
+      last.focus();
+      const ctrlTabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(ctrlTabEvent);
+      expect(ctrlTabEvent.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(last);
+
+      // Closing the overlay restores focus to the opener.
+      flushSync(() => root.render(<TwoButtonOverlay active={false} />));
+      await nextFrame();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      root.unmount();
+      container.remove();
+      opener.remove();
+    }
+  });
 });

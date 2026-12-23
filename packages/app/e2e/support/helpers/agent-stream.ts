@@ -1,5 +1,16 @@
 import { expect, type Page } from "@playwright/test";
 import { readScrollMetrics, waitForContentGrowth, expectNearBottom } from "./agent-bottom-anchor";
+import { agentStopButton } from "./composer";
+
+/**
+ * Waits until the agent's chat shows its history, or that it has none. A cold chat shows its
+ * composer before that.
+ */
+export async function expectChatLoaded(page: Page, agentId: string): Promise<void> {
+  await expect(page.getByTestId(`agent-chat-${agentId}`)).toHaveAttribute("aria-busy", "false", {
+    timeout: 60_000,
+  });
+}
 
 export async function awaitAssistantMessage(page: Page, hasText?: string | RegExp): Promise<void> {
   const messages = page.getByTestId("assistant-message");
@@ -14,7 +25,7 @@ export async function awaitToolCall(page: Page, toolName: string | RegExp): Prom
 }
 
 export async function expectAgentIdle(page: Page, timeout = 30_000): Promise<void> {
-  await expect(page.getByRole("button", { name: /stop|cancel/i })).toHaveCount(0, { timeout });
+  await expect(agentStopButton(page)).toHaveCount(0, { timeout });
 }
 
 // The working indicator is an animated spinner View — no semantic ARIA role, testId is correct.

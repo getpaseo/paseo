@@ -1,10 +1,7 @@
 import type { TFunction } from "i18next";
-import { Pin } from "lucide-react-native";
-import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import {
   formatDisplayPct,
   formatProviderUsageLabel,
@@ -13,8 +10,9 @@ import {
   formatRunsOutLabel,
 } from "./format";
 import { UsageMeter } from "./meter";
-import { displayPercent, usageWindowRowLabel } from "./model";
+import { displayPercent } from "./model";
 import { usagePace } from "./pace";
+import { UsagePinGlyph, UsagePinRow, type UsagePinProps } from "./pin-row";
 import { UsageDatapointLine } from "./datapoint-line";
 import type { UsageDisplayAs } from "./preferences";
 import { windowTone } from "./tone";
@@ -24,25 +22,14 @@ import { useRelativeTimeTick } from "./use-relative-time-tick";
 export function UsageWindowBar({
   window,
   displayAs,
-  pinnable,
-  pinned,
-  onTogglePin,
-  pinLabel,
-  pinTestID,
   retained = false,
   forecastAt,
-}: {
+  ...pin
+}: UsagePinProps & {
   retained?: boolean;
   forecastAt: string | null;
   window: UsageWindow;
   displayAs: UsageDisplayAs;
-  /** Whether the row pins the window to the sidebar. When false the row is a plain bar. */
-  pinnable: boolean;
-  pinned: boolean;
-  onTogglePin: () => void;
-  /** What the row pins, naming the source and window: "Pin Claude Session". */
-  pinLabel: string;
-  pinTestID: string;
 }) {
   const { t, i18n } = useTranslation();
   const shownPct = displayPercent(window, displayAs);
@@ -54,42 +41,19 @@ export function UsageWindowBar({
 
   const value =
     shownPct != null ? formatDisplayPct(shownPct, displayAs, i18n.resolvedLanguage, t) : "—";
-  const accessibilityState = useMemo(() => ({ checked: pinned }), [pinned]);
   const datapoints = [countdown, exactTime, forecast?.label ?? null];
-  const content = {
-    label: formatProviderUsageLabel(window.id, window.label, t),
-    value,
-    datapoints,
-    percent: shownPct ?? 0,
-    tone: forecast?.tone ?? windowTone(window),
-    pinned,
-  };
-
-  if (!pinnable) {
-    return (
-      <View style={styles.row}>
-        <WindowRowContent {...content} pinnable={false} />
-      </View>
-    );
-  }
-
-  // The whole row pins the window to the sidebar Usage item; the pin glyph is the only sign of it.
   return (
-    <Pressable
-      onPress={onTogglePin}
-      accessibilityRole="checkbox"
-      accessibilityLabel={usageWindowRowLabel({
-        pinLabel,
-        value,
-        trailing: datapoints.filter(Boolean).join(" · "),
-      })}
-      accessibilityState={accessibilityState}
-      aria-checked={pinned}
-      style={styles.row}
-      testID={pinTestID}
-    >
-      <WindowRowContent {...content} pinnable />
-    </Pressable>
+    <UsagePinRow pin={pin} value={value} trailing={datapoints.filter(Boolean).join(" · ")}>
+      <WindowRowContent
+        label={formatProviderUsageLabel(window.id, window.label, t)}
+        value={value}
+        datapoints={datapoints}
+        percent={shownPct ?? 0}
+        tone={forecast?.tone ?? windowTone(window)}
+        pinnable={pin.pinnable}
+        pinned={pin.pinned}
+      />
+    </UsagePinRow>
   );
 }
 
@@ -156,40 +120,7 @@ function formatPace(
   }
 }
 
-const ThemedPin = withUnistyles(Pin);
-
-function UsagePinGlyph({ pinned }: { pinned: boolean }) {
-  const { t } = useTranslation();
-  const iconMapping = useMemo(
-    () => (theme: { colors: { foreground: string; foregroundMuted: string } }) => ({
-      color: pinned ? theme.colors.foreground : theme.colors.foregroundMuted,
-      fill: pinned ? theme.colors.foreground : "none",
-    }),
-    [pinned],
-  );
-  return (
-    <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger asChild>
-        <View
-          style={styles.pin}
-          testID={pinned ? "usage-pin-glyph-pinned" : "usage-pin-glyph-unpinned"}
-        >
-          <ThemedPin size={12} uniProps={iconMapping} />
-        </View>
-      </TooltipTrigger>
-      <TooltipContent side="top">
-        <Text style={styles.tooltipText}>
-          {pinned ? t("providerUsage.unpin") : t("providerUsage.pin")}
-        </Text>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
-  row: { gap: 3, paddingVertical: theme.spacing[1.5] },
-  pin: { width: 12, alignItems: "center" },
-  tooltipText: { color: theme.colors.popoverForeground, fontSize: theme.fontSize.sm },
   labelRow: {
     flexDirection: "row",
     alignItems: "center",

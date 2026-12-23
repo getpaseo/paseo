@@ -3,6 +3,7 @@ import {
   ServerInfoStatusPayloadSchema,
   SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
+  WorkspaceScriptPayloadSchema,
 } from "./messages.js";
 
 describe("tunnel protocol schemas", () => {
@@ -104,5 +105,58 @@ describe("tunnel protocol schemas", () => {
     expect(
       ServerInfoStatusPayloadSchema.parse({ ...base, features: {} }).features?.tunnelProviders,
     ).toBeUndefined();
+  });
+
+  it("parses WorkspaceScriptPayload with optional tunnel state and remains wire-compatible", () => {
+    const legacy = WorkspaceScriptPayloadSchema.parse({
+      scriptName: "web",
+      hostname: "web",
+      port: 3000,
+      lifecycle: "running",
+      health: "healthy",
+    });
+    expect(legacy.tunnel).toBeUndefined();
+
+    const withTunnel = WorkspaceScriptPayloadSchema.parse({
+      scriptName: "web",
+      type: "service",
+      hostname: "web",
+      port: 3000,
+      localProxyUrl: null,
+      publicProxyUrl: "https://demo.trycloudflare.com",
+      proxyUrl: "https://demo.trycloudflare.com",
+      tunnel: {
+        exposureId: "service:wks_1:web",
+        providerId: "cloudflared",
+        state: "ready",
+        url: "https://demo.trycloudflare.com",
+        stability: "ephemeral",
+        detail: null,
+        error: null,
+      },
+      lifecycle: "running",
+      health: "healthy",
+      exitCode: null,
+      terminalId: "term-1",
+    });
+    expect(withTunnel.tunnel).toEqual({
+      exposureId: "service:wks_1:web",
+      providerId: "cloudflared",
+      state: "ready",
+      url: "https://demo.trycloudflare.com",
+      stability: "ephemeral",
+      detail: null,
+      error: null,
+    });
+
+    const withNullTunnel = WorkspaceScriptPayloadSchema.parse({
+      scriptName: "web",
+      hostname: "web",
+      port: 3000,
+      tunnel: null,
+      lifecycle: "running",
+      health: null,
+    });
+    expect(withNullTunnel.tunnel).toBeNull();
   });
 });

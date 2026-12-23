@@ -7,20 +7,24 @@ import {
 } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
-import { createPluginWorkspaceSnapshot } from "@/plugins/client-state/snapshots";
+import {
+  createPluginAgentSnapshot,
+  createPluginWorkspaceSnapshot,
+} from "@/plugins/client-state/snapshots";
 import { ReplicaCache } from ".";
 import type { DirectoryCheckpoint } from "@/runtime/replica-cache";
-import type { ReplicaHostRows, ReplicaRow, ReplicaRowChanges, ReplicaRowStore } from "./row-store";
+import { replicaPayloadBytes } from "./payload-bytes";
+import type {
+  ReplicaHostIndex,
+  ReplicaRow,
+  ReplicaRowChanges,
+  ReplicaRowSize,
+  ReplicaRowStore,
+} from "./row-store";
+
+import { createDeferred as deferred } from "@/test-utils/deferred";
 
 const SERVER_ID = "cached-host";
-
-function deferred(): { promise: Promise<void>; resolve(): void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-}
 
 class MemoryStorage implements ReplicaRowStore {
   readonly rows = new Map<string, ReplicaRow>();
@@ -38,8 +42,8 @@ class MemoryStorage implements ReplicaRowStore {
   onRead: (() => void) | null = null;
   /** Throws once a read goes past this count, so a non-terminating read loop fails the test. */
   readLimit: number | null = null;
-  /** Awaited before the store lists every row or deletes a host, so a test can interleave there. */
-  beforeReadAll: (() => Promise<void>) | null = null;
+  /** Awaited before the store indexes every row or deletes a host, so a test can interleave there. */
+  beforeReadIndex: (() => Promise<void>) | null = null;
   beforeDeleteHost: (() => Promise<void>) | null = null;
 
   private key(row: Pick<ReplicaRow, "serverId" | "kind" | "id">): string {
@@ -71,13 +75,13 @@ class MemoryStorage implements ReplicaRowStore {
     );
   }
 
-  async readAll(): Promise<ReplicaHostRows[]> {
-    await this.beforeReadAll?.();
-    const hosts = new Map<string, ReplicaRow[]>();
-    for (const row of this.rows.values()) {
-      const rows = hosts.get(row.serverId) ?? [];
-      rows.push(row);
-      hosts.set(row.serverId, rows);
+  async readIndex(): Promise<ReplicaHostIndex[]> {
+    await this.beforeReadIndex?.();
+    const hosts = new Map<string, ReplicaRowSize[]>();
+    for (const { serverId, kind, id, payload } of this.rows.values()) {
+      const rows = hosts.get(serverId) ?? [];
+      rows.push({ serverId, kind, id, bytes: replicaPayloadBytes(payload) });
+      hosts.set(serverId, rows);
     }
     return [...hosts].map(([serverId, rows]) => ({ serverId, rows }));
   }
@@ -158,6 +162,7 @@ function agent(id = "agent-1"): Agent {
         persistence: null,
         title: "Cached agent",
         labels: {},
+        metadata: {},
       },
       SERVER_ID,
     ),
@@ -190,7 +195,7 @@ function timelineItem(text = "Cached"): StreamItem {
     id: "message-1",
     text,
     timestamp: new Date("2026-07-18T08:02:00.000Z"),
-    timelineCursor: { epoch: "epoch-1", seq: 12 },
+    timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
   };
 }
 
@@ -220,6 +225,18 @@ function timeline(text = "Cached") {
     range: { epoch: "epoch-1", startSeq: 1, endSeq: 12 },
     hasOlder: true,
   };
+}
+
+async function cacheMultiByteTimelineAfterOtherHost(
+  storage: MemoryStorage,
+  maxBytes?: number,
+): Promise<void> {
+  const cache = new ReplicaCache(storage, { ...noLegacyCleanup, maxBytes });
+  cache.setHosts([SERVER_ID, "other-host"]);
+  cache.commitTimeline("other-host", "agent-1", timeline("other host"));
+  await cache.flush();
+  cache.commitTimeline(SERVER_ID, "agent-1", timeline(`plain café 日本語 ${"🙂".repeat(50)}`));
+  await cache.flush();
 }
 
 it("keeps the unsettled turn with the cached messages", async () => {
@@ -325,18 +342,44 @@ async function expectLegacyWorkspaceRefresh({
 }
 
 describe("ReplicaCache", () => {
-  it("persists the complete newest turn beyond the cache item target", async () => {
+  function turnItems(turnId: string, fromSeq: number, count: number): StreamItem[] {
+    return Array.from({ length: count }, (_, index) => ({
+      ...timelineItem(`${turnId}-${index}`),
+      id: `${turnId}-${index}`,
+      turnId,
+      timelineCursor: { epoch: "epoch-1", seq: fromSeq + index, anchorSeq: fromSeq + index },
+    }));
+  }
+
+  it.each([52, 60])(
+    "keeps the coverage of a whole-turn tail of %i items, above the item target",
+    async (count) => {
+      const storage = new MemoryStorage();
+      const writer = createCache(storage);
+      const items = [...turnItems("first", 100, 20), ...turnItems("second", 120, count - 20)];
+      const range = { epoch: "epoch-1", startSeq: 100, endSeq: 99 + count };
+      writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items, range, hasOlder: true });
+      await writer.flush();
+      const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+      expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
+      expect(restored?.range).toEqual(range);
+      expect(restored?.hasOlder).toBe(true);
+    },
+  );
+
+  it("drops coverage when it stores only the newest turns of a longer history", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
-    const items = Array.from({ length: 60 }, (_, index) => ({
-      ...timelineItem(`item-${index}`),
-      id: `item-${index}`,
-      turnId: "long-run",
-    }));
-    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items });
+    const newest = turnItems("second", 120, 55);
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      ...timeline(),
+      items: [...turnItems("first", 100, 20), ...newest],
+      range: { epoch: "epoch-1", startSeq: 100, endSeq: 174 },
+      hasOlder: false,
+    });
     await writer.flush();
     const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
-    expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
+    expect(restored?.items.map((item) => item.id)).toEqual(newest.map((item) => item.id));
     expect(restored?.range).toBeNull();
   });
 
@@ -373,6 +416,20 @@ describe("ReplicaCache", () => {
     const restored = await createCache(storage).readDirectory(SERVER_ID);
 
     expect(restored.workspaces.get(workspace.id)?.forgeWeb).toEqual(forgeWeb);
+  });
+
+  it("preserves a waiting workspace status across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory();
+    const workspace = normalizeWorkspaceDescriptor({ ...workspacePayload(), status: "waiting" });
+    baseline.workspaces.set(workspace.id, workspace);
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+    const reader = createCache(storage);
+    expect((await reader.readDirectory(SERVER_ID)).workspaces.get(workspace.id)?.status).toBe(
+      "waiting",
+    );
   });
 
   it("preserves workspace sorting timestamps across cache reopen", async () => {
@@ -448,6 +505,14 @@ describe("ReplicaCache", () => {
       "before the eviction fix",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 1, cursors: checkpoint }),
     ],
+    [
+      "before the app received workspaces with no project",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 3, cursors: checkpoint }),
+    ],
+    [
+      "before asleep agents persisted modes, controls, options, and runtimeInfo",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 4, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -475,6 +540,11 @@ describe("ReplicaCache", () => {
       expect([...restored.workspaces.keys()]).toEqual([...baseline.workspaces.keys()]);
       expect([...restored.projects.keys()]).toEqual([...baseline.projects.keys()]);
       expect([...restored.agents.keys()]).toEqual([...baseline.agents.keys()]);
+      const restoredAgent = restored.agents.get("agent-1");
+      expect(restoredAgent?.availableModes).toEqual([]);
+      expect(restoredAgent?.controls).toBeUndefined();
+      expect(restoredAgent?.options).toBeUndefined();
+      expect(restoredAgent?.runtimeInfo).toBeUndefined();
       expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
       expect(await storage.read(SERVER_ID, ["checkpoint"])).toEqual([]);
 
@@ -591,6 +661,23 @@ describe("ReplicaCache", () => {
 
     expect(restored.agents.get("helper")?.background).toBe(true);
     expect(restored.agents.get("visible")?.background).toBe(false);
+  });
+
+  it("tells an agent with no project from one whose project is not known yet across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const projectless = { ...agent("projectless"), projectPlacement: null };
+    const unplaced = { ...agent("unplaced"), projectPlacement: undefined };
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: projectless.id, value: projectless },
+      { kind: "agent", type: "upsert", id: unplaced.id, value: unplaced },
+    ]);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+
+    expect(restored.agents.get("projectless")?.projectPlacement).toBeNull();
+    expect(restored.agents.get("unplaced")?.projectPlacement).toBeUndefined();
   });
 
   it("round-trips identified and anonymous open turns without changing protocol status", async () => {
@@ -835,13 +922,14 @@ describe("ReplicaCache", () => {
     const pluginItem: StreamItem = {
       kind: "plugin",
       id: "reports/test-report/1",
+      turnMetrics: [{ label: "Tokens", value: "42" }],
       pluginId: "reports",
       pluginItemId: "test-report/1",
       itemKind: "test-report",
       version: 1,
       data: { passed: 4, failed: 0 },
       timestamp: new Date("2026-07-18T08:02:00.000Z"),
-      timelineCursor: { epoch: "epoch-1", seq: 12 },
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
     };
     writer.commitTimeline(SERVER_ID, "agent-1", {
       agentId: "agent-1",
@@ -878,6 +966,32 @@ describe("ReplicaCache", () => {
     const row = requireTimelineRow(storage);
     const payload = JSON.parse(row.payload) as { items: Array<Record<string, unknown>> };
     delete payload.items[0]?.pluginItemId;
+    storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
+      ...row,
+      payload: JSON.stringify(payload),
+    });
+
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+  });
+
+  it("keeps where each cached row started, and refetches a timeline cached without it", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const updatedAfterItStarted: StreamItem = {
+      ...timelineItem(),
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 9 },
+    };
+    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items: [updatedAfterItStarted] });
+    await writer.flush();
+    expect((await createCache(storage).readTimeline(SERVER_ID, "agent-1"))?.items).toEqual([
+      updatedAfterItStarted,
+    ]);
+
+    const row = requireTimelineRow(storage);
+    const payload = JSON.parse(row.payload) as {
+      items: Array<{ timelineCursor?: Record<string, unknown> }>;
+    };
+    delete payload.items[0]?.timelineCursor?.anchorSeq;
     storage.rows.set(`${row.serverId}:${row.kind}:${row.id}`, {
       ...row,
       payload: JSON.stringify(payload),
@@ -965,6 +1079,26 @@ describe("ReplicaCache", () => {
     expect(storage.rows.has(`${SERVER_ID}:agent:agent-1`)).toBe(false);
     expect(storage.rows.has(`${SERVER_ID}:project:project-1`)).toBe(true);
   });
+
+  it.each([
+    { slack: 0, retained: [SERVER_ID, "other-host"] },
+    { slack: -1, retained: [SERVER_ID] },
+  ])(
+    "evicts on the exact stored size of text of every UTF-8 width (budget slack $slack)",
+    async ({ slack, retained }) => {
+      const unbounded = new MemoryStorage();
+      await cacheMultiByteTimelineAfterOtherHost(unbounded);
+      let storedBytes = 0;
+      for (const row of unbounded.rows.values()) storedBytes += Buffer.byteLength(row.payload);
+      const storage = new MemoryStorage();
+
+      await cacheMultiByteTimelineAfterOtherHost(storage, storedBytes + slack);
+
+      const cachedHosts = new Set<string>();
+      for (const row of storage.rows.values()) cachedHosts.add(row.serverId);
+      expect([...cachedHosts].sort()).toEqual(retained);
+    },
+  );
 
   it("removes a targeted corrupt row from eviction bookkeeping", async () => {
     const otherServerId = "other-host";
@@ -1139,7 +1273,7 @@ describe("ReplicaCache", () => {
     ).toEqual(["agent", "checkpoint", "project", "workspace"]);
   });
 
-  it.each(["beforeReadAll", "beforeDeleteHost"] as const)(
+  it.each(["beforeReadIndex", "beforeDeleteHost"] as const)(
     "stores no checkpoint for a host evicted after its update was queued (%s)",
     async (pausePoint) => {
       const storage = new MemoryStorage();
@@ -1312,7 +1446,7 @@ describe("ReplicaCache", () => {
         const { cache, expectReads } = await streamingCache();
 
         expect((await cache.readWorkspace(SERVER_ID, "workspace-1"))?.workspace.name).toBe("main");
-        expectReads(2, 1);
+        expectReads(2, 0);
         await cache.flush();
       });
 
@@ -1356,7 +1490,7 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
       kind: "tool_call",
       id: "delivery",
       timestamp: new Date(1),
-      timelineCursor: { epoch: "epoch-1", seq: 12 },
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
       payload: {
         source: "agent",
         data: {
@@ -1367,6 +1501,7 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
           error: null,
           detail: { type: "plain_text", text: "Done" },
           metadata: { intent: "Deliver result" },
+          mcp: { server: "paseo", tool: "send_agent_message" },
           agentMessage: {
             event: "finished",
             sender: { id: "remote::worker", title: "Reviewer" },
@@ -1379,6 +1514,75 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
   writer.commitTimeline(SERVER_ID, "agent-1", value);
   await writer.flush();
   expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(value);
+});
+
+it("heals cached user_message rows whose stored id collided on a shared provider messageId", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
+  const value = timeline();
+  value.items = [
+    {
+      kind: "user_message",
+      id: sharedProviderMessageId,
+      messageId: sharedProviderMessageId,
+      clientMessageId: "client-queued-1",
+      text: "first queued prompt",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    },
+    {
+      kind: "user_message",
+      id: sharedProviderMessageId,
+      messageId: sharedProviderMessageId,
+      clientMessageId: "client-direct-2",
+      text: "second direct prompt",
+      timestamp: new Date(2),
+      timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+    },
+  ];
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.items.map((item) => item.id)).toEqual(["client-queued-1", "client-direct-2"]);
+  expect(restored?.items).toMatchObject([
+    {
+      kind: "user_message",
+      id: "client-queued-1",
+      clientMessageId: "client-queued-1",
+      messageId: sharedProviderMessageId,
+    },
+    {
+      kind: "user_message",
+      id: "client-direct-2",
+      clientMessageId: "client-direct-2",
+      messageId: sharedProviderMessageId,
+    },
+  ]);
+});
+
+it("keeps who wrote a cached prompt", async () => {
+  const storage = new MemoryStorage();
+  const author = { accountId: "alex", label: "Alex", avatarRevision: null };
+  const value = timeline();
+  value.items = [
+    {
+      kind: "user_message",
+      id: "m1",
+      messageId: "m1",
+      text: "from Alex",
+      author,
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    },
+  ];
+  const writer = createCache(storage);
+  writer.commitTimeline(SERVER_ID, "agent-1", value);
+  await writer.flush();
+
+  const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+  expect(restored?.items).toMatchObject([{ kind: "user_message", author }]);
 });
 
 it("retains workspace metadata across replica-cache reload and invalidates pre-metadata rows", async () => {
@@ -1431,5 +1635,398 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
   expect(afterLegacy.checkpoint).toEqual({
     agents: checkpoint.agents,
     projects: checkpoint.projects,
+  });
+});
+
+it("retains a workspace's waiting count across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const waiting = normalizeWorkspaceDescriptor({
+    ...workspacePayload(),
+    status: "waiting",
+    waitingOn: 3,
+  });
+  baseline.workspaces.set(waiting.id, waiting);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.workspaces.get(waiting.id)?.waitingOn).toBe(3);
+
+  // A row written before the count was stored would restore as "waiting on nothing" and the
+  // cursor would stay current, so it must invalidate the workspace cursor instead.
+  const key = `${SERVER_ID}:workspace:${waiting.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.waitingOn;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
+it("retains a workspace's heartbeat count across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const beating = normalizeWorkspaceDescriptor({ ...workspacePayload(), heartbeatCount: 2 });
+  baseline.workspaces.set(beating.id, beating);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.workspaces.get(beating.id)?.heartbeatCount).toBe(2);
+
+  // A row written before the count was stored would restore with no heartbeats while the cursor
+  // stayed current, so it must invalidate the workspace cursor instead.
+  const key = `${SERVER_ID}:workspace:${beating.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.heartbeatCount;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
+it("restores agent metadata for plugins when the directory cache reopens", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const metadata = { "plugin.waiting": { kind: "plan", at: "2026-07-18T08:02:00.000Z" } };
+  baseline.agents.set("agent-1", { ...agent(), metadata });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(
+    createPluginAgentSnapshot(restored.agents.get("agent-1")!, "workspace-1").metadata,
+  ).toEqual(metadata);
+  expect(restored.checkpoint).toEqual(baseline.checkpoint);
+});
+
+it("discards the agent cursor when a pre-metadata agent row is restored", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory({
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+  });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const key = `${SERVER_ID}:agent:agent-1`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as { snapshot: Record<string, unknown> };
+  delete legacyPayload.snapshot.metadata;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
+  expect(restored.agents.size).toBe(0);
+});
+
+it("omits supportsActiveTurnSteering on write while still restoring legacy cached rows containing it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const legacyAgent = agent("agent-steer");
+  legacyAgent.capabilities = { ...legacyAgent.capabilities, supportsActiveTurnSteering: true };
+  baseline.agents.set(legacyAgent.id, legacyAgent);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(
+    restored.agents.get(legacyAgent.id)?.capabilities.supportsActiveTurnSteering,
+  ).toBeUndefined();
+
+  // Inject a legacy cached agent row that still includes supportsActiveTurnSteering on disk.
+  const agentEntry = [...storage.rows.entries()].find(
+    ([, row]) => row.kind === "agent" && row.id === legacyAgent.id,
+  );
+  expect(agentEntry).toBeDefined();
+  const [agentKey, agentRow] = agentEntry!;
+  const raw = JSON.parse(agentRow.payload) as {
+    snapshot: { capabilities: Record<string, unknown> };
+  };
+  expect(raw.snapshot.capabilities).not.toHaveProperty("supportsActiveTurnSteering");
+  raw.snapshot.capabilities.supportsActiveTurnSteering = false;
+  storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+
+  const restoredLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restoredLegacy.agents.get(legacyAgent.id)?.id).toBe(legacyAgent.id);
+});
+
+describe("ReplicaCache asleep agent metadata", () => {
+  const fullCheckpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    workspaces: { generation: "g", afterSeq: 8 },
+    projects: { generation: "g", afterSeq: 4 },
+  };
+
+  function richAgent(id = "agent-1"): Agent {
+    return {
+      ...agent(id),
+      model: "gpt-5",
+      thinkingOptionId: "high",
+      currentModeId: "auto",
+      capabilities: {
+        ...agent(id).capabilities,
+        supportsRewindConversation: true,
+        supportsRewindFiles: true,
+        supportsRewindBoth: true,
+      },
+      availableModes: [
+        {
+          id: "auto",
+          label: "Auto",
+          description: "Balanced approvals",
+          icon: "sparkles",
+          colorTier: "default",
+          isUnattended: false,
+        },
+        {
+          id: "full-access",
+          label: "Full access",
+          isUnattended: true,
+        },
+      ],
+      controls: [
+        {
+          type: "toggle",
+          key: "fast",
+          label: "Fast mode",
+          description: "Prefer lower latency",
+          tooltip: "Uses fast tier",
+          icon: "bolt",
+          defaultValue: false,
+        },
+        {
+          type: "select",
+          key: "effort",
+          label: "Effort",
+          desktopTrigger: "label",
+          defaultValue: "medium",
+          choices: [
+            { value: "low", label: "Low" },
+            { value: "medium", label: "Medium", description: "Default effort" },
+            { value: "high", label: "High" },
+          ],
+        },
+      ],
+      options: {
+        fast: true,
+        effort: "high",
+        cleared: null,
+        nested: { enabled: true },
+      },
+      runtimeInfo: {
+        provider: "codex",
+        sessionId: "sess-1",
+        model: "gpt-5",
+        thinkingOptionId: "high",
+        modeId: "auto",
+        extra: { runtimeModel: "gpt-5-codex" },
+      },
+    };
+  }
+
+  it("round-trips availableModes, controls, options, runtimeInfo, and rewind capabilities", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const cachedAgent = richAgent();
+    const baseline = directory(fullCheckpoint);
+    baseline.agents.set(cachedAgent.id, cachedAgent);
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+
+    const reader = createCache(storage);
+    const restoredDirectory = await reader.readDirectory(SERVER_ID);
+    const fromDirectory = restoredDirectory.agents.get(cachedAgent.id);
+    const fromSingle = await reader.readAgent(SERVER_ID, cachedAgent.id);
+
+    for (const restored of [fromDirectory, fromSingle]) {
+      expect(restored?.availableModes).toEqual(cachedAgent.availableModes);
+      expect(restored?.controls).toEqual(cachedAgent.controls);
+      expect(restored?.options).toEqual(cachedAgent.options);
+      expect(restored?.runtimeInfo).toEqual(cachedAgent.runtimeInfo);
+      expect(restored?.currentModeId).toBe("auto");
+      expect(restored?.model).toBe("gpt-5");
+      expect(restored?.thinkingOptionId).toBe("high");
+      expect(restored?.capabilities).toMatchObject({
+        supportsRewindConversation: true,
+        supportsRewindFiles: true,
+        supportsRewindBoth: true,
+      });
+    }
+    expect(restoredDirectory.checkpoint).toEqual(fullCheckpoint);
+  });
+
+  it("distinguishes empty collections from omitted optional metadata", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const withEmpty: Agent = {
+      ...agent("agent-empty"),
+      availableModes: [],
+      controls: [],
+      options: {},
+      runtimeInfo: undefined,
+    };
+    const withOmitted: Agent = {
+      ...agent("agent-omitted"),
+      availableModes: [],
+      controls: undefined,
+      options: undefined,
+      runtimeInfo: undefined,
+    };
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: withEmpty.id, value: withEmpty },
+      { kind: "agent", type: "upsert", id: withOmitted.id, value: withOmitted },
+    ]);
+    await writer.flush();
+
+    const omittedRow = storage.rows.get(`${SERVER_ID}:agent:${withOmitted.id}`)!;
+    const omittedRaw = JSON.parse(omittedRow.payload) as { snapshot: Record<string, unknown> };
+    expect(omittedRaw.snapshot).not.toHaveProperty("controls");
+    expect(omittedRaw.snapshot).not.toHaveProperty("options");
+    expect(omittedRaw.snapshot).not.toHaveProperty("runtimeInfo");
+
+    const reader = createCache(storage);
+    const restoredEmpty = await reader.readAgent(SERVER_ID, withEmpty.id);
+    const restoredOmitted = await reader.readAgent(SERVER_ID, withOmitted.id);
+
+    expect(restoredEmpty?.availableModes).toEqual([]);
+    expect(restoredEmpty?.controls).toEqual([]);
+    expect(restoredEmpty?.options).toEqual({});
+    expect(restoredEmpty?.runtimeInfo).toBeUndefined();
+
+    expect(restoredOmitted?.availableModes).toEqual([]);
+    expect(restoredOmitted?.controls).toBeUndefined();
+    expect(restoredOmitted?.options).toBeUndefined();
+    expect(restoredOmitted?.runtimeInfo).toBeUndefined();
+  });
+
+  async function seedRichAgentWithEdit(
+    mutateSnapshot: (snapshot: Record<string, unknown>) => void,
+  ): Promise<{ storage: MemoryStorage; agentKey: string }> {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory(fullCheckpoint);
+    baseline.agents.set("agent-1", richAgent());
+    writer.replaceDirectoryBaseline(SERVER_ID, baseline);
+    writer.commitTimeline(SERVER_ID, "agent-1", timeline());
+    await writer.flush();
+
+    const agentKey = `${SERVER_ID}:agent:agent-1`;
+    const agentRow = storage.rows.get(agentKey);
+    if (!agentRow) throw new Error(`missing seeded agent row ${agentKey}`);
+    const raw = JSON.parse(agentRow.payload) as { snapshot: Record<string, unknown> };
+    mutateSnapshot(raw.snapshot);
+    storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+    return { storage, agentKey };
+  }
+
+  it("accepts forward-compatible extra fields inside nested modes, controls, and runtimeInfo", async () => {
+    const { storage } = await seedRichAgentWithEdit((snapshot) => {
+      const availableModes = snapshot.availableModes as Array<Record<string, unknown>>;
+      const controls = snapshot.controls as Array<Record<string, unknown>>;
+      const runtimeInfo = snapshot.runtimeInfo as Record<string, unknown>;
+      availableModes[0].futureModeField = true;
+      controls[0].futureControlField = "v2";
+      runtimeInfo.futureRuntimeField = 123;
+    });
+
+    const reader = createCache(storage);
+    const restored = await reader.readDirectory(SERVER_ID);
+    expect(restored.agents.get("agent-1")?.availableModes[0]?.id).toBe("auto");
+    expect(restored.agents.get("agent-1")?.controls?.[0]?.key).toBe("fast");
+    expect(restored.agents.get("agent-1")?.runtimeInfo?.sessionId).toBe("sess-1");
+    expect(restored.checkpoint).toEqual(fullCheckpoint);
+  });
+
+  it.each([
+    [
+      "malformed availableModes",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.availableModes = [{ id: "auto" }];
+      },
+    ],
+    [
+      "malformed controls",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.controls = [{ type: "slider", key: "temp", label: "Temperature" }];
+      },
+    ],
+    [
+      "malformed options",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.options = ["not-a-record"];
+      },
+    ],
+    [
+      "malformed runtimeInfo",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.runtimeInfo = { provider: "codex" };
+      },
+    ],
+    [
+      "unknown top-level snapshot field",
+      (snapshot: Record<string, unknown>) => {
+        snapshot.futureField = "incompatible";
+      },
+    ],
+  ])(
+    "self-heals %s via readDirectory without losing other entities or timelines",
+    async (_caseName, mutateSnapshot) => {
+      const { storage, agentKey } = await seedRichAgentWithEdit(mutateSnapshot);
+
+      const reader = createCache(storage);
+      const restored = await reader.readDirectory(SERVER_ID);
+
+      expect(restored.agents.size).toBe(0);
+      expect(restored.workspaces.size).toBe(1);
+      expect(restored.projects.size).toBe(1);
+      expect(restored.checkpoint).toEqual({
+        workspaces: fullCheckpoint.workspaces,
+        projects: fullCheckpoint.projects,
+      });
+      expect(storage.rows.has(agentKey)).toBe(false);
+      expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
+    },
+  );
+
+  it("self-heals malformed agent row via readAgent without losing other cursors or timelines", async () => {
+    const { storage, agentKey } = await seedRichAgentWithEdit((snapshot) => {
+      snapshot.runtimeInfo = { provider: "codex" };
+    });
+
+    const reader = createCache(storage);
+    expect(await reader.readAgent(SERVER_ID, "agent-1")).toBeUndefined();
+    expect(storage.rows.has(agentKey)).toBe(false);
+    expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(timeline());
+    expect((await reader.readDirectory(SERVER_ID)).checkpoint).toEqual({
+      workspaces: fullCheckpoint.workspaces,
+      projects: fullCheckpoint.projects,
+    });
   });
 });

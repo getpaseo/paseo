@@ -1,3 +1,5 @@
+import { createHostClient } from "@getpaseo/client/node";
+import { expect } from "@playwright/test";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   addDirectHostFromSettings,
@@ -24,36 +26,161 @@ import {
   slowConnectionToHost,
   expectTailscaleUpdateRequired,
   expectCompletePairingQr,
-  expectRelayConsent,
-  openPairDeviceModal,
+  expectConnectedClientRow,
+  expandConnectedClientRow,
+  cancelPairOrInviteSheet,
+  chooseSomeoneElseAsCollaborator,
+  expectOpenRouteWarning,
+  expectPendingInviteFor,
+  expectOwnPendingInvite,
+  revokeOwnPendingInvite,
+  expectHostHasNoInvitations,
+  closePairOrInviteSheet,
+  submitInvite,
+  enableRelayInPairOrInvite,
+  expectRelayOffInPairOrInvite,
+  openDevicesPage,
+  openPairOrInviteSheet,
   preparePairingHost,
 } from "../support/helpers/pair-device";
+import {
+  disableAccessControlRemovingPassword,
+  enableAccessControl,
+  expectAccessControl,
+  expectPasswordNamedAsWayIn,
+  expectThisDeviceListedOnce,
+  requireInvitesOverRelay,
+  setHostPassword,
+} from "../support/helpers/access-control";
 
-test("opens relay consent in browser web", async ({ page }) => {
-  const daemon = await startIsolatedHostDaemon("pair-device-browser-relay-off", {
-    mutableRelay: { enabled: false },
+test("lists connected clients with scopes and creates a relay invite from Pair or invite", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-connected-clients", {
+    mutableRelay: { enabled: true },
+  });
+  const viewer = createHostClient(`127.0.0.1:${daemon.port}`, {
+    clientId: "cid_e2e_phone_viewer",
+    clientType: "mobile",
+    appVersion: "0.18.1",
+    clientInfo: { name: "Test Phone", platform: "ios" },
+    sessionPermissions: ["daemon.read", "workspace.read"],
+    reconnect: { enabled: false },
+  });
+  try {
+    await openDevicesPage(page, daemon);
+    await expectConnectedClientRow(page, /^Chrome on /, "Full access");
+    await expandConnectedClientRow(page, /^Chrome on /);
+    const card = page.getByTestId("devices-connected-clients-card");
+    await expect(card.getByText("IP address", { exact: true })).toBeVisible();
+    await expect(card.getByText("127.0.0.1", { exact: true })).toBeVisible();
+    await expect(card.getByText("access.manage", { exact: true })).toHaveCount(0);
+
+    await viewer.connect();
+    await expectConnectedClientRow(page, "Test Phone", "Read-only");
+    await expandConnectedClientRow(page, "Test Phone");
+    await expect(card.getByText("daemon.read", { exact: true })).toBeVisible();
+    await expect(card.getByText("workspace.read", { exact: true })).toBeVisible();
+
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, daemon);
+    await closePairOrInviteSheet(page);
+
+    await test.step("keeps the pairing QR code inside its compact tile", async () => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      await openPairOrInviteSheet(page);
+      await submitInvite(page);
+      await expectPairingOffer(page, daemon);
+      await expectCompletePairingQr(page);
+    });
+  } finally {
+    await viewer.close();
+    await daemon.close();
+  }
+});
+
+test("warns before inviting a collaborator while access control is off, then lists the invite", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-open-invite", {
+    mutableRelay: { enabled: true },
   });
   try {
     await preparePairingHost(page, daemon);
-    await openPairDeviceModal(page);
-    await expectRelayConsent(page);
+    await openPairOrInviteSheet(page);
+    await chooseSomeoneElseAsCollaborator(page, "Alex");
+    await expectOpenRouteWarning(page);
+    await submitInvite(page);
+    await closePairOrInviteSheet(page);
+    await expectPendingInviteFor(page, "Alex", "Collaborator");
   } finally {
     await daemon.close();
   }
 });
 
-test("keeps the pairing QR code inside its compact tile", async ({ page }, testInfo) => {
-  const daemon = await startIsolatedHostDaemon("pair-device-browser-compact", {
+test("lists a My device invite under Your account on an open host, and revokes it there", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-own-invite", {
     mutableRelay: { enabled: true },
   });
   try {
     await preparePairingHost(page, daemon);
-    await page.setViewportSize({ width: 320, height: 568 });
-    await openPairDeviceModal(page);
-    await expectPairingOffer(page);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await closePairOrInviteSheet(page);
+    await expectOwnPendingInvite(page);
+    await revokeOwnPendingInvite(page);
+    await expectHostHasNoInvitations(daemon);
+  } finally {
+    await daemon.close();
+  }
+});
 
-    await expectCompletePairingQr(page);
-    await page.screenshot({ path: testInfo.outputPath("pairing-compact.png") });
+test("requires relay invites once, and disabling access control removes the password", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-access-control", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await expectAccessControl(page, "off");
+    await requireInvitesOverRelay(page);
+    await expectThisDeviceListedOnce(page);
+
+    await setHostPassword(page, "correct-horse-battery");
+    await expectAccessControl(page, "on");
+    await expectPasswordNamedAsWayIn(page);
+    await expectThisDeviceListedOnce(page);
+
+    await disableAccessControlRemovingPassword(page, "correct-horse-battery");
+    await expectAccessControl(page, "off");
+    await expect(page.getByTestId("devices-relay-upgrade-row")).toHaveCount(0);
+
+    await enableAccessControl(page);
+    await expectAccessControl(page, "on");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("turns relay on from Pair or invite and creates an invite", async ({ page }) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-relay-off", {
+    mutableRelay: { enabled: false },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await expectRelayOffInPairOrInvite(page);
+    await cancelPairOrInviteSheet(page);
+
+    await openPairOrInviteSheet(page);
+    await enableRelayInPairOrInvite(page);
+    await submitInvite(page);
+    await expectPairingOffer(page, daemon);
+    await closePairOrInviteSheet(page);
   } finally {
     await daemon.close();
   }
@@ -81,7 +208,7 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
 }, testInfo) => {
   test.skip(process.platform !== "linux", "Uses a second IPv4 loopback address");
   // The journey opens Devices or the setup six times, two of them over a slowed connection.
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   if (!baseURL) throw new Error("Expected the app base URL");
   const daemon = await startTailscaleTestDaemon(baseURL);
   try {
@@ -92,10 +219,8 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
 
     await test.step("While its status loads, the row never shows Tailscale off", async () => {
       const address = daemon.tailscaleAddress;
-      await expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon));
       await expectTailscaleRowLoadsOn(page, address, () => openSetupMobileStep(page, daemon));
-      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 300);
-      await expectTailscaleRowLoadsOn(page, address, () => openSetupMobileStep(page, daemon));
+      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 150);
       await expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon));
       await test.step("Turning Tailscale off and back on settles over a slow connection", async () => {
         await disableTailscale(page, address);

@@ -1,4 +1,6 @@
-import { resolve as resolvePath } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
 import { createContext, runInContext } from "node:vm";
 
 import { describe, expect, test, vi } from "vitest";
@@ -8,15 +10,24 @@ import type {
   BrowserAutomationDialogEvent,
   BrowserAutomationExecuteRequest,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
+import type { BrowserWorkspaceScope } from "../browser-webviews/registry.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
-import type { BrowserRegistry, TabContents, TabImage } from "./service.js";
+import type {
+  AutomationExecutionContext,
+  BrowserRegistry,
+  TabContents,
+  TabImage,
+} from "./service.js";
 import { executeAutomationCommand } from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
 const BROWSER_A = "11111111-1111-4111-8111-111111111111";
 const BROWSER_B = "22222222-2222-4222-8222-222222222222";
+const SERVER_A = "server-a";
+const SERVER_B = "server-b";
 const WORKSPACE_A = "workspace-a";
 const WORKSPACE_B = "workspace-b";
+const DEFAULT_CONTEXT: AutomationExecutionContext = { serverId: SERVER_A, uploadRoot: null };
 
 class FakeImage implements TabImage {
   public constructor(
@@ -316,37 +327,49 @@ class FakeTab implements TabContents {
 }
 
 class FakeRegistry implements BrowserRegistry {
-  private readonly tabs = new Map<string, { workspaceId: string; tab: FakeTab }>();
-  private readonly activeBrowserIdsByWorkspace = new Map<string, string>();
+  private readonly tabs = new Map<string, { scope: BrowserWorkspaceScope; tab: FakeTab }>();
+  private readonly activeBrowserIdsByScope = new Map<string, string>();
 
-  public register(browserId: string, workspaceId: string, tab: FakeTab): void {
-    this.tabs.set(browserId, { workspaceId, tab });
+  public register(
+    browserId: string,
+    workspaceId: string,
+    tab: FakeTab,
+    serverId: string = SERVER_A,
+  ): void {
+    this.tabs.set(browserId, { scope: { serverId, workspaceId }, tab });
   }
 
-  public setActiveBrowser(workspaceId: string, browserId: string): void {
-    this.activeBrowserIdsByWorkspace.set(workspaceId, browserId);
+  public setActiveBrowser(
+    workspaceId: string,
+    browserId: string,
+    serverId: string = SERVER_A,
+  ): void {
+    this.activeBrowserIdsByScope.set(this.scopeKey({ serverId, workspaceId }), browserId);
   }
 
-  public listRegisteredBrowserIds(): string[] {
-    return Array.from(this.tabs.keys());
-  }
-
-  public listRegisteredBrowserIdsForWorkspace(workspaceId: string): string[] {
+  public listRegisteredBrowserIdsForWorkspace(scope: BrowserWorkspaceScope): string[] {
     return Array.from(this.tabs.entries())
-      .filter((entry) => entry[1].workspaceId === workspaceId)
-      .map((entry) => entry[0]);
+      .filter(
+        ([, entry]) =>
+          entry.scope.serverId === scope.serverId && entry.scope.workspaceId === scope.workspaceId,
+      )
+      .map(([browserId]) => browserId);
   }
 
   public getTabContents(browserId: string): TabContents | null {
     return this.tabs.get(browserId)?.tab ?? null;
   }
 
-  public getBrowserWorkspaceId(browserId: string): string | null {
-    return this.tabs.get(browserId)?.workspaceId ?? null;
+  public getBrowserScope(browserId: string): BrowserWorkspaceScope | null {
+    return this.tabs.get(browserId)?.scope ?? null;
   }
 
-  public getWorkspaceActiveBrowserId(workspaceId: string): string | null {
-    return this.activeBrowserIdsByWorkspace.get(workspaceId) ?? null;
+  public getWorkspaceActiveBrowserId(scope: BrowserWorkspaceScope): string | null {
+    return this.activeBrowserIdsByScope.get(this.scopeKey(scope)) ?? null;
+  }
+
+  private scopeKey(scope: BrowserWorkspaceScope): string {
+    return JSON.stringify([scope.serverId, scope.workspaceId]);
   }
 }
 
@@ -356,17 +379,29 @@ class BrowserAutomationHarness {
   public readonly tab = new FakeTab(1, "https://a.test/form", "Fixture");
 
   public constructor() {
-    this.registry.register(BROWSER_A, WORKSPACE_A, this.tab);
-    this.registry.setActiveBrowser(WORKSPACE_A, BROWSER_A);
+    this.registry.register(BROWSER_A, WORKSPACE_A, this.tab, SERVER_A);
+    this.registry.setActiveBrowser(WORKSPACE_A, BROWSER_A, SERVER_A);
   }
 
   public async execute(
     command: BrowserAutomationCommand,
-    input: { requestId?: string; workspaceId?: string; cwd?: string } = {},
+    input: {
+      requestId?: string;
+      workspaceId?: string;
+      cwd?: string;
+      serverId?: string;
+      uploadRoot?: string | null;
+    } = {},
   ) {
-    return executeAutomationCommand(automationRequest(command, input), this.registry, {
-      snapshotEngine: this.snapshotEngine,
-    });
+    return executeAutomationCommand(
+      automationRequest(command, input),
+      this.registry,
+      {
+        serverId: input.serverId ?? SERVER_A,
+        uploadRoot: input.uploadRoot ?? null,
+      },
+      { snapshotEngine: this.snapshotEngine },
+    );
   }
 
   public async snapshot() {
@@ -559,38 +594,76 @@ function requireSnapshotRefs(result: Awaited<ReturnType<BrowserAutomationHarness
 }
 
 describe("executeAutomationCommand", () => {
-  test("list tabs without a workspace reports every live registered tab", () => {
+  test.each([
+    {
+      label: "list_tabs",
+      command: { command: "list_tabs", args: {} } as BrowserAutomationCommand,
+    },
+    {
+      label: "snapshot",
+      command: { command: "snapshot", args: { browserId: BROWSER_A } } as BrowserAutomationCommand,
+    },
+    {
+      label: "evaluate",
+      command: {
+        command: "evaluate",
+        args: { browserId: BROWSER_A, function: "() => document.title" },
+      } as BrowserAutomationCommand,
+    },
+    {
+      label: "click",
+      command: {
+        command: "click",
+        args: { browserId: BROWSER_A, ref: "@e1" },
+      } as BrowserAutomationCommand,
+    },
+    {
+      label: "upload",
+      command: {
+        command: "upload",
+        args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["a.txt"] },
+      } as BrowserAutomationCommand,
+    },
+  ])("$label fails closed with browser_denied when workspaceId is omitted", async ({ command }) => {
     const registry = new FakeRegistry();
-    registry.register(BROWSER_A, WORKSPACE_A, new FakeTab(1, "https://a.test", "A"));
-    registry.register(BROWSER_B, WORKSPACE_B, new FakeTab(2, "https://b.test", "B"));
+    registry.register(BROWSER_A, WORKSPACE_A, new FakeTab(1, "https://a.test", "A"), SERVER_A);
 
-    const result = executeAutomationCommand(
-      automationRequest(
-        { command: "list_tabs", args: {} },
-        { requestId: "req-list", workspaceId: "" },
-      ),
+    const result = await executeAutomationCommand(
+      automationRequest(command, { requestId: "req-missing-ws", workspaceId: "" }),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
-      requestId: "req-list",
+      requestId: "req-missing-ws",
+      ok: false,
+      error: {
+        code: "browser_denied",
+        message: expect.stringMatching(/workspace/i),
+        retryable: false,
+      },
+    });
+  });
+
+  test("isolates tabs across servers even when workspaceId matches", async () => {
+    const registry = new FakeRegistry();
+    registry.register(BROWSER_A, WORKSPACE_A, new FakeTab(1, "https://a.test", "A"), SERVER_A);
+    registry.register(BROWSER_B, WORKSPACE_A, new FakeTab(2, "https://b.test", "B"), SERVER_B);
+
+    const listed = await executeAutomationCommand(
+      automationRequest({ command: "list_tabs", args: {} }, { requestId: "req-list-b" }),
+      registry,
+      { serverId: SERVER_B, uploadRoot: null },
+    );
+    expect(listed).toEqual({
+      requestId: "req-list-b",
       ok: true,
       result: {
         command: "list_tabs",
         tabs: [
           {
-            browserId: BROWSER_A,
-            workspaceId: WORKSPACE_A,
-            url: "https://a.test",
-            title: "A",
-            isActive: false,
-            isLoading: false,
-            canGoBack: true,
-            canGoForward: false,
-          },
-          {
             browserId: BROWSER_B,
-            workspaceId: WORKSPACE_B,
+            workspaceId: WORKSPACE_A,
             url: "https://b.test",
             title: "B",
             isActive: false,
@@ -599,6 +672,24 @@ describe("executeAutomationCommand", () => {
             canGoForward: false,
           },
         ],
+      },
+    });
+
+    const crossHostSnapshot = await executeAutomationCommand(
+      automationRequest(
+        { command: "snapshot", args: { browserId: BROWSER_A } },
+        { requestId: "req-cross-host" },
+      ),
+      registry,
+      { serverId: SERVER_B, uploadRoot: null },
+    );
+    expect(crossHostSnapshot).toEqual({
+      requestId: "req-cross-host",
+      ok: false,
+      error: {
+        code: "browser_tab_not_found",
+        message: `No browser tab found for ID: ${BROWSER_A}`,
+        retryable: false,
       },
     });
   });
@@ -615,6 +706,7 @@ describe("executeAutomationCommand", () => {
     const result = executeAutomationCommand(
       automationRequest({ command: "list_tabs", args: {} }, { requestId: "req-live" }),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -642,6 +734,7 @@ describe("executeAutomationCommand", () => {
     const result = executeAutomationCommand(
       automationRequest({ command: "list_tabs", args: {} }, { requestId: "req-empty" }),
       new FakeRegistry(),
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -661,6 +754,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-snapshot" },
       ),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -686,6 +780,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-snapshot" },
       ),
       registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(result).toEqual({
@@ -1375,6 +1470,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-back" },
       ),
       browser.registry,
+      DEFAULT_CONTEXT,
     );
     const forward = await executeAutomationCommand(
       automationRequest(
@@ -1382,6 +1478,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-forward" },
       ),
       browser.registry,
+      DEFAULT_CONTEXT,
     );
     const reload = await executeAutomationCommand(
       automationRequest(
@@ -1389,6 +1486,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-reload" },
       ),
       browser.registry,
+      DEFAULT_CONTEXT,
     );
 
     expect(back).toEqual({
@@ -1966,6 +2064,7 @@ describe("executeAutomationCommand", () => {
         args: { browserId: BROWSER_A },
       }),
       registry,
+      DEFAULT_CONTEXT,
     );
     await firstTab.waitForCaptureStart(1);
 
@@ -1978,6 +2077,7 @@ describe("executeAutomationCommand", () => {
         { requestId: "req-screenshot-2" },
       ),
       registry,
+      DEFAULT_CONTEXT,
     );
     await Promise.resolve();
 
@@ -2164,134 +2264,171 @@ describe("executeAutomationCommand", () => {
     ]);
   });
 
-  test("upload resolves workspace files before setting them on the file input", async () => {
-    const browser = new BrowserAutomationHarness();
-    browser.tab.snapshotNodes = [
-      {
-        role: "textbox",
-        tagName: "input",
-        name: "Upload",
-        ref: "@e1",
-      },
-    ];
-    const workspaceRoot = resolvePath("/workspace/project");
+  test("upload resolves regular workspace files inside uploadRoot, including subdirectory cwd", async () => {
+    const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-upload-test-"));
+    try {
+      const workspaceRoot = joinPath(tempRoot, "workspace");
+      const subDir = joinPath(workspaceRoot, "packages", "web");
+      mkdirSync(joinPath(subDir, "uploads"), { recursive: true });
+      const filePath = joinPath(subDir, "uploads", "a.txt");
+      writeFileSync(filePath, "hello");
+      const canonicalFilePath = realpathSync(filePath);
 
-    await browser.snapshot();
-    const result = await browser.execute(
-      {
-        command: "upload",
-        args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["uploads/a.txt"] },
-      },
-      { cwd: workspaceRoot },
-    );
-
-    expect(result).toEqual({
-      requestId: "req-upload",
-      ok: true,
-      result: {
-        command: "upload",
-        browserId: BROWSER_A,
-        ref: "@e1",
-        filePaths: [resolvePath(workspaceRoot, "uploads/a.txt")],
-      },
-    });
-    expect(browser.tab.debugCommands).toEqual([
-      {
-        command: "Runtime.evaluate",
-        params: {
-          expression: expect.stringContaining('"@e1"'),
-          objectGroup: "paseo-browser-automation",
-          returnByValue: false,
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = [
+        {
+          role: "textbox",
+          tagName: "input",
+          name: "Upload",
+          ref: "@e1",
         },
-      },
-      { command: "DOM.describeNode", params: { objectId: "object-1" } },
-      {
-        command: "DOM.setFileInputFiles",
-        params: { backendNodeId: 2, files: [resolvePath(workspaceRoot, "uploads/a.txt")] },
-      },
-    ]);
+      ];
+
+      await browser.snapshot();
+      const result = await browser.execute(
+        {
+          command: "upload",
+          args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["uploads/a.txt"] },
+        },
+        { cwd: subDir, uploadRoot: workspaceRoot },
+      );
+
+      expect(result).toEqual({
+        requestId: "req-upload",
+        ok: true,
+        result: {
+          command: "upload",
+          browserId: BROWSER_A,
+          ref: "@e1",
+          filePaths: [canonicalFilePath],
+        },
+      });
+      expect(browser.tab.debugCommands).toEqual([
+        {
+          command: "Runtime.evaluate",
+          params: {
+            expression: expect.stringContaining('"@e1"'),
+            objectGroup: "paseo-browser-automation",
+            returnByValue: false,
+          },
+        },
+        { command: "DOM.describeNode", params: { objectId: "object-1" } },
+        {
+          command: "DOM.setFileInputFiles",
+          params: { backendNodeId: 2, files: [canonicalFilePath] },
+        },
+      ]);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
-  test("upload denies paths outside the agent workspace", async () => {
-    const browser = new BrowserAutomationHarness();
-    browser.tab.snapshotNodes = [
-      {
-        role: "textbox",
-        tagName: "input",
-        name: "Upload",
-        ref: "@e1",
-      },
-    ];
-    const workspaceRoot = resolvePath("/workspace/project");
+  test("upload rejects symlinks escaping uploadRoot, outside cwd, directories, and missing files", async () => {
+    const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-upload-containment-"));
+    try {
+      const workspaceRoot = joinPath(tempRoot, "workspace");
+      const outsideDir = joinPath(tempRoot, "outside");
+      mkdirSync(joinPath(workspaceRoot, "subdir"), { recursive: true });
+      mkdirSync(outsideDir, { recursive: true });
+      const outsideFile = joinPath(outsideDir, "outside.txt");
+      writeFileSync(outsideFile, "outside-content");
+      const escapeLink = joinPath(workspaceRoot, "escape-link.txt");
+      symlinkSync(outsideFile, escapeLink);
 
-    await browser.snapshot();
-    const result = await browser.execute(
-      {
-        command: "upload",
-        args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["../secret.txt"] },
-      },
-      { cwd: workspaceRoot },
-    );
-
-    expect(result).toEqual({
-      requestId: "req-upload",
-      ok: false,
-      error: {
-        code: "browser_unsupported",
-        message: "browser_upload only accepts files inside the agent workspace.",
-        retryable: false,
-      },
-    });
-    expect(browser.tab.debugCommands).toEqual([
-      {
-        command: "Runtime.evaluate",
-        params: {
-          expression: expect.stringContaining('"@e1"'),
-          objectGroup: "paseo-browser-automation",
-          returnByValue: false,
+      const cases: Array<{ label: string; cwd?: string; filePaths: string[] }> = [
+        {
+          label: "symlink pointing outside uploadRoot",
+          cwd: workspaceRoot,
+          filePaths: ["escape-link.txt"],
         },
-      },
-      { command: "DOM.describeNode", params: { objectId: "object-1" } },
-    ]);
+        {
+          label: "relative traversal outside uploadRoot",
+          cwd: workspaceRoot,
+          filePaths: ["../outside/outside.txt"],
+        },
+        { label: "cwd outside uploadRoot", cwd: outsideDir, filePaths: ["outside.txt"] },
+        { label: "directory path", cwd: workspaceRoot, filePaths: ["subdir"] },
+        { label: "missing file", cwd: workspaceRoot, filePaths: ["does-not-exist.txt"] },
+      ];
+
+      for (const testCase of cases) {
+        const browser = new BrowserAutomationHarness();
+        browser.tab.snapshotNodes = [
+          {
+            role: "textbox",
+            tagName: "input",
+            name: "Upload",
+            ref: "@e1",
+          },
+        ];
+
+        await browser.snapshot();
+        const result = await browser.execute(
+          {
+            command: "upload",
+            args: { browserId: BROWSER_A, ref: "@e1", filePaths: testCase.filePaths },
+          },
+          { cwd: testCase.cwd, uploadRoot: workspaceRoot },
+        );
+
+        expect(result, testCase.label).toEqual({
+          requestId: "req-upload",
+          ok: false,
+          error: {
+            code: "browser_unsupported",
+            message: "browser_upload only accepts files inside the agent workspace.",
+            retryable: false,
+          },
+        });
+        expect(
+          browser.tab.debugCommands.some((entry) => entry.command === "DOM.setFileInputFiles"),
+          testCase.label,
+        ).toBe(false);
+      }
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
-  test("upload reports missing cwd before setting files on the file input", async () => {
-    const browser = new BrowserAutomationHarness();
-    browser.tab.snapshotNodes = [
-      {
-        role: "textbox",
-        tagName: "input",
-        name: "Upload",
-        ref: "@e1",
-      },
-    ];
-
-    await browser.snapshot();
-    const result = await browser.execute({
-      command: "upload",
-      args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["uploads/a.txt"] },
-    });
-
-    expect(result).toEqual({
-      requestId: "req-upload",
-      ok: false,
-      error: {
-        code: "browser_unsupported",
-        message: "browser_upload requires request cwd",
-        retryable: false,
-      },
-    });
-    expect(browser.tab.debugCommands).toEqual([
-      {
-        command: "Runtime.evaluate",
-        params: {
-          expression: expect.stringContaining('"@e1"'),
-          objectGroup: "paseo-browser-automation",
-          returnByValue: false,
+  test("upload fails closed when uploadRoot is null without calling DOM.setFileInputFiles", async () => {
+    const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-upload-null-root-"));
+    try {
+      const localFile = joinPath(tempRoot, "local.txt");
+      writeFileSync(localFile, "local");
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = [
+        {
+          role: "textbox",
+          tagName: "input",
+          name: "Upload",
+          ref: "@e1",
         },
-      },
-      { command: "DOM.describeNode", params: { objectId: "object-1" } },
-    ]);
+      ];
+
+      await browser.snapshot();
+      const result = await browser.execute(
+        {
+          command: "upload",
+          args: { browserId: BROWSER_A, ref: "@e1", filePaths: [localFile] },
+        },
+        { cwd: tempRoot, uploadRoot: null },
+      );
+
+      expect(result).toEqual({
+        requestId: "req-upload",
+        ok: false,
+        error: {
+          code: "browser_unsupported",
+          message: expect.stringMatching(/local/i),
+          retryable: false,
+        },
+      });
+      expect(
+        browser.tab.debugCommands.some((entry) => entry.command === "DOM.setFileInputFiles"),
+      ).toBe(false);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
   test("click and drag bracket CDP pointer presses with focus guard and release on failure", async () => {

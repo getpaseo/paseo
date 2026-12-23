@@ -315,10 +315,9 @@ describe("browser automation IPC adapter", () => {
         ["next", adaptWebContents(next)],
       ]);
       const registry: BrowserRegistry = {
-        listRegisteredBrowserIds: () => [...tabs.keys()],
         listRegisteredBrowserIdsForWorkspace: () => [...tabs.keys()],
         getTabContents: (id) => tabs.get(id) ?? null,
-        getBrowserWorkspaceId: () => null,
+        getBrowserScope: () => ({ serverId: "server-a", workspaceId: "workspace-a" }),
         getWorkspaceActiveBrowserId: () => null,
       };
       const capture = (browserId: string) =>
@@ -326,9 +325,11 @@ describe("browser automation IPC adapter", () => {
           {
             type: "browser.automation.execute.request",
             requestId: browserId,
+            workspaceId: "workspace-a",
             command: { command: "screenshot", args: { browserId, fullPage: false } },
           },
           registry,
+          { serverId: "server-a", uploadRoot: null },
         );
       let closedResult: unknown;
       const closedCapture = Promise.resolve(capture("closing")).then((result) => {

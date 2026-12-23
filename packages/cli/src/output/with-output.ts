@@ -42,7 +42,7 @@ function normalizeFormat(raw: unknown): OutputOptions["format"] {
 }
 
 /** Extract output options from command options */
-function extractOutputOptions(options: CommandOptions): OutputOptions {
+export function extractOutputOptions(options: Partial<CommandOptions>): OutputOptions {
   const hasStructuredOutputSchema =
     typeof options.outputSchema === "string" && options.outputSchema.trim().length > 0;
 
@@ -61,6 +61,11 @@ function extractOutputOptions(options: CommandOptions): OutputOptions {
     noHeaders: options.headers === false, // Commander uses --no-headers -> headers: false
     noColor: options.color === false, // Commander uses --no-color -> color: false
   };
+}
+
+export function isHumanOutput(options: Partial<CommandOptions>): boolean {
+  const { format, quiet } = extractOutputOptions(options);
+  return format === "table" && !quiet;
 }
 
 /**

@@ -7,9 +7,29 @@ code-to-body size ratio at every heading level; fenced code keeps the code-size
 token. Bold and links preserve the resulting size. Check the glyphs, not the background height: native backgrounds use
 line metrics.
 
-Use a development client rebuilt from this checkout. Follow the temporary entry
-point and Metro workflow in [status-ring](../status-ring/README.md), importing
-`MarkdownFormattingRegression` from `./e2e/mobile/markdown-formatting/native`.
+Use a development client rebuilt from this checkout. In a disposable checkout,
+temporarily replace `packages/app/index.ts` with:
+
+```tsx
+import "./src/polyfills/install-early";
+import "./src/styles/unistyles";
+import { registerRootComponent } from "expo";
+import MarkdownFormattingRegression from "./e2e/mobile/markdown-formatting/native";
+registerRootComponent(MarkdownFormattingRegression);
+```
+
+Start Metro in `packages/app`:
+
+```sh
+APP_VARIANT=development npx expo start --localhost --port 8096
+```
+
+With one Android emulator running, open that bundle:
+
+```sh
+agent-device open sh.paseo.debug 'exp+voice-mobile://expo-development-client/?url=http%3A%2F%2F10.0.2.2%3A8096' --platform android --session <session> --metro-port 8096
+```
+
 Open the same Metro URL in a browser to compare web. Restore `index.ts` afterward.
 
 With this fixture open in an Android Agent Device session, run:

@@ -1,10 +1,10 @@
 import { test } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { openAgentChat } from "../support/helpers/mock-agent";
 import {
   expectTimelinePresentationUnchanged,
   expectTimelinePromptNotMounted,
   expectTimelinePromptVisible,
-  openAgentTimeline,
   rememberTimelinePresentation,
   scrollTimelinePromptIntoView,
   scrollTimelineUntilOlderHistoryIsReachable,
@@ -14,6 +14,7 @@ import {
   answerFreshnessCheck,
   commitTimelineTurnsWhileDisconnected,
   disconnectViewedTimeline,
+  expectCleanLoadingSurfaces,
   expectEmptyChatSynced,
   expectPromptAndWholeReply,
   expectResumeAnsweredWithoutFetch,
@@ -26,11 +27,14 @@ import {
   restoreViewedTimelineWithHeldResponse,
   restoreViewedTimelineWithLiveRowsFirst,
   reopenWithFreshnessCheckUnanswered,
+  reopenWithTimelineTailUnanswered,
   seedStreamingReplyAgent,
   sendPromptWhileDisconnected,
   stopStreamingReply,
+  waitForDisplayOnlyTimelineCache,
   waitForResumeAnswer,
   reopenAppWatchingForUpdatingToast,
+  watchColdAndReloadLoadingSurfaces,
   watchForUpdatingToast,
 } from "../support/helpers/timeline-resume";
 
@@ -40,7 +44,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const requests = rememberTimelineRequestCounts(gate);
       await disconnectViewedTimeline(page, gate);
@@ -64,7 +68,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 30 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await scrollTimelinePromptIntoView(page, agent.initialTailAnchorPrompt);
       const presentation = await rememberTimelinePresentation(page, agent.initialTailAnchorPrompt);
@@ -116,7 +120,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const requests = rememberTimelineRequestCounts(gate);
 
@@ -137,7 +141,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const presentation = await rememberTimelinePresentation(page, agent.newestPrompt);
 
@@ -161,7 +165,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedStreamingReplyAgent();
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectEmptyChatSynced(page, gate);
       await disconnectViewedTimeline(page, gate);
       await sendPromptWhileDisconnected(agent);
@@ -171,6 +175,38 @@ test.describe("Agent timeline resume", () => {
 
       await page.reload();
       await expectPromptAndWholeReply(page, agent, reply);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("cold opens and display-only cache reloads keep loading steady and reserve Updating messages for slow replies", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedLongMockAgentTimeline({ turns: 30 });
+    try {
+      await watchColdAndReloadLoadingSurfaces(page);
+
+      await test.step("cold open fetches one tail without showing a premature toast", async () => {
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await openAgentChat(page, agent);
+        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
+
+      await test.step("display-only cached reload shows Updating messages until the overdue tail arrives", async () => {
+        await scrollTimelineUntilOlderHistoryIsReachable(page, agent.firstOlderPagePrompt);
+        await waitForDisplayOnlyTimelineCache(page, agent);
+
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });
+        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        gate.releaseHeldTimelineResponses();
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
     } finally {
       gate.restore();
       await agent.cleanup();

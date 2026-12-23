@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { getAgentStreamEventTurnId, type AgentStreamEvent } from "./agent-sdk-types.js";
+import {
+  getAgentStreamEventTurnId,
+  type AgentStreamEvent,
+  type TimelineDelivery,
+} from "./agent-sdk-types.js";
 
 export interface ForegroundTurnWaiter {
   turnId: string;
@@ -15,10 +19,20 @@ type ForegroundRunStart =
   | { status: "started"; turnId: string }
   | { status: "failed"; error: string; stale?: true };
 
+export interface SessionEvent {
+  event: AgentStreamEvent;
+  delivery?: TimelineDelivery;
+}
+
 export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
-  stagedEvents: AgentStreamEvent[];
+  notificationOnly: boolean;
+  /** Source agent IDs when every prompt admitted to this run is an `agent-notification`; null otherwise. */
+  notificationOnlySources: Set<string> | null;
+  /** A rewind holds the run as a lock and never starts a turn, so it stages events it never replays. */
+  holdsRewind: boolean;
+  stagedEvents: SessionEvent[];
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
@@ -44,13 +58,123 @@ export interface ForegroundRunAgentState {
   finalizedForegroundTurnIds: Set<string>;
 }
 
+const MAX_RETAINED_NOTIFICATION_TURN_IDS = 50;
+const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
+
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
+  private readonly notificationOnlyTurnSources = new Map<string, Map<string, Set<string>>>();
 
-  createPendingRun(agentId: string): PendingForegroundRun {
-    const pendingRun = createPendingForegroundRun();
+  createPendingRun(
+    agentId: string,
+    options?: {
+      notificationOnly?: boolean;
+      notificationOnlySources?: Iterable<string> | null;
+      holdsRewind?: boolean;
+    },
+  ): PendingForegroundRun {
+    let sources: Set<string> | null = null;
+    if (options?.notificationOnlySources != null) {
+      sources = new Set(options.notificationOnlySources);
+    } else if (options?.notificationOnly) {
+      sources = new Set<string>();
+    }
+    const pendingRun = createPendingForegroundRun({
+      notificationOnly: sources !== null,
+      notificationOnlySources: sources,
+      holdsRewind: options?.holdsRewind ?? false,
+    });
     this.runs.set(agentId, pendingRun);
     return pendingRun;
+  }
+
+  markHasRealWork(agentId: string): void {
+    const run = this.runs.get(agentId);
+    if (run?.kind === "foreground") {
+      run.notificationOnly = false;
+      run.notificationOnlySources = null;
+    }
+  }
+
+  noteSteeredNotificationSources(agentId: string, sources: Iterable<string> | null): void {
+    if (sources === null) {
+      this.markHasRealWork(agentId);
+      return;
+    }
+    const run = this.runs.get(agentId);
+    if (run?.kind === "foreground" && run.notificationOnlySources !== null) {
+      for (const sourceId of sources) run.notificationOnlySources.add(sourceId);
+    }
+  }
+
+  isNotificationOnlyRun(agentId: string): boolean {
+    const run = this.runs.get(agentId);
+    return run?.kind === "foreground" && run.notificationOnly;
+  }
+
+  /** True when the active run was triggered solely by notifications from agents in `excludedSourceIds`. */
+  isRunTriggeredOnlyByNotificationFrom(
+    agentId: string,
+    excludedSourceIds: ReadonlySet<string>,
+  ): boolean {
+    const run = this.runs.get(agentId);
+    if (
+      run?.kind !== "foreground" ||
+      !run.notificationOnlySources ||
+      run.notificationOnlySources.size === 0
+    ) {
+      return false;
+    }
+    for (const sourceId of run.notificationOnlySources) {
+      if (!excludedSourceIds.has(sourceId)) return false;
+    }
+    return true;
+  }
+
+  wasTurnNotificationOnly(agentId: string, turnId: string): boolean {
+    return this.notificationOnlyTurnSources.get(agentId)?.has(turnId) ?? false;
+  }
+
+  /** True when `turnId` was triggered solely by agent-notifications from `subscriberAgentId`. */
+  wasTurnTriggeredOnlyByNotificationFrom(
+    agentId: string,
+    turnId: string,
+    subscriberAgentId: string,
+  ): boolean {
+    const sources = this.notificationOnlyTurnSources.get(agentId)?.get(turnId);
+    return sources !== undefined && sources.size === 1 && sources.has(subscriberAgentId);
+  }
+
+  discardAgentHistory(agentId: string): void {
+    this.notificationOnlyTurnSources.delete(agentId);
+  }
+
+  private rememberNotificationOnlyTurn(
+    agentId: string,
+    turnId: string,
+    sources: Set<string>,
+  ): void {
+    let turns = this.notificationOnlyTurnSources.get(agentId);
+    if (turns) {
+      // Refresh LRU position while updating this agent's entry.
+      this.notificationOnlyTurnSources.delete(agentId);
+    } else {
+      turns = new Map();
+    }
+    this.notificationOnlyTurnSources.set(agentId, turns);
+    turns.set(turnId, new Set(sources));
+    if (turns.size > MAX_RETAINED_NOTIFICATION_TURN_IDS) {
+      const oldestTurn = turns.keys().next().value;
+      if (oldestTurn) {
+        turns.delete(oldestTurn);
+      }
+    }
+    if (this.notificationOnlyTurnSources.size > MAX_RETAINED_NOTIFICATION_AGENTS) {
+      const oldestAgent = this.notificationOnlyTurnSources.keys().next().value;
+      if (oldestAgent) {
+        this.notificationOnlyTurnSources.delete(oldestAgent);
+      }
+    }
   }
 
   getPendingRun(agentId: string): PendingForegroundRun | null {
@@ -74,7 +198,7 @@ export class AgentRunState {
    */
   async waitForForegroundStart(agentId: string): Promise<void> {
     const run = this.getPendingRun(agentId);
-    if (run?.start.status !== "pending") {
+    if (!run || run.start.status === "started") {
       return;
     }
     await Promise.race([run.turnStartedPromise, run.settledPromise]);
@@ -115,7 +239,11 @@ export class AgentRunState {
     return run;
   }
 
-  settleTerminalRun(agentId: string, turnId: string | undefined): void {
+  settleTerminalRun(
+    agentId: string,
+    turnId: string | undefined,
+    recordedTurnId: string | undefined = turnId,
+  ): void {
     const run = this.runs.get(agentId);
     if (!run) {
       return;
@@ -135,6 +263,15 @@ export class AgentRunState {
       return;
     }
 
+    const rememberedTurnId = turnId ?? recordedTurnId;
+    if (run.kind === "foreground" && run.notificationOnly && rememberedTurnId) {
+      this.rememberNotificationOnlyTurn(
+        agentId,
+        rememberedTurnId,
+        run.notificationOnlySources ?? new Set(),
+      );
+    }
+
     this.clearRun(agentId, run);
   }
 
@@ -142,6 +279,11 @@ export class AgentRunState {
     const run = this.runs.get(agentId);
     if (run?.kind !== "foreground" || run.token !== token) {
       return;
+    }
+
+    const turnId = run.start.status === "started" ? run.start.turnId : undefined;
+    if (run.notificationOnly && turnId) {
+      this.rememberNotificationOnlyTurn(agentId, turnId, run.notificationOnlySources ?? new Set());
     }
 
     this.clearRun(agentId, run);
@@ -302,7 +444,15 @@ export class ForegroundTurnStream {
   }
 }
 
-function createPendingForegroundRun(): PendingForegroundRun {
+function createPendingForegroundRun({
+  notificationOnly,
+  notificationOnlySources,
+  holdsRewind,
+}: {
+  notificationOnly: boolean;
+  notificationOnlySources: Set<string> | null;
+  holdsRewind: boolean;
+}): PendingForegroundRun {
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -310,6 +460,9 @@ function createPendingForegroundRun(): PendingForegroundRun {
   return {
     ...createTrackedRunState(),
     kind: "foreground",
+    notificationOnly,
+    notificationOnlySources,
+    holdsRewind,
     start: { status: "pending" },
     turnStartedPromise,
     resolveTurnStarted,
@@ -354,11 +507,14 @@ export class ForegroundPromptStart {
   private resolveStarted!: () => void;
   private rejectStarted!: (error: Error) => void;
   private run: PendingForegroundRun | null = null;
+  private promptPublished: Promise<void> | null = null;
+  private settling = false;
   private done = false;
 
   constructor(
     private readonly agentId: string,
     readonly admit?: () => boolean,
+    readonly switchReservationToken?: string,
   ) {
     this.started = new Promise<void>((resolve, reject) => {
       this.resolveStarted = resolve;
@@ -371,9 +527,16 @@ export class ForegroundPromptStart {
   /** A run was created for this prompt. */
   bind(run: PendingForegroundRun): void {
     this.run = run;
+    this.promptPublished = null;
+    this.settling = false;
     void Promise.race([run.turnStartedPromise, run.settledPromise]).then(() =>
       this.settle(run, { ended: false }),
     );
+  }
+
+  /** Hold `started` until canonical prompt and turn-start broadcast finish. */
+  holdStartUntil(ready: Promise<void>): void {
+    this.promptPublished = ready;
   }
 
   /** The prompt's dispatch is over; no further run will be created for it. */
@@ -382,8 +545,23 @@ export class ForegroundPromptStart {
   }
 
   private settle(run: PendingForegroundRun | null, { ended }: { ended: boolean }): void {
-    if (this.done || run !== this.run) return;
+    if (this.done || this.settling || run !== this.run) return;
     if (run?.start.status === "started") {
+      const ready = this.promptPublished;
+      if (ready) {
+        this.promptPublished = null;
+        this.settling = true;
+        void ready
+          .catch(() => undefined)
+          .then(() => {
+            if (this.done || run !== this.run) return undefined;
+            this.settling = false;
+            this.done = true;
+            this.resolveStarted();
+            return undefined;
+          });
+        return;
+      }
       this.done = true;
       this.resolveStarted();
       return;

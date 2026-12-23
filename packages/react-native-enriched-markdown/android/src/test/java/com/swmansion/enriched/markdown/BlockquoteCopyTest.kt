@@ -24,6 +24,7 @@ import com.swmansion.enriched.markdown.test.TestAstFactory.paragraph
 import com.swmansion.enriched.markdown.test.TestAstFactory.taskListItem
 import com.swmansion.enriched.markdown.test.TestAstFactory.text
 import com.swmansion.enriched.markdown.test.TestAstFactory.unorderedList
+import com.swmansion.enriched.markdown.utils.common.serialization.MarkdownASTSerializer
 import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -198,6 +199,20 @@ class BlockquoteCopyTest {
     nested.copyButton().performClick()
 
     assertEquals("Inner", clipboardText())
+  }
+
+  @Test fun copyButtonKeepsAQuotedTableCellLineBreakInItsRow() {
+    val table =
+      node(
+        NodeType.Table,
+        node(NodeType.TableHead, node(NodeType.TableRow, node(NodeType.TableHeaderCell, text("Case")))),
+        node(
+          NodeType.TableBody,
+          node(NodeType.TableRow, node(NodeType.TableCell, text("first"), node(NodeType.LineBreak), text("second"))),
+        ),
+      )
+
+    assertEquals("| Case |\n| --- |\n| first<br>second |", MarkdownASTSerializer.serializeBlockquoteBody(quote(table)))
   }
 
   @Test fun admonitionHasNoCopyButton() {

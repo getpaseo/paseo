@@ -13,10 +13,16 @@ import { allAgentHistoryQueryKey } from "@/hooks/agent-history-query-key";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
 import {
+  ARCHIVE_PENDING_INDICATOR_DELAY_MS,
   archiveWorkspaceOptimistically,
   archiveWorkspacesOptimistically,
   beginOptimisticWorkspaceArchive,
+  isWorkspaceArchiveAttemptPending,
+  isWorkspaceArchiveIndicatorVisible,
+  runWorkspaceArchiveAttempt,
+  subscribeWorkspaceArchiveAttempts,
   undoWorkspaceArchiveOptimistically,
+  WorkspaceArchiveBlockedError,
   type WorkspaceArchiveTarget,
 } from "@/workspace/workspace-archive";
 
@@ -111,6 +117,149 @@ afterEach(() => {
   useSessionStore.setState((state) => ({ ...state, sessions: {} }));
 });
 
+describe("runWorkspaceArchiveAttempt", () => {
+  it("shows the archive as pending while it waits for the host's answer", async () => {
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+    const hostAnswer = deferred<{ force: boolean } | null>();
+    const archiveRequests: Array<{ force: boolean } | undefined> = [];
+
+    const attempt = runWorkspaceArchiveAttempt({
+      workspace: target(),
+      confirm: () => hostAnswer.promise,
+      archive: async (options) => {
+        archiveRequests.push(options);
+      },
+    });
+
+    expect(isWorkspaceArchiveAttemptPending(target())).toBe(true);
+    expect(archiveRequests).toEqual([]);
+
+    hostAnswer.resolve({ force: true });
+    await attempt;
+
+    expect(archiveRequests).toEqual([{ force: true }]);
+    expect(isWorkspaceArchiveAttemptPending(target())).toBe(false);
+  });
+
+  it("stops showing the archive as pending when you cancel the warning", async () => {
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+    const archiveRequests: Array<{ force: boolean } | undefined> = [];
+
+    await runWorkspaceArchiveAttempt({
+      workspace: target(),
+      confirm: async () => null,
+      archive: async (options) => {
+        archiveRequests.push(options);
+      },
+    });
+
+    expect(archiveRequests).toEqual([]);
+    expect(isWorkspaceArchiveAttemptPending(target())).toBe(false);
+  });
+
+  it("tells subscribers when the pending state starts and ends", async () => {
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+    const hostAnswer = deferred<{ force: boolean } | null>();
+    const seen: boolean[] = [];
+    const unsubscribe = subscribeWorkspaceArchiveAttempts(() => {
+      seen.push(isWorkspaceArchiveAttemptPending(target()));
+    });
+
+    const attempt = runWorkspaceArchiveAttempt({
+      workspace: target(),
+      confirm: () => hostAnswer.promise,
+      archive: async () => {},
+    });
+    hostAnswer.resolve({ force: true });
+    await attempt;
+    unsubscribe();
+
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("keeps other workspaces idle while one archive is pending", async () => {
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+    const hostAnswer = deferred<{ force: boolean } | null>();
+
+    const attempt = runWorkspaceArchiveAttempt({
+      workspace: target(),
+      confirm: () => hostAnswer.promise,
+      archive: async () => {},
+    });
+
+    expect(isWorkspaceArchiveAttemptPending(target({ workspaceId: "workspace-2" }))).toBe(false);
+    expect(isWorkspaceArchiveAttemptPending(target({ serverId: SECOND_SERVER_ID }))).toBe(false);
+
+    hostAnswer.resolve(null);
+    await attempt;
+  });
+
+  it("delays the visual indicator so fast checks finish without flashing", async () => {
+    vi.useFakeTimers();
+    try {
+      getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+      const hostAnswer = deferred<{ force: boolean } | null>();
+
+      const attempt = runWorkspaceArchiveAttempt({
+        workspace: target(),
+        confirm: () => hostAnswer.promise,
+        archive: async () => {},
+      });
+
+      expect(isWorkspaceArchiveAttemptPending(target())).toBe(true);
+      expect(isWorkspaceArchiveIndicatorVisible(target())).toBe(false);
+
+      vi.advanceTimersByTime(ARCHIVE_PENDING_INDICATOR_DELAY_MS - 1);
+      expect(isWorkspaceArchiveIndicatorVisible(target())).toBe(false);
+
+      hostAnswer.resolve({ force: false });
+      await attempt;
+
+      vi.advanceTimersByTime(ARCHIVE_PENDING_INDICATOR_DELAY_MS);
+      expect(isWorkspaceArchiveIndicatorVisible(target())).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the visual indicator after the delay and clears it when the warning dialog opens", async () => {
+    vi.useFakeTimers();
+    try {
+      getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace()]);
+      const hostAnswer = deferred<void>();
+      const dialogAnswer = deferred<{ force: boolean } | null>();
+
+      const attempt = runWorkspaceArchiveAttempt({
+        workspace: target(),
+        confirm: async ({ onAwaitingConfirmation }) => {
+          await hostAnswer.promise;
+          onAwaitingConfirmation();
+          return dialogAnswer.promise;
+        },
+        archive: async () => {},
+      });
+
+      expect(isWorkspaceArchiveIndicatorVisible(target())).toBe(false);
+
+      vi.advanceTimersByTime(ARCHIVE_PENDING_INDICATOR_DELAY_MS);
+      expect(isWorkspaceArchiveIndicatorVisible(target())).toBe(true);
+      expect(isWorkspaceArchiveAttemptPending(target())).toBe(true);
+
+      hostAnswer.resolve();
+      await Promise.resolve();
+      expect(isWorkspaceArchiveIndicatorVisible(target())).toBe(false);
+      expect(isWorkspaceArchiveAttemptPending(target())).toBe(true);
+
+      dialogAnswer.resolve(null);
+      await attempt;
+      expect(isWorkspaceArchiveIndicatorVisible(target())).toBe(false);
+      expect(isWorkspaceArchiveAttemptPending(target())).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("archiveWorkspaceOptimistically", () => {
   it("hides the workspace and marks the archive pending while the daemon call runs", async () => {
     const archived = workspace();
@@ -169,6 +318,45 @@ describe("archiveWorkspaceOptimistically", () => {
         workspaceId: archived.id,
       }),
     ).toBe(false);
+  });
+  it("puts the row back and hands over the host's warnings when the host blocks the archive", async () => {
+    const archived = workspace();
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [archived]);
+    const warnings = [
+      {
+        code: "worktree.uncommitted_changes",
+        params: { files: 1, additions: 2, deletions: 0 },
+        message: "1 file has uncommitted changes that will be deleted.",
+      },
+    ];
+    const client = createClient(
+      vi.fn(async () => ({
+        ...archivePayload({ workspaceId: archived.id, error: warnings[0]!.message }),
+        warnings,
+      })),
+    );
+
+    const archive = archiveWorkspaceOptimistically({ client, workspace: target() });
+
+    await expect(archive).rejects.toBeInstanceOf(WorkspaceArchiveBlockedError);
+    await expect(archive).rejects.toMatchObject({ warnings });
+    expect(storedWorkspace(archived.id)).toEqual(archived);
+    expect(isWorkspaceArchivePending(target())).toBe(false);
+  });
+
+  it("reports the directory the host archived but could not remove", async () => {
+    const client = createClient(
+      vi.fn(async () => ({
+        ...archivePayload({ workspaceId: "workspace-1" }),
+        archivedAt: "2026-12-15T00:00:00.000Z",
+        directoryLeftBehind: { path: "/repo/project/workspace-1", reason: "EBUSY" },
+      })),
+    );
+
+    await expect(archiveWorkspaceOptimistically({ client, workspace: target() })).resolves.toEqual({
+      status: "archived",
+      directoryLeftBehind: { path: "/repo/project/workspace-1", reason: "EBUSY" },
+    });
   });
 });
 
@@ -265,7 +453,7 @@ describe("undoWorkspaceArchiveOptimistically", () => {
 
     // The host answers the canceled archive before the undo.
     archiveResponse.resolve(archivePayload({ workspaceId: archived.id, canceled: true }));
-    await expect(archive.done).resolves.toBe("canceled");
+    await expect(archive.done).resolves.toEqual({ status: "canceled" });
     undoResponse.resolve();
     await undo;
 
@@ -352,7 +540,7 @@ describe("undoWorkspaceArchiveOptimistically", () => {
       workspace: target(),
     });
 
-    await expect(archive.done).resolves.toBe("canceled");
+    await expect(archive.done).resolves.toEqual({ status: "canceled" });
 
     expect({
       row: storedWorkspace(archived.id),

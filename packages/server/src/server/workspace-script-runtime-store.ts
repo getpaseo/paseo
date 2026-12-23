@@ -5,11 +5,27 @@ export interface ScriptRuntimeEntry {
   lifecycle: "running" | "stopped";
   terminalId: string;
   exitCode: number | null;
+  port?: number | null;
+}
+
+export interface RunningServiceRuntimeEntry extends ScriptRuntimeEntry {
+  type: "service";
+  lifecycle: "running";
+  port: number;
 }
 
 interface RuntimeEntryKey {
   workspaceId: string;
   scriptName: string;
+}
+
+function isRunningService(entry: ScriptRuntimeEntry): entry is RunningServiceRuntimeEntry {
+  return (
+    entry.type === "service" &&
+    entry.lifecycle === "running" &&
+    typeof entry.port === "number" &&
+    entry.port > 0
+  );
 }
 
 export class WorkspaceScriptRuntimeStore {
@@ -76,6 +92,20 @@ export class WorkspaceScriptRuntimeStore {
       }
     }
     return entries;
+  }
+
+  listRunningServices(): RunningServiceRuntimeEntry[] {
+    const services: RunningServiceRuntimeEntry[] = [];
+    for (const entry of this.entries.values()) {
+      if (isRunningService(entry)) {
+        services.push({ ...entry });
+      }
+    }
+    return services;
+  }
+
+  listRunningServicesForWorkspace(workspaceId: string): RunningServiceRuntimeEntry[] {
+    return this.listForWorkspace(workspaceId).filter(isRunningService);
   }
 
   removeForWorkspace(workspaceId: string): void {

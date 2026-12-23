@@ -1,22 +1,46 @@
 import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import {
+  findReplacedRelayKey,
   hostHasConnection,
   relayConnectionFromOffer,
   type HostProfile,
 } from "@/types/host-connection";
 
 /**
- * The question shown before a pairing link adds a host that is not saved, or
- * changes the key, relay, or TLS setting of a saved one.
+ * The question shown before a pairing link adds a host that is not saved,
+ * adds or changes a route to a saved host, replaces a saved host's daemon
+ * key, or, when the link was opened or scanned, replaces a saved host's login.
+ * Fingerprints are grouped daemon public keys the user can compare with the one
+ * their daemon shows.
  */
-export interface HostConfirmationRequest {
-  /** Identifies this question, so an answer shown for it never answers a newer one. */
-  id: number;
+type HostConfirmationQuestion = {
   serverId: string;
-  /** Grouped daemon public key the user can compare with the one their daemon shows. */
+  /** Fingerprint of the key in the link. */
   keyFingerprint: string;
   relayEndpoint: string;
-  kind: "newHost" | "changedConnection";
+} & (
+  | { kind: "newHost" }
+  /** The saved host has no relay key yet, or the link uses its key through another relay or TLS setting. */
+  | { kind: "changedConnection"; savedLabel: string }
+  /** An opened or scanned link would sign in to a saved host again. */
+  | { kind: "replaceLogin"; savedLabel: string }
+  /** The saved host uses a different relay key. Approving replaces it and clears the saved password. */
+  | { kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string }
+);
+
+export type HostConfirmationRequest = HostConfirmationQuestion & {
+  /** Identifies this question, so an answer shown for it never answers a newer one. */
+  id: number;
+};
+
+/** `external` was opened or scanned; `typed` was pasted or typed into the pairing form. */
+export type LinkSource = "external" | "typed";
+
+/** What the rule needs to know about a link besides where it connects. */
+export interface LinkSubmission {
+  source: LinkSource;
+  /** The link has an invite or password of its own. */
+  carriesLogin: boolean;
 }
 
 interface PendingConfirmation {
@@ -54,18 +78,26 @@ export class HostConfirmations {
     current.resolve(approved);
   }
 
-  /** Resolves true without asking when the link matches a saved host exactly. */
-  confirmLink(offer: ConnectionOffer, savedHosts: HostProfile[]): Promise<boolean> {
-    const connection = relayConnectionFromOffer(offer);
-    const savedHost = savedHosts.find((host) => host.serverId === offer.serverId);
-    if (savedHost && hostHasConnection(savedHost, connection)) return Promise.resolve(true);
-    return this.ask({
-      id: this.nextRequestId++,
-      serverId: offer.serverId,
-      keyFingerprint: formatDaemonKeyFingerprint(connection.daemonPublicKeyB64),
-      relayEndpoint: connection.relayEndpoint,
-      kind: savedHost ? "changedConnection" : "newHost",
-    });
+  /**
+   * Resolves true without asking when the link matches a saved host exactly,
+   * unless it is an external link with a login of its own. Once `signal` aborts,
+   * its question is withdrawn, which answers it no, and it asks no other.
+   */
+  confirmLink(
+    offer: ConnectionOffer,
+    savedHosts: HostProfile[],
+    submission: LinkSubmission,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    // Asking would cancel the question a newer attempt is waiting on.
+    if (signal?.aborted) return Promise.resolve(false);
+    const question = describeLink(offer, savedHosts, submission);
+    if (!question) return Promise.resolve(true);
+    const id = this.nextRequestId++;
+    const answered = this.ask({ ...question, id });
+    const withdraw = () => this.answer(id, false);
+    signal?.addEventListener("abort", withdraw, { once: true });
+    return answered.finally(() => signal?.removeEventListener("abort", withdraw));
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {
@@ -82,6 +114,38 @@ export class HostConfirmations {
       listener();
     }
   }
+}
+
+/** What to ask about a pairing link, or null when there is nothing to ask. */
+function describeLink(
+  offer: ConnectionOffer,
+  savedHosts: HostProfile[],
+  { source, carriesLogin }: LinkSubmission,
+): HostConfirmationQuestion | null {
+  const connection = relayConnectionFromOffer(offer);
+  const link = {
+    serverId: offer.serverId,
+    keyFingerprint: formatDaemonKeyFingerprint(connection.daemonPublicKeyB64),
+    relayEndpoint: connection.relayEndpoint,
+  };
+  const savedHost = savedHosts.find((host) => host.serverId === offer.serverId);
+  if (!savedHost) return { ...link, kind: "newHost" };
+  const replacedKey = findReplacedRelayKey(savedHost.connections, connection.daemonPublicKeyB64);
+  if (replacedKey !== null) {
+    return {
+      ...link,
+      kind: "keyChanged",
+      savedLabel: savedHost.label,
+      savedKeyFingerprint: formatDaemonKeyFingerprint(replacedKey),
+    };
+  }
+  if (!hostHasConnection(savedHost, connection)) {
+    return { ...link, kind: "changedConnection", savedLabel: savedHost.label };
+  }
+  if (source === "external" && carriesLogin) {
+    return { ...link, kind: "replaceLogin", savedLabel: savedHost.label };
+  }
+  return null;
 }
 
 /**

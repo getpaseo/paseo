@@ -18,18 +18,26 @@ function usageEnabled(persisted: PersistedConfig): boolean {
   return persisted.daemon?.usage?.enabled !== false;
 }
 
+function relayConfig(
+  persisted: PersistedConfig,
+  options: { relayEnabledFallback?: boolean },
+): MutableDaemonConfig["relay"] {
+  const relay = persisted.daemon?.relay;
+  return {
+    enabled: relay?.enabled ?? options.relayEnabledFallback ?? true,
+    requireProtectedSecurity: relay?.requireProtectedSecurity ?? true,
+  };
+}
+
 function reloadableConfig(
   persisted: PersistedConfig,
   options: { relayEnabledFallback?: boolean } = {},
 ): MutableDaemonConfig {
   const daemon = persisted.daemon ?? {};
-  const relay = daemon.relay ?? {};
   const git = daemon.git ?? {};
   const agents = persisted.agents ?? {};
   return {
-    relay: {
-      enabled: relay.enabled ?? options.relayEnabledFallback ?? true,
-    },
+    relay: relayConfig(persisted, options),
     mcp: { enabled: true, injectIntoAgents: false },
     usage: { enabled: usageEnabled(persisted) },
     browserTools: { enabled: daemon.browserTools?.enabled ?? false },
@@ -110,6 +118,52 @@ describe("DaemonConfigStore", () => {
     }
   });
 
+  test("overlapping MCP Server updates each apply to the result of the one before", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+
+    await Promise.all([
+      store.updateMcpServer((current) => ({ ...current, enabled: true })),
+      store.updateMcpServer((current) => ({ ...current, auth: { bearerTokens: false } })),
+    ]);
+    await expect(
+      store.updateMcpServer(() => {
+        throw new Error("refused");
+      }),
+    ).rejects.toThrow("refused");
+
+    const expected = { enabled: true, auth: { bearerTokens: false } };
+    expect(store.readMcpServer()).toEqual(expected);
+    expect(loadPersistedConfig(paseoHome).daemon?.mcpServer).toEqual(expected);
+  });
+
+  test("a hand-written MCP Server config with every default spelled out loads", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const mcpServer = {
+      enabled: false,
+      tunnelProviderId: null,
+      publicUrl: null,
+      auth: { bearerTokens: true, oauth: false, defaultPermissions: [] },
+    };
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { mcpServer } }),
+    );
+
+    expect(loadPersistedConfig(paseoHome).daemon?.mcpServer).toEqual(mcpServer);
+  });
+
   test("patch persists relay state and emits its field change", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
@@ -159,6 +213,51 @@ describe("DaemonConfigStore", () => {
     expect(changes).toEqual([true]);
     expect(store.get().relay).toEqual({ enabled: true, requireProtectedSecurity: true });
     expect(loadPersistedConfig(paseoHome).daemon?.relay?.requireProtectedSecurity).toBe(true);
+
+    await store.patch({ relay: { requireProtectedSecurity: false } });
+
+    expect(changes).toEqual([true, false]);
+    expect(store.get().relay).toEqual({ enabled: true, requireProtectedSecurity: false });
+    expect(loadPersistedConfig(paseoHome).daemon?.relay?.requireProtectedSecurity).toBe(false);
+  });
+
+  test("reload defaults requireProtectedSecurity to true when omitted and applies explicit false", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { relay: { enabled: true } } }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted), undefined, {
+      startupPersisted: persisted,
+      reloadSource: {
+        resolve: (nextPersisted) => ({
+          mutable: reloadableConfig(nextPersisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+    expect(store.get().relay?.requireProtectedSecurity).toBe(true);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { relay: { enabled: true, requireProtectedSecurity: false } },
+      }),
+    );
+    const optOutReload = await store.reload();
+    expect(optOutReload.appliedPaths).toContain("daemon.relay.requireProtectedSecurity");
+    expect(store.get().relay?.requireProtectedSecurity).toBe(false);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { relay: { enabled: true } } }),
+    );
+    const defaultReload = await store.reload();
+    expect(defaultReload.appliedPaths).toContain("daemon.relay.requireProtectedSecurity");
+    expect(store.get().relay?.requireProtectedSecurity).toBe(true);
   });
 
   test("patch round-trips agent profiles through the strictly-parsed persisted config", async () => {
@@ -1163,6 +1262,39 @@ describe("DaemonConfigStore", () => {
     });
   });
 
+  test("patch persists shown models in order without repeats, and an empty list clears them", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+
+    const store = new DaemonConfigStore(
+      paseoHome,
+      {
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: false },
+        providers: { pi: { enabled: true } },
+        metadataGeneration: { providers: [] },
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        appendSystemPrompt: "",
+      },
+      undefined,
+    );
+
+    const shown = await store.patch({
+      providers: { pi: { shownModels: ["gpt-5", "sonnet", "gpt-5", "haiku"] } },
+    });
+    expect(shown.providers.pi?.shownModels).toEqual(["gpt-5", "sonnet", "haiku"]);
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.pi?.shownModels).toEqual([
+      "gpt-5",
+      "sonnet",
+      "haiku",
+    ]);
+
+    const cleared = await store.patch({ providers: { pi: { shownModels: [] } } });
+    expect(cleared.providers.pi).toEqual({ enabled: true });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.pi).not.toHaveProperty("shownModels");
+  });
+
   test("patch persists daemon append system prompt into config.json", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
@@ -1512,6 +1644,64 @@ describe("DaemonConfigStore reload", () => {
     expect(store.get().plugins).toEqual({
       a: { source: "directory", path: "/a", enabled: true },
       b: { source: "directory", path: "/b", enabled: false },
+    });
+  });
+
+  describe("plugin entries edited in config.json while the daemon runs", () => {
+    const other = { source: "directory", path: "/other", enabled: true } as const;
+    const local = { source: "directory", path: "/local", enabled: true } as const;
+
+    function disableOther(store: DaemonConfigStore) {
+      return store.patch((current) => ({
+        plugins: { ...current.plugins, other: { ...current.plugins.other!, enabled: false } },
+      }));
+    }
+
+    function removeOther(store: DaemonConfigStore) {
+      return store.patch((current) => {
+        const { other: _removed, ...rest } = current.plugins;
+        return { plugins: rest };
+      });
+    }
+
+    test("keeps a hand-added entry on disk when another plugin changes", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other, local } });
+
+      await disableOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({
+        other: { ...other, enabled: false },
+        local,
+      });
+      expect(store.get().plugins).toEqual({ other: { ...other, enabled: false } });
+    });
+
+    test("does not write back an entry removed by hand when another plugin changes", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other, local } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other } });
+
+      await disableOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({
+        other: { ...other, enabled: false },
+      });
+    });
+
+    test("removing a plugin deletes only that entry from disk", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other, local } });
+
+      await removeOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({ local });
+      expect(store.get().plugins).toEqual({});
     });
   });
 
@@ -2075,6 +2265,206 @@ test("usage policy persists across restart and live reload", async () => {
     );
     await store.reload();
     expect(store.get().usage).toEqual({ enabled: true });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("rejects disabling plugins while an enabled required plugin is configured", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "required-plugin-config-"));
+  try {
+    const initial = reloadableConfig({
+      pluginsEnabled: true,
+      plugins: {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+      },
+    });
+    const store = new DaemonConfigStore(paseoHome, initial, undefined, {
+      reloadSource: {
+        resolve: (persisted) => ({
+          mutable: reloadableConfig(persisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+
+    await expect(store.patch({ pluginsEnabled: false })).rejects.toThrow(
+      /Cannot disable plugins while required plugins are enabled: guard/,
+    );
+    expect(store.get().pluginsEnabled).toBe(true);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        pluginsEnabled: false,
+        plugins: {
+          guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+        },
+      }),
+    );
+    await expect(store.reload()).rejects.toThrow(
+      /Cannot disable plugins while required plugins are enabled: guard/,
+    );
+    expect(store.get().pluginsEnabled).toBe(true);
+
+    await store.patch({
+      plugins: {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true },
+      },
+    });
+    await expect(store.patch({ pluginsEnabled: false })).resolves.toMatchObject({
+      pluginsEnabled: false,
+    });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("removing an env key via DaemonConfigStore.patch takes effect immediately in memory and on disk", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-env-delete-"));
+  try {
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: {
+            "my-claude": {
+              extends: "claude",
+              label: "My Claude",
+              env: { KEEP_KEY: "keep", DROP_KEY: "drop" },
+            },
+          },
+        },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+
+    const updated = await store.patch({
+      providers: {
+        "my-claude": {
+          extends: "claude",
+          label: "My Claude",
+          env: { KEEP_KEY: "keep" },
+        },
+      },
+    });
+
+    expect(updated.providers["my-claude"]?.env).toEqual({ KEEP_KEY: "keep" });
+    expect(store.get().providers["my-claude"]?.env).toEqual({ KEEP_KEY: "keep" });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["my-claude"]?.env).toEqual({
+      KEEP_KEY: "keep",
+    });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("DaemonConfigStore.patch validates merged provider entries with the config.json rules", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-merged-provider-patch-"));
+  try {
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: {
+            work: { extends: "claude", label: "Claude (Work)" },
+            claude: { extends: "codex" },
+          },
+        },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+
+    // A partial patch reuses the saved label.
+    await store.patch({ providers: { work: { extends: "opencode" } } });
+    expect(store.get().providers.work).toMatchObject({
+      extends: "opencode",
+      label: "Claude (Work)",
+    });
+
+    // A built-in override that loads from config.json also stays editable.
+    await store.patch({ providers: { claude: { enabled: false } } });
+    expect(store.get().providers.claude).toMatchObject({ extends: "codex", enabled: false });
+
+    // A new custom entry still needs a label.
+    await expect(
+      store.patch({ providers: { "fresh-profile": { extends: "claude" } } }),
+    ).rejects.toThrow(/must declare label/);
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("DaemonConfigStore.patch rejects invalid provider ID, missing label on extends, and unknown fields without writing", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-invalid-provider-patch-"));
+  try {
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: {
+            claude: { enabled: true },
+          },
+        },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+    const initialProviders = structuredClone(store.get().providers);
+
+    await expect(store.patch({ providers: { Invalid_Id: { enabled: false } } })).rejects.toThrow();
+    await expect(
+      store.patch({ providers: { "no-label": { extends: "claude" } } }),
+    ).rejects.toThrow();
+    await expect(
+      store.patch({ providers: { "acp-no-cmd": { extends: "acp", label: "Missing Cmd" } } }),
+    ).rejects.toThrow(/command/i);
+
+    expect(store.get().providers).toEqual(initialProviders);
+    expect(loadPersistedConfig(paseoHome).agents?.providers).toEqual({ claude: { enabled: true } });
+
+    // Unknown wire fields are stripped rather than failing valid sibling fields,
+    // and partial patches on an existing ACP provider preserve its command.
+    await expect(
+      store.patch({
+        providers: {
+          "my-acp": {
+            extends: "acp",
+            label: "My ACP",
+            command: ["my-acp", "--acp"],
+            unknownFutureField: true,
+          } as Record<string, unknown>,
+        },
+      }),
+    ).resolves.toBeDefined();
+    expect(store.get().providers["my-acp"]).toEqual({
+      extends: "acp",
+      label: "My ACP",
+      command: ["my-acp", "--acp"],
+    });
+    expect(
+      (loadPersistedConfig(paseoHome).agents?.providers?.["my-acp"] as Record<string, unknown>)
+        ?.unknownFutureField,
+    ).toBeUndefined();
+
+    await expect(
+      store.patch({ providers: { "my-acp": { enabled: false } } }),
+    ).resolves.toMatchObject({
+      providers: {
+        "my-acp": {
+          extends: "acp",
+          label: "My ACP",
+          command: ["my-acp", "--acp"],
+          enabled: false,
+        },
+      },
+    });
   } finally {
     rmSync(paseoHome, { recursive: true, force: true });
   }

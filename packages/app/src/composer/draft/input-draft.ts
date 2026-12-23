@@ -10,6 +10,7 @@ import {
   type UseAgentFormStateResult,
 } from "@/hooks/use-agent-form-state";
 import { useDraftProviderOptions } from "@/hooks/use-draft-provider-options";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import {
   buildDraftAgentControls,
   resolveDraftKey,
@@ -24,7 +25,6 @@ import {
 } from "@/provider-selection/provider-selection";
 import { findThinkingOptionReplacement } from "@/provider-selection/resolve-agent-form";
 import { useDraftStore, type DraftInput } from "@/stores/draft-store";
-import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { useShallow } from "zustand/shallow";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
@@ -66,9 +66,11 @@ export interface AgentInputDraft {
   textSource: ComposerTextSource;
   editText: (text: string) => void;
   replaceText: (text: string) => void;
+  restoreIfEmpty: (draft: DraftInput) => boolean;
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
   setAttachments: (updater: AttachmentUpdater) => void;
+  getRevision: () => number;
   clear: (lifecycle: "sent" | "abandoned") => void;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
@@ -123,11 +125,21 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
   const isHydrated = hydratedDraftKey === draftKey;
   const textReplacementRevisionRef = useRef(0);
-  const [textReplacement, setTextReplacement] = useState<TextReplacement>(() => ({
-    kind: "initial",
-    key: `${draftKey}:0`,
-    text: textSource.getSnapshot(),
-  }));
+  // The input shows another draft from the first render with its key: a composer that stays
+  // mounted never draws the text of the draft it left.
+  const initialTextReplacement = useMemo<TextReplacement>(
+    () => ({
+      kind: "initial",
+      key: `${draftKey}:0`,
+      documentKey: draftKey,
+      text: textSource.getSnapshot(),
+    }),
+    [draftKey, textSource],
+  );
+  const [textReplacement, setTextReplacement] = useKeyedState<TextReplacement>(
+    draftKey,
+    initialTextReplacement,
+  );
 
   const publishTextReplacement = useCallback(
     (kind: "hydrated" | "replace", nextText: string) => {
@@ -135,23 +147,16 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       setTextReplacement({
         kind,
         key: `${draftKey}:${textReplacementRevisionRef.current}`,
+        documentKey: draftKey,
         text: nextText,
       });
     },
-    [draftKey],
+    [draftKey, setTextReplacement],
   );
 
   const saveDraft = useCallback(
     (update: (draft: DraftInput) => DraftInput) =>
       useDraftStore.getState().updateDraftInput({ draftKey, update }),
-    [draftKey],
-  );
-
-  const textPublication = useMemo(
-    () =>
-      new AfterPaintPublication<string>((nextText) => {
-        useDraftStore.getState().editDraftText({ draftKey, text: nextText });
-      }),
     [draftKey],
   );
 
@@ -165,28 +170,37 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     const shown = shownReplacementRequestRef.current;
     if (shown.draftKey === draftKey && shown.request === replacementRequest) return;
     shownReplacementRequestRef.current = { draftKey, request: replacementRequest };
-    textPublication.cancel();
+    // Another draft's text is already on screen, as that draft's initial text.
+    if (shown.draftKey !== draftKey) return;
     publishTextReplacement("replace", textSource.getSnapshot());
-  }, [draftKey, publishTextReplacement, replacementRequest, textPublication, textSource]);
+  }, [draftKey, publishTextReplacement, replacementRequest, textSource]);
 
   const editText = useCallback(
     (nextText: string) => {
       if (isWeb) {
-        textPublication.stage(nextText);
+        useDraftStore.getState().stageDraftText({ draftKey, text: nextText });
       } else {
         useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       }
     },
-    [draftKey, textPublication],
+    [draftKey],
   );
 
   const replaceText = useCallback(
     (nextText: string) => {
-      textPublication.cancel();
       useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       publishTextReplacement("replace", nextText);
     },
-    [draftKey, publishTextReplacement, textPublication],
+    [draftKey, publishTextReplacement],
+  );
+
+  const restoreIfEmpty = useCallback(
+    (draft: DraftInput) => {
+      if (!useDraftStore.getState().restoreDraftInputIfEmpty({ draftKey, draft })) return false;
+      if (draft.text.length > 0) publishTextReplacement("replace", draft.text);
+      return true;
+    },
+    [draftKey, publishTextReplacement],
   );
 
   const setAttachments = useCallback(
@@ -206,20 +220,24 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [draftKey],
   );
 
+  const getRevision = useCallback(
+    () => useDraftStore.getState().getDraftRevision(draftKey),
+    [draftKey],
+  );
+
   const clear = useCallback(
     (lifecycle: "sent" | "abandoned") => {
-      textPublication.cancel();
       useDraftStore.getState().clearDraftInput({ draftKey, lifecycle });
       if (lifecycle === "sent") useDraftStore.getState().clearDraftMetadata({ draftKey });
     },
-    [draftKey, textPublication],
+    [draftKey],
   );
 
   useEffect(() => {
+    const flush = () => useDraftStore.getState().flushDraftText(draftKey);
     const flushWhenHidden = () => {
-      if (document.visibilityState === "hidden") textPublication.flush();
+      if (document.visibilityState === "hidden") flush();
     };
-    const flush = () => textPublication.flush();
     const canListenForPageHide =
       isWeb && typeof window !== "undefined" && typeof window.addEventListener === "function";
     if (isWeb && typeof document !== "undefined") {
@@ -235,9 +253,9 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       if (canListenForPageHide) {
         window.removeEventListener("pagehide", flush);
       }
-      textPublication.flush();
+      flush();
     };
-  }, [textPublication]);
+  }, [draftKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -390,9 +408,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     textSource,
     editText,
     replaceText,
+    restoreIfEmpty,
     textReplacement,
     attachments,
     setAttachments,
+    getRevision,
     clear,
     isHydrated,
     attachmentFocusRequestId,

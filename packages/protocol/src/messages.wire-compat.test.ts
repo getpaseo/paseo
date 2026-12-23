@@ -8,6 +8,7 @@ import {
   AgentStreamEventPayloadSchema,
   AgentTimelineItemPayloadSchema,
   ServerInfoStatusPayloadSchema,
+  SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
   WSHelloMessageSchema,
   WorkspaceSetupSnapshotSchema,
@@ -104,6 +105,38 @@ test("checkout status stays valid without pull and push remotes and retains them
   expect(parse({ ...olderDaemonPayload, pullRemote: "upstream", pushRemote: null })).toMatchObject({
     pullRemote: "upstream",
     pushRemote: null,
+  });
+});
+
+test("checkout status stays valid without worktreeRelativeCwd and retains string or null values", () => {
+  const olderDaemonPayload = {
+    cwd: "/symlink/repo",
+    requestId: "status",
+    error: null,
+    isGit: true,
+    isPaseoOwnedWorktree: false,
+    repoRoot: "/real/repo",
+    currentBranch: "main",
+    isDirty: false,
+    baseRef: "main",
+    aheadBehind: null,
+    aheadOfOrigin: 0,
+    behindOfOrigin: 0,
+    hasRemote: false,
+    remoteUrl: null,
+  };
+  const parse = (payload: Record<string, unknown>) =>
+    CheckoutStatusResponseSchema.parse({ type: "checkout_status_response", payload }).payload;
+
+  expect(parse(olderDaemonPayload).worktreeRelativeCwd).toBeUndefined();
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "" })).toMatchObject({
+    worktreeRelativeCwd: "",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "packages/foo" })).toMatchObject({
+    worktreeRelativeCwd: "packages/foo",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: null })).toMatchObject({
+    worktreeRelativeCwd: null,
   });
 });
 
@@ -215,6 +248,64 @@ describe("wire schema compatibility", () => {
       type: "agent.timeline.replacement",
       payload: { agentId: "agent-1", epoch: "epoch-2" },
     });
+  });
+
+  test("rewind operations are opt-in and older fetch responses still parse", () => {
+    expect(
+      WSHelloMessageSchema.parse({
+        type: "hello",
+        clientId: "capable-client",
+        clientType: "mobile",
+        protocolVersion: 1,
+        capabilities: { timeline_rewind_operations: true },
+      }).capabilities,
+    ).toEqual({ timeline_rewind_operations: true });
+
+    const rewind = {
+      type: "agent.timeline.rewind",
+      payload: {
+        subscriptionId: "sub-1",
+        agentId: "agent-1",
+        epoch: "epoch-1",
+        seq: 12,
+        retireFromSeq: 7,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(rewind)).toEqual(rewind);
+
+    const page = {
+      requestId: "fetch-1",
+      agentId: "agent-1",
+      agent: null,
+      direction: "after",
+      projection: "projected",
+      epoch: "epoch-1",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 14, nextSeq: 15 },
+      startCursor: { epoch: "epoch-1", seq: 13 },
+      endCursor: { epoch: "epoch-1", seq: 14 },
+      hasOlder: true,
+      hasNewer: false,
+      entries: [],
+      error: null,
+    };
+    const withRetirements = { ...page, retirements: [{ seq: 12, retireFromSeq: 7 }] };
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "fetch_agent_timeline_response",
+        payload: withRetirements,
+      }),
+    ).toMatchObject({ payload: { retirements: [{ seq: 12, retireFromSeq: 7 }] } });
+    // A daemon before rewind operations sends no retirements.
+    const older = SessionOutboundMessageSchema.parse({
+      type: "fetch_agent_timeline_response",
+      payload: page,
+    });
+    expect(older.type === "fetch_agent_timeline_response" && older.payload.retirements).toBe(
+      undefined,
+    );
   });
 
   test("server info strips unknown legacy features while accepting former turn identity", () => {
@@ -377,6 +468,7 @@ describe("wire schema compatibility", () => {
         supportsRewindConversation: true,
         supportsRewindFiles: true,
         supportsRewindBoth: true,
+        supportsActiveTurnSteering: false,
       },
       currentModeId: null,
       availableModes: [],
@@ -427,6 +519,49 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsRewindConversation).toBe(false);
     expect(parsed.capabilities.supportsRewindFiles).toBe(false);
     expect(parsed.capabilities.supportsRewindBoth).toBe(false);
+    expect(parsed.capabilities.supportsActiveTurnSteering).toBeUndefined();
+  });
+
+  test("agent snapshots still accept legacy supportsActiveTurnSteering via catchall", () => {
+    const base = {
+      id: "agent-1",
+      provider: "claude",
+      cwd: "/tmp/project",
+      model: null,
+      thinkingOptionId: null,
+      effectiveThinkingOptionId: null,
+      createdAt: "2026-05-23T00:00:00.000Z",
+      updatedAt: "2026-05-23T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status: "idle" as const,
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+      labels: {},
+    };
+    const baseCapabilities = {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    };
+
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: true },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(true);
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: false },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(false);
   });
 
   test("notification timeline items parse their level and message", () => {
@@ -573,6 +708,29 @@ test("usage login errors are additive and older reports still parse", () => {
   expect(SessionOutboundMessageSchema.parse(oldMessage)).toEqual(oldMessage);
   expect(SessionOutboundMessageSchema.parse(newMessage)).toEqual(newMessage);
   expect(legacy.parse(newMessage)).toEqual(oldMessage);
+
+  // A failure's retry time is additive: older clients still see the failure and its text.
+  const rateLimited = {
+    status: "error",
+    error: "Rate limited by Claude. Try again in 5m.",
+    retryAt: "2026-10-05T00:05:00.000Z",
+  };
+  const retryMessage = {
+    ...oldMessage,
+    payload: {
+      ...oldMessage.payload,
+      report: {
+        ...entry,
+        report: rateLimited,
+        loginErrors: [{ harness: "Claude", report: rateLimited }],
+      },
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(retryMessage)).toEqual(retryMessage);
+  expect(legacy.parse(retryMessage).payload.report.report).toEqual({
+    status: "error",
+    error: rateLimited.error,
+  });
 });
 
 test("usage entries accept older failures and additive successful snapshots", () => {
@@ -713,37 +871,39 @@ test("speech config reads remain compatible with clients before features and fut
   ).toEqual({ provider: "future", region: "eu" });
 });
 
+const baseAgentSnapshot = {
+  id: "agent-1",
+  provider: "codex",
+  cwd: "/tmp/project",
+  model: null,
+  thinkingOptionId: null,
+  effectiveThinkingOptionId: null,
+  createdAt: "2026-11-22T00:00:00.000Z",
+  updatedAt: "2026-11-22T00:00:00.000Z",
+  lastUserMessageAt: null,
+  status: "idle" as const,
+  capabilities: {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: true,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+  },
+  currentModeId: null,
+  availableModes: [],
+  pendingPermissions: [],
+  persistence: null,
+  title: null,
+  labels: {},
+};
+
 describe("provider metrics", () => {
   const metrics = [
     { label: "Model", value: "gpt-5.5" },
     { label: "Cache", value: "82%", tone: "ok" },
   ];
-  const snapshot = {
-    id: "agent-1",
-    provider: "codex",
-    cwd: "/tmp/project",
-    model: null,
-    thinkingOptionId: null,
-    effectiveThinkingOptionId: null,
-    createdAt: "2026-11-22T00:00:00.000Z",
-    updatedAt: "2026-11-22T00:00:00.000Z",
-    lastUserMessageAt: null,
-    status: "idle",
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    title: null,
-    labels: {},
-  };
+  const snapshot = baseAgentSnapshot;
   const turnCompleted = { type: "turn_completed", provider: "codex", turnId: "turn-1" };
   const entry = {
     provider: "codex",
@@ -798,5 +958,210 @@ describe("provider metrics", () => {
         turnMetrics: [{ label: "Cache", value: "82%", tone: "sparkly" }],
       }).success,
     ).toBe(false);
+  });
+
+  test("send_agent_message_response accepts messageId and disposition while older apps ignore them", () => {
+    const withMessageId = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-1",
+        agentId: "agent-1",
+        accepted: true,
+        deliveryStatus: "queued" as const,
+        messageId: "msg-1",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(withMessageId)).toEqual(withMessageId);
+
+    const dispatched = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-2",
+        agentId: "agent-1",
+        accepted: true,
+        disposition: "steered" as const,
+        messageId: "msg-2",
+        activeTurnBehavior: "steer" as const,
+        guidance:
+          "Steered the running turn. The agent reads your message at its next step and keeps working.",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(dispatched)).toEqual(dispatched);
+
+    const legacyPayload = z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      accepted: z.boolean(),
+      deliveryStatus: z.literal("queued").optional(),
+      error: z.string().nullable(),
+    });
+    expect(legacyPayload.parse(withMessageId.payload)).not.toHaveProperty("messageId");
+    expect(legacyPayload.parse(dispatched.payload)).not.toHaveProperty("disposition");
+  });
+});
+
+describe("daemon tools config wire compatibility", () => {
+  const baseConfig = {
+    mcp: { enabled: true, injectIntoAgents: true },
+    browserTools: { enabled: false },
+  };
+  const tools = {
+    enabled: true,
+    groups: {
+      orchestration: true,
+      schedules: true,
+      changeRequests: true,
+      browser: false,
+    },
+  };
+
+  test("new apps read daemon.tools and daemonToolsConfig feature from a new daemon", () => {
+    const parsed = MutableDaemonConfigSchema.parse({ ...baseConfig, tools });
+    expect(parsed.tools).toEqual(tools);
+
+    const serverInfo = ServerInfoStatusPayloadSchema.parse({
+      status: "server_info",
+      serverId: "srv_1",
+      features: { daemonToolsConfig: true },
+    });
+    expect(serverInfo.features?.daemonToolsConfig).toBe(true);
+  });
+
+  test("new apps accept configs from older daemons that omit tools and daemonToolsConfig", () => {
+    const parsed = MutableDaemonConfigSchema.parse(baseConfig);
+    expect(parsed.tools).toBeUndefined();
+    expect(parsed.mcp.injectIntoAgents).toBe(true);
+    expect(parsed.browserTools.enabled).toBe(false);
+  });
+
+  test("patches accept both unified tools patches and legacy mcp/browserTools patches", () => {
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        tools: { enabled: false, groups: { browser: true } },
+      }).tools,
+    ).toEqual({ enabled: false, groups: { browser: true } });
+
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: true },
+      }),
+    ).toMatchObject({
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: true },
+    });
+  });
+
+  test("set_daemon_config_request rejects invalid provider IDs while allowing partial extends patches and unknown forward-compat provider fields", () => {
+    const parsePatch = (providers: Record<string, unknown>) =>
+      SessionInboundMessageSchema.safeParse({
+        type: "set_daemon_config_request",
+        requestId: "req-1",
+        config: { providers },
+      });
+
+    expect(parsePatch({ Invalid_Provider: { enabled: false } }).success).toBe(false);
+    // The saved entry may already carry the label, so completeness is checked on the merged entry.
+    expect(parsePatch({ "my-claude": { extends: "claude" } }).success).toBe(true);
+    expect(parsePatch({ claude: { enabled: false, bogusField: true } }).success).toBe(true);
+  });
+});
+
+describe("provider snapshot extends wire compatibility", () => {
+  test("new apps read extends when sent and accept older daemons omitting extends", () => {
+    const legacyEntry = {
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    };
+    const newerEntry = {
+      ...legacyEntry,
+      extends: "claude",
+    };
+
+    const legacyParsed = SessionOutboundMessageSchema.parse({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-legacy",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [legacyEntry],
+      },
+    });
+    expect(legacyParsed).toMatchObject({
+      type: "get_providers_snapshot_response",
+      payload: { entries: [{ provider: "claude-work" }] },
+    });
+    expect(legacyParsed).not.toMatchObject({
+      payload: { entries: [{ extends: expect.anything() }] },
+    });
+
+    const newerParsed = SessionOutboundMessageSchema.parse({
+      type: "providers_snapshot_update",
+      payload: {
+        cwd: "/repo",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [newerEntry],
+      },
+    });
+    expect(newerParsed).toMatchObject({
+      type: "providers_snapshot_update",
+      payload: { entries: [{ extends: "claude" }] },
+    });
+  });
+
+  test("older clients without extends ignore extends on incoming provider snapshots", () => {
+    const LegacyProviderSnapshotEntrySchema = z.object({
+      provider: z.string(),
+      status: z.enum(["ready", "loading", "unavailable", "error"]),
+      enabled: z.boolean().optional().default(true),
+      source: z.enum(["builtin", "custom"]).optional(),
+      label: z.string().optional(),
+      iconSvg: z.string().optional(),
+    });
+    const parsed = LegacyProviderSnapshotEntrySchema.parse({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      extends: "claude",
+      label: "Claude (Work)",
+    });
+
+    expect(parsed).toEqual({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    });
+  });
+});
+
+describe("agent snapshot lastSettledTurnId compatibility", () => {
+  test("accepts lastSettledTurnId as a string, null, or omitted", () => {
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: "turn-42",
+      }).lastSettledTurnId,
+    ).toBe("turn-42");
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: null,
+      }).lastSettledTurnId,
+    ).toBeNull();
+    expect(AgentSnapshotPayloadSchema.parse(baseAgentSnapshot).lastSettledTurnId).toBeUndefined();
+  });
+
+  test("older clients without lastSettledTurnId ignore it on incoming snapshots", () => {
+    const legacySnapshot = AgentSnapshotPayloadSchema.omit({ lastSettledTurnId: true });
+    expect(
+      legacySnapshot.parse({ ...baseAgentSnapshot, lastSettledTurnId: "turn-42" }),
+    ).not.toHaveProperty("lastSettledTurnId");
   });
 });

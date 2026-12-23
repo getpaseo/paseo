@@ -1,8 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
-import { DaemonAuthenticationError } from "@getpaseo/client/internal/daemon-client";
+import {
+  DaemonAuthenticationError,
+  DaemonHelloRejectedError,
+} from "@getpaseo/client/internal/daemon-client";
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
 import { createHostLogger } from "@/runtime/host-logger";
+import { createDeferred, type Deferred } from "@/test-utils/deferred";
+
+interface HeldConnect {
+  /** The host has admitted the client, which has not finished connecting yet. */
+  admitted: boolean;
+  started: Deferred;
+  answer: Deferred;
+}
 
 class FakeDaemonClient implements DaemonProbeClient {
   readonly lastError: string | null;
@@ -18,6 +29,12 @@ class FakeDaemonClient implements DaemonProbeClient {
   async connect(): Promise<void> {
     if (this.probe.nextConnectError) {
       throw this.probe.nextConnectError;
+    }
+    const held = this.probe.held;
+    if (held?.admitted) this.connected = true;
+    if (held) {
+      held.started.resolve();
+      await held.answer.promise;
     }
     this.connected = true;
   }
@@ -43,6 +60,7 @@ class FakeDaemonProbe {
   clientIdsRequested = 0;
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
+  held: HeldConnect | null = null;
 
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
     createLogger: (readServerId) => {
@@ -73,6 +91,12 @@ class FakeDaemonProbe {
   failNextConnection(error: Error, lastError: string | null): void {
     this.nextConnectError = error;
     this.nextLastError = lastError;
+  }
+
+  /** The next `connect()` stays open until the test answers it. */
+  holdConnect({ admitted }: { admitted: boolean }): HeldConnect {
+    this.held = { admitted, started: createDeferred(), answer: createDeferred() };
+    return this.held;
   }
 
   createdConfigs(): DaemonClientConfig[] {
@@ -133,6 +157,37 @@ describe("test-daemon-connection connectToDaemon", () => {
     } finally {
       await result.client.close();
     }
+  });
+
+  const lanConnection = { id: "direct:lan:6767", type: "directTcp" as const, endpoint: "lan:6767" };
+
+  it("closes a probe aborted while it waits for the host", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const held = probe.holdConnect({ admitted: false });
+    const ended = new AbortController();
+    const connecting = connectToDaemon(lanConnection, { signal: ended.signal }, probe.deps);
+    await held.started.promise;
+
+    ended.abort();
+
+    await expect(connecting).rejects.toThrow("Connection attempt ended");
+    expect(probe.closedClients).toEqual(probe.createdClients);
+  });
+
+  it("keeps a probe aborted after the host admitted it", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const held = probe.holdConnect({ admitted: true });
+    const ended = new AbortController();
+    const connecting = connectToDaemon(lanConnection, { signal: ended.signal }, probe.deps);
+    await held.started.promise;
+
+    ended.abort();
+    held.answer.resolve();
+
+    const result = await connecting;
+    expect(result.serverId).toBe("srv_probe_test");
+    expect(probe.closedClients).toEqual([]);
+    await result.client.close();
   });
 
   it("reuses the app clientId for direct connections", async () => {
@@ -335,6 +390,37 @@ describe("test-daemon-connection connectToDaemon", () => {
     ).rejects.toMatchObject({
       message: "Incorrect password",
       authFailureReason: "incorrect_password",
+      helloRejection: { reason: "incorrect_password", accepts: ["password"] },
+    });
+  });
+
+  it("propagates non-password hello.rejected refusals via getConnectionHelloRejection", async () => {
+    const { connectToDaemon, getConnectionAuthFailureReason, getConnectionHelloRejection } =
+      await import("./test-daemon-connection");
+    probe.failNextConnection(
+      new DaemonHelloRejectedError({
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair again",
+      }),
+      "Connection refused (pairing_required)",
+    );
+
+    const error = await connectToDaemon(
+      {
+        id: "direct:lan:6767",
+        type: "directTcp",
+        endpoint: "lan:6767",
+      },
+      {},
+      probe.deps,
+    ).catch((caught: unknown) => caught);
+
+    expect(getConnectionAuthFailureReason(error)).toBeNull();
+    expect(getConnectionHelloRejection(error)).toEqual({
+      reason: "pairing_required",
+      accepts: ["invite"],
+      message: "Pair again",
     });
   });
 
@@ -355,5 +441,107 @@ describe("test-daemon-connection connectToDaemon", () => {
     ).rejects.toMatchObject({
       message: "Transport error",
     });
+  });
+
+  it("uses resolved app client identity instead of hardcoding mobile on probe-adopted connections", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const { resolveDesktopClientIdentity } = await import("@/devices/client-info-parsers");
+    const config = await buildClientConfig(
+      {
+        id: "relay:test",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        daemonPublicKeyB64: "pubkey",
+      },
+      "srv_probe_test",
+      {},
+      {
+        ...probe.deps,
+        resolveClientIdentity: () =>
+          resolveDesktopClientIdentity({
+            platform: "darwin",
+            deviceName: "Mo-MacBook-Pro",
+            osVersion: "15.3.1",
+            browserHostLabel: "Mo-MacBook-Pro · Window 1 (A1B2C3)",
+          }),
+      },
+    );
+    expect(config.clientType).toBe("browser");
+    expect(config.clientInfo).toMatchObject({
+      appKind: "desktop",
+      platform: "macos",
+      name: "Mo-MacBook-Pro",
+      osName: "macOS",
+      osVersion: "15.3.1",
+    });
+  });
+
+  it("dials routeId in relay websocket URL when present on RelayHostConnection", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const config = await buildClientConfig(
+      {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pubkey",
+        routeId,
+      },
+      "srv_probe_test",
+      {},
+      probe.deps,
+    );
+    expect(new URL(config.url).searchParams.get("serverId")).toBe(routeId);
+  });
+
+  it("wires deviceKeyStore, serverId, and transient invite into buildClientConfig", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const { createMemoryDeviceKeyStore } = await import("@getpaseo/client");
+    const keyStore = createMemoryDeviceKeyStore();
+    const config = await buildClientConfig(
+      {
+        id: "direct:lan:6767",
+        type: "directTcp",
+        endpoint: "lan:6767",
+      },
+      "srv_probe_test",
+      { invite: "inv_one_time_123" },
+      {
+        ...probe.deps,
+        getDeviceKeyStore: () => keyStore,
+      },
+    );
+    expect(config.deviceKeyStore).toBe(keyStore);
+    expect(config.serverId).toBe("srv_probe_test");
+    expect(config.invite).toBe("inv_one_time_123");
+  });
+
+  it("omits deviceKeyStore for owner local IPC socket and pipe probe configs", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const getDeviceKeyStore = vi.fn(() => {
+      throw new Error("AsyncStorage unavailable");
+    });
+
+    const socketConfig = await buildClientConfig(
+      { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      "srv_owner",
+      {},
+      { ...probe.deps, getDeviceKeyStore },
+    );
+    const pipeConfig = await buildClientConfig(
+      {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-123",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-123",
+      },
+      "srv_owner",
+      {},
+      { ...probe.deps, getDeviceKeyStore },
+    );
+
+    expect(socketConfig.deviceKeyStore).toBeUndefined();
+    expect(pipeConfig.deviceKeyStore).toBeUndefined();
+    expect(getDeviceKeyStore).not.toHaveBeenCalled();
   });
 });

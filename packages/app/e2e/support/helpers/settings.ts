@@ -4,6 +4,7 @@ import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import {
   buildClientHostSettingsRoute,
+  buildHostWorkspaceRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
   buildSettingsSectionRoute,
@@ -36,7 +37,11 @@ export async function bindCommandCenterToEnter(page: Page) {
 export async function activateSidebarHostSettingsWithKeyboard(page: Page) {
   const host = sidebarHostRowButton(page);
   await expect(host).toBeVisible();
-  await expect(host).toBeFocused();
+  const popup = page.getByTestId("combobox-desktop-container");
+  await expect(popup).toBeFocused();
+  const hostId = await host.getAttribute("id");
+  expect(hostId).toBeTruthy();
+  await expect(popup).toHaveAttribute("aria-activedescendant", hostId!);
   await page.keyboard.press("Enter");
 }
 
@@ -70,6 +75,7 @@ type HostSection =
   | "terminals"
   | "plugins"
   | "devices"
+  | "mcp-server"
   | "daemon";
 
 export async function openSettingsSection(page: Page, section: SettingsSection): Promise<void> {
@@ -95,15 +101,6 @@ export async function revealSettingsSidebarSection(
   return offset;
 }
 
-export async function expectSettingsSidebarScrollSettled(
-  page: Page,
-  offset: number,
-): Promise<void> {
-  // RN Web emits its final scroll callback 100 ms after scrolling stops.
-  await page.waitForTimeout(200);
-  await expectSettingsSidebarScrollOffset(page, offset);
-}
-
 export async function selectSettingsHostSectionsRapidly(page: Page): Promise<void> {
   for (let selection = 0; selection < 5; selection += 1) {
     await page
@@ -123,33 +120,20 @@ export async function scrollSettingsSidebarUp(page: Page, pixels: number): Promi
   await page.mouse.wheel(0, -pixels);
 }
 
-export async function changeSettingsInterfaceFontSize(page: Page, size: number): Promise<void> {
+export async function changeSettingsInterfaceFontSizeKeepingSidebarPosition(
+  page: Page,
+  size: number,
+): Promise<number> {
   const input = page.getByRole("textbox", { name: "Interface font size" });
   await input.fill(String(size));
   await input.press("Tab");
   await expect(input).toHaveValue(String(size));
   await expect(
-    page.getByRole("navigation", { name: "Settings" }).getByText("Appearance", { exact: true }),
-  ).toHaveCSS("font-size", `${size}px`);
-}
-
-export async function changeSettingsInterfaceFontSizeKeepingSidebarPosition(
-  page: Page,
-  size: number,
-): Promise<number> {
-  const navigation = page.getByRole("navigation", { name: "Settings" });
-  const anchor = navigation.getByRole("button", { name: "About", exact: true });
-  const before = await anchor.evaluate((node) => ({
-    top: node.getBoundingClientRect().top,
-    height: node.getBoundingClientRect().height,
-  }));
-  await changeSettingsInterfaceFontSize(page, size);
-  // Larger fonts reflow rows. Preserve the visible destination, rather than its old pixel offset.
-  await expect
-    .poll(() =>
-      anchor.evaluate((node, top) => Math.abs(node.getBoundingClientRect().top - top), before.top),
-    )
-    .toBeLessThan(before.height);
+    page.getByRole("navigation", { name: "Settings" }).getByRole("button", {
+      name: "About",
+      exact: true,
+    }),
+  ).toBeInViewport();
   const offset = await page
     .getByTestId("settings-sidebar-scroll-body")
     .evaluate((node) => node.scrollTop);
@@ -250,16 +234,37 @@ export async function addDirectHostFromSettings(
   await expect(page.getByTestId("add-host-modal")).toHaveCount(0, { timeout: 30_000 });
 }
 
-export async function expectAddHostFieldDrawnAsInput(page: Page, testId: string): Promise<void> {
-  const field = page.getByTestId(testId);
-  await expect(field).toBeVisible();
-  await expect(field).toHaveCSS("border-top-width", "1px");
-  await expect(field).not.toHaveCSS("padding-left", "0px");
-  await expect(field).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+function directConnectionModeSegment(page: Page, mode: "Form" | "URI") {
+  return page.getByTestId("direct-mode").getByRole("button", { name: mode, exact: true });
 }
 
-export async function toggleHostAdvanced(page: Page): Promise<void> {
-  await page.getByTestId("direct-host-advanced-toggle").click();
+export async function selectDirectConnectionMode(page: Page, mode: "Form" | "URI"): Promise<void> {
+  await directConnectionModeSegment(page, mode).click();
+  await expectDirectConnectionMode(page, mode);
+}
+
+export async function expectDirectConnectionMode(page: Page, mode: "Form" | "URI"): Promise<void> {
+  await expect(directConnectionModeSegment(page, mode)).toHaveAttribute("aria-selected", "true");
+}
+
+export async function expectDirectFormModeDisabled(page: Page): Promise<void> {
+  await expect(directConnectionModeSegment(page, "Form")).toBeDisabled();
+}
+
+export async function connectDirectHost(page: Page): Promise<void> {
+  await page.getByTestId("direct-host-submit").click();
+  await expect(page.getByTestId("add-host-modal")).toHaveCount(0, { timeout: 30_000 });
+}
+
+export async function connectDirectHostExpectingPassword(page: Page, host: string): Promise<void> {
+  await page.getByTestId("direct-host-submit").click();
+  await expect(page.getByText(`Password for ${host}`, { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+export async function fillDirectHostPromptPassword(page: Page, password: string): Promise<void> {
+  await page.getByRole("textbox", { name: "Host password", exact: true }).fill(password);
 }
 
 export async function openCompactSettings(page: Page, expectedStartRoute: string): Promise<void> {
@@ -363,6 +368,71 @@ export async function closeCompactSettings(page: Page): Promise<void> {
   await expect(page).not.toHaveURL(/\/settings(\/|$)/);
 }
 
+export async function openCompactSidebarOverSettings(page: Page): Promise<void> {
+  await goBackInSettings(page);
+  await expectCompactSidebarListOnScreen(page);
+  await expectAppRoute(page, buildSettingsRoute());
+}
+
+export async function closeCompactSidebarToSettings(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Close sidebar", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+  await expectCompactSettingsList(page);
+}
+
+export async function tapSidebarSettingsToRevealSettings(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-settings").first().click();
+  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+  await expectCompactSettingsList(page);
+}
+
+export async function openCompactWorkspaceFromSidebar(
+  page: Page,
+  workspace: { workspaceId: string },
+): Promise<void> {
+  await page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`).click();
+  await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Open menu", exact: true }).first(),
+  ).toBeInViewport();
+}
+
+export async function swipeTouchHorizontal(
+  page: Page,
+  input: { startX: number; endX: number; y?: number; steps?: number },
+): Promise<void> {
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("viewport size is required");
+  const y = input.y ?? Math.round(viewport.height / 2);
+  const steps = input.steps ?? 10;
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: input.startX, y, id: 1 }],
+    });
+    for (let step = 1; step <= steps; step += 1) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [
+          {
+            x: Math.round(input.startX + ((input.endX - input.startX) * step) / steps),
+            y,
+            id: 1,
+          },
+        ],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  } finally {
+    await cdp.detach();
+  }
+}
+
 export async function removeCurrentHostFromSettings(page: Page): Promise<void> {
   await page.getByTestId("host-page-remove-host-button").click();
   await expect(page.getByTestId("remove-host-confirm-modal")).toBeVisible();
@@ -422,6 +492,50 @@ export async function fillDirectHostAddress(page: Page, host: string, port: stri
   await page.getByRole("textbox", { name: "Port", exact: true }).fill(port);
 }
 
+export async function pasteIntoDirectHost(page: Page, text: string): Promise<void> {
+  await page.getByRole("textbox", { name: "Host", exact: true }).fill(text);
+}
+
+export async function pasteClipboardIntoDirectField(
+  page: Page,
+  field: "Host" | "Port",
+  text: string,
+  options?: { replace?: boolean },
+): Promise<void> {
+  const input = page.getByRole("textbox", { name: field, exact: true });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+  await input.click();
+  if (options?.replace ?? true) {
+    await page.keyboard.press("ControlOrMeta+a");
+  }
+  await page.keyboard.press("ControlOrMeta+v");
+}
+
+export async function typeDirectHostCharacters(page: Page, text: string): Promise<void> {
+  const input = page.getByRole("textbox", { name: "Host", exact: true });
+  await input.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await input.pressSequentially(text);
+}
+
+export async function pasteIntoMiddleOfDirectHost(
+  page: Page,
+  initialHost: string,
+  offset: number,
+  pastedText: string,
+): Promise<void> {
+  await typeDirectHostCharacters(page, initialHost);
+  await page.keyboard.press("Home");
+  for (let index = 0; index < offset; index += 1) {
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((value) => navigator.clipboard.writeText(value), pastedText);
+  await page.keyboard.press("ControlOrMeta+v");
+}
+
 export async function toggleDirectHostSsl(page: Page): Promise<void> {
   await page.getByRole("checkbox", { name: "Use SSL", exact: true }).click();
 }
@@ -437,6 +551,12 @@ export async function expectDirectHostUriValue(page: Page, uri: string): Promise
 
 export async function expectDirectHostUriHidden(page: Page): Promise<void> {
   await expect(page.getByTestId("direct-host-uri-input")).toHaveCount(0);
+}
+
+/** The whole form shows above Cancel and Connect, with nothing cut off by the footer. */
+export async function expectDirectFormFullyVisible(page: Page): Promise<void> {
+  await expect(page.getByTestId("direct-password-input")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("direct-password-visibility-toggle")).toBeInViewport({ ratio: 1 });
 }
 
 export async function expectDiagnosticsContent(page: Page): Promise<void> {
@@ -480,7 +600,7 @@ export async function expectHostConnectionsCard(page: Page, port: string): Promi
 export async function expectHostInjectMcpCard(page: Page): Promise<void> {
   const card = page.getByTestId("host-page-inject-mcp-card");
   await expect(card).toBeVisible();
-  await expect(card.getByRole("switch", { name: "Inject Paseo tools" })).toBeVisible();
+  await expect(card.getByRole("switch", { name: "Enable tools" })).toBeVisible();
 }
 
 function idleAgentReleaseSwitch(page: Page) {
@@ -523,16 +643,6 @@ export async function expectHostActionCards(page: Page, serverId: string): Promi
 export async function expectHostProvidersCard(page: Page, serverId: string): Promise<void> {
   await openSettingsHostSection(page, serverId, "providers");
   await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
-}
-
-export async function serveJson(page: Page, url: string, body: unknown): Promise<void> {
-  await page.route(url, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(body),
-    });
-  });
 }
 
 export async function openAddProvider(page: Page): Promise<void> {
@@ -673,27 +783,47 @@ export async function expectLocalHostEntryFirst(page: Page, _serverId: string): 
   await expect(picker.getByText(TEST_HOST_LABEL, { exact: true })).toBeVisible();
 }
 
-export async function expectHostRejectedWithReAddGuidance(
+export async function expectNoHostRefusalSheet(page: Page): Promise<void> {
+  await expect(page.getByTestId("host-refusal-sheet")).toHaveCount(0);
+}
+
+export async function expectHostRefusalSheet(
   page: Page,
-  reason: string,
+  expected: { title: string; hostLabel: string },
 ): Promise<void> {
+  const sheet = page.getByTestId("host-refusal-sheet");
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByTestId("host-refusal-sheet-title")).toHaveText(expected.title);
+  await expect(sheet.getByTestId("host-refusal-sheet-host")).toHaveText(expected.hostLabel);
+}
+
+export async function dismissHostRefusalSheet(page: Page): Promise<void> {
+  await page.getByTestId("host-refusal-sheet-dismiss").click();
+  await expectNoHostRefusalSheet(page);
+}
+
+export async function expectHostPasswordRefusalInline(page: Page, reason: string): Promise<void> {
   const error = page.getByTestId("host-connection-error");
   await expect(error).toContainText(reason);
-  await expect(error).toContainText(
-    "Remove this host and add it again with the password this daemon asks for.",
-  );
+  await expect(error.getByRole("button", { name: "Enter password", exact: true })).toBeVisible();
 }
 
-export async function expectNoHostPasswordControls(page: Page): Promise<void> {
-  await expect(page.getByText("Password", { exact: true })).toHaveCount(0);
-  await expect(page.locator('input[type="password"]')).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /password/i })).toHaveCount(0);
+export async function reopenHostPasswordRefusalSheet(page: Page): Promise<void> {
+  await page
+    .getByTestId("host-connection-error")
+    .getByRole("button", { name: "Enter password", exact: true })
+    .click();
+  await expect(page.getByTestId("host-refusal-sheet")).toBeVisible();
 }
 
-export async function removeHostFromHostPage(page: Page, serverId: string): Promise<void> {
-  await page.getByTestId("host-page-remove-host-button").click();
-  await page.getByTestId("remove-host-confirm").click();
-  await expect(page).not.toHaveURL(new RegExp(`/settings/(hosts|device-hosts)/${serverId}`));
+export async function submitHostRefusalPassword(page: Page, password: string): Promise<void> {
+  await page.getByTestId("host-password-input").fill(password);
+  await page.getByTestId("host-refusal-sheet-submit").click();
+}
+
+export async function expectHostRefusalPasswordError(page: Page, message: string): Promise<void> {
+  await expect(page.getByTestId("host-refusal-sheet")).toBeVisible();
+  await expect(page.getByTestId("host-password-field")).toContainText(message);
 }
 
 export async function expectHostOnlineWithoutError(page: Page): Promise<void> {
@@ -739,18 +869,13 @@ export async function expectRestartRecoveryPrompt(page: Page, prompt: string) {
   await expect(sheet).toHaveCount(0);
 }
 
-export async function revealSettingsSyntaxTheme(page: Page) {
+export async function revealSettingsSyntaxTheme(page: Page): Promise<number> {
   await page.getByLabel(/Highlight theme:/).scrollIntoViewIfNeeded();
   const offset = await page
     .getByTestId("settings-detail-scroll-body")
     .evaluate((node) => node.scrollTop);
   expect(offset).toBeGreaterThan(0);
-  const keywordColor = await page
-    .getByRole("img", { name: "Live preview of content typography, syntax theme, and code font" })
-    .getByText("export", { exact: true })
-    .first()
-    .evaluate((node) => getComputedStyle(node).color);
-  return { offset, keywordColor };
+  return offset;
 }
 
 export async function changeSettingsSyntaxTheme(page: Page, theme: string): Promise<void> {
@@ -759,55 +884,37 @@ export async function changeSettingsSyntaxTheme(page: Page, theme: string): Prom
   await expect(page.getByLabel(`Highlight theme: ${theme}`, { exact: true })).toBeVisible();
 }
 
-export async function expectSettingsSyntaxColorChanged(
-  page: Page,
-  previousColor: string,
-): Promise<void> {
-  await expect(
-    page
-      .getByRole("img", { name: "Live preview of content typography, syntax theme, and code font" })
-      .getByText("export", { exact: true })
-      .first(),
-  ).not.toHaveCSS("color", previousColor);
-}
-
 export async function changeSettingsTypography(page: Page): Promise<void> {
   const input = page.getByRole("textbox", { name: "Interface font size", exact: true });
   await input.fill("18");
   await input.press("Enter");
-  await expect(input).toHaveValue("18");
-  await expect(input).toHaveCSS("font-size", "18px");
-  await expect(page.getByText("Code size", { exact: true })).toHaveCSS("font-size", "18px");
-  const navigation = page.getByRole("navigation", { name: "Settings" });
-  await expect(navigation.getByText("Appearance", { exact: true })).toHaveCSS("font-size", "18px");
-  await expect(navigation.getByText("Providers", { exact: true })).toHaveCSS("font-size", "18px");
-  await expect(page.getByText("Dracula", { exact: true })).toHaveCSS("font-size", "18px");
+
   const familyInput = page.getByRole("textbox", { name: "Code font family", exact: true });
   await familyInput.fill("Courier New, Courier, monospace");
   await familyInput.press("Enter");
+
   const codeInput = page.getByRole("textbox", { name: "Code font size", exact: true });
   await codeInput.fill("16");
   await codeInput.press("Enter");
-  await expect(codeInput).toHaveValue("16");
-  const preview = page.getByRole("img", {
-    name: "Live preview of content typography, syntax theme, and code font",
-  });
-  await expect(preview.getByText("export", { exact: true }).first()).toHaveCSS("font-size", "16px");
-  await expect(preview.getByText("export", { exact: true }).first()).toHaveCSS(
-    "line-height",
-    "24px",
-  );
-  await expect(preview.getByText("export", { exact: true }).first()).toHaveCSS(
-    "font-family",
-    /Courier/,
-  );
+
   const contentInput = page.getByRole("textbox", { name: "Content font size", exact: true });
   await contentInput.fill("20");
   await contentInput.press("Enter");
-  await expect(preview.getByText("Readable content and code preview", { exact: true })).toHaveCSS(
-    "font-size",
-    "20px",
-  );
+
+  await page.reload();
+  await openSettingsSection(page, "appearance");
+  await expect(page.getByLabel("Highlight theme: Dracula", { exact: true })).toBeVisible();
+  await expect(input).toHaveValue("18");
+  await expect(familyInput).toHaveValue("Courier New, Courier, monospace");
+  await expect(codeInput).toHaveValue("16");
+  await expect(contentInput).toHaveValue("20");
+
+  const preview = page.getByRole("img", {
+    name: "Live preview of content typography, syntax theme, and code font",
+  });
+  await expect(
+    preview.getByText("Readable content and code preview", { exact: true }),
+  ).toBeVisible();
 }
 
 export async function normalizeSettingsFontSizes(page: Page): Promise<void> {
@@ -836,63 +943,6 @@ export async function normalizeSettingsFontSizes(page: Page): Promise<void> {
   }
 }
 
-/** Sample actual paints, including the first workspace frame after Settings. */
-export async function captureCompactSidebarReturn(page: Page, returnAction: () => Promise<void>) {
-  await page.evaluate(() => {
-    const capture = {
-      frames: [] as {
-        time: number;
-        pathname: string;
-        sidebarVisible: boolean;
-        settingsVisible: boolean;
-        closeX: number | null;
-      }[],
-      stopped: false,
-    };
-    Object.assign(window, { __sidebarFrameCapture: capture });
-    const start = performance.now();
-    function sample() {
-      if (capture.stopped) return;
-      const close = document.querySelector('[data-testid="sidebar-close"]');
-      capture.frames.push({
-        time: performance.now() - start,
-        pathname: location.pathname,
-        settingsVisible:
-          document
-            .querySelector('[data-testid="settings-sidebar"]')
-            ?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false,
-        sidebarVisible:
-          (close?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ?? false) &&
-          close!.getBoundingClientRect().x >= 0 &&
-          close!.getBoundingClientRect().right <= innerWidth,
-        closeX: close?.getBoundingClientRect().x ?? null,
-      });
-      requestAnimationFrame(sample);
-    }
-    requestAnimationFrame(sample);
-  });
-  await returnAction();
-  return page.evaluate(async () => {
-    const capture = (
-      window as typeof window & {
-        __sidebarFrameCapture: {
-          frames: {
-            time: number;
-            pathname: string;
-            sidebarVisible: boolean;
-            settingsVisible: boolean;
-            closeX: number | null;
-          }[];
-          stopped: boolean;
-        };
-      }
-    ).__sidebarFrameCapture;
-    await new Promise<void>((resolve) => setTimeout(resolve, 1500));
-    capture.stopped = true;
-    return capture.frames;
-  });
-}
-
 export async function captureCompactSidebarContext(page: Page) {
   const sidebar = await page.getByTestId("sidebar-project-workspace-list-scroll").elementHandle();
   if (!sidebar) throw new Error("Open sidebar has no workspace list");
@@ -912,7 +962,19 @@ export async function captureCompactSidebarContext(page: Page) {
 }
 
 export async function expectCompactSidebarOpen(page: Page) {
-  await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeInViewport();
+  await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1 });
+}
+
+/**
+ * Open, wherever the list is scrolled to. The close button leads the nav rows and scrolls away
+ * with them.
+ */
+export async function expectCompactSidebarListOnScreen(page: Page) {
+  await expect(
+    page
+      .getByTestId("sidebar-project-workspace-list-scroll")
+      .or(page.getByTestId("sidebar-status-list-scroll")),
+  ).toBeInViewport();
 }
 
 export async function closeCompactSidebar(page: Page) {

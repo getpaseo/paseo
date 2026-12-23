@@ -15,7 +15,11 @@ import {
 } from "@/stores/session-store";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { getSendingClientMessageIds } from "@/composer/submission/model";
+import {
+  getSendingClientMessageIds,
+  hasActiveMessageSubmission,
+} from "@/composer/submission/model";
+import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
 import {
   getInitDeferred,
   getInitKey,
@@ -30,12 +34,65 @@ import {
   processTimelineResponse,
 } from "./session-stream-reducers";
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
-import { replaceWithCanonicalStream } from "@/types/stream";
+import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
+import { flushHeadToTail, replaceWithCanonicalStream } from "@/types/stream";
 import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
+  readTimelineSync?(serverId: string, agentId: string): CachedTimeline | null | undefined;
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void;
+}
+
+function applyCachedTimeline(input: {
+  serverId: string;
+  agentId: string;
+  stored: CachedTimeline;
+  beforeTimeline: AgentTimelineState;
+  isTurnSettled: () => boolean;
+}): CachedTimeline | undefined {
+  const session = useSessionStore.getState().sessions[input.serverId];
+  const currentTimeline = selectAgentTimelineState(session, input.agentId);
+  const currentHead = session?.agentStreamHead.get(input.agentId);
+  if (currentTimeline.status === "synced") return undefined;
+  if (!input.stored.range) {
+    if (input.beforeTimeline.status === "painted") {
+      return currentTimeline.status === "painted" &&
+        currentTimeline.items === input.beforeTimeline.items
+        ? input.stored
+        : undefined;
+    }
+    if (currentTimeline.status !== "cold") return undefined;
+  }
+  const liveItems =
+    currentTimeline.status === "painted"
+      ? [...currentTimeline.items, ...(currentHead ?? [])]
+      : (currentHead ?? []);
+  const replacement = replaceWithCanonicalStream({
+    canonical: input.stored.items,
+    previousTail: [],
+    previousHead: liveItems,
+    sendingClientMessageIds: getSendingClientMessageIds(
+      session?.messageSubmissions.get(input.agentId),
+    ),
+    preserveContinuity: true,
+    // Display-only rows claim no coverage over the live head.
+    canonicalCoverage: input.stored.range ?? {
+      epoch: liveItems.find((item) => item.timelineCursor)?.timelineCursor?.epoch ?? "",
+      endSeq: null,
+    },
+  });
+  useSessionStore.getState().applyAgentTimelineResponseState(input.serverId, input.agentId, {
+    items: replacement.tail,
+    head: replacement.head,
+    range: input.stored.range,
+    older: input.stored.hasOlder ? "available" : "none",
+    newer: false,
+    synchronized: false,
+    acknowledgedClientMessageIds: replacement.acknowledgedClientMessageIds,
+    unsettledTurn: input.isTurnSettled() ? undefined : input.stored.unsettledTurn,
+  });
+  return input.stored;
 }
 
 async function prepareCachedTimeline(input: {
@@ -53,51 +110,24 @@ async function prepareCachedTimeline(input: {
     input.prepareAgent(input.agentId),
   ]);
   if (!stored) return undefined;
-  const session = useSessionStore.getState().sessions[input.serverId];
-  const currentTimeline = selectAgentTimelineState(session, input.agentId);
-  const currentHead = session?.agentStreamHead.get(input.agentId);
-  if (currentTimeline.status === "synced") return undefined;
-  if (!stored.range) {
-    if (beforeTimeline.status === "painted") {
-      return currentTimeline.status === "painted" && currentTimeline.items === beforeTimeline.items
-        ? stored
-        : undefined;
-    }
-    if (currentTimeline.status !== "cold") return undefined;
-  }
-  const liveItems =
-    currentTimeline.status === "painted"
-      ? [...currentTimeline.items, ...(currentHead ?? [])]
-      : (currentHead ?? []);
-  const replacement = replaceWithCanonicalStream({
-    canonical: stored.items,
-    previousTail: [],
-    previousHead: liveItems,
-    sendingClientMessageIds: getSendingClientMessageIds(
-      session?.messageSubmissions.get(input.agentId),
-    ),
-    preserveContinuity: true,
-    // Display-only rows claim no coverage over the live head.
-    canonicalCoverage: stored.range ?? {
-      epoch: liveItems.find((item) => item.timelineCursor)?.timelineCursor?.epoch ?? "",
-      endSeq: null,
-    },
+  return applyCachedTimeline({
+    serverId: input.serverId,
+    agentId: input.agentId,
+    stored,
+    beforeTimeline,
+    isTurnSettled: input.isTurnSettled,
   });
-  useSessionStore.getState().applyAgentTimelineResponseState(input.serverId, input.agentId, {
-    items: replacement.tail,
-    head: replacement.head,
-    range: stored.range,
-    older: stored.hasOlder ? "available" : "none",
-    newer: false,
-    synchronized: false,
-    acknowledgedClientMessageIds: replacement.acknowledgedClientMessageIds,
-    unsettledTurn: input.isTurnSettled() ? undefined : stored.unsettledTurn,
-  });
-  return stored;
+}
+
+export interface TimelinePreparation {
+  /** A synchronous read proved there is no history to restore: none painted, none stored. */
+  readonly withoutHistory: boolean;
+  /** Settles once cached history and the agent's cached rows are restored. */
+  readonly done: Promise<void>;
 }
 
 export interface TimelineReplica {
-  prepare(agentId: string): Promise<void>;
+  prepare(agentId: string): TimelinePreparation;
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined;
   readRange(agentId: string): AgentTimelineCursorState | undefined;
   timelineUpdated(agentId: string): void;
@@ -109,7 +139,7 @@ export interface TimelineReplica {
 
 class TimelineReplicaOwner implements TimelineReplica {
   private readonly cachedRanges = new Map<string, AgentTimelineCursorState>();
-  private readonly preparations = new Map<string, Promise<void>>();
+  private readonly preparations = new Map<string, TimelinePreparation>();
   // A cache read in flight still carries the turn as it was saved. Once the catch-up has
   // settled, that turn must not come back with the cached messages.
   private readonly settledDuringPreparation = new Set<string>();
@@ -120,24 +150,76 @@ class TimelineReplicaOwner implements TimelineReplica {
     private readonly prepareAgent: (agentId: string) => Promise<void>,
   ) {}
 
-  async prepare(agentId: string): Promise<void> {
+  prepare(agentId: string): TimelinePreparation {
     const existing = this.preparations.get(agentId);
     if (existing) return existing;
-    const timeline = selectAgentTimelineState(
-      useSessionStore.getState().sessions[this.serverId],
-      agentId,
-    );
+    const before = useSessionStore.getState().sessions[this.serverId];
+    const beforeTimeline = selectAgentTimelineState(before, agentId);
     // A route and the visible-chat owner can both prepare before catch-up finishes.
     // Repainting that same cache would treat its history as a live head.
-    if (timeline.status !== "cold" && this.cachedRanges.has(agentId)) {
-      return;
+    if (beforeTimeline.status !== "cold" && this.cachedRanges.has(agentId)) {
+      return { withoutHistory: false, done: Promise.resolve() };
     }
-    const preparation = this.load(agentId).finally(() => {
-      if (this.preparations.get(agentId) === preparation) {
+    if (beforeTimeline.status !== "synced") {
+      const stored = this.storage.readTimelineSync?.(this.serverId, agentId);
+      // `undefined` means only an asynchronous read can tell.
+      if (stored !== undefined) {
+        try {
+          this.completeRestoration(agentId, () =>
+            stored
+              ? applyCachedTimeline({
+                  serverId: this.serverId,
+                  agentId,
+                  stored,
+                  beforeTimeline,
+                  isTurnSettled: () => this.settledDuringPreparation.has(agentId),
+                })
+              : undefined,
+          );
+        } catch (error) {
+          return { withoutHistory: false, done: Promise.reject(error) };
+        }
+        return this.trackPreparation(agentId, {
+          withoutHistory: stored === null && beforeTimeline.status === "cold",
+          work: () => this.prepareAgent(agentId),
+        });
+      }
+    }
+    return this.trackPreparation(agentId, {
+      withoutHistory: false,
+      work: () => this.load(agentId),
+    });
+  }
+
+  private publishRestoredRange(agentId: string, stored: CachedTimeline | undefined): void {
+    if (stored?.range) {
+      this.cachedRanges.set(agentId, stored.range);
+    }
+  }
+
+  private completeRestoration(agentId: string, apply: () => CachedTimeline | undefined): void {
+    let applied: CachedTimeline | undefined;
+    try {
+      applied = apply();
+    } finally {
+      useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId);
+    }
+    this.publishRestoredRange(agentId, applied);
+  }
+
+  private trackPreparation(
+    agentId: string,
+    input: { withoutHistory: boolean; work: () => Promise<void> },
+  ): TimelinePreparation {
+    const done: Promise<void> = (async () => {
+      await input.work();
+    })().finally(() => {
+      if (this.preparations.get(agentId)?.done === done) {
         this.preparations.delete(agentId);
         this.settledDuringPreparation.delete(agentId);
       }
     });
+    const preparation = { withoutHistory: input.withoutHistory, done };
     this.preparations.set(agentId, preparation);
     return preparation;
   }
@@ -149,11 +231,8 @@ class TimelineReplicaOwner implements TimelineReplica {
       storage: this.storage,
       prepareAgent: this.prepareAgent,
       isTurnSettled: () => this.settledDuringPreparation.has(agentId),
-    });
-    if (!stored) return;
-    if (stored.range) {
-      this.cachedRanges.set(agentId, stored.range);
-    }
+    }).finally(() => useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId));
+    this.publishRestoredRange(agentId, stored);
   }
 
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined {
@@ -204,9 +283,20 @@ export function createTimelineReplica(input: {
   return new TimelineReplicaOwner(input.serverId, input.storage, input.prepareAgent);
 }
 
+export type TimelineSettledOutcome = Exclude<TimelineResponseOutcome, "stale">;
+
 export interface TimelinePageResult {
   hasNewer: boolean;
   endCursor: { epoch: string; seq: number } | null;
+  outcome: TimelineSettledOutcome;
+}
+
+export interface TimelineResponseApplyOptions {
+  /**
+   * Discard an overflowing `after` page instead of committing it, returning `"overflow"` so the
+   * caller immediately supersedes it with a fresh tail fetch.
+   */
+  discardOnOverflow?: boolean;
 }
 
 export type TimelineResponsePayload = Extract<
@@ -239,12 +329,19 @@ function commitProcessedTimeline(input: {
   timeline: AgentTimelineState;
   currentCursor: AgentTimelineCursorState | undefined;
   synchronized: boolean;
-}): void {
+}): boolean {
   const { serverId, payload, result, timeline, currentCursor, synchronized } = input;
   const agentId = payload.agentId;
   const store = useSessionStore.getState();
   if (result.commit !== "discard") {
-    store.applyAgentTimelineResponseState(serverId, agentId, {
+    const latestRewindSeq = Math.max(...(payload.retirements ?? []).map(({ seq }) => seq));
+    if (Number.isFinite(latestRewindSeq)) {
+      store.recordAgentTimelineRewind(serverId, agentId, {
+        epoch: payload.epoch,
+        seq: latestRewindSeq,
+      });
+    }
+    return store.applyAgentTimelineResponseState(serverId, agentId, {
       items: result.tail,
       head: result.head,
       range: result.cursorChanged ? (result.cursor ?? null) : (currentCursor ?? null),
@@ -256,22 +353,13 @@ function commitProcessedTimeline(input: {
       synchronized,
       acknowledgedClientMessageIds: result.acknowledgedClientMessageIds,
     });
-    return;
   }
-  if (result.acknowledgedClientMessageIds.length > 0) {
-    store.setAgentStreamState(serverId, agentId, {
-      acknowledgedClientMessageIds: result.acknowledgedClientMessageIds,
-    });
-  }
-  if (payload.direction !== "before") {
-    store.setAgentTimelineHasNewer(serverId, (current) => {
-      const next = new Map(current);
-      next.set(agentId, payload.hasNewer);
-      return next;
-    });
-  }
-  store.markAgentHistorySynchronized(serverId, agentId);
-  if (synchronized) store.setAgentTimelineUnsettledTurn(serverId, agentId, null);
+  // Only a tail page is ever discarded, so its `hasNewer` speaks for the chat.
+  return store.applyDiscardedTimelineResponse(serverId, agentId, {
+    newer: payload.hasNewer,
+    synchronized,
+    acknowledgedClientMessageIds: result.acknowledgedClientMessageIds,
+  });
 }
 
 function finalizeProcessedTimeline(input: {
@@ -279,9 +367,7 @@ function finalizeProcessedTimeline(input: {
   agentId: string;
   initKey: string;
   result: ProcessTimelineResponseOutput;
-  synchronized: boolean;
   recoverGap: (agentId: string, cursor: { epoch: string; endSeq: number }) => void;
-  drainQueuedAgentMessage: (agentId: string) => void;
 }): void {
   for (const effect of input.result.sideEffects) {
     if (effect.type === "catch_up") input.recoverGap(input.agentId, effect.cursor);
@@ -289,12 +375,48 @@ function finalizeProcessedTimeline(input: {
   if (input.result.clearInitializing) {
     clearAgentInitializingFlag(input.serverId, input.agentId);
   }
-  if (input.synchronized) {
-    const session = useSessionStore.getState().sessions[input.serverId];
-    const agent = session?.agents.get(input.agentId) ?? session?.agentDetails.get(input.agentId);
-    if (agent && agent.turn.phase === "idle") input.drainQueuedAgentMessage(input.agentId);
-  }
   if (input.result.initResolution === "resolve") resolveInitDeferred(input.initKey);
+}
+
+function settleRecoveredTurn(input: {
+  session: SessionState | undefined;
+  payload: TimelineResponsePayload;
+  result: ProcessTimelineResponseOutput;
+  synchronized: boolean;
+}): ProcessTimelineResponseOutput {
+  const { session, payload, result, synchronized } = input;
+  if (!synchronized || result.head.length === 0) return result;
+
+  const agentId = payload.agentId;
+  const turn = (session?.agents.get(agentId) ?? session?.agentDetails.get(agentId))?.turn;
+  const heldTurn = session?.agentTimelineUnsettledTurn.get(agentId);
+  if (turn?.phase !== "idle" || !heldTurn) return result;
+  if (result.sideEffects.some(({ type }) => type === "catch_up")) return result;
+
+  // A turn end that happened offline is not a timeline row. Commit the live rows
+  // from that turn if the response covers all of them.
+  const covered = result.head.every(
+    ({ timelineCursor, turnId }) =>
+      (turnId ?? null) === heldTurn.turnId &&
+      timelineCursor?.epoch === payload.epoch &&
+      timelineCursor.seq <= payload.window.maxSeq,
+  );
+  if (!covered) return result;
+  return { ...result, commit: "apply", tail: flushHeadToTail(result.tail, result.head), head: [] };
+}
+
+function streamingTurnId(
+  session: SessionState | undefined,
+  agentId: string,
+): string | null | undefined {
+  if (!session) return undefined;
+  const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+  if (agent?.turn.phase !== "open") return undefined;
+  // Permission events update the chat before the next directory snapshot.
+  for (const permission of session.pendingPermissions.values()) {
+    if (permission.agentId === agentId) return undefined;
+  }
+  return agent.turn.turnId;
 }
 
 function applyAuthoritativeTimelineResponse(input: {
@@ -302,8 +424,7 @@ function applyAuthoritativeTimelineResponse(input: {
   payload: TimelineResponsePayload;
   cachedCursor?: AgentTimelineCursorState;
   recoverGap: (agentId: string, cursor: { epoch: string; endSeq: number }) => void;
-  drainQueuedAgentMessage: (agentId: string) => void;
-}): boolean {
+}): { changed: boolean } {
   const { serverId, payload } = input;
   const agentId = payload.agentId;
   const initKey = getInitKey(serverId, agentId);
@@ -313,6 +434,7 @@ function applyAuthoritativeTimelineResponse(input: {
   const currentCursor =
     timeline.status === "synced" ? (timeline.range ?? undefined) : input.cachedCursor;
   const result = processTimelineResponse({
+    openTurnId: streamingTurnId(session, agentId),
     payload,
     currentTail: timeline.status === "cold" ? [] : timeline.items,
     currentHead: session?.agentStreamHead.get(agentId) ?? [],
@@ -326,7 +448,7 @@ function applyAuthoritativeTimelineResponse(input: {
   if (result.error) {
     if (result.clearInitializing) clearAgentInitializingFlag(serverId, agentId);
     if (result.initResolution === "reject") rejectInitDeferred(initKey, new Error(result.error));
-    return false;
+    return { changed: false };
   }
 
   const synchronized = isTimelineResumeSnapshotAuthoritative({
@@ -334,17 +456,23 @@ function applyAuthoritativeTimelineResponse(input: {
     hasNewer: payload.hasNewer,
     error: payload.error,
   });
-  commitProcessedTimeline({ serverId, payload, result, timeline, currentCursor, synchronized });
+  const settledResult = settleRecoveredTurn({ session, payload, result, synchronized });
+  const changed = commitProcessedTimeline({
+    serverId,
+    payload,
+    result: settledResult,
+    timeline,
+    currentCursor,
+    synchronized,
+  });
   finalizeProcessedTimeline({
     serverId,
     agentId,
     initKey,
-    result,
-    synchronized,
+    result: settledResult,
     recoverGap: input.recoverGap,
-    drainQueuedAgentMessage: input.drainQueuedAgentMessage,
   });
-  return true;
+  return { changed };
 }
 
 /**
@@ -381,12 +509,24 @@ function buildCurrentTimelinePage(
 }
 
 export interface ViewedTimelineSyncPorts {
-  prepare(agentId: string): Promise<void>;
+  /** A chat prepared without history need not wait for `done` before it fetches. */
+  prepare(agentId: string): TimelinePreparation;
   /**
    * Whether the agent left the active list: it, or its workspace, is archived. A hidden chat
    * of an archived agent leaves the opened chats, so showing it again reads it afresh.
    */
   isArchived(agentId: string): boolean;
+  /** Whether the transcript is still needed while hidden: a mounted view or an unsent message. */
+  isInUse(agentId: string): boolean;
+  /** How many hidden chats that nothing is using keep their transcript. */
+  hiddenTimelineLimit: number;
+  /**
+   * Chats whose transcript was already in memory, least recently shown first. They count against
+   * the hidden limit.
+   */
+  residentAgentIds: readonly string[];
+  /** Any publication can end a chat's residency. The owner then drops that chat's transcript. */
+  onMembershipPublished(): void;
   replaceDemandedAgentIds(agentIds: string[]): void;
   /** Whether the daemon answers with each cursor's freshness in the subscribe response. */
   canCheckFreshness(): boolean;
@@ -406,8 +546,11 @@ export interface ViewedTimelineSyncPorts {
   fetchPage(
     agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
+    options?: TimelineResponseApplyOptions,
   ): Promise<TimelinePageResult>;
-  fetchLatestTail(agentId: string): Promise<TimelinePageResult>;
+  fetchLatestTail(agentId: string): Promise<void>;
+  /** Holds the read that follows an early fetch until the frame showing that fetch is on screen. */
+  afterPaint: AfterPaintScheduler;
   /**
    * The sync no longer owes this chat a catch-up: it reached current, or it left the
    * demanded set. Disconnect and backgrounding keep the obligation and do not report here.
@@ -461,7 +604,13 @@ export interface ViewedTimelineSync extends ViewedTimelineUiBridge {
 
 /** What the timeline owner needs from membership beyond the UI-facing surface. */
 export interface ViewedTimelineMembership extends ViewedTimelineSync {
-  isVisible(agentId: string): boolean;
+  /**
+   * Whether the chat keeps its transcript and its place in the opened chats. A shown chat does;
+   * a hidden one does until it is archived or falls past the hidden limit.
+   */
+  isResident(agentId: string): boolean;
+  /** The chats that keep a transcript, least recently shown first. */
+  shownAgentIds(): string[];
   /** Re-reads `isArchived` for the opened chats, after the active list changed. */
   archiveChanged(): void;
 }
@@ -470,6 +619,10 @@ export type ViewedTimelineOwnerPorts = Omit<
   ViewedTimelineSyncPorts,
   | "prepare"
   | "isArchived"
+  | "isInUse"
+  | "hiddenTimelineLimit"
+  | "residentAgentIds"
+  | "onMembershipPublished"
   | "replaceDemandedAgentIds"
   | "onCatchUpEnded"
   | "onCatchUpOwed"
@@ -477,8 +630,20 @@ export type ViewedTimelineOwnerPorts = Omit<
   | "applyCurrentTimeline"
 >;
 
+/**
+ * `stale`: the page was served before a rewind this client already applied, so it can hold rows
+ * that rewind retired. Nothing was applied; request the page again.
+ * `discarded`: the chat was released while the page was in flight. Nothing was applied.
+ * `overflow`: an overflowing resume `after` page was skipped so the sync loop immediately
+ * supersedes it with `fetchLatestTail`. Nothing was applied.
+ */
+export type TimelineResponseOutcome = "applied" | "stale" | "discarded" | "overflow";
+
 export interface ViewedTimelineOwner extends ViewedTimelineSync {
-  applyTimelineResponse(payload: TimelineResponsePayload): void;
+  applyTimelineResponse(
+    payload: TimelineResponsePayload,
+    options?: TimelineResponseApplyOptions,
+  ): TimelineResponseOutcome;
   /**
    * Accepts one live stream event. Content is coalesced to the next frame; a turn boundary
    * commits the turn's queued content before its liveness changes, so the view never shows
@@ -488,49 +653,92 @@ export interface ViewedTimelineOwner extends ViewedTimelineSync {
   flushStreamAgent(agentId: string): void;
 }
 
+/**
+ * The latest retirement each chat has seen, live or on a page. Tail, older and prompt-jump pages
+ * are served from active rows at one moment; one served before that retirement can still hold the
+ * rows it retired, and has no retirement to drop them with. Forward pages are sequenced against
+ * the loaded end instead, so they are never stale here.
+ */
+function createRetirementHighWater() {
+  const latest = new Map<string, { epoch: string; seq: number }>();
+  function note(agentId: string, retirement: { epoch: string; seq: number }): void {
+    const current = latest.get(agentId);
+    if (current?.epoch === retirement.epoch && current.seq >= retirement.seq) return;
+    latest.set(agentId, retirement);
+  }
+  return {
+    note,
+    notePage(payload: TimelineResponsePayload): void {
+      for (const retirement of payload.retirements ?? []) {
+        note(payload.agentId, { epoch: payload.epoch, seq: retirement.seq });
+      }
+    },
+    servedBefore(payload: TimelineResponsePayload): boolean {
+      const known = latest.get(payload.agentId);
+      return (
+        payload.direction !== "after" &&
+        known?.epoch === payload.epoch &&
+        payload.window.maxSeq < known.seq
+      );
+    },
+  };
+}
+
 export function createViewedTimelineOwner(input: {
   serverId: string;
   replica: TimelineReplica;
   replaceDemandedAgentIds: (agentIds: string[]) => void;
-  drainQueuedAgentMessage: (agentId: string) => void;
   applyTurnLiveness: (agentId: string, transitions: readonly TurnLivenessTransition[]) => void;
   ports: ViewedTimelineOwnerPorts;
 }): ViewedTimelineOwner {
   const forcedTailReplacements = new Set<string>();
   const isArchived = (agentId: string) =>
     isAgentArchived(useSessionStore.getState().sessions[input.serverId], agentId);
-  // Active chats stay resident while hidden so switching back needs no fetch. An archived
-  // chat is resident only while it is shown, as when it is open from History.
-  const isResident = (agentId: string) => sync.isVisible(agentId) || !isArchived(agentId);
+  const retirements = createRetirementHighWater();
+  const initialSession = useSessionStore.getState().sessions[input.serverId];
   const sync = createViewedTimelineSync({
     ...input.ports,
     isArchived,
+    isInUse: (agentId) => {
+      const session = useSessionStore.getState().sessions[input.serverId];
+      if (!session) return false;
+      // A send the host has not acknowledged exists only in this transcript.
+      return (
+        session.mountedAgentTimelines.has(agentId) ||
+        hasActiveMessageSubmission(session.messageSubmissions.get(agentId))
+      );
+    },
+    hiddenTimelineLimit: hiddenTimelineRetentionLimit,
+    residentAgentIds: initialSession ? selectInheritedTimelineAgentIds(initialSession) : [],
+    onMembershipPublished: () => releaseHiddenTimelines(),
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
-        return await input.ports.fetchLatestTail(agentId);
+        await input.ports.fetchLatestTail(agentId);
       } finally {
         forcedTailReplacements.delete(agentId);
       }
     },
-    prepare: async (agentId) => {
-      await input.replica.prepare(agentId);
-      // A cache read that lands after its archived chat was left paints a chat nobody shows.
-      releaseHiddenArchivedTimelines();
+    prepare: (agentId) => {
+      const preparation = input.replica.prepare(agentId);
+      return {
+        withoutHistory: preparation.withoutHistory,
+        // A cache read that lands after its chat was released paints a chat nobody keeps.
+        done: preparation.done.then(() => releaseHiddenTimelines()),
+      };
     },
     readCursor: (agentId) => input.replica.readCursor(agentId) ?? input.ports.readCursor(agentId),
     replaceDemandedAgentIds: input.replaceDemandedAgentIds,
     applyCurrentTimeline: (agentId) => {
       const cursor = input.replica.readCursor(agentId) ?? input.ports.readCursor(agentId);
       if (!cursor) return;
-      const accepted = applyAuthoritativeTimelineResponse({
+      const { changed } = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
         payload: buildCurrentTimelinePage(agentId, cursor),
         cachedCursor: input.replica.readRange(agentId),
         recoverGap: (id, gapCursor) => sync.recoverGap(id, gapCursor),
-        drainQueuedAgentMessage: input.drainQueuedAgentMessage,
       });
-      if (accepted) input.replica.timelineUpdated(agentId);
+      if (changed) input.replica.timelineUpdated(agentId);
     },
     onCatchUpEnded: (agentId) =>
       useCreateFlowStore.getState().clearByAgent({ serverId: input.serverId, agentId }),
@@ -544,11 +752,11 @@ export function createViewedTimelineOwner(input: {
     recoverTimelineGap: (agentId, cursor) => sync.recoverGap(agentId, cursor),
     onCommitted: (agentId) => input.replica.timelineUpdated(agentId),
   });
-  const releaseHiddenArchivedTimelines = () => {
+  const releaseHiddenTimelines = () => {
     const session = useSessionStore.getState().sessions[input.serverId];
     if (!session) return;
     for (const agentId of selectResidentTimelineAgentIds(session)) {
-      if (isResident(agentId)) continue;
+      if (sync.isResident(agentId)) continue;
       streamQueue.flushAgent(agentId);
       input.replica.release(agentId);
       useSessionStore.getState().releaseAgentTimeline(input.serverId, agentId);
@@ -565,47 +773,77 @@ export function createViewedTimelineOwner(input: {
       session?.workspaces !== observedSession?.workspaces ||
       session?.hasHydratedWorkspaces !== observedSession?.hasHydratedWorkspaces;
     observedSession = session;
-    if (!changed) return;
-    sync.archiveChanged();
-    releaseHiddenArchivedTimelines();
+    if (changed) sync.archiveChanged();
   });
   return {
     ...sync,
-    replaceVisibleAgentIds(sourceId, agentIds) {
-      sync.replaceVisibleAgentIds(sourceId, agentIds);
-      releaseHiddenArchivedTimelines();
-    },
-    applyTimelineResponse(receivedPayload) {
-      // A read that answers after its archived chat was released must not bring it back.
-      if (!isResident(receivedPayload.agentId)) return;
+    applyTimelineResponse(receivedPayload, options) {
+      // A read that answers after its chat was released must not bring it back.
+      if (!sync.isResident(receivedPayload.agentId)) return "discarded";
+      if (retirements.servedBefore(receivedPayload)) return "stale";
+      retirements.notePage(receivedPayload);
+      // An overflowing resume after-page is immediately superseded by fetchLatestTail.
+      // Signaling "overflow" keeps the cached timeline stable until the authoritative tail lands.
+      if (
+        options?.discardOnOverflow &&
+        receivedPayload.direction === "after" &&
+        receivedPayload.hasNewer &&
+        receivedPayload.endCursor !== null &&
+        !receivedPayload.error
+      ) {
+        return "overflow";
+      }
       const payload = consumeForcedTimelineTailReplacement(receivedPayload, forcedTailReplacements);
-      const accepted = applyAuthoritativeTimelineResponse({
+      const { changed } = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
         payload,
         cachedCursor: input.replica.readRange(payload.agentId),
         recoverGap: (agentId, cursor) => sync.recoverGap(agentId, cursor),
-        drainQueuedAgentMessage: input.drainQueuedAgentMessage,
       });
-      if (accepted) input.replica.timelineUpdated(payload.agentId);
+      if (changed) input.replica.timelineUpdated(payload.agentId);
+      return "applied";
     },
     applyStreamEvent(agentId, event) {
-      if (!isResident(agentId)) return;
+      if (!sync.isResident(agentId)) return;
+      if (event.event.type === "rewind" && event.epoch !== undefined && event.seq !== undefined) {
+        retirements.note(agentId, { epoch: event.epoch, seq: event.seq });
+      }
       streamQueue.enqueue(agentId, event);
       const turnLiveness = deriveAgentStreamTurnLiveness([event]);
-      if (turnLiveness.length === 0) return;
+      if (turnLiveness.length === 0 && !isImmediateCommitStreamEvent(event.event)) return;
       streamQueue.flushAgent(agentId);
-      input.applyTurnLiveness(agentId, turnLiveness);
+      if (turnLiveness.length > 0) {
+        input.applyTurnLiveness(agentId, turnLiveness);
+      }
       input.replica.timelineUpdated(agentId);
     },
     flushStreamAgent(agentId) {
       streamQueue.flushAgent(agentId);
     },
     dispose() {
+      // The next owner over this session, as after a connection switch, releases in this order.
+      useSessionStore.getState().rememberShownAgentTimelines(input.serverId, sync.shownAgentIds());
       stopObservingArchive();
       streamQueue.dispose({ flush: true });
       sync.dispose();
     },
   };
+}
+
+/**
+ * Queued-message handoff events commit synchronously so timeline insertion lands in the same
+ * render frame as queue-tray collapse rather than waiting for the next animation frame.
+ */
+function isImmediateCommitStreamEvent(event: AgentStreamReducerEvent["event"]): boolean {
+  if (event.type !== "timeline") return false;
+  if (event.item.type === "user_message" || event.item.type === "provider_switch") return true;
+  if (event.item.type === "tool_call") {
+    return (
+      event.item.callId.startsWith("paseo-agent-message:") ||
+      event.item.callId.startsWith("paseo-change-request:")
+    );
+  }
+  return false;
 }
 
 /**
@@ -631,6 +869,14 @@ function selectResidentTimelineAgentIds(session: SessionState): Set<string> {
     ...session.agentTimelineCursor.keys(),
     ...session.agentAuthoritativeHistoryApplied.keys(),
   ]);
+}
+
+/** The transcripts a previous owner left in memory, least recently shown first. */
+function selectInheritedTimelineAgentIds(session: SessionState): string[] {
+  const resident = selectResidentTimelineAgentIds(session);
+  const shown = session.shownAgentTimelines.filter((agentId) => resident.has(agentId));
+  const neverShown = [...resident].filter((agentId) => !shown.includes(agentId));
+  return [...neverShown, ...shown];
 }
 
 const MAX_HIDDEN_CATCH_UPS = 2;
@@ -712,25 +958,29 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const loadedCache = new Set<string>();
   const cacheLoads = new Map<string, Promise<void>>();
   // Chats whose freshness answer is outstanding. No catch-up starts for them until it arrives.
-  // An "open" check stays `quiet`, short of "pending", until FRESHNESS_CHECK_QUIET_MS elapses.
-  const freshnessChecks = new Map<
-    string,
-    {
-      reason: FreshnessCheckReason;
-      quiet: boolean;
-      timer: ReturnType<typeof setTimeout> | null;
-    }
-  >();
+  // `asked` marks an "open" check whose quiet window has started.
+  const freshnessChecks = new Map<string, { reason: FreshnessCheckReason; asked: boolean }>();
+  // An opened chat reports "checking", short of "pending", for FRESHNESS_CHECK_QUIET_MS. The window
+  // covers the daemon's answer and the catch-up behind it, or the subscribe and tail fetch of a
+  // chat that has no cursor to ask about.
+  const openQuiet = new Map<string, ReturnType<typeof setTimeout>>();
   const listeners = new Set<() => void>();
   let active = true;
   let connected = false;
   let observation: {
     handle: ReturnType<ViewedTimelineSyncPorts["observe"]>;
-    agentIds: string[];
+    generation: number;
   } | null = null;
   let disposed = false;
   let desired: string[] = [];
   let acknowledged: string[] = [];
+  // Chats whose preparation found no history and that have not caught up since.
+  const withoutHistory = new Set<string>();
+  // Those that fetch without waiting for the attach. A row appended between that read and the
+  // attach reaches neither path, so each owes another read that starts after the answer.
+  const fetchedAhead = new Set<string>();
+  // Those reads that are waiting for paint, with their cancellers.
+  const readsAwaitingPaint = new Map<string, () => void>();
   let membershipGeneration = 0;
   let membershipNeedsRetry = false;
   let freshnessCheckOwed = false;
@@ -739,8 +989,16 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   // Membership then survives hiding, workspace switches, backgrounding and reconnect;
   // only closing the tab or ending the session takes it out.
   let openedAgentIds: string[] = [];
+  // Every chat that still has its transcript, least recently shown first. A closed tab stays
+  // here: its transcript is in memory until this order releases it.
+  const shownOrder = new Set<string>(ports.residentAgentIds);
+  const evicted = new Set<string>();
 
   const visibleAgentIds = () => normalizeAgentIds([...sources.values()].flat());
+  const isVisible = (agentId: string) => {
+    for (const agentIds of sources.values()) if (agentIds.includes(agentId)) return true;
+    return false;
+  };
 
   const rememberOpenedAgentIds = (agentIds: string[]) => {
     if (agentIds.length === 0) return;
@@ -749,10 +1007,46 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     openedAgentIds = next;
   };
 
+  const markShown = (agentIds: string[]) => {
+    for (const agentId of agentIds) {
+      shownOrder.delete(agentId);
+      shownOrder.add(agentId);
+      evicted.delete(agentId);
+    }
+  };
+
+  // Showing a released chat again reads the cache and catches up as if it were new.
+  const endResidency = (agentId: string) => {
+    shownOrder.delete(agentId);
+    loadedCache.delete(agentId);
+    cacheLoads.delete(agentId);
+    withoutHistory.delete(agentId);
+  };
+
+  const endHiddenResidencies = (visible: string[]) => {
+    for (const agentId of shownOrder) {
+      if (!visible.includes(agentId) && ports.isArchived(agentId)) endResidency(agentId);
+    }
+    const hidden = [...shownOrder].filter(
+      (agentId) => !visible.includes(agentId) && !ports.isInUse(agentId),
+    );
+    const excess = Math.max(0, hidden.length - ports.hiddenTimelineLimit);
+    for (const agentId of hidden.slice(0, excess)) {
+      endResidency(agentId);
+      evicted.add(agentId);
+    }
+  };
+
   const isAcknowledged = (agentId: string) => acknowledged.includes(agentId);
   const isDesired = (agentId: string) => desired.includes(agentId);
   const canCatchUp = (agentId: string) =>
-    !disposed && connected && isDesired(agentId) && isAcknowledged(agentId);
+    !disposed &&
+    connected &&
+    isDesired(agentId) &&
+    (isAcknowledged(agentId) || fetchedAhead.has(agentId));
+  /** The early tail has landed and the read that follows it has not started. */
+  const owesReadAgain = (agentId: string) =>
+    fetchedAhead.has(agentId) && catchUps.get(agentId)?.status === "complete";
   const ownsCatchUp = (agentId: string, generation: number) =>
     canCatchUp(agentId) && catchUps.get(agentId)?.generation === generation;
 
@@ -760,7 +1054,29 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     for (const listener of listeners) listener();
   };
 
+  const startOpenQuiet = (agentId: string) => {
+    if (openQuiet.has(agentId)) return;
+    const timer = setTimeout(() => {
+      openQuiet.delete(agentId);
+      notifyListeners();
+    }, FRESHNESS_CHECK_QUIET_MS);
+    openQuiet.set(agentId, timer);
+  };
+
+  const endOpenQuiet = (agentId: string) => {
+    const timer = openQuiet.get(agentId);
+    if (!timer) return;
+    clearTimeout(timer);
+    openQuiet.delete(agentId);
+  };
+
+  const endAllOpenQuiet = () => {
+    for (const agentId of openQuiet.keys()) endOpenQuiet(agentId);
+  };
+
   const setVisibilityCatchUpReady = (agentId: string) => {
+    withoutHistory.delete(agentId);
+    endOpenQuiet(agentId);
     const wasPending = visibilityCatchUpPending.delete(agentId);
     const hadError = visibilityCatchUpErrors.delete(agentId);
     const wasRetrying = manualRetries.delete(agentId);
@@ -773,6 +1089,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     const message = error instanceof Error ? error.message : String(error);
     let changed = false;
     for (const agentId of agentIds) {
+      endOpenQuiet(agentId);
       ports.onCatchUpSettled(agentId);
       if (manualRetries.delete(agentId)) changed = true;
       if (visibilityCatchUpPending.delete(agentId)) changed = true;
@@ -791,38 +1108,33 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const startFreshnessCheck = (agentId: string, reason: FreshnessCheckReason = "open") => {
     if (freshnessChecks.has(agentId)) return;
-    freshnessChecks.set(agentId, { reason, quiet: true, timer: null });
+    freshnessChecks.set(agentId, { reason, asked: false });
   };
 
-  // The delay measures the daemon's answer, so it starts when the question is sent. On a cold
-  // start the cache read that precedes the question can outlast it on its own. Only opening a
+  // The quiet window measures the daemon's answer, so it starts when the question is sent. On a
+  // cold start the cache read that precedes the question can outlast it on its own. Only opening a
   // chat escalates. A reconnect already shows Reconnecting until the answer. A resume
   // kept its socket subscribed, so a slow answer is no reason to doubt the chat; a socket that
   // died quietly is caught by the foreground liveness probe and becomes a reconnect.
-  const startFreshnessCheckDelay = (agentId: string) => {
+  const markFreshnessAsked = (agentId: string) => {
     const check = freshnessChecks.get(agentId);
-    if (!check || check.timer || check.reason !== "open") return;
-    check.timer = setTimeout(() => {
-      check.quiet = false;
-      notifyListeners();
-    }, FRESHNESS_CHECK_QUIET_MS);
+    if (!check || check.asked || check.reason !== "open") return;
+    check.asked = true;
+    endOpenQuiet(agentId);
+    startOpenQuiet(agentId);
   };
 
-  const endFreshnessCheck = (agentId: string) => {
-    const check = freshnessChecks.get(agentId);
-    if (!check) return;
-    if (check.timer) clearTimeout(check.timer);
-    freshnessChecks.delete(agentId);
-  };
-
-  const endAllFreshnessChecks = () => {
-    for (const agentId of freshnessChecks.keys()) endFreshnessCheck(agentId);
+  const cancelReadAwaitingPaint = (agentId: string) => {
+    readsAwaitingPaint.get(agentId)?.();
+    readsAwaitingPaint.delete(agentId);
   };
 
   const cancelCatchUp = (agentId: string) => {
+    cancelReadAwaitingPaint(agentId);
     catchUpGenerations.set(agentId, (catchUpGenerations.get(agentId) ?? 0) + 1);
     catchUps.delete(agentId);
     pendingCatchUps.delete(agentId);
+    fetchedAhead.delete(agentId);
   };
 
   const fetchUntilCurrent = async (
@@ -834,16 +1146,26 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!ownsCatchUp(agentId, generation)) return;
 
     try {
-      const page = await ports.fetchPage(agentId, request.page);
+      const discardOnOverflow =
+        request.page.direction === "after" && fallbackToLatestTailOnOverflow;
+      const page = await ports.fetchPage(
+        agentId,
+        request.page,
+        discardOnOverflow ? { discardOnOverflow: true } : undefined,
+      );
       if (!ownsCatchUp(agentId, generation)) return;
+      if (page.outcome === "overflow") {
+        await ports.fetchLatestTail(agentId);
+        if (!ownsCatchUp(agentId, generation)) return;
+        catchUps.set(agentId, { generation, status: "complete" });
+        setVisibilityCatchUpReady(agentId);
+        return;
+      }
+      if (page.outcome === "discarded") {
+        catchUps.set(agentId, { generation, status: "complete" });
+        return;
+      }
       if (page.hasNewer && page.endCursor) {
-        if (request.page.direction === "after" && fallbackToLatestTailOnOverflow) {
-          await ports.fetchLatestTail(agentId);
-          if (!ownsCatchUp(agentId, generation)) return;
-          catchUps.set(agentId, { generation, status: "complete" });
-          setVisibilityCatchUpReady(agentId);
-          return;
-        }
         await fetchUntilCurrent(
           agentId,
           generation,
@@ -876,8 +1198,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const ensureCacheLoaded = (agentId: string): void => {
     if (loadedCache.has(agentId) || cacheLoads.has(agentId)) return;
-    const load: Promise<void> = ports
-      .prepare(agentId)
+    const preparation = ports.prepare(agentId);
+    const load: Promise<void> = preparation.done
       .catch((error) => ports.reportError(error))
       .finally(() => {
         // A released chat forgot this load; showing it again starts its own.
@@ -887,7 +1209,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         const pending = pendingCatchUps.get(agentId);
         startCatchUp(agentId, { request: pending, supersede: Boolean(pending) });
       });
-    cacheLoads.set(agentId, load);
+    // With nothing to restore, the chat's fetch does not wait for the rest of its preparation.
+    if (preparation.withoutHistory) {
+      loadedCache.add(agentId);
+      withoutHistory.add(agentId);
+    } else {
+      cacheLoads.set(agentId, load);
+    }
   };
 
   // Existing streams and retries continue; only initial hidden catch-ups wait.
@@ -913,7 +1241,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     return hidden >= MAX_HIDDEN_CATCH_UPS;
   };
 
-  const startCatchUp = (
+  const runCatchUp = (
     agentId: string,
     options: {
       request?: CatchUpRequest;
@@ -929,9 +1257,9 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (request) pendingCatchUps.set(agentId, request);
       return;
     }
+    if (!loadedCache.has(agentId)) ensureCacheLoaded(agentId);
     if (!loadedCache.has(agentId)) {
       if (request) pendingCatchUps.set(agentId, request);
-      ensureCacheLoaded(agentId);
       return;
     }
     const applied = ports.readCursor(agentId);
@@ -953,6 +1281,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     catchUpGenerations.set(agentId, generation);
     catchUps.set(agentId, { generation, status: "running", request: nextRequest });
     pendingCatchUps.delete(agentId);
+    if (isAcknowledged(agentId)) fetchedAhead.delete(agentId);
     const attempt = { agentId };
     inFlightCatchUps.add(attempt);
     if (current?.status === "error" && !manualRetries.has(agentId)) {
@@ -972,6 +1301,26 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     });
   };
 
+  // A hidden chat keeps the read owed and takes it when it is shown again.
+  const readAfterPaint = (agentId: string) => {
+    if (!isVisible(agentId) || readsAwaitingPaint.has(agentId)) return;
+    const cancel = ports.afterPaint.schedule(() => {
+      readsAwaitingPaint.delete(agentId);
+      runCatchUp(agentId, { request: pendingCatchUps.get(agentId), supersede: true });
+    });
+    readsAwaitingPaint.set(agentId, cancel);
+  };
+
+  const startCatchUp = (agentId: string, options: Parameters<typeof runCatchUp>[1] = {}) => {
+    // Whatever asks for the read after an early fetch, a live gap included, it follows the paint.
+    if (owesReadAgain(agentId)) {
+      if (options.request) pendingCatchUps.set(agentId, options.request);
+      readAfterPaint(agentId);
+      return;
+    }
+    runCatchUp(agentId, options);
+  };
+
   const startAcknowledgedCatchUps = () => {
     const visible = visibleAgentIds();
     const ordered = [
@@ -981,12 +1330,23 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     for (const agentId of ordered) {
       const pendingCatchUp = pendingCatchUps.get(agentId);
       const current = catchUps.get(agentId);
+      const readAgain = owesReadAgain(agentId);
       // A running tail owns its parked gap. A failed catch-up can only have a queued retry.
-      if (current?.status === "running" || (current && !pendingCatchUp)) continue;
+      if (current?.status === "running" || (current && !pendingCatchUp && !readAgain)) continue;
       startCatchUp(agentId, {
         request: pendingCatchUp,
-        supersede: Boolean(pendingCatchUp),
+        supersede: Boolean(pendingCatchUp) || readAgain,
       });
+    }
+  };
+
+  // Only for an attach with no cursors: the daemon answers it in the turn it attaches, so no row
+  // can reach the client on a subscription it does not know yet.
+  const fetchWhileAttaching = (requested: string[]) => {
+    for (const agentId of requested) {
+      if (catchUps.has(agentId) || !withoutHistory.has(agentId)) continue;
+      fetchedAhead.add(agentId);
+      startCatchUp(agentId);
     }
   };
 
@@ -997,10 +1357,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
   };
 
-  const membershipIsSettled = (requested: string[]) =>
+  // A request from an earlier generation can have the same IDs after a tab
+  // closes and reopens. Its answer will be ignored, so it cannot satisfy this one.
+  const membershipIsCovered = (generation: number, requested: string[]) =>
     !membershipNeedsRetry &&
     !freshnessCheckOwed &&
-    sameAgentIds(requested, observation?.agentIds ?? acknowledged);
+    (observation ? observation.generation === generation : requested.length === 0);
 
   // A chat with no fetch running and a cursor to compare; the daemon can answer without a fetch.
   const collectFreshnessCursors = (requested: string[]) => {
@@ -1026,7 +1388,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     timelines: Record<string, TimelineFreshness> | undefined,
   ) => {
     for (const agentId of checked) {
-      endFreshnessCheck(agentId);
+      freshnessChecks.delete(agentId);
       // A gap found during the check still needs its fetch; "current" only speaks for the cursor.
       if (timelines?.[agentId] === "current" && !pendingCatchUps.has(agentId)) {
         completeCurrentCatchUp(agentId);
@@ -1041,10 +1403,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   const askDaemonAboutFreshness = (checked: string[]) => {
     for (const agentId of checked) {
       startFreshnessCheck(agentId);
-      startFreshnessCheckDelay(agentId);
+      markFreshnessAsked(agentId);
     }
-    for (const agentId of freshnessChecks.keys()) {
-      if (!checked.includes(agentId)) endFreshnessCheck(agentId);
+    for (const [agentId, check] of freshnessChecks.entries()) {
+      if (checked.includes(agentId)) continue;
+      freshnessChecks.delete(agentId);
+      if (check.reason === "open" && !check.asked) startOpenQuiet(agentId);
     }
   };
 
@@ -1052,25 +1416,28 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (disposed || !connected) return;
     const generation = membershipGeneration;
     const requested = desired;
-    if (membershipIsSettled(requested)) return;
+    if (membershipIsCovered(generation, requested)) return;
     const canCheck = ports.canCheckFreshness();
     if (canCheck) {
       // The cursor sent to the daemon must include whatever the cache restores.
       await Promise.all(requested.map((agentId) => cacheLoads.get(agentId)));
       if (isReconcileSuperseded(generation)) return;
-      if (membershipIsSettled(requested)) return;
+      if (membershipIsCovered(generation, requested)) return;
     }
     membershipNeedsRetry = false;
     freshnessCheckOwed = false;
-    const cursors = canCheck ? collectFreshnessCursors(requested) : undefined;
-    const checked = Object.keys(cursors ?? {});
+    const compared = canCheck ? collectFreshnessCursors(requested) : {};
+    const checked = Object.keys(compared);
+    const cursors = checked.length > 0 ? compared : undefined;
     askDaemonAboutFreshness(checked);
     notifyListeners();
     let timelines: Record<string, TimelineFreshness> | undefined;
     try {
       const previous = observation;
       const handle = ports.observe(requested, cursors);
-      observation = { handle, agentIds: requested };
+      observation = { handle, generation };
+      // Sent after the attach request, but the daemon may read history before it has attached.
+      if (!cursors) fetchWhileAttaching(requested);
       // A subscription routes events only once the daemon accepts it, so the old one delivers until then.
       const answer = await handle.ready.finally(() => {
         void previous?.handle.release().catch(ports.reportError);
@@ -1080,7 +1447,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (isReconcileSuperseded(generation)) return;
       membershipNeedsRetry = true;
       acknowledged = [];
-      for (const agentId of checked) endFreshnessCheck(agentId);
+      for (const agentId of checked) freshnessChecks.delete(agentId);
       for (const agentId of requested) cancelCatchUp(agentId);
       setVisibilityCatchUpError(requested, error);
       ports.reportError(error);
@@ -1130,7 +1497,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     for (const agentId of desired) {
       if (!nextDesired.includes(agentId)) {
         cancelCatchUp(agentId);
-        endFreshnessCheck(agentId);
+        freshnessChecks.delete(agentId);
+        endOpenQuiet(agentId);
         visibilityCatchUpPending.delete(agentId);
         visibilityCatchUpErrors.delete(agentId);
         manualRetries.delete(agentId);
@@ -1161,34 +1529,28 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     const check = freshnessChecks.get(agentId);
     if (check) {
       if (check.reason === "reconnect") return "reattaching";
-      return check.quiet ? "checking" : "pending";
+      return check.asked && !openQuiet.has(agentId) ? "pending" : "checking";
     }
+    if (openQuiet.has(agentId)) return "checking";
     if (!ports.canCheckFreshness()) return "pending";
     if (!connected) return "reattaching";
     return isDesired(agentId) ? "pending" : "checking";
   };
 
+  const isResident = (agentId: string) =>
+    isVisible(agentId) || (!evicted.has(agentId) && !ports.isArchived(agentId));
+
   const publishVisibleMembership = () => {
     const visible = visibleAgentIds();
-    const kept = openedAgentIds.filter(
-      (agentId) => visible.includes(agentId) || !ports.isArchived(agentId),
-    );
-    if (kept.length !== openedAgentIds.length) {
-      for (const agentId of openedAgentIds) {
-        if (kept.includes(agentId)) continue;
-        loadedCache.delete(agentId);
-        cacheLoads.delete(agentId);
-      }
-      openedAgentIds = kept;
-    }
+    endHiddenResidencies(visible);
+    openedAgentIds = openedAgentIds.filter(isResident);
     commitDesiredMembership(normalizeAgentIds([...openedAgentIds, ...visible]));
+    ports.onMembershipPublished();
   };
 
   return {
-    isVisible(agentId) {
-      for (const agentIds of sources.values()) if (agentIds.includes(agentId)) return true;
-      return false;
-    },
+    isResident,
+    shownAgentIds: () => [...shownOrder],
     archiveChanged() {
       publishVisibleMembership();
     },
@@ -1215,8 +1577,14 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     replaceVisibleAgentIds(sourceId, agentIds) {
       const previouslyVisible = new Set(visibleAgentIds());
       const normalized = normalizeAgentIds(agentIds);
+      // Chats leaving this source were on screen until now.
+      markShown(sources.get(sourceId) ?? []);
+      markShown(normalized);
       if (normalized.length === 0) sources.delete(sourceId);
       else sources.set(sourceId, normalized);
+      for (const agentId of readsAwaitingPaint.keys()) {
+        if (!isVisible(agentId)) cancelReadAwaitingPaint(agentId);
+      }
       rememberOpenedAgentIds(normalized);
       publishVisibleMembership();
       if (active) {
@@ -1270,7 +1638,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         acknowledged = [];
         membershipGeneration += 1;
         freshnessCheckOwed = false;
-        endAllFreshnessChecks();
+        freshnessChecks.clear();
+        endAllOpenQuiet();
         for (const agentId of desired) cancelCatchUp(agentId);
         return;
       }
@@ -1305,12 +1674,16 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       ports.replaceDemandedAgentIds([]);
       acknowledged = [];
       openedAgentIds = [];
+      shownOrder.clear();
+      evicted.clear();
       loadedCache.clear();
       cacheLoads.clear();
+      withoutHistory.clear();
       visibilityCatchUpPending.clear();
       visibilityCatchUpErrors.clear();
       manualRetries.clear();
-      endAllFreshnessChecks();
+      freshnessChecks.clear();
+      endAllOpenQuiet();
       notifyListeners();
       listeners.clear();
     },

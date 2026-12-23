@@ -12,10 +12,12 @@ export interface ScenePlayer {
   /** Shows a scene and plays its script from the start. */
   select(scene: MockupStateId): void;
   /**
-   * Plays the opening scene from the start, unless a scene has played already. A pill click can
+   * Plays the opening scene, unless a scene has played already. A pill click can
    * come before the page decides to start, and that scene keeps its place.
    */
   start(): void;
+  /** Plays the scene on screen again, from where it opened. */
+  replay(): void;
   /** Stops the clock. A scene that is playing holds its last frame. */
   stop(): void;
   subscribe(listener: () => void): () => void;
@@ -40,6 +42,12 @@ const browserFrames: Frames = {
   reducedMotion: () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
 };
 
+export interface ScenePlayerOptions {
+  /** How far into its script the opening scene starts, in milliseconds. */
+  openAt?: number;
+  frames?: Frames;
+}
+
 /**
  * @param durations How long each scene's script runs. A scene without a script has no entry and is
  * always at its finished state.
@@ -47,7 +55,7 @@ const browserFrames: Frames = {
 export function createScenePlayer(
   initial: MockupStateId,
   durations: Partial<Record<MockupStateId, number>>,
-  frames: Frames = browserFrames,
+  { openAt = 0, frames = browserFrames }: ScenePlayerOptions = {},
 ): ScenePlayer {
   let scene = initial;
   const times = new Map<MockupStateId, number>();
@@ -77,12 +85,12 @@ export function createScenePlayer(
     emit();
   }
 
-  function play() {
+  function play(from: number) {
     played = true;
     stop();
     const end = durations[scene] ?? 0;
     const animated = end > 0 && !frames.reducedMotion();
-    times.set(scene, animated ? 0 : end);
+    times.set(scene, animated ? from : end);
     if (animated) {
       lastFrameAt = frames.now();
       frame = frames.request(tick);
@@ -95,10 +103,13 @@ export function createScenePlayer(
     elapsed: (of) => times.get(of) ?? 0,
     select(next) {
       scene = next;
-      play();
+      play(0);
     },
     start() {
-      if (!played) play();
+      if (!played) play(openAt);
+    },
+    replay() {
+      play(scene === initial ? openAt : 0);
     },
     stop,
     subscribe(listener) {

@@ -96,6 +96,14 @@ export function parseMarkdownSync(
   return result;
 }
 
+export function isMarkdownParserReady(): boolean {
+  return readyParser !== null;
+}
+
+export async function preloadMarkdownParser(): Promise<void> {
+  await initializeParser();
+}
+
 export async function parseMarkdown(
   markdown: string,
   flags: Md4cFlags = {}

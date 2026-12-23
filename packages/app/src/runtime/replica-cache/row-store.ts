@@ -23,9 +23,15 @@ export interface ReplicaRowApplyOptions {
   directoryBaselines?: ReadonlySet<string>;
 }
 
-export interface ReplicaHostRows {
+// What a stored row costs without its payload: the cache budgets on this and never holds payloads.
+export interface ReplicaRowSize extends ReplicaRowKey {
+  // UTF-8 byte length of the payload.
+  bytes: number;
+}
+
+export interface ReplicaHostIndex {
   serverId: string;
-  rows: ReplicaRow[];
+  rows: ReplicaRowSize[];
 }
 
 export interface ReplicaRowStore {
@@ -35,7 +41,19 @@ export interface ReplicaRowStore {
     kinds: readonly ReplicaRowKind[],
     ids?: readonly string[],
   ): Promise<ReplicaRow[]>;
-  readAll(): Promise<ReplicaHostRows[]>;
+  /**
+   * Synchronous read when the store is already open and can answer safely without waiting on an
+   * incompatible write. Returns `undefined` when unavailable (uninitialized, closed, cleared,
+   * host mutation in flight, non-WAL write in flight, or read error) so callers fall back to
+   * `read()`.
+   */
+  readSync?(
+    serverId: string,
+    kinds: readonly ReplicaRowKind[],
+    ids?: readonly string[],
+  ): ReplicaRow[] | undefined;
+  // Every stored row's key and payload size, grouped by host, read without loading payloads.
+  readIndex(): Promise<ReplicaHostIndex[]>;
   // Shared stores can reject directory deltas that no longer match their baseline.
   // Return the accepted changes when they differ from the requested changes.
   apply(
@@ -45,4 +63,5 @@ export interface ReplicaRowStore {
   deleteHost(serverId: string): Promise<void>;
   renameHost(oldServerId: string, newServerId: string): Promise<void>;
   clear(): Promise<void>;
+  close?(): Promise<void>;
 }

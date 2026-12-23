@@ -3,7 +3,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useMemo } from "react";
 import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
@@ -21,6 +21,7 @@ export function WorktreeSetupCalloutSource() {
   );
   const activeProject = selectedWorkspaceProject;
   const client = useHostRuntimeClient(activeProject?.serverId ?? "");
+  const isConnected = useHostRuntimeIsConnected(activeProject?.serverId ?? "");
   const callouts = useSidebarCallouts();
   const router = useRouter();
   const openProjectSettings = useStableEvent(() => {
@@ -38,7 +39,7 @@ export function WorktreeSetupCalloutSource() {
       }
       return client.readProjectConfig(activeProject.repoRoot);
     },
-    enabled: Boolean(client && activeProject),
+    enabled: Boolean(client && isConnected && activeProject),
     retry: false,
   });
 

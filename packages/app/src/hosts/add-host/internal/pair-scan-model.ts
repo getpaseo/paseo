@@ -1,4 +1,7 @@
+import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
+import { uriHostLabel } from "./direct-connection";
 
 /**
  * One visit to the QR scan screen. The camera reports every frame that shows
@@ -11,7 +14,10 @@ export type PairScanState =
   | { status: "scanning" }
   | { status: "pairing" }
   | { status: "passwordRequired"; passwordRequired: PasswordRequiredPairing }
-  | { status: "stopped"; error: string | null }
+  /** The user declined the host, or closed the password prompt. */
+  | { status: "stopped"; reason: "cancelled" }
+  | { status: "stopped"; reason: "refused"; rejection: DaemonHelloRejection; hostName: string }
+  | { status: "stopped"; reason: "failed"; error: string }
   | { status: "connected" };
 
 export interface PairScanModel {
@@ -46,22 +52,35 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
   async function pair(link: string): Promise<void> {
     publish({ status: "pairing" });
-    try {
-      const outcome = await deps.importConnectionLink(link);
-      if (closed) return;
-      if (outcome.status === "connected") {
+    const outcome = await deps.importConnectionLink(link);
+    if (closed) return;
+    switch (outcome.status) {
+      case "connected":
         publish({ status: "connected" });
         deps.onConnected(outcome.serverId);
         return;
-      }
-      if (outcome.status === "password_required") {
+      case "password_required": {
         const { link: passwordLink, pairing } = outcome;
         publish({ status: "passwordRequired", passwordRequired: { link: passwordLink, pairing } });
         return;
       }
-      publish({ status: "stopped", error: null });
-    } catch (error) {
-      publish({ status: "stopped", error: error instanceof Error ? error.message : String(error) });
+      case "cancelled":
+        publish({ status: "stopped", reason: "cancelled" });
+        return;
+      case "refused": {
+        const { rejection } = outcome;
+        const hostName = hostNameFromLink(link);
+        publish({ status: "stopped", reason: "refused", rejection, hostName });
+        return;
+      }
+      case "failed": {
+        const { error } = outcome;
+        const message = error instanceof Error ? error.message : String(error);
+        publish({ status: "stopped", reason: "failed", error: message });
+        return;
+      }
+      default:
+        outcome satisfies never;
     }
   }
 
@@ -85,7 +104,7 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
     },
     closePassword() {
       if (state.status !== "passwordRequired") return;
-      publish({ status: "stopped", error: null });
+      publish({ status: "stopped", reason: "cancelled" });
     },
     close() {
       closed = true;
@@ -96,8 +115,9 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
 function pairingLinkFromScan(data: string): string | null {
   const raw = data.trim();
-  if (raw.includes("#offer=") || raw.includes("#connect=") || raw.startsWith("relay://")) {
-    return raw;
-  }
-  return null;
+  return isImportableConnectionLink(raw) ? raw : null;
+}
+
+function hostNameFromLink(link: string): string {
+  return uriHostLabel(link) ?? "host";
 }

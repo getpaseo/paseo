@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Each check builds a TypeScript program from scratch, which takes 1 to 5 seconds on a loaded
+// Windows runner and passed the 5 second default.
+vi.setConfig({ testTimeout: 30_000 });
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 // A Windows checkout writes CRLF line endings.
@@ -122,7 +126,7 @@ it("keeps historical string descriptor helpers while accepting translated regist
   expect(
     typeErrors({
       "client/example.tsx": `
-    import { defineTranslations, type PluginText, type PluginFilePanelContribution, type PluginClientContext, type PluginScreenContribution, type PluginWorkspacePanelContribution, type PluginSettingsScreenContribution, type PluginSidebarItemContribution, type PluginSidebarContribution, type PluginCommandCenterItemContribution, type PluginClientSlashCommandContribution, type PluginButton, type PluginHeaderButtonContribution, type PluginComposerPillContribution, type PluginButtonMenuEntry } from "@getpaseo/plugin/client";
+    import { defineTranslations, type PluginText, type PluginFilePanelContribution, type PluginClientContext, type PluginScreenContribution, type PluginWorkspacePanelContribution, type PluginSettingsScreenContribution, type PluginSidebarItemContribution, type PluginSidebarContribution, type PluginCommandCenterItemContribution, type PluginClientSlashCommandContribution, type PluginButton, type PluginHeaderButtonContribution, type PluginComposerPillContribution, type PluginComposerPillItemContribution, type PluginButtonMenuEntry } from "@getpaseo/plugin/client";
     import { z } from "zod";
     import { defineAttachmentSource, type PluginThemeContribution, type PluginAttachmentSourceContribution } from "@getpaseo/plugin";
     const messages = defineTranslations({ resources: { en: { title: "Notes" } } });
@@ -130,10 +134,10 @@ it("keeps historical string descriptor helpers while accepting translated regist
     function historicalScreen(screen: PluginScreenContribution) {
       return typeof screen.title === "function" ? screen.title({}).trim() : screen.title.trim();
     }
-    function historicalLabels(filePanel: PluginFilePanelContribution, panel: PluginWorkspacePanelContribution, settings: PluginSettingsScreenContribution, sidebar: PluginSidebarItemContribution, legacy: PluginSidebarContribution, command: PluginCommandCenterItemContribution, slash: PluginClientSlashCommandContribution, button: PluginButton, header: PluginHeaderButtonContribution, pill: PluginComposerPillContribution, menu: PluginButtonMenuEntry, theme: PluginThemeContribution, source: PluginAttachmentSourceContribution) {
+    function historicalLabels(filePanel: PluginFilePanelContribution, panel: PluginWorkspacePanelContribution, settings: PluginSettingsScreenContribution, sidebar: PluginSidebarItemContribution, legacy: PluginSidebarContribution, command: PluginCommandCenterItemContribution, slash: PluginClientSlashCommandContribution, button: PluginButton, header: PluginHeaderButtonContribution, pill: PluginComposerPillContribution, pillItem: PluginComposerPillItemContribution, menu: PluginButtonMenuEntry, theme: PluginThemeContribution, source: PluginAttachmentSourceContribution) {
       filePanel.title.trim(); panel.title.trim(); settings.title.trim(); sidebar.title.trim(); legacy.title.trim(); command.title.trim();
       slash.description.trim(); slash.argumentHint.trim(); button.title.trim(); button.label?.trim();
-      header.button.title.trim(); pill.button.title.trim(); if (menu.kind === "item") menu.title.trim();
+      header.button.title.trim(); pill.button.title.trim(); pillItem.title.trim(); if (menu.kind === "item") menu.title.trim();
       theme.name.trim(); source.title.trim(); source.pickerTitle.trim(); source.searchPlaceholder.trim();
     }
     function contribute(client: PluginClientContext) {
@@ -145,6 +149,7 @@ it("keeps historical string descriptor helpers while accepting translated regist
       const translated: PluginScreenContribution<PluginText> = { id: "typed", title: messages.message("title"), Component };
       client.addScreen(translated);
       client.addSidebarHeaderItem({ id: "notes", title: messages.message("title"), Component });
+      client.addComposerPillItem({ id: "notes", title: messages.message("title"), Component });
       client.addFilePanel({ id: "notes", title: messages.message("title"), icon: "File", files: { extensions: ["notes"] }, Component });
       client.addSettingsScreen({ id: "notes", title: messages.message("title"), icon: "File", Component });
       client.addWorkspacePanel({ id: "notes", title: messages.message("title"), icon: "File", context: "workspace", Component });
@@ -158,6 +163,39 @@ it("keeps historical string descriptor helpers while accepting translated regist
       source.title.trim();
     }
   `,
+    }),
+  ).toEqual([]);
+});
+
+it("accepts theme.fontSize and ProjectIcon from the client SDK", () => {
+  expect(
+    typeErrors({
+      "client/example.tsx": `
+    import type { PluginFontSizes } from "@getpaseo/plugin";
+    import type { PluginScreenProps, ProjectRef } from "@getpaseo/plugin/client";
+    import { ProjectIcon, type ProjectIconProps } from "@getpaseo/plugin/client/ui";
+    import { Text, View } from "react-native";
+
+    export function ProjectSummary({ theme, project }: PluginScreenProps & { project: ProjectRef }) {
+      const fontSize: PluginFontSizes | undefined = theme.fontSize;
+      const base = fontSize?.base ?? 14;
+      const code = fontSize?.code ?? 12;
+      const iconProps: ProjectIconProps = {
+        project,
+        size: 18,
+        displayName: "Paseo",
+        testID: "project-summary-icon",
+      };
+
+      return (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <ProjectIcon {...iconProps} />
+          <Text style={{ color: theme.colors.foreground, fontSize: base }}>Paseo</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: code }}>{project.id}</Text>
+        </View>
+      );
+    }
+    `,
     }),
   ).toEqual([]);
 });

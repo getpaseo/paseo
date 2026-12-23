@@ -34,7 +34,7 @@ Workspace archive runs lifecycle teardown from the exact `cwd` but removes only 
 `worktreeRoot` after its last active reference disappears. Worktree recovery recreates that backing
 checkout from `mainRepoRoot`, then restores the relative path from `worktreeRoot` to `cwd`.
 
-Paseo uses **file-based JSON persistence** instead of a traditional database. All data is validated at runtime with Zod schemas. Most stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. There is no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
+Paseo persists most stores as JSON files. Agent records, workspaces, agent timelines, agent message queues, and creation and message receipts live in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
 
 All server-side stores live under `$PASEO_HOME` (defaults to `~/.paseo`).
 
@@ -51,17 +51,24 @@ $PASEO_HOME/
 ├── config.json                          # Daemon configuration
 ├── server-id                            # Stable daemon identifier (plain text, "srv_<base64url>")
 ├── daemon-keypair.json                  # E2EE keypair for relay (mode 0600)
-├── paseo.pid                            # Daemon PID lock file
-├── local-credential                     # Per-run local client credential (mode 0600)
+├── client-keypair.json.hosts/
+│   └── {sha256(serverId)}.json          # Device key the CLI and SDK present to one remote daemon (mode 0600)
+├── client-keypair.json                  # The one shared device key of older builds; read, never written
+├── accounts/
+│   └── avatars/{sha256(accountId)}.bin  # Uploaded account avatar images
+├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
+├── worker-owner-endpoint.json           # Worker's ownerEndpoint for supervisors up to v0.21.6, which drop it from paseo.pid (mode 0600)
+├── paseo.db                             # Daemon database (SQLite, with -wal and -shm files)
+├── creations.migrated/                  # Creation receipt JSON as it was when it moved into paseo.db
+├── agent-requests.migrated/             # Message receipt JSON as it was when it moved into paseo.db
 ├── daemon.log                           # Default log file (path configurable)
-├── agents/
-│   └── {sanitized-cwd}/
-│       └── {agentId}.json               # One file per agent
+├── agents.migrated/                     # Agent record JSON as it was when it moved into paseo.db
 ├── schedules/
 │   └── {scheduleId}.json                # One file per schedule
 ├── projects/
 │   ├── projects.json                    # Project registry
-│   ├── workspaces.json                  # Workspace registry
+│   ├── workspaces.v2.json               # Placeholder; workspaces live in paseo.db
+│   ├── workspaces*.json.migrated        # Workspace JSON as it was when it moved into paseo.db
 │   ├── workspace-labels.json            # Shared host-local label catalog
 │   ├── workspace-labels.transaction.json # Recoverable catalog/assignment compound commit
 │   └── icons/                           # Host-local custom project icon images
@@ -74,15 +81,13 @@ $PASEO_HOME/
 └── push-tokens.json                     # Expo push notification tokens
 ```
 
-The `agents/{sanitized-cwd}/` directory name is derived from the agent's `cwd` by stripping the filesystem root and replacing path separators with `-` (Windows drive letters become a `C-` style prefix). Persistent server stores write atomically by writing a temp file in the target directory and then renaming it into place.
+Persistent server stores write atomically by writing a temp file in the target directory and then renaming it into place.
 
 ---
 
 ## 1. Agent Record
 
-**Path:** `$PASEO_HOME/agents/{project-dir}/{agentId}.json`
-
-Each agent is stored as a separate JSON file, grouped by project directory.
+**Path:** the `agents` table in [`paseo.db`](#daemon-database), owned by `AgentStorage`
 
 | Field                | Type                                     | Description                                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -171,6 +176,35 @@ Each agent is stored as a separate JSON file, grouped by project directory.
 | `value`       | `string \| null`      |
 | `options`     | `AgentSelectOption[]` |
 
+### Storage
+
+Each row holds the whole record as JSON in `record_json`, plus the columns queries filter and sort
+on. `agent_provider_sessions` indexes the current and previous provider session handles, and is
+replaced in the same transaction as its record.
+
+Only unarchived records are cached in memory, because a long-lived host has many archived agents for
+every unarchived one. A query that includes archived records reads them from SQLite, so it must use
+an index. Do not load the whole table to find a few agents.
+
+Agent history reads agents in order from columns alone and reads a record only when it reaches the
+page, so filter and search it on columns. History ordered by title or status, and `fetch_agents` or
+MCP `list_agents` with archived agents included, still read every record.
+
+### Import from JSON
+
+The first start with this table imports `$PASEO_HOME/agents/**/*.json` in batches, then renames the
+directory to `agents.migrated` (`agents.migrated-2` and up when that name is taken). The last batch
+and an import marker in `agent_storage_meta` commit together. A start that is interrupted before the
+marker imports again, and one interrupted after it only finishes the rename. A file the daemon cannot
+parse is logged, skipped, and kept in the renamed directory.
+
+A daemon from before the move does not see agents stored in `paseo.db`. To go back to one, rename the
+backup to `agents`; that restores the agents as they were at the move. Updating again returns to
+`paseo.db` and ignores what the older daemon changed.
+
+Anything that copies a home's metadata has to take the agents from `paseo.db`
+(`scripts/copy-stored-agents.mjs`).
+
 ---
 
 ## Runtime-only Terminal Sessions
@@ -178,6 +212,99 @@ Each agent is stored as a separate JSON file, grouped by project directory.
 Terminals are live daemon state, not persisted JSON records. A terminal carries a `workspaceId` while it is running; workspace-scoped terminal lists include only terminals with the matching `workspaceId`. Legacy live terminals without an owner remain visible to unscoped terminal reads but contribute to no workspace status.
 
 Terminal activity contributes to the workspace status bucket **per `workspaceId`**: a working terminal drives `running` onto the workspace it carries only. Same-`cwd` siblings are untouched; terminal visibility is likewise `workspaceId`-scoped.
+
+---
+
+## Daemon database
+
+`$PASEO_HOME/paseo.db` is one SQLite file that the daemon opens at startup with `node:sqlite`
+(`packages/server/src/server/database/`). Agent records, workspaces, agent timelines, agent message
+queues, creation and message receipts, and MCP Server tokens live here. Each store is a
+`SchemaModule`: its own table-name prefix and an append-only list of migrations.
+
+- **Migrations.** Startup runs every module's pending migrations in one transaction, so a failed
+  migration leaves the file as it was. `schema_versions` records each module's version and
+  `min_reader_version`. Mark a migration `breaking` when an older daemon cannot read the result,
+  for example a dropped or renamed column. An older daemon then refuses to start with
+  `DatabaseSchemaTooNewError`. Additive migrations leave older daemons working, and they ignore
+  modules they do not know. This matters because the app and the daemon update separately, and a
+  user can run an older daemon on the same `$PASEO_HOME`.
+- **Failure.** A file that SQLite cannot open stops the daemon with `DatabaseOpenError`, which
+  names the path. The daemon does not delete or recreate the file.
+- **Access.** The file holds every prompt and reply, so the daemon sets it and its `-wal` and `-shm`
+  files to mode `0600` on every open. SQLite gives the WAL files it creates the mode of the database
+  file.
+- **Durability.** The database uses WAL with `synchronous = NORMAL`. A power loss can drop the
+  last commits but does not corrupt the file.
+- **Checkpoints.** A checkpoint syncs the file to disk and takes up to 100 ms. SQLite's
+  auto-checkpoint runs it on the committing thread, which stalled the event loop during streaming.
+  The daemon turns it off and checkpoints from a worker thread with its own connection. If the
+  worker exits, the daemon turns auto-checkpoint back on.
+- **Transactions.** `write` and `read` callbacks are synchronous, so a transaction never spans an
+  `await` and transactions never interleave.
+- **Node.** `node:sqlite` needs Node 22.16 or later. Node 22 prints an experimental warning once,
+  when the daemon opens the database.
+
+### Agent timelines
+
+`AgentTimeline` owns each agent's history, and its SQLite backend stores the projected rows, the
+source ranges, retirements, the open rewind, and provider children in `timeline_*` tables. The text
+of a streamed assistant or reasoning message is stored as one chunk per source event, beside its
+row, so a chunk never rewrites the message. An earlier file store rewrote the whole transcript on
+every update. See [owned history](timeline-sync.md#owned-history).
+
+### Agent message queues
+
+`AgentMessageQueueStore` stores undelivered per-recipient messages in `agent_message_queue_items`
+and monotonic per-recipient sequence counters in `agent_message_queue_recipients`. Message text and
+structured payloads, including the `author` of a person's message, are stored as JSON strings so NUL
+bytes and lone surrogates round-trip through `node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+
+### Creation and message receipts
+
+A receipt remembers a client's idempotency key so a retried request returns the first outcome.
+`CreationService` owns `creation_receipts` and the workspace and agent ids each one claimed in
+`creation_claims`. `MessageReceipts` owns `message_receipts`. Rows are keyed by SHA-256, and payloads
+are JSON strings.
+
+- **Retention.** A finished receipt is deleted 14 days after its last update, at startup and every six
+  hours, and a later retry with its key is a new request. A creation that is still in flight and a
+  `pending` message are never deleted: their outcome is unknown.
+- **Legacy JSON.** The first start moves `$PASEO_HOME/creations/` and `agent-requests/` into the
+  database, leaves out finished receipts past retention, and renames each directory to `.migrated`.
+  The import runs once. A daemon downgraded past this change starts with no receipts.
+
+### Agent subscriptions
+
+`agent_subscriptions` stores durable subscriber-to-target notification edges (`subscriber_agent_id`,
+`target_agent_id`, `target_server_id`, `bound_to_parent`, `last_notified_turn_id`). Each edge is
+unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy
+`$PASEO_HOME/finish-subscriptions.json` files are migrated once on startup and renamed to
+`.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
+
+### Access
+
+The `access` module stores who may connect. `access_policy` holds the one policy row (open or
+protected, and whether relay connections require authentication). The relay requirement is a
+one-way latch, and a daemon password makes the effective policy protected whatever the row says.
+`accounts` holds the owner and
+invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
+Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.
+`device_credentials` holds each
+account's device public keys, never a secret, and `pairing_invitations` holds the SHA-256 hash of
+each single-use invitation token with its target and expiry. Revoking sets `revoked_at` and keeps
+the row. Avatar images live in `accounts/avatars/` because the database stores only their
+revision. See [permissions.md](permissions.md).
+
+### MCP Server tokens
+
+The `mcp_server` module stores Bearer tokens for outside MCP clients in `mcp_server_credentials`:
+the label, the SHA-256 hash of the secret, the permissions as a JSON array, and the created,
+last-used, and expiry times. The plaintext token is never stored. Version 2 adds `auth_kind`
+(`token` for owner-created tokens, `oauth` for apps that signed in) and `redirect_host`, plus
+`mcp_server_oauth_keys`, whose single row holds the key that signs OAuth client IDs. Both changes
+are additive, so an older daemon still reads the file. See
+[mcp-server.md](mcp-server.md#tokens) and [signing key](mcp-server.md#signing-key).
 
 ---
 
@@ -209,14 +336,16 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     listen: "127.0.0.1:6767",
     hostnames: true | string[],   // legacy alias `allowedHosts` is migrated on load
     trustedProxies: true | string[], // defaults to ["loopback"]; Express proxy names/CIDRs
-    mcp: { enabled: boolean, injectIntoAgents: boolean },
+    tools: { enabled: boolean, groups: { orchestration, schedules, changeRequests, browser: boolean } },
+    mcp: { enabled: boolean, injectIntoAgents: boolean }, // legacy, read only when `tools` is absent
     git: { maxProcessesPerSecond: number, maxProcessConcurrency: number },
     appendSystemPrompt: string,    // appended to supported provider system/developer prompts
     terminalProfiles: TerminalProfile[],  // named shell commands; omitted means DEFAULT_TERMINAL_PROFILES
     agentProfiles: AgentProfile[],        // named agent launch bundles; omitted means none
     cors: { allowedOrigins: string[] },
     relay: { enabled: boolean, endpoint: string, publicEndpoint: string, useTls: boolean, publicUseTls: boolean }, // new homes materialize enabled: false
-    auth: { password: string }    // bcrypt hash, optional
+    auth: { password: string },    // bcrypt hash, optional
+    mcpServer: { enabled: boolean, tunnelProviderId: string | null, publicUrl: string | null, auth: { bearerTokens: boolean, oauth: boolean, defaultPermissions: string[] } } // tokens live in paseo.db
   },
   app: {
     baseUrl: string
@@ -311,16 +440,18 @@ Each entry may include a Paseo-tool policy:
 Absent `paseoTools`, or absent fields within it, means Paseo tools are enabled and all tools are
 allowed. `enabled: false` disables the provider's Paseo catalog; `disabledTools` lists exact tool
 IDs to omit. The policy covers the core and browser catalog, not the voice-only `speak` tool.
-Browser tools also require `daemon.browserTools.enabled` and a connected browser host.
+Browser tools also require `daemon.tools.groups.browser` and a connected browser host.
 This policy controls the catalog presented to an agent. It is not an authorization boundary for
 agents that can access the host through a shell.
 
-`daemon.mcp.injectIntoAgents` is the global override. When it is `false`, no provider receives
-Paseo tools; otherwise the provider policy applies. Provider and global policy are resolved when a
+`daemon.tools` is the global override. When `enabled` is `false`, no provider receives Paseo or
+plugin tools; otherwise each group in `daemon.tools.groups` and then the provider policy applies.
+When `daemon.tools` is absent, the daemon reads the legacy `daemon.mcp.injectIntoAgents` and
+`daemon.browserTools.enabled` fields. Provider and global policy are resolved when a
 session is created, resumed, imported, or reloaded, so configuration changes affect the next
 session rather than an already-running one.
 
-`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/metadata-generation.md](../public-docs/metadata-generation.md#how-a-model-is-chosen).
+`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/configuration.md](../public-docs/configuration.md#model-selection).
 
 ### Git process limits
 
@@ -392,7 +523,7 @@ options from the previous variant.
 
 **Path:** `$PASEO_HOME/schedules/{id}.json`
 
-One file per schedule. ID is 8 hex characters.
+One file per schedule. ID is 8 hex characters. `ScheduleStore` loads this directory once on first access and serves reads from memory, so manual edits to files on disk take effect after a daemon restart.
 
 | Field       | Type                                  | Description                      |
 | ----------- | ------------------------------------- | -------------------------------- |
@@ -473,14 +604,14 @@ workspace together with its owning project.
 
 ## 5. Workspace Registry
 
-**Path:** `$PASEO_HOME/projects/workspaces.json`
+**Path:** the `workspaces` table in [`paseo.db`](#daemon-database), owned by `WorkspaceRegistry`
 
-Array of workspace records. A workspace is a specific working directory within a project.
+A workspace is a specific working directory within a project, or a standalone Paseo-managed directory when `projectId` is `null`.
 
 | Field                          | Type                                                         | Description                                                                                                                                                                                   |
 | ------------------------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workspaceId`                  | `string`                                                     | Opaque stable identifier (`wks_<hex>`), generated independently of the directory. MUST NOT be treated as a path; compare by exact equality. Use the `cwd` field for directory access.         |
-| `projectId`                    | `string`                                                     | FK to Project.projectId; the workspace's stable project membership                                                                                                                            |
+| `projectId`                    | `string \| null`                                             | FK to Project.projectId, or `null` for standalone projectless workspaces                                                                                                                      |
 | `cwd`                          | `string`                                                     | Exact execution directory selected for agents, files, scripts, and setup                                                                                                                      |
 | `kind`                         | `"local_checkout" \| "worktree" \| "directory"`              | Mutable checkout classification                                                                                                                                                               |
 | `displayName`                  | `string`                                                     | The human name (the generated/derived title). Decoupled from `branch` by construction.                                                                                                        |
@@ -489,6 +620,7 @@ Array of workspace records. A workspace is a specific working directory within a
 | `worktreeRoot`                 | `string \| null`                                             | Backing checkout/worktree root. May differ from `cwd` for exact subprojects and remains persisted after the worktree is deleted so restore can reproduce the placement.                       |
 | `baseBranch`                   | `string \| null`                                             | Current base retained across archive and restore. Explicit selections and branch-off creation store exact refs; older records may store branch names. Null means no recorded base.            |
 | `isPaseoOwnedWorktree`         | `boolean`                                                    | Whether Paseo owns and may remove/recreate the backing `worktreeRoot`                                                                                                                         |
+| `isPaseoOwnedDirectory`        | `boolean`                                                    | Whether Paseo allocated `$PASEO_HOME/workspaces/<workspaceId>` for a projectless workspace. Archiving deletes that folder and Restore recreates it empty                                      |
 | `mainRepoRoot`                 | `string \| null`                                             | Main repository root for worktree checkouts, independent of both exact `cwd` and backing `worktreeRoot`                                                                                       |
 | `createdAt`                    | `string` (ISO 8601)                                          |                                                                                                                                                                                               |
 | `updatedAt`                    | `string` (ISO 8601)                                          |                                                                                                                                                                                               |
@@ -498,6 +630,39 @@ Array of workspace records. A workspace is a specific working directory within a
 | `metadata`                     | `Record<string, JsonValue>`                                  | Plugin-owned data (default `{}`). Paseo stores and forwards it and never reads a key. Set at creation or through `workspace.metadata.update.request`.                                         |
 | `pinnedAt`                     | `string \| null` (ISO 8601)                                  | Pinned-to-top-of-sidebar timestamp; null means "not pinned"                                                                                                                                   |
 | `untrustedSource`              | `{ kind: "change_request", forge, number, headRepository }?` | Provenance captured when a cross-repository change request creates the workspace. Missing means repository automation is allowed; explicit setup removes the field.                           |
+
+### Storage
+
+Each row holds the whole record as JSON in `record_json`, plus the columns queries filter and sort
+on. The JSON string keeps NUL bytes and lone surrogates intact through `node:sqlite`.
+
+Only active workspaces are cached in memory, because a long-lived host has about a hundred archived
+workspaces for every active one. Archived records are read from SQLite when asked for. Directory
+lookups use expression indexes on the lowercased `cwd` and `worktreeRoot`; `LOWER` folds ASCII only,
+so the indexes narrow candidates and the caller's path comparison decides.
+
+### Import from JSON
+
+The first start with this table imports `workspaces.v2.json`, or `workspaces.json` when a home has
+no v2 file. The rows and an import marker in `workspace_registry_meta` commit together, so a crash
+either leaves the files authoritative or the database authoritative. After the commit the daemon
+renames what it found to `*.migrated` (`*.migrated-2` and up when that name is taken) and writes a
+placeholder object to `workspaces.v2.json`. A fresh home gets the placeholder too. The daemon
+finishes an interrupted rename on the next start and never reads the files again.
+
+A file the daemon cannot parse stops startup with an error that names the file. The daemon never
+starts from an empty registry in its place.
+
+The placeholder exists for downgrades. A daemon from before the move expects a list and refuses to
+start, instead of showing an empty host or writing a second registry beside the database. It starts
+again once the backup the placeholder names is copied over `workspaces.v2.json`, with the workspaces
+as they were at the move. Updating again returns to `paseo.db` and ignores what the older daemon
+changed. A home whose `paseo.db` is missing also refuses to start, because the placeholder says the
+records are somewhere the daemon cannot find. The placeholder is only read when the database has no
+import marker, so it does not catch a `paseo.db` copied in from another home.
+
+Anything that copies a home's metadata has to take the workspaces from `paseo.db`
+(`scripts/copy-stored-workspaces.mjs`); copying the JSON files alone copies the placeholder.
 
 > **Opaque-ID invariant:** `workspaceId` is opaque identity, never a filesystem path. Filesystem and git operations take `cwd`/`workspaceDirectory` only — never the id. A compatibility-only first-materialization bootstrap still groups pre-registry agent records by path and Git remote so existing installs retain their legacy records. That grouping never runs against a live registry, and its keys are not runtime project or workspace identity.
 
@@ -514,9 +679,9 @@ fields cannot land half-applied. Workspaces store label names, so a rename and a
 workspace assignments through one serialized compound commit while a recolour is catalog-only; a
 rename onto a name the host already has is refused rather than merged. A prepared
 `workspace-labels.transaction.json` contains both before and after images. The daemon writes the
-catalog and workspace files, then atomically changes the transaction to committed; that phase
+catalog file and the workspace rows, then atomically changes the transaction to committed; that phase
 change is the durable commit point. Recovery rolls prepared transactions back before either
-directory is served. A committed marker proves both data files were already written, so recovery
+directory is served. A committed marker proves the catalog and the rows were already written, so recovery
 only loads the current catalog and retries marker cleanup; it never reapplies stale workspace
 after-images over later registry mutations. A request rejected before the commit point therefore
 cannot take effect after restart. If the live daemon cannot determine or restore the durable state,
@@ -526,8 +691,8 @@ but may reflect the last acknowledged cache until restart. Workspace directory a
 publish only after the commit point; publication failure does not roll durable state back.
 
 `projectId` is still a real FK: workspace records should have a matching project record. Read-only
-history surfaces tolerate transient orphaned workspaces by omitting those rows so one bad FK cannot
-blank the whole History screen, but mutation paths should repair or remove the orphaned state rather
+list surfaces tolerate transient orphaned workspaces by omitting those rows so one bad FK cannot
+blank the whole list, but mutation paths should repair or remove the orphaned state rather
 than treating it as valid.
 
 ---
@@ -555,7 +720,6 @@ These small files are not validated as full Zod schemas but are persisted under 
 | `server-id`           | Plain text, e.g. `srv_<base64url>`                             | Stable per-`$PASEO_HOME` daemon ID. Overridable via `PASEO_SERVER_ID` env.        |
 | `daemon-keypair.json` | `{ v: 2, publicKeyB64, secretKeyB64 }` (libsodium box keypair) | E2EE relay identity. Written with mode `0600`. Regenerated if file is unreadable. |
 | `paseo.pid`           | JSON `{ pid, startedAt, ... }`                                 | PID lock; prevents two daemons sharing one `$PASEO_HOME`.                         |
-| `local-credential`    | 32 random bytes encoded as base64url text                      | Rotated before each listen and deleted on shutdown; mode `0600`.                  |
 | `daemon.log`          | Pino log output                                                | Default location; path/rotation configurable via `log.file` in `config.json`.     |
 
 ---
@@ -601,7 +765,12 @@ The cache is capped at 32 MiB and evicts whole hosts in least-recently-written o
 eviction, only a baseline replacement stores that host's directory again. Mutations queued around
 the eviction are dropped when they are written, so a checkpoint never outlives its rows. Budget
 bookkeeping may scan opaque row sizes during a deferred write, never during host registry startup or
-before a requested cache row can paint. The row store is not encrypted. A cached timeline can contain
+before a requested cache row can paint. The cache holds only each row's key and UTF-8 payload size,
+never the payload: a timeline row can be megabytes, and the renderer would hold a second copy of
+every cached transcript until restart. Each store reports sizes without loading payloads. SQLite
+measures the stored text, and IndexedDB records the size on the row and reads an index over it.
+Opening an IndexedDB database written before that index existed drops its rows, because they would
+be readable but never counted against the budget. The row store is not encrypted. A cached timeline can contain
 source code, prompts, and tool output; encrypted-at-rest storage is a separate security decision.
 
 ### Saved hosts

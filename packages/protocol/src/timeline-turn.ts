@@ -25,8 +25,46 @@ const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
 export function isTimelineTurnTrigger(item: { type: string; name?: string }): boolean {
   return (
     item.type === "user_message" ||
+    item.type === "provider_switch" ||
     (item.type === "tool_call" &&
       item.name !== undefined &&
       DELIVERED_PROMPT_TOOL_NAMES.has(item.name))
   );
+}
+
+/** Extend a known metrics position through untagged appends, never into another tagged run. */
+export function continuesMetricTurn(
+  originTurnId: string | undefined,
+  nextTurnId: string | undefined,
+  nextIsTrigger: boolean,
+): boolean {
+  if (nextTurnId !== undefined) return nextTurnId === originTurnId;
+  return !nextIsTrigger;
+}
+
+interface TimelineTurnRow {
+  position: number;
+  turnId: string | undefined;
+  isTrigger: boolean;
+  type: string;
+}
+
+/**
+ * Scan newest first, stopping at the first reply or runtime turn boundary.
+ * Positions are local to the caller (an array index or a stored sequence).
+ */
+export function findTimelineTurnFooter(rows: Iterable<TimelineTurnRow>): number | null {
+  let next: TimelineTurnRow | undefined;
+  let runtimeId: string | undefined;
+  let fallback: number | null = null;
+  for (const row of rows) {
+    if (next && !continuesTimelineTurn(row.turnId, next.turnId, next.isTrigger)) break;
+    const tagged = runtimeId !== undefined && row.turnId !== undefined;
+    if (tagged && row.turnId !== runtimeId) break;
+    runtimeId ??= row.turnId;
+    if (row.type === "assistant_message") return row.position;
+    if (!row.isTrigger) fallback ??= row.position;
+    next = row;
+  }
+  return fallback;
 }

@@ -31,6 +31,9 @@ export interface PullRequestSummary {
   updatedAt: string;
 }
 
+/** Whether workspace automation may run for a change request's head without the user asking. */
+export type ChangeRequestHeadTrust = { trusted: true } | { trusted: false; headRepository: string };
+
 export interface PullRequestCheckoutTarget {
   number: number;
   baseRefName: string;
@@ -42,6 +45,8 @@ export interface PullRequestCheckoutTarget {
   isCrossRepository: boolean;
   /** "pull-ref" when headRefName is a synthetic pull ref, not a real branch name (agit PRs, deleted branches); undefined means "branch" */
   headRefKind?: "branch" | "pull-ref";
+  /** Declared by each forge. The checkout fields above never decide it. */
+  headTrust: ChangeRequestHeadTrust;
 }
 
 export interface PullRequestCheckoutRef {
@@ -233,10 +238,14 @@ export type ForgeReadOptions =
   | {
       force?: false;
       reason?: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     }
   | {
       force: true;
       reason: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     };
 
 export type ListPullRequestsOptions = {
@@ -442,6 +451,8 @@ export interface CurrentPullRequestLookup {
   headRef: string;
   headSha?: string;
   headRepositoryOwner?: string;
+  /** Repository remote already resolved by workspace status polling. */
+  pollRemoteUrl?: string;
   /** Local branch name when it differs from the PR source ref. */
   currentBranch?: string;
 }
@@ -451,6 +462,35 @@ export function isOnDefaultBranch(
   defaultBranch: string | null | undefined,
 ): boolean {
   return (lookup.currentBranch ?? lookup.headRef) === defaultBranch;
+}
+
+/**
+ * Resolves the caller-supplied origin remote URL across `ForgeReadOptions.remoteUrl`
+ * and `CurrentPullRequestLookup.pollRemoteUrl`, preferring `remoteUrl` whenever set.
+ */
+export function resolveForgeRemoteUrl(
+  options: Pick<ForgeReadOptions, "remoteUrl"> &
+    Partial<Pick<CurrentPullRequestLookup, "pollRemoteUrl">>,
+): string | null | undefined {
+  if (options.remoteUrl !== undefined) {
+    return options.remoteUrl;
+  }
+  return options.pollRemoteUrl;
+}
+
+/**
+ * Returns the caller-supplied origin remote URL when present (including explicit
+ * `null`), or loads it via `loadRemoteUrl` when omitted.
+ */
+export async function resolveForgeRemoteUrlOrLoad(input: {
+  cwd: string;
+  remoteUrl: string | null | undefined;
+  loadRemoteUrl: (cwd: string) => Promise<string | null>;
+}): Promise<string | null> {
+  if (input.remoteUrl !== undefined) {
+    return input.remoteUrl;
+  }
+  return input.loadRemoteUrl(input.cwd);
 }
 
 export interface ForgeService {

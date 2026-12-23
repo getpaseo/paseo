@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { chooseFromPhoneMore } from "./phone-sidebar";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
+import { expectOneSheetOpen, tapSheetBackdrop } from "./sheet";
 import { waitForSettledPosition } from "./sheet-layout";
 
 /** Real usage-source plugin; its long report makes the Usage modal scroll. */
@@ -66,7 +68,10 @@ function inOneDay(): string {
 }
 
 /** Claude and Codex reports shaped like the built-in sources report them. */
-export function claudeAndCodexReports(): UsageReportEntry[] {
+export function claudeAndCodexReports(): [
+  claude: UsageReportEntry & { sourceId: "claude" },
+  codex: UsageReportEntry & { sourceId: "codex" },
+] {
   const fetchedAt = new Date().toISOString();
   return [
     {
@@ -132,12 +137,105 @@ export function claudeAndCodexReports(): UsageReportEntry[] {
   ];
 }
 
+/**
+ * Four accounts with numbered fields beside their windows, shaped like the built-in sources report
+ * them: Claude's extra usage spend, Codex credits, OpenRouter spend, and Cursor's plan spend.
+ */
+export function usageReportsWithBalances(): UsageReportEntry[] {
+  const [claude, codex] = claudeAndCodexReports();
+  const fetchedAt = new Date().toISOString();
+  return [
+    withNumberedFields(claude, {
+      balances: [
+        {
+          id: "extra_usage_monthly",
+          label: "Extra usage",
+          shortLabel: "extra",
+          used: 14,
+          remaining: 36,
+          limit: 50,
+          unit: "usd",
+        },
+      ],
+      details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
+    }),
+    withNumberedFields(codex, {
+      balances: [
+        { id: "credits", label: "Credits", shortLabel: "cr", remaining: 420, unit: "credits" },
+      ],
+    }),
+    {
+      id: "openrouter:key",
+      account: { label: "API key spend" },
+      fetchedAt,
+      sourceId: "openrouter",
+      sourceLabel: "OpenRouter",
+      report: {
+        status: "available",
+        windows: [],
+        balances: [
+          {
+            id: "spend_daily",
+            label: "Spent today (UTC)",
+            shortLabel: "today",
+            used: 1.25,
+            unit: "usd",
+          },
+          {
+            id: "spend_monthly",
+            label: "Spent this month (UTC)",
+            shortLabel: "mo",
+            used: 38,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+    {
+      id: "cursor:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "cursor",
+      sourceLabel: "Cursor",
+      icon: sourceIcon("cursor-usage-source"),
+      report: {
+        status: "available",
+        windows: [
+          { id: "plan_usage", label: "Total", shortLabel: "mo", summary: true, usedPct: 47 },
+        ],
+        balances: [
+          {
+            id: "plan_usage",
+            label: "Plan usage",
+            shortLabel: "",
+            used: 23.5,
+            limit: 50,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function withNumberedFields(
+  entry: UsageReportEntry,
+  fields: { balances: AvailableBalances; details?: AvailableDetails },
+): UsageReportEntry {
+  if (entry.report.status !== "available") return entry;
+  return { ...entry, report: { ...entry.report, ...fields } };
+}
+
+type AvailableReport = Extract<UsageReportEntry["report"], { status: "available" }>;
+type AvailableBalances = NonNullable<AvailableReport["balances"]>;
+type AvailableDetails = NonNullable<AvailableReport["details"]>;
+
 /** The first visible match: the shell keeps a compact copy of the sidebar mounted. */
 function visible(page: Page, testID: string): Locator {
   return page.locator(`[data-testid="${testID}"]:visible`).first();
 }
 
-/** The sidebar footer's Usage item: each summary window with data. */
+/** The sidebar footer's Usage item: its placeholder, its summary, or the plain Usage row. */
 export function usageItem(page: Page): Locator {
   return visible(page, "sidebar-usage");
 }
@@ -158,6 +256,34 @@ export async function expectUsageCardOrder(page: Page, reportIds: string[]): Pro
       ),
     )
     .toEqual(reportIds);
+}
+
+/** The providers the report's login runs on, as the host attributes them. */
+export function runningOn(
+  report: UsageReportEntry,
+  ...labels: Array<"Claude" | "Claude (Work)" | "Codex">
+): UsageReportEntry {
+  return { ...report, providerInstances: labels.map((label) => ({ id: label, label })) };
+}
+
+/** A card is headed by this name, and its Refresh button says the same. */
+export async function expectUsageCardNamed(
+  page: Page,
+  reportId: string,
+  name: string,
+): Promise<void> {
+  const card = usageModal(page).getByTestId(`usage-report-${reportId}`);
+  await expect(card.getByText(name, { exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: `Refresh ${name}`, exact: true })).toBeVisible();
+}
+
+/** One group per account in the summary, with these marks telling same-icon accounts apart. */
+export async function expectPinnedSources(
+  page: Page,
+  expected: { count: number; tags: string[] },
+): Promise<void> {
+  await expect(usageItem(page).getByTestId("sidebar-usage-source")).toHaveCount(expected.count);
+  await expect(usageItem(page).getByTestId("sidebar-usage-source-tag")).toHaveText(expected.tags);
 }
 
 /** Turns a source on or off from the Sources page in Usage Settings, by report id. */
@@ -199,60 +325,57 @@ export async function dragUsageCardAbove(
   await page.mouse.up();
 }
 
-/**
- * Starts recording where the cards are painted on every frame after the next mouse release.
- * Call the returned function to stop and read the frames, each as "id@top" for every card.
- */
-export async function recordUsageCardPositionsAfterRelease(
+/** Each pinned value as it reads: a percent or amount and its short label, "31% 5h". */
+export async function expectPinnedUsage(
   page: Page,
-): Promise<() => Promise<string[]>> {
-  const recording = await usageModal(page).evaluateHandle((modal) => {
-    const state = { released: false, stopped: false, frames: [] as string[] };
-    const markReleased = () => {
-      state.released = true;
-    };
-    window.addEventListener("mouseup", markReleased, { capture: true, once: true });
-    const recordFrame = () => {
-      if (state.stopped) return;
-      if (state.released) {
-        const cards = Array.from(modal.querySelectorAll('[data-testid^="usage-report-"]'));
-        state.frames.push(
-          cards
-            .map((card) => {
-              const id = card.getAttribute("data-testid")?.slice("usage-report-".length);
-              return `${id}@${Math.round(card.getBoundingClientRect().top)}`;
-            })
-            .join(" "),
-        );
-      }
-      requestAnimationFrame(recordFrame);
-    };
-    requestAnimationFrame(recordFrame);
-    return state;
-  });
-  return () =>
-    recording.evaluate((state) => {
-      state.stopped = true;
-      return state.frames;
-    });
+  values: ReadonlyArray<string | RegExp>,
+): Promise<void> {
+  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-value");
+  await expect(pinned).toHaveText(values);
 }
 
-/** Each pinned window as it reads: its percent and short label, "31% 5h". */
-export async function expectPinnedUsage(page: Page, windows: string[]): Promise<void> {
-  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-window");
-  await expect(pinned).toHaveText(windows);
+/** Drags the docked sidebar's edge to a page x; the sidebar stops at its own minimum and maximum. */
+export async function resizeSidebarTo(page: Page, x: number): Promise<void> {
+  const handle = page.getByTestId("left-sidebar-resize-handle");
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+  await page.mouse.up();
 }
 
-/** Without a summary window with data the footer has no Usage item, only the Usage icon. */
+function pinnedValue(page: Page, text: string): Locator {
+  const item = usageItem(page);
+  // The item also holds hidden copies of its values that it measures, without the test id.
+  return item.getByTestId("sidebar-usage-pinned-value").and(item.getByText(text, { exact: true }));
+}
+
+/** One pinned value, by its text, can be seen. */
+export async function expectPinnedValueShown(page: Page, text: string): Promise<void> {
+  await expect(pinnedValue(page, text)).toBeInViewport();
+}
+
+/** One pinned value, by its text, is cut off past the summary's last line. */
+export async function expectPinnedValueCutOff(page: Page, text: string): Promise<void> {
+  await expect(pinnedValue(page, text)).not.toBeInViewport();
+}
+
+/** Every pinned value can be seen: none is cut off at the end of the Usage item. */
+export async function expectEveryPinnedValueShown(page: Page): Promise<void> {
+  const pinned = usageItem(page).getByTestId("sidebar-usage-pinned-value");
+  for (const value of await pinned.all()) await expect(value).toBeInViewport();
+}
+
+/** With the Usage item off in the sidebar, the footer has no Usage item, only the Usage icon. */
 export async function expectNoUsageItem(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(0);
   await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible();
 }
 
-/** A window row, which is itself the pin toggle: "Claude", "Session". */
-export function pinRow(scope: Locator, source: string, window: string): Locator {
+/** A window or balance row, which is itself the pin toggle: "Claude", "Session". */
+export function pinRow(scope: Locator, source: string, row: string): Locator {
   // The row's label goes on with its percent and reset: "Pin Claude Session, 31% · resets in 2h".
-  return scope.getByRole("checkbox", { name: new RegExp(`^Pin ${source} ${window}, `) });
+  return scope.getByRole("checkbox", { name: new RegExp(`^Pin ${source} ${row}, `) });
 }
 
 /**
@@ -276,28 +399,40 @@ export async function togglePin(scope: Locator, source: string, window: string) 
 }
 
 /**
- * The footer's Usage icon, which is there whether or not the Usage item is on. On a phone the
- * sidebar drawer has to be open.
+ * The footer's Usage icon, there while the Usage item is off. On a phone the sidebar drawer has to
+ * be open.
  */
 export async function openUsageFromIcon(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Usage", exact: true }).click({ timeout: 30_000 });
+  const icon = visible(page, "sidebar-usage-icon");
+  await expect(icon).toHaveAccessibleName("Usage");
+  await icon.click({ timeout: 30_000 });
   await expect(usageModal(page)).toBeVisible();
 }
 
-/** The footer's Usage item, its summary of pinned windows. */
+/** With the Usage item off, a phone offers Usage as a row of the More sheet. */
+export async function openUsageFromPhoneMore(page: Page): Promise<void> {
+  await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toHaveCount(0);
+  await chooseFromPhoneMore(page, "Usage");
+  await expect(usageModal(page)).toBeVisible();
+}
+
+/**
+ * The footer's Usage item, in whichever state it is: loading, the summary, or the Usage row. On a
+ * phone the sidebar drawer has to be open.
+ */
 export async function openUsageFromItem(page: Page): Promise<void> {
-  await usageItem(page).click();
+  await usageItem(page).click({ timeout: 30_000 });
   await expect(usageModal(page)).toBeVisible();
 }
 
-export async function openUsageFromItemWithPressFeedback(page: Page): Promise<void> {
-  const summary = page.getByRole("button", { name: /^Usage:/ });
-  await summary.hover();
-  const hoveredFill = await summary.evaluate(
-    (element) => getComputedStyle(element).backgroundColor,
-  );
+/** Puts a pointer down on the Usage item and keeps it there, as a tap still in progress. */
+export async function pressUsageItem(page: Page): Promise<void> {
+  await usageItem(page).hover();
   await page.mouse.down();
-  await expect(summary).not.toHaveCSS("background-color", hoveredFill);
+}
+
+/** Lifts the pointer from a press on the Usage item, however the item changed meanwhile. */
+export async function liftPressOpensUsage(page: Page): Promise<void> {
   await page.mouse.up();
   await expect(usageModal(page)).toBeVisible();
 }
@@ -331,10 +466,8 @@ export async function closeUsage(page: Page): Promise<void> {
 /** A tap on the backdrop above the bottom sheet. */
 export async function closeUsageFromBackdrop(page: Page): Promise<void> {
   const sheet = usageModal(page);
-  await waitForSettledPosition(sheet);
-  const bounds = await visible(page, "usage-modal").boundingBox();
-  if (!bounds) throw new Error("Usage must be open before closing it.");
-  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y / 2);
+  await expectOneSheetOpen(page);
+  await tapSheetBackdrop(page);
   await expect(sheet).toHaveCount(0);
 }
 
@@ -346,7 +479,8 @@ function summaryInSidebarSwitch(page: Page): Locator {
 export async function setSummaryInSidebar(page: Page, on: boolean): Promise<void> {
   await openUsageOptions(page);
   await summaryInSidebarSwitch(page).click();
-  await expectSummaryInSidebar(page, on);
+  await expect(summaryInSidebarSwitch(page)).toBeChecked({ checked: on });
+  await closeUsageOptions(page);
 }
 
 export async function expectSummaryInSidebar(page: Page, on: boolean): Promise<void> {
@@ -357,9 +491,7 @@ export async function expectSummaryInSidebar(page: Page, on: boolean): Promise<v
 
 /** Open the cog's settings popover or compact sheet. */
 export async function openUsageOptions(page: Page): Promise<void> {
-  if (!(await visible(page, "usage-display-used").isVisible())) {
-    await visible(page, "usage-options-menu").click();
-  }
+  await visible(page, "usage-options-menu").click();
   await expect(visible(page, "usage-display-used")).toBeVisible();
 }
 
@@ -382,14 +514,6 @@ export function usageOptionsSurface(page: Page): Locator {
       '[data-testid="usage-options-surface"]:visible, [data-testid="usage-options-surface-content"]:visible',
     )
     .first();
-}
-
-export async function expectUsageOptionsFitContent(page: Page): Promise<void> {
-  await waitForSettledPosition(usageOptionsSurface(page));
-  const surface = await usageOptionsSurface(page).boundingBox();
-  const fields = await page.getByTestId("usage-options-fields").boundingBox();
-  if (!surface || !fields) throw new Error("Settings must be visible before measuring its fit.");
-  expect(surface.y + surface.height - (fields.y + fields.height)).toBeLessThanOrEqual(10);
 }
 
 export async function closeUsageOptions(page: Page): Promise<void> {
@@ -416,6 +540,7 @@ export async function refreshAllUsage(page: Page): Promise<void> {
 /** Opens the compact sidebar drawer. */
 export async function openCompactSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+  await expect(page.getByTestId("agent-list-panel")).toBeInViewport({ ratio: 1 });
 }
 
 export async function expectCompactSidebarOpen(page: Page): Promise<void> {
@@ -423,4 +548,71 @@ export async function expectCompactSidebarOpen(page: Page): Promise<void> {
     "aria-expanded",
     "true",
   );
+}
+
+type SeededUsagePin =
+  | { sourceId: string; windowId: string }
+  | { sourceId: string; balanceId: string };
+
+/** Starts the device with these values pinned to the sidebar summary, as Usage would save them. */
+export async function seedUsagePins(page: Page, pins: SeededUsagePin[]): Promise<void> {
+  await page.addInitScript((seededPins) => {
+    const key = "@paseo:app-settings";
+    const settings = JSON.parse(localStorage.getItem(key) ?? "{}");
+    if (settings.usage) return;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...settings,
+        usage: { displayAs: "used", pins: seededPins, serverId: null },
+      }),
+    );
+  }, pins);
+}
+
+/** The Usage item is on screen as a busy skeleton placeholder named Usage, before any report arrives. */
+export async function expectUsageItemLoading(page: Page): Promise<void> {
+  const item = usageItem(page);
+  await expect(item).toBeVisible();
+  await expect(item).toHaveAccessibleName("Usage");
+  await expect(item).toHaveAttribute("aria-busy", "true");
+  await expect(item.getByTestId("sidebar-usage-skeleton")).toBeVisible();
+}
+
+/** With no pinned value to show, the Usage item is a plain Usage row. */
+export async function expectUsageEntryRow(page: Page): Promise<void> {
+  const item = usageItem(page);
+  await expect(item).toHaveAccessibleName("Usage");
+  await expect(item).toHaveText("Usage");
+  await expect(item).not.toHaveAttribute("aria-busy", "true");
+}
+
+/** The plain Usage row opens Usage. */
+export async function openUsageFromEntryRow(page: Page): Promise<void> {
+  await expectUsageEntryRow(page);
+  await usageItem(page).click();
+  await expect(usageModal(page)).toBeVisible();
+}
+
+/**
+ * Presses the last pixel inside the sidebar handle, next to the workspace. A drag from the handle
+ * center cannot catch a handle that is clipped at the sidebar edge, because the center already
+ * sits inside the sidebar. Returns the pointer position to move from, and releases with
+ * `page.mouse.up()`.
+ */
+async function pressSidebarOuterEdge(page: Page): Promise<{ x: number; y: number }> {
+  const handle = page.getByTestId("left-sidebar-resize-handle");
+  await expect(handle).toBeVisible();
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("Sidebar resize handle is not laid out");
+  const start = { x: Math.ceil(box.x + box.width) - 1, y: box.y + box.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  return start;
+}
+
+export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
+  const start = await pressSidebarOuterEdge(page);
+  await page.mouse.move(targetX, start.y, { steps: 10 });
+  await page.mouse.up();
 }

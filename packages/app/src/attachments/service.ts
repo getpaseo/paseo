@@ -1,9 +1,17 @@
 import type { UploadedFileAttachment } from "@getpaseo/protocol/messages";
-import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
+import {
+  collectPinnedUploadAttachmentIds,
+  collectRetainedAttachmentIds,
+  retainAttachmentForGarbageCollection,
+} from "@/attachments/gc-retention";
 import { getAttachmentStore } from "@/attachments/store";
-import type { AttachmentMetadata, SaveAttachmentInput } from "@/attachments/types";
-import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
-import { i18n } from "@/i18n/i18next";
+import type {
+  AttachmentMetadata,
+  FindAttachmentInput,
+  SaveAttachmentInput,
+} from "@/attachments/types";
+import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
+import { assertUploadSize, getUploadMaxBytes } from "@/attachments/upload-limit";
 
 const activePersistence = new Set<Promise<AttachmentMetadata>>();
 const persistedDuringGarbageCollection = new Set<string>();
@@ -95,6 +103,25 @@ export async function persistAttachmentFromFileUri(input: {
   });
 }
 
+export async function withRetainedAttachments<T>(
+  attachments: readonly AttachmentMetadata[] | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!attachments || attachments.length === 0) {
+    return await run();
+  }
+  const releases = attachments.map((attachment) =>
+    retainAttachmentForGarbageCollection(attachment.id),
+  );
+  try {
+    return await run();
+  } finally {
+    for (const release of releases) {
+      release();
+    }
+  }
+}
+
 export async function encodeAttachmentsForSend(
   attachments: readonly AttachmentMetadata[] | undefined,
 ): Promise<Array<{ data: string; mimeType: string }> | undefined> {
@@ -102,29 +129,31 @@ export async function encodeAttachmentsForSend(
     return undefined;
   }
 
-  const store = await getAttachmentStore();
-  const encoded = await Promise.all(
-    attachments.map(async (attachment) => {
-      try {
-        const data = await store.encodeBase64({ attachment });
-        return {
-          data,
-          mimeType: attachment.mimeType,
-        };
-      } catch (error) {
-        console.error("[attachments] Failed to encode attachment for send", {
-          id: attachment.id,
-          error,
-        });
-        return null;
-      }
-    }),
-  );
+  return await withRetainedAttachments(attachments, async () => {
+    const store = await getAttachmentStore();
+    const encoded = await Promise.all(
+      attachments.map(async (attachment) => {
+        try {
+          const data = await store.encodeBase64({ attachment });
+          return {
+            data,
+            mimeType: attachment.mimeType,
+          };
+        } catch (error) {
+          console.error("[attachments] Failed to encode attachment for send", {
+            id: attachment.id,
+            error,
+          });
+          return null;
+        }
+      }),
+    );
 
-  const valid = encoded.filter(
-    (entry): entry is { data: string; mimeType: string } => entry !== null,
-  );
-  return valid.length > 0 ? valid : undefined;
+    const valid = encoded.filter(
+      (entry): entry is { data: string; mimeType: string } => entry !== null,
+    );
+    return valid.length > 0 ? valid : undefined;
+  });
 }
 
 const DEFAULT_UPLOAD_EXTENSION_BY_MIME: Record<string, string> = {
@@ -145,11 +174,31 @@ function resolveUploadedImageFileName(attachment: AttachmentMetadata): string {
 }
 
 export interface ImageUploadClient {
+  readonly isRelayed: boolean;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
     file: UploadedFileAttachment | null;
     error: string | null;
   }>;
+}
+
+export interface ImageSendClient extends ImageUploadClient {
+  getLastServerInfoMessage: () => { features?: { uploadedImageAttachments?: boolean } } | null;
+}
+
+export interface PreparedImagePayload {
+  images?: Array<{ data: string; mimeType: string }>;
+  attachments?: UploadedFileAttachment[];
+}
+
+export async function findExistingAttachment(
+  input: FindAttachmentInput,
+): Promise<AttachmentMetadata | null> {
+  const store = await getAttachmentStore();
+  if (!store.find) {
+    return null;
+  }
+  return await store.find(input);
 }
 
 export async function readAttachmentBytes(attachment: AttachmentMetadata): Promise<Uint8Array> {
@@ -160,9 +209,8 @@ export async function readAttachmentBytes(attachment: AttachmentMetadata): Promi
 /**
  * Uploads persisted image attachments sequentially via `file.upload.request` so multi-photo
  * batches drain cleanly between files instead of queueing concurrently on mobile sockets.
- * Each uploaded image is marked with `role: "image"` inside `uploaded_file` so current daemons
- * resolve it into a native vision block + timeline thumbnail, while older daemons (v0.1.91-v0.18.1)
- * strip the unknown `role` field and still deliver the uploaded file path instead of dropping it.
+ * Each uploaded image is marked with `role: "image"` inside `uploaded_file` so capable daemons
+ * resolve it into a native vision block + timeline thumbnail.
  */
 export async function uploadImageAttachments(input: {
   client: ImageUploadClient;
@@ -172,28 +220,70 @@ export async function uploadImageAttachments(input: {
     return undefined;
   }
 
-  const uploaded: UploadedFileAttachment[] = [];
-  for (const attachment of input.images) {
-    const fileName = resolveUploadedImageFileName(attachment);
-    const bytes = await readAttachmentBytes(attachment);
-    if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
-      throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
+  return await withRetainedAttachments(input.images, async () => {
+    const uploaded: UploadedFileAttachment[] = [];
+    for (const attachment of input.images ?? []) {
+      const fileName = resolveUploadedImageFileName(attachment);
+      let bytes: Uint8Array;
+      try {
+        bytes = await readAttachmentBytes(attachment);
+      } catch (error) {
+        // Same as encodeAttachmentsForSend: an unreadable file is dropped, the rest of the message goes.
+        console.error("[attachments] Failed to read attachment for upload", {
+          id: attachment.id,
+          error,
+        });
+        continue;
+      }
+      assertUploadSize({
+        fileName,
+        size: bytes.byteLength,
+        maxBytes: getUploadMaxBytes(input.client),
+      });
+      const response = await input.client.uploadFile({
+        fileName,
+        mimeType: attachment.mimeType,
+        bytes,
+      });
+      if (response.error || !response.file) {
+        throw new Error(response.error ?? "Upload failed.");
+      }
+      uploaded.push({
+        ...response.file,
+        role: "image",
+      });
     }
-    const response = await input.client.uploadFile({
-      fileName,
-      mimeType: attachment.mimeType,
-      bytes,
-    });
-    if (response.error || !response.file) {
-      throw new Error(response.error ?? "Upload failed.");
-    }
-    uploaded.push({
-      ...response.file,
-      role: "image",
-    });
+
+    return uploaded.length > 0 ? uploaded : undefined;
+  });
+}
+
+/**
+ * Prepares image attachments for agent prompt/create RPCs.
+ *
+ * Hosts advertising `server_info.features.uploadedImageAttachments` receive sequential
+ * `file.upload.request` uploads tagged with `role: "image"`. Older hosts strip `role: "image"`
+ * and degrade the upload to plain file-path text, so they keep receiving inline base64 `images`.
+ */
+export async function prepareImageAttachmentsForSend(input: {
+  client: ImageSendClient;
+  images: readonly AttachmentMetadata[] | undefined;
+}): Promise<PreparedImagePayload> {
+  if (!input.images || input.images.length === 0) {
+    return {};
   }
 
-  return uploaded;
+  // COMPAT(uploadedImageAttachments): added in v0.18.2, remove gate after 2027-06-01.
+  if (input.client.getLastServerInfoMessage()?.features?.uploadedImageAttachments === true) {
+    const attachments = await uploadImageAttachments({
+      client: input.client,
+      images: input.images,
+    });
+    return attachments ? { attachments } : {};
+  }
+
+  const images = await encodeAttachmentsForSend(input.images);
+  return images ? { images } : {};
 }
 
 export async function resolveAttachmentPreviewUrl(attachment: AttachmentMetadata): Promise<string> {
@@ -254,6 +344,12 @@ export async function garbageCollectAttachments(input: {
       referencedIds.add(id);
     }
     for (const id of persistedDuringGarbageCollection) {
+      referencedIds.add(id);
+    }
+    for (const id of await collectPinnedUploadAttachmentIds()) {
+      referencedIds.add(id);
+    }
+    for (const id of await defaultWorkspaceFileCache.collectCachedAttachmentIds()) {
       referencedIds.add(id);
     }
     const store = await getAttachmentStore();

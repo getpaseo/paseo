@@ -1,8 +1,12 @@
 import { test, expect, beforeEach, afterEach } from "vitest";
-import { execFileSync, execSync } from "child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
+import {
+  batchUpdateRefs,
+  createGitFixture,
+  type GitFixture,
+} from "../../test-utils/git-fixture.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import type { SessionOutboundMessage } from "../messages.js";
 
@@ -12,23 +16,14 @@ type CheckoutDiffUpdatePayload = Extract<
 >["payload"];
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-checkout-diff-"));
+  return createTempDirSync("daemon-e2e-checkout-diff-");
 }
 
-function initGitRepo(cwd: string): void {
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-}
-
-function commitFile(cwd: string, fileName: string, content: string): void {
-  const filePath = path.join(cwd, fileName);
+async function commitFile(fixture: GitFixture, fileName: string, content: string): Promise<void> {
+  const filePath = path.join(fixture.dir, fileName);
   writeFileSync(filePath, content);
-  execSync(`git add "${fileName}"`, { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  await fixture.git(["add", fileName]);
+  await fixture.git(["commit", "-m", "Initial commit"]);
 }
 
 async function waitForCheckoutDiffUpdate(
@@ -70,14 +65,36 @@ afterEach(async () => {
   await ctx.cleanup();
 }, 60000);
 
-test("pushes file-level checkout diff updates with deterministic path order", async () => {
+test("preserves the non-git directory error in legacy checkout diff subscriptions", async () => {
   const cwd = tmpCwd();
+  const subscription = ctx.client.observeCheckoutDiff(cwd, { mode: "uncommitted" });
 
   try {
-    initGitRepo(cwd);
-    commitFile(cwd, "base.txt", "base\n");
+    expect(
+      await ctx.client.readDiff({
+        cwd,
+        base: { kind: "rev", rev: "HEAD" },
+        head: { kind: "worktree" },
+      }),
+    ).toMatchObject({ phase: "error", error: { code: "NOT_GIT_REPO" } });
 
-    const subscription = ctx.client.observeCheckoutDiff(cwd, { mode: "uncommitted" });
+    expect(await subscription.ready).toMatchObject({
+      files: [],
+      error: { code: "NOT_GIT_REPO" },
+    });
+  } finally {
+    await subscription.release();
+  }
+});
+
+test("pushes file-level checkout diff updates with deterministic path order", async () => {
+  const fixture = await createGitFixture();
+  const cwd = fixture.dir;
+
+  await commitFile(fixture, "base.txt", "base\n");
+
+  const subscription = ctx.client.observeCheckoutDiff(cwd, { mode: "uncommitted" });
+  try {
     const initial = await subscription.ready;
     const subscriptionId = initial.subscriptionId;
 
@@ -94,24 +111,22 @@ test("pushes file-level checkout diff updates with deterministic path order", as
 
     expect(update.error).toBeNull();
     expect(update.files.map((file) => file.path)).toEqual(["alpha.txt", "zeta.txt"]);
-
-    await subscription.release();
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    await subscription.release();
   }
 }, 60000);
 
 test("pushes updates when subscribed from a subdirectory and files change outside it", async () => {
-  const cwd = tmpCwd();
+  const fixture = await createGitFixture();
+  const cwd = fixture.dir;
 
+  await commitFile(fixture, "base.txt", "base\n");
+
+  const nestedDir = path.join(cwd, "nested", "dir");
+  mkdirSync(nestedDir, { recursive: true });
+
+  const subscription = ctx.client.observeCheckoutDiff(nestedDir, { mode: "uncommitted" });
   try {
-    initGitRepo(cwd);
-    commitFile(cwd, "base.txt", "base\n");
-
-    const nestedDir = path.join(cwd, "nested", "dir");
-    mkdirSync(nestedDir, { recursive: true });
-
-    const subscription = ctx.client.observeCheckoutDiff(nestedDir, { mode: "uncommitted" });
     const initial = await subscription.ready;
     const subscriptionId = initial.subscriptionId;
 
@@ -126,28 +141,26 @@ test("pushes updates when subscribed from a subdirectory and files change outsid
 
     expect(update.error).toBeNull();
     expect(update.files.some((file) => file.path === "outside-subdir.txt")).toBe(true);
-
-    await subscription.release();
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    await subscription.release();
   }
 }, 60000);
 
 test("keeps the socket usable after rejecting an oversized structured diff", async () => {
-  const cwd = tmpCwd();
+  const fixture = await createGitFixture();
+  const cwd = fixture.dir;
 
+  await commitFile(fixture, "large-a.js", "const value = 0;\n");
+  await commitFile(fixture, "large-b.js", "const value = 0;\n");
+  // Short lines stay eligible for highlighting; a giant single line is skipped
+  // before token expansion and cannot exercise the structured-payload limit.
+  // Stay below the full-source highlighting budget as well.
+  const denseExpression = `const value = ${"a+".repeat(100)}a;\n`.repeat(3_500);
+  writeFileSync(path.join(cwd, "large-a.js"), denseExpression);
+  writeFileSync(path.join(cwd, "large-b.js"), denseExpression);
+
+  const subscription = ctx.client.observeCheckoutDiff(cwd, { mode: "uncommitted" });
   try {
-    initGitRepo(cwd);
-    commitFile(cwd, "large-a.js", "const value = 0;\n");
-    commitFile(cwd, "large-b.js", "const value = 0;\n");
-    // Short lines stay eligible for highlighting; a giant single line is skipped
-    // before token expansion and cannot exercise the structured-payload limit.
-    // Stay below the full-source highlighting budget as well.
-    const denseExpression = `const value = ${"a+".repeat(100)}a;\n`.repeat(3_500);
-    writeFileSync(path.join(cwd, "large-a.js"), denseExpression);
-    writeFileSync(path.join(cwd, "large-b.js"), denseExpression);
-
-    const subscription = ctx.client.observeCheckoutDiff(cwd, { mode: "uncommitted" });
     const initial = await subscription.ready;
 
     expect(initial).toMatchObject({
@@ -159,169 +172,167 @@ test("keeps the socket usable after rejecting an oversized structured diff", asy
 
     const status = await ctx.client.getCheckoutStatus(cwd);
     expect(status).toMatchObject({ cwd, isGit: true });
-    await subscription.release();
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    await subscription.release();
   }
 }, 120000);
 
 test.skipIf(process.platform !== "linux")(
   "Changes opens and follows Git updates when metadata exceeds the watcher limit",
   async () => {
-    const cwd = tmpCwd();
-    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-    try {
-      initGitRepo(cwd);
-      commitFile(cwd, "tracked.txt", "base\n");
-      const head = git("rev-parse", "HEAD");
-      git("switch", "-c", "topic");
-      commitFile(cwd, "next.txt", "next\n");
-      const next = git("rev-parse", "HEAD");
-      git("reset", "--hard", head);
-      execFileSync("git", ["update-ref", "--stdin"], {
-        cwd,
-        input: Array.from(
-          { length: 5010 },
-          (_, i) => `create refs/heads/overflow-${i}/branch ${head}\n`,
-        ).join(""),
-      });
-      writeFileSync(path.join(cwd, "tracked.txt"), "edit\n");
+    const fixture = await createGitFixture();
+    const cwd = fixture.dir;
+    await fixture.git(["rm", "-rq", "--ignore-unmatch", "--", "."]);
+    writeFileSync(path.join(cwd, "tracked.txt"), "base\n");
+    await fixture.git(["add", "tracked.txt"]);
+    await fixture.git(["commit", "--amend", "-m", "Initial commit"]);
+    const head = await fixture.git(["rev-parse", "HEAD"]);
+    await fixture.git(["switch", "-c", "topic"]);
+    await commitFile(fixture, "next.txt", "next\n");
+    const next = await fixture.git(["rev-parse", "HEAD"]);
+    await fixture.git(["reset", "--hard", head]);
+    await batchUpdateRefs(
+      cwd,
+      Array.from({ length: 5010 }, (_, i) => ({
+        action: "create" as const,
+        ref: `refs/heads/overflow-${i}/branch`,
+        target: head,
+      })),
+    );
+    writeFileSync(path.join(cwd, "tracked.txt"), "edit\n");
 
-      const changes = ctx.client.observeDiff({
+    const changes = ctx.client.observeDiff({
+      cwd,
+      base: { kind: "rev", rev: "main" },
+      head: { kind: "worktree" },
+      mergeBase: true,
+    });
+    let current: import("@getpaseo/client").DiffState | undefined;
+    const unsubscribe = changes.subscribe({
+      snapshot: (state) => {
+        current = state;
+      },
+      update: () => {},
+    });
+    try {
+      await expect
+        .poll(() => current, { timeout: 12000 })
+        .toMatchObject({
+          phase: "ready",
+          files: [{ path: "tracked.txt" }],
+        });
+      const legacy = ctx.client.observeCheckoutDiff(cwd, { mode: "all", baseRef: "main" });
+      try {
+        expect(await legacy.ready).toMatchObject({
+          error: null,
+          files: [{ path: "tracked.txt" }],
+        });
+      } finally {
+        await legacy.release();
+      }
+      expect(await ctx.client.getCheckoutDiff(cwd, { mode: "all", baseRef: "main" })).toMatchObject(
+        { error: null, files: [{ path: "tracked.txt" }] },
+      );
+
+      writeFileSync(path.join(cwd, "working.txt"), "untracked\n");
+      await expect
+        .poll(() => current, { timeout: 3000 })
+        .toMatchObject({
+          phase: "ready",
+          files: [{ path: "tracked.txt" }, { path: "working.txt" }],
+        });
+
+      const staged = ctx.client.observeDiff({
         cwd,
-        base: { kind: "rev", rev: "main" },
-        head: { kind: "worktree" },
-        mergeBase: true,
+        base: { kind: "rev", rev: head },
+        head: { kind: "index" },
       });
-      let current: import("@getpaseo/client").DiffState | undefined;
-      const unsubscribe = changes.subscribe({
+      const pinned = ctx.client.observeDiff({
+        cwd,
+        base: { kind: "empty" },
+        head: { kind: "rev", rev: head },
+      });
+      const selected = ctx.client.observeDiff({
+        cwd,
+        base: { kind: "rev", rev: head },
+        head: { kind: "rev", rev: "main" },
+      });
+      let stagedState: typeof current;
+      let pinnedState: typeof current;
+      let selectedState: typeof current;
+      const stopStaged = staged.subscribe({
         snapshot: (state) => {
-          current = state;
+          stagedState = state;
+        },
+        update: () => {},
+      });
+      const stopPinned = pinned.subscribe({
+        snapshot: (state) => {
+          pinnedState = state;
+        },
+        update: () => {},
+      });
+      const stopSelected = selected.subscribe({
+        snapshot: (state) => {
+          selectedState = state;
         },
         update: () => {},
       });
       try {
+        await expect.poll(() => stagedState).toMatchObject({ phase: "ready", files: [] });
         await expect
-          .poll(() => current, { timeout: 12000 })
+          .poll(() => pinnedState)
+          .toMatchObject({
+            phase: "ready",
+            files: [{ path: "tracked.txt", status: "ok" }],
+          });
+        await expect.poll(() => selectedState).toMatchObject({ phase: "ready", files: [] });
+        await fixture.git(["add", "tracked.txt"]);
+        writeFileSync(path.join(cwd, ".git", "info", "attributes"), "tracked.txt -diff\n");
+        await fixture.git(["update-ref", "refs/heads/main", next]);
+        await expect
+          .poll(() => selectedState, { timeout: 17000 })
+          .toMatchObject({
+            phase: "ready",
+            files: [{ path: "next.txt" }],
+            resolved: { headSha: next },
+          });
+        await expect
+          .poll(() => stagedState)
           .toMatchObject({
             phase: "ready",
             files: [{ path: "tracked.txt" }],
           });
-        const legacy = ctx.client.observeCheckoutDiff(cwd, { mode: "all", baseRef: "main" });
-        try {
-          expect(await legacy.ready).toMatchObject({
-            error: null,
-            files: [{ path: "tracked.txt" }],
+        await expect
+          .poll(() => pinnedState)
+          .toMatchObject({
+            phase: "ready",
+            files: [{ path: "tracked.txt", status: "binary" }],
           });
-        } finally {
-          await legacy.release();
-        }
+        await fixture.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
+        await expect
+          .poll(() => current, { timeout: 17000 })
+          .toMatchObject({
+            phase: "ready",
+            resolved: { mergeBaseSha: next },
+            files: [{ path: "next.txt" }, { path: "tracked.txt" }, { path: "working.txt" }],
+          });
         expect(
-          await ctx.client.getCheckoutDiff(cwd, { mode: "all", baseRef: "main" }),
-        ).toMatchObject({ error: null, files: [{ path: "tracked.txt" }] });
-
-        writeFileSync(path.join(cwd, "working.txt"), "untracked\n");
-        await expect
-          .poll(() => current, { timeout: 3000 })
-          .toMatchObject({
-            phase: "ready",
-            files: [{ path: "tracked.txt" }, { path: "working.txt" }],
-          });
-
-        const staged = ctx.client.observeDiff({
-          cwd,
-          base: { kind: "rev", rev: head },
-          head: { kind: "index" },
-        });
-        const pinned = ctx.client.observeDiff({
-          cwd,
-          base: { kind: "empty" },
-          head: { kind: "rev", rev: head },
-        });
-        const selected = ctx.client.observeDiff({
-          cwd,
-          base: { kind: "rev", rev: head },
-          head: { kind: "rev", rev: "main" },
-        });
-        let stagedState: typeof current;
-        let pinnedState: typeof current;
-        let selectedState: typeof current;
-        const stopStaged = staged.subscribe({
-          snapshot: (state) => {
-            stagedState = state;
-          },
-          update: () => {},
-        });
-        const stopPinned = pinned.subscribe({
-          snapshot: (state) => {
-            pinnedState = state;
-          },
-          update: () => {},
-        });
-        const stopSelected = selected.subscribe({
-          snapshot: (state) => {
-            selectedState = state;
-          },
-          update: () => {},
-        });
-        try {
-          await expect.poll(() => stagedState).toMatchObject({ phase: "ready", files: [] });
-          await expect
-            .poll(() => pinnedState)
-            .toMatchObject({
-              phase: "ready",
-              files: [{ path: "tracked.txt", status: "ok" }],
-            });
-          await expect.poll(() => selectedState).toMatchObject({ phase: "ready", files: [] });
-          git("add", "tracked.txt");
-          writeFileSync(path.join(cwd, ".git", "info", "attributes"), "tracked.txt -diff\n");
-          git("update-ref", "refs/heads/main", next);
-          await expect
-            .poll(() => selectedState, { timeout: 17000 })
-            .toMatchObject({
-              phase: "ready",
-              files: [{ path: "next.txt" }],
-              resolved: { headSha: next },
-            });
-          await expect
-            .poll(() => stagedState)
-            .toMatchObject({
-              phase: "ready",
-              files: [{ path: "tracked.txt" }],
-            });
-          await expect
-            .poll(() => pinnedState)
-            .toMatchObject({
-              phase: "ready",
-              files: [{ path: "tracked.txt", status: "binary" }],
-            });
-          git("symbolic-ref", "HEAD", "refs/heads/main");
-          await expect
-            .poll(() => current, { timeout: 17000 })
-            .toMatchObject({
-              phase: "ready",
-              resolved: { mergeBaseSha: next },
-              files: [{ path: "next.txt" }, { path: "tracked.txt" }, { path: "working.txt" }],
-            });
-          expect(
-            await ctx.client.readDiff({
-              cwd,
-              base: { kind: "rev", rev: "missing-branch" },
-              head: { kind: "worktree" },
-            }),
-          ).toMatchObject({ phase: "error", error: { code: "REF_NOT_FOUND" } });
-        } finally {
-          stopStaged();
-          stopPinned();
-          stopSelected();
-          await Promise.all([staged.release(), pinned.release(), selected.release()]);
-        }
+          await ctx.client.readDiff({
+            cwd,
+            base: { kind: "rev", rev: "missing-branch" },
+            head: { kind: "worktree" },
+          }),
+        ).toMatchObject({ phase: "error", error: { code: "REF_NOT_FOUND" } });
       } finally {
-        unsubscribe();
-        await changes.release();
+        stopStaged();
+        stopPinned();
+        stopSelected();
+        await Promise.all([staged.release(), pinned.release(), selected.release()]);
       }
     } finally {
-      rmSync(cwd, { recursive: true, force: true });
+      unsubscribe();
+      await changes.release();
     }
   },
   45000,

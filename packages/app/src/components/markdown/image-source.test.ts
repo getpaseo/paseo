@@ -167,6 +167,79 @@ describe("resolveMarkdownPreviewImageSource", () => {
       }),
     ).toBe("C:/Users/test/repo/images/hero.png");
   });
+
+  it("keeps extended-length local Windows drive paths and local drive file URIs", () => {
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "\\\\?\\C:\\foo\\bar.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: "C:\\repo",
+      }),
+    ).toBe("C:/foo/bar.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "file:///C:/foo/bar.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: "C:\\repo",
+      }),
+    ).toBe("C:/foo/bar.png");
+  });
+
+  it.each([
+    "\\\\host\\share\\x.png",
+    "//host/share/x.png",
+    "\\\\?\\UNC\\host\\share\\x.png",
+    "file://host/share/x.png",
+    "\\\\.\\pipe\\foo",
+    "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}",
+  ])("rejects UNC, remote file URI, and Windows device source %s", (source) => {
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source,
+        markdownPath: "docs/guide.md",
+        workspaceRoot: "C:\\repo",
+      }),
+    ).toBeNull();
+  });
+
+  it("allows UNC and relative images inside a UNC workspace while rejecting paths outside it", () => {
+    const uncRoot = "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj";
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBe("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "file://wsl.localhost/Ubuntu/home/me/proj/shot.png?v=1#top",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBe("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj\\shot.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "./images/hero.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBe("//wsl.localhost/Ubuntu/home/me/proj/docs/images/hero.png");
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "../../../../outside.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBeNull();
+    expect(
+      resolveMarkdownPreviewImageSource({
+        source: "\\\\other\\share\\leak.png",
+        markdownPath: "docs/guide.md",
+        workspaceRoot: uncRoot,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("local assistant Markdown images", () => {

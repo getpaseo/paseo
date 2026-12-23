@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { fileURLToPath } from "node:url";
 import { ProviderSubagentStore } from "../../../../provider-subagents/store.js";
+import { AgentTimeline } from "../../../../timeline/index.js";
 import { createPiExtensionHost } from "../index.js";
 import { readSubagentFixture, verifySubagentFixture } from "../subagent-fixture-test.js";
 import { streamPiHistory } from "../../history-mapper.js";
@@ -43,11 +44,17 @@ describe("@gotgenes/pi-subagents adapter", () => {
         if (block.type === "toolCall") block.arguments = start.args;
       }
       const events = await verifySubagentFixture(fixture);
-      const store = new ProviderSubagentStore();
-      store.apply("parent", "pi", { type: "upsert", id: "previous-child", status: "completed" });
-      for (const event of events) store.apply("parent", "pi", event.event);
+      const store = new ProviderSubagentStore(new AgentTimeline());
+      await store.apply("parent", "pi", {
+        type: "upsert",
+        id: "previous-child",
+        status: "completed",
+      });
+      for (const event of events) await store.apply("parent", "pi", event.event);
       expect(events.map(({ event }) => event.type)).toEqual(["upsert", "remove"]);
-      expect(store.list("parent")).toMatchObject([{ id: "previous-child", status: "completed" }]);
+      expect(await store.list("parent")).toMatchObject([
+        { id: "previous-child", status: "completed" },
+      ]);
     },
   );
 
@@ -223,5 +230,44 @@ describe("@gotgenes/pi-subagents adapter", () => {
         result: null,
       }),
     ).toBeUndefined();
+  });
+  test("maps a steered subagent to completed for spawn results, follow-ups, and notifications", () => {
+    const host = createPiExtensionHost();
+    const spawn = host.mapToolCall({
+      callId: "call-1",
+      toolName: "subagent",
+      args: { subagent_type: "Explore", prompt: "Inspect" },
+      status: "completed",
+      result: { details: { agentId: "native-1", status: "steered" } },
+    });
+    expect(spawn?.subagents).toEqual([
+      {
+        type: "upsert",
+        id: "call-1",
+        title: "Explore",
+        description: "Inspect",
+        toolCallId: "call-1",
+        status: "completed",
+      },
+    ]);
+
+    const followup = host.mapToolCall({
+      callId: "followup-1",
+      toolName: "get_subagent_result",
+      args: { agent_id: "native-1" },
+      status: "completed",
+      result: { details: { agentId: "native-1", status: "steered" } },
+    });
+    expect(followup?.subagents).toEqual([{ type: "upsert", id: "call-1", status: "completed" }]);
+
+    const notification = host.mapCustomMessage({
+      role: "custom",
+      customType: "subagent-notification",
+      content: "Wrapped up (turn limit)",
+      details: { id: "native-1", status: "steered" },
+    });
+    expect(notification?.subagents).toEqual([
+      { type: "upsert", id: "call-1", description: undefined, status: "completed" },
+    ]);
   });
 });

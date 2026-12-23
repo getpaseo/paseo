@@ -2,14 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import {
-  AdaptiveModalSheet,
-  AdaptiveTextInput,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { isWeb } from "@/constants/platform";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { isWeb } from "@/constants/platform";
 
 export interface AdaptiveRenameModalProps {
   visible: boolean;
@@ -49,17 +46,30 @@ export function AdaptiveRenameModal({
     setIsPending(false);
   }, [visible, initialValue]);
 
+  // Web focuses the field as it mounts (`autoFocus`) and selects the name, ready to type over.
+  const attachInput = useCallback((input: EditingTextInputHandle | null) => {
+    inputRef.current = input;
+    if (isWeb) input?.setSelection({ start: 0, end: input.getText().length });
+  }, []);
+
+  // A dialog reopened before it has faded out kept its field, so `autoFocus` does not run again.
   useEffect(() => {
-    if (!visible) return;
+    const input = inputRef.current;
+    if (!isWeb || !visible || !input || input.isFocused()) return;
+    input.focus();
+    input.setSelection({ start: 0, end: input.getText().length });
+  }, [visible]);
+
+  // Native focuses shortly after the sheet mounts.
+  useEffect(() => {
+    if (isWeb || !visible) return;
     const length = initialValue.length;
     const timeout = setTimeout(() => {
       const node = inputRef.current;
       if (!node) return;
       node.focus();
-      if (isWeb && node instanceof HTMLInputElement) {
-        node.setSelectionRange(0, length);
-      } else if (!isWeb && length > 0) {
-        node.replaceText(node.getText(), { start: 0, end: length });
+      if (length > 0) {
+        node.setSelection({ start: 0, end: length });
       }
     }, 50);
     return () => clearTimeout(timeout);
@@ -124,8 +134,9 @@ export function AdaptiveRenameModal({
       testID={testID}
     >
       <View style={styles.body}>
-        <AdaptiveTextInput
-          ref={inputRef}
+        <FormTextInput
+          ref={attachInput}
+          autoFocus={isWeb}
           initialValue={initialValue}
           onChangeText={handleChange}
           placeholder={placeholder}
@@ -134,7 +145,7 @@ export function AdaptiveRenameModal({
           editable={!isPending}
           maxLength={maxLength}
           onSubmitEditing={handleSubmitVoid}
-          style={styles.input}
+          invalid={error !== null}
           testID={inputTestID}
         />
         {error ? (
@@ -172,19 +183,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     paddingBottom: theme.spacing[2],
   },
-  input: {
-    backgroundColor: theme.colors.surface0,
-    color: theme.colors.foreground,
-    paddingVertical: theme.spacing[3],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    fontSize: theme.fontSize.base,
-  },
   errorText: {
     color: theme.colors.palette.red[300],
-    fontSize: theme.fontSize.base,
+    fontSize: theme.fontSize.sm,
   },
   actions: {
     flexDirection: "row",

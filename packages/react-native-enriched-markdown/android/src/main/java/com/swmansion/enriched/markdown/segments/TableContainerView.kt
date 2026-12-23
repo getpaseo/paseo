@@ -21,6 +21,7 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
 import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
+import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
 import com.swmansion.enriched.markdown.renderer.Renderer
@@ -34,8 +35,12 @@ import com.swmansion.enriched.markdown.utils.common.serialization.MarkdownASTSer
 import com.swmansion.enriched.markdown.utils.text.conversion.HTMLGenerator
 import com.swmansion.enriched.markdown.utils.text.extensions.replaceMathSpansWithPlaceholders
 import com.swmansion.enriched.markdown.utils.text.span.prepareWidthAwareSpans
-import com.swmansion.enriched.markdown.utils.text.view.LinkLongPressMovementMethod
+import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
+import com.swmansion.enriched.markdown.utils.text.view.applySelectableState
+import com.swmansion.enriched.markdown.utils.text.view.applySelectionColors
 import com.swmansion.enriched.markdown.utils.text.view.cancelJSTouchForLinkTap
+import com.swmansion.enriched.markdown.utils.text.view.createSelectionActionModeCallback
+import com.swmansion.enriched.markdown.utils.text.view.setupAsMarkdownTextView
 import com.swmansion.enriched.markdown.views.ClaimingHorizontalScrollView
 import com.swmansion.enriched.markdown.views.ContextMenuPopup
 import kotlin.math.ceil
@@ -58,6 +63,13 @@ class TableContainerView(
   var maxFontSizeMultiplier = 0f
   var onLinkPress: ((String, String) -> Unit)? = null
   var onLinkLongPress: ((String) -> Unit)? = null
+  var selectionMenuConfig: SelectionMenuConfig = SelectionMenuConfig()
+  var selectable: Boolean = true
+    private set
+  private var selectionColor: Int? = null
+  private var selectionHandleColor: Int? = null
+  private var contextMenuItemTexts: List<String> = emptyList()
+  private var onContextMenuItemPress: ((itemText: String, selectedText: String, selectionStart: Int, selectionEnd: Int) -> Unit)? = null
   var accessibilityLabels: AccessibilityLabels = AccessibilityLabels()
     set(value) {
       if (field == value) return
@@ -67,6 +79,7 @@ class TableContainerView(
 
   // Runtime-mutable block props read live at menu-open. See DynamicBlockProps.
   var dynamicProps: DynamicBlockProps = DynamicBlockProps()
+  private val cellTextViews = mutableListOf<CellTextView>()
 
   private val scrollView =
     ClaimingHorizontalScrollView(context).apply {
@@ -131,7 +144,7 @@ class TableContainerView(
             TableCellData(
               attributedText = renderCellNode(cell, isHeader, align),
               plainText = extractPlainText(cell),
-              markdownText = MarkdownASTSerializer.serializeChildren(cell),
+              markdownText = MarkdownASTSerializer.serializeTableCell(cell),
               isHeader = isHeader,
               alignment = align,
             )
@@ -149,6 +162,27 @@ class TableContainerView(
     totalTableHeight = rowHeights.sum() + tableStyle.borderWidth
 
     renderGrid()
+  }
+
+  fun setIsSelectable(value: Boolean) {
+    if (selectable == value) return
+    selectable = value
+    cellTextViews.forEach { it.applySelectionState() }
+  }
+
+  fun setSelectionColors(selectionColor: Int?, selectionHandleColor: Int?) {
+    if (this.selectionColor == selectionColor && this.selectionHandleColor == selectionHandleColor) return
+    this.selectionColor = selectionColor
+    this.selectionHandleColor = selectionHandleColor
+    cellTextViews.forEach { it.applySelectionColors(selectionColor, selectionHandleColor) }
+  }
+
+  fun setContextMenuItems(
+    items: List<String>,
+    onPress: (itemText: String, selectedText: String, selectionStart: Int, selectionEnd: Int) -> Unit,
+  ) {
+    contextMenuItemTexts = items
+    onContextMenuItemPress = onPress
   }
 
   private fun renderCellNode(
@@ -169,7 +203,12 @@ class TableContainerView(
       }
   }
 
-  private fun extractPlainText(node: MarkdownASTNode): String = node.content + node.children.joinToString("") { extractPlainText(it) }
+  private fun extractPlainText(node: MarkdownASTNode): String =
+    if (node.type == NodeType.LineBreak) {
+      " "
+    } else {
+      node.content + node.children.joinToString("") { extractPlainText(it) }
+    }
 
   private fun textAlignmentFromString(align: String?): Layout.Alignment =
     when (align) {
@@ -181,6 +220,7 @@ class TableContainerView(
 
   private fun renderGrid() {
     gridContainer.removeAllViews()
+    cellTextViews.clear()
     gridContainer.configure(totalTableWidth, totalTableHeight, tableStyle)
 
     var yOffset = 0f
@@ -289,7 +329,7 @@ class TableContainerView(
             Layout.Alignment.ALIGN_OPPOSITE -> Gravity.END
             else -> Gravity.START
           }
-        setOnLongClickListener { view -> showContextMenu(view) }
+
       }
     val horizontalPadding = tableStyle.cellPaddingHorizontal
     val verticalPadding = tableStyle.cellPaddingVertical
@@ -303,6 +343,7 @@ class TableContainerView(
         topMargin = ceil(verticalPadding).toInt()
       },
     )
+    cellTextViews.add(cellTextView)
 
     data.attributedText
       .getSpans(0, data.attributedText.length, ImageSpan::class.java)
@@ -606,20 +647,33 @@ class TableContainerView(
     }
   }
 
-  private class CellTextView(
+  private inner class CellTextView(
     context: Context,
-  ) : androidx.appcompat.widget.AppCompatTextView(context) {
+  ) : AccessibleMarkdownTextView(context) {
     init {
+      setupAsMarkdownTextView()
       setPadding(0, 0, 0, 0)
       includeFontPadding = false
-      movementMethod = LinkLongPressMovementMethod.createInstance()
       layoutDirection = View.LAYOUT_DIRECTION_LOCALE
       textDirection = View.TEXT_DIRECTION_LOCALE
       importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+      customSelectionActionModeCallback =
+        createSelectionActionModeCallback(
+          this,
+          getCustomItemTexts = { contextMenuItemTexts },
+          getSelectionMenuConfig = { selectionMenuConfig },
+          onCustomItemPress = { itemText, selectedText, start, end ->
+            onContextMenuItemPress?.invoke(itemText, selectedText, start, end)
+          },
+        )
+      applySelectionState()
+      applySelectionColors(selectionColor, selectionHandleColor)
     }
 
-    override fun performLongClick(): Boolean =
-      (movementMethod as? LinkLongPressMovementMethod)?.performLinkLongClick(this) == true || super.performLongClick()
+    fun applySelectionState() {
+      applySelectableState(selectable)
+      setOnLongClickListener(if (selectable) null else { view -> showContextMenu(view) })
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
       val result = super.onTouchEvent(event)

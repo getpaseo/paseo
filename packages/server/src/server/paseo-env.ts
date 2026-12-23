@@ -2,6 +2,7 @@ import path from "node:path";
 
 const PASEO_NODE_ENV = "PASEO_NODE_ENV";
 const ELECTRON_RUN_AS_NODE = "ELECTRON_RUN_AS_NODE";
+const WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH = "NoDefaultCurrentDirectoryInExePath";
 
 const RUNTIME_CONTROL_ENV_KEYS = [
   PASEO_NODE_ENV,
@@ -89,19 +90,77 @@ export function stripAppImageRuntimeEnv(
   }
 }
 
+/** Keep Linux launcher metadata in the desktop process that owns it. */
+export function stripLinuxDesktopRuntimeEnv(
+  env: ProcessEnvRecord,
+  options?: { platform?: NodeJS.Platform },
+): void {
+  const platform = options?.platform ?? process.platform;
+  if (platform !== "linux") return;
+
+  if (env.CHROME_DESKTOP === "Paseo.desktop" || env.CHROME_DESKTOP === "paseo-desktop.desktop") {
+    delete env.CHROME_DESKTOP;
+  }
+  delete env.PASEO_DESKTOP_SANDBOX_REASON;
+  stripAppImageRuntimeEnv(env, { platform });
+}
+
+/**
+ * Set `NoDefaultCurrentDirectoryInExePath=1` on Windows unless the environment
+ * already defines it (under any case).
+ */
+export function applyWindowsNoDefaultCurrentDirectoryInExePath(
+  env: ProcessEnvRecord,
+  options?: { platform?: NodeJS.Platform },
+): void {
+  if ((options?.platform ?? process.platform) !== "win32") return;
+  const hasExplicitValue = Object.keys(env).some(
+    (key) =>
+      key.toLowerCase() === WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH.toLowerCase() &&
+      env[key] !== undefined,
+  );
+  if (!hasExplicitValue) {
+    env[WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH] = "1";
+  }
+}
+
 function buildInternalProcessEnv<T extends ProcessEnvRecord>(baseEnv: T): T {
   return { ...baseEnv };
+}
+
+export function mergeProcessEnv(
+  baseEnv: ProcessEnvRecord,
+  overlays: readonly ProcessEnvRecord[],
+  platform: NodeJS.Platform = process.platform,
+): ProcessEnvRecord {
+  if (platform !== "win32") {
+    return Object.assign({}, baseEnv, ...overlays);
+  }
+  const merged: ProcessEnvRecord = {};
+  const keyByLower = new Map<string, string>();
+  for (const layer of [baseEnv, ...overlays]) {
+    for (const [key, value] of Object.entries(layer)) {
+      const lower = key.toLowerCase();
+      const previousKey = keyByLower.get(lower);
+      if (previousKey !== undefined && previousKey !== key) {
+        delete merged[previousKey];
+      }
+      merged[key] = value;
+      keyByLower.set(lower, key);
+    }
+  }
+  return merged;
 }
 
 function buildExternalProcessEnv(
   baseEnv: ProcessEnvRecord,
   overlays: ProcessEnvRecord[],
 ): ExternalProcessEnv {
-  const sanitized = Object.assign({}, baseEnv, ...overlays);
+  const sanitized = mergeProcessEnv(baseEnv, overlays);
   for (const key of RUNTIME_CONTROL_ENV_KEYS) {
     delete sanitized[key];
   }
-  stripAppImageRuntimeEnv(sanitized);
+  stripLinuxDesktopRuntimeEnv(sanitized);
   for (const [key, value] of Object.entries(sanitized)) {
     if (value === undefined) {
       delete sanitized[key];
@@ -110,8 +169,8 @@ function buildExternalProcessEnv(
   return sanitized as ExternalProcessEnv;
 }
 
-export function createPaseoInternalEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return buildInternalProcessEnv(baseEnv);
+export function createPaseoInternalEnv(baseEnv: ProcessEnvRecord): NodeJS.ProcessEnv {
+  return buildInternalProcessEnv(baseEnv) as NodeJS.ProcessEnv;
 }
 
 export function createExternalProcessEnv(
@@ -130,21 +189,18 @@ export function createExternalCommandProcessEnv(
   return buildExternalProcessEnv(baseEnv, overlays);
 }
 
+// `baseEnv` is the child's whole environment: keys a caller removed from it must not
+// come back from the daemon's own process.env.
 export function buildSelfNodeCommand(
   args: string[],
-  envOverlay?: ProcessEnvRecord,
+  baseEnv: ProcessEnvRecord = process.env,
 ): {
   command: string;
   args: string[];
   env: ExternalProcessEnv;
 } {
-  const env = buildExternalProcessEnv(process.env, []);
-  Object.assign(env, { [ELECTRON_RUN_AS_NODE]: "1" }, envOverlay);
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) {
-      delete env[key];
-    }
-  }
+  const env = buildExternalProcessEnv(baseEnv, []);
+  env[ELECTRON_RUN_AS_NODE] = "1";
   return {
     command: process.execPath,
     args,

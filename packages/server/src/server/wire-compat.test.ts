@@ -3,6 +3,7 @@ import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 import pino from "pino";
 import { z } from "zod";
@@ -17,12 +18,14 @@ import {
   type SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import { Session, type SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import type { AgentTimelineRow } from "./agent/agent-manager.js";
-import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
+import type { AgentMetric, AgentUsage } from "@getpaseo/protocol/agent-types";
+import { AgentTimeline } from "./agent/timeline/index.js";
 import type { AgentTimelineFetchOptions } from "./agent/agent-timeline-store-types.js";
 import { handleCreatePaseoWorktreeRequest } from "./worktree-session.js";
 import { createPersistedProjectRecord } from "./workspace-registry.js";
@@ -60,14 +63,21 @@ interface SessionInternals {
 }
 
 class InMemoryAgentManager {
-  private readonly timeline = new InMemoryAgentTimelineStore();
+  private readonly timeline = new AgentTimeline();
+  usage: AgentUsage | undefined;
+  sessionMetrics: AgentMetric[] | undefined;
+  beforeTimelineRead: (() => Promise<void>) | undefined;
 
   constructor(rows: AgentTimelineRow[]) {
-    this.timeline.initialize("agent-1", {
-      epoch: "epoch-1",
-      rows,
-      nextSeq: (rows.at(-1)?.seq ?? 0) + 1,
-    });
+    // The timeline runs operations in call order, so every fetch observes this seed.
+    void this.timeline.create(
+      { agentId: "agent-1" },
+      {
+        epoch: "epoch-1",
+        rows,
+        nextSeq: (rows.at(-1)?.seq ?? 0) + 1,
+      },
+    );
   }
 
   getAgent() {
@@ -99,10 +109,10 @@ class InMemoryAgentManager {
       pendingPermissions: new Map(),
       bufferedPermissionResolutions: new Map(),
       inFlightPermissionResponses: new Set(),
-      pendingReplacement: false,
+      pendingTurnClaim: null,
       persistence: null,
-      historyPrimed: true,
-      lastUsage: undefined,
+      lastUsage: this.usage,
+      sessionMetrics: this.sessionMetrics,
       lastError: undefined,
       attention: { requiresAttention: false, attentionReason: null, attentionTimestamp: null },
       foregroundTurnWaiters: new Set(),
@@ -118,8 +128,17 @@ class InMemoryAgentManager {
     return undefined;
   }
 
-  fetchTimeline(_agentId: string, options?: AgentTimelineFetchOptions) {
-    return this.timeline.fetch("agent-1", options);
+  getAgentWaitingOn() {
+    return 0;
+  }
+
+  getAgentLocalWaitingOn() {
+    return 0;
+  }
+
+  async fetchTimeline(_agentId: string, options?: AgentTimelineFetchOptions) {
+    await this.beforeTimelineRead?.();
+    return this.timeline.fetch({ agentId: "agent-1" }, options);
   }
 
   listAgents() {
@@ -132,6 +151,10 @@ class InMemoryAgentManager {
 }
 
 class EmptyAgentStorage {
+  onRecordChange() {
+    return () => {};
+  }
+
   async listActive() {
     return [];
   }
@@ -208,6 +231,7 @@ class InMemoryWorktreeWorkflow {
 
 function createSessionForWireCompatTest(options?: {
   clientCapabilities?: Record<string, unknown> | null;
+  agentManager?: InMemoryAgentManager;
   directorySync?: DirectorySyncService;
   messages?: SessionOutboundMessage[];
   onMessageToSource?: SessionOptions["onMessageToSource"];
@@ -238,6 +262,7 @@ function createSessionForWireCompatTest(options?: {
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
     creationService: createTestCreationService(),
+    ...createTestProjectConfigResources(),
     clientId: "wire-compat-client",
     permissions: OWNER_PERMISSIONS,
     clientCapabilities: options?.clientCapabilities ?? null,
@@ -247,9 +272,9 @@ function createSessionForWireCompatTest(options?: {
     downloadTokenStore: {} as SessionOptions["downloadTokenStore"],
     pushNotifications: {} as SessionOptions["pushNotifications"],
     paseoHome: "/tmp/paseo-home",
-    agentManager: new InMemoryAgentManager(
-      options?.rows ?? rows,
-    ) as unknown as SessionOptions["agentManager"],
+    projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-home" }),
+    agentManager: (options?.agentManager ??
+      new InMemoryAgentManager(options?.rows ?? rows)) as unknown as SessionOptions["agentManager"],
     agentStorage: new EmptyAgentStorage() as unknown as SessionOptions["agentStorage"],
     projectRegistry: new EmptyProjectRegistry() as unknown as SessionOptions["projectRegistry"],
     workspaceRegistry:
@@ -339,6 +364,93 @@ async function emitTimelineResponse(options?: {
   }
   return response;
 }
+
+test("timeline replies carry the latest usage even when it changes during the timeline read", async () => {
+  const agentManager = new InMemoryAgentManager([]);
+  agentManager.usage = {
+    contextWindowUsedTokens: 180_000,
+    contextWindowMaxTokens: 200_000,
+    totalCostUsd: 0.25,
+  };
+  agentManager.sessionMetrics = [{ label: "Context", value: "90%" }];
+  const freshUsage = {
+    contextWindowUsedTokens: 45_000,
+    contextWindowMaxTokens: 1_000_000,
+    totalCostUsd: 0.3,
+  };
+  const freshMetrics = [{ label: "Context", value: "4.5%" }];
+  agentManager.beforeTimelineRead = async () => {
+    // Usage can advance (or compact) without changing the agent's general updatedAt.
+    agentManager.usage = freshUsage;
+    agentManager.sessionMetrics = freshMetrics;
+  };
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForWireCompatTest({ agentManager, messages });
+  try {
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "latest-usage",
+      agentId: "agent-1",
+      direction: "tail",
+    });
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "fetch_agent_timeline_response",
+        payload: expect.objectContaining({
+          requestId: "latest-usage",
+          error: null,
+          agent: expect.objectContaining({
+            updatedAt: "2026-05-02T00:00:00.000Z",
+            lastUsage: freshUsage,
+            sessionMetrics: freshMetrics,
+          }),
+        }),
+      }),
+    );
+  } finally {
+    await session.cleanup();
+  }
+});
+
+test("oversized timeline replies return a correlated error to the requesting source", async () => {
+  const source = {};
+  const replies: SessionOutboundMessage[] = [];
+  let session!: Session;
+  session = createSessionForWireCompatTest({
+    onMessageToSource: async (target, message) => {
+      expect(target).toBe(source);
+      expect(session.delivery.permits(target, message)).toBe(true);
+      replies.push(message);
+      if (replies.length === 1) throw new Error("Logical message too large");
+    },
+  });
+  session.updateClientCapabilities({ owned_subscriptions: true }, source);
+  try {
+    await session.handleMessage(
+      {
+        type: "fetch_agent_timeline_request",
+        requestId: "oversized-request",
+        agentId: "agent-1",
+        direction: "tail",
+        limit: 200,
+        projection: "projected",
+      },
+      source,
+    );
+    expect(replies).toHaveLength(2);
+    expect(replies[1]).toMatchObject({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId: "oversized-request",
+        agentId: "agent-1",
+        entries: [],
+        error: "Logical message too large",
+      },
+    });
+  } finally {
+    await session.cleanup();
+  }
+});
 
 describe("wire compatibility", () => {
   test("sends project updates only to clients that declare support", async () => {
@@ -453,6 +565,26 @@ describe("wire compatibility", () => {
 
     const currentParsed = FetchAgentTimelineResponseMessageSchema.parse(response);
     expect(currentParsed.payload.entries[0]?.collapsed).toContain("reasoning_merge");
+  });
+
+  test("serves each entry with the provider that wrote it, the agent's when the row has none", async () => {
+    const response = await emitTimelineResponse({
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2026-05-02T00:00:00.000Z",
+          provider: "claude",
+          item: { type: "user_message", text: "prompt" },
+        },
+        {
+          seq: 2,
+          timestamp: "2026-05-02T00:00:01.000Z",
+          item: { type: "assistant_message", text: "done" },
+        },
+      ],
+    });
+
+    expect(response.payload.entries.map((entry) => entry.provider)).toEqual(["claude", "codex"]);
   });
 
   test("carries canonical turn IDs to new clients while legacy schemas ignore them", async () => {

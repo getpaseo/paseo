@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentProviderRuntime } from "./provider-runtime.js";
 import { OpenCodeBridge } from "./providers/opencode/bridge.js";
@@ -12,8 +13,8 @@ afterEach(() => {
 describe("agent provider runtime", () => {
   test("owns bridge injection, catalog forwarding, and idempotent shutdown", async () => {
     vi.spyOn(OpenCodeBridge.prototype, "start").mockResolvedValue();
-    const setManifestCatalog = vi
-      .spyOn(OpenCodeBridge.prototype, "setManifestCatalog")
+    const setManifestCatalogFactory = vi
+      .spyOn(OpenCodeBridge.prototype, "setManifestCatalogFactory")
       .mockImplementation(() => undefined);
     const close = vi.spyOn(OpenCodeBridge.prototype, "close").mockResolvedValue();
     const runtime = await createAgentProviderRuntime({
@@ -21,18 +22,39 @@ describe("agent provider runtime", () => {
       logger: createTestLogger(),
       snapshotManager: {},
     });
-    const catalog = emptyCatalog();
+    const factory = () => emptyCatalog();
 
     expect(
       runtime.snapshotManager.getAgentManagerProviderState().clients.opencode?.capabilities
         .supportsNativePaseoTools,
     ).toBe(true);
-    runtime.setPaseoToolCatalog(catalog);
+    runtime.setPaseoToolCatalogFactory(factory);
     await Promise.all([runtime.shutdown(), runtime.shutdown()]);
 
-    expect(setManifestCatalog).toHaveBeenCalledOnce();
-    expect(setManifestCatalog).toHaveBeenCalledWith(catalog);
+    expect(setManifestCatalogFactory).toHaveBeenCalledOnce();
+    expect(setManifestCatalogFactory).toHaveBeenCalledWith(factory);
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  test("gives the built-in Claude and Codex providers their instance settings", async () => {
+    const disabled = ["claude", "codex", "copilot", "opencode", "pi", "omp"];
+    const runtime = await createAgentProviderRuntime({
+      paseoHome: await createTempDir("provider-runtime-"),
+      logger: createTestLogger(),
+      snapshotManager: {
+        providerOverrides: Object.fromEntries(disabled.map((id) => [id, { enabled: false }])),
+      },
+    });
+
+    try {
+      const listed = await runtime.snapshotManager.listProviders({ wait: true });
+      const configurable = listed.filter((entry) => entry.instanceSettings);
+      expect(configurable.map((entry) => entry.provider)).toEqual(
+        expect.arrayContaining(["claude", "codex"]),
+      );
+    } finally {
+      await runtime.shutdown();
+    }
   });
 
   test("closes the bridge when startup fails", async () => {

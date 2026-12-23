@@ -1,17 +1,12 @@
 import { expect, it } from "vitest";
 import { normalizeProjectDescriptor, normalizeWorkspaceDescriptor } from "@/stores/session-store";
-import { ReplicaCache } from ".";
-import { createIndexedDbReplicaRowStore } from "./row-store.web";
+import { openBrowserReplicaCache } from "./row-store-web.test-fixture";
 
 const SERVER_ID = "shared-host";
-const noLegacyCleanup = { clearLegacyCache: async () => undefined };
 
 // Each browser tab opens its own ReplicaCache over the same IndexedDB database.
-function openTab(databaseName: string, maxBytes?: number): ReplicaCache {
-  const store = createIndexedDbReplicaRowStore({ databaseName, schemaVersion: 1 });
-  const cache = new ReplicaCache(store, { ...noLegacyCleanup, ...(maxBytes ? { maxBytes } : {}) });
-  cache.setHosts([SERVER_ID]);
-  return cache;
+function openTab(databaseName: string, maxBytes?: number) {
+  return openBrowserReplicaCache(databaseName, SERVER_ID, { maxBytes });
 }
 
 function workspace(name: string) {
@@ -67,7 +62,7 @@ it("does not store a checkpoint for rows that another tab evicted", async () => 
         id: "message-1",
         text: "x".repeat(16_384),
         timestamp: new Date("2026-07-18T08:02:00.000Z"),
-        timelineCursor: { epoch: "epoch-1", seq: 12 },
+        timelineCursor: { epoch: "epoch-1", anchorSeq: 12, seq: 12 },
       },
     ],
     range: { epoch: "epoch-1", startSeq: 1, endSeq: 12 },

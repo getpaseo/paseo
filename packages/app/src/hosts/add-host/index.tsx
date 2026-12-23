@@ -24,10 +24,19 @@ export function AddHostFlowHost() {
   return session ? <AddHostSessionView key={session.id} session={session} /> : null;
 }
 
-export function useAddHost({ method, onAdded }: AddHostOptions = {}) {
+export function useAddHost({ method, onAdded, onDismiss }: AddHostOptions = {}) {
   const flow = useContext(Context);
   if (!flow) throw new Error("useAddHost requires AddHostProvider");
-  return useCallback(() => flow.open({ method, onAdded }), [flow, method, onAdded]);
+  return useCallback(
+    () => flow.open({ method, onAdded, onDismiss }),
+    [flow, method, onAdded, onDismiss],
+  );
+}
+
+export function useOpenAddHost() {
+  const flow = useContext(Context);
+  if (!flow) throw new Error("useOpenAddHost requires AddHostProvider");
+  return useCallback((options: AddHostOptions = {}) => flow.open(options), [flow]);
 }
 
 function AddHostSessionView({ session }: { session: AddHostSession }) {
@@ -58,6 +67,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
         onClose={session.close}
         onCancel={back}
         onSaved={session.complete}
+        attempt={session.attempt}
       />
       <AddRemoteSshHostModal
         visible={method === "ssh"}
@@ -70,6 +80,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
         onClose={session.close}
         onCancel={back}
         onSaved={session.complete}
+        attempt={session.attempt}
       />
       {method === "scan" ? (
         <AdaptiveModalSheet
