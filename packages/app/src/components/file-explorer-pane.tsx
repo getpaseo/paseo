@@ -505,6 +505,7 @@ export function FileExplorerPane({
   const projectId = useWorkspaceFields(serverId, workspaceId, (record) => record.projectId);
   const openDirectoryInEditor = useOpenDirectoryInEditor({
     serverId,
+    workspaceId,
     workspaceDirectory: normalizedWorkspaceRoot,
     projectId,
   });
