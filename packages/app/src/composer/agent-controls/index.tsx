@@ -25,6 +25,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useDraftProviderOptions } from "@/hooks/use-draft-provider-options";
 import { useKeyedState } from "@/hooks/use-keyed-state";
+import { buildComposerTargetKey } from "@/composer/target-key";
 import {
   clearStagedProviderSwitch,
   isStagedProviderSwitchInFlight,
@@ -1699,7 +1700,7 @@ export const AgentControls = memo(function AgentControls({
         <>
           {profileEditor.element}
           <ControlledAgentControls
-            targetKey={`${serverId}:${agentId}`}
+            targetKey={buildComposerTargetKey(serverId, agentId)}
             {...resolvedControlProps}
             modelSelectorProviders={agentModelSelectorProviders}
             modelOptions={modelOptions}

@@ -7,6 +7,7 @@ import {
 import type { SendShortcut } from "@/hooks/use-settings";
 import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { buildComposerTargetKey } from "@/composer/target-key";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -1610,7 +1611,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       disabled,
     );
 
-    const voiceTargetKey = `${voiceServerId}:${voiceAgentId}`;
+    const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
     useLayoutEffect(() => {
       sendAfterTranscriptRef.current = false;
     }, [voiceTargetKey]);

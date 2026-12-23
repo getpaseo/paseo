@@ -12,6 +12,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { PromptReplaceOptions } from "@/rich-text";
+import { buildComposerTargetKey } from "@/composer/target-key";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -963,7 +964,7 @@ function ComposerContentImpl({
   const { t } = useTranslation();
   // The composer stays mounted while its agent changes, so whatever it holds for one agent is
   // keyed by this, and async work started for an earlier one must not reach the current one.
-  const targetKey = `${serverId}:${agentId}`;
+  const targetKey = buildComposerTargetKey(serverId, agentId);
   const targetKeyRef = useRef(targetKey);
   useLayoutEffect(() => {
     targetKeyRef.current = targetKey;
@@ -2418,7 +2419,7 @@ function ComposerContentImpl({
         isReadyForDictation={isDictationReady}
         placeholder={messagePlaceholder}
         autoFocus={messageInputAutoFocus}
-        autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
+        autoFocusKey={`${targetKey}:${autoFocusKey ?? ""}`}
         disabled={isSubmitLoading}
         leftContent={leftContent}
         beforeVoiceContent={beforeVoiceContent}

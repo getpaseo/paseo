@@ -20,6 +20,7 @@ import { pluginDisplayName, usePluginList } from "@/plugins/plugin-list";
 import { resolveProviderLabel } from "@/utils/provider-definitions";
 import type { ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { buildComposerTargetKey } from "@/composer/target-key";
 import {
   availableCommandsOf,
   promptCommandsOf,
@@ -549,7 +550,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   const fileFilterQuery = activeFileMention?.query ?? "";
   // A composer can move to another agent while mounted: the delayed query and the highlighted
   // choice belong to the agent they were made for.
-  const targetKey = `${serverId}:${agentId}`;
+  const targetKey = buildComposerTargetKey(serverId, agentId);
   const [debouncedFileFilterQuery, setDebouncedFileFilterQuery] = useKeyedState(
     targetKey,
     fileFilterQuery,

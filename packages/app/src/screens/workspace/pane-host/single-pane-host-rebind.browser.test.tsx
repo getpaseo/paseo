@@ -29,6 +29,7 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { createDeferred } from "@/test-utils/deferred";
 import { createTestIdleAgent } from "@/test/agent";
 import {
   connectHostRuntime,
@@ -331,16 +332,6 @@ function onScreen(testId: string): boolean {
   );
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((onResolve, onReject) => {
-    resolve = onResolve;
-    reject = onReject;
-  });
-  return { promise, resolve, reject };
-}
-
 function pasteFile(file: File) {
   const clipboardData = new DataTransfer();
   clipboardData.items.add(file);
@@ -395,6 +386,80 @@ function fakeDictationDaemon() {
     },
   };
   return { answers, started, chunkStreams, finishing, cancelled };
+}
+
+/** One second of silence, as the recorder's WAV. */
+function silentWav(): ArrayBuffer {
+  const sampleRate = 16_000;
+  const bytes = new ArrayBuffer(44 + sampleRate * 2);
+  const view = new DataView(bytes);
+  const tag = (offset: number, text: string) => {
+    for (const [index, char] of [...text].entries()) {
+      view.setUint8(offset + index, char.charCodeAt(0));
+    }
+  };
+  tag(0, "RIFF");
+  view.setUint32(4, bytes.byteLength - 8, true);
+  tag(8, "WAVE");
+  tag(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, "data");
+  view.setUint32(40, sampleRate * 2, true);
+  return bytes;
+}
+
+/**
+ * A recorder that keeps its audio until the test hands it over, so the last of it arrives
+ * when the test says. Stands in until the test ends.
+ */
+function fakeRecorder() {
+  const { createMediaStreamSource, close } = AudioContext.prototype;
+  const realRecorder = window.MediaRecorder;
+  const delivered = createDeferred();
+  const recordings: HeldRecorder[] = [];
+
+  class HeldRecorder extends EventTarget {
+    readonly mimeType = "audio/wav";
+    state = "inactive";
+    ondataavailable: ((event: { data: Blob }) => void) | null = null;
+    start() {
+      this.state = "recording";
+      recordings.push(this);
+    }
+    stop() {
+      this.state = "inactive";
+    }
+  }
+
+  // Without a stream source, dictation records through MediaRecorder.
+  AudioContext.prototype.createMediaStreamSource = () => {
+    throw new Error("No stream source");
+  };
+  // Dictation closes its context once it has passed on everything the recorder gave it.
+  AudioContext.prototype.close = function () {
+    delivered.resolve();
+    return close.call(this);
+  };
+  Object.defineProperty(window, "MediaRecorder", { configurable: true, value: HeldRecorder });
+  onTestFinished(() => {
+    Object.assign(AudioContext.prototype, { createMediaStreamSource, close });
+    Object.defineProperty(window, "MediaRecorder", { configurable: true, value: realRecorder });
+  });
+
+  return {
+    async handOver() {
+      const [recording] = recordings;
+      recording.ondataavailable?.({ data: new Blob([silentWav()]) });
+      recording.dispatchEvent(new Event("stop"));
+      await delivered.promise;
+    },
+  };
 }
 
 async function connect(answers?: Partial<DaemonClient>) {
@@ -562,7 +627,7 @@ describe("a pane host that takes the next workspace in place", () => {
   });
 
   it("finishes a send that is still on its way with the agent it was for", async () => {
-    const slow = deferred<Awaited<ReturnType<DaemonClient["sendAgentMessage"]>>>();
+    const slow = createDeferred<Awaited<ReturnType<DaemonClient["sendAgentMessage"]>>>();
     const sent: string[] = [];
     await connect({
       sendAgentMessage: async (agentId, text) => {
@@ -588,7 +653,7 @@ describe("a pane host that takes the next workspace in place", () => {
   });
 
   it("finishes an upload in the draft it started in", async () => {
-    const upload = deferred<Awaited<ReturnType<DaemonClient["uploadFile"]>>>();
+    const upload = createDeferred<Awaited<ReturnType<DaemonClient["uploadFile"]>>>();
     await connect({ uploadFile: () => upload.promise });
     await switchTo(A);
     pasteFile(new File(["notes"], "notes.txt", { type: "text/plain" }));
@@ -620,7 +685,7 @@ describe("a pane host that takes the next workspace in place", () => {
   it("restores a rewound message to the agent that was rewound", async () => {
     // A wide pane draws the rewind menu as a dropdown; tests draw no bottom sheet.
     await page.viewport(820, 844);
-    const rewind = deferred<Awaited<ReturnType<DaemonClient["rewindAgent"]>>>();
+    const rewind = createDeferred<Awaited<ReturnType<DaemonClient["rewindAgent"]>>>();
     const rewound: string[] = [];
     await connect({
       rewindAgent: (agentId) => {
@@ -639,11 +704,16 @@ describe("a pane host that takes the next workspace in place", () => {
 
     await showAgent(B);
     const list = await scrollableTimeline();
-    list.scrollTop = 0;
+    // The timeline holds itself at the end until a reader scrolls up, so turn the wheel first.
+    // Stop halfway: reaching the start would load older history and move the reader again.
+    list.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    list.scrollTop /= 2;
     list.dispatchEvent(new Event("scroll"));
     // A wide pane focuses the composer it switches to; drop that, so only the rewind could.
     await nextFrames();
     (document.activeElement as HTMLElement | null)?.blur();
+    const readingAt = list.scrollTop;
+    expect(readingAt).toBeLessThan(list.scrollHeight - list.clientHeight - 200);
     await act(async () =>
       rewind.resolve({ requestId: "rewind", agentId: source.agentId, ok: true, error: null }),
     );
@@ -656,7 +726,7 @@ describe("a pane host that takes the next workspace in place", () => {
 
     expect(composerText()).toBe("");
     expect(composer().contains(document.activeElement)).toBe(false);
-    expect(list.scrollTop).toBe(0);
+    expect(list.scrollTop).toBe(readingAt);
     await showAgent(source);
     await expect.poll(composerText).toBe(`history of ${source.agentId}`);
   });
@@ -716,19 +786,20 @@ describe("a pane host that takes the next workspace in place", () => {
 
   it("cancels the dictation of the agent it leaves", async () => {
     fakeMicrophone();
+    const recorder = fakeRecorder();
     const daemon = fakeDictationDaemon();
     await connect(daemon.answers);
     await switchTo(A);
     await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
-    await expect.poll(() => daemon.chunkStreams, { timeout: 5_000 }).not.toHaveLength(0);
+    await expect.poll(() => daemon.started).toHaveLength(1);
 
     // The reset runs before the first paint, so look once the switch has flushed.
     await showAgent(B);
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
 
     await expect.poll(() => daemon.cancelled).toEqual(daemon.started);
-    // The recorder hands over its last audio as it stops, which must not open another stream.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The stream is cancelled, and the recorder's last audio must not open another.
+    await recorder.handOver();
     expect(daemon.started).toHaveLength(1);
   });
 
