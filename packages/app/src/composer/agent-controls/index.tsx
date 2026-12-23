@@ -466,6 +466,26 @@ function resolveFeatureControlPresence(optionControls: ComposerOptionControls | 
   });
 }
 
+function resolveStagedProfileId(
+  resolved: MaterializedAgentProfile,
+  adoptProfile: boolean,
+): string | null {
+  if (!adoptProfile) return null;
+  return resolved.profileId || null;
+}
+
+function useControlsActiveProfile(input: {
+  serverId: string;
+  agent: { profile?: AgentProfileRef } | null | undefined;
+  activeStagedSwitch: { profileId?: string | null } | null | undefined;
+}): ResolvedAgentProfile | null {
+  return useActiveAgentProfile({
+    serverId: input.serverId,
+    stored: input.agent?.profile,
+    profileId: input.activeStagedSwitch?.profileId,
+  });
+}
+
 function resolveActiveProfileId(profile: ResolvedAgentProfile | null | undefined): string | null {
   return profile ? profile.id : null;
 }
@@ -1574,7 +1594,7 @@ export const AgentControls = memo(function AgentControls({
         modeId: validModeId,
         thinkingOptionId: resolved.thinkingOptionId ?? null,
         providerOptions: resolved.options ? { ...resolved.options } : {},
-        profileId: options.adoptProfile ? resolved.profileId || null : null,
+        profileId: resolveStagedProfileId(resolved, options.adoptProfile),
       });
     },
     [agentId, serverId, snapshotEntries, supportsProviderSwitching],
@@ -1618,11 +1638,7 @@ export const AgentControls = memo(function AgentControls({
       supportsProviderSwitching,
     ],
   );
-  const activeProfile = useActiveAgentProfile({
-    serverId,
-    stored: agent?.profile,
-    profileId: activeStagedSwitch?.profileId,
-  });
+  const activeProfile = useControlsActiveProfile({ serverId, agent, activeStagedSwitch });
   const agentProfiles = useAgentProfilePicker({
     serverId,
     availableProviders: profileProviders,
