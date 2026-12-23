@@ -24,7 +24,10 @@ import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
 import { openWorkspaceFromSidebar } from "../support/helpers/sidebar";
-import { seedCorruptedWorkspaceLayout } from "../support/helpers/workspace-layout";
+import {
+  savedExplorerDraftTabs,
+  seedCorruptedWorkspaceLayout,
+} from "../support/helpers/workspace-layout";
 import {
   dragChipTo,
   dragTabIntoExplorer,
@@ -1045,6 +1048,8 @@ test.describe("explorer pane tab placement", () => {
     page,
     withWorkspace,
   }) => {
+    // Opening the saved Explorer renders 2,250 tabs.
+    test.slow();
     const otherWorkspace = await withWorkspace({ prefix: "uncorrupted-explorer-" });
     await gotoWorkspace(page, otherWorkspace.workspaceId);
     await openAgentDraftFromLauncher(page);
@@ -1056,7 +1061,7 @@ test.describe("explorer pane tab placement", () => {
     await page.reload();
     await expectNewLauncher(page);
     // Building every saved tab for a closed Explorer froze the reload for seconds.
-    const savedDraftTabs = page.locator('[data-testid^="workspace-tab-draft_saved_"]');
+    const savedDraftTabs = savedExplorerDraftTabs(page);
     await expect(savedDraftTabs).toHaveCount(0);
     // Arriving from a workspace with its Explorer open must not build them either.
     await openWorkspaceFromSidebar(page, otherWorkspace.workspaceId);
@@ -1065,6 +1070,9 @@ test.describe("explorer pane tab placement", () => {
     await openWorkspaceFromSidebar(page, workspace.workspaceId);
     await expectNewLauncher(page);
     await expect(savedDraftTabs).toHaveCount(0);
+    // Deferred, not lost: every saved tab is there once the Explorer is opened.
+    await visible(page, "workspace-explorer-toggle").first().click();
+    await expect(savedDraftTabs).toHaveCount(2250);
     await gotoWorkspace(page, otherWorkspace.workspaceId);
     await expect(draftTabChip(page)).toHaveCount(1);
   });
