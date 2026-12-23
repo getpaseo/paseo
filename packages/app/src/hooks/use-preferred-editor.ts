@@ -12,8 +12,9 @@ interface EditorPreferenceStorage extends ValidatedStorage {
   setItem(key: string, value: string): Promise<void>;
 }
 
-interface ProjectEditorScope {
+interface EditorScope {
   serverId: string;
+  workspaceId: string;
   projectId: string | null;
 }
 
@@ -22,28 +23,27 @@ export function createPreferredEditorPreference({
   queryClient,
   storage,
 }: {
-  scope: ProjectEditorScope;
+  scope: EditorScope;
   queryClient: QueryClient;
   storage: EditorPreferenceStorage;
 }) {
-  const queryKey = ["preferred-editor", scope.serverId, scope.projectId];
-  const storageKey = `${PREFERRED_EDITOR_STORAGE_KEY}:${JSON.stringify([scope.serverId, scope.projectId])}`;
+  const { serverId, projectId, workspaceId } = scope;
+  const keyParts = projectId === null ? [serverId, null, workspaceId] : [serverId, projectId];
+  const queryKey = ["preferred-editor", ...keyParts];
+  const storageKey = `${PREFERRED_EDITOR_STORAGE_KEY}:${JSON.stringify(keyParts)}`;
   async function load() {
-    if (scope.projectId === null) return null;
-    const projectEditor = await readValidatedString(storage, storageKey, z.string().trim().min(1));
-    if (projectEditor !== null) return projectEditor;
+    const storedEditor = await readValidatedString(storage, storageKey, z.string().trim().min(1));
+    if (storedEditor !== null) return storedEditor;
     return readValidatedString(storage, PREFERRED_EDITOR_STORAGE_KEY, z.string().trim().min(1));
   }
   return {
     queryOptions: {
       queryKey,
       queryFn: load,
-      enabled: scope.projectId !== null,
       staleTime: Infinity,
       gcTime: Infinity,
     },
     async update(editorId: EditorTargetId | null) {
-      if (scope.projectId === null) return;
       if (editorId) {
         await storage.setItem(storageKey, editorId);
       } else {
@@ -70,21 +70,20 @@ export function resolvePreferredEditorId(
   return availableEditorIds[0] ?? null;
 }
 
-export function usePreferredEditor(scope: ProjectEditorScope) {
+export function usePreferredEditor(scope: EditorScope) {
   const queryClient = useQueryClient();
-  const { serverId, projectId } = scope;
+  const { serverId, projectId, workspaceId } = scope;
   const preference = useMemo(
     () =>
       createPreferredEditorPreference({
-        scope: { serverId, projectId },
+        scope: { serverId, projectId, workspaceId },
         queryClient,
         storage: AsyncStorage,
       }),
-    [queryClient, serverId, projectId],
+    [queryClient, serverId, projectId, workspaceId],
   );
-  const { data, isPending } = useQuery(preference.queryOptions);
+  const { data, isPending: isLoading } = useQuery(preference.queryOptions);
 
-  const isLoading = projectId !== null && isPending;
   return {
     preferredEditorId: isLoading ? undefined : (data ?? null),
     isLoading,
