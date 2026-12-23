@@ -7,6 +7,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { chooseFromPhoneMore } from "./phone-sidebar";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
+import { expectOneSheetOpen, tapSheetBackdrop } from "./sheet";
 import { waitForSettledPosition } from "./sheet-layout";
 
 /** Real usage-source plugin; its long report makes the Usage modal scroll. */
@@ -465,10 +466,8 @@ export async function closeUsage(page: Page): Promise<void> {
 /** A tap on the backdrop above the bottom sheet. */
 export async function closeUsageFromBackdrop(page: Page): Promise<void> {
   const sheet = usageModal(page);
-  await waitForSettledPosition(sheet);
-  const bounds = await visible(page, "usage-modal").boundingBox();
-  if (!bounds) throw new Error("Usage must be open before closing it.");
-  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y / 2);
+  await expectOneSheetOpen(page);
+  await tapSheetBackdrop(page);
   await expect(sheet).toHaveCount(0);
 }
 

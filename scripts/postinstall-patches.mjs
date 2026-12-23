@@ -122,6 +122,8 @@ const patchedPackages = [
   // keeps a dismissing modal's status through its final onChange(-1), so a modal with
   // enableDismissOnClose=false that unmounts while presented still leaves the portal, and removes
   // the portal of a modal that unmounts before its opening animation starts.
+  // Uses overflow: "clip" on web so browser/Playwright scrollIntoView cannot scroll the hosting
+  // container and shift a bottom sheet's drag handle up over its backdrop.
   // Dimensions subscription cleanup: https://github.com/gorhom/react-native-bottom-sheet/issues/2734
   // and https://github.com/gorhom/react-native-bottom-sheet/pull/2751. Remove the useAnimatedLayout
   // hunks once an installed release includes the cleanup; retain the other local hunks.
