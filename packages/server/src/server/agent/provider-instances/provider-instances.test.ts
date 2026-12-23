@@ -16,7 +16,10 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { build } from "esbuild";
 import { z } from "zod";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
-import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderInstanceContext,
+  ProviderInstanceHooks,
+} from "@getpaseo/plugin/server/provider";
 import {
   createInProcessInstancePort,
   createInstancePort,
@@ -90,6 +93,53 @@ async function yieldUntil(happened: () => boolean): Promise<void> {
 }
 
 describe("instance directories", () => {
+  test("a failed ownership write leaves the directory available to retry", async () => {
+    const secrets = createInstanceSecrets(home);
+    let fail = true;
+    const state = createProviderInstanceStorage({
+      paseoHome: home,
+      secrets: {
+        ...secrets,
+        async recordDirectory(id) {
+          if (fail) {
+            fail = false;
+            throw new Error("disk full");
+          }
+          await secrets.recordDirectory(id);
+        },
+      },
+    }).forInstance("work", "claude");
+    await expect(state.ensureDirectory()).rejects.toThrow("disk full");
+    expect(existsSync(instanceDir("work"))).toBe(false);
+    await expect(state.ensureDirectory()).resolves.toBe(instanceDir("work"));
+  });
+
+  test.each([
+    { owners: { work: "claude" }, removed: true },
+    { owners: {}, pendingDeletion: ["work"], removed: true },
+    { owners: { work: "claude" }, managedDirectories: [], removed: false },
+  ])("takeover respects persisted directory ownership %o", async ({ removed, ...metadata }) => {
+    mkdirSync(instanceDir("work"), { recursive: true });
+    writeFileSync(secretsFile(), JSON.stringify({ version: 1, instances: {}, ...metadata }));
+    await storage.forInstance("work", "codex").readSecrets();
+    expect(existsSync(instanceDir("work"))).toBe(!removed);
+  });
+
+  test.skipIf(!isPosix)(
+    "legacy instanceDir accepts a linked home while managed fields refuse it",
+    async () => {
+      const target = path.join(home, "target");
+      mkdirSync(target);
+      mkdirSync(path.dirname(instanceDir("work")));
+      symlinkSync(target, instanceDir("work"));
+      const state = storage.forInstance("work", "claude");
+      await expect(state.ensureDirectory({ reuseExisting: true })).resolves.toBe(
+        instanceDir("work"),
+      );
+      await expect(state.ensureDirectory()).rejects.toThrow(/symlink/);
+    },
+  );
+
   test("allocates a private directory under the daemon home", async () => {
     const state = storage.forInstance("claude-work", "claude");
 
@@ -355,6 +405,30 @@ describe("instance port", () => {
     });
   }
 
+  test("the schema default applies to directory resolution", async () => {
+    let seen: ProviderInstanceContext["directories"] | undefined;
+    const port = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "claude",
+      storage,
+      override: {},
+      hooks: {
+        instanceSettings: {
+          schema: z.object({
+            config: z.object({ mode: z.literal("managed") }).default({ mode: "managed" }),
+          }),
+          fields: [{ type: "directory", key: "config", label: "Config" }],
+        },
+        resolveInstance(ctx) {
+          seen = ctx.directories;
+          return {};
+        },
+      },
+    });
+    await port.resolveRuntime();
+    expect(seen).toEqual({ config: { mode: "managed", path: instanceDir("work") } });
+  });
+
   test("a custom directory at the managed location stays user-owned", async () => {
     const dir = instanceDir("work");
     mkdirSync(dir, { recursive: true });
@@ -378,6 +452,7 @@ describe("instance port", () => {
     const dir = instanceDir("work");
     const custom = path.join(home, "custom");
     mkdirSync(custom);
+    let seen: ProviderInstanceContext["directories"] | undefined;
     const portFor = (instanceSettings: Record<string, { mode: string; path?: string }>) =>
       createInProcessInstancePort({
         id: "work",
@@ -389,23 +464,29 @@ describe("instance port", () => {
             schema: z.object({}).passthrough(),
             fields: ["a", "b"].map((key) => ({ type: "directory", key, label: key })),
           },
-          resolveInstance: (ctx) => ({ args: [JSON.stringify(ctx.directories)] }),
+          resolveInstance(ctx) {
+            seen = ctx.directories;
+            return {};
+          },
         },
       });
     expect(await makePort().describeSettings()).not.toHaveProperty("managedDirPath");
     const empty = portFor({});
     expect((await empty.describeSettings())?.managedDirPath).toBe(dir);
-    expect((await empty.resolveRuntime()).args).toEqual(["{}"]);
+    await empty.resolveRuntime();
+    expect(seen).toEqual({});
     const managed = portFor({ a: { mode: "managed" }, b: { mode: "managed" } });
     expect(existsSync(dir)).toBe(false);
     const entry = { mode: "managed", path: dir };
-    expect(JSON.parse((await managed.resolveRuntime()).args[0]!)).toEqual({ a: entry, b: entry });
+    await managed.resolveRuntime();
+    expect(seen).toEqual({ a: entry, b: entry });
     if (process.platform !== "win32") expect(statSync(dir).mode & 0o777).toBe(0o700);
     const other = portFor({
       a: { mode: "custom", path: custom },
       b: { mode: "custom", path: " ~/test " },
     });
-    expect(JSON.parse((await other.resolveRuntime()).args[0]!)).toEqual({
+    await other.resolveRuntime();
+    expect(seen).toEqual({
       a: { mode: "custom", path: custom },
       b: { mode: "custom", path: path.join(homedir(), "test") },
     });

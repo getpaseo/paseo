@@ -26,6 +26,7 @@ async function createInstanceFixturePlugin(root: string, logPath: string): Promi
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import type {
   ProviderEvent,
   ProviderInput,
@@ -45,7 +46,7 @@ const provider: ProviderRegistration = {
   instance: {
     instanceSettings: {
       // The schema, not the field descriptor, decides that an unset mode means API key.
-      schema: z.object({ mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
+      schema: z.object({ config: DirectoryFieldValueSchema.optional(), cache: DirectoryFieldValueSchema.optional(), mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
       fields: [
         { type: "directory", key: "config", label: "Config" },
         { type: "directory", key: "cache", label: "Cache" },
@@ -66,7 +67,7 @@ const provider: ProviderRegistration = {
           required: true,
           visibleWhen: { key: "mode", equals: "api_key" },
         },
-        { type: "secret", key: "token", label: "Token" },
+        { type: "secret", key: "token", label: "Token", required: true, visibleWhen: { key: "config", equals: { mode: "managed" } } },
       ],
     },
     resolveInstance: (ctx) => ({
@@ -214,6 +215,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
       secretStatus: { apiKey: false, token: false },
     },
   });
+  expect(failed?.error).toContain("token");
   expect(failed?.instanceSettings?.fields.map((field) => field.key)).toEqual([
     "config",
     "cache",

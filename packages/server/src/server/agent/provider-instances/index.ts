@@ -1,4 +1,4 @@
-import { homedir } from "node:os";
+import { expandTilde } from "../../../utils/path.js";
 import path from "node:path";
 import { DirectoryFieldValueSchema } from "@getpaseo/protocol/provider-config";
 import type {
@@ -192,10 +192,12 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     });
   }
 
-  function resolveDirectories(): ProviderInstanceContext["directories"] {
+  function resolveDirectories(
+    settings: InstanceHookView["settings"],
+  ): ProviderInstanceContext["directories"] {
     const entries = directoryFields.flatMap(({ key }) => {
-      const value = override.instanceSettings?.[key];
-      if (value === undefined || !Object.hasOwn(override.instanceSettings ?? {}, key)) return [];
+      const value = settings[key];
+      if (value === undefined || !Object.hasOwn(settings, key)) return [];
       const parsed = DirectoryFieldValueSchema.safeParse(value);
       if (!parsed.success) {
         throw new ProviderInstanceConfigurationError(
@@ -204,7 +206,9 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       }
       const choice = parsed.data;
       const resolved =
-        choice.mode === "managed" ? storage.directoryPath(id) : resolveCustomPath(choice.path);
+        choice.mode === "managed"
+          ? storage.directoryPath(id)
+          : path.resolve(expandTilde(choice.path));
       return [[key, { mode: choice.mode, path: resolved }] as const];
     });
     return Object.fromEntries(entries);
@@ -218,7 +222,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       id,
       baseProvider,
       ...(instanceDir ? { instanceDir } : {}),
-      directories: resolveDirectories(),
+      directories: resolveDirectories(view.settings),
       settings: view.settings,
       secrets: view.secrets,
       env,
@@ -417,10 +421,4 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       });
     },
   };
-}
-
-function resolveCustomPath(value: string): string {
-  if (value === "~") return homedir();
-  if (value.startsWith("~/")) return path.join(homedir(), value.slice(2));
-  return path.resolve(value);
 }

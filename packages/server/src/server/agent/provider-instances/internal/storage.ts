@@ -98,12 +98,16 @@ export function createProviderInstanceStorage(options: {
     return run;
   }
 
+  async function removeOwnedDirectory(id: string): Promise<void> {
+    if (await secrets.ownsDirectory(id)) await directories.remove(id);
+  }
+
   /** Delete both even when the first fails, so one stuck file never keeps the keys. */
   async function removeState(id: string): Promise<void> {
     const failures: unknown[] = [];
     let directoryRemoved = true;
     try {
-      if (await secrets.ownsDirectory(id)) await directories.remove(id);
+      await removeOwnedDirectory(id);
     } catch (error) {
       directoryRemoved = false;
       failures.push(error);
@@ -149,7 +153,7 @@ export function createProviderInstanceStorage(options: {
       /** Nothing is handed to this state while anything of the previous one may remain. */
       async function removePrevious(): Promise<void> {
         try {
-          if (await secrets.ownsDirectory(id)) await directories.remove(id);
+          await removeOwnedDirectory(id);
           await secrets.deleteInstance(id);
         } catch (error) {
           throw new ProviderInstanceConfigurationError(
@@ -196,9 +200,10 @@ export function createProviderInstanceStorage(options: {
         async ensureDirectory(policy) {
           await open();
           const owned = await secrets.ownsDirectory(id);
-          const directory = await directories.ensure(id, owned || policy?.reuseExisting === true);
-          if (!owned) await secrets.recordDirectory(id);
-          return directory;
+          return directories.ensure(id, {
+            legacy: policy?.reuseExisting === true,
+            recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
+          });
         },
         async readSecrets() {
           await open();
