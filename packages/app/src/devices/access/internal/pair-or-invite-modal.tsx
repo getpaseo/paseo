@@ -19,6 +19,7 @@ import {
   type InviteFormModel,
   type InviteFormState,
   type InviteRole,
+  type InviteStatus,
   type InviteSubmitError,
   type InviteTargetAccount,
 } from "./invite-form-model";
@@ -44,7 +45,7 @@ export interface PairOrInviteModalProps {
 
 /**
  * Pairs one of the owner's own devices or invites someone else, over a connection the host offers.
- * Step one asks who and how; step two hands over the QR code and link.
+ * Step one asks who and how; step two hands over the QR code and link until the invite ends.
  */
 export function PairOrInviteModal({
   visible,
@@ -374,27 +375,9 @@ function ShareStep({
   state: Extract<InviteFormState, { step: "share" }>;
 }) {
   const { t } = useTranslation();
-  const { link, linkKind, expiry, expired, recipient } = state;
-  if (expired) {
-    return (
-      <View style={styles.share}>
-        <Alert
-          size="sm"
-          variant="warning"
-          description={t("devices.invite.expired")}
-          testID="pair-or-invite-expired"
-        >
-          <Button
-            size="sm"
-            variant="outline"
-            onPress={model.startOver}
-            testID="pair-or-invite-create-new"
-          >
-            {t("devices.invite.createNew")}
-          </Button>
-        </Alert>
-      </View>
-    );
+  const { link, linkKind, expiry, status, recipient } = state;
+  if (status !== "live") {
+    return <EndedInvite status={status} recipient={recipient} onStartOver={model.startOver} />;
   }
   let hint: string;
   if (linkKind === "open") {
@@ -414,6 +397,47 @@ function ShareStep({
       <Text style={styles.meta} testID="pair-or-invite-expiry">
         {t(EXPIRY_KEYS[expiry.unit], { count: expiry.count })}
       </Text>
+    </View>
+  );
+}
+
+/** A spent or dead link is replaced by what happened to it. */
+function EndedInvite({
+  status,
+  recipient,
+  onStartOver,
+}: {
+  status: Exclude<InviteStatus, "live">;
+  recipient: string | null;
+  onStartOver: () => void;
+}) {
+  const { t } = useTranslation();
+  let message: string;
+  if (status === "joined") {
+    message = recipient
+      ? t("devices.invite.joined", { name: recipient })
+      : t("devices.invite.devicePaired");
+  } else {
+    message =
+      status === "expired" ? t("devices.invite.expired") : t("devices.invite.noLongerActive");
+  }
+  return (
+    <View style={styles.share}>
+      <Alert
+        size="sm"
+        variant={status === "joined" ? "success" : "warning"}
+        description={message}
+        testID={`pair-or-invite-${status}`}
+      >
+        <Button
+          size="sm"
+          variant="outline"
+          onPress={onStartOver}
+          testID="pair-or-invite-create-new"
+        >
+          {t("devices.invite.createNew")}
+        </Button>
+      </Alert>
     </View>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { useAccountDirectory } from "@/accounts";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import {
   openInviteForm,
@@ -27,6 +28,8 @@ export function useInviteForm(
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const { endpoints, currentAccountId, enableRelay } = useInviteEndpoints(serverId);
+  // This form only opens on a host with accounts. A reconnect reads the directory afresh.
+  const directory = useAccountDirectory(serverId, true)?.snapshot ?? null;
 
   const latestClient = useRef(client);
   const latestDisconnectedMessage = useRef(t("workspace.terminal.hostDisconnected"));
@@ -52,15 +55,18 @@ export function useInviteForm(
   useEffect(() => {
     model.applyEndpoints(endpoints);
   }, [model, endpoints]);
+  useEffect(() => {
+    if (directory) model.applyDirectory(directory);
+  }, [model, directory]);
 
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
-  // The share step counts down to the invite's expiry; the model only speaks up when it changes.
-  const sharing = state.step === "share";
+  // A live invite counts down to its expiry; the model only speaks up when it changes.
+  const countingDown = state.step === "share" && state.status === "live";
   useEffect(() => {
-    if (!sharing) return;
+    if (!countingDown) return;
     const timer = setInterval(model.refresh, 1_000);
     return () => clearInterval(timer);
-  }, [model, sharing]);
+  }, [model, countingDown]);
 
   return { model, state, enableRelay };
 }

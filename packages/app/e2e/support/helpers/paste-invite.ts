@@ -1,7 +1,7 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type BrowserContext, type Page } from "@playwright/test";
 import { expectThisDeviceListedOnce } from "./access-control";
-import { connectToConfirmedHost, hostConfirmation } from "./host-confirmation";
-import { readAccessList, type IsolatedHostDaemon } from "./isolated-host-daemon";
+import { connectToConfirmedHost, hostConfirmation, onAppUnderTest } from "./host-confirmation";
+import { readAccessList, runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
 import {
   chooseSomeoneElseAsCollaborator,
   closePairOrInviteSheet,
@@ -71,6 +71,77 @@ export async function createInviteLinkFor(page: Page, name: string): Promise<str
   await openPairOrInviteSheet(page);
   await chooseSomeoneElseAsCollaborator(page, name);
   return takeInviteLink(page);
+}
+
+/** Creates a collaborator invite and leaves its QR code and link on screen. */
+export async function showInviteFor(page: Page, name: string): Promise<string> {
+  await openPairOrInviteSheet(page);
+  await chooseSomeoneElseAsCollaborator(page, name);
+  await submitInvite(page);
+  return readPairingLink(page);
+}
+
+/** From an ended invite, asks for another one and leaves it on screen. */
+export async function showAnotherInvite(page: Page, forName: string): Promise<void> {
+  await page.getByRole("button", { name: "Create new invite", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(forName);
+  await submitInvite(page);
+  await readPairingLink(page);
+}
+
+/** The next invite starts without the name of the person who already joined. */
+export async function showNextInviteFor(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "Create new invite", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("");
+  await chooseSomeoneElseAsCollaborator(page, name);
+  await submitInvite(page);
+  await readPairingLink(page);
+}
+
+async function expectSpentLinkGone(page: Page): Promise<void> {
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+}
+
+export async function expectInviteJoined(page: Page, name: string): Promise<void> {
+  await expect(page.getByTestId("pair-or-invite-joined")).toContainText(`${name} joined`, {
+    timeout: 30_000,
+  });
+  await expectSpentLinkGone(page);
+}
+
+export async function expectInviteNoLongerActive(page: Page): Promise<void> {
+  await expect(page.getByTestId("pair-or-invite-inactive")).toContainText(
+    "Invite no longer active",
+    { timeout: 30_000 },
+  );
+  await expectSpentLinkGone(page);
+}
+
+/** Opens the invite link in a browser that has never seen this host, and connects with it. */
+export async function joinFromAnotherBrowser(
+  context: BrowserContext,
+  owner: Page,
+  link: string,
+): Promise<void> {
+  const invitee = await context.newPage();
+  // Never the developer's own daemon.
+  await invitee.route(/:6767\b/, (route) => route.abort());
+  await invitee.routeWebSocket(/:6767\b/, (socket) => socket.close());
+  await invitee.goto(new URL(onAppUnderTest(link), owner.url()).toString());
+  await connectToConfirmedHost(invitee);
+}
+
+/** Revokes the invite waiting for `invitee` from outside the app, as `paseo access revoke` does. */
+export async function revokeInviteFor(daemon: IsolatedHostDaemon, invitee: string): Promise<void> {
+  const home = ["--home", daemon.paseoHome, "--json"];
+  const view = JSON.parse(await runBuiltCli(["access", "ls", ...home])) as {
+    invitations: { id: string; target: string }[];
+  };
+  const invitation = view.invitations.find((pending) => pending.target === invitee);
+  if (!invitation) throw new Error(`No pending invite for ${invitee}`);
+  await runBuiltCli(["access", "revoke", invitation.id, ...home]);
 }
 
 export async function openPasteLink(page: Page): Promise<void> {
