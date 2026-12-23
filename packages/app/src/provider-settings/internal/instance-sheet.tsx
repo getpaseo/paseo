@@ -158,7 +158,13 @@ export function InstanceSheet({
         </SettingsRow>
         <SettingsInput
           label={t("settings.providers.instance.name")}
-          placeholder={t("settings.providers.instance.namePlaceholder")}
+          placeholder={
+            selectedDisplay
+              ? t("settings.providers.instance.namePlaceholder", {
+                  baseLabel: selectedDisplay.label,
+                })
+              : undefined
+          }
           initialValue=""
           onChangeText={form.setName}
           onSubmitEditing={handleCreate}

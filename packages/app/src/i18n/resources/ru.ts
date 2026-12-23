@@ -2090,6 +2090,28 @@ export const ru: TranslationResources = {
     actions: {
       settings: "Настройки",
     },
+    install: {
+      npm: {
+        install: "Установите Paseo на компьютер",
+        start: "Запустите его",
+        getPairingLink: "Включите ретрансляцию, чтобы получить ссылку для сопряжения",
+        getQrCode: "Включите ретрансляцию, чтобы получить QR-код",
+      },
+      docker: {
+        run: "Задайте свой пароль и выполните",
+        connect: "Выберите «{{label}}» и введите этот пароль",
+        guide: "Руководство",
+      },
+      desktop: {
+        label: "Десктоп",
+        install: "Установите приложение на компьютер",
+        download: "Скачать",
+        openSettings: "Откройте настройки",
+        selectHost: "Выберите свой хост",
+        pairDevice: "Выберите «{{label}}»",
+      },
+    },
+    alreadyRunning: "Paseo уже запущен?",
   },
   modelSelector: {
     title: "Выберите провайдера",
@@ -2556,6 +2578,9 @@ export const ru: TranslationResources = {
     },
     connectionMethods: {
       title: "Добавить подключение",
+      manual: {
+        title: "Подключить вручную",
+      },
       direct: {
         title: "Прямое подключение",
         description: "Локальная сеть или VPN.",
@@ -4107,7 +4132,16 @@ export const ru: TranslationResources = {
         name: "Название",
         description: "Описание",
         optional: "Необязательно",
-        namePlaceholder: "например, Работа",
+        namePlaceholder: "например, {{baseLabel}} (Работа)",
+        defaultMode: "По умолчанию",
+        managedMode: "Управляемая",
+        customMode: "Своя",
+        managedHint: "Paseo управляет этой папкой и удаляет её вместе с провайдером.",
+        folderPath: "Путь к папке",
+        copyField: "Копировать {{label}}",
+        customHint: "Папки за пределами папки под управлением Paseo сохраняются.",
+        removeDirectory:
+          "Удаляет провайдера, его сохранённые ключи и все папки, которыми Paseo управляет для него. Остальные папки сохраняются.",
         signInTitle: "Вход из терминала",
         command: "команда",
         copySignInCommand: "Копировать команду входа",

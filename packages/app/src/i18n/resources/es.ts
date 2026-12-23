@@ -2088,11 +2088,33 @@ export const es: TranslationResources = {
         },
       },
     },
-    title: "Bienvenido aPaseo",
+    title: "Bienvenido a Paseo",
     subtitle: "Conecte su computadora para comenzar",
     actions: {
       settings: "Ajustes",
     },
+    install: {
+      npm: {
+        install: "Instala Paseo en tu ordenador",
+        start: "Inícialo",
+        getPairingLink: "Activa el relay para obtener un enlace de emparejamiento",
+        getQrCode: "Activa el relay para obtener un código QR",
+      },
+      docker: {
+        run: "Elige tu propia contraseña y ejecuta",
+        connect: "Usa «{{label}}» con esa contraseña",
+        guide: "Guía",
+      },
+      desktop: {
+        label: "Escritorio",
+        install: "Instala la app en tu ordenador",
+        download: "Descargar",
+        openSettings: "Abre Ajustes",
+        selectHost: "Selecciona tu host",
+        pairDevice: "Elige «{{label}}»",
+      },
+    },
+    alreadyRunning: "¿Ya tienes Paseo en marcha?",
   },
   modelSelector: {
     title: "Seleccionar proveedor",
@@ -2560,6 +2582,9 @@ export const es: TranslationResources = {
     },
     connectionMethods: {
       title: "Agregar conexión",
+      manual: {
+        title: "Conectar manualmente",
+      },
       direct: {
         title: "Conexión directa",
         description: "Red local o VPN.",
@@ -4053,7 +4078,16 @@ export const es: TranslationResources = {
         name: "Nombre",
         description: "Descripción",
         optional: "Opcional",
-        namePlaceholder: "p. ej. Trabajo",
+        namePlaceholder: "p. ej. {{baseLabel}} (Trabajo)",
+        defaultMode: "Predeterminada",
+        managedMode: "Gestionada",
+        customMode: "Personalizada",
+        managedHint: "Paseo gestiona esta carpeta y la elimina al quitar el proveedor.",
+        folderPath: "Ruta de la carpeta",
+        copyField: "Copiar {{label}}",
+        customHint: "Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
+        removeDirectory:
+          "Elimina el proveedor, sus claves guardadas y las carpetas que Paseo gestiona para él. Las demás se conservan.",
         signInTitle: "Iniciar sesión desde un terminal",
         command: "comando",
         copySignInCommand: "Copiar el comando de inicio de sesión",

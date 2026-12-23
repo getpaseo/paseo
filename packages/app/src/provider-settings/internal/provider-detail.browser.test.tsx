@@ -1,3 +1,4 @@
+import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
@@ -26,8 +27,10 @@ function connectHost(queryClient: QueryClient, serverId: string) {
   queryClient.setQueryData(daemonConfigQueryKey(serverId), config);
 }
 
-function account(provider: string): ProviderDetailState {
-  const fields = [{ type: "secret" as const, key: "token", label: "Token" }];
+function account(
+  provider: string,
+  fields: ProviderConfigField[] = [{ type: "secret", key: "token", label: "Token" }],
+): ProviderDetailState {
   return {
     provider,
     label: provider,
@@ -67,4 +70,24 @@ it("drops a typed secret when the same detail moves to another account", async (
   await token.fill("sk-for-laptop");
   rerender(detail("server", "client"));
   await expect.element(token).toHaveValue("");
+});
+
+it("follows accepted config for the selected account without a catalog refresh", async () => {
+  const client = new QueryClient();
+  connectHost(client, "host");
+  const detail = account("work", [{ type: "text", key: "url", label: "Base URL" }]);
+  renderInHost(
+    <QueryClientProvider client={client}>
+      <ToastApiProvider api={toast}>
+        <ProviderDetail serverId="host" detail={detail} onOpenProvider={stay} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
+  );
+  const input = page.getByRole("textbox", { name: "Base URL" });
+  await expect.element(input).toHaveValue("");
+  client.setQueryData(daemonConfigQueryKey("host"), {
+    ...config,
+    providers: { work: { instanceSettings: { url: "https://work.example" } } },
+  });
+  await expect.element(input).toHaveValue("https://work.example");
 });

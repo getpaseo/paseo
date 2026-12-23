@@ -2071,6 +2071,28 @@ export const en = {
     actions: {
       settings: "Settings",
     },
+    install: {
+      npm: {
+        install: "Install Paseo on your computer",
+        start: "Start it",
+        getPairingLink: "Enable the relay to get a pairing link",
+        getQrCode: "Enable the relay to get a QR code",
+      },
+      docker: {
+        run: "Set your own password, then run",
+        connect: "Use {{label}} with that password",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Desktop",
+        install: "Install the app on your computer",
+        download: "Download",
+        openSettings: "Open Settings",
+        selectHost: "Select your host",
+        pairDevice: "Choose {{label}}",
+      },
+    },
+    alreadyRunning: "Already running Paseo?",
   },
   modelSelector: {
     title: "Select provider",
@@ -2527,6 +2549,9 @@ export const en = {
     },
     connectionMethods: {
       title: "Add connection",
+      manual: {
+        title: "Connect manually",
+      },
       direct: {
         title: "Direct connection",
         description: "Local network or VPN.",
@@ -3245,7 +3270,6 @@ export const en = {
       removeConfirmMessage: "Its download and settings on this host are deleted.",
       removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
       states: {
-        offlineTitle: "Plugin host is offline",
         offlineDescription: "Reconnect to this host to manage its plugins.",
         updateTitle: "Update this host to manage plugins",
         sourceUpdateTitle: "Update this host to install plugins",
@@ -4146,7 +4170,16 @@ export const en = {
         name: "Name",
         description: "Description",
         optional: "Optional",
-        namePlaceholder: "e.g. Work",
+        namePlaceholder: "e.g. {{baseLabel}} (Work)",
+        defaultMode: "Default",
+        managedMode: "Managed",
+        customMode: "Custom",
+        managedHint: "Paseo manages this folder and removes it with the provider.",
+        folderPath: "Folder path",
+        copyField: "Copy {{label}}",
+        customHint: "Folders outside Paseo’s managed folder are kept.",
+        removeDirectory:
+          "Deletes the provider, its saved keys and any folder Paseo manages for it. Other folders are kept.",
         signInTitle: "Sign in from a terminal",
         command: "command",
         copySignInCommand: "Copy sign-in command",

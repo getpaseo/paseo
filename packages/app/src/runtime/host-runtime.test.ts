@@ -2933,6 +2933,26 @@ describe("HostRuntimeController", () => {
     });
   });
 
+  it("ends a host's first connection when none of its connections answer", async () => {
+    const deps = makeDeps({}, []);
+    const controller = new HostRuntimeController({
+      host: makeHost(),
+      deps: {
+        ...deps,
+        connectToDaemon: async () => {
+          throw new Error("connection refused");
+        },
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+
+    expect(controller.getSnapshot()).toMatchObject({
+      activeConnectionId: null,
+      hasEverSettledConnection: true,
+    });
+  });
+
   it("preserves transport disconnect reasons on the runtime snapshot", async () => {
     const host = makeHost({
       connections: [

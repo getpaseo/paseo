@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { StoreApi } from "zustand/vanilla";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import type { LinkPairing, PairingOutcome } from "@/runtime/host-runtime";
-import { createAddHostFlow as createFlow, type AddHostOptions, type AddHostSession } from "./model";
+import {
+  addHostMenuMethods,
+  createAddHostFlow as createFlow,
+  type AddHostOptions,
+  type AddHostSession,
+} from "./model";
 
 type AddHostFlow = ReturnType<typeof createFlow>;
 
@@ -285,5 +290,35 @@ describe("add host flow", () => {
     completed.close();
     expect(added).toEqual(["host-1"]);
     expect(dismissCount).toBe(1);
+  });
+});
+
+describe("add host menu", () => {
+  it("lists what the app can do", () => {
+    expect(addHostMenuMethods("all", { scan: false, ssh: false })).toEqual(["direct", "link"]);
+    expect(addHostMenuMethods("all", { scan: false, ssh: true })).toEqual([
+      "direct",
+      "ssh",
+      "link",
+    ]);
+    expect(addHostMenuMethods("all", { scan: true, ssh: false })).toEqual([
+      "direct",
+      "scan",
+      "link",
+    ]);
+  });
+
+  it("leaves the scanner out of the manual menu and keeps that menu when a method is cancelled", () => {
+    const flow = createAddHostFlow();
+    flow.open({ menu: "manual" });
+    const session = flow.store.getState().session!;
+    expect(session.step.getState()).toEqual({ method: null });
+    expect(addHostMenuMethods(session.menu, { scan: true, ssh: false })).toEqual([
+      "direct",
+      "link",
+    ]);
+    session.choose("link");
+    session.back();
+    expect(flow.store.getState().session?.menu).toBe("manual");
   });
 });

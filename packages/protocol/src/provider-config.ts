@@ -105,6 +105,20 @@ export const ProviderConfigFieldSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+/** Saved values safe to show in provider settings. Defaults are applied separately. */
+export function publicProviderSettings<T>(
+  fields: readonly z.infer<typeof ProviderConfigFieldSchema>[],
+  stored: Readonly<Record<string, T>>,
+): Record<string, T> {
+  const keys = new Set(fields.map((field) => field.key));
+  for (const field of fields) {
+    if (field.type === "secret") keys.delete(field.key);
+  }
+  return Object.fromEntries(
+    Object.entries(stored).filter(([key, value]) => keys.has(key) && value !== undefined),
+  );
+}
+
 /**
  * What each setting stands at: the stored value, else the field's declared default, else absent.
  * Without a prototype, so a key named like an Object property reads as absent.

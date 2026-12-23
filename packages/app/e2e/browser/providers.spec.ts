@@ -49,8 +49,10 @@ import {
 } from "../support/helpers/provider-authentication";
 import {
   chooseProviderSetting,
+  chooseProviderToCopy,
   copySignInCommand,
-  duplicateProvider,
+  createDuplicate,
+  openDuplicateSheet,
   readConfiguredProvider,
   readHomeFile,
   saveProviderText,
@@ -467,7 +469,10 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     await openSettingsHostSection(page, getServerId(), "providers");
 
     await test.step("duplicates Claude into its own folder and lands on it", async () => {
-      await duplicateProvider(page, { base: "Claude", name: "Work" });
+      await openDuplicateSheet(page);
+      await chooseProviderToCopy(page, "Codex");
+      await chooseProviderToCopy(page, "Claude");
+      await createDuplicate(page, { name: "Work" });
       expect(await readConfiguredProvider(INSTANCE_ID)).toEqual({
         extends: "claude",
         label: "Work",

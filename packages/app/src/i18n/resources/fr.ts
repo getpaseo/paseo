@@ -2110,6 +2110,28 @@ export const fr: TranslationResources = {
     actions: {
       settings: "Paramètres",
     },
+    install: {
+      npm: {
+        install: "Installez Paseo sur votre ordinateur",
+        start: "Lancez-le",
+        getPairingLink: "Activez le relais pour obtenir un lien d’association",
+        getQrCode: "Activez le relais pour obtenir un code QR",
+      },
+      docker: {
+        run: "Choisissez votre mot de passe, puis lancez",
+        connect: "Utilisez « {{label}} » avec ce mot de passe",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Bureau",
+        install: "Installez l’application sur votre ordinateur",
+        download: "Télécharger",
+        openSettings: "Ouvrez les Paramètres",
+        selectHost: "Sélectionnez votre hôte",
+        pairDevice: "Choisissez « {{label}} »",
+      },
+    },
+    alreadyRunning: "Paseo tourne déjà ?",
   },
   modelSelector: {
     title: "Sélectionner le fournisseur",
@@ -2580,6 +2602,9 @@ export const fr: TranslationResources = {
     },
     connectionMethods: {
       title: "Ajouter une connexion",
+      manual: {
+        title: "Se connecter manuellement",
+      },
       direct: {
         title: "Connexion directe",
         description: "Réseau local ou VPN.",
@@ -4130,7 +4155,16 @@ export const fr: TranslationResources = {
         name: "Nom",
         description: "Description",
         optional: "Facultatif",
-        namePlaceholder: "p. ex. Travail",
+        namePlaceholder: "p. ex. {{baseLabel}} (Travail)",
+        defaultMode: "Par défaut",
+        managedMode: "Géré",
+        customMode: "Personnalisé",
+        managedHint: "Paseo gère ce dossier et le supprime avec le fournisseur.",
+        folderPath: "Chemin du dossier",
+        copyField: "Copier {{label}}",
+        customHint: "Les dossiers hors du dossier géré par Paseo sont conservés.",
+        removeDirectory:
+          "Supprime le fournisseur, ses clés enregistrées et tout dossier que Paseo gère pour lui. Les autres dossiers sont conservés.",
         signInTitle: "Se connecter depuis un terminal",
         command: "commande",
         copySignInCommand: "Copier la commande de connexion",

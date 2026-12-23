@@ -1529,6 +1529,8 @@ export class HostRuntimeController {
             ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
             helloRejection: probeHelloRejection,
           });
+        } else {
+          this.updateSnapshot({ hasEverSettledConnection: true });
         }
         return;
       }
@@ -4037,7 +4039,7 @@ export function useHostRuntimeConnectionStatus(serverId: string): HostRuntimeCon
 export function useHostRuntimeConnectionStatuses(
   serverIds: readonly string[],
 ): ReadonlyMap<string, HostRuntimeConnectionStatus> {
-  const store = getHostRuntimeStore();
+  const store = useHostRuntimeStore();
   // The snapshot is the statuses themselves, joined into a string so React compares by
   // value. A version counter read only for reactivity is dropped by the React Compiler.
   const readStatuses = () =>

@@ -2037,6 +2037,28 @@ export const zhCN: TranslationResources = {
     actions: {
       settings: "设置",
     },
+    install: {
+      npm: {
+        install: "在电脑上安装 Paseo",
+        start: "启动",
+        getPairingLink: "启用中继以获取配对链接",
+        getQrCode: "启用中继以获取二维码",
+      },
+      docker: {
+        run: "设置你自己的密码，然后运行",
+        connect: "使用“{{label}}”并输入该密码",
+        guide: "指南",
+      },
+      desktop: {
+        label: "桌面端",
+        install: "在电脑上安装应用",
+        download: "下载",
+        openSettings: "打开设置",
+        selectHost: "选择你的主机",
+        pairDevice: "选择“{{label}}”",
+      },
+    },
+    alreadyRunning: "已经在运行 Paseo？",
   },
   modelSelector: {
     title: "选择提供商",
@@ -2481,6 +2503,9 @@ export const zhCN: TranslationResources = {
     },
     connectionMethods: {
       title: "添加连接",
+      manual: {
+        title: "手动连接",
+      },
       direct: {
         title: "直接连接",
         description: "本地网络或 VPN。",
@@ -3980,7 +4005,16 @@ export const zhCN: TranslationResources = {
         name: "名称",
         description: "说明",
         optional: "可选",
-        namePlaceholder: "例如：工作",
+        namePlaceholder: "例如：{{baseLabel}} (工作)",
+        defaultMode: "默认",
+        managedMode: "托管",
+        customMode: "自定义",
+        managedHint: "Paseo 管理此文件夹，并在移除提供商时将其删除。",
+        folderPath: "文件夹路径",
+        copyField: "复制{{label}}",
+        customHint: "Paseo 托管文件夹之外的文件夹将保留。",
+        removeDirectory:
+          "删除提供商、已保存的密钥以及 Paseo 为其管理的所有文件夹。保留其他文件夹。",
         signInTitle: "在终端中登录",
         command: "命令",
         copySignInCommand: "复制登录命令",

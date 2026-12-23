@@ -2068,6 +2068,28 @@ export const ko: TranslationResources = {
     actions: {
       settings: "설정",
     },
+    install: {
+      npm: {
+        install: "컴퓨터에 Paseo 설치",
+        start: "시작하기",
+        getPairingLink: "릴레이를 켜고 페어링 링크 받기",
+        getQrCode: "릴레이를 켜고 QR 코드 받기",
+      },
+      docker: {
+        run: "직접 정한 비밀번호로 바꾼 뒤 실행",
+        connect: "그 비밀번호로 ‘{{label}}’ 사용",
+        guide: "가이드",
+      },
+      desktop: {
+        label: "데스크톱",
+        install: "컴퓨터에 앱 설치",
+        download: "다운로드",
+        openSettings: "설정 열기",
+        selectHost: "호스트 선택",
+        pairDevice: "‘{{label}}’ 선택",
+      },
+    },
+    alreadyRunning: "이미 Paseo를 실행 중인가요?",
   },
   modelSelector: {
     title: "프로바이더 선택",
@@ -2528,6 +2550,9 @@ export const ko: TranslationResources = {
     },
     connectionMethods: {
       title: "연결 추가",
+      manual: {
+        title: "수동으로 연결",
+      },
       direct: {
         title: "직접 연결",
         description: "로컬 네트워크 또는 VPN.",
@@ -4060,7 +4085,16 @@ export const ko: TranslationResources = {
         name: "이름",
         description: "설명",
         optional: "선택 사항",
-        namePlaceholder: "예: 업무용",
+        namePlaceholder: "예: {{baseLabel}} (업무용)",
+        defaultMode: "기본값",
+        managedMode: "관리형",
+        customMode: "사용자 지정",
+        managedHint: "Paseo가 이 폴더를 관리하며 제공자를 삭제할 때 함께 삭제합니다.",
+        folderPath: "폴더 경로",
+        copyField: "{{label}} 복사",
+        customHint: "Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
+        removeDirectory:
+          "제공자와 저장된 키, Paseo가 이 제공자용으로 관리하는 폴더를 삭제합니다. 다른 폴더는 유지됩니다.",
         signInTitle: "터미널에서 로그인",
         command: "명령",
         copySignInCommand: "로그인 명령 복사",

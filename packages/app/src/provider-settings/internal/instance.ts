@@ -53,9 +53,14 @@ export function newInstanceConfig({ baseId, name, instanceDir }: NewInstance): {
 
 /** What removing a provider deletes, as the words shown beside Remove and in its confirmation. */
 export function readRemovalCopy(
-  entry: { extends?: string },
+  entry: { extends?: string; instanceSettings?: { fields: readonly { type: string }[] } },
   configured: { instanceDir?: boolean } | undefined,
 ) {
+  if (entry.instanceSettings?.fields.some((field) => field.type === "directory"))
+    return {
+      hint: "settings.providers.instance.removeDirectory",
+      message: "settings.providers.instance.removeDirectory",
+    } as const;
   if (!entry.extends) {
     return {
       hint: "settings.providers.detail.removeHint",
