@@ -51,7 +51,11 @@ import {
 import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { createInitialRowEstimates } from "./initial-row-estimate";
-import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
+import {
+  createInitialDrawDistanceExpansion,
+  INITIAL_NATIVE_STREAM_DRAW_DISTANCE,
+  NATIVE_STREAM_DRAW_DISTANCE,
+} from "./initial-draw-distance";
 import type {
   DisclosureTriggerEdge,
   StreamRenderInput,
@@ -84,10 +88,7 @@ const historyStartSlotStyle: ViewStyle = {
   flexShrink: 0,
 };
 const HISTORY_START_SETTLE_FRAMES = 2;
-// Start with a viewport-only buffer so LegendList mounts fewer Markdown rows before first paint,
-// then expand to the full scroll reserve once onReady fires.
-const INITIAL_NATIVE_STREAM_DRAW_DISTANCE = 100;
-const NATIVE_STREAM_DRAW_DISTANCE = 2000;
+
 // Match the average rendered stream row height so doInitialAllocateContainers avoids allocating
 // 2-3x too many containers before layout measurements arrive.
 const ESTIMATED_NATIVE_STREAM_ITEM_SIZE = 220;
@@ -150,11 +151,17 @@ function keyExtractor(item: { id: string }): string {
   return item.id;
 }
 
-function InitialDrawDistanceExpansion({ schedule }: { schedule: () => () => void }) {
+function InitialDrawDistanceExpansion({
+  schedule,
+  distance,
+}: {
+  schedule: (distance: number) => () => void;
+  distance: number;
+}) {
   const isSidebarActive = useIsMobilePanelActive("agent-list");
   useLayoutEffect(() => {
-    if (!isSidebarActive) return schedule();
-  }, [schedule, isSidebarActive]);
+    if (!isSidebarActive) return schedule(distance);
+  }, [schedule, distance, isSidebarActive]);
   return null;
 }
 
@@ -224,14 +231,19 @@ function NativeStreamViewport(
     () => computeEstimatedNativeListSize(centerLayout),
     [centerLayout],
   );
-  const [drawDistance, setDrawDistance] = useState(INITIAL_NATIVE_STREAM_DRAW_DISTANCE);
+  // A retarget keeps the placed list, but the new conversation starts with a viewport-sized buffer.
+  const [buffer, setBuffer] = useState({ agentId, distance: INITIAL_NATIVE_STREAM_DRAW_DISTANCE });
+  if (buffer.agentId !== agentId) {
+    setBuffer({ agentId, distance: INITIAL_NATIVE_STREAM_DRAW_DISTANCE });
+  }
+  const drawDistance = buffer.distance;
   const [drawDistanceExpansion] = useState(() =>
     createInitialDrawDistanceExpansion(
       {
         requestFrame: (callback) => requestAnimationFrame(callback),
         cancelFrame: (id) => cancelAnimationFrame(id),
       },
-      () => setDrawDistance(NATIVE_STREAM_DRAW_DISTANCE),
+      (distance) => setBuffer((current) => ({ ...current, distance })),
     ),
   );
   const { t } = useTranslation();
@@ -992,7 +1004,11 @@ function NativeStreamViewport(
       />
       {watchdog ? <FirstCommitRows registry={rowLayoutSyncRegistry} /> : null}
       {canExpandDrawDistance ? (
-        <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
+        <InitialDrawDistanceExpansion
+          key={agentId}
+          distance={drawDistance}
+          schedule={drawDistanceExpansion.schedule}
+        />
       ) : null}
     </View>
   );

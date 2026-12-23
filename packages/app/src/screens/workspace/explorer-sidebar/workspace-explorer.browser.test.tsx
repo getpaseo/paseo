@@ -160,9 +160,9 @@ describe("WorkspaceExplorer", () => {
   });
 });
 
-it("waits for the chat to appear before mounting the destination's closed Explorer", async () => {
-  await resize(390);
-  openExplorerSidebarView({ isCompact: true, workspaceKey: WORKSPACE.key, view: "files" });
+async function mountDuringSwitch(isCompact: boolean) {
+  if (isCompact) await resize(390);
+  openExplorerSidebarView({ isCompact, workspaceKey: WORKSPACE.key, view: "files" });
   usePanelStore.getState().showMobileAgent();
   const driver = createSwitchDriver(WORKSPACE);
   container = document.createElement("div");
@@ -181,6 +181,27 @@ it("waits for the chat to appear before mounting the destination's closed Explor
   await render();
   await driver.begin();
   await render(<ShellExplorer />);
+  return driver;
+}
+
+it("mounts the wide dock immediately during a switch", async () => {
+  const driver = await mountDuringSwitch(false);
+  expect(filesTab()).not.toBeNull();
+  await driver.cancel();
+});
+
+it("mounts the compact drawer on request before the switch settles", async () => {
+  const driver = await mountDuringSwitch(true);
+  expect(dock()).toBeNull();
+  await act(async () => {
+    openExplorerSidebarView({ isCompact: true, workspaceKey: WORKSPACE.key, view: "files" });
+  });
+  expect(filesTab()).not.toBeNull();
+  await driver.cancel();
+});
+
+it("waits for the chat to appear before mounting the destination's closed Explorer", async () => {
+  const driver = await mountDuringSwitch(true);
   expect(dock()).toBeNull();
   await driver.reveal();
   await expect.poll(filesTab).not.toBeNull();

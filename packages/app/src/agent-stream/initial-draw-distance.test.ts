@@ -4,7 +4,7 @@ import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
 function mountInitialBuffer() {
   let nextId = 0;
   const pending = new Map<number, () => void>();
-  const expansions: string[] = [];
+  const expansions: number[] = [];
   const buffer = createInitialDrawDistanceExpansion(
     {
       requestFrame(callback) {
@@ -16,23 +16,53 @@ function mountInitialBuffer() {
         pending.delete(id);
       },
     },
-    () => expansions.push("full draw distance"),
+    (distance) => expansions.push(distance),
   );
+  function schedule() {
+    return buffer.schedule(expansions.at(-1) ?? 100);
+  }
   function advanceFrame() {
     const callbacks = [...pending.values()];
     pending.clear();
     for (const callback of callbacks) callback();
   }
-  return { buffer, expansions, advanceFrame };
+  return { buffer: { ...buffer, schedule }, expansions, advanceFrame, pending };
 }
 
-it("requests the full draw distance after two frame callbacks once the reveal is eligible", () => {
+it("waits two frames after each committed distance before growing the reserve", () => {
   const { buffer, expansions, advanceFrame } = mountInitialBuffer();
-  buffer.schedule();
+  for (const distance of [500, 1000, 2000]) {
+    const cleanup = buffer.schedule();
+    advanceFrame();
+    expect(expansions).not.toContain(distance);
+    advanceFrame();
+    expect(expansions.at(-1)).toBe(distance);
+    advanceFrame();
+    cleanup();
+  }
+  expect(expansions).toEqual([500, 1000, 2000]);
+});
+
+it("pauses mid-expansion for the sidebar and drops pending frames on unmount", () => {
+  const { buffer, expansions, advanceFrame, pending } = mountInitialBuffer();
+  const first = buffer.schedule();
   advanceFrame();
-  expect(expansions).toEqual([]);
   advanceFrame();
-  expect(expansions).toEqual(["full draw distance"]);
+  first();
+  const cover = buffer.schedule();
+  advanceFrame();
+  cover();
+  advanceFrame();
+  expect(expansions).toEqual([500]);
+  const unmount = buffer.schedule();
+  advanceFrame();
+  advanceFrame();
+  expect(expansions).toEqual([500, 1000]);
+  unmount();
+  const cleanup = buffer.schedule();
+  advanceFrame();
+  cleanup();
+  expect(pending.size).toBe(0);
 });
 
 it.each([0, 1])(
@@ -51,7 +81,7 @@ it.each([0, 1])(
     advanceFrame();
     expect(expansions).toEqual([]);
     advanceFrame();
-    expect(expansions).toEqual(["full draw distance"]);
+    expect(expansions).toEqual([500]);
   },
 );
 
@@ -66,7 +96,7 @@ it("cancels a covered reveal and schedules again when it is eligible", () => {
   buffer.schedule();
   advanceFrame();
   advanceFrame();
-  expect(expansions).toEqual(["full draw distance"]);
+  expect(expansions).toEqual([500]);
 });
 
 it("keeps a covered list at its initial draw distance when a gesture ends", () => {

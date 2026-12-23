@@ -53,7 +53,7 @@ function ExplorerFrameBase({
   const [previewReadyFor, setPreviewReadyFor] = useState<string | null>(null);
   const previewReady = previewReadyFor === persistenceKey;
   useEffect(() => {
-    if (!isNative || !overlay || previewReady) return;
+    if (!isNative || !overlay || requested || previewReady) return;
     return scheduleExplorerIdleMount({
       isSwitchActive: getIsSwitchActive,
       subscribeSwitch: subscribeSwitchActivity,
@@ -61,7 +61,14 @@ function ExplorerFrameBase({
       cancelIdle: (handle) => cancelIdleCallback(handle),
       onReady: () => setPreviewReadyFor(persistenceKey),
     });
-  }, [overlay, previewReady, persistenceKey, getIsSwitchActive, subscribeSwitchActivity]);
+  }, [
+    overlay,
+    requested,
+    previewReady,
+    persistenceKey,
+    getIsSwitchActive,
+    subscribeSwitchActivity,
+  ]);
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
   // `trailing` follows the route, so during a switch it can still say "dock" for the last
   // workspace. Only this workspace's own visibility may build its content.

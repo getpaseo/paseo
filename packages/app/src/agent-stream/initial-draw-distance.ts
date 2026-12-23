@@ -3,14 +3,17 @@ interface InitialDrawDistanceFrames {
   cancelFrame(id: number): void;
 }
 
+export const INITIAL_NATIVE_STREAM_DRAW_DISTANCE = 100;
+export const NATIVE_STREAM_DRAW_DISTANCE = 2000;
+const steps = [500, 1000, NATIVE_STREAM_DRAW_DISTANCE];
+
 export function createInitialDrawDistanceExpansion(
   frames: InitialDrawDistanceFrames,
-  expand: () => void,
+  expand: (distance: number) => void,
 ) {
   let frame: number | null = null;
-  let eligible = false;
+  let next: number | undefined;
   let scrolling = false;
-  let expanded = false;
 
   function cancel() {
     if (frame === null) return;
@@ -19,22 +22,23 @@ export function createInitialDrawDistanceExpansion(
   }
 
   function scheduleIfIdle() {
-    if (!eligible || scrolling || expanded || frame !== null) return;
+    if (next === undefined || scrolling || frame !== null) return;
     frame = frames.requestFrame(() => {
       frame = frames.requestFrame(() => {
         frame = null;
-        expanded = true;
-        expand();
+        const distance = next;
+        next = undefined;
+        if (distance !== undefined) expand(distance);
       });
     });
   }
 
   return {
-    schedule() {
-      eligible = true;
+    schedule(current: number) {
+      next = steps.find((distance) => distance > current);
       scheduleIfIdle();
       return () => {
-        eligible = false;
+        next = undefined;
         cancel();
       };
     },

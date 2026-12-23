@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkspaceSwitch } from "@/mobile-panels/workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { scheduleExplorerIdleMount } from "./idle-mount";
@@ -63,9 +63,19 @@ function createSchedulerFixture(options?: { startActive?: boolean }) {
 }
 
 describe("scheduleExplorerIdleMount", () => {
-  it("mounts on the next idle callback when no workspace switch is active", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("queues the hidden preview only after 1500 ms without a switch", () => {
     const f = createSchedulerFixture();
 
+    vi.advanceTimersByTime(1499);
+    expect(f.requestCount).toBe(0);
+    vi.advanceTimersByTime(1);
     expect(f.requestCount).toBe(1);
     expect(f.mounted).toBe(0);
     expect(f.flushOne()).toBe(true);
@@ -83,18 +93,28 @@ describe("scheduleExplorerIdleMount", () => {
     destination.laidOut();
     destination.present({ kind: "fallthrough", view: "chat" });
     expect(f.requestCount).toBe(0);
+    vi.advanceTimersByTime(2000);
     f.afterPaint.run();
+    vi.advanceTimersByTime(1499);
+    expect(f.requestCount).toBe(0);
+    vi.advanceTimersByTime(1);
     expect(f.requestCount).toBe(1);
     expect(f.flushOne()).toBe(true);
     expect(f.mounted).toBe(1);
     f.cancel();
   });
 
-  it("reschedules once a switch cancels while opening", () => {
-    const f = createSchedulerFixture({ startActive: true });
+  it("restarts the full delay when a switch interrupts the timer then cancels", () => {
+    const f = createSchedulerFixture();
+    vi.advanceTimersByTime(1400);
+    f.begin();
+    vi.advanceTimersByTime(2000);
 
     expect(f.requestCount).toBe(0);
     f.controller.cancel();
+    vi.advanceTimersByTime(1499);
+    expect(f.pendingCount).toBe(0);
+    vi.advanceTimersByTime(1);
     expect(f.requestCount).toBe(1);
     expect(f.flushOne()).toBe(true);
     expect(f.mounted).toBe(1);
@@ -104,15 +124,19 @@ describe("scheduleExplorerIdleMount", () => {
   it("waits without polling when a switch starts after requestIdleCallback was queued", () => {
     const f = createSchedulerFixture();
 
+    vi.advanceTimersByTime(1500);
     expect(f.requestCount).toBe(1);
     f.begin();
 
-    expect(f.flushOne()).toBe(true);
+    expect(f.flushOne()).toBe(false);
     expect(f.mounted).toBe(0);
     expect(f.requestCount).toBe(1);
     expect(f.pendingCount).toBe(0);
 
     f.controller.cancel();
+    vi.advanceTimersByTime(1499);
+    expect(f.pendingCount).toBe(0);
+    vi.advanceTimersByTime(1);
     expect(f.requestCount).toBe(2);
     expect(f.flushOne()).toBe(true);
     expect(f.mounted).toBe(1);
@@ -120,7 +144,11 @@ describe("scheduleExplorerIdleMount", () => {
   });
 
   it("cancels queued idle work before a switch and ignores completions after cleanup", () => {
+    const waiting = createSchedulerFixture();
+    waiting.cancel();
     const queued = createSchedulerFixture();
+    vi.advanceTimersByTime(1500);
+    expect(waiting.pendingCount).toBe(0);
     expect(queued.pendingCount).toBe(1);
     queued.cancel();
     expect(queued.pendingCount).toBe(0);
@@ -130,6 +158,7 @@ describe("scheduleExplorerIdleMount", () => {
     const deferred = createSchedulerFixture({ startActive: true });
     deferred.cancel();
     deferred.controller.cancel();
+    vi.advanceTimersByTime(1500);
     expect(deferred.requestCount).toBe(0);
     expect(deferred.pendingCount).toBe(0);
     expect(deferred.mounted).toBe(0);

@@ -5,6 +5,7 @@ const path = require("path");
 const projectRoot = __dirname;
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
 const appSrcRoot = path.resolve(projectRoot, "src");
+const allowReactProfiling = process.env.PASEO_REACT_PROFILING !== "0";
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
 const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
 const isWebProfilingBuild = process.env.PASEO_WEB_PROFILING === "1";
@@ -113,6 +114,7 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (
+    allowReactProfiling &&
     isWatchdogBuild &&
     platform === "android" &&
     /[/\\]Renderer[/\\]shims[/\\]/.test(context.originModulePath) &&
@@ -120,7 +122,12 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   ) {
     return defaultResolveRequest(context, moduleName.replace(/-prod$/, "-profiling"), platform);
   }
-  if (isWebProfilingBuild && platform === "web" && moduleName === "react-dom/client") {
+  if (
+    allowReactProfiling &&
+    isWebProfilingBuild &&
+    platform === "web" &&
+    moduleName === "react-dom/client"
+  ) {
     return defaultResolveRequest(context, "react-dom/profiling", platform);
   }
   if (isFdroidBuild && platform === "android" && fdroidModuleOverrides[moduleName]) {

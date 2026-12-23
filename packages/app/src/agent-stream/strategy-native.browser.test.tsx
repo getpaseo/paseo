@@ -8,6 +8,7 @@ import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { usePanelStore } from "@/stores/panel-store";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
@@ -41,10 +42,10 @@ const INTENT: ShellIntent = {
   leadingUsageItemShown: false,
 };
 
-function makeRows(count: number): StreamItem[] {
+function makeRows(count: number, prefix = ""): StreamItem[] {
   return Array.from({ length: count }, (_, index) => ({
     kind: "user_message" as const,
-    id: `msg-${index}`,
+    id: `${prefix}msg-${index}`,
     text: `Message ${index}`,
     timestamp: new Date(`2026-04-20T00:00:${String(index % 60).padStart(2, "0")}.000Z`),
   }));
@@ -292,7 +293,7 @@ describe("NativeStreamViewport", () => {
       renderMountedHistory({
         strategy,
         agentId,
-        rows: makeRows(ROW_COUNT),
+        rows: makeRows(ROW_COUNT, agentId),
         onInitialHistoryVisibilityChange: (visible) => visibilityEvents.push(visible),
       });
     await render("agent-1");
@@ -310,6 +311,29 @@ describe("NativeStreamViewport", () => {
     act(() => afterPaint.run());
 
     await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+  });
+
+  it("resets the buffer on retarget and resumes expansion when the sidebar closes", async () => {
+    const { afterPaint, render } = await placeListWithHeldFrame();
+    act(() => afterPaint.run());
+    await waitForCommitsToStop();
+    const expandedRows = countRenderedRows();
+    let coveredRows: number;
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    try {
+      await render("agent-2");
+      await waitForCommitsToStop();
+      // LegendList can retain spare slots after placement. Compare against the full reserve.
+      coveredRows = countRenderedRows();
+      expect(coveredRows).toBeLessThan(expandedRows);
+    } finally {
+      await act(async () => {
+        usePanelStore.getState().showMobileAgent();
+      });
+    }
+    await expect.poll(countRenderedRows).toBeGreaterThan(coveredRows + 4);
   });
 
   it("keeps the pending commit when the tab retargets to another agent", async () => {

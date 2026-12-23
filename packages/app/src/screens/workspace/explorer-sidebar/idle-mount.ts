@@ -6,60 +6,37 @@ export interface ExplorerIdleMountInput {
   onReady: () => void;
 }
 
-/**
- * Schedules the hidden Explorer's idle preview mount without polling `requestIdleCallback` while
- * a workspace switch is active. If a switch is in flight now or begins before the idle callback
- * fires, waits on the switch activity subscription and schedules once the switch ends.
- */
-export function scheduleExplorerIdleMount(input: ExplorerIdleMountInput): () => void {
-  let cancelled = false;
-  let idleHandle: number | null = null;
-  let unsubscribeSwitch: (() => void) | null = null;
+const PREVIEW_DELAY_MS = 1500;
 
-  const clearIdle = () => {
+// A second switch can interrupt either the delay or the queued idle callback.
+export function scheduleExplorerIdleMount(input: ExplorerIdleMountInput): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let idleHandle: number | null = null;
+
+  function cancelPending() {
+    clearTimeout(timer);
     if (idleHandle !== null) {
       input.cancelIdle(idleHandle);
       idleHandle = null;
     }
-  };
+  }
 
-  const clearSwitch = () => {
-    if (unsubscribeSwitch) {
-      unsubscribeSwitch();
-      unsubscribeSwitch = null;
-    }
-  };
+  function schedule() {
+    cancelPending();
+    if (input.isSwitchActive()) return;
+    timer = setTimeout(() => {
+      idleHandle = input.requestIdle(() => {
+        idleHandle = null;
+        unsubscribe();
+        input.onReady();
+      });
+    }, PREVIEW_DELAY_MS);
+  }
 
-  const schedule = () => {
-    if (cancelled) return;
-    if (input.isSwitchActive()) {
-      if (!unsubscribeSwitch) {
-        unsubscribeSwitch = input.subscribeSwitch(() => {
-          if (!input.isSwitchActive()) {
-            clearSwitch();
-            schedule();
-          }
-        });
-      }
-      return;
-    }
-    clearSwitch();
-    if (idleHandle !== null) return;
-    idleHandle = input.requestIdle(() => {
-      idleHandle = null;
-      if (cancelled) return;
-      if (input.isSwitchActive()) {
-        schedule();
-        return;
-      }
-      input.onReady();
-    });
-  };
-
+  const unsubscribe = input.subscribeSwitch(schedule);
   schedule();
   return () => {
-    cancelled = true;
-    clearIdle();
-    clearSwitch();
+    unsubscribe();
+    cancelPending();
   };
 }
