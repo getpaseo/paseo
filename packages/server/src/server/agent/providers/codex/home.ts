@@ -1,7 +1,5 @@
-import type {
-  ProviderInstanceContext,
-  ResolvedDirectoryField,
-} from "@getpaseo/plugin/server/provider";
+import type { ProviderInstanceContext } from "@getpaseo/plugin/server/provider";
+import { selectInstanceHome } from "../../provider-instances/index.js";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,12 +8,6 @@ export function resolveCodexHomeDir(env: NodeJS.ProcessEnv): string {
   return env.CODEX_HOME || path.join(os.homedir(), ".codex");
 }
 
-/** Keep an explicit empty override distinct so launch can reject it without blocking Settings. */
-export function codexInstanceHome({
-  env,
-  directories,
-}: Pick<ProviderInstanceContext, "env" | "directories">): ResolvedDirectoryField | undefined {
-  return env.CODEX_HOME === undefined
-    ? directories.codexHome
-    : { mode: "custom", path: env.CODEX_HOME };
+export function codexInstanceHome(context: Pick<ProviderInstanceContext, "env" | "directories">) {
+  return selectInstanceHome(context, "CODEX_HOME", context.directories.codexHome);
 }

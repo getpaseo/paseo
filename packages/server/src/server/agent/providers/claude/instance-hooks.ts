@@ -9,7 +9,7 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 
-import { linkStaticEntries, resolveInstanceHome } from "../../provider-instances/index.js";
+import { linkStaticEntries, selectInstanceHome } from "../../provider-instances/index.js";
 import { claudeConfigDir } from "./project-dir.js";
 
 const SettingsSchema = z.object({
@@ -111,9 +111,15 @@ function keychainService(configDir: string): string {
  * unless the instance's own env names another.
  */
 function resolveDirectories(context: ProviderInstanceContext) {
-  const home = resolveInstanceHome(context, "CLAUDE_CONFIG_DIR", context.directories.configDir);
+  const home = selectInstanceHome(
+    context,
+    "CLAUDE_CONFIG_DIR",
+    context.directories.configDir,
+  ).forLaunch(context.id);
   if (!home) return undefined;
-  const store = resolveInstanceHome(context, "CLAUDE_SECURESTORAGE_CONFIG_DIR", home);
+  const store = selectInstanceHome(context, "CLAUDE_SECURESTORAGE_CONFIG_DIR", home).forLaunch(
+    context.id,
+  );
   return store && { home, loginStore: store.path };
 }
 

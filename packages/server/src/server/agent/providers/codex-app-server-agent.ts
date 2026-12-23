@@ -9501,7 +9501,7 @@ export class CodexAppServerAgentClient implements AgentClient {
   nativeSessionStoreKey(instance?: NativeSessionStoreInstance): string {
     // An instance's directory is its Codex home unless its own env names another. A home the
     // instance merely inherits does not count: launching it replaces that with the directory.
-    const configured = instance && codexInstanceHome(instance)?.path;
+    const configured = instance && codexInstanceHome(instance).path;
     const home = configured
       ? path.resolve(configured)
       : codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));

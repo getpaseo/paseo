@@ -34,7 +34,7 @@ import {
 export { applyInstanceRuntime, createInstanceRuntimeClient } from "./internal/runtime-client.js";
 export type { InstanceRuntimeClientOptions } from "./internal/runtime-client.js";
 export type { WorkerInstanceCall, WorkerInstanceMetadata } from "./worker.js";
-export { resolveInstanceHome } from "./internal/home.js";
+export { selectInstanceHome } from "./internal/home.js";
 
 export { linkStaticEntries, SymlinkUnavailableError } from "./internal/symlinks.js";
 export type { StaticEntryResult, StaticEntryStatus } from "./internal/symlinks.js";

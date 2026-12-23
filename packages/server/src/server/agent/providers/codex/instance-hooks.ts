@@ -3,16 +3,12 @@ import path from "node:path";
 import { z } from "zod";
 import {
   DirectoryFieldValueSchema,
-  type ProviderInstanceContext,
   type ProviderConfigField,
   type ProviderInstanceHooks,
 } from "@getpaseo/plugin/server/provider";
 
 import { writeFileAtomic } from "../../../atomic-file.js";
-import {
-  linkStaticEntries,
-  ProviderInstanceConfigurationError,
-} from "../../provider-instances/index.js";
+import { linkStaticEntries } from "../../provider-instances/index.js";
 import { codexInstanceHome, resolveCodexHomeDir } from "./home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./model-provider.js";
 
@@ -114,16 +110,6 @@ async function keepLoginInFile(codexHome: string): Promise<void> {
   await writeFileAtomic(file, `cli_auth_credentials_store = "file"\n${config}`);
 }
 
-function instanceHome(context: ProviderInstanceContext) {
-  if (!context.directories.codexHome) return undefined;
-  const home = codexInstanceHome(context);
-  if (home?.path === "")
-    throw new ProviderInstanceConfigurationError(
-      `Provider "${context.id}" sets an empty CODEX_HOME in env, which would use your main account. Remove it.`,
-    );
-  return home;
-}
-
 export interface CodexInstanceHookOptions {
   /** The environment that locates the user's own Codex home. */
   env?: NodeJS.ProcessEnv;
@@ -139,7 +125,7 @@ export function createCodexInstanceHooks(
 
     resolveInstance(context) {
       const { id, settings, secrets, env: instanceEnv } = context;
-      const home = instanceHome(context);
+      const home = codexInstanceHome(context).forLaunch(context.id);
       const { credentialSource, baseUrl } = settings;
       const env: Record<string, string> = {};
       if (home) env.CODEX_HOME = home.path;
@@ -158,7 +144,7 @@ export function createCodexInstanceHooks(
     },
 
     async prepareInstance(context) {
-      const home = instanceHome(context);
+      const home = codexInstanceHome(context).forLaunch(context.id);
       if (home?.mode !== "managed") return;
       await keepLoginInFile(home.path);
       if (!context.settings.shareStaticConfig) return;
@@ -170,7 +156,7 @@ export function createCodexInstanceHooks(
     },
 
     signInCommand(context) {
-      const home = instanceHome(context);
+      const home = codexInstanceHome(context).forLaunch(context.id);
       if (!home || context.settings.credentialSource !== "cli_login") return undefined;
       return [`CODEX_HOME=${home.path}`, "codex", "login"];
     },

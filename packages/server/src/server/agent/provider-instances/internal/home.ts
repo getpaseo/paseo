@@ -5,24 +5,27 @@ import type {
 
 import { ProviderInstanceConfigurationError } from "./hook-adapter.js";
 
-/**
- * The home of an instance whose CLI finds it through the environment variable `variable`, or
- * undefined when the instance has no directory of its own. The instance's own `env` wins at launch,
- * so a home named there is the one in use. An empty value is refused: CLIs read it as unset, which
- * is the user's main account.
- */
-export function resolveInstanceHome(
-  context: Pick<ProviderInstanceContext, "id" | "env">,
+/** Session discovery needs the effective path even when launching is blocked for repair. */
+export function selectInstanceHome(
+  { env }: Pick<ProviderInstanceContext, "env">,
   variable: string,
   directory: ResolvedDirectoryField | undefined,
-): ResolvedDirectoryField | undefined {
-  const { id, env } = context;
-  if (!directory) return undefined;
-  const chosen = env[variable];
-  if (chosen === "") {
-    throw new ProviderInstanceConfigurationError(
-      `Provider "${id}" sets an empty ${variable} in env, which would use your main account. Remove it.`,
-    );
-  }
-  return chosen === undefined ? directory : { path: chosen, mode: "custom" };
+) {
+  const override = env[variable];
+  const selected: ResolvedDirectoryField | undefined =
+    override === undefined ? directory : { path: override, mode: "custom" };
+
+  return {
+    path: selected?.path,
+    forLaunch(id: string): ResolvedDirectoryField | undefined {
+      // Without a directory selection the CLI inherits the user's environment unchanged.
+      if (!directory) return undefined;
+      if (override === "") {
+        throw new ProviderInstanceConfigurationError(
+          `Provider "${id}" sets an empty ${variable} in env, which would use your main account. Remove it.`,
+        );
+      }
+      return selected;
+    },
+  };
 }
