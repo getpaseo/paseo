@@ -12,7 +12,7 @@ nav: 访问与权限
 
 ## daemon 密码 {#daemon-password}
 
-共享密码是以 owner 身份登录的一种方式。设置密码会开启访问控制，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
+共享密码是以 owner 身份登录的一种方式。应用只发送一次密码来为设备签发自己的密钥，并且不保存密码。即使密码未变，撤销该设备也会让它退出登录。如果主机版本不支持访问控制，应用会保存密码。设置密码会开启访问控制，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
 
 ```bash
 paseo daemon set-password
@@ -31,7 +31,7 @@ paseo daemon set-password --remove
 ### 密码行为与限制 {#password-behavior-and-limits}
 
 - **存储方式**：以 bcrypt 哈希（cost 12）保存在 `$PASEO_HOME/config.json` 的 `daemon.auth.password` 中。最大长度为 72 UTF-8 字节。
-- **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话。移除密码会立即生效，且不会断开已有的远程会话。
+- **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话，持有自己设备密钥的设备除外。移除密码会立即生效，且不会断开已有的远程会话。
 - **速率限制**：daemon 允许前 3 次验证失败无延迟，随后按 500 ms 至 5 秒指数退避，同时最多允许 2 个并发验证和 16 个排队请求。
 - **本地 owner IPC 免密**：本地 CLI 命令和 Paseo 桌面端通过 daemon 的用户私有 IPC 套接字（`ownerEndpoint`，Unix 下权限为 `0600`，Windows 下为随机命名的当前用户管道）连接，以 owner 身份认证，无需输入 daemon 密码。
 - **保持访问控制开启**：设置了密码时无法关闭访问控制。移除密码后访问控制保持开启，新连接需要已配对设备或邀请。
@@ -142,3 +142,5 @@ paseo access revoke acc_...
 4. 立即断开该账号的所有当前在线会话。
 
 内置的 `owner` 账号不可撤销。
+
+当你在已连接时移除某个主机，或在已保存的主机上通过邀请或 daemon 密码重新登录时，应用也会撤销它自己原有的设备凭据。如果那是你唯一的所有者设备，请使用 daemon 密码重新登录，或在 daemon 所在的机器上给自己签发一个新邀请。

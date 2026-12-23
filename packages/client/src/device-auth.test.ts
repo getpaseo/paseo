@@ -2,6 +2,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { buildDeviceAuthTranscript, createMemoryDeviceKeyStore, createPaseoApi } from "./index.js";
+import { generateDeviceKeypair, type DeviceKeypair, type DeviceKeyStore } from "./device-auth.js";
 import {
   DaemonClient,
   DaemonConnectionError,
@@ -22,6 +23,10 @@ function createFakeDeviceAuthTransport(options: {
   omitChallengeServerId?: boolean;
   /** An older (or open-mode) daemon: ignores device/invite and sends server_info directly. */
   legacyDaemon?: { omitCurrentAccount?: boolean };
+  /** Accepts the proof but names no account in server_info. */
+  omitAccountAfterProof?: boolean;
+  /** Admits without enrolling anything, as a host with access control off does. */
+  openHost?: boolean;
   features?: Record<string, boolean>;
   failProofSend?: "throw" | "reject";
   rejectWith?: { reason: string; accepts?: string[]; message?: string; closeCode?: number };
@@ -54,6 +59,7 @@ function createFakeDeviceAuthTransport(options: {
         ...(withCurrentAccount
           ? { currentAccount: { id: "acc_alice", label: "Alice", avatarRevision: null } }
           : {}),
+        ...(options.openHost ? { currentCredentialId: null } : {}),
         features: {
           ownedSubscriptions: true,
           daemonAccounts: true,
@@ -160,7 +166,7 @@ function createFakeDeviceAuthTransport(options: {
             transport.close(4401, "Invalid signature");
             return;
           }
-          emit(serverInfoFrame(true));
+          emit(serverInfoFrame(options.omitAccountAfterProof !== true));
           return;
         }
 
@@ -449,9 +455,11 @@ function createAccessControlFakeTransport() {
 }
 
 describe("DaemonClient device authentication and access SDK", () => {
+  const RETRY_DELAY_MS = 5;
   const clients: DaemonClient[] = [];
 
   afterEach(async () => {
+    vi.useRealTimers();
     while (clients.length > 0) {
       await clients.pop()?.close();
     }
@@ -477,6 +485,7 @@ describe("DaemonClient device authentication and access SDK", () => {
 
     await client.connect();
     expect(onInviteConsumed).toHaveBeenCalledTimes(1);
+    expect(client.signedInAnew).toBe(true);
     expect(client.getLastServerInfoMessage()?.currentAccount).toEqual({
       id: "acc_alice",
       label: "Alice",
@@ -518,6 +527,7 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it("refuses to sign and closes cleanly when pinned daemonPublicKeyB64 mismatches hello.challenge", async () => {
+    vi.useFakeTimers();
     const keyStore = createMemoryDeviceKeyStore();
     const pinnedDaemonPublicKeyB64 = Buffer.from(ed25519.keygen().publicKey).toString("base64");
     const fake = createFakeDeviceAuthTransport({});
@@ -528,13 +538,13 @@ describe("DaemonClient device authentication and access SDK", () => {
       deviceKeyStore: keyStore,
       pinnedDaemonPublicKeyB64,
       transportFactory: fake.factory,
-      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
     });
     clients.push(client);
 
     await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
     expect(fake.sent.some((frame) => frame.type === "hello.proof")).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
     expect(fake.getAttempts()).toBe(1);
   });
 
@@ -545,7 +555,11 @@ describe("DaemonClient device authentication and access SDK", () => {
     "invite_expired",
     "account_revoked",
     "incompatible_protocol",
+    "credential_revoked",
+    "invite_used",
+    "a_reason_from_a_newer_daemon",
   ])("stops reconnect loops on non-retryable hello.rejected reason=%s", async (reason) => {
+    vi.useFakeTimers();
     const keyStore = createMemoryDeviceKeyStore();
     const fake = createFakeDeviceAuthTransport({
       rejectWith: { reason, accepts: ["device_auth", "invite"] },
@@ -555,16 +569,152 @@ describe("DaemonClient device authentication and access SDK", () => {
       clientId: "cid_rejected",
       deviceKeyStore: keyStore,
       transportFactory: fake.factory,
-      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
     });
     clients.push(client);
 
     const error = await client.connect().catch((err: unknown) => err);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
 
     expect(error).toBeInstanceOf(DaemonHelloRejectedError);
     expect((error as DaemonHelloRejectedError).reason).toBe(reason);
     expect(fake.getAttempts()).toBe(1);
+  });
+
+  function createPerDaemonStore(saved: Map<string, DeviceKeypair>): DeviceKeyStore {
+    return {
+      getOrCreateKeypair: async (serverId) =>
+        (serverId && saved.get(serverId)) || generateDeviceKeypair(),
+      perDaemon: {
+        createKeypair: generateDeviceKeypair,
+        getKeypair: async (serverId) => saved.get(serverId) ?? null,
+        saveKeypair: async (serverId, keypair) => {
+          saved.set(serverId, keypair);
+        },
+      },
+    };
+  }
+
+  async function redeemInvite(daemon: Parameters<typeof createFakeDeviceAuthTransport>[0]) {
+    const previous = generateDeviceKeypair();
+    const saved = new Map([["srv_test_123", previous]]);
+    const offered: string[] = [];
+    const fake = createFakeDeviceAuthTransport({
+      ...daemon,
+      onHello: (hello) => offered.push((hello.device as { publicKeyB64: string }).publicKeyB64),
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_enroll",
+      serverId: "srv_test_123",
+      deviceKeyStore: createPerDaemonStore(saved),
+      deviceAuthMode: "enroll",
+      invite: "paseo_inv_token",
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    await client.connect();
+    return {
+      previous: previous.publicKeyB64,
+      offered: offered[0],
+      saved: saved.get("srv_test_123")?.publicKeyB64,
+    };
+  }
+
+  it("redeems an invitation with a new key, which replaces the saved one", async () => {
+    const { previous, offered, saved } = await redeemInvite({});
+
+    expect(offered).not.toBe(previous);
+    expect(saved).toBe(offered);
+  });
+
+  it.each([
+    ["admits it without asking for proof", { legacyDaemon: {} }],
+    ["takes the proof but names no account", { omitAccountAfterProof: true }],
+  ])("keeps the saved key when the daemon %s", async (_case, daemon) => {
+    const { previous, saved } = await redeemInvite(daemon);
+
+    expect(saved).toBe(previous);
+  });
+
+  /** A device that already has a key on this daemon, signing in with the password. */
+  function createPasswordSignIn(
+    daemon: Parameters<typeof createFakeDeviceAuthTransport>[0],
+    reconnect: { enabled: boolean; baseDelayMs?: number; maxDelayMs?: number },
+  ) {
+    const previous = generateDeviceKeypair();
+    const saved = new Map([["srv_test_123", previous]]);
+    const hellos: { auth?: unknown; device: { publicKeyB64: string } }[] = [];
+    const dialed: unknown[] = [];
+    const fake = createFakeDeviceAuthTransport({
+      ...daemon,
+      onHello: (hello) => hellos.push(hello as (typeof hellos)[number]),
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_password",
+      serverId: "srv_test_123",
+      deviceKeyStore: createPerDaemonStore(saved),
+      deviceAuthMode: "enroll",
+      password: "owner-password",
+      transportFactory: (options) => {
+        dialed.push(options);
+        return fake.factory();
+      },
+      reconnect,
+    });
+    clients.push(client);
+    return { previous: previous.publicKeyB64, saved, hellos, dialed, fake, client };
+  }
+
+  async function signInWithPasswordThenReconnect(
+    daemon: Parameters<typeof createFakeDeviceAuthTransport>[0],
+  ) {
+    const signIn = createPasswordSignIn(daemon, { enabled: true, baseDelayMs: 5, maxDelayMs: 5 });
+    await signIn.client.connect();
+    signIn.fake.dropConnection();
+    await vi.waitFor(() => expect(signIn.hellos).toHaveLength(2));
+    return signIn;
+  }
+
+  it("signs in with the password once, then reconnects with the new key alone", async () => {
+    const { previous, saved, hellos, dialed, client } = await signInWithPasswordThenReconnect({});
+    const [signIn, reconnect] = hellos;
+
+    expect(signIn.auth).toEqual({ kind: "password", password: "owner-password" });
+    expect(signIn.device.publicKeyB64).not.toBe(previous);
+    expect(reconnect.auth).toBeUndefined();
+    expect(reconnect.device.publicKeyB64).toBe(signIn.device.publicKeyB64);
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(signIn.device.publicKeyB64);
+    expect(JSON.stringify(dialed[1])).not.toContain("owner-password");
+    expect(client.signedInAnew).toBe(true);
+  });
+
+  it("keeps the saved key when the host is open and takes no password", async () => {
+    const { previous, saved, hellos, client } = createPasswordSignIn(
+      { openHost: true },
+      { enabled: false },
+    );
+
+    await client.connect();
+
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
+    expect(hellos).toHaveLength(2);
+    expect(hellos[1].auth).toBeUndefined();
+    expect(hellos[1].device.publicKeyB64).toBe(previous);
+    expect(client.signedInAnew).toBe(false);
+  });
+
+  it.each([
+    ["is from before accounts", { legacyDaemon: {}, features: { daemonAccounts: false } }],
+    ["takes the proof but names no account", { omitAccountAfterProof: true }],
+  ])("keeps sending the password when the daemon %s", async (_case, daemon) => {
+    const { previous, saved, hellos, client } = await signInWithPasswordThenReconnect(daemon);
+
+    expect(hellos[1].auth).toEqual({ kind: "password", password: "owner-password" });
+    expect(saved.get("srv_test_123")?.publicKeyB64).toBe(previous);
+    expect(client.signedInAnew).toBe(false);
   });
 
   it("gates access.* methods on features.daemonAccounts", async () => {
@@ -612,6 +762,7 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it("refuses to sign when pinned serverId mismatches hello.challenge", async () => {
+    vi.useFakeTimers();
     const keyStore = createMemoryDeviceKeyStore();
     const fake = createFakeDeviceAuthTransport({ serverId: "srv_actual" });
 
@@ -621,13 +772,13 @@ describe("DaemonClient device authentication and access SDK", () => {
       deviceKeyStore: keyStore,
       serverId: "srv_expected",
       transportFactory: fake.factory,
-      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
     });
     clients.push(client);
 
     await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
     expect(fake.sent.some((frame) => frame.type === "hello.proof")).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
     expect(fake.getAttempts()).toBe(1);
   });
 

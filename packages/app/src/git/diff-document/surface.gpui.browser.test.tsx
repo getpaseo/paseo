@@ -13,6 +13,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { SILENT_TOASTS, surfaceProps } from "./gpui-surface-fixtures";
 import { DiffSurface } from "./surface.gpui";
 import type { DiffScrollState } from "./types";
+import { diffFocusRequestKey } from "./use-focus-request";
 
 const LINES_PER_FILE = 200;
 const HUNK_HEADER = `@@ -1,0 +1,${LINES_PER_FILE} @@`;
@@ -461,5 +462,117 @@ describe("GPUI DiffSurface source context menu", () => {
 
     expect(byTestId("diff-source-copy-line").getAttribute("aria-disabled")).toBe("true");
     expect(byTestId("diff-source-copy-selection").getAttribute("aria-disabled")).toBe("true");
+  });
+});
+
+describe("GPUI DiffSurface sticky file headers", () => {
+  function stickyHeader(): HTMLElement | null {
+    return document.querySelector<HTMLElement>('[data-testid="git-diff-sticky-header"]');
+  }
+
+  it("pins the active file header at the top while scrolling across files", async () => {
+    render();
+    await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
+    expect(stickyHeader()).toBeNull();
+
+    // Scroll deep into file-0 (past its inline header).
+    await scrollTo(600);
+    await expect.poll(() => stickyHeader()?.textContent).toContain("file-0.ts");
+    expect(Math.abs(offsetInViewport(stickyHeader() ?? undefined))).toBeLessThan(1);
+
+    // Scroll into file-1 (file-0 is 30px header + border + 201 * 18px = ~3649px tall).
+    await scrollTo(4200);
+    await expect.poll(() => stickyHeader()?.textContent).toContain("file-1.ts");
+    expect(Math.abs(offsetInViewport(stickyHeader() ?? undefined))).toBeLessThan(1);
+
+    // Returning to the very top clears the sticky overlay so only the inline header shows.
+    await scrollTo(0);
+    await expect.poll(() => stickyHeader()).toBeNull();
+  });
+
+  it("pushes the sticky header up as the next file header approaches", async () => {
+    const shortFile = (index: number) =>
+      addedFile(
+        index,
+        Array.from({ length: 30 }, (_, line) => lineText(index, line)),
+      );
+    render({ files: [shortFile(0), shortFile(1)] });
+    await expect.poll(() => lineElement(lineText(0, 0))).toBeDefined();
+
+    const file1HeaderTop =
+      byTestId("diff-file-1").getBoundingClientRect().top -
+      byTestId("git-diff-scroll").getBoundingClientRect().top;
+    // Scroll until file-1's inline header is 15px from the top (halfway through the 30px push).
+    await scrollTo(file1HeaderTop - 15);
+    await expect.poll(() => stickyHeader()?.textContent).toContain("file-0.ts");
+    expect(offsetInViewport(stickyHeader() ?? undefined)).toBeCloseTo(-15, 0);
+  });
+
+  it("toggles collapse when clicking the sticky header in working mode", async () => {
+    const toggled: string[] = [];
+    render({
+      mode: { kind: "working" },
+      onToggleFile: (path) => toggled.push(path),
+    });
+    await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
+
+    await scrollTo(600);
+    await expect.poll(() => stickyHeader()?.textContent).toContain("file-0.ts");
+    await userEvent.click(byTestId("git-diff-sticky-header-toggle"));
+
+    expect(toggled).toEqual(["src/file-0.ts"]);
+  });
+
+  it("shows the sticky header immediately after restoring a deep scroll position", async () => {
+    const scrollStateRef: { current: DiffScrollState } = {
+      current: { verticalOffset: 0, horizontalOffsets: {} },
+    };
+    render({ scrollStateRef });
+    await expect.poll(() => lineElement(FIRST_LINE)).toBeDefined();
+    await scrollTo(4200);
+    await expect.poll(() => stickyHeader()?.textContent).toContain("file-1.ts");
+
+    root?.render(null);
+    await expect.poll(() => mountedLines().length).toBe(0);
+    render({ scrollStateRef });
+
+    await expect.poll(() => stickyHeader()?.textContent).toContain("file-1.ts");
+    expect(Math.abs(offsetInViewport(stickyHeader() ?? undefined))).toBeLessThan(1);
+  });
+
+  it("scrolls to a requested focusPath in working mode", async () => {
+    const consumed: string[] = [];
+    render({
+      mode: {
+        kind: "working",
+        focusPath: "src/file-2.ts",
+        focusRequestId: 42,
+        onFocusConsumed: (key) => consumed.push(key),
+      },
+    });
+
+    await expect.poll(() => consumed).toEqual([diffFocusRequestKey("src/file-2.ts", 42)]);
+    await expect.poll(() => lineElement(lineText(2, 0))).toBeDefined();
+    await layoutSettled();
+    expect(Math.abs(offsetInViewport(byTestId("diff-file-2")))).toBeLessThan(2);
+  });
+
+  it("scrolls to a requested focusPath when the target file arrives on a later render", async () => {
+    const consumed: string[] = [];
+    const mode = {
+      kind: "working" as const,
+      focusPath: "src/file-2.ts",
+      focusRequestId: 43,
+      onFocusConsumed: (key: string) => consumed.push(key),
+    };
+    render({ files: [], mode });
+    await layoutSettled();
+    expect(consumed).toEqual([]);
+
+    render({ files: LARGE_DIFF, mode });
+    await expect.poll(() => consumed).toEqual([diffFocusRequestKey("src/file-2.ts", 43)]);
+    await expect.poll(() => lineElement(lineText(2, 0))).toBeDefined();
+    await layoutSettled();
+    expect(Math.abs(offsetInViewport(byTestId("diff-file-2")))).toBeLessThan(2);
   });
 });

@@ -11,6 +11,7 @@ import {
   expectHostInHostPicker,
   hostConfirmation,
   openPairingLink,
+  PAIRING_LANDING_ROUTE,
   reopenPairingLinkWithSavedHosts,
   replaceHostIdentity,
   type LinkedHost,
@@ -34,7 +35,7 @@ test("a pairing link asks before saving a host and reconnects without asking aga
     await openPairingLink(page, link);
     await expectHostConfirmationFor(page, linkedHost);
     await cancelHostConfirmation(page);
-    await expectAppRoute(page, "/settings/general");
+    await expectAppRoute(page, PAIRING_LANDING_ROUTE);
     await expectHostInHostPicker(page, linkedHost.serverId, "not listed");
   });
 
@@ -82,7 +83,7 @@ test("a pairing link with a different key for a saved host warns before replacin
     await reopenPairingLinkWithSavedHosts(page, rotatedLink);
     await expectHostIdentityChangedWarning(page, warning);
     await cancelHostConfirmation(page);
-    await expectAppRoute(page, "/settings/general");
+    await expectAppRoute(page, PAIRING_LANDING_ROUTE);
   });
 
   await test.step("Replace host identity saves the new key", async () => {

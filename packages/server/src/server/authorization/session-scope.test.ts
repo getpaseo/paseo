@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { intersectSessionScopes, normalizeScopePath, SessionAuthorization } from "./index.js";
-import { AgentStorage } from "../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { runAccessAdmission } from "../plugins/access-policy.js";
 import {
   checkInboundScope,
@@ -210,6 +210,7 @@ function makeTestResolver(
     authorization,
     listProjects: async () => [],
     listWorkspaces: async () => [],
+    peekWorkspacesAtSync: () => [],
     getAgent: async () => undefined,
     getAgentSync: () => undefined,
     getAgentsByHandle: async () => [],
@@ -219,6 +220,79 @@ function makeTestResolver(
     ...overrides,
   });
 }
+
+describe("an unavailable ownership lookup", () => {
+  const root = path.resolve("/srv/owned");
+  const inside = path.join(root, "src");
+  const granted = { id: "ws-granted", projectId: "prj", cwd: root };
+
+  test.each([
+    { grant: "workspace", scope: { workspaceIds: ["ws-granted"] } },
+    { grant: "project", scope: { projectIds: ["prj"] } },
+  ])("denies every path that a $grant grant would otherwise cover", async ({ scope }) => {
+    async function answers(saved: readonly never[] | undefined) {
+      const resolver = makeTestResolver(new SessionAuthorization(["workspace.read"], scope), {
+        listProjects: async () => [{ id: "prj", path: root }],
+        listWorkspaces: async () => [granted],
+        peekWorkspacesAtSync: () => saved,
+      });
+      await resolver.refresh();
+      return {
+        rawPath: resolver.allowsRawPath(inside),
+        relative: resolver.allowsCwdAndOptionalRelative(root, "src"),
+        schedule: resolver.allowsScheduleTargetSync({ type: "new-agent", cwd: inside }),
+      };
+    }
+
+    expect(await answers([])).toEqual({ rawPath: true, relative: true, schedule: true });
+    expect(await answers(undefined)).toEqual({ rawPath: false, relative: false, schedule: false });
+  });
+
+  test("leaves a location without a known project out of a project grant", async () => {
+    const resolver = makeTestResolver(
+      new SessionAuthorization(["workspace.read"], { projectIds: ["prj"] }),
+      {
+        listProjects: async () => [{ id: "prj", path: root }],
+        peekWorkspacesAtSync: () => undefined,
+      },
+    );
+    await resolver.refresh();
+
+    expect(resolver.allowsLocationSync({ cwd: inside })).toBe(false);
+    expect(resolver.allowsLocationSync({ cwd: inside, projectId: "prj" })).toBe(true);
+  });
+});
+
+describe("ownership of a directory saved twice", () => {
+  const cwd = path.resolve("/srv/twice");
+  const createdAt = "2026-03-01T00:00:00.000Z";
+  const first = { id: "ws-a", projectId: "prj", cwd, createdAt };
+  const second = { id: "ws-b", projectId: "prj", cwd, createdAt };
+
+  test.each([
+    { listed: first, saved: second },
+    { listed: second, saved: first },
+  ])(
+    "gives equally old workspaces to the lower ID when $saved.id is only saved",
+    async ({ listed, saved }) => {
+      async function allows(workspaceId: string): Promise<boolean> {
+        const resolver = makeTestResolver(
+          new SessionAuthorization(["workspace.read"], { workspaceIds: [workspaceId] }),
+          { listWorkspaces: async () => [listed], peekWorkspacesAtSync: () => [saved] },
+        );
+        await resolver.refresh();
+        const result = await checkInboundScope(
+          { type: "checkout_status_request", requestId: "status", cwd },
+          resolver,
+        );
+        return result.allowed;
+      }
+
+      expect(await allows("ws-a")).toBe(true);
+      expect(await allows("ws-b")).toBe(false);
+    },
+  );
+});
 
 describe("filterOutboundScope worktree lists", () => {
   test("drops linked worktrees outside allowed pathPrefixes", async () => {
@@ -380,7 +454,6 @@ describe("filterOutboundScope worktree lists", () => {
       status: "idle",
       mode: "default",
       model: "default",
-      runtimeInfo: null,
       capabilities: {
         supportsStreaming: true,
         supportsSessionPersistence: true,

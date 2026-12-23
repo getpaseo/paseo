@@ -1,23 +1,38 @@
 import type { MobilePanelSelection } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import type { AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 
-export type WorkspaceSwitchWait =
-  | "cache"
-  | "connection"
-  | "workspace"
-  | "agent"
-  | "sync"
-  | "placement";
+export type WorkspaceSwitchView =
+  | "chat"
+  | "empty"
+  | "draft"
+  | "other"
+  | "error"
+  | "recovery"
+  | "host-wait";
 
-export type WorkspaceSwitchUsableView = "chat" | "empty" | "draft" | "other" | "error" | "recovery";
-
+/**
+ * What the destination's first committed branch is showing. The cover holds only for content this
+ * device can produce by itself; anything else lifts it, including a wait on the host, which shows
+ * its own header and loading state.
+ */
 export type FirstContent =
-  | { kind: "waiting"; reason: WorkspaceSwitchWait }
-  | { kind: "usable"; view: WorkspaceSwitchUsableView };
+  | { kind: "waiting"; reason: "local" }
+  | { kind: "fallthrough"; view: WorkspaceSwitchView };
+
+const LOCAL_LOADING: FirstContent = { kind: "waiting", reason: "local" };
+const HOST_LOADING: FirstContent = { kind: "fallthrough", view: "host-wait" };
+
+/** What a destination reports while loading: the cover holds for this device, never for the host. */
+export function loadingSwitchContent(source: "cache" | "host"): FirstContent {
+  return source === "cache" ? LOCAL_LOADING : HOST_LOADING;
+}
+
+/** What a destination reports when all it has to show is what went wrong. */
+export const SWITCH_ERROR_CONTENT: FirstContent = { kind: "fallthrough", view: "error" };
 
 export interface SwitchPresentation {
-  mask: boolean;
-  indicator: boolean;
+  covering: boolean;
 }
 
 export interface SwitchDestination {
@@ -27,12 +42,9 @@ export interface SwitchDestination {
   relinquish(): void;
 }
 
-export type WorkspaceSwitchStage = "closing" | "opening";
-
 export interface WorkspaceSwitchSnapshot {
   readonly id: number;
   readonly destination: ActiveWorkspaceSelection;
-  readonly stage: WorkspaceSwitchStage;
   readonly laidOut: boolean;
   readonly content: FirstContent;
 }
@@ -44,15 +56,18 @@ export interface WorkspaceSwitchCommand {
 export interface WorkspaceSwitchController {
   getSnapshot(): WorkspaceSwitchSnapshot | null;
   getPresentation(): SwitchPresentation;
-  isCovering(): boolean;
   getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null;
   subscribe(listener: () => void): () => void;
-  /** Notifies when active state flips between idle and active (covers both closing and opening). */
+  /**
+   * Whether work that can wait for a switch should still wait. Stays true after the cover lifts,
+   * until the revealed frame is on screen; an abandoned switch ends it at once.
+   */
+  isActive(): boolean;
+  /** Notifies when `isActive()` flips. */
   subscribeActivity(listener: () => void): () => void;
   cancel(): void;
   select(selection: MobilePanelSelection): void;
-  begin(next: ActiveWorkspaceSelection, close: () => number): number;
-  settle(selection: MobilePanelSelection): void;
+  begin(next: ActiveWorkspaceSelection, close: () => void): number;
   beforeExternalNavigation(): void;
   routeAction(noop: boolean): void;
 }
@@ -60,28 +75,27 @@ export interface WorkspaceSwitchController {
 interface ActiveSwitch {
   id: number;
   destination: ActiveWorkspaceSelection;
-  revision: number;
-  stage: WorkspaceSwitchStage;
   laidOut: boolean;
   content: FirstContent;
   release: (() => void) | null;
-  handle: SwitchDestination | null;
+  handle: SwitchDestination;
 }
 
-const IDLE_PRESENTATION: SwitchPresentation = { mask: false, indicator: false };
-const COVER_PRESENTATION: SwitchPresentation = { mask: true, indicator: true };
-const WAIT_PRESENTATION: SwitchPresentation = { mask: false, indicator: true };
+const IDLE_PRESENTATION: SwitchPresentation = { covering: false };
+const COVER_PRESENTATION: SwitchPresentation = { covering: true };
 
 export function createWorkspaceSwitch(deps: {
   present(state: SwitchPresentation): void;
   prepare(destination: ActiveWorkspaceSelection): () => void;
-  exists(destination: ActiveWorkspaceSelection): boolean;
   navigate(destination: ActiveWorkspaceSelection): void;
+  afterPaint: AfterPaintScheduler;
 }): WorkspaceSwitchController {
   let nextId = 0;
   let active: ActiveSwitch | null = null;
   let presentation: SwitchPresentation = IDLE_PRESENTATION;
   let navigatingSelf = false;
+  let activity = false;
+  let cancelPendingIdle: (() => void) | null = null;
   const listeners = new Set<() => void>();
   const activityListeners = new Set<() => void>();
 
@@ -91,20 +105,18 @@ export function createWorkspaceSwitch(deps: {
     }
   }
 
-  function emitActivity(): void {
+  function setActivity(next: boolean): void {
+    cancelPendingIdle?.();
+    cancelPendingIdle = null;
+    if (activity === next) return;
+    activity = next;
     for (const listener of activityListeners) {
       listener();
     }
   }
 
-  function desiredPresentation(): SwitchPresentation {
-    if (!active) return IDLE_PRESENTATION;
-    if (active.stage === "closing" || !active.laidOut) return COVER_PRESENTATION;
-    return WAIT_PRESENTATION;
-  }
-
   function applyPresentation(next: SwitchPresentation): void {
-    if (next.mask === presentation.mask && next.indicator === presentation.indicator) return;
+    if (next.covering === presentation.covering) return;
     presentation = next;
     deps.present(next);
   }
@@ -116,69 +128,69 @@ export function createWorkspaceSwitch(deps: {
     release();
   }
 
-  function clearActive(options?: { syncPresentation?: boolean; notifyActivity?: boolean }): void {
-    if (!active) return;
+  function endAttempt(): boolean {
+    if (!active) return false;
     const previous = active;
     active = null;
     releaseLease(previous);
-    if (options?.syncPresentation !== false) {
-      applyPresentation(IDLE_PRESENTATION);
-    }
-    // Only notify destination subscribers when an opening attempt ends. Beginning or cancelling
-    // during "closing" never exposes a destination handle, so outgoing screens skip rerendering.
-    if (previous.stage === "opening") {
-      emit();
-    }
-    if (options?.notifyActivity !== false) {
-      emitActivity();
-    }
+    return true;
   }
 
+  /** Drop the switch with no destination frame to wait for: uncover and go idle now. */
+  function abandon(): void {
+    const ended = endAttempt();
+    applyPresentation(IDLE_PRESENTATION);
+    if (ended) emit();
+    setActivity(false);
+  }
+
+  /** Uncover the destination now, and wake deferred work only once that frame is on screen. */
   function finishIfReady(attempt: ActiveSwitch): void {
-    if (active !== attempt || attempt.stage !== "opening") return;
-    if (!attempt.laidOut || attempt.content.kind !== "usable") return;
-    clearActive();
+    if (active !== attempt || !attempt.laidOut || attempt.content.kind !== "fallthrough") return;
+    endAttempt();
+    applyPresentation(IDLE_PRESENTATION);
+    // Scheduled before listeners run, so a switch begun by one of them cancels it.
+    cancelPendingIdle = deps.afterPaint.schedule(() => setActivity(false));
+    emit();
   }
 
-  function createScopedDestination(attempt: ActiveSwitch): SwitchDestination {
-    return {
-      id: attempt.id,
+  function createAttempt(
+    id: number,
+    destination: ActiveWorkspaceSelection,
+    release: () => void,
+  ): ActiveSwitch {
+    const handle: SwitchDestination = {
+      id,
       laidOut() {
-        if (active !== attempt || attempt.stage !== "opening") return;
-        if (attempt.laidOut) return;
-        attempt.laidOut = true;
-        releaseLease(attempt);
-        if (attempt.content.kind === "usable") {
-          clearActive();
-        } else {
-          applyPresentation(desiredPresentation());
-        }
+        if (!active || active.id !== id || active.laidOut) return;
+        active.laidOut = true;
+        releaseLease(active);
+        finishIfReady(active);
       },
       present(content: FirstContent) {
-        if (active !== attempt || attempt.stage !== "opening") return;
-        attempt.content = content;
-        finishIfReady(attempt);
+        if (!active || active.id !== id) return;
+        active.content = content;
+        finishIfReady(active);
       },
       relinquish() {
-        if (active !== attempt) return;
-        clearActive();
+        if (!active || active.id !== id) return;
+        abandon();
       },
+    };
+    return {
+      id,
+      destination,
+      laidOut: false,
+      content: LOCAL_LOADING,
+      release,
+      handle,
     };
   }
 
   function select(selection: MobilePanelSelection): void {
     if (!active) return;
-    if (active.stage === "closing") {
-      if (
-        selection.revision > active.revision ||
-        (selection.revision === active.revision && selection.target !== "agent")
-      ) {
-        clearActive();
-      }
-      return;
-    }
     if (selection.target !== "agent") {
-      clearActive();
+      abandon();
     }
   }
 
@@ -188,17 +200,15 @@ export function createWorkspaceSwitch(deps: {
       return {
         id: active.id,
         destination: active.destination,
-        stage: active.stage,
         laidOut: active.laidOut,
         content: active.content,
       };
     },
     getPresentation: () => presentation,
-    isCovering: () => active !== null && !active.laidOut,
+    isActive: () => activity,
     getOpeningDestination(serverId: string, workspaceId: string): SwitchDestination | null {
       if (
         !active ||
-        active.stage !== "opening" ||
         active.destination.serverId !== serverId ||
         active.destination.workspaceId !== workspaceId
       ) {
@@ -219,72 +229,42 @@ export function createWorkspaceSwitch(deps: {
       };
     },
     cancel() {
-      clearActive();
+      abandon();
     },
     select,
-    begin(next: ActiveWorkspaceSelection, close: () => number): number {
-      // Drop prior attempt without flashing the mask/indicator off before re-presenting.
-      const wasActive = active !== null;
-      clearActive({ syncPresentation: false, notifyActivity: false });
+    begin(next: ActiveWorkspaceSelection, close: () => void): number {
+      // Drop the prior attempt without uncovering, so the spinner delay is not restarted.
+      if (endAttempt()) emit();
       const id = ++nextId;
       applyPresentation(COVER_PRESENTATION);
       try {
-        const revision = close();
+        // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()
+        // runs showMobileAgent() (which becomes a no-op preserving the close flag and revision).
+        close();
         const release = deps.prepare(next);
-        active = {
-          id,
-          destination: next,
-          revision,
-          stage: "closing",
-          laidOut: false,
-          content: { kind: "waiting", reason: "workspace" },
-          release,
-          handle: null,
-        };
-      } catch (error) {
-        active = null;
-        applyPresentation(IDLE_PRESENTATION);
-        if (wasActive) {
-          emitActivity();
+        const attempt = createAttempt(id, next, release);
+        active = attempt;
+        emit();
+        setActivity(true);
+        navigatingSelf = true;
+        try {
+          deps.navigate(attempt.destination);
+        } finally {
+          navigatingSelf = false;
         }
+      } catch (error) {
+        abandon();
         throw error;
-      }
-      if (!wasActive) {
-        emitActivity();
       }
       return id;
     },
-    settle(selection: MobilePanelSelection): void {
-      select(selection);
-      if (!active || active.stage !== "closing") return;
-      if (selection.target !== "agent" || selection.revision !== active.revision) return;
-      const attempt = active;
-      if (!deps.exists(attempt.destination)) {
-        clearActive();
-        return;
-      }
-      attempt.stage = "opening";
-      attempt.handle = createScopedDestination(attempt);
-      emit();
-      navigatingSelf = true;
-      try {
-        deps.navigate(attempt.destination);
-      } catch (error) {
-        if (active === attempt) {
-          clearActive();
-        }
-        throw error;
-      } finally {
-        navigatingSelf = false;
-      }
-    },
     beforeExternalNavigation(): void {
       if (navigatingSelf || !active) return;
-      clearActive();
+      abandon();
     },
     routeAction(noop: boolean): void {
-      if (active?.stage === "opening" && noop) {
-        clearActive();
+      if (active && noop) {
+        abandon();
       }
     },
   };
@@ -296,7 +276,7 @@ export interface WorkspaceSwitchCommandDeps {
   getFocusedWorkspace(): ActiveWorkspaceSelection | null;
   getSettledPanel(): MobilePanelSelection;
   dismissKeyboard(): void;
-  closeWorkspaceSidebar(): number;
+  closeWorkspaceSidebar(): void;
   workspaceExists(destination: ActiveWorkspaceSelection): boolean;
   navigateToWorkspace(destination: ActiveWorkspaceSelection): void;
 }
@@ -328,7 +308,6 @@ export function createWorkspaceSwitchCommand(
           { serverId: destination.serverId, workspaceId: destination.workspaceId },
           deps.closeWorkspaceSidebar,
         );
-        controller.settle(deps.getSettledPanel());
         return;
       }
       deps.navigateToWorkspace({

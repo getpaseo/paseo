@@ -2292,9 +2292,11 @@ export const en = {
       setInfo:
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
       setInfoAccessControl:
-        "A password keeps access control on. Other remote devices disconnect immediately and need the password or an invite. This device stays connected.",
+        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      changeInfoAccessControl:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
       removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
@@ -2421,15 +2423,25 @@ export const en = {
     },
     inviteRequired: {
       title: "Invite required",
-      description: "{{hostName}} only accepts invited accounts. Ask an owner for an invite.",
+      description: "Only invited accounts can use {{hostName}}. Ask an owner for an invite.",
     },
     accessRevoked: {
       title: "Access revoked",
       description: "An owner removed your access to this host. Ask them for a new invite.",
     },
-    deviceNotRecognized: {
-      title: "Device not recognized",
-      description: "{{hostName}} does not recognize this device. Ask an owner for a new invite.",
+    deviceRevoked: {
+      title: "Device access revoked",
+      description:
+        "This device no longer has access to {{hostName}}. Ask an owner for a new invite.",
+    },
+    deviceNotVerified: {
+      title: "Device verification failed",
+      description:
+        "This device could not be verified by {{hostName}}. Ask an owner for a new invite.",
+    },
+    inviteUsed: {
+      title: "Invite already used",
+      description: "This invite was already used or cancelled. Ask an owner for a new one.",
     },
     inviteExpired: {
       title: "Invite expired",
@@ -2469,6 +2481,7 @@ export const en = {
     },
   },
   pairing: {
+    unknownHost: "this host",
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",
@@ -2484,6 +2497,12 @@ export const en = {
       relayLabel: "Relay",
       connect: "Connect",
       savedHostLabel: "Saved host",
+      replaceLogin: {
+        title: "Replace your login?",
+        description:
+          "This link has its own login for “{{label}}”. Using it replaces the login saved on this device, and you could lose access you have now.",
+        replace: "Replace login",
+      },
       keyChanged: {
         title: "Host identity changed",
         description:
@@ -4099,6 +4118,45 @@ export const en = {
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "Unable to update provider",
+      instance: {
+        saveField: "Save {{label}}",
+        clear: "Clear",
+        clearField: "Clear {{label}}",
+        secretSaved: "Saved",
+        notSet: "Not set",
+        settings: "Settings",
+        name: "Name",
+        description: "Description",
+        optional: "Optional",
+        namePlaceholder: "e.g. Work",
+        signInTitle: "Sign in from a terminal",
+        command: "command",
+        copySignInCommand: "Copy sign-in command",
+        duplicate: "Duplicate",
+        duplicateHint: "Another copy with its own settings and sign-in",
+        duplicateProvider: "Duplicate a provider",
+        base: "Provider",
+        separateFolder: "Separate folder",
+        separateFolderHint: "Its own sign-in and sessions, where the provider supports it",
+        create: "Create",
+        advanced: "Advanced",
+        advancedHint: "Read from config.json",
+        on: "On",
+        off: "Off",
+        launchCommand: "Launch command",
+        defaultValue: "Default",
+        environment: "Environment variables",
+        none: "None",
+        removeHint: "Deletes it with its folder and saved keys",
+        removeMessage:
+          "This deletes the provider, its separate folder and its saved keys. It cannot be undone.",
+        copyLabel: "Create a copy",
+        secretRequiredTitle: "{{field}} required",
+        secretRequiredDescription: "Enter the {{field}} in Settings below to finish setup.",
+        removeHintWithoutFolder: "Deletes it and its saved keys",
+        removeMessageWithoutFolder:
+          "This deletes the provider and its saved keys. It cannot be undone.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",

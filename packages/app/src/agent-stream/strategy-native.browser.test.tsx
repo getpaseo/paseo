@@ -1,6 +1,6 @@
-import React, { act, createRef, Profiler, type ReactNode } from "react";
+import React, { act, createRef, Profiler, useLayoutEffect, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
@@ -9,7 +9,9 @@ import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
+import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
@@ -22,6 +24,7 @@ const VIEWPORT_WIDTH = 390;
 const VIEWPORT_HEIGHT = 400;
 const FILL = { flex: 1 };
 const ROW_STYLE = { height: ROW_HEIGHT };
+const LIVE_FOOTER_STYLE = { height: 24 };
 
 const INTENT: ShellIntent = {
   chromeEnabled: true,
@@ -124,8 +127,16 @@ async function waitForCommitsToStop() {
   }
 }
 
+function effectiveOpacity(node: Element): number {
+  let opacity = 1;
+  for (let el: Element | null = node; el && el !== host; el = el.parentElement) {
+    opacity *= Number(getComputedStyle(el).opacity);
+  }
+  return opacity;
+}
+
 describe("computeEstimatedNativeListSize", () => {
-  it("subtracts headerHeight once when non-floating and insets.top when floating, using solver geometry", () => {
+  it("leaves out the docked composer, and the header only when it does not float over the list", () => {
     const viewport = {
       width: 390,
       height: 844,
@@ -138,21 +149,21 @@ describe("computeEstimatedNativeListSize", () => {
       fontScale: 1,
     };
 
+    // The resting dock in this web build: a 120dp input box above the 34dp safe area.
+    const dockHeight = 154;
     const nonFloating = solveShellLayout(viewport, { ...INTENT, floatingHeaderEligible: false });
     expect(nonFloating.center.chrome.floatingHeader).toBe(false);
     expect(computeEstimatedNativeListSize(nonFloating.center)).toEqual({
       width: nonFloating.center.width,
-      height:
-        nonFloating.center.height -
-        nonFloating.center.chrome.headerHeight -
-        nonFloating.center.insets.bottom,
+      height: nonFloating.center.height - nonFloating.center.chrome.headerHeight - dockHeight,
     });
 
     const floating = solveShellLayout(viewport, { ...INTENT, floatingHeaderEligible: true });
     expect(floating.center.chrome.floatingHeader).toBe(true);
     expect(computeEstimatedNativeListSize(floating.center)).toEqual({
       width: floating.center.width,
-      height: floating.center.height - floating.center.insets.top - floating.center.insets.bottom,
+      // The header lies over the list, so neither it nor the top inset shortens the list.
+      height: floating.center.height - dockHeight,
     });
 
     expect(
@@ -166,59 +177,77 @@ describe("computeEstimatedNativeListSize", () => {
 });
 
 describe("NativeStreamViewport", () => {
+  function renderMountedHistory(options: {
+    strategy: ReturnType<typeof createNativeStreamStrategy>;
+    agentId: string;
+    rows: StreamItem[];
+    onInitialHistoryVisibilityChange?: (visible: boolean) => void;
+    onNearBottomChange?: (nearBottom: boolean) => void;
+  }) {
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    return act(async () => {
+      root.render(
+        <Shell>
+          <Profiler id="timeline" onRender={countCommit}>
+            <View style={FILL}>
+              {options.strategy.render({
+                agentId: options.agentId,
+                ...mountedHistory(options.rows),
+                renderers: {
+                  renderHistoryVirtualizedRow: () => null,
+                  renderHistoryMountedRow: (item) => (
+                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                  ),
+                  renderLiveHeadRow: (item) => (
+                    <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
+                  ),
+                  renderLiveAuxiliary: () => null,
+                },
+                listEmptyComponent: null,
+                viewportRef,
+                routeBottomAnchorRequest: null,
+                isAuthoritativeHistoryReady: true,
+                isInitialHistoryLoading: false,
+                revealInitialHistory: true,
+                onInitialHistoryVisibilityChange: options.onInitialHistoryVisibilityChange,
+                onNearBottomChange: options.onNearBottomChange ?? (() => {}),
+                onNearHistoryStart: loadNoHistory,
+                isLoadingOlderHistory: false,
+                hasOlderHistory: false,
+                olderHistoryProgressKey: null,
+                scrollEnabled: true,
+                listStyle: FILL,
+                baseListContentContainerStyle: undefined,
+                forwardListContentContainerStyle: undefined,
+                contentMaxWidth: undefined,
+              })}
+            </View>
+          </Profiler>
+        </Shell>,
+      );
+    });
+  }
+
   it("mounts with a viewport-first drawDistance, expands after onReady, and reports visibility once", async () => {
     const strategy = createNativeStreamStrategy();
     const rows = makeRows(ROW_COUNT);
-    const viewportRef = createRef<StreamViewportHandle | null>();
     const visibilityEvents: boolean[] = [];
     const nearBottomEvents: boolean[] = [];
     let rowsAtFirstVisibility: number | null = null;
     let nearBottomCountAtFirstVisibility: number | null = null;
 
-    await act(async () => {
-      root.render(
-        <Shell>
-          <View style={FILL}>
-            {strategy.render({
-              agentId: "agent-1",
-              ...mountedHistory(rows),
-              renderers: {
-                renderHistoryVirtualizedRow: () => null,
-                renderHistoryMountedRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveHeadRow: (item) => (
-                  <View testID={`native-row-${item.id}`} style={ROW_STYLE} />
-                ),
-                renderLiveAuxiliary: () => null,
-              },
-              listEmptyComponent: null,
-              viewportRef,
-              routeBottomAnchorRequest: null,
-              isAuthoritativeHistoryReady: true,
-              isInitialHistoryLoading: false,
-              revealInitialHistory: true,
-              onInitialHistoryVisibilityChange: (visible) => {
-                visibilityEvents.push(visible);
-                if (visible && rowsAtFirstVisibility === null) {
-                  rowsAtFirstVisibility = countRenderedRows();
-                  nearBottomCountAtFirstVisibility = nearBottomEvents.length;
-                }
-              },
-              onNearBottomChange: (value) => nearBottomEvents.push(value),
-              onNearHistoryStart: async () => false,
-              isLoadingOlderHistory: false,
-              hasOlderHistory: false,
-              olderHistoryProgressKey: null,
-              scrollEnabled: true,
-              listStyle: FILL,
-              baseListContentContainerStyle: undefined,
-              forwardListContentContainerStyle: undefined,
-              contentMaxWidth: undefined,
-            })}
-          </View>
-        </Shell>,
-      );
+    await renderMountedHistory({
+      strategy,
+      agentId: "agent-1",
+      rows,
+      onInitialHistoryVisibilityChange: (visible) => {
+        visibilityEvents.push(visible);
+        if (visible && rowsAtFirstVisibility === null) {
+          rowsAtFirstVisibility = countRenderedRows();
+          nearBottomCountAtFirstVisibility = nearBottomEvents.length;
+        }
+      },
+      onNearBottomChange: (value) => nearBottomEvents.push(value),
     });
 
     // Wait for initial visibility transition, then confirm drawDistance expands past it.
@@ -231,6 +260,236 @@ describe("NativeStreamViewport", () => {
     await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
+  });
+
+  async function placeListWithHeldFrame() {
+    const afterPaint = createManualAfterPaintScheduler();
+    const strategy = createNativeStreamStrategy({ afterPaint });
+    const visibilityEvents: boolean[] = [];
+    const render = (agentId: string) =>
+      renderMountedHistory({
+        strategy,
+        agentId,
+        rows: makeRows(ROW_COUNT),
+        onInitialHistoryVisibilityChange: (visible) => visibilityEvents.push(visible),
+      });
+    await render("agent-1");
+    await expect.poll(() => visibilityEvents.at(-1)).toBe(true);
+    return { afterPaint, visibilityEvents, render };
+  }
+
+  it("reports the placed list at once and widens it only after that frame paints", async () => {
+    const { afterPaint } = await placeListWithHeldFrame();
+    const rowsAtPlacement = countRenderedRows();
+    expect(afterPaint.scheduledCount()).toBe(1);
+    await waitForCommitsToStop();
+    expect(countRenderedRows()).toBe(rowsAtPlacement);
+
+    act(() => afterPaint.run());
+
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+  });
+
+  it("keeps the pending commit when the tab retargets to another agent", async () => {
+    const { afterPaint, visibilityEvents, render } = await placeListWithHeldFrame();
+    const rowsAtPlacement = countRenderedRows();
+
+    visibilityEvents.length = 0;
+    await render("agent-2");
+    expect(visibilityEvents).toEqual([true]);
+    expect(afterPaint.scheduledCount()).toBe(1);
+    act(() => afterPaint.run());
+
+    await expect.poll(countRenderedRows).toBeGreaterThan(rowsAtPlacement + 4);
+  });
+
+  it("drops the pending commit when the list unmounts before the paint", async () => {
+    const { afterPaint } = await placeListWithHeldFrame();
+
+    act(() => root.render(null));
+
+    expect(afterPaint.scheduledCount()).toBe(0);
+  });
+
+  function renderShortHistoryViewport(options: {
+    strategy: ReturnType<typeof createNativeStreamStrategy>;
+    viewportRef: React.RefObject<StreamViewportHandle | null>;
+    agentId: string;
+    rows: StreamItem[];
+    isInitialHistoryLoading?: boolean;
+    revealInitialHistory: boolean;
+    suppressInitialHide: boolean;
+    probe?: ReactNode;
+    liveAuxiliary?: ReactNode;
+    bottomOverlayInset?: number;
+  }) {
+    return (
+      <Shell>
+        <View style={FILL}>
+          {options.strategy.render({
+            agentId: options.agentId,
+            ...mountedHistory(options.rows),
+            renderers: {
+              renderHistoryVirtualizedRow: () => null,
+              renderHistoryMountedRow: renderShortRow,
+              renderLiveHeadRow: renderShortRow,
+              renderLiveAuxiliary: () => options.liveAuxiliary ?? null,
+            },
+            bottomOverlayInset: options.bottomOverlayInset,
+            listEmptyComponent: null,
+            viewportRef: options.viewportRef,
+            routeBottomAnchorRequest: null,
+            isAuthoritativeHistoryReady: !options.isInitialHistoryLoading,
+            isInitialHistoryLoading: options.isInitialHistoryLoading,
+            revealInitialHistory: options.revealInitialHistory,
+            suppressInitialHide: options.suppressInitialHide,
+            onNearBottomChange: () => {},
+            onNearHistoryStart: loadNoHistory,
+            isLoadingOlderHistory: false,
+            hasOlderHistory: false,
+            olderHistoryProgressKey: null,
+            scrollEnabled: true,
+            listStyle: FILL,
+            baseListContentContainerStyle: undefined,
+            forwardListContentContainerStyle: undefined,
+            contentMaxWidth: undefined,
+          })}
+        </View>
+        {options.probe}
+      </Shell>
+    );
+  }
+
+  it.each([
+    { suppressInitialHide: false, opacityAtFirstRow: 0 },
+    { suppressInitialHide: true, opacityAtFirstRow: 1 },
+  ])(
+    "draws history at opacity $opacityAtFirstRow before the list is ready when suppressInitialHide is $suppressInitialHide",
+    async ({ suppressInitialHide, opacityAtFirstRow }) => {
+      const strategy = createNativeStreamStrategy();
+      const viewportRef = createRef<StreamViewportHandle | null>();
+      const firstRowOpacities: number[] = [];
+      // Read in the mutation that adds the first row, which is before the list can report ready.
+      const observer = new MutationObserver(() => {
+        const row = host.querySelector('[data-testid^="native-row-"]');
+        if (!row || firstRowOpacities.length > 0) return;
+        firstRowOpacities.push(effectiveOpacity(row));
+      });
+      observer.observe(host, { childList: true, subtree: true });
+
+      await act(async () => {
+        root.render(
+          renderShortHistoryViewport({
+            strategy,
+            viewportRef,
+            agentId: "agent-1",
+            rows: makeRows(ROW_COUNT),
+            revealInitialHistory: true,
+            suppressInitialHide,
+          }),
+        );
+      });
+
+      await expect.poll(() => firstRowOpacities).toEqual([opacityAtFirstRow]);
+      observer.disconnect();
+    },
+  );
+
+  it.each([
+    { turn: "idle", footerHeight: 0, liveAuxiliary: null },
+    {
+      turn: "running",
+      footerHeight: LIVE_FOOTER_STYLE.height,
+      liveAuxiliary: <View testID="live-footer" style={LIVE_FOOTER_STYLE} />,
+    },
+  ])(
+    "keeps the overlay clearance under the last content of an $turn chat",
+    async ({ footerHeight, liveAuxiliary }) => {
+      const OVERLAY_INSET = 32;
+      const strategy = createNativeStreamStrategy();
+      const viewportRef = createRef<StreamViewportHandle | null>();
+
+      await act(async () => {
+        root.render(
+          renderShortHistoryViewport({
+            strategy,
+            viewportRef,
+            agentId: "agent-1",
+            rows: makeRows(ROW_COUNT),
+            revealInitialHistory: true,
+            suppressInitialHide: true,
+            bottomOverlayInset: OVERLAY_INSET,
+            liveAuxiliary,
+          }),
+        );
+      });
+
+      const gapBelow = (testID: string) => {
+        const scroller = host.querySelector('[data-testid="agent-chat-scroll"]');
+        const element = host.querySelector(`[data-testid="${testID}"]`);
+        if (!scroller || !element) return null;
+        return scroller.getBoundingClientRect().bottom - element.getBoundingClientRect().bottom;
+      };
+      const lastRow = `native-row-msg-${ROW_COUNT - 1}`;
+      await expect.poll(() => gapBelow(lastRow)).toBe(OVERLAY_INSET + footerHeight);
+      if (footerHeight) await expect.poll(() => gapBelow("live-footer")).toBe(OVERLAY_INSET);
+    },
+  );
+
+  it("draws cold-fetched history at opacity 1 in the same commit revealInitialHistory turns true", async () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const layoutOpacities: number[] = [];
+
+    function LayoutOpacityProbe({ active }: { active: boolean }) {
+      useLayoutEffect(() => {
+        if (!active) return;
+        const el = host.querySelector('[data-testid="agent-chat-scroll"]');
+        if (el) layoutOpacities.push(effectiveOpacity(el));
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        renderShortHistoryViewport({
+          strategy,
+          viewportRef,
+          agentId: "agent-cold-reveal",
+          rows: [],
+          isInitialHistoryLoading: true,
+          revealInitialHistory: false,
+          suppressInitialHide: false,
+          probe: <LayoutOpacityProbe active={false} />,
+        }),
+      );
+    });
+
+    const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+    expect(scroller).not.toBeNull();
+    expect(effectiveOpacity(scroller!)).toBe(0);
+
+    await act(async () => {
+      root.render(
+        renderShortHistoryViewport({
+          strategy,
+          viewportRef,
+          agentId: "agent-cold-reveal",
+          rows: makeRows(ROW_COUNT),
+          isInitialHistoryLoading: false,
+          revealInitialHistory: true,
+          suppressInitialHide: true,
+          probe: <LayoutOpacityProbe active />,
+        }),
+      );
+    });
+
+    expect(layoutOpacities.length).toBeGreaterThan(0);
+    expect(layoutOpacities[0]).toBe(1);
+    await expect.poll(countRenderedRows).toBeGreaterThan(0);
+    const firstRow = host.querySelector('[data-testid^="native-row-"]');
+    expect(firstRow).not.toBeNull();
+    expect(effectiveOpacity(firstRow!)).toBe(1);
   });
 
   it("commits nothing while a reader scrolls between the thresholds", async () => {
@@ -324,5 +583,119 @@ describe("NativeStreamViewport", () => {
     // Returning to the end hides the button, so the viewport was reporting throughout.
     await scrollTo(end());
     expect(button()).toBeNull();
+  });
+
+  function observePinIdTransitions() {
+    const transitions: Array<{ from: string | null; to: string | null }> = [];
+    let sawInitialPin = false;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "childList") {
+          for (const node of record.addedNodes) {
+            if (
+              node instanceof Element &&
+              (node.id === "paseo-initial-end-pin" || node.querySelector("#paseo-initial-end-pin"))
+            ) {
+              sawInitialPin = true;
+            }
+          }
+          continue;
+        }
+        if (record.type !== "attributes" || record.attributeName !== "id") continue;
+        const target = record.target as Element;
+        if (record.oldValue === "paseo-initial-end-pin" || target.id === "paseo-initial-end-pin") {
+          sawInitialPin = true;
+        }
+        if (record.oldValue === "paseo-initial-end-pin" || target.id === "paseo-end-pin") {
+          transitions.push({ from: record.oldValue, to: target.getAttribute("id") });
+        }
+      }
+    });
+    observer.observe(host, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["id"],
+      attributeOldValue: true,
+    });
+    return {
+      transitions,
+      sawInitialPin: () => sawInitialPin,
+      disconnect: () => observer.disconnect(),
+    };
+  }
+
+  it("renders paseo-initial-end-pin before placement on Android and swaps to paseo-end-pin once ready", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "android";
+    const strategy = createNativeStreamStrategy();
+    const pinObserver = observePinIdTransitions();
+
+    try {
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-pin-android",
+        rows: makeRows(ROW_COUNT),
+      });
+
+      await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(pinObserver.transitions).toEqual([
+        { from: "paseo-initial-end-pin", to: "paseo-end-pin" },
+      ]);
+      expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    } finally {
+      pinObserver.disconnect();
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+
+  it("skips paseo-initial-end-pin before placement on iOS and attaches paseo-end-pin once ready", async () => {
+    const originalOS = Platform.OS;
+    (Platform as { OS: string }).OS = "ios";
+    const strategy = createNativeStreamStrategy();
+    const pinObserver = observePinIdTransitions();
+
+    try {
+      await renderMountedHistory({
+        strategy,
+        agentId: "agent-pin-ios",
+        rows: makeRows(ROW_COUNT),
+      });
+
+      await expect.poll(() => host.querySelector("#paseo-end-pin")).not.toBeNull();
+      expect(pinObserver.sawInitialPin()).toBe(false);
+    } finally {
+      pinObserver.disconnect();
+      (Platform as { OS: string }).OS = originalOS;
+    }
+  });
+});
+
+describe("EndPinnedScrollView", () => {
+  it("transitions nativeID from paseo-initial-end-pin to paseo-end-pin and omits it when unpinned", async () => {
+    const renderView = (endPinMode: EndPinMode) =>
+      act(() => {
+        root.render(
+          <EndPinnedScrollView endPinMode={endPinMode}>
+            <View testID="child" />
+          </EndPinnedScrollView>,
+        );
+      });
+
+    renderView("initial");
+    const initialAnchor = host.querySelector("#paseo-initial-end-pin");
+    expect(initialAnchor).not.toBeNull();
+    expect(host.querySelector("#paseo-end-pin")).toBeNull();
+
+    renderView("following");
+    const endAnchor = host.querySelector("#paseo-end-pin");
+    expect(endAnchor).not.toBeNull();
+    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    // Same slot-0 node is updated in place rather than torn down.
+    expect(endAnchor).toBe(initialAnchor);
+
+    renderView("off");
+    expect(host.querySelector("#paseo-initial-end-pin")).toBeNull();
+    expect(host.querySelector("#paseo-end-pin")).toBeNull();
   });
 });

@@ -5,15 +5,20 @@
  *
  * Every step drives the built CLI against a real isolated daemon. The owner works through the
  * daemon's local socket (`--home`); a teammate works from their own home over TCP (`--host`),
- * pairs with a single-use invite and then reconnects with the Ed25519 key the CLI keeps in
- * `$PASEO_HOME/client-keypair.json`. The offline half runs with the daemon stopped, so the
- * commands edit `paseo.db` directly and the next daemon start must see the result.
+ * pairs with a single-use invite and then reconnects with the Ed25519 key the CLI keeps for that
+ * host. The offline half runs with the daemon stopped, so the commands edit `paseo.db` directly and
+ * the next daemon start must see the result.
  */
 
 import assert from "node:assert";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  createMemoryDeviceKeyStore,
+  generateDeviceKeypair,
+  serializeDeviceKeypairJson,
+} from "@getpaseo/client";
 import { createFileDeviceKeyStore, createLeanHostClient } from "@getpaseo/client/node/lean";
 import { connectToDaemon } from "../src/utils/client.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
@@ -61,6 +66,7 @@ interface RevokeView {
 }
 
 const teammateHome = await mkdtemp(join(tmpdir(), "paseo-access-teammate-"));
+const caseyHome = await mkdtemp(join(tmpdir(), "paseo-access-casey-"));
 const offlineDirs = await createTempDirs();
 const offlineHome = offlineDirs.paseoHome;
 const daemon = await startTestDaemon();
@@ -106,10 +112,6 @@ try {
 
     const paired = await remote(teammateHome, `${tcp}?invite=${invite.token}`, "ls", "--json");
     assert.strictEqual(paired.exitCode, 0, paired.stderr);
-    if (process.platform !== "win32") {
-      const keypairMode = (await stat(join(teammateHome, "client-keypair.json"))).mode & 0o777;
-      assert.strictEqual(keypairMode, 0o600);
-    }
 
     const status = parseJson<PolicyView>(
       await remote(teammateHome, tcp, "access", "status", "--json"),
@@ -235,6 +237,26 @@ try {
   }
 
   {
+    console.log("Test 7b: a revoked device is told to pair again");
+    const casey = parseJson<InviteView>(
+      await owner("invite", "--account", "Casey", "--role", "collaborator", "--json"),
+    );
+    const paired = await remote(caseyHome, `${tcp}?invite=${casey.token}`, "ls", "--json");
+    assert.strictEqual(paired.exitCode, 0, paired.stderr);
+    const device = parseJson<ListView>(await owner("ls", "--json")).accounts.find(
+      (account) => account.label === "Casey",
+    )?.devices[0];
+    assert.ok(device, "Casey enrolled one device");
+    assert.strictEqual(
+      parseJson<RevokeView>(await owner("revoke", device.id, "--json")).revoked,
+      true,
+    );
+    const reconnect = await remote(caseyHome, tcp, "ls", "--json");
+    assert.strictEqual(parseError(reconnect).code, "PAIRING_REQUIRED");
+    console.log("✓ revoked device\n");
+  }
+
+  {
     console.log("Test 8: disable reopens direct connections and leaves the relay invite-only");
     const disabled = parseJson<PolicyView>(await owner("disable", "--json"));
     assert.strictEqual(disabled.mode, "open");
@@ -322,7 +344,10 @@ try {
       );
       assert.strictEqual(queryPasswordRun.exitCode, 0, queryPasswordRun.stderr);
 
-      await assert.rejects(stat(join(passwordCliHome, "client-keypair.json")));
+      const keyFiles = (await readdir(passwordCliHome)).filter((name) =>
+        name.startsWith("client-keypair"),
+      );
+      assert.deepStrictEqual(keyFiles, []);
       const devicesAfterPasswordCli = parseJson<ListView>(
         await owner("ls", "--json"),
       ).accounts.find((account) => account.id === "owner")?.devices;
@@ -376,10 +401,99 @@ try {
     }
     console.log("✓ password-only remote CLI stays stateless while invite pairing enrolls\n");
   }
+
+  const serverId = (await readFile(join(daemon.paseoHome, "server-id"), "utf8")).trim();
+  const hostKey = (home: string) =>
+    createFileDeviceKeyStore({ paseoHome: home }).perDaemon.getKeypair(serverId);
+  const signedInAccount = async (home: string) =>
+    parseJson<PolicyView>(await remote(home, tcp, "access", "status", "--json")).account;
+  assert.strictEqual(parseJson<PolicyView>(await owner("enable", "--json")).mode, "protected");
+
+  {
+    console.log("Test 11: one home redeems a second account on a host it already uses");
+    const home = await mkdtemp(join(tmpdir(), "paseo-access-two-accounts-"));
+    const redeem = async (...target: string[]) => {
+      const { token } = parseJson<InviteView>(await owner("invite", ...target, "--json"));
+      const redeemed = await remote(home, `${tcp}?invite=${token}`, "ls", "--json");
+      assert.strictEqual(redeemed.exitCode, 0, redeemed.stderr);
+    };
+    try {
+      await redeem("--add-device", "owner");
+      assert.strictEqual((await signedInAccount(home)).id, "owner");
+      const ownerKey = await hostKey(home);
+
+      await redeem("--account", "demo", "--role", "collaborator");
+      assert.strictEqual((await signedInAccount(home)).label, "demo");
+      assert.ok(ownerKey, "the owner login was saved for this host");
+      assert.notStrictEqual((await hostKey(home))?.publicKeyB64, ownerKey.publicKeyB64);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+    console.log("✓ second account on the same host\n");
+  }
+
+  {
+    console.log("Test 12: a home with only the shared key file keeps signing in");
+    const home = await mkdtemp(join(tmpdir(), "paseo-access-upgrade-"));
+    const sharedKey = generateDeviceKeypair();
+    const sharedKeyFile = join(home, "client-keypair.json");
+    const sharedKeyContents = serializeDeviceKeypairJson(sharedKey);
+    try {
+      // Enroll the key the way an older CLI did, then leave only its one key file behind.
+      const { token } = parseJson<InviteView>(
+        await owner("invite", "--add-device", "owner", "--json"),
+      );
+      const olderCli = createLeanHostClient(`${tcp}?invite=${token}`, {
+        clientId: "access-test-older-cli",
+        clientType: "cli",
+        deviceKeyStore: createMemoryDeviceKeyStore(sharedKey),
+        connectTimeoutMs: 10_000,
+        reconnect: { enabled: false },
+      });
+      await olderCli.connect();
+      await olderCli.close();
+      await writeFile(sharedKeyFile, sharedKeyContents, { mode: 0o600 });
+
+      assert.strictEqual((await signedInAccount(home)).id, "owner");
+      assert.strictEqual((await hostKey(home))?.publicKeyB64, sharedKey.publicKeyB64);
+      assert.strictEqual(await readFile(sharedKeyFile, "utf8"), sharedKeyContents);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+    console.log("✓ upgrade keeps the shared key for rollback\n");
+  }
+  // Windows and root ignore a read-only directory.
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    console.log("Test 13: an invite is left unused when its key cannot be saved");
+    const home = await mkdtemp(join(tmpdir(), "paseo-access-readonly-"));
+    const keyDirectory = join(home, "client-keypair.json.hosts");
+    const newToken = async (...target: string[]) =>
+      parseJson<InviteView>(await owner("invite", ...target, "--json")).token;
+    const redeem = (token: string) => remote(home, `${tcp}?invite=${token}`, "ls", "--json");
+    try {
+      const first = await redeem(await newToken("--add-device", "owner"));
+      assert.strictEqual(first.exitCode, 0, first.stderr);
+      const token = await newToken("--account", "readonly", "--role", "collaborator");
+
+      await chmod(keyDirectory, 0o500);
+      assert.match(parseError(await redeem(token)).message, /Cannot save a device key/);
+      assert.strictEqual((await signedInAccount(home)).id, "owner");
+
+      await chmod(keyDirectory, 0o700);
+      const retried = await redeem(token);
+      assert.strictEqual(retried.exitCode, 0, retried.stderr);
+      assert.strictEqual((await signedInAccount(home)).label, "readonly");
+    } finally {
+      await chmod(keyDirectory, 0o700);
+      await rm(home, { recursive: true, force: true });
+    }
+    console.log("✓ unwritable key directory keeps the invite\n");
+  }
 } finally {
   await restartedDaemon?.stop();
   await daemon.stop();
   await rm(teammateHome, { recursive: true, force: true });
+  await rm(caseyHome, { recursive: true, force: true });
   await rm(offlineHome, { recursive: true, force: true });
   await rm(offlineDirs.workDir, { recursive: true, force: true });
 }

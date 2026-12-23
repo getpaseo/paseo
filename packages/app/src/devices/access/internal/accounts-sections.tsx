@@ -34,6 +34,7 @@ import {
   type DeviceView,
   type InvitationView,
   type InviteExpiry,
+  type YourAccountView,
 } from "./model";
 import type { AccessActions } from "./use-access-actions";
 
@@ -91,7 +92,7 @@ export function YourAccountSection({
   onEditProfile,
 }: {
   serverId: string;
-  account: AccountView;
+  account: YourAccountView;
   nowMs: number;
   actions: AccountsSectionActions;
   onEditProfile: () => void;
@@ -108,6 +109,7 @@ export function YourAccountSection({
           defaultExpanded
           onEditProfile={onEditProfile}
         />
+        {invitationRows(account.pendingInvitations, actions)}
       </SettingsCard>
     </SettingsSection>
   );
@@ -144,13 +146,7 @@ export function SharedAccessSection({
             onAddDevice={onAddDeviceForAccount}
           />
         ))}
-        {invitations.map((invitation) => (
-          <InvitationRow
-            key={invitation.id}
-            invitation={invitation}
-            onRevoke={actions.revokeInvitation}
-          />
-        ))}
+        {invitationRows(invitations, actions)}
       </SettingsCard>
     </SettingsSection>
   );
@@ -348,6 +344,17 @@ function AccountActionsRow({
       </TrailingGroup>
     </SettingsRow>
   );
+}
+
+/** A list rather than a component, so the card around it divides each row from the next. */
+function invitationRows(invitations: readonly InvitationView[], actions: AccountsSectionActions) {
+  return invitations.map((invitation) => (
+    <InvitationRow
+      key={invitation.id}
+      invitation={invitation}
+      onRevoke={actions.revokeInvitation}
+    />
+  ));
 }
 
 /** A pending invite offers Revoke only: the link is shown once, when it is created. */

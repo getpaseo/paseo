@@ -1,4 +1,5 @@
-import { router, usePathname } from "expo-router";
+import { CompactSidebarTopChrome } from "./desktop/compact-sidebar-top-chrome";
+import { router } from "expo-router";
 import { SidebarViewSlot, useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
@@ -18,7 +19,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { BackHandler, Platform, ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
@@ -93,7 +94,8 @@ import {
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
-import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
+import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
@@ -101,8 +103,8 @@ import {
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
 } from "@/utils/host-routes";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
+import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
@@ -150,20 +152,54 @@ interface SidebarLabels {
   closeSidebar: string;
 }
 
+export function useCompactSidebarBackHandler(input: {
+  enabled: boolean;
+  closeSidebar: () => void;
+  backPressSource?: BackPressSource;
+}): void {
+  const { enabled, closeSidebar, backPressSource = systemBackPress } = input;
+  const isCompactSidebarOpen = usePanelStore(
+    (state) => enabled && selectPresentedMobilePanel(state) === "agent-list",
+  );
+  useEffect(() => {
+    if (!isCompactSidebarOpen) {
+      return;
+    }
+    return backPressSource.subscribe(() => {
+      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
+        // Consume Back throughout the entire close slide (before and after laidOut()) so it
+        // neither strips the switch cover off already-navigated destination UI nor pops the stack.
+        return true;
+      }
+      closeSidebar();
+      return true;
+    });
+  }, [backPressSource, closeSidebar, isCompactSidebarOpen]);
+}
+
 export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boolean }) {
   const { t } = useTranslation();
   const isCompactLayout = useIsCompactFormFactor();
   const leading = useLeadingRegionLayout();
   const viewport = useViewportSnapshot();
-  const pathname = usePathname();
-  const activeWorkspace = useActiveWorkspaceSelection();
-  const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
-  const sidebarOriginWorkspace = activeWorkspace ?? settingsSidebarWorkspace;
+  const getRouteLocation = useGetCurrentRouteLocation();
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
 
   const openProjectPicker = useOpenAddProject();
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
+
+  const readSidebarSettingsOrigin = useCallback(() => {
+    const location = getRouteLocation();
+    const settingsSidebarWorkspace = getSettingsSidebarWorkspace({
+      isSettingsRoute: location.isSettingsRoute,
+      isCompact: isCompactLayout,
+    });
+    return {
+      pathname: location.pathname,
+      workspace: location.activeWorkspace ?? settingsSidebarWorkspace,
+    };
+  }, [getRouteLocation, isCompactLayout]);
 
   // Workspace destinations close the overlay; Settings retains it for the return journey.
   const handleOpenProject = useCallback(() => {
@@ -171,34 +207,37 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   }, [openProjectPicker]);
 
   const handleSettings = useCallback(() => {
+    const { pathname, workspace } = readSidebarSettingsOrigin();
     openSettingsFromSidebar({
-      workspace: sidebarOriginWorkspace,
+      workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
     });
-  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
+  }, [isCompactLayout, readSidebarSettingsOrigin]);
 
   const handleAddHost = useAddHost();
 
   const handleManageHosts = useCallback(() => {
+    const { pathname, workspace } = readSidebarSettingsOrigin();
     openSettingsFromSidebar({
-      workspace: sidebarOriginWorkspace,
+      workspace,
       isCompact: isCompactLayout,
       currentPathname: pathname,
       route: buildSettingsSectionRoute("hosts"),
     });
-  }, [isCompactLayout, pathname, sidebarOriginWorkspace]);
+  }, [isCompactLayout, readSidebarSettingsOrigin]);
 
   const handleOpenHostSettings = useCallback(
     (serverId: string) => {
+      const { pathname, workspace } = readSidebarSettingsOrigin();
       openSettingsFromSidebar({
-        workspace: sidebarOriginWorkspace,
+        workspace,
         isCompact: isCompactLayout,
         currentPathname: pathname,
         route: buildSettingsHostSectionRoute(serverId, "daemon"),
       });
     },
-    [isCompactLayout, pathname, sidebarOriginWorkspace],
+    [isCompactLayout, readSidebarSettingsOrigin],
   );
 
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
@@ -230,20 +269,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
-  const isCompactSidebarOpen = usePanelStore(
-    (state) => isCompactLayout && isOverlay && selectPresentedMobilePanel(state) === "agent-list",
-  );
-  useEffect(() => {
-    if (Platform.OS !== "android" || !isCompactSidebarOpen) {
-      return;
-    }
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) return false;
-      closeSidebar();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [closeSidebar, isCompactSidebarOpen]);
+  useCompactSidebarBackHandler({
+    enabled: isCompactLayout && isOverlay,
+    closeSidebar,
+  });
   const hasDivision = isDocked && !leading.resizable;
   // The built-in list draws no scrollbar. A plugin's view may, along the edge the handle sits on.
   const showsDefaultView = useIsDefaultSidebarViewShown();
@@ -511,7 +540,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   newWorkspaceLabel: string;
 }) {
   if (isCompact) {
-    return <WindowChromeSafeArea placement="below" />;
+    return <CompactSidebarTopChrome />;
   }
   return (
     <DesktopSidebarTopChrome

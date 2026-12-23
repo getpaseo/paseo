@@ -117,6 +117,7 @@ function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel 
     access: snapshot(),
     clients: { status: "ready", sessions: [] },
     deviceKey: { status: "ready", publicKeyB64: "key-mac" },
+    currentCredentialId: undefined,
     nowMs: NOW,
     ...overrides,
   });
@@ -151,6 +152,7 @@ describe("screen mode", () => {
         access: null,
         clients: { status: "loading" },
         deviceKey: { status: "loading" },
+        currentCredentialId: null,
         nowMs: NOW,
       }),
     ).toBeNull();
@@ -160,6 +162,8 @@ describe("screen mode", () => {
     const model = build({
       serverPermissions: COLLABORATOR_PERMISSIONS,
       access: snapshot({
+        // The host sends invitations only to a caller that can manage access.
+        invitations: undefined,
         currentAccount: {
           id: "alex",
           service: false,
@@ -180,6 +184,7 @@ describe("screen mode", () => {
       yourAccount: expect.objectContaining({
         id: "alex",
         devices: [expect.objectContaining({ credentialId: "mac" })],
+        pendingInvitations: [],
       }),
     });
   });
@@ -216,7 +221,21 @@ describe("screen mode", () => {
       }),
     });
     expect(model.sharedAccounts.map((entry) => entry.id)).toEqual(["sam"]);
-    expect(model.pendingInvitations.map((entry) => entry.id)).toEqual(["inv-1"]);
+    expect(model.sharedInvitations.map((entry) => entry.id)).toEqual(["inv-1"]);
+  });
+
+  it("shows your account in an open host while an invite to it is pending", () => {
+    const model = openModel({
+      access: snapshot({
+        policy: { mode: "open", relayRequiresAuth: false },
+        accounts: [account("owner", [], { permissions: OWNER_PERMISSIONS })],
+        invitations: [
+          invitation("mine", { targetKind: "existing_account", targetAccountId: "owner" }),
+        ],
+      }),
+    });
+    expect(model.yourAccount?.pendingInvitations.map((entry) => entry.id)).toEqual(["mine"]);
+    expect(model.sharedInvitations).toEqual([]);
   });
 });
 
@@ -349,7 +368,7 @@ describe("what the caller may change", () => {
       canRevokeAccount: false,
       devices: [{ isThisDevice: false, canRevoke: false }],
     });
-    expect(model.pendingInvitations[0].canRevoke).toBe(false);
+    expect(model.sharedInvitations[0].canRevoke).toBe(false);
   });
 
   it("offers Add device only for an account whose permissions the caller holds", () => {
@@ -385,6 +404,42 @@ describe("what the caller may change", () => {
       expect(device.canRevoke).toBe(false);
     },
   );
+});
+
+describe("this device", () => {
+  const accounts = [
+    account("owner", [credential("mac", "owner"), credential("phone", "owner")], {
+      permissions: OWNER_PERMISSIONS,
+    }),
+  ];
+
+  function thisDevices(overrides: Partial<DevicesScreenInput>) {
+    return protectedModel({ access: snapshot({ accounts }), ...overrides })
+      .yourAccount.devices.filter((device) => device.isThisDevice)
+      .map((device) => device.credentialId);
+  }
+
+  it("is the credential the host admitted this connection with, whatever key is saved", () => {
+    expect(thisDevices({ currentCredentialId: "phone" })).toEqual(["phone"]);
+    expect(thisDevices({ currentCredentialId: "phone", deviceKey: { status: "loading" } })).toEqual(
+      ["phone"],
+    );
+  });
+
+  it("is found by the saved key when the host does not name the credential", () => {
+    expect(thisDevices({ currentCredentialId: undefined })).toEqual(["mac"]);
+  });
+
+  it("is none of them when the host admitted this connection without a credential", () => {
+    const overrides = { currentCredentialId: null };
+
+    expect(thisDevices(overrides)).toEqual([]);
+    const { devices } = protectedModel({
+      access: snapshot({ accounts }),
+      ...overrides,
+    }).yourAccount;
+    expect(devices.map((device) => device.canRevoke)).toEqual([true, true]);
+  });
 });
 
 describe("device presence", () => {
@@ -449,6 +504,27 @@ describe("live sessions on an open host", () => {
 });
 
 describe("pending invitations", () => {
+  it("lists invites to your account under it, and everyone else's under shared access", () => {
+    const model = protectedModel({
+      access: snapshot({
+        accounts: [
+          account("owner", [], { permissions: OWNER_PERMISSIONS }),
+          account("sam", [credential("sam-phone", "sam")]),
+        ],
+        invitations: [
+          invitation("newcomer", { targetLabel: "Jordan" }),
+          invitation("mine", { targetKind: "existing_account", targetAccountId: "owner" }),
+          invitation("sams", { targetKind: "existing_account", targetAccountId: "sam" }),
+        ],
+      }),
+    });
+    expect(model.yourAccount.pendingInvitations.map((entry) => entry.id)).toEqual(["mine"]);
+    expect(model.sharedInvitations.map((entry) => [entry.id, entry.label])).toEqual([
+      ["newcomer", "Jordan"],
+      ["sams", "sam"],
+    ]);
+  });
+
   it("names an invite to your own account by that account and its role", () => {
     const model = protectedModel({
       access: snapshot({
@@ -458,7 +534,11 @@ describe("pending invitations", () => {
         ],
       }),
     });
-    expect(model.pendingInvitations[0]).toMatchObject({ label: "Mo", role: "owner" });
+    expect(model.yourAccount.pendingInvitations[0]).toMatchObject({
+      label: "Mo",
+      role: "owner",
+      canRevoke: true,
+    });
   });
 
   it("takes an invite's role from the permissions it grants, and its label from the invite", () => {
@@ -471,7 +551,7 @@ describe("pending invitations", () => {
         ],
       }),
     });
-    expect(model.pendingInvitations.map((entry) => [entry.label, entry.role])).toEqual([
+    expect(model.sharedInvitations.map((entry) => [entry.label, entry.role])).toEqual([
       ["Jordan", "collaborator"],
       ["Riley", "owner"],
       [null, "collaborator"],
@@ -488,7 +568,7 @@ describe("pending invitations", () => {
         ],
       }),
     });
-    expect(model.pendingInvitations.map((entry) => entry.id)).toEqual(["soon", "later"]);
+    expect(model.sharedInvitations.map((entry) => entry.id)).toEqual(["soon", "later"]);
   });
 });
 

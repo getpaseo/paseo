@@ -4,6 +4,20 @@ import { expect } from "vitest";
 
 export type DriverNode = TreeNode;
 
+export type ClipboardImageResult =
+  | { hasImage: true; mimeType: string; width: number; height: number; data: string }
+  | { hasImage: false; error?: string };
+
+export type SetClipboardImageInput =
+  | { base64: string; path?: never }
+  | { path: string; base64?: never };
+
+/** `text` is the companion filename a file manager such as Finder puts beside the paths. */
+export interface SetClipboardFilesInput {
+  paths: string[];
+  text?: string;
+}
+
 export interface ElementCapture {
   /** The PNG as the renderer returned it. */
   bytes: Buffer;
@@ -13,6 +27,85 @@ export interface ElementCapture {
   height: number;
   channels: number;
 }
+
+export interface PixelBounds {
+  width: number;
+  height: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
+
+/** Reads the RGB triple at normalized `(x, y)` coordinates in `[0, 1]` of an element capture. */
+export function pixelAtNormalized(
+  img: ElementCapture,
+  x: number,
+  y: number,
+): [number, number, number] {
+  const column = Math.floor(x * (img.width - 1));
+  const row = Math.floor(y * (img.height - 1));
+  const offset = (row * img.width + column) * img.channels;
+  return [img.data[offset]!, img.data[offset + 1]!, img.data[offset + 2]!];
+}
+
+/** Captures an element by `testID` (waiting for layout) and exposes normalized pixel sampling. */
+export async function captureNode(driver: GpuiDriver, testID: string) {
+  const node = await driver.nodeWithId(testID, true);
+  const capture = await driver.captureElement(node.tag);
+  return {
+    node,
+    ...capture,
+    pixelAt: (x: number, y: number) => pixelAtNormalized(capture, x, y),
+  };
+}
+
+/** Walks an RGB capture once and reports how many pixels match and their inclusive bounding box. */
+export function scanPixels(
+  img: ElementCapture,
+  pred: PixelPredicate,
+): { count: number; bounds: PixelBounds | null } {
+  let count = 0;
+  let minX = img.width;
+  let minY = img.height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < img.height; y++) {
+    for (let x = 0; x < img.width; x++) {
+      const i = (y * img.width + x) * img.channels;
+      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) continue;
+      count++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+  }
+  const bounds =
+    count === 0
+      ? null
+      : { width: maxX - minX + 1, height: maxY - minY + 1, minX, minY, maxX, maxY };
+  return { count, bounds };
+}
+
+/** An entry that can be chosen. */
+export interface GpuiMenuItem {
+  type: "item";
+  id: string;
+  label: string;
+  enabled: boolean;
+}
+
+export type GpuiMenuEntry =
+  | GpuiMenuItem
+  | { type: "submenu"; id: string; label: string; enabled: boolean; items: GpuiMenuEntry[] }
+  | { type: "separator" }
+  | { type: "role"; role: string };
+
+/** The context menu as displayed. */
+export type GpuiMenu = { open: false } | { open: true; items: GpuiMenuEntry[] };
 
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
@@ -24,15 +117,32 @@ export interface GpuiDriver {
    * it can capture, so the request is retried (10 s) until it succeeds.
    */
   captureElement(tag: number): Promise<ElementCapture>;
+  /** Screenshots the entire active window (including modal overlays) and decodes it. */
+  captureWindow(): Promise<ElementCapture>;
   click(tag: number): Promise<void>;
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
   typeText(tag: number, text: string): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
+  /** The clipboard's text, or `null` when it holds none. */
+  clipboardText(): Promise<string | null>;
+  clipboardImage(): Promise<ClipboardImageResult>;
+  setClipboardImage(input: SetClipboardImageInput): Promise<void>;
+  setClipboardFiles(input: SetClipboardFilesInput): Promise<void>;
+  openWorkspace(workspaceRow: DriverNode): Promise<void>;
   openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode>;
+  /** The visible composer's input, once draft hydration has stopped replacing it. */
+  waitForComposer(): Promise<DriverNode>;
   openCommandCenter(): Promise<void>;
   closeCommandCenter(): Promise<void>;
+  menu(): Promise<GpuiMenu>;
+  /** Right-clicks `point` and returns what can be chosen from the menu that opens. */
+  openContextMenu(
+    point: { x: number; y: number },
+    modifiers?: { shift?: boolean },
+  ): Promise<GpuiMenuItem[]>;
+  chooseMenuItem(id: string): Promise<void>;
   close(): void;
 }
 
@@ -105,35 +215,71 @@ export async function connectGpuiDriver(options: {
     await expect.poll(() => getText(tag)).toBe(text);
   }
 
-  async function openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode> {
+  async function clipboardText(): Promise<string | null> {
+    return (await request<{ text: string | null }>("clipboardText")).text;
+  }
+
+  function clipboardImage(): Promise<ClipboardImageResult> {
+    return request<ClipboardImageResult>("clipboardImage");
+  }
+
+  async function writeClipboard(method: string, params: Record<string, unknown>): Promise<void> {
+    const result = await request<{ set: boolean; error?: string }>(method, params);
+    if (!result.set) {
+      throw new Error(result.error ?? `${method} failed`);
+    }
+  }
+
+  async function setClipboardImage(input: SetClipboardImageInput): Promise<void> {
+    const params = input.base64 !== undefined ? { base64: input.base64 } : { path: input.path };
+    await writeClipboard("setClipboardImage", params);
+  }
+
+  function setClipboardFiles({ paths, text }: SetClipboardFilesInput): Promise<void> {
+    return writeClipboard("setClipboardFiles", { paths, text });
+  }
+
+  async function openWorkspace(workspaceRow: DriverNode): Promise<void> {
     await click(workspaceRow.tag);
     await expect
       .poll(async () => (await nodes()).some((node) => node.testID === "workspace-header-title"), {
         timeout: 15_000,
       })
       .toBe(true);
-    await expect
-      .poll(async () => (await nodes()).some((node) => node.component === "TextInput"), {
-        timeout: 15_000,
-      })
-      .toBe(true);
+  }
+
+  async function openWorkspaceAndWaitForComposer(workspaceRow: DriverNode): Promise<DriverNode> {
+    await openWorkspace(workspaceRow);
+    return waitForComposer();
+  }
+
+  async function visibleComposerInput(): Promise<DriverNode | undefined> {
+    const [composer] = await query("testID", "message-input-root");
+    const root = composer && (await nodes()).find((node) => node.tag === composer.tag);
+    return root && flatten(root).find((node) => node.component === "TextInput");
+  }
+
+  async function waitForComposer(): Promise<DriverNode> {
     // Wait for async draft hydration (which resets an empty native TextInput once after mount).
-    let settledTag: number | undefined;
+    let settled: DriverNode | undefined;
     await expect
       .poll(
         async () => {
-          const current = (await nodes()).find((node) => node.component === "TextInput")?.tag;
-          const stable = current !== undefined && current === settledTag;
-          settledTag = current;
+          const current = await visibleComposerInput();
+          const stable = current !== undefined && current.tag === settled?.tag;
+          settled = current;
           return stable;
         },
         { timeout: 15_000, interval: 500 },
       )
       .toBe(true);
-    return (await nodes()).find((node) => node.component === "TextInput")!;
+    return settled!;
   }
 
-  async function captureElement(tag: number): Promise<ElementCapture> {
+  async function capture(
+    params: Record<string, unknown>,
+    failureMessage: string,
+  ): Promise<ElementCapture> {
     // The renderer rejects a capture until it has drawn a frame, so the request is retried. The poll
     // value is the rejection, so a timeout reports the driver's last reason.
     let png: string | undefined;
@@ -141,13 +287,13 @@ export async function connectGpuiDriver(options: {
       .poll(
         async () => {
           try {
-            png = (await request<{ png: string }>("screenshot", { tag })).png;
+            png = (await request<{ png: string }>("screenshot", params)).png;
             return undefined;
           } catch (error) {
             return String(error);
           }
         },
-        { timeout: 10_000, interval: 100, message: `screenshot of tag ${tag} failed` },
+        { timeout: 10_000, interval: 100, message: failureMessage },
       )
       .toBeUndefined();
     const bytes = Buffer.from(png as string, "base64");
@@ -156,6 +302,14 @@ export async function connectGpuiDriver(options: {
       .raw()
       .toBuffer({ resolveWithObject: true });
     return { bytes, data, width: info.width, height: info.height, channels: info.channels };
+  }
+
+  function captureElement(tag: number): Promise<ElementCapture> {
+    return capture({ tag }, `screenshot of tag ${tag} failed`);
+  }
+
+  function captureWindow(): Promise<ElementCapture> {
+    return capture({}, "window screenshot failed");
   }
 
   async function commandCenterOpen(): Promise<boolean> {
@@ -176,21 +330,56 @@ export async function connectGpuiDriver(options: {
     await client.waitForIdle({ timeout: 5_000 }).catch(() => undefined);
   }
 
+  function menu(): Promise<GpuiMenu> {
+    return request<GpuiMenu>("gpuiMenuState");
+  }
+
+  async function openContextMenu(
+    point: { x: number; y: number },
+    modifiers?: { shift?: boolean },
+  ): Promise<GpuiMenuItem[]> {
+    await request("mouseDown", { ...point, button: "right", modifiers });
+    await request("mouseUp", { ...point, button: "right", modifiers });
+    let entries: GpuiMenuEntry[] = [];
+    await expect
+      .poll(async () => {
+        const state = await menu();
+        if (state.open) entries = state.items;
+        return state.open;
+      })
+      .toBe(true);
+    return entries.filter((entry): entry is GpuiMenuItem => entry.type === "item");
+  }
+
+  async function chooseMenuItem(id: string): Promise<void> {
+    await request("selectGpuiMenuItem", { id });
+  }
+
   return {
     request,
     nodes,
     query,
     nodeWithId,
     captureElement,
+    captureWindow,
     click,
     hover,
     pressKey,
     typeText,
     getText,
     replaceText,
+    clipboardText,
+    clipboardImage,
+    setClipboardImage,
+    setClipboardFiles,
+    openWorkspace,
     openWorkspaceAndWaitForComposer,
+    waitForComposer,
     openCommandCenter,
     closeCommandCenter,
+    menu,
+    openContextMenu,
+    chooseMenuItem,
     close: () => client.disconnect(),
   };
 }

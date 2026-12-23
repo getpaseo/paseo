@@ -14,7 +14,9 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { readAcpProviderInstallGuide } from "@/hooks/use-acp-provider-catalog";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -24,11 +26,22 @@ import {
   readShownInstallation,
   type DetailPresence,
 } from "./detail-sections";
+import { AdvancedSection } from "./advanced-section";
 import { DiagnosticSheet } from "./diagnostic-sheet";
-import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
+import { readBaseProviderId, readRemovalCopy } from "./instance";
+import { InstanceIdentity } from "./instance-identity";
+import { readMissingSecret } from "./instance-settings";
+import { InstanceSheet } from "./instance-sheet";
+import {
+  useProviderConfigActions,
+  useProviderSettingsWriter,
+  type ProviderEntry,
+} from "./provider-config";
 import { ProviderModels } from "./provider-models";
 import { ProviderNotice } from "./provider-notice";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
+import { ProviderSettingsForm } from "./provider-settings-form";
+import { SignInCommand } from "./sign-in-command";
 
 export interface ProviderDetailState {
   provider: string;
@@ -81,20 +94,28 @@ export function useProviderDetail({
 }
 
 /**
- * Everything about one provider, top to bottom: what is wrong, whether it runs, its installation,
- * its linked account, its models, then the rare actions. The page and the sheet frame the same body.
+ * Everything about one provider, top to bottom: what is wrong, an instance's name, whether it runs,
+ * its installation, its settings and sign-in, its models, then the rare actions. The page and the
+ * sheet frame the same body.
  *
  * Refresh sits with the model list, which is what it is most often pressed for. A provider that
  * lists no models of its own keeps it under Troubleshooting.
  */
-export function ProviderDetail({
-  serverId,
-  detail,
-}: {
+export function ProviderDetail(props: ProviderDetailProps) {
+  // Keyed so that nothing typed for one account, a secret above all, reaches another.
+  return <AccountDetail key={`${props.serverId}:${props.detail.provider}`} {...props} />;
+}
+
+interface ProviderDetailProps {
   serverId: string;
   detail: ProviderDetailState;
-}) {
+  /** Opens another provider's detail in the same frame, as after duplicating this one. */
+  onOpenProvider: (providerId: string) => void;
+}
+
+function AccountDetail({ serverId, detail, onOpenProvider }: ProviderDetailProps) {
   const { provider, presence, label } = detail;
+  const instances = useHostFeature(serverId, "providerInstances");
   const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
   const refreshInstallation = installation.refresh;
@@ -105,10 +126,13 @@ export function ProviderDetail({
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
 
   const entry = presence.entry;
+  // Named only where the form below can set it.
+  const missingSecret = instances ? readMissingSecret(entry.instanceSettings) : null;
   const shownInstallation = readShownInstallation({
     entry,
     installation: installation.state,
     installGuide: readAcpProviderInstallGuide(provider),
+    secretMissing: missingSecret !== null,
   });
   const sections = readDetailSections(entry, shownInstallation);
   const listsModels = sections.models === "all";
@@ -121,13 +145,24 @@ export function ProviderDetail({
 
   return (
     <View testID="provider-detail">
-      {sections.error !== null ? <ProviderErrorAlert label={label} error={sections.error} /> : null}
+      {sections.error !== null ? (
+        <ProviderErrorAlert label={label} error={sections.error} missingSecret={missingSecret} />
+      ) : null}
+      {instances && entry.extends ? <InstanceIdentity serverId={serverId} entry={entry} /> : null}
       <EnabledCard serverId={serverId} entry={entry} />
       <ProviderInstallationSection
         state={shownInstallation}
         updates={installation.updates}
         action={installation.action}
       />
+      {instances && entry.instanceSettings ? (
+        <InstanceSettings
+          serverId={serverId}
+          provider={entry.provider}
+          settings={entry.instanceSettings}
+        />
+      ) : null}
+      {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
       <ProviderAuthentication serverId={serverId} entry={entry} />
       {sections.models ? (
         <ProviderModels
@@ -136,6 +171,12 @@ export function ProviderDetail({
           refresh={listsModels ? providerRefresh : null}
         />
       ) : null}
+      {instances ? (
+        <>
+          <DuplicateCard serverId={serverId} entry={entry} onCreated={onOpenProvider} />
+          <AdvancedSection serverId={serverId} provider={entry.provider} />
+        </>
+      ) : null}
       <Troubleshooting
         serverId={serverId}
         entry={entry}
@@ -143,7 +184,12 @@ export function ProviderDetail({
       />
       {/* Config no longer owns a provider whose removal has succeeded. */}
       {detail.removing || detail.canRemove(entry) ? (
-        <DangerZone removing={detail.removing} onRemove={detail.remove} />
+        <DangerZone
+          serverId={serverId}
+          entry={entry}
+          removing={detail.removing}
+          onRemove={detail.remove}
+        />
       ) : null}
     </View>
   );
@@ -160,14 +206,32 @@ function AbsentProvider({ presence }: { presence: Exclude<DetailPresence, { kind
   return <ProviderNotice message={message} testID={`provider-detail-${presence.kind}`} />;
 }
 
-function ProviderErrorAlert({ label, error }: { label: string; error: string }) {
+function ProviderErrorAlert({
+  label,
+  error,
+  missingSecret,
+}: {
+  label: string;
+  error: string;
+  /** Stands in for the host's message: an unset required secret is setup left to do. */
+  missingSecret: string | null;
+}) {
   const { t } = useTranslation();
+  const setup = missingSecret === null ? null : { field: missingSecret };
   return (
     <View style={settingsStyles.section}>
       <Alert
-        variant="error"
-        title={t("settings.providers.detail.unavailableTitle", { name: label })}
-        description={error || t("settings.providers.diagnostic.unknownError")}
+        variant={setup ? "warning" : "error"}
+        title={
+          setup
+            ? t("settings.providers.instance.secretRequiredTitle", setup)
+            : t("settings.providers.detail.unavailableTitle", { name: label })
+        }
+        description={
+          setup
+            ? t("settings.providers.instance.secretRequiredDescription", setup)
+            : error || t("settings.providers.diagnostic.unknownError")
+        }
         testID="provider-error"
       />
     </View>
@@ -191,6 +255,68 @@ function EnabledCard({ serverId, entry }: { serverId: string; entry: ProviderEnt
           disabled={togglingProviderId === entry.provider}
         />
       </SettingsCard>
+    </View>
+  );
+}
+
+function InstanceSettings({
+  serverId,
+  provider,
+  settings,
+}: {
+  serverId: string;
+  provider: string;
+  settings: NonNullable<ProviderEntry["instanceSettings"]>;
+}) {
+  const writer = useProviderSettingsWriter(serverId, provider);
+  const { config } = useDaemonConfig(serverId);
+  // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
+  if (!config) return null;
+  return <ProviderSettingsForm settings={settings} writer={writer} />;
+}
+
+function DuplicateCard({
+  serverId,
+  entry,
+  onCreated,
+}: {
+  serverId: string;
+  entry: ProviderEntry;
+  onCreated: (providerId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { config } = useDaemonConfig(serverId);
+  const [open, setOpen] = useState(false);
+  const openSheet = useCallback(() => setOpen(true), []);
+  const closeSheet = useCallback(() => setOpen(false), []);
+  const handleCreated = useCallback(
+    (providerId: string) => {
+      setOpen(false);
+      onCreated(providerId);
+    },
+    [onCreated],
+  );
+  const baseId = config ? readBaseProviderId(entry, config.providers) : null;
+  if (baseId === null) return null;
+  return (
+    <View style={settingsStyles.section}>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.providers.instance.copyLabel")}
+          hint={t("settings.providers.instance.duplicateHint")}
+        >
+          <Button variant="outline" onPress={openSheet} testID="provider-duplicate">
+            {t("settings.providers.instance.duplicate")}
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
+      <InstanceSheet
+        serverId={serverId}
+        visible={open}
+        initialBaseId={baseId}
+        onClose={closeSheet}
+        onCreated={handleCreated}
+      />
     </View>
   );
 }
@@ -252,15 +378,24 @@ function ProviderStatusRow({ refresh }: { refresh: ProviderRefresh }) {
   );
 }
 
-function DangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
+function DangerZone({
+  serverId,
+  entry,
+  removing,
+  onRemove,
+}: {
+  serverId: string;
+  entry: ProviderEntry;
+  removing: boolean;
+  onRemove: () => void;
+}) {
   const { t } = useTranslation();
+  const { config } = useDaemonConfig(serverId);
+  const { hint } = readRemovalCopy(entry, config?.providers?.[entry.provider]);
   return (
     <SettingsSection title={t("settings.providers.detail.dangerZone")}>
       <SettingsCard>
-        <SettingsRow
-          label={t("settings.providers.actions.remove")}
-          hint={t("settings.providers.detail.removeHint")}
-        >
+        <SettingsRow label={t("settings.providers.actions.remove")} hint={t(hint)}>
           <Button variant="outline" onPress={onRemove} loading={removing} testID="provider-remove">
             {removing
               ? t("settings.providers.actions.removing")

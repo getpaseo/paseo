@@ -2,7 +2,7 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { expectComposerVisible } from "./composer";
-import { openAgentRoute, seedMockAgentWorkspace } from "./mock-agent";
+import { openAgentChat, seedMockAgentWorkspace } from "./mock-agent";
 import { installUsageReportsFixture, type UsageListResponse } from "./usage-reports";
 import { claudeAndCodexReports } from "./usage-sidebar-item";
 
@@ -21,7 +21,7 @@ export function seedAgentWithContextWindow(): Promise<MockAgentSession> {
 }
 
 export async function openAgent(page: Page, session: MockAgentSession): Promise<void> {
-  await openAgentRoute(page, session);
+  await openAgentChat(page, session);
   await expectComposerVisible(page);
 }
 

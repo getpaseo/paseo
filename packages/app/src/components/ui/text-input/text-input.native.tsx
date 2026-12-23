@@ -2,6 +2,7 @@ import React, {
   forwardRef,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useReducer,
   useState,
@@ -34,6 +35,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const {
       initialValue = "",
       onChangeText,
+      onSelectionChange,
       onPasteImages,
       onPasteError,
       variant = isInsideBottomSheet ? "bottom-sheet" : "default",
@@ -61,6 +63,15 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // again after every edit so `defaultValue` carries the current text and the input is
     // re-measured. Only this leaf renders; the composer stays isolated from typing.
     const [, bumpTextRevision] = useReducer((revision: number) => revision + 1, 0);
+
+    // A caller can replace this whole editor while the native input still has events queued.
+    const isMountedRef = useRef(true);
+    useLayoutEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+      };
+    }, []);
 
     const assignInputRef = useCallback((input: NativeInput | null) => {
       inputRef.current = input;
@@ -138,6 +149,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
 
     const handleChangeText = useCallback(
       (nextText: string) => {
+        if (!isMountedRef.current) return;
         textRef.current = nextText;
         // Soft and hardware keyboards type without touching the app's root view.
         reportNativeUserActivity();
@@ -145,6 +157,12 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         bumpTextRevision();
       },
       [onChangeText],
+    );
+    const handleSelectionChange = useCallback(
+      (event: Parameters<NonNullable<typeof onSelectionChange>>[0]) => {
+        if (isMountedRef.current) onSelectionChange?.(event);
+      },
+      [onSelectionChange],
     );
     const handlePaste = useCallback(
       (error: string | null | undefined, files: PastedFile[]) => {
@@ -168,6 +186,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           ref={assignInputRef as React.Ref<PasteTextInputInstance>}
           defaultValue={textRef.current}
           onChangeText={handleChangeText}
+          onSelectionChange={handleSelectionChange}
           onPaste={handlePaste}
         />
       );
@@ -181,6 +200,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           ref={assignInputRef as unknown as React.Ref<never>}
           defaultValue={textRef.current}
           onChangeText={handleChangeText}
+          onSelectionChange={handleSelectionChange}
         />
       );
     }
@@ -192,6 +212,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         ref={assignInputRef as React.Ref<TextInput>}
         defaultValue={textRef.current}
         onChangeText={handleChangeText}
+        onSelectionChange={handleSelectionChange}
       />
     );
   },

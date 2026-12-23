@@ -1,26 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { createWorkspaceSwitch } from "@/mobile-panels/workspace-switch";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { scheduleExplorerIdleMount } from "./idle-mount";
 
 function createSchedulerFixture(options?: { startActive?: boolean }) {
   let nextId = 0;
-  let revision = 0;
   let mounted = 0;
   let requestCount = 0;
   const pending = new Map<number, () => void>();
+  const afterPaint = createManualAfterPaintScheduler();
   const controller = createWorkspaceSwitch({
     present() {},
     prepare: () => () => {},
-    exists: () => true,
     navigate() {},
+    afterPaint,
   });
 
   if (options?.startActive) {
-    controller.begin({ serverId: "srv", workspaceId: "ws-b" }, () => ++revision);
+    controller.begin({ serverId: "srv", workspaceId: "ws-b" }, () => {});
   }
 
   const cancel = scheduleExplorerIdleMount({
-    isSwitchActive: () => controller.getSnapshot() !== null,
+    isSwitchActive: controller.isActive,
     subscribeSwitch: controller.subscribeActivity,
     requestIdle(callback) {
       requestCount += 1;
@@ -37,6 +38,7 @@ function createSchedulerFixture(options?: { startActive?: boolean }) {
   });
 
   return {
+    afterPaint,
     controller,
     cancel,
     get mounted() {
@@ -48,8 +50,7 @@ function createSchedulerFixture(options?: { startActive?: boolean }) {
     get pendingCount() {
       return pending.size;
     },
-    begin: () => controller.begin({ serverId: "srv", workspaceId: "ws-b" }, () => ++revision),
-    settle: () => controller.settle({ target: "agent", revision }),
+    begin: () => controller.begin({ serverId: "srv", workspaceId: "ws-b" }, () => {}),
     flushOne() {
       const entry = pending.entries().next();
       if (entry.done) return false;
@@ -78,20 +79,18 @@ describe("scheduleExplorerIdleMount", () => {
     expect(f.requestCount).toBe(0);
     expect(f.mounted).toBe(0);
 
-    f.settle();
-    expect(f.requestCount).toBe(0);
-
     const destination = f.controller.getOpeningDestination("srv", "ws-b")!;
     destination.laidOut();
-    destination.present({ kind: "usable", view: "chat" });
-    expect(f.controller.getSnapshot()).toBeNull();
+    destination.present({ kind: "fallthrough", view: "chat" });
+    expect(f.requestCount).toBe(0);
+    f.afterPaint.run();
     expect(f.requestCount).toBe(1);
     expect(f.flushOne()).toBe(true);
     expect(f.mounted).toBe(1);
     f.cancel();
   });
 
-  it("reschedules once a switch cancels during the closing stage", () => {
+  it("reschedules once a switch cancels while opening", () => {
     const f = createSchedulerFixture({ startActive: true });
 
     expect(f.requestCount).toBe(0);
