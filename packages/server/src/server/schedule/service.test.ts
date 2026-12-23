@@ -3032,6 +3032,22 @@ describe("ScheduleService", () => {
       agentId: "00000000-0000-0000-0000-000000000099",
       output: "manual:manual fire",
     });
+
+    // The run asked for by hand leaves the limited one for its slot.
+    now = new Date("2026-01-01T00:00:01.000Z");
+    await service.tick();
+    expect(await service.inspect(created.id)).toMatchObject({
+      status: "active",
+      nextRunAt: "2026-01-01T09:30:00.000Z",
+    });
+    now = new Date("2026-01-01T09:30:00.000Z");
+    await service.tick();
+    const finished = await service.inspect(created.id);
+    expect(finished.status).toBe("completed");
+    expect(finished.runs.map((run) => run.scheduledFor)).toEqual([
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T09:30:00.000Z",
+    ]);
   });
 
   test("update mutates cadence, prompt, name, and target fields in place", async () => {

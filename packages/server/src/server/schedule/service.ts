@@ -173,8 +173,8 @@ function normalizeMaxRuns(value: number | null | undefined): number | null {
   return value;
 }
 
-function countCompletedRuns(schedule: StoredSchedule): number {
-  return schedule.runs.filter((run) => run.status !== "running").length;
+function countCompletedScheduledRuns(schedule: StoredSchedule): number {
+  return schedule.runs.filter((run) => run.status !== "running" && !run.manual).length;
 }
 
 function shouldArchiveScheduleRunWorkspace(input: {
@@ -191,7 +191,7 @@ function shouldCompleteSchedule(schedule: StoredSchedule, now: Date): boolean {
   if (schedule.maxRuns == null) {
     return false;
   }
-  return countCompletedRuns(schedule) >= schedule.maxRuns;
+  return countCompletedScheduledRuns(schedule) >= schedule.maxRuns;
 }
 
 function requireSchedule(schedule: StoredSchedule | null, id: string): StoredSchedule {
@@ -871,6 +871,7 @@ export class ScheduleService {
           agentId: null,
           output: null,
           error: null,
+          manual: true,
         };
         scheduleWithRun = await this.appendRunningRun(schedule.id, runningRun);
       } else {
@@ -927,7 +928,7 @@ export class ScheduleService {
 
       const scheduledFor = schedule.nextRunAt;
       const isFinalRun =
-        schedule.maxRuns !== null && countCompletedRuns(schedule) + 1 >= schedule.maxRuns;
+        schedule.maxRuns !== null && countCompletedScheduledRuns(schedule) + 1 >= schedule.maxRuns;
       const nextRunAt = isFinalRun
         ? null
         : advanceNextRunAtPast(

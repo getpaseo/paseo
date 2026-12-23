@@ -53,6 +53,8 @@ export const ScheduleRunSchema = z.object({
   workspaceId: z.string().nullable().optional(),
   output: z.string().nullable(),
   error: z.string().nullable(),
+  /** Started by hand, outside the cadence, so it does not count toward `maxRuns`. */
+  manual: z.boolean().optional(),
 });
 export type ScheduleRun = z.infer<typeof ScheduleRunSchema>;
 
