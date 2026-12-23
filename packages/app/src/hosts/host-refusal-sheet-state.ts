@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
-import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  isHostRuntimeConnected,
+  type HostRuntimeSnapshot,
+} from "@/runtime/host-runtime";
 import {
   createInitialState,
   useHostRefusalSheetStore,
@@ -56,7 +60,7 @@ export function toRefusalSnapshotSummary(
     rejection: snapshot?.helloRejection ?? null,
     episode: snapshot?.helloRejectionEpisode ?? 0,
     connectionEpoch: snapshot?.connectionEpoch,
-    isOnline: snapshot?.connectionStatus === "online",
+    isOnline: isHostRuntimeConnected(snapshot ?? null),
   };
 }
 

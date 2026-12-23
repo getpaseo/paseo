@@ -74,6 +74,14 @@ export async function connectToConfirmedHost(page: Page): Promise<void> {
   await expect(hostConfirmation(page)).toHaveCount(0);
 }
 
+/** Answers "Connect to this host?", which a link asks before the app connects through it. */
+export async function connectFromHostQuestion(page: Page): Promise<void> {
+  await expect(
+    hostConfirmation(page).getByText("Connect to this host?", { exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await connectToConfirmedHost(page);
+}
+
 /** Checks the host picker on the settings page the app is already showing. */
 export async function expectHostInHostPicker(
   page: Page,

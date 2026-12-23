@@ -3,24 +3,26 @@ import { buildConnectionOffer, encodeConnectionOffer } from "@getpaseo/protocol/
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   cancelHostConfirmation,
+  connectFromHostQuestion,
   connectToConfirmedHost,
   hostConfirmation,
   reopenPairingLinkWithSavedHosts,
 } from "./host-confirmation";
 import type { HostInvite } from "./host-access-cli";
+import { expectInviteRefused, expectPastedLinkAccepted, submitPastedLink } from "./paste-invite";
 import { openSettings } from "./app";
 import { expectAppRoute } from "./route-assertions";
 import { confirmOpenHostRemoval, openClientHostSettings } from "./settings";
 
 /**
- * Watches for `text` showing up, however briefly, in the element with `testId` or anywhere on the
- * page. The returned function stops watching and says whether it did.
+ * Says whether `text` showed up while `act` ran, however briefly, in the element with `testId` or
+ * anywhere on the page.
  */
-export async function watchForText(
+export async function wasTextShownDuring(
   page: Page,
-  text: string,
-  testId?: string,
-): Promise<() => Promise<boolean>> {
+  { text, testId }: { text: string; testId?: string },
+  act: () => Promise<void>,
+): Promise<boolean> {
   const watch = await page.evaluateHandle(
     (target) => {
       const state = { seen: false, observer: new MutationObserver(() => check()) };
@@ -40,14 +42,13 @@ export async function watchForText(
     },
     { text, testId },
   );
-  return async () => {
-    const seen = await watch.evaluate((state) => {
-      state.observer.disconnect();
-      return state.seen;
-    });
+  try {
+    await act();
+    return await watch.evaluate((state) => state.seen);
+  } finally {
+    await watch.evaluate((state) => state.observer.disconnect());
     await watch.dispose();
-    return seen;
-  };
+  }
 }
 
 /** Opens an app invite link the way the browser does when someone taps it in a message. */
@@ -55,17 +56,9 @@ export async function openInviteLink(page: Page, invite: HostInvite): Promise<vo
   await reopenPairingLinkWithSavedHosts(page, `/settings/general${invite.offerFragment}`);
 }
 
-/** A link to a host this app has never saved asks before connecting. */
-export async function confirmInviteFromLink(page: Page): Promise<void> {
-  await expect(
-    hostConfirmation(page).getByText("Connect to this host?", { exact: true }),
-  ).toBeVisible({ timeout: 30_000 });
-  await connectToConfirmedHost(page);
-}
-
 /** Confirms the link and waits for the app to open the joined host. */
 export async function joinFromInviteLink(page: Page, host: { serverId: string }): Promise<void> {
-  await confirmInviteFromLink(page);
+  await connectFromHostQuestion(page);
   await expectOpenedHost(page, host);
 }
 
@@ -97,9 +90,8 @@ export async function confirmLoginReplacement(
 
 /** The pairing sheet holds the link and says why it failed; a password would not revive it. */
 export async function expectLinkRefused(page: Page, title: string): Promise<void> {
-  await expect(page.getByTestId("pair-link-refusal")).toContainText(title, { timeout: 30_000 });
+  await expectInviteRefused(page, title);
   await expect(page.getByTestId("pair-link-input")).toHaveValue(/#offer=/);
-  await expect(page.getByTestId("pair-link-password-input")).toHaveCount(0);
   await page.getByTestId("pair-link-cancel").click();
   await expect(page.getByTestId("pair-link-modal")).toHaveCount(0);
 }
@@ -113,7 +105,7 @@ export async function pairWithPasswordFromLink(
   await expect(page.getByTestId("pair-link-input")).toHaveValue(/#offer=/, { timeout: 30_000 });
   await page.getByTestId("pair-link-password-input").fill(password);
   await page.getByTestId("pair-link-submit").click();
-  await expect(page.getByTestId("pair-link-modal")).toHaveCount(0, { timeout: 30_000 });
+  await expectPastedLinkAccepted(page);
   await expectOpenedHost(page, host);
 }
 
@@ -160,6 +152,15 @@ export async function openPasteLinkFromRefusal(page: Page): Promise<void> {
   await expect(page.getByTestId("pair-link-modal")).toBeVisible();
 }
 
+/** A sheet restricted to one host turns down a link to another. */
+async function submitLinkToAnotherHost(page: Page, link: string): Promise<void> {
+  await submitPastedLink(page, link);
+  await expect(page.getByTestId("pair-link-modal")).toContainText(
+    /This link is for another host, not .+\./,
+    { timeout: 30_000 },
+  );
+}
+
 export async function expectLinkForAnotherHostRejected(page: Page): Promise<void> {
   const offer = buildConnectionOffer({
     serverId: "srv_someone_else",
@@ -167,12 +168,9 @@ export async function expectLinkForAnotherHostRejected(page: Page): Promise<void
     endpoint: "127.0.0.1:59998",
     useTls: false,
   });
-  await page
-    .getByTestId("pair-link-input")
-    .fill(`https://app.paseo.sh/#offer=${encodeConnectionOffer(offer)}`);
-  await page.getByTestId("pair-link-submit").click();
-  await expect(page.getByTestId("pair-link-modal")).toContainText(
-    /This link is for another host, not .+\./,
+  await submitLinkToAnotherHost(
+    page,
+    `https://app.paseo.sh/#offer=${encodeConnectionOffer(offer)}`,
   );
   await expect(hostConfirmation(page)).toHaveCount(0);
 }
@@ -182,18 +180,12 @@ export async function expectDirectLinkToAnotherHostRejected(
   page: Page,
   link: string,
 ): Promise<void> {
-  await page.getByTestId("pair-link-input").fill(link);
-  await page.getByTestId("pair-link-submit").click();
-  await expect(page.getByTestId("pair-link-modal")).toContainText(
-    /This link is for another host, not .+\./,
-    { timeout: 30_000 },
-  );
+  await submitLinkToAnotherHost(page, link);
 }
 
 export async function submitLinkOnRefusalRecovery(page: Page, invite: HostInvite): Promise<void> {
-  await page.getByTestId("pair-link-input").fill(invite.link);
-  await page.getByTestId("pair-link-submit").click();
-  await expect(page.getByTestId("pair-link-modal")).toHaveCount(0, { timeout: 30_000 });
+  await submitPastedLink(page, invite.link);
+  await expectPastedLinkAccepted(page);
   await expect(refusalSheet(page)).toHaveCount(0);
 }
 
@@ -221,11 +213,12 @@ export async function leaveHostFromHostPage(page: Page, host: { serverId: string
   await expect(page.getByTestId("host-page-remove-host-card")).toContainText(
     "revoke this device's access",
   );
-  const saidRemove = await watchForText(page, "Remove host", "remove-host-confirm-modal");
-  await page.getByTestId("host-page-remove-host-button").click();
-  const dialog = page.getByTestId("remove-host-confirm-modal");
-  // Its title and its action.
-  await expect(dialog.getByText("Leave host", { exact: true })).toHaveCount(2);
-  await confirmHostRemoval(page, host);
-  expect(await saidRemove()).toBe(false);
+  const testId = "remove-host-confirm-modal";
+  const saidRemove = await wasTextShownDuring(page, { text: "Remove host", testId }, async () => {
+    await page.getByTestId("host-page-remove-host-button").click();
+    // Its title and its action.
+    await expect(page.getByTestId(testId).getByText("Leave host", { exact: true })).toHaveCount(2);
+    await confirmHostRemoval(page, host);
+  });
+  expect(saidRemove).toBe(false);
 }

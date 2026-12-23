@@ -19,7 +19,7 @@ import {
   showHostRemoval,
   type ShownHostRemoval,
 } from "@/hosts/remove-host";
-import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useHostMutations, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 
@@ -52,7 +52,7 @@ export function useHostRemoval(
   const queryClient = useQueryClient();
   const serverId = host.serverId.trim();
   const localDaemon = useLocalDaemonServerIdState({ readAgain });
-  const isOnline = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
+  const isOnline = useHostRuntimeIsConnected(serverId);
   const credentialId = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
   );

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { HostAccountAvatar } from "@/accounts";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { roleOfEntry } from "./model";
 import { RoleBadge } from "./role-badge";
@@ -12,7 +12,7 @@ import { RoleBadge } from "./role-badge";
 export function SignedInAccountSection({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const hasAccounts = useHostFeature(serverId, "daemonAccounts");
-  const isOnline = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
+  const isOnline = useHostRuntimeIsConnected(serverId);
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
   const account = serverInfo?.currentAccount;
   const role = account

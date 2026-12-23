@@ -1,6 +1,5 @@
 import { expect, type Page } from "@playwright/test";
 import { expectThisDeviceListedOnce } from "./access-control";
-import { connectToConfirmedHost, hostConfirmation } from "./host-confirmation";
 import {
   chooseSomeoneElseAsCollaborator,
   closePairOrInviteSheet,
@@ -48,14 +47,6 @@ export async function openPasteLink(page: Page): Promise<void> {
 export async function submitPastedLink(page: Page, link: string): Promise<void> {
   await page.getByTestId("pair-link-input").fill(link);
   await page.getByTestId("pair-link-submit").click();
-}
-
-/** A link that adds a route to a saved host asks before the app connects through it. */
-export async function confirmNewRouteToHost(page: Page): Promise<void> {
-  await expect(
-    hostConfirmation(page).getByText("Connect to this host?", { exact: true }),
-  ).toBeVisible();
-  await connectToConfirmedHost(page);
 }
 
 export async function expectPastedLinkAccepted(page: Page): Promise<void> {

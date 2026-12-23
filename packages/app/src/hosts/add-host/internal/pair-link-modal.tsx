@@ -97,6 +97,8 @@ function PairLinkModalContent({
   const [rejection, setRejection] = useState<DaemonHelloRejection | null>(
     failure && failure.status !== "failed" ? failure.helloRejection : null,
   );
+  // The link the host answered. Its refusal or password prompt goes when an edit changes the target.
+  const [answeredLink, setAnsweredLink] = useState(initialUrl ?? "");
   const [password, setPassword] = useState("");
   const [needsPassword, setNeedsPassword] = useState(failure?.status === "password_required");
   const [passwordResetKey, resetPasswordInput] = useReducer((key: number) => key + 1, 0);
@@ -137,13 +139,13 @@ function PairLinkModalContent({
       rejection
         ? resolveHostRefusal({
             rejection,
-            hostName: hostName(offerUrlRef.current),
+            hostName: hostName(answeredLink),
             t,
             canUpdateApp: getIsElectron(),
             canScanQr: !isWeb,
           })
         : null,
-    [hostName, rejection, t],
+    [answeredLink, hostName, rejection, t],
   );
 
   const handleSave = useCallback(
@@ -166,6 +168,7 @@ function PairLinkModalContent({
         const result = await pairing.submit(raw, password || undefined);
         if (result.status === "cancelled") return;
         if (result.status === "password_required" || result.status === "refused") {
+          setAnsweredLink(raw);
           setRejection(result.helloRejection);
           setNeedsPassword(result.status === "password_required");
           return;
@@ -239,7 +242,7 @@ function PairLinkModalContent({
       ) : null}
 
       {needsPassword ? (
-        <Field label={t("pairing.hostPassword.title", { host: hostName(offerUrlRef.current) })}>
+        <Field label={t("pairing.hostPassword.title", { host: hostName(answeredLink) })}>
           <FormTextInput
             testID="pair-link-password-input"
             resetKey={`pair-link-password-${passwordResetKey}`}

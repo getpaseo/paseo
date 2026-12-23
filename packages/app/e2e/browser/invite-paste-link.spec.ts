@@ -1,10 +1,7 @@
 import { expect } from "@playwright/test";
-import { startLocalRelayBridge } from "../../../server/src/server/test-utils/local-relay";
 import { test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
-import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
-  confirmNewRouteToHost,
   createInviteLinkFor,
   expectInviteRefused,
   expectPastedLinkAccepted,
@@ -13,6 +10,8 @@ import {
   openPasteLink,
   submitPastedLink,
 } from "../support/helpers/paste-invite";
+import { connectFromHostQuestion } from "../support/helpers/host-confirmation";
+import { startRelayedHost } from "../support/helpers/relayed-host";
 import {
   addDirectHostFromSettings,
   openClientHostSettings,
@@ -22,14 +21,8 @@ import {
 test("an already paired device switches accounts by pasting invite links", async ({ page }) => {
   const password = "invite-paste-password";
   // Invites are shareable over the relay; a loopback address is not.
-  const relay = await startLocalRelayBridge();
-  const daemon = await startIsolatedHostDaemon("invite-paste-link", {
-    environment: { ...process.env, PASEO_PASSWORD: password },
-    mutableRelay: { enabled: true, endpoint: `127.0.0.1:${relay.port}` },
-  }).catch(async (error: unknown) => {
-    await relay.close();
-    throw error;
-  });
+  const relayed = await startRelayedHost("invite-paste-link", { password });
+  const { daemon } = relayed;
   const address = { host: "127.0.0.1", port: daemon.port, password };
   let demoLink = "";
   let reviewerLink = "";
@@ -48,7 +41,7 @@ test("an already paired device switches accounts by pasting invite links", async
     await test.step("pastes the demo invite and becomes demo at once", async () => {
       await openPasteLink(page);
       await submitPastedLink(page, demoLink);
-      await confirmNewRouteToHost(page);
+      await connectFromHostQuestion(page);
       await expectPastedLinkAccepted(page);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "demo");
@@ -79,10 +72,6 @@ test("an already paired device switches accounts by pasting invite links", async
       ).toHaveCount(1);
     });
   } finally {
-    try {
-      await daemon.close();
-    } finally {
-      await relay.close();
-    }
+    await relayed.close();
   }
 });

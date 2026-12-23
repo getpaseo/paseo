@@ -13,7 +13,6 @@ import {
 } from "../support/helpers/host-access-cli";
 import {
   cancelInviteConfirmation,
-  confirmInviteFromLink,
   confirmLoginReplacement,
   expectAccountOnHostPage,
   expectDirectLinkToAnotherHostRejected,
@@ -30,9 +29,9 @@ import {
   pairWithPasswordFromLink,
   removeHostFromRefusalSheet,
   submitLinkOnRefusalRecovery,
-  watchForText,
+  wasTextShownDuring,
 } from "../support/helpers/host-access-recovery";
-import { openPairingLink } from "../support/helpers/host-confirmation";
+import { connectFromHostQuestion, openPairingLink } from "../support/helpers/host-confirmation";
 import { installDesktopWithLocalDaemon } from "../support/helpers/pair-device";
 import { startRelayedHost, startRelayedHostPair } from "../support/helpers/relayed-host";
 import { openClientHostSettings } from "../support/helpers/settings";
@@ -52,7 +51,7 @@ test("invite links join, replace a login, recover from revocation and leave the 
       const dead = await inviteNewAccount(daemon, "nobody");
       await revokeInvitation(daemon, dead);
       await openInviteLink(page, dead);
-      await confirmInviteFromLink(page);
+      await connectFromHostQuestion(page);
       await expectLinkRefused(page, "Invite already used");
     });
 
@@ -80,11 +79,13 @@ test("invite links join, replace a login, recover from revocation and leave the 
     });
 
     await test.step("a device revoked while connected can pair again from the sheet", async () => {
-      const showedCloseReason = await watchForText(page, "Credential revoked");
-      await revokeEveryDevice(daemon, "reviewer");
-      await expectRefusalSheet(page, "Device access revoked");
+      const closeReason = { text: "Credential revoked" };
+      const showedCloseReason = await wasTextShownDuring(page, closeReason, async () => {
+        await revokeEveryDevice(daemon, "reviewer");
+        await expectRefusalSheet(page, "Device access revoked");
+      });
       // The app asks the host why right away instead of showing how the socket closed.
-      test.expect(await showedCloseReason()).toBe(false);
+      test.expect(showedCloseReason).toBe(false);
       await openPasteLinkFromRefusal(page);
       await expectLinkForAnotherHostRejected(page);
       const elsewhere = await inviteNewAccount(other.daemon, "elsewhere");
@@ -125,7 +126,7 @@ test("an opened pairing link for a password host asks for the password", async (
   try {
     const link = await pairingLinkWithoutInvite(host.daemon);
     await openPairingLink(page, link.path);
-    await confirmInviteFromLink(page);
+    await connectFromHostQuestion(page);
     await pairWithPasswordFromLink(page, host.daemon, password);
   } finally {
     await host.close();
