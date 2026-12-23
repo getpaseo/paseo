@@ -5,15 +5,20 @@
  *
  * Every step drives the built CLI against a real isolated daemon. The owner works through the
  * daemon's local socket (`--home`); a teammate works from their own home over TCP (`--host`),
- * pairs with a single-use invite and then reconnects with the Ed25519 key the CLI keeps in
- * `$PASEO_HOME/client-keypair.json`. The offline half runs with the daemon stopped, so the
+ * pairs with a single-use invite and then reconnects with the Ed25519 key the CLI keeps for that
+ * host under `$PASEO_HOME/client-keypair.json.hosts/`. The offline half runs with the daemon stopped, so the
  * commands edit `paseo.db` directly and the next daemon start must see the result.
  */
 
 import assert from "node:assert";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  createMemoryDeviceKeyStore,
+  generateDeviceKeypair,
+  serializeDeviceKeypairJson,
+} from "@getpaseo/client";
 import { createFileDeviceKeyStore, createLeanHostClient } from "@getpaseo/client/node/lean";
 import { connectToDaemon } from "../src/utils/client.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
@@ -107,9 +112,11 @@ try {
 
     const paired = await remote(teammateHome, `${tcp}?invite=${invite.token}`, "ls", "--json");
     assert.strictEqual(paired.exitCode, 0, paired.stderr);
+    const hostKeys = await readdir(join(teammateHome, "client-keypair.json.hosts"));
+    assert.strictEqual(hostKeys.length, 1);
     if (process.platform !== "win32") {
-      const keypairMode = (await stat(join(teammateHome, "client-keypair.json"))).mode & 0o777;
-      assert.strictEqual(keypairMode, 0o600);
+      const keyFile = join(teammateHome, "client-keypair.json.hosts", hostKeys[0]!);
+      assert.strictEqual((await stat(keyFile)).mode & 0o777, 0o600);
     }
 
     const status = parseJson<PolicyView>(
@@ -343,7 +350,7 @@ try {
       );
       assert.strictEqual(queryPasswordRun.exitCode, 0, queryPasswordRun.stderr);
 
-      await assert.rejects(stat(join(passwordCliHome, "client-keypair.json")));
+      await assert.rejects(stat(join(passwordCliHome, "client-keypair.json.hosts")));
       const devicesAfterPasswordCli = parseJson<ListView>(
         await owner("ls", "--json"),
       ).accounts.find((account) => account.id === "owner")?.devices;
@@ -396,6 +403,67 @@ try {
       await rm(passwordCliHome, { recursive: true, force: true });
     }
     console.log("✓ password-only remote CLI stays stateless while invite pairing enrolls\n");
+  }
+
+  const serverId = (await readFile(join(daemon.paseoHome, "server-id"), "utf8")).trim();
+  const hostKey = (home: string) =>
+    createFileDeviceKeyStore({ paseoHome: home }).perDaemon?.getKeypair(serverId);
+  const signedInAccount = async (home: string) =>
+    parseJson<PolicyView>(await remote(home, tcp, "access", "status", "--json")).account;
+  assert.strictEqual(parseJson<PolicyView>(await owner("enable", "--json")).mode, "protected");
+
+  {
+    console.log("Test 11: one home redeems a second account on a host it already uses");
+    const home = await mkdtemp(join(tmpdir(), "paseo-access-two-accounts-"));
+    const redeem = async (...target: string[]) => {
+      const { token } = parseJson<InviteView>(await owner("invite", ...target, "--json"));
+      const redeemed = await remote(home, `${tcp}?invite=${token}`, "ls", "--json");
+      assert.strictEqual(redeemed.exitCode, 0, redeemed.stderr);
+    };
+    try {
+      await redeem("--add-device", "owner");
+      assert.strictEqual((await signedInAccount(home)).id, "owner");
+      const ownerKey = await hostKey(home);
+
+      await redeem("--account", "demo", "--role", "collaborator");
+      assert.strictEqual((await signedInAccount(home)).label, "demo");
+      assert.ok(ownerKey, "the owner login was saved for this host");
+      assert.notStrictEqual((await hostKey(home))?.publicKeyB64, ownerKey.publicKeyB64);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+    console.log("✓ second account on the same host\n");
+  }
+
+  {
+    console.log("Test 12: a home with only the shared key file keeps signing in");
+    const home = await mkdtemp(join(tmpdir(), "paseo-access-upgrade-"));
+    const sharedKey = generateDeviceKeypair();
+    const sharedKeyFile = join(home, "client-keypair.json");
+    const sharedKeyContents = serializeDeviceKeypairJson(sharedKey);
+    try {
+      // Enroll the key the way an older CLI did, then leave only its one key file behind.
+      const { token } = parseJson<InviteView>(
+        await owner("invite", "--add-device", "owner", "--json"),
+      );
+      const olderCli = createLeanHostClient(`${tcp}?invite=${token}`, {
+        clientId: "access-test-older-cli",
+        clientType: "cli",
+        deviceKeyStore: createMemoryDeviceKeyStore(sharedKey),
+        connectTimeoutMs: 10_000,
+        reconnect: { enabled: false },
+      });
+      await olderCli.connect();
+      await olderCli.close();
+      await writeFile(sharedKeyFile, sharedKeyContents, { mode: 0o600 });
+
+      assert.strictEqual((await signedInAccount(home)).id, "owner");
+      assert.strictEqual((await hostKey(home))?.publicKeyB64, sharedKey.publicKeyB64);
+      assert.strictEqual(await readFile(sharedKeyFile, "utf8"), sharedKeyContents);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+    console.log("✓ upgrade keeps the shared key for rollback\n");
   }
 } finally {
   await restartedDaemon?.stop();

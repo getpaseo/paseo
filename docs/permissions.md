@@ -29,9 +29,15 @@ The app keeps one device key per daemon, so hosts cannot correlate a device by i
 - Storage is the source of truth. Memory holds only keys not yet written, so a key removed in another browser tab is not used again. Each new key is written once, so signing in cannot bring a removed key back.
 - A host without a key gets a new one. Never fall back to `@paseo:device-keypair-v1`, the single key older builds shared: it is copied once onto the hosts saved at upgrade, and a fallback would sign a removed and re-added host back in. If a copy fails, the next launch retries only the hosts still listed from the first attempt, and removing a host takes it off that list.
 
-The CLI and SDK file store (`client-keypair.json`) still holds one key for every daemon.
-
 A password change closes the sessions the old password admitted and keeps every session signed in with a device key.
+
+## Device keys in the CLI and SDK
+
+Given a `paseoHome`, the Node file store keeps one key per daemon under `client-keypair.json.hosts/`, and the CLI enrolls a new one for every invitation. Given a `filePath`, the store holds the one key in that file. The CLI differs from the app:
+
+- A daemon without its own key is offered `client-keypair.json`, the single key older builds shared, and the admitted key is saved for that daemon. This includes daemons added after the upgrade.
+- `client-keypair.json` is never written or deleted, so an older build can still sign in with it. Keys enrolled since are invisible to it.
+- Keep key files under the `client-keypair.json` name. Daemons refuse to serve that prefix to their clients, which matters when the CLI and a daemon share a `$PASEO_HOME`.
 
 ## Permissions
 
