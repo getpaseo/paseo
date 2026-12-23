@@ -35,7 +35,7 @@ export { applyInstanceRuntime, createInstanceRuntimeClient } from "./internal/ru
 export type { InstanceRuntimeClientOptions } from "./internal/runtime-client.js";
 export type { WorkerInstanceCall, WorkerInstanceMetadata } from "./worker.js";
 export { resolveInstanceHome } from "./internal/home.js";
-export type { InstanceHome } from "./internal/home.js";
+
 export { linkStaticEntries, SymlinkUnavailableError } from "./internal/symlinks.js";
 export type { StaticEntryResult, StaticEntryStatus } from "./internal/symlinks.js";
 export { createProviderInstanceStorage, ProviderInstanceConfigurationError };
@@ -47,9 +47,7 @@ export type {
 } from "./internal/hook-adapter.js";
 
 /** The user's saved configuration for one instance (`agents.providers.<id>`). */
-export type ProviderInstanceOverride = Readonly<
-  Pick<ProviderOverride, "instanceDir" | "instanceSettings" | "env">
->;
+export type ProviderInstanceOverride = Readonly<Pick<ProviderOverride, "instanceSettings" | "env">>;
 
 /**
  * What the instance adds to a launch. `env` ends with the user's own `agents.providers.<id>.env`, so
@@ -63,11 +61,7 @@ export interface ProviderInstanceRuntime {
 }
 
 export interface ProviderInstancePort {
-  /**
-   * The directory only this instance's launches are pointed at, known without launching. Undefined
-   * when the instance has no directory of its own or no resolve hook that can use it.
-   */
-  readonly directory: string | undefined;
+  readonly directories: ProviderInstanceContext["directories"];
   /** What the user set in this instance's own `env`. Every resolved runtime already ends with it. */
   readonly env: Readonly<Record<string, string>>;
   /**
@@ -197,12 +191,15 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
 
   function resolveDirectories(
     settings: InstanceHookView["settings"],
+    source: "saved" | "validated",
   ): ProviderInstanceContext["directories"] {
     const entries = directoryFields.flatMap(({ key }) => {
       const value = settings[key];
       if (value === undefined || !Object.hasOwn(settings, key)) return [];
       const parsed = DirectoryFieldValueSchema.safeParse(value);
       if (!parsed.success) {
+        // A bad saved path must not prevent registry construction and repair in Settings.
+        if (source === "saved") return [];
         throw new ProviderInstanceConfigurationError(
           `Provider "${id}" has an invalid directory setting "${key}".`,
         );
@@ -217,15 +214,11 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     return Object.fromEntries(entries);
   }
 
-  function contextFrom(
-    view: InstanceHookView,
-    instanceDir: string | undefined,
-  ): ProviderInstanceContext {
+  function contextFrom(view: InstanceHookView): ProviderInstanceContext {
     return {
       id,
       baseProvider,
-      ...(instanceDir ? { instanceDir } : {}),
-      directories: resolveDirectories(view.settings),
+      directories: resolveDirectories(view.settings, "validated"),
       settings: view.settings,
       secrets: view.secrets,
       env,
@@ -242,10 +235,6 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       values: publicProviderSettings(declared, override.instanceSettings ?? {}),
       secretStatus,
     };
-  }
-
-  function instanceDirectory(): string | undefined {
-    return override.instanceDir ? state().directoryPath() : undefined;
   }
 
   function assertLaunchable(view: InstanceHookView): void {
@@ -272,13 +261,9 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     const view = await readView();
     assertLaunchable(view);
     assertNotRemoved();
-    const ctx = contextFrom(view, instanceDirectory());
-    if (
-      override.instanceDir ||
-      Object.values(ctx.directories).some((directory) => directory?.mode === "managed")
-    ) {
-      // Legacy instanceDir explicitly adopts an existing home. Directory fields only reuse owned homes.
-      await state().ensureDirectory({ reuseExisting: override.instanceDir === true });
+    const ctx = contextFrom(view);
+    if (Object.values(ctx.directories).some((directory) => directory?.mode === "managed")) {
+      await state().ensureDirectory();
     }
     const resolved = (await adapter.resolve?.(ctx)) ?? {};
     await prepareInOrder(ctx, startedAt);
@@ -323,7 +308,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   ): Promise<string | undefined> {
     // The secrets the launch was resolved with, so what it carries is what gets looked for.
     const { resolved, view } = await resolveCurrent();
-    const argv = await command(contextFrom(view, instanceDirectory()), resolved);
+    const argv = await command(contextFrom(view), resolved);
     const secrets = Object.values(view.secrets).filter((secret): secret is string => !!secret);
     const carriesSecret = argv?.some((entry) => secrets.some((secret) => entry.includes(secret)));
     if (!argv || carriesSecret) return undefined;
@@ -342,7 +327,16 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     const stored = await owned.readSecrets();
     if (!stored) return;
     const view = await adapter.contextFor({ settings: savedSettings(), stored });
-    const ctx = contextFrom(view, instanceDirectory());
+    const context = contextFrom(view);
+    // A managed selection can have failed exclusive creation over a user-owned folder.
+    const ctx = (await owned.ownsDirectory())
+      ? context
+      : {
+          ...context,
+          directories: Object.fromEntries(
+            Object.entries(context.directories).filter(([, dir]) => dir?.mode === "custom"),
+          ),
+        };
     await adapter.cleanup(ctx, await resolvedForCleanup(inFlight, view, ctx));
   }
 
@@ -366,8 +360,8 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   return {
-    get directory() {
-      return override.instanceDir && adapter.resolve ? storage.directoryPath(id) : undefined;
+    get directories() {
+      return resolveDirectories(savedSettings(), "saved");
     },
 
     env,

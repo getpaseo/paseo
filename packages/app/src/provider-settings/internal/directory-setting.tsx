@@ -106,7 +106,7 @@ export function DirectorySetting({
         {
           disabled: saving,
           value: "default",
-          label: field.defaultLabel ?? t("settings.providers.instance.defaultMode"),
+          label: t("settings.providers.instance.defaultMode"),
         },
         { disabled: saving, value: "managed", label: t("settings.providers.instance.managedMode") },
         { disabled: saving, value: "custom", label: t("settings.providers.instance.customMode") },

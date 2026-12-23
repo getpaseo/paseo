@@ -1,13 +1,9 @@
-import type { ProviderInstanceContext } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderInstanceContext,
+  ResolvedDirectoryField,
+} from "@getpaseo/plugin/server/provider";
 
 import { ProviderInstanceConfigurationError } from "./hook-adapter.js";
-
-/** The CLI home an instance with its own directory launches on. */
-export interface InstanceHome {
-  path: string;
-  /** Paseo's own directory, which it may set up. False for one the user named in `env`. */
-  managed: boolean;
-}
 
 /**
  * The home of an instance whose CLI finds it through the environment variable `variable`, or
@@ -16,18 +12,17 @@ export interface InstanceHome {
  * is the user's main account.
  */
 export function resolveInstanceHome(
-  context: Pick<ProviderInstanceContext, "id" | "instanceDir" | "env">,
+  context: Pick<ProviderInstanceContext, "id" | "env">,
   variable: string,
-): InstanceHome | undefined {
-  const { id, instanceDir, env } = context;
-  if (!instanceDir) return undefined;
+  directory: ResolvedDirectoryField | undefined,
+): ResolvedDirectoryField | undefined {
+  const { id, env } = context;
+  if (!directory) return undefined;
   const chosen = env[variable];
   if (chosen === "") {
     throw new ProviderInstanceConfigurationError(
       `Provider "${id}" sets an empty ${variable} in env, which would use your main account. Remove it.`,
     );
   }
-  return chosen === undefined
-    ? { path: instanceDir, managed: true }
-    : { path: chosen, managed: false };
+  return chosen === undefined ? directory : { path: chosen, mode: "custom" };
 }

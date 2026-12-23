@@ -69,7 +69,6 @@ export const WorkerInstanceContextSchema = z
   .object({
     id: z.string().min(1),
     baseProvider: z.string().min(1),
-    instanceDir: z.string().min(1).optional(),
     directories: z
       .record(
         z.string(),

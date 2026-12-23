@@ -46,16 +46,8 @@ describe("readBaseProviderId", () => {
 });
 
 describe("newInstanceConfig", () => {
-  it("keeps its own folder when asked", () => {
-    expect(newInstanceConfig({ baseId: "claude", name: " Work ", instanceDir: true })).toEqual({
-      extends: "claude",
-      label: "Work",
-      instanceDir: true,
-    });
-  });
-
-  it("omits the folder setting when turned off", () => {
-    expect(newInstanceConfig({ baseId: "claude", name: "Work", instanceDir: false })).toEqual({
+  it("starts with the base and trimmed name", () => {
+    expect(newInstanceConfig({ baseId: "claude", name: " Work " })).toEqual({
       extends: "claude",
       label: "Work",
     });
@@ -65,9 +57,5 @@ describe("newInstanceConfig", () => {
 it("explains managed folder ownership regardless of the current selection", () => {
   const entry = { extends: "base", instanceSettings: { fields: [{ type: "directory" }] } };
   const copy = "settings.providers.instance.removeDirectory";
-  expect(readRemovalCopy(entry, undefined)).toEqual({ hint: copy, message: copy });
-  expect(readRemovalCopy({ extends: "base" }, { instanceDir: true })).toEqual({
-    hint: "settings.providers.instance.removeHint",
-    message: "settings.providers.instance.removeMessage",
-  });
+  expect(readRemovalCopy(entry)).toEqual({ hint: copy, message: copy });
 });

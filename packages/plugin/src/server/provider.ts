@@ -111,12 +111,6 @@ export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
   readonly id: string;
   /** The ID of the registered provider this instance extends. */
   readonly baseProvider: string;
-  /**
-   * The instance's own directory: absolute, no trailing slash, mode 0700. It keeps the daemon home's own spelling,
-   * so a consumer that needs one Unicode form (for example, to hash the path) normalizes it.
-   * Absent unless the user's configuration turns it on.
-   */
-  readonly instanceDir?: string;
   /** Absolute paths by field. Managed fields share one private directory until instance deletion,
    * even across mode changes. Custom paths belong to the user. Unset fields use CLI defaults. */
   readonly directories: Readonly<Record<string, ResolvedDirectoryField | undefined>>;
@@ -163,7 +157,7 @@ export interface ProviderInstanceHooks<
    */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
   /**
-   * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
+   * Remove what the instance left outside its managed directory. Paseo then removes the directory and
    * secrets. It runs even when the instance can no longer launch, such as after its key was
    * cleared; `resolved` is then empty.
    */

@@ -4,6 +4,7 @@ import { createInstanceSecrets, type InstanceSecrets } from "./secrets.js";
 
 /** What the removal of an instance may read while it runs. */
 export interface OwnedInstanceAccess {
+  ownsDirectory(): Promise<boolean>;
   /**
    * The instance's stored secrets, or undefined when the state on disk does not belong to this
    * instance's provider: another provider used the ID last, or nothing was ever saved under it.
@@ -29,7 +30,7 @@ export interface InstanceState {
   /** The instance's directory path, without creating it. */
   directoryPath(): string;
   /** Create the directory (mode 0700) if needed and return its path. */
-  ensureDirectory(options?: { reuseExisting: boolean }): Promise<string>;
+  ensureDirectory(): Promise<string>;
   /** Everything stored for the instance. */
   readSecrets(): Promise<Record<string, string>>;
   /** A string stores a secret, null clears it, and keys left out stay as they are. */
@@ -197,11 +198,10 @@ export function createProviderInstanceStorage(options: {
         },
         isRetired: () => retired || isSuperseded(),
         directoryPath: () => directoryPath,
-        async ensureDirectory(policy) {
+        async ensureDirectory() {
           await open();
           const owned = await secrets.ownsDirectory(id);
           return directories.ensure(id, {
-            legacy: policy?.reuseExisting === true,
             recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
           });
         },
@@ -230,6 +230,7 @@ export function createProviderInstanceStorage(options: {
             try {
               await settleWork(id, generation);
               await beforeRemoval({
+                ownsDirectory: () => secrets.ownsDirectory(id),
                 async readSecrets() {
                   return (await secrets.owner(id)) === baseProvider ? secrets.get(id) : undefined;
                 },
