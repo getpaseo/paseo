@@ -80,6 +80,21 @@ async function drawnIn(strip: Box, testID: string): Promise<Box> {
   return match.box;
 }
 
+/**
+ * Reads every workspace view's box in one query, so boxes compared with each other come from the
+ * same layout pass. Returns a lookup for the views drawn inside `strip`.
+ */
+async function snapshotIn(strip: Box) {
+  const views = await driver.query("testID", "workspace-");
+  return (testID: string): Box => {
+    for (const { testID: id, frame } of views) {
+      if (id !== testID || !frame) continue;
+      if (frame.y >= strip.y && frame.y < strip.y + strip.height) return frame;
+    }
+    throw new Error(`${testID} is not drawn in the strip`);
+  };
+}
+
 /** `inner` lies within `outer`, give or take the pixel grid. */
 function expectWithin(inner: Box, outer: Box): void {
   expect(inner.x).toBeGreaterThanOrEqual(outer.x - 1);
@@ -175,18 +190,19 @@ test.skipIf(!endpoint || !tabStripScene)(
 test.skipIf(!endpoint || !tabStripScene).each(SPLIT_STRIPS)(
   "a narrow split pane fits its chips and add button beside the pane actions: $name",
   async ({ name, tabs, cap }) => {
+    const strip = (await drawn(`strip-${name}`, (box) => box.height > 0)).box;
     await vi.waitFor(async () => {
-      const strip = (await drawn(`strip-${name}`)).box;
-      const row = await drawnIn(strip, "workspace-tabs-scroll");
-      const add = await drawnIn(strip, "workspace-new-tab-button");
-      const maximize = await drawnIn(strip, "workspace-maximize-pane");
+      const boxOf = await snapshotIn(strip);
+      const row = boxOf("workspace-tabs-scroll");
+      const add = boxOf("workspace-new-tab-button");
+      const maximize = boxOf("workspace-maximize-pane");
       expectWithin(add, row);
       expect(add.x + add.width).toBeLessThanOrEqual(maximize.x);
 
       let previousEnd = row.x;
       const widths: number[] = [];
       for (const tab of tabs) {
-        const chip = (await drawn(`workspace-tab-${name}-${tab}`)).box;
+        const chip = boxOf(`workspace-tab-${name}-${tab}`);
         expect(chip.width).toBeGreaterThanOrEqual(TAB_MIN_WIDTH - 0.5);
         expect(chip.width).toBeLessThanOrEqual(cap + 0.5);
         expect(chip.x).toBeGreaterThanOrEqual(previousEnd + TAB_GAP - 1);
