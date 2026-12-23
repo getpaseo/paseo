@@ -1,5 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+/** A corner radius that scales with a box of this design size, as a share of its sides. */
+export function scaledRadius(radius: number, width: number, height: number): string {
+  return `${(radius / width) * 100}% / ${(radius / height) * 100}%`;
+}
+
 interface ScaledMockupProps {
   width: number;
   height: number;
@@ -36,7 +41,7 @@ export function ScaledMockup({
   const frameStyle = useMemo(
     () => ({
       aspectRatio: `${width} / ${height}`,
-      borderRadius: `${(borderRadius / width) * 100}% / ${(borderRadius / height) * 100}%`,
+      borderRadius: scaledRadius(borderRadius, width, height),
     }),
     [width, height, borderRadius],
   );

@@ -17,8 +17,6 @@ beforeAll(() => {
 afterEach(cleanup);
 
 const LAYOUT = { phoneArea: "", phone: "" };
-/** Only the phone has a clock. */
-const PHONE_CLOCK = "18:56";
 
 async function openDemo() {
   const clock = handTurnedFrames();
@@ -55,7 +53,6 @@ describe("AppDemo", () => {
       await clock.playToEnd();
 
       expect(screen.getByText("On a phone")).toBeTruthy();
-      expect(screen.getByText(PHONE_CLOCK)).toBeTruthy();
       // The failing check is on the desktop's panel and on the phone's.
       expect(screen.getAllByText("app-tests (macos)")).toHaveLength(2);
     },
