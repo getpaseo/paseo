@@ -12,6 +12,7 @@ import {
   type SubscriptionObservationSession,
 } from "./index.js";
 import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
+import type { ReportTracker } from "./internal/report-tracker.js";
 import type { AgentSubscription } from "./store.js";
 
 function makeSnapshot(
@@ -54,14 +55,28 @@ function makeChildSnapshot(
   });
 }
 
+/** `lastMessage` is the reply a read of that turn returns. */
+type FakeObservationEvent = SubscriptionObservationEvent & { lastMessage?: string };
+
 class FakeObservationStream implements SubscriptionObservationSession {
   private readonly queue: SubscriptionObservationEvent[] = [];
   private waiter: ((value: SubscriptionObservationEvent) => void) | null = null;
   private rejectWaiter: ((error: unknown) => void) | null = null;
   private failure: unknown;
+  private readonly replies = new Map<string | undefined, string>();
   closed = false;
 
-  push(event: SubscriptionObservationEvent): void {
+  constructor(private readonly reportTracker?: Pick<ReportTracker, "onActivity">) {}
+
+  async readTurnReply(turnId?: string): Promise<string | null> {
+    return this.replies.get(turnId) ?? null;
+  }
+
+  push(event: FakeObservationEvent): void {
+    if (event.kind === "outcome") {
+      if (event.lastMessage) this.replies.set(event.turnId, event.lastMessage);
+      this.reportTracker?.onActivity({ type: "turn_ended", turnId: event.turnId });
+    }
     if (this.waiter) {
       const resolve = this.waiter;
       this.waiter = null;
@@ -70,6 +85,11 @@ class FakeObservationStream implements SubscriptionObservationSession {
       return;
     }
     this.queue.push(event);
+  }
+
+  /** Resolves once the watch has handled every pushed event and waits for another. */
+  async handled(): Promise<void> {
+    await vi.waitFor(() => expect(this.waiter).not.toBeNull());
   }
 
   fail(error: unknown): void {
@@ -176,7 +196,7 @@ function createHarness(options?: {
       maxRetryDelayMs: 50,
       messages: () => messages,
       callerIsActive: async (agentId) => activeCallers.has(agentId),
-      async open(record) {
+      async open(record, _signal, reportTracker) {
         const key = `${record.subscriberAgentId}->${record.targetAgentId}@${record.targetServerId ?? ""}`;
         const attempt = (openAttempts.get(key) ?? 0) + 1;
         openAttempts.set(key, attempt);
@@ -186,7 +206,7 @@ function createHarness(options?: {
           streams.set(key, custom);
           return custom;
         }
-        const stream = new FakeObservationStream();
+        const stream = new FakeObservationStream(reportTracker);
         streams.set(key, stream);
         return stream;
       },
@@ -270,8 +290,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
-      awaitingInitialRun: true,
+      initialState: { kind: "starting" },
     });
     expect(subs.awaitedCount("parent")).toBe(1);
 
@@ -282,7 +301,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t1",
     });
     h.setRootWork("child", false);
     stream.push({
@@ -305,7 +323,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t2",
     });
     expect(subs.awaitedCount("parent")).toBe(1);
 
@@ -335,8 +352,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
-      awaitingInitialRun: true,
+      initialState: { kind: "starting" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     const stream = h.streamFor("parent", "child");
@@ -345,7 +361,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t1",
     });
     stream.push({
       kind: "outcome",
@@ -356,8 +371,8 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t1",
     });
 
-    // Give event loop a chance to settle; parent must NOT be notified and waitingOn stays 1.
-    await new Promise((r) => setTimeout(r, 40));
+    // Parent must NOT be notified and waitingOn stays 1.
+    await stream.handled();
     expect(h.delivered).toHaveLength(0);
     expect(subs.awaitedCount("parent")).toBe(1);
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(true);
@@ -366,7 +381,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t2",
     });
     h.setRootWork("child", false);
     stream.push({
@@ -395,7 +409,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     const stream = h.streamFor("parent", "child");
@@ -403,7 +417,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t1",
     });
     stream.push({
       kind: "outcome",
@@ -413,7 +426,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       error: null,
       turnId: "t1",
     });
-    await new Promise((r) => setTimeout(r, 30));
+    await stream.handled();
     expect(h.delivered).toHaveLength(0);
 
     // Human stops PR watch in UI without starting another turn.
@@ -421,7 +434,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "state_change",
       snapshot: makeChildSnapshot("child", "parent", { status: "idle", waitingOn: 0 }),
-      lastMessage: "Waiting on PR watch",
     });
 
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
@@ -440,13 +452,13 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await subs.subscribe({
       subscriberAgentId: "peer",
       targetAgentId: "child",
       boundToParent: false,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     expect(subs.awaitedCount("parent")).toBe(1);
     expect(subs.awaitedCount("peer")).toBe(1);
@@ -467,8 +479,16 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.start();
 
     // Mutual subscription A <-> B
-    await subs.subscribe({ subscriberAgentId: "a", targetAgentId: "b", initiallyActive: false });
-    await subs.subscribe({ subscriberAgentId: "b", targetAgentId: "a", initiallyActive: false });
+    await subs.subscribe({
+      subscriberAgentId: "a",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
+    await subs.subscribe({
+      subscriberAgentId: "b",
+      targetAgentId: "a",
+      initialState: { kind: "created" },
+    });
     expect(subs.awaitedCount("a")).toBe(0);
     expect(subs.awaitedCount("b")).toBe(0);
 
@@ -485,12 +505,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.subscribe({
       subscriberAgentId: "grandparent",
       targetAgentId: "parent",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     await subs.subscribe({
       subscriberAgentId: "parent",
       targetAgentId: "child",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     h.setRootWork("child", true);
     expect(subs.awaitedCount("parent")).toBe(1);
@@ -507,8 +527,16 @@ describe("AgentSubscriptions durable lifecycle", () => {
     activeInstances.push(subs);
     await subs.start();
 
-    await subs.subscribe({ subscriberAgentId: "a", targetAgentId: "b", initiallyActive: false });
-    await subs.subscribe({ subscriberAgentId: "c", targetAgentId: "b", initiallyActive: false });
+    await subs.subscribe({
+      subscriberAgentId: "a",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
+    await subs.subscribe({
+      subscriberAgentId: "c",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
     await vi.waitFor(() => h.streamFor("a", "b") && h.streamFor("c", "b"));
 
     // B runs a turn triggered solely by an agent-notification from A.
@@ -517,12 +545,10 @@ describe("AgentSubscriptions durable lifecycle", () => {
     h.streamFor("a", "b").push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t-notif",
     });
     h.streamFor("c", "b").push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t-notif",
     });
 
     h.setRootWork("b", false);
@@ -546,14 +572,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     h.streamFor("a", "b").push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t-err",
     });
     h.setRootWork("b", false);
     h.streamFor("a", "b").push({
       kind: "outcome",
       status: "error",
       final: makeSnapshot("b", { status: "error", lastError: "Rate limit exceeded (429)" }),
-      lastMessage: null,
       error: "Rate limit exceeded (429)",
       turnId: "t-err",
     });
@@ -578,7 +602,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     const stream = h.streamFor("parent", "child");
@@ -600,10 +624,9 @@ describe("AgentSubscriptions durable lifecycle", () => {
       lastMessage: "Sent report",
       error: null,
       turnId: "t1",
-      reportedToCaller: true,
     });
 
-    await new Promise((r) => setTimeout(r, 40));
+    await stream.handled();
     expect(h.delivered).toHaveLength(0);
     // Subscription MUST remain alive!
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(true);
@@ -613,7 +636,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeChildSnapshot("child", "parent", { status: "running" }),
-      turnId: "t2",
     });
     h.setRootWork("child", false);
     stream.push({
@@ -623,7 +645,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
       lastMessage: "Turn 2 reply",
       error: null,
       turnId: "t2",
-      reportedToCaller: false,
     });
 
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
@@ -641,12 +662,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.subscribe({
       subscriberAgentId: "parent",
       targetAgentId: "child",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await subs.subscribe({
       subscriberAgentId: "peer",
       targetAgentId: "child",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await subs.onAgentClosed({
       agentId: "child",
@@ -670,7 +691,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     // 2. Already-idle target archived by someone else -> silent for durable subscribers!
     h.delivered.length = 0;
     h.setRootWork("b", false);
-    await subs.subscribe({ subscriberAgentId: "a", targetAgentId: "b", initiallyActive: false });
+    await subs.subscribe({
+      subscriberAgentId: "a",
+      targetAgentId: "b",
+      initialState: { kind: "created" },
+    });
     await subs.onAgentClosed({
       agentId: "b",
       reason: "archived",
@@ -705,7 +730,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     h.setRootWork("child", false);
@@ -742,7 +767,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       turnId: "t1",
       fromInitial: true,
     });
-    await new Promise((r) => setTimeout(r, 40));
+    await h.streamFor("parent", "child").handled();
     expect(h.delivered).toHaveLength(1);
     await second.close();
     activeInstances.pop();
@@ -795,7 +820,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "remote-child",
       targetServerId: "srv_remote",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
 
     // Must survive 4 consecutive unreachable failures and connect on attempt 5!
@@ -843,8 +868,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await subs.subscribe({
       subscriberAgentId: "peer",
       targetAgentId: "b",
-      initiallyActive: false,
-      initialSettledTurnId: "t0",
+      initialState: { kind: "idle", settled: { lastSettledTurnId: "t0" } },
     });
     await vi.waitFor(() => h.streamFor("peer", "b"));
     const stream = h.streamFor("peer", "b");
@@ -854,7 +878,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     stream.push({
       kind: "activity",
       snapshot: makeSnapshot("b", { status: "running" }),
-      turnId: "t1",
     });
     stream.push({
       kind: "outcome",
@@ -879,14 +902,13 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "remote-child",
       targetServerId: "srv_remote",
-      initiallyActive: false,
-      initialSettledTurnId: "remote:2026-12-14T10:00:00.000Z",
+      initialState: { kind: "idle", settled: { lastSettledTurnId: "remote-turn-1" } },
     });
     await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
     const stream = h.streamFor("parent", "remote-child", "srv_remote");
 
     // turn_started arrives with snapshot: null -> must NOT trigger handleRemoteClosure!
-    stream.push({ kind: "activity", snapshot: null, turnId: "remote-turn-2" });
+    stream.push({ kind: "activity", snapshot: null });
     stream.push({
       kind: "outcome",
       status: "idle",
@@ -921,7 +943,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     expect(created.boundToParent).toBe(true);
 
@@ -929,55 +951,12 @@ describe("AgentSubscriptions durable lifecycle", () => {
     const resubscribed = await subs.subscribe({
       subscriberAgentId: "parent",
       targetAgentId: "child",
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     expect(resubscribed.boundToParent).toBe(true);
 
     await subs.onAgentDetached("child");
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(false);
-  });
-
-  test("remote finish uses consistent updatedAt token across live completion and restart without replaying", async () => {
-    const h = createHarness();
-    const first = h.makeSubscriptions();
-    activeInstances.push(first);
-    await first.start();
-
-    await first.subscribe({
-      subscriberAgentId: "parent",
-      targetAgentId: "remote-child",
-      targetServerId: "srv_remote",
-      initiallyActive: true,
-    });
-    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
-    const settledAt = "2026-12-14T11:00:00.000Z";
-    h.streamFor("parent", "remote-child", "srv_remote").push({
-      kind: "outcome",
-      status: "idle",
-      final: makeSnapshot("remote-child", { status: "idle", waitingOn: 0, updatedAt: settledAt }),
-      lastMessage: "Remote Turn 1 done",
-      error: null,
-      turnId: "provider-turn-1",
-    });
-    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
-    await first.close();
-    activeInstances.pop();
-
-    // Restart: recovered initial snapshot has no provider turnId, only updatedAt -> must NOT replay!
-    const second = h.makeSubscriptions();
-    activeInstances.push(second);
-    await second.start();
-    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
-    h.streamFor("parent", "remote-child", "srv_remote").push({
-      kind: "outcome",
-      status: "idle",
-      final: makeSnapshot("remote-child", { status: "idle", waitingOn: 0, updatedAt: settledAt }),
-      lastMessage: "Remote Turn 1 done",
-      error: null,
-      fromInitial: true,
-    });
-    await new Promise((r) => setTimeout(r, 40));
-    expect(h.delivered).toHaveLength(1);
   });
 
   test("retries the same event when notification delivery throws transiently instead of dropping it", async () => {
@@ -998,7 +977,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "parent",
       targetAgentId: "child",
       boundToParent: true,
-      initiallyActive: true,
+      initialState: { kind: "active" },
     });
     await vi.waitFor(() => h.streamFor("parent", "child"));
     h.setRootWork("child", false);
@@ -1030,13 +1009,13 @@ describe("AgentSubscriptions durable lifecycle", () => {
       subscriberAgentId: "a",
       targetAgentId: "b",
       targetServerId: "srv_2",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     await subs2.subscribe({
       subscriberAgentId: "b",
       targetAgentId: "a",
       targetServerId: "srv_1",
-      initiallyActive: false,
+      initialState: { kind: "created" },
     });
     await vi.waitFor(() => h1.streamFor("a", "b", "srv_2") && h2.streamFor("b", "a", "srv_1"));
     const streamAtoB = h1.streamFor("a", "b", "srv_2");
@@ -1046,7 +1025,6 @@ describe("AgentSubscriptions durable lifecycle", () => {
     streamBtoA.push({
       kind: "activity",
       snapshot: makeSnapshot("a", { status: "running", waitingOn: 0, localWaitingOn: 0 }),
-      turnId: "a-t1",
     });
     await vi.waitFor(() => expect(subs2.awaitedCount("b")).toBe(1));
     expect(subs2.localAwaitedCount("b")).toBe(0);
@@ -1056,9 +1034,8 @@ describe("AgentSubscriptions durable lifecycle", () => {
     streamAtoB.push({
       kind: "state_change",
       snapshot: makeSnapshot("b", { status: "idle", waitingOn: 1, localWaitingOn: 0 }),
-      lastMessage: null,
     });
-    await new Promise((r) => setTimeout(r, 30));
+    await streamAtoB.handled();
     expect(subs1.awaitedCount("a")).toBe(0);
 
     // 2. A finishes on srv_1 -> B receives A's finish notice and BOTH return to awaitedCount = 0!

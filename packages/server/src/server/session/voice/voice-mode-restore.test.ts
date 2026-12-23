@@ -6,7 +6,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../../agent/agent-manager.js";
 import { ensureAgentLoaded } from "../../agent/agent-loading.js";
-import { AgentStorage } from "../../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
 import type { SpeechToTextProvider } from "../../speech/speech-provider.js";
 import type { TurnDetectionProvider } from "../../speech/turn-detection-provider.js";

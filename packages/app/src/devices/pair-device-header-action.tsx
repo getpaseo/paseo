@@ -10,6 +10,7 @@ import type { Theme } from "@/styles/theme";
 import { canManageAccess } from "./can-manage-access";
 import { PairDeviceSection } from "./pair-device-section";
 import { DaemonPasswordFormContent } from "./daemon-password-sheet";
+import { SET_PASSWORD } from "./daemon-password-form-model";
 import { WaysToConnect } from "./ways-to-connect";
 
 const SNAP_POINTS: string[] = ["80%", "92%"];
@@ -110,7 +111,7 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
       <DaemonPasswordFormContent
         key={`${serverId}:pair-password`}
         serverId={serverId}
-        initialMode="set"
+        operation={SET_PASSWORD}
         onCancel={handleBackToRelay}
         onCompleted={handleBackToRelay}
       />

@@ -11,6 +11,7 @@ import {
   formatResetTime,
   formatRunsOutLabel,
   formatShortAmount,
+  formatUsageSourceName,
 } from "./format";
 
 const NOW = Date.parse("2026-07-19T00:00:00.000Z");
@@ -478,5 +479,23 @@ describe("cached Intl formatter equivalence", () => {
       expect(formatPct(42, tag)).toBe(expected);
     }
     expect(formatPct(42, "en-US")).toBe("42%");
+  });
+});
+
+describe("usage source name", () => {
+  const entry = (...labels: string[]) => ({
+    sourceLabel: "Acme",
+    providerInstances: labels.map((label) => ({ id: label, label })),
+  });
+
+  it("is the source's name when no provider owns the login", () => {
+    expect(formatUsageSourceName({ sourceLabel: "Acme" })).toBe("Acme");
+    expect(formatUsageSourceName(entry())).toBe("Acme");
+  });
+
+  it("is the name of every provider that runs on the login", () => {
+    expect(formatUsageSourceName(entry("Acme"))).toBe("Acme");
+    expect(formatUsageSourceName(entry("Acme (Work)"))).toBe("Acme (Work)");
+    expect(formatUsageSourceName(entry("Acme", "Acme (Work)"))).toBe("Acme · Acme (Work)");
   });
 });

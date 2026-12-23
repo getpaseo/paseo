@@ -11,7 +11,6 @@ import React, {
   type ReactNode,
 } from "react";
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
-import { usePathname } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import {
@@ -682,8 +681,7 @@ function SidebarVisualProducerWithQuery({
  */
 function SidebarSelectionSync({ stores }: { stores: SidebarModelStores }): null {
   const selected = useSidebarSelectedWorkspace();
-  const pathname = usePathname();
-  const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
+  const selectionEnabled = useSidebarWorkspaceHighlightEnabled();
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const effective = useMemo(
     () => resolveEffectiveSidebarSelection({ selected, selectionEnabled, groupMode }),

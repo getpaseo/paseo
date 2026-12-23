@@ -17,11 +17,11 @@ export interface WorkspaceCenterColumnProps {
   /** Optional compact sheet stack mounted beside the content host without changing body ancestry. */
   sheets?: ReactNode;
   /**
-   * True when no split container paints the pane page, so the column paints it. Tab chips in the
+   * True when no split pane paints the pane page, so the column paints it. Tab chips in the
    * header assume that page behind them.
    */
   shouldPaintPaneSurface: boolean;
-  /** Persistent workspace body (chat timeline, composer, terminal, or split container). */
+  /** Persistent workspace body (chat timeline, composer, terminal, or split layout). */
   children: ReactNode;
 }
 

@@ -6,8 +6,12 @@ import type {
   ManagedAgent,
   ManagedImportableProviderSession,
 } from "./agent-manager.js";
-import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
-import type { AgentPersistenceHandle, AgentProvider } from "./agent-sdk-types.js";
+import {
+  providerSessionHandles,
+  type AgentStorage,
+  type StoredAgentRecord,
+} from "./agent-storage.js";
+import type { AgentProvider } from "./agent-sdk-types.js";
 import { ensureAgentLoaded, type AgentLoaderManager } from "./agent-loading.js";
 import { unarchiveAgentState } from "./agent-prompt.js";
 import { toRecentProviderSessionDescriptorPayload } from "./agent-projections.js";
@@ -77,8 +81,10 @@ export class ImportSessionsRequestError extends Error {
 export interface ListImportableProviderSessionsInput {
   request: FetchRecentProviderSessionsRequestMessage;
   agentManager: SessionStores & Pick<AgentManager, "listAgents" | "listImportableSessions">;
-  agentStorage: Pick<AgentStorage, "listAll">;
+  agentStorage: Pick<AgentStorage, "readImportHoldings">;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "getProviderLabel">;
+  /** Optional session-scope predicate applied before sorting and pagination. */
+  allowsCwd?: (cwd: string) => boolean;
 }
 
 export interface ListImportableProviderSessionsResult {
@@ -160,6 +166,9 @@ export async function listImportableProviderSessions(
   const candidates: ManagedImportableProviderSession[] = [];
   const matchesRequestCwd = request.cwd ? createRealpathAwarePathMatcher(request.cwd) : null;
   for (const session of listing.sessions) {
+    if (input.allowsCwd && !input.allowsCwd(session.cwd)) {
+      continue;
+    }
     if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
       continue;
     }
@@ -390,7 +399,7 @@ function parseRecentProviderSessionsSince(since: string | undefined): number | n
 
 async function collectImportedProviderSessions(
   agentManager: SessionStores & Pick<AgentManager, "listAgents">,
-  agentStorage: Pick<AgentStorage, "listAll">,
+  agentStorage: Pick<AgentStorage, "readImportHoldings">,
   providerFilter: Set<string> | undefined,
 ): Promise<{ handles: Set<string>; count: number }> {
   const stores =
@@ -401,42 +410,27 @@ async function collectImportedProviderSessions(
   // Keep active sessions deduplicated while allowing archived foreground agents
   // to be restored through the import picker. Archived background/internal agents
   // remain excluded so hidden plugin or internal sessions never leak into import results.
-  const records = await agentStorage.listAll();
-  const storedRecordsById = new Map(records.map((record) => [record.id, record]));
+  const liveAgents = agentManager.listAgents();
+  const stored = await agentStorage.readImportHoldings(liveAgents.map((agent) => agent.id));
 
-  const collect = (
-    provider: AgentProvider | StoredAgentRecord["provider"] | string,
-    persistence: AgentPersistenceHandle | null | undefined,
-  ) => {
-    if (!persistence) return;
+  const collect = (provider: string, handle: string, isSessionId: boolean) => {
     const store = sessionStoreId(agentManager, provider);
     if (stores && !stores.has(store)) return;
-    sessions.add(toProviderSessionHandleKey(store, persistence.sessionId));
-    collectProviderSessionHandleKeys(handles, store, persistence);
+    const key = toProviderSessionHandleKey(store, handle);
+    handles.add(key);
+    if (isSessionId) sessions.add(key);
   };
 
-  for (const agent of agentManager.listAgents()) {
-    const storedRecord = storedRecordsById.get(agent.id);
-    if (
-      storedRecord?.archivedAt &&
-      !storedRecord.background &&
-      !storedRecord.internal &&
-      !agent.background &&
-      !agent.internal
-    ) {
-      continue;
+  for (const { provider, persistence, id, background, internal } of liveAgents) {
+    if (stored.restorableAgentIds.has(id) && !background && !internal) continue;
+    if (!persistence) continue;
+    for (const { handle, isSessionId } of providerSessionHandles(persistence)) {
+      collect(provider, handle, isSessionId);
     }
-    collect(agent.provider, agent.persistence);
   }
 
-  for (const record of records) {
-    if (record.archivedAt && !record.background && !record.internal) {
-      continue;
-    }
-    collect(record.provider, record.persistence);
-    for (const previous of record.previousSessions ?? []) {
-      collect(previous.provider, previous);
-    }
+  for (const { provider, handle, isSessionId } of stored.sessions) {
+    collect(provider, handle, isSessionId);
   }
 
   return { handles, count: sessions.size };
@@ -450,19 +444,4 @@ export function isMetadataGenerationSession(input: { firstPromptPreview: string 
   return (
     input.firstPromptPreview?.trimStart().startsWith(METADATA_GENERATION_PROMPT_PREFIX) ?? false
   );
-}
-
-function collectProviderSessionHandleKeys(
-  target: Set<string>,
-  provider: AgentProvider | StoredAgentRecord["provider"] | string,
-  persistence: AgentPersistenceHandle | null | undefined,
-): void {
-  if (!persistence) {
-    return;
-  }
-
-  target.add(toProviderSessionHandleKey(provider, persistence.sessionId));
-  if (persistence.nativeHandle) {
-    target.add(toProviderSessionHandleKey(provider, persistence.nativeHandle));
-  }
 }

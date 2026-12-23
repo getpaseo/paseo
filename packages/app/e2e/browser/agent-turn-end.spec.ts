@@ -4,7 +4,7 @@ import { expectAgentIdle } from "../support/helpers/agent-stream";
 import { submitMessage } from "../support/helpers/composer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
-  openAgentRoute,
+  openAgentChat,
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
@@ -122,7 +122,7 @@ async function recordTurnEnd(
   input: { prompt: string; reply: string | null },
 ): Promise<TurnEndFrame[]> {
   const gate = await installDaemonWebSocketGate(page);
-  await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+  await openAgentChat(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
   await expectAgentIdle(page);
 
   if (input.reply === null) {
@@ -211,7 +211,7 @@ async function returnAfterTurnFinished(input: {
 }): Promise<ReturnedTurn> {
   const { page, agent, prompt, leaveWhile } = input;
   const gate = await installDaemonWebSocketGate(page);
-  await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
+  await openAgentChat(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
   await expect(page.getByRole("textbox", { name: "Message agent..." })).toBeVisible();
 
   await recordTurnEndFrames(page, { prompt, reply: "" });
@@ -469,7 +469,7 @@ test("footer timing fits the chat column and swapping labels keeps controls in p
   page,
   agent,
 }) => {
-  await openAgentRoute(page, agent);
+  await openAgentChat(page, agent);
   await expectFooterWithinWidth(page, 140);
   await expectFooterWithinWidth(page, 150);
   await expectFooterWithinWidth(page, 300);
@@ -503,7 +503,7 @@ test("keeps the latest turn's footer in the chat column while it runs and after 
   // Wider than the chat's max width, so the column is centered with space on both sides.
   await page.setViewportSize({ width: 1600, height: 1000 });
   const gate = await installDaemonWebSocketGate(page);
-  await openAgentRoute(page, agent);
+  await openAgentChat(page, agent);
   await expectAgentIdle(page);
 
   gate.holdNextAgentStreamEvent("turn_completed");
