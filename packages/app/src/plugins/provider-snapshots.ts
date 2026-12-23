@@ -27,14 +27,28 @@ async function decodeUpdate(
   client: SnapshotClient,
   serverId: string,
   { type, payload }: SnapshotUpdate,
+  signal: AbortSignal,
 ): Promise<SnapshotUpdate> {
-  const { entries, compactSnapshot } = await fetchProvidersSnapshot({
+  const snapshot = await fetchProvidersSnapshot({
     client,
     serverId,
     cwd: normalizeProvidersSnapshotCwd(payload.cwd),
+    signal,
     snapshot: { ...payload, requestId: type },
   });
-  return { type, payload: { ...payload, entries, compactSnapshot } };
+  const { cwd, entries, compactSnapshot, snapshotHash, generatedAt, fetchedAt } = snapshot;
+  return {
+    type,
+    payload: {
+      subscriptionId: payload.subscriptionId,
+      cwd,
+      entries,
+      compactSnapshot,
+      snapshotHash,
+      generatedAt,
+      fetchedAt,
+    },
+  };
 }
 
 export function decodeProviderSnapshotUpdates<T>(
@@ -50,18 +64,20 @@ export function decodeProviderSnapshotUpdates<T>(
     release: () => source.release(),
     subscribe(observer) {
       // Decoding may need a download. A newer update of the same directory replaces one under way.
-      const latest = new Map<string | undefined, SnapshotUpdate>();
+      const latest = new Map<string | null, AbortController>();
       const deliver = async (message: SnapshotUpdate) => {
-        const { cwd } = message.payload;
-        latest.set(cwd, message);
+        const cwd = normalizeProvidersSnapshotCwd(message.payload.cwd);
+        latest.get(cwd)?.abort();
+        const controller = new AbortController();
+        latest.set(cwd, controller);
         try {
-          const decoded = await decodeUpdate(client, serverId, message);
-          if (latest.get(cwd) === message) observer.update(decoded);
+          const decoded = await decodeUpdate(client, serverId, message, controller.signal);
+          if (!controller.signal.aborted) observer.update(decoded);
         } catch (error) {
-          if (latest.get(cwd) === message)
+          if (!controller.signal.aborted)
             console.error("Failed to resolve a provider snapshot for a plugin", error);
         } finally {
-          if (latest.get(cwd) === message) latest.delete(cwd);
+          if (!controller.signal.aborted) latest.delete(cwd);
         }
       };
       const unsubscribe = source.subscribe({
@@ -74,6 +90,7 @@ export function decodeProviderSnapshotUpdates<T>(
         error: (error) => observer.error?.(error),
       });
       return () => {
+        for (const controller of latest.values()) controller.abort();
         latest.clear();
         unsubscribe();
       };
