@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.22.5 - 2026-12-23
+
+### Fixed
+
+- Fixed steering an active Antigravity turn cancelling running commands, background tasks, and native subagents instead of joining the running turn ([#14432](https://github.com/getpaseo/paseo/pull/14432) by [@riaqn](https://github.com/riaqn), [@biodigitalfish](https://github.com/biodigitalfish), [@Kh05ifr4nD](https://github.com/Kh05ifr4nD))
+- Fixed Antigravity turns showing as completed when the model emits a framed status error such as `NOT_FOUND (code 404)` ([#14535](https://github.com/getpaseo/paseo/pull/14535) by [@shofel](https://github.com/shofel))
+- Fixed Codex agents staying busy and refusing new prompts when a reconnect fails after the process exits while preparing a prompt ([#14545](https://github.com/getpaseo/paseo/pull/14545) by [@thomasvan](https://github.com/thomasvan))
+- Fixed Mistral Vibe sign-in checks and connections timing out after 10 seconds on slower hosts by allowing up to 20 seconds for startup ([#14590](https://github.com/getpaseo/paseo/pull/14590))
+- Fixed plugins receiving empty provider and model lists after the app rebuilds its connection ([#14589](https://github.com/getpaseo/paseo/pull/14589) by [@is-pan](https://github.com/is-pan))
+- Fixed clicking **Display** in the compact desktop workspace drawer moving the window when **New workspace** is behind it ([#14335](https://github.com/getpaseo/paseo/pull/14335) by [@GeorgeR](https://github.com/GeorgeR))
+- Fixed attachment rows and sent user message bubbles oscillating between expanded and collapsed states on web and desktop when chip type labels wrap ([#14554](https://github.com/getpaseo/paseo/pull/14554) by [@ZionJura](https://github.com/ZionJura))
+- Fixed long Mermaid flowchart labels clipping instead of wrapping on web and desktop at fractional display scales ([#14193](https://github.com/getpaseo/paseo/pull/14193) by [@hadarhe](https://github.com/hadarhe), [@jasonhnd](https://github.com/jasonhnd))
+- Fixed the daemon exiting on Windows when cleaning up a draining terminal worker whose record file is briefly locked ([#14507](https://github.com/getpaseo/paseo/pull/14507))
+- Fixed `paseo stop --all`, `paseo stop --cwd`, and `paseo worktree ls` missing agents beyond the first 200 entries ([#14120](https://github.com/getpaseo/paseo/pull/14120) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed client session dispatch failing on malformed session frames without a record payload, `uploadFile` looping on non-positive or non-integer chunk sizes, and incoming file transfers accepting bytes past their declared size or read limit ([#13893](https://github.com/getpaseo/paseo/pull/13893) by [@feltrindavide](https://github.com/feltrindavide))
+
 ## 0.22.4 - 2026-12-22
 
 ### Added

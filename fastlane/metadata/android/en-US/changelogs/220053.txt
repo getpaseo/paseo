@@ -1,0 +1,6 @@
+Fixed
+- Fixed steering an active Antigravity turn cancelling running commands, background tasks, and native subagents instead of joining the running turn
+- Fixed Antigravity turns showing as completed when the model emits a framed status error such as NOT_FOUND (code 404)
+- Fixed Codex agents staying busy and refusing new prompts when a reconnect fails after the process exits while preparing a prompt
+
+Full notes: https://paseo.sh/changelog
