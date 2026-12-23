@@ -1044,9 +1044,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    flexGrow: 1,
+    // Neither the chip nor its wrappers may set `flexGrow`. React Native's Yoga lets a growing child
+    // fill a content-sized parent up to its `maxWidth`, which makes every short tab TAB_MAX_WIDTH
+    // wide. The minimum sits here so the painted pill reaches it, not only the slot around it.
     flexShrink: 1,
-    minWidth: 0,
+    minWidth: TAB_MIN_WIDTH,
     userSelect: "none",
   },
   tabFill: (backdrop: SurfaceBackdrop) => ({
@@ -1055,7 +1057,6 @@ const styles = StyleSheet.create((theme) => ({
   tabHoverFrame: {
     position: "relative",
     flexDirection: "row",
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
   },
@@ -1063,7 +1064,6 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     overflow: "visible",
     flexDirection: "row",
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
   },
@@ -1071,7 +1071,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
     userSelect: "none",
