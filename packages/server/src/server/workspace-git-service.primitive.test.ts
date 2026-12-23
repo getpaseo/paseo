@@ -2014,58 +2014,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     service.dispose();
   });
 
-  test("listStashes cold-loads, warms, forces, and coalesces per cwd", async () => {
-    let nowMs = 0;
-    const stashOutput = "stash@{0}\u0000paseo-auto-stash: feature\n";
-    const stashDeferred = createDeferred<{
-      stdout: string;
-      stderr: string;
-      truncated: boolean;
-      exitCode: number;
-      signal: null;
-    }>();
-    const runGitCommand = vi
-      .fn()
-      .mockImplementationOnce(async () => stashDeferred.promise)
-      .mockResolvedValue({
-        stdout: stashOutput,
-        stderr: "",
-        truncated: false,
-        exitCode: 0,
-        signal: null,
-      });
-    const service = createService({
-      runGitCommand,
-      now: () => new Date(nowMs),
-    });
-
-    const first = service.listStashes(REPO_CWD, { paseoOnly: true });
-    const second = service.listStashes(join(REPO_CWD, "."), { paseoOnly: true });
-    await flushPromises();
-
-    expect(runGitCommand).toHaveBeenCalledTimes(1);
-    stashDeferred.resolve({
-      stdout: stashOutput,
-      stderr: "",
-      truncated: false,
-      exitCode: 0,
-      signal: null,
-    });
-    await expect(Promise.all([first, second])).resolves.toEqual([
-      [{ index: 0, message: "paseo-auto-stash: feature", branch: "feature", isPaseo: true }],
-      [{ index: 0, message: "paseo-auto-stash: feature", branch: "feature", isPaseo: true }],
-    ]);
-
-    nowMs = 1_000;
-    await service.listStashes(REPO_CWD, { paseoOnly: true });
-    expect(runGitCommand).toHaveBeenCalledTimes(1);
-
-    await service.listStashes(REPO_CWD, { paseoOnly: true }, { force: true, reason: "test" });
-    expect(runGitCommand).toHaveBeenCalledTimes(2);
-
-    service.dispose();
-  });
-
   test("listWorktrees cold-loads, warms, forces, and coalesces per repo root", async () => {
     let nowMs = 0;
     const worktrees = [

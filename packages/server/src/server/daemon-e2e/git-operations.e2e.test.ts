@@ -136,6 +136,63 @@ test("merges into a local base branch without another worktree", async () => {
   expect(git(["symbolic-ref", "--short", "HEAD"]).trim()).toBe("feature");
 });
 
+async function stashedInMain(): Promise<{ repo: GitFixture; agentWorktree: string }> {
+  const repo = await createGitFixture();
+  await commitFiles(repo, { "mine.txt": "original\n", "agent.txt": "original\n" });
+  const agentWorktree = path.join(tmpCwd(), "agent");
+  await repo.git(["worktree", "add", "-b", "agent", agentWorktree]);
+  writeFileSync(path.join(repo.dir, "mine.txt"), "my work\n");
+  const saved = await ctx.client.stashSave(repo.dir, { branch: "main" });
+  expect(saved).toMatchObject({ success: true, error: null });
+  return { repo, agentWorktree };
+}
+
+test("restores the picked stash after another worktree stashes its own changes", async () => {
+  const { repo, agentWorktree } = await stashedInMain();
+  const { entries } = await ctx.client.stashList(repo.dir);
+  const picked = entries.find((entry) => entry.branch === "main")!;
+
+  // The person is still reading the restore prompt.
+  writeFileSync(path.join(agentWorktree, "agent.txt"), "agent work\n");
+  await repo.git(["stash", "push"], { cwd: agentWorktree });
+
+  const popped = await ctx.client.stashPop(repo.dir, picked);
+  expect(popped).toMatchObject({ success: true, error: null });
+  expect(await repo.git(["status", "--porcelain"])).toBe(" M mine.txt");
+  expect(readFileSync(path.join(repo.dir, "mine.txt"), "utf8")).toBe("my work\n");
+
+  await repo.git(["stash", "pop"], { cwd: agentWorktree });
+  expect(readFileSync(path.join(agentWorktree, "agent.txt"), "utf8")).toBe("agent work\n");
+}, 60000);
+
+test("refuses to restore a picked stash that is gone instead of taking another one", async () => {
+  const { repo, agentWorktree } = await stashedInMain();
+  const { entries } = await ctx.client.stashList(repo.dir);
+  await repo.git(["stash", "drop"]);
+  writeFileSync(path.join(agentWorktree, "agent.txt"), "agent work\n");
+  await repo.git(["stash", "push"], { cwd: agentWorktree });
+
+  const popped = await ctx.client.stashPop(repo.dir, entries[0]!);
+  expect(popped).toMatchObject({
+    success: false,
+    error: { message: "These stashed changes were already restored or dropped somewhere else." },
+  });
+  expect(await repo.git(["status", "--porcelain"])).toBe("");
+  expect((await repo.git(["stash", "list"])).trim().split("\n")).toHaveLength(1);
+}, 60000);
+
+test("lists changes stashed since the previous listing", async () => {
+  const { repo } = await stashedInMain();
+  expect((await ctx.client.stashList(repo.dir)).entries).toMatchObject([{ branch: "main" }]);
+  await repo.git(["checkout", "-b", "feature"]);
+  writeFileSync(path.join(repo.dir, "mine.txt"), "feature work\n");
+  await ctx.client.stashSave(repo.dir, { branch: "feature" });
+  expect((await ctx.client.stashList(repo.dir)).entries).toMatchObject([
+    { index: 0, branch: "feature" },
+    { index: 1, branch: "main" },
+  ]);
+}, 60000);
+
 test("returns diff for modified file in git repo", async () => {
   const repo = await createGitFixture();
   const cwd = repo.dir;

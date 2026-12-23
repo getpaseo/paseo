@@ -376,7 +376,6 @@ export interface WorkspaceGitService {
   listStashes(
     cwd: string,
     options?: WorkspaceGitStashListOptions,
-    readOptions?: WorkspaceGitReadOptions,
   ): Promise<WorkspaceGitStashEntry[]>;
   listWorktrees(
     cwdOrRepoRoot: string,
@@ -459,6 +458,7 @@ export interface WorkspaceGitStashListOptions {
 
 export interface WorkspaceGitStashEntry {
   index: number;
+  commit: string;
   message: string;
   branch: string | null;
   isPaseo: boolean;
@@ -1147,10 +1147,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitBranchSuggestion[]>
   >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
-  private readonly stashListCache = new LRUCache<
-    string,
-    WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitStashEntry[]>
-  >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
   private readonly worktreeListCache = new LRUCache<
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitWorktreeInfo[]>
@@ -1679,22 +1675,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     );
   }
 
-  listStashes(
+  async listStashes(
     cwd: string,
     options?: WorkspaceGitStashListOptions,
-    readOptions?: WorkspaceGitReadOptions,
   ): Promise<WorkspaceGitStashEntry[]> {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
     const paseoOnly = options?.paseoOnly !== false;
-    const key = JSON.stringify(["stashes", normalizedCwd, paseoOnly]);
-    return this.readAuxiliaryCache(this.stashListCache, key, readOptions, async () => {
-      const { stdout } = await this.stashListGit(["stash", "list", "--format=%gd%x00%s"], {
-        cwd: normalizedCwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-      });
-      return parseWorkspaceGitStashList(stdout, { paseoOnly });
+    // Never cached: every worktree of the repository, and any terminal in it, shares one stash list.
+    const { stdout } = await this.stashListGit(["stash", "list", "--format=%gd%x00%H%x00%s"], {
+      cwd: normalizedCwd,
+      envOverlay: READ_ONLY_GIT_ENV,
     });
+    return parseWorkspaceGitStashList(stdout, { paseoOnly });
   }
 
   async listWorktrees(
@@ -6992,15 +6985,9 @@ function parseWorkspaceGitStashList(
   const lines = stdout.trim().split("\n").filter(Boolean);
 
   for (const line of lines) {
-    const sepIdx = line.indexOf("\0");
-    if (sepIdx < 0) {
-      continue;
-    }
-
-    const refPart = line.slice(0, sepIdx);
-    const subject = line.slice(sepIdx + 1);
-    const indexMatch = refPart.match(/\{(\d+)\}/);
-    if (!indexMatch) {
+    const [refPart, commit, subject] = line.split("\0");
+    const indexMatch = refPart?.match(/\{(\d+)\}/);
+    if (!indexMatch || !commit || subject === undefined) {
       continue;
     }
 
@@ -7014,7 +7001,7 @@ function parseWorkspaceGitStashList(
       continue;
     }
 
-    entries.push({ index, message: subject, branch, isPaseo });
+    entries.push({ index, commit, message: subject, branch, isPaseo });
   }
 
   return entries;

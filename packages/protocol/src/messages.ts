@@ -3293,8 +3293,10 @@ export const StashSaveRequestSchema = z.object({
 export const StashPopRequestSchema = z.object({
   type: z.literal("stash_pop_request"),
   cwd: z.string(),
-  /** Zero-based index from stash_list_response. */
+  /** Zero-based index from stash_list_response. It moves whenever any worktree of the repository stashes. */
   stashIndex: z.number().int().min(0),
+  /** `commit` from stash_list_response. When set, exactly that stash is restored, wherever it is now. */
+  stashCommit: z.string().optional(),
   requestId: z.string(),
 });
 
@@ -7499,6 +7501,8 @@ export const CheckoutRenameBranchResponseSchema = z.object({
 
 const StashEntrySchema = z.object({
   index: z.number().int().min(0),
+  /** Identifies the stash while its index moves. Older daemons omit it. */
+  commit: z.string().optional(),
   message: z.string(),
   branch: z.string().nullable(),
   isPaseo: z.boolean(),

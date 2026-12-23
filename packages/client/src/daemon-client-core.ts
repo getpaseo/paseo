@@ -115,6 +115,7 @@ import type {
   PullRequestTimelineResponse,
   CheckoutSwitchBranchResponse,
   StashSaveResponse,
+  StashEntry,
   StashPopResponse,
   StashListResponse,
   ValidateBranchResponse,
@@ -6513,13 +6514,18 @@ export class DaemonClientCore {
     });
   }
 
-  async stashPop(cwd: string, stashIndex: number, requestId?: string): Promise<StashPopPayload> {
+  async stashPop(
+    cwd: string,
+    stash: Pick<StashEntry, "index" | "commit">,
+    requestId?: string,
+  ): Promise<StashPopPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "stash_pop_request",
         cwd,
-        stashIndex,
+        stashIndex: stash.index,
+        stashCommit: stash.commit,
       },
       responseType: "stash_pop_response",
     });
