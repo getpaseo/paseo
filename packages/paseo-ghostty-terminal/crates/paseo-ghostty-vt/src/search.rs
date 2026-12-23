@@ -5,7 +5,7 @@
 //! [`Search::results`] reads what is on screen, and [`Search::advance`] takes the
 //! rest a step at a time.
 
-use std::ptr;
+use std::{ptr, slice};
 
 use crate::error::{check, expect, present, Error};
 use crate::ffi;
@@ -67,11 +67,27 @@ pub struct Search<'a> {
 impl Search<'_> {
     /// Searches for new text. An empty query clears the search.
     pub fn set_query(&mut self, query: &str) -> Result<(), Error> {
-        let needle = ffi::GhosttyString {
-            ptr: query.as_ptr(),
-            len: query.len(),
+        self.set_needle(query.as_bytes())
+    }
+
+    /// Searches for the same text afresh: no match is kept and none is current.
+    /// Call it once a reset or a reflow has changed what was searched, as
+    /// Ghostty's matches outlast both.
+    pub fn restart(&mut self) {
+        let mut needle = ffi::GhosttyString {
+            ptr: ptr::null(),
+            len: 0,
         };
-        self.set(SearchOption::NEEDLE, &needle)
+        if !self.read(SearchData::NEEDLE, &mut needle) {
+            return;
+        }
+        // SAFETY: the library lends the needle until the next call that
+        // changes it, so it is copied first.
+        let needle = unsafe { slice::from_raw_parts(needle.ptr, needle.len) }.to_vec();
+        // Setting the current needle again keeps its matches, so clear it first.
+        for needle in [&[][..], &needle] {
+            self.set_needle(needle).expect("a needle searched before");
+        }
     }
 
     /// Selects the next match up, wrapping around, and scrolls it into view.
@@ -132,6 +148,14 @@ impl Search<'_> {
             selected,
             viewport: self.viewport_spans(),
         }
+    }
+
+    fn set_needle(&mut self, needle: &[u8]) -> Result<(), Error> {
+        let needle = ffi::GhosttyString {
+            ptr: needle.as_ptr(),
+            len: needle.len(),
+        };
+        self.set(SearchOption::NEEDLE, &needle)
     }
 
     /// Reads the terminal, a bounded amount of it.

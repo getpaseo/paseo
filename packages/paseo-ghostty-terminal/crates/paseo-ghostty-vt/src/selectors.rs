@@ -99,6 +99,7 @@ selectors!(SearchOption(ffi::GhosttySearchOption) {
 
 selectors!(SearchData(ffi::GhosttySearchData) {
     STATUS: ffi::GhosttySearchStatus = GHOSTTY_SEARCH_DATA_STATUS,
+    NEEDLE: ffi::GhosttyString = GHOSTTY_SEARCH_DATA_NEEDLE,
     TOTAL_MATCHES: usize = GHOSTTY_SEARCH_DATA_TOTAL_MATCHES,
     SELECTED_INDEX: usize = GHOSTTY_SEARCH_DATA_SELECTED_INDEX,
     SELECTED_MATCH: ffi::GhosttySelection = GHOSTTY_SEARCH_DATA_SELECTED_MATCH,

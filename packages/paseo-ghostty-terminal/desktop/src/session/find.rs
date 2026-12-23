@@ -288,13 +288,7 @@ impl State {
         let Some((terminal, find)) = self.terminal.as_mut().zip(self.find.as_mut()) else {
             return;
         };
-        // Ghostty keeps the matches of a query set again, so it is cleared first.
-        for query in ["", find.query.as_str()] {
-            terminal
-                .search()
-                .set_query(query)
-                .expect("the query searched before");
-        }
+        terminal.search().restart();
         find.place = Place::Lost;
     }
 

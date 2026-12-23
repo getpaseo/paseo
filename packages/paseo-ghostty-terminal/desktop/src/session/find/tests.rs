@@ -8,7 +8,7 @@ use paseo_ghostty_vt::TerminalOptions;
 
 use super::*;
 use crate::screen::{Highlight, Match, Screen};
-use crate::session::tests::{create, options};
+use crate::session::tests::options;
 use crate::session::SessionRegistry;
 
 /// Long enough for a loaded machine; a search that is silent this long is stuck.
@@ -33,8 +33,13 @@ impl Drop for Finding {
 
 impl Finding {
     fn new(output: &str) -> Self {
+        Self::with(options(), output)
+    }
+
+    /// A terminal made with `options` that has had `output` written to it.
+    fn with(options: TerminalOptions, output: &str) -> Self {
         let registry = Arc::<SessionRegistry>::default();
-        create(&registry, "a");
+        registry.create("a", options, Highlight::default()).unwrap();
         let session = registry.get("a").unwrap();
         session.write(output.as_bytes());
         let (sender, reports) = mpsc::channel();
@@ -44,12 +49,6 @@ impl Finding {
             sender: Some(sender),
             reports,
         }
-    }
-
-    /// The same fixture searching `session` instead.
-    fn over(mut self, session: Arc<TerminalSession>) -> Self {
-        self.session = session;
-        self
     }
 
     fn find(&self, query: &str, step: FindStep) {
@@ -161,20 +160,18 @@ fn matches_in_the_scrollback_are_counted_and_walked_both_ways() {
     assert_eq!(finding.session.selected_text().as_deref(), Some("Needle"));
 }
 
-#[test]
-fn a_match_far_back_in_a_long_scrollback_is_found() {
-    let finding = Finding::new("");
-    let long = TerminalOptions {
+/// Room for more lines than one step of a search goes through.
+fn long_scrollback() -> TerminalOptions {
+    TerminalOptions {
         scrollback_lines: 10_000,
         ..options()
-    };
-    finding
-        .registry
-        .create("a", long, Highlight::default())
-        .unwrap();
-    finding
-        .session
-        .write(format!("needle\r\n{}needle", numbered(5_000)).as_bytes());
+    }
+}
+
+#[test]
+fn a_match_far_back_in_a_long_scrollback_is_found() {
+    let output = format!("needle\r\n{}needle", numbered(5_000));
+    let finding = Finding::with(long_scrollback(), &output);
 
     finding.find("needle", FindStep::Current);
 
@@ -372,19 +369,8 @@ fn a_replay_keeps_the_current_match() {
 
 #[test]
 fn a_replay_with_newer_output_keeps_the_match_the_user_was_on() {
-    let finding = Finding::new("");
-    let long = TerminalOptions {
-        scrollback_lines: 10_000,
-        ..options()
-    };
-    finding
-        .registry
-        .create("long", long, Highlight::default())
-        .unwrap();
-    let session = finding.registry.get("long").unwrap();
     let output = format!("needle\r\n{}needle\r\nneedle\r\nneedle", numbered(5_000));
-    session.write(output.as_bytes());
-    let finding = finding.over(session);
+    let finding = Finding::with(long_scrollback(), &output);
     finding.find("needle", FindStep::Current);
     finding.at(3, 4);
     finding.find("needle", FindStep::Previous);

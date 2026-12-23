@@ -135,6 +135,25 @@ fn reset_drops_the_matches_and_keeps_the_query() {
 }
 
 #[test]
+fn a_restart_searches_the_same_text_afresh() {
+    let mut terminal = terminal(20, 3);
+    terminal.search().restart();
+    assert_eq!(results(&mut terminal), SearchResults::default());
+
+    terminal.write(b"needle needle");
+    find(&mut terminal, "needle");
+    terminal.search().select_older();
+
+    terminal.search().restart();
+    let found = results(&mut terminal);
+    assert_eq!((found.total, found.selected), (2, None));
+    assert_eq!(
+        found.viewport,
+        [span(0, 0, 5, false), span(0, 7, 12, false)]
+    );
+}
+
+#[test]
 fn the_scrollback_is_searched_a_step_at_a_time() {
     let mut terminal = terminal(20, 3);
     terminal.write(b"needle\r\n");
