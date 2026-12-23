@@ -33,8 +33,17 @@ function tierCard(page: Page, tier: SponsorTier): Locator {
   return page.locator(`article#${SPONSOR_TIERS[tier].anchor}`);
 }
 
-function spotsOpen(tier: SponsorTier): string {
-  return `${openSpotCount(tier)} of ${SPONSOR_TIERS[tier].spots} spots open`;
+/** What a tier's card offers: checkout while it has spots, an email link once it is sold out. */
+function cardOffer(tier: SponsorTier) {
+  const { spots, checkoutUrl } = SPONSOR_TIERS[tier];
+  const open = openSpotCount(tier);
+  return open > 0
+    ? { action: CHECKOUT_LABEL[tier], href: checkoutUrl, note: `${open} of ${spots} spots open` }
+    : {
+        action: "All spots filled",
+        href: SPONSOR_CONTACT_HREF,
+        note: "Email me to hear when one opens",
+      };
 }
 
 async function expectSponsorLinks(
@@ -57,16 +66,19 @@ async function expectNoSponsorLinks(block: Locator, sponsors: ReadonlyArray<Spon
   }
 }
 
-async function expectInvitation(block: Locator, name: string, href: string) {
-  const invite = block.getByRole("link", { name });
-  await expect(invite).toHaveCount(1);
-  await expect(invite).toHaveAttribute("href", href);
+/** A block links to a tier's card while the tier has spots, and drops the link once sold out. */
+async function expectInvitation(block: Locator, tier: SponsorTier) {
+  const links = block.getByRole("link", { name: CHECKOUT_LABEL[tier] });
+  const invites = openSpotCount(tier) > 0 ? [`/sponsor#${SPONSOR_TIERS[tier].anchor}`] : [];
+  await expect
+    .poll(() => links.evaluateAll((found) => found.map((link) => link.getAttribute("href"))))
+    .toEqual(invites);
 }
 
 async function expectGoldRail(rail: Locator, surface: SponsorSurface) {
   await expectSponsorLinks(rail, GOLD, surface);
   await expectNoSponsorLinks(rail, STANDARD);
-  await expectInvitation(rail, "Become a Gold sponsor", "/sponsor#gold");
+  await expectInvitation(rail, "gold");
 }
 
 test("the homepage shows the Gold band above the standard sponsors", async ({ page }) => {
@@ -75,12 +87,16 @@ test("the homepage shows the Gold band above the standard sponsors", async ({ pa
   const gold = page.getByRole("region", { name: "Gold sponsors", exact: true });
   await expectSponsorLinks(gold, GOLD, "home");
   await expectNoSponsorLinks(gold, STANDARD);
-  await expectInvitation(gold, "Become a Gold sponsor", "/sponsor#gold");
+  await expectInvitation(gold, "gold");
 
   const standard = sponsorsBand(page);
   await expectSponsorLinks(standard, STANDARD, "home");
   await expectNoSponsorLinks(standard, GOLD);
-  await expectInvitation(standard, "Become a sponsor", "/sponsor#spot");
+  // The strip keeps its link when the tier is sold out: the card it opens offers email instead.
+  await expect(standard.getByRole("link", { name: "Become a sponsor" })).toHaveAttribute(
+    "href",
+    "/sponsor#spot",
+  );
 
   await expect(page.getByRole("main")).toMatchAriaSnapshot(`
     - region "Gold sponsors"
@@ -97,7 +113,7 @@ for (const { path, surface } of [
 
     const band = sponsorsBand(page);
     await expectSponsorLinks(band, SPONSORS, surface);
-    await expectInvitation(band, "Become a sponsor", "/sponsor#spot");
+    await expectInvitation(band, "standard");
   });
 }
 
@@ -140,7 +156,7 @@ test("the docs footer shows each sponsor's logo and tagline below the page", asy
   const sponsors = main.getByRole("region", { name: "Sponsors", exact: true });
   await expectSponsorLinks(sponsors, STANDARD, "docs-footer");
   await expectNoSponsorLinks(sponsors, GOLD);
-  await expectInvitation(sponsors, "Become a sponsor", "/sponsor#spot");
+  await expectInvitation(sponsors, "standard");
   for (const sponsor of STANDARD) {
     const logo = sponsors.getByRole("img", { name: sponsor.name }).filter({ visible: true });
     await expect(logo).toHaveCount(1);
@@ -247,7 +263,7 @@ test.describe("on a phone", () => {
 });
 
 for (const tier of TIERS) {
-  test(`/sponsor#${SPONSOR_TIERS[tier].anchor} opens on the ${tier} tier and its checkout`, async ({
+  test(`/sponsor#${SPONSOR_TIERS[tier].anchor} opens on the ${tier} tier and its offer`, async ({
     page,
   }) => {
     const plan = SPONSOR_TIERS[tier];
@@ -257,10 +273,11 @@ for (const tier of TIERS) {
     await expect(card).toBeInViewport();
     await expect(card.getByText(plan.price, { exact: true })).toBeVisible();
     await expect(card.getByText(`${plan.spots} spots`, { exact: true })).toBeVisible();
-    await expect(card.getByText(spotsOpen(tier), { exact: true })).toBeVisible();
-    await expect(card.getByRole("link", { name: CHECKOUT_LABEL[tier] })).toHaveAttribute(
+    const offer = cardOffer(tier);
+    await expect(card.getByText(offer.note, { exact: true })).toBeVisible();
+    await expect(card.getByRole("link", { name: offer.action })).toHaveAttribute(
       "href",
-      plan.checkoutUrl,
+      offer.href,
     );
   });
 }
