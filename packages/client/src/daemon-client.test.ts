@@ -1649,39 +1649,6 @@ test("connect during a scheduled retry reconnects immediately without leaving th
   }
 });
 
-test("asks the host why at once when it evicts a connected session", async () => {
-  useHeartbeatClock();
-  try {
-    const first = createMockTransport();
-    const second = createMockTransport();
-    const transports = [first, second];
-    let transportIndex = 0;
-    const client = new DaemonClient({
-      url: "ws://test",
-      clientId: "clsk_evicted",
-      reconnect: { enabled: true, baseDelayMs: 1_500, maxDelayMs: 1_500 },
-      transportFactory: () => {
-        const transport = transports[transportIndex];
-        if (!transport) throw new Error("unexpected extra reconnect");
-        transportIndex += 1;
-        return transport.transport;
-      },
-    });
-    clients.push(client);
-
-    const initialConnect = client.connect();
-    first.triggerOpen();
-    await initialConnect;
-    first.triggerClose({ code: 4401, reason: "Credential revoked" });
-
-    expect(client.getConnectionState().status).toBe("connecting");
-    expect(transportIndex).toBe(2);
-    expect(client.lastError).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 function createEvictionClient(reconnectEnabled: boolean) {
   const transports = [createMockTransport(), createMockTransport()] as const;
   let opened = 0;
@@ -1701,6 +1668,26 @@ function createEvictionClient(reconnectEnabled: boolean) {
   client.subscribeConnectionStatus((state) => states.push(state));
   return { client, first: transports[0], states, transportsOpened: () => opened };
 }
+
+test("asks the host why at once when it evicts a connected session", async () => {
+  useHeartbeatClock();
+  try {
+    const { client, first, states, transportsOpened } = createEvictionClient(true);
+    const initialConnect = client.connect();
+    first.triggerOpen();
+    await initialConnect;
+    states.length = 0;
+
+    first.triggerClose({ code: 4401, reason: "Credential revoked" });
+
+    // Redialled at once, with no scheduled retry announced and no error shown.
+    expect(states).toEqual([{ status: "disconnected" }, { status: "connecting", attempt: 0 }]);
+    expect(transportsOpened()).toBe(2);
+    expect(client.lastError).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test.each(["Password required", "Incorrect password"])(
   "keeps why a connected session was evicted with %s",
@@ -1726,23 +1713,6 @@ test.each(["Password required", "Incorrect password"])(
     }
   },
 );
-
-test("announces no scheduled retry when it redials an evicted session at once", async () => {
-  useHeartbeatClock();
-  try {
-    const { client, first, states } = createEvictionClient(true);
-    const initialConnect = client.connect();
-    first.triggerOpen();
-    await initialConnect;
-    states.length = 0;
-
-    first.triggerClose({ code: 4401, reason: "Credential revoked" });
-
-    expect(states).toEqual([{ status: "disconnected" }, { status: "connecting", attempt: 0 }]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
 
 test("waits its usual delay when 4401 arrives before the session is admitted", async () => {
   useHeartbeatClock();

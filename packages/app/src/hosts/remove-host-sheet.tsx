@@ -2,13 +2,18 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useStore } from "zustand";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
-import { removeHostFromDevice } from "@/hosts/remove-host";
+import {
+  createHostRemovalPrompt,
+  planHostRemoval,
+  type HostRemovalPlan,
+} from "@/hosts/remove-host";
 import { useHostMutations, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { HostProfile } from "@/types/host-connection";
@@ -25,7 +30,7 @@ interface HostRemovalFacts {
 }
 
 interface HostRemoval extends HostRemovalFacts {
-  /** False while the desktop cannot say which host is its own, as removing that one does more. */
+  /** False while the desktop cannot say what removing this host would do. */
   canAsk: boolean;
   isAsking: boolean;
   isRemoving: boolean;
@@ -42,10 +47,9 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
   const { t } = useTranslation();
   const { removeHost } = useHostMutations();
   const { updateSettings } = useDesktopSettings();
-  const { data: daemonStatusData, setStatus } = useDaemonStatus();
-  const daemonStatus = daemonStatusData?.status ?? null;
-  const localDaemon = useLocalDaemonServerIdState();
-  const canAsk = localDaemon.status === "resolved";
+  // Only to show the daemon's new state after stopping or starting it.
+  const { setStatus } = useDaemonStatus();
+  const localDaemon = useLocalDaemonServerIdState({ readAgain: true });
   const isLocalDaemon =
     localDaemon.status === "resolved" && localDaemon.serverId === serverId.trim();
   const isOnline = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
@@ -53,48 +57,39 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
     (state) => state.sessions[serverId]?.serverInfo?.currentCredentialId ?? null,
   );
   const revokesAccess = isOnline && credentialId !== null;
-  const stopsOwnedDaemon = isLocalDaemon && daemonStatus?.ownedByDesktop === true;
-  const current = useMemo<HostRemovalFacts>(
-    () => ({
-      isLocalDaemon,
-      revokesAccess,
-      stopsOwnedDaemon,
-      leaves: revokesAccess && !isLocalDaemon,
-    }),
-    [isLocalDaemon, revokesAccess, stopsOwnedDaemon],
-  );
-  const [asked, setAsked] = useState<HostRemovalFacts | null>(null);
+  const plan = planHostRemoval(serverId, localDaemon);
+  const current: HostRemovalFacts = {
+    isLocalDaemon,
+    revokesAccess,
+    stopsOwnedDaemon: plan?.stopsOwnedDaemon ?? false,
+    leaves: revokesAccess && !isLocalDaemon,
+  };
+  const [prompt] = useState(() => createHostRemovalPrompt<HostRemovalPlan & HostRemovalFacts>());
+  const asked = useStore(prompt.store, (state) => state.asked);
   const [isRemoving, setIsRemoving] = useState(false);
   // A second tap can land before the disabled button has rendered.
   const removingRef = useRef(false);
   const facts = asked ?? current;
 
-  const ask = useCallback(() => {
-    if (canAsk) setAsked(current);
-  }, [canAsk, current]);
+  const ask = () => prompt.ask(plan && { ...current, ...plan });
   const dismiss = useCallback(() => {
     if (isRemoving) return;
-    setAsked(null);
-  }, [isRemoving]);
+    prompt.dismiss();
+  }, [isRemoving, prompt]);
 
   const confirm = useCallback(() => {
-    if (removingRef.current) return;
+    if (!asked || removingRef.current) return;
     removingRef.current = true;
     setIsRemoving(true);
-    const host = {
-      serverId,
-      isLocalDaemon: facts.isLocalDaemon,
-      runsOwnedDaemon: daemonStatus?.status === "running" && daemonStatus.ownedByDesktop,
-    };
-    void removeHostFromDevice(host, {
-      removeHost,
-      setDaemonManagement: (enabled) =>
-        updateSettings({ daemon: { manageBuiltInDaemon: enabled } }),
-      startDaemon: async () => setStatus(await startDesktopDaemon()),
-      stopDaemon: async () => setStatus(await stopDesktopDaemon("host_remove")),
-    })
+    void prompt
+      .confirm({
+        removeHost,
+        setDaemonManagement: (enabled) =>
+          updateSettings({ daemon: { manageBuiltInDaemon: enabled } }),
+        startDaemon: async () => setStatus(await startDesktopDaemon()),
+        stopDaemon: async () => setStatus(await stopDesktopDaemon("host_remove")),
+      })
       .then(() => {
-        setAsked(null);
         onRemoved?.();
         return;
       })
@@ -102,7 +97,7 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
         console.error("[RemoveHost] Failed to remove host", error);
         Alert.alert(
           t("settings.host.daemon.remove.errorTitle"),
-          facts.isLocalDaemon
+          asked.isLocalDaemon
             ? t("settings.host.daemon.remove.localErrorMessage")
             : t("settings.host.daemon.remove.errorMessage"),
         );
@@ -111,18 +106,17 @@ export function useHostRemoval(serverId: string, onRemoved?: () => void): HostRe
         removingRef.current = false;
         setIsRemoving(false);
       });
-  }, [
-    daemonStatus,
-    facts.isLocalDaemon,
-    onRemoved,
-    removeHost,
-    serverId,
-    setStatus,
-    t,
-    updateSettings,
-  ]);
+  }, [asked, onRemoved, prompt, removeHost, setStatus, t, updateSettings]);
 
-  return { ...facts, canAsk, isAsking: asked !== null, isRemoving, ask, dismiss, confirm };
+  return {
+    ...facts,
+    canAsk: plan !== null,
+    isAsking: asked !== null,
+    isRemoving,
+    ask,
+    dismiss,
+    confirm,
+  };
 }
 
 /** Asks the user to confirm a removal, once they have asked for it. */

@@ -42,17 +42,24 @@ export function createInitialState(): HostRefusalSheetState {
 
 export const useHostRefusalSheetStore = create<HostRefusalSheetState>(() => createInitialState());
 
+/** Takes `serverId` out of the sheet: asked for, being submitted, or showing a failure. */
+export function withoutHostRefusalSheetFor(
+  state: HostRefusalSheetState,
+  serverId: string,
+): Pick<HostRefusalSheetState, "manualOpen" | "submittingServerId" | "failedAction"> {
+  return {
+    manualOpen: state.manualOpen?.serverId === serverId ? null : state.manualOpen,
+    submittingServerId: state.submittingServerId === serverId ? null : state.submittingServerId,
+    failedAction: state.failedAction?.serverId === serverId ? null : state.failedAction,
+  };
+}
+
 /** Drops everything remembered about a removed host, so pairing it again starts clean. */
 export function forgetHostRefusal(serverId: string): void {
   const normalized = serverId.trim();
   useHostRefusalSheetStore.setState((state) => {
     const dismissedEpisodes = { ...state.dismissedEpisodes };
     delete dismissedEpisodes[normalized];
-    return {
-      manualOpen: state.manualOpen?.serverId === normalized ? null : state.manualOpen,
-      submittingServerId: state.submittingServerId === normalized ? null : state.submittingServerId,
-      failedAction: state.failedAction?.serverId === normalized ? null : state.failedAction,
-      dismissedEpisodes,
-    };
+    return { ...withoutHostRefusalSheetFor(state, normalized), dismissedEpisodes };
   });
 }

@@ -38,6 +38,7 @@ import {
   HostRuntimeController,
   HostRuntimeStore,
   readInitialDaemonConnectionHint,
+  type ConnectionLinkImport,
   type HostRuntimeControllerDeps,
   type HostRuntimeStorage,
 } from "./host-runtime";
@@ -49,12 +50,6 @@ import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cach
 
 import { subscriptionFixture } from "./subscription-fixture";
 import type { HostConfirmationRequest } from "./host-confirmation";
-import {
-  openHostRefusalSheet,
-  resetHostRefusalSheetState,
-  setHostRefusalFailed,
-  useHostRefusalSheetStore,
-} from "@/hosts/host-refusal-sheet-state";
 
 class FakeDaemonClient {
   signedInAnew = false;
@@ -599,6 +594,11 @@ function answerHostConfirmations(
     );
   });
   return requests;
+}
+
+function requireUnpaired(result: ConnectionLinkImport) {
+  if (result.status !== "unpaired") throw new Error(`Expected an unpaired link: ${result.status}`);
+  return result;
 }
 
 async function waitForHostConfirmation(store: HostRuntimeStore): Promise<void> {
@@ -3837,9 +3837,9 @@ describe("HostRuntimeStore", () => {
     expect(store.getHosts()).toEqual([]);
   });
 
-  it("forgets a host's refusal when its final connection is removed", async () => {
-    resetHostRefusalSheetState();
+  it("resets host trust when a host's final connection is removed", async () => {
     const host = makeHost({ connections: [makeHost().connections[0]!] });
+    const resetHosts: string[] = [];
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage({
         "@paseo:daemon-registry": JSON.stringify([host]),
@@ -3847,22 +3847,13 @@ describe("HostRuntimeStore", () => {
       }),
       deps: makeDeps({}, []),
       revokePushNotifications: async () => {},
+      onHostTrustReset: (serverId) => resetHosts.push(serverId),
     });
     await store.boot();
-    openHostRefusalSheet(host.serverId, { episode: 1 });
-    setHostRefusalFailed({
-      serverId: host.serverId,
-      message: "Unable to connect to host",
-      rejection: { reason: "incorrect_password", accepts: ["password"] },
-      connectionEpoch: 0,
-    });
 
     await store.removeConnection(host.serverId, host.connections[0]!.id);
 
-    expect(useHostRefusalSheetStore.getState()).toMatchObject({
-      manualOpen: null,
-      failedAction: null,
-    });
+    expect(resetHosts).toEqual([host.serverId]);
   });
 
   it("revokes push notifications when removing a host's final connection", async () => {
@@ -5793,6 +5784,56 @@ describe("HostRuntimeStore", () => {
       expect(connectAttempts).toEqual([]);
       store.answerHostConfirmation(requirePendingConfirmation(store).id, false);
       await expect(newer).resolves.toEqual({ status: "cancelled" });
+      store.syncHosts([]);
+    });
+
+    /** `slowLink` has been refused for its password and the user's retry is still waiting on the host. */
+    async function createPendingPasswordRetry() {
+      const retry = createDeferred<void>();
+      const dialed: string[] = [];
+      const probedClients: FakeDaemonClient[] = [];
+      const store = createPairingStore({
+        probedClients,
+        beforeConnect: async ({ connectionId }) => {
+          if (connectionId !== slowConnectionId) return;
+          dialed.push(connectionId);
+          if (dialed.length === 1) throw new DaemonAuthenticationError("password_required");
+          if (dialed.length === 2) await retry.promise;
+        },
+      });
+      answerHostConfirmations(store, true);
+      const { resume } = requireUnpaired(await store.importConnectionLink(slowLink));
+      const pending = resume.pairing.submit(resume.link, "secret");
+      await vi.waitFor(() => expect(dialed).toHaveLength(2));
+      return { store, retry, pending, resume, probedClients };
+    }
+
+    it("ends a password retry an older link's sheet is still waiting on", async () => {
+      const { store, retry, pending, probedClients } = await createPendingPasswordRetry();
+      const newerLink = encodeOfferUrl(
+        makeOffer({ relay: { endpoint: "fast.example:443", useTls: false }, invite: "other" }),
+      );
+      await store.importConnectionLink(newerLink);
+      const newerClient = probedClients.at(-1);
+      retry.resolve();
+
+      await expect(pending).resolves.toEqual({ status: "cancelled" });
+      expect(store.getSnapshot("srv_offer")?.client).toBe(newerClient);
+      expect(savedConnectionIds(store)).toEqual(["relay:fast.example:443"]);
+      expect(store.getHosts()[0]?.password).toBeUndefined();
+      expect(probedClients.at(-1)?.isDisposed()).toBe(true);
+      store.syncHosts([]);
+    });
+
+    it("lets the user submit the older sheet again afterwards", async () => {
+      const { store, retry, pending, resume } = await createPendingPasswordRetry();
+      await store.importConnectionLink(linkVia("fast.example:443"));
+      retry.resolve();
+      await pending;
+
+      await expect(resume.pairing.submit(resume.link, "secret")).resolves.toMatchObject({
+        status: "connected",
+      });
       store.syncHosts([]);
     });
 

@@ -1,4 +1,30 @@
+import { createStore } from "zustand/vanilla";
 import type { LocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
+
+/** What removing one host does to this device. */
+export interface HostRemovalPlan {
+  serverId: string;
+  isLocalDaemon: boolean;
+  /** The daemon this desktop app started is running, and is stopped with the removal. */
+  stopsOwnedDaemon: boolean;
+}
+
+/**
+ * Null while the desktop cannot say enough: which host is its own, and for that one, whether it runs
+ * the daemon.
+ */
+export function planHostRemoval(
+  serverId: string,
+  localDaemon: LocalDaemonServerIdState,
+): HostRemovalPlan | null {
+  if (localDaemon.status !== "resolved") return null;
+  const host = { serverId: serverId.trim() };
+  if (host.serverId !== localDaemon.serverId) {
+    return { ...host, isLocalDaemon: false, stopsOwnedDaemon: false };
+  }
+  if (localDaemon.runsOwnedDaemon === null) return null;
+  return { ...host, isLocalDaemon: true, stopsOwnedDaemon: localDaemon.runsOwnedDaemon };
+}
 
 /**
  * The desktop's own daemon is not a saved connection to throw away, and a refused host cannot say
@@ -8,7 +34,7 @@ export function canOfferHostRemoval(
   serverId: string,
   localDaemon: LocalDaemonServerIdState,
 ): boolean {
-  return localDaemon.status === "resolved" && serverId.trim() !== localDaemon.serverId;
+  return planHostRemoval(serverId, localDaemon)?.isLocalDaemon === false;
 }
 
 export interface HostRemovalEffects {
@@ -19,37 +45,54 @@ export interface HostRemovalEffects {
   stopDaemon(): Promise<void>;
 }
 
-export interface RemovedHost {
-  serverId: string;
-  isLocalDaemon: boolean;
-  /** The daemon this desktop app started is running now. */
-  runsOwnedDaemon: boolean;
-}
-
 /**
- * Removes a host from this device. The desktop's own daemon also stops being managed and is
- * stopped. If that or the removal fails, both are put back and the failure is thrown.
+ * Removes a host from this device. The desktop's own daemon also stops being managed, and is stopped
+ * if the plan says so. If that or the removal fails, both are put back and the failure is thrown.
  */
 export async function removeHostFromDevice(
-  host: RemovedHost,
+  plan: HostRemovalPlan,
   effects: HostRemovalEffects,
 ): Promise<void> {
-  if (!host.isLocalDaemon) {
-    await effects.removeHost(host.serverId);
+  if (!plan.isLocalDaemon) {
+    await effects.removeHost(plan.serverId);
     return;
   }
   await effects.setDaemonManagement(false);
   let stoppedDaemon = false;
   try {
-    if (host.runsOwnedDaemon) {
+    if (plan.stopsOwnedDaemon) {
       await effects.stopDaemon();
       stoppedDaemon = true;
     }
-    await effects.removeHost(host.serverId);
+    await effects.removeHost(plan.serverId);
   } catch (error) {
     await restoreDaemon(effects, stoppedDaemon);
     throw error;
   }
+}
+
+/**
+ * One host's removal question. What was asked is what `confirm` does, however the desktop's daemon
+ * changes in between.
+ */
+export function createHostRemovalPrompt<Plan extends HostRemovalPlan = HostRemovalPlan>() {
+  const store = createStore<{ asked: Plan | null }>(() => ({ asked: null }));
+  return {
+    store,
+    ask(plan: Plan | null): void {
+      if (plan) store.setState({ asked: plan });
+    },
+    dismiss(): void {
+      store.setState({ asked: null });
+    },
+    /** Stays asked if the removal fails, so it can be tried again. */
+    async confirm(effects: HostRemovalEffects): Promise<void> {
+      const { asked } = store.getState();
+      if (!asked) return;
+      await removeHostFromDevice(asked, effects);
+      store.setState({ asked: null });
+    },
+  };
 }
 
 async function restoreDaemon(effects: HostRemovalEffects, restart: boolean): Promise<void> {

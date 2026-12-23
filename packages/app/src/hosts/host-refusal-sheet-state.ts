@@ -4,6 +4,7 @@ import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-ru
 import {
   createInitialState,
   useHostRefusalSheetStore,
+  withoutHostRefusalSheetFor,
   type ActiveRefusalHostScope,
   type FailedRefusalSheetAction,
   type ManualRefusalSheetOpen,
@@ -191,9 +192,7 @@ export function dismissHostRefusalSheet(serverId: string, episode: number): void
   const normalized = serverId.trim();
   if (!normalized) return;
   useHostRefusalSheetStore.setState((state) => ({
-    manualOpen: state.manualOpen?.serverId === normalized ? null : state.manualOpen,
-    submittingServerId: state.submittingServerId === normalized ? null : state.submittingServerId,
-    failedAction: state.failedAction?.serverId === normalized ? null : state.failedAction,
+    ...withoutHostRefusalSheetFor(state, normalized),
     dismissedEpisodes: {
       ...state.dismissedEpisodes,
       [normalized]: episode,

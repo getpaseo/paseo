@@ -295,10 +295,23 @@ describe("host-refusal-sheet-state", () => {
     expect(resolveFailed(toRefusalSnapshotSummary(undefined))).toBeNull();
 
     // Paired again: a new host starts offline, and the old failure must not come back.
-    forgetHostRefusal("srv_gone");
+    forgetHostRefusal(" srv_gone ");
     expect(
       resolveFailed({ rejection: null, episode: 0, connectionEpoch: 0, isOnline: false }),
     ).toBeNull();
+  });
+
+  it("forgets a removed host's sheet and dismissal, and only that host's", () => {
+    dismissHostRefusalSheet("srv_kept", 1);
+    dismissHostRefusalSheet("srv_gone", 2);
+    openHostRefusalSheet("srv_gone", { episode: 3 });
+
+    forgetHostRefusal("srv_gone");
+
+    expect(useHostRefusalSheetStore.getState()).toMatchObject({
+      manualOpen: null,
+      dismissedEpisodes: { srv_kept: 1 },
+    });
   });
 
   it("defers when a HostConfirmationSheet is active and stacks active scopes cleanly", () => {

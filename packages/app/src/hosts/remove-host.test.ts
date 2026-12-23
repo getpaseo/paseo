@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { canOfferHostRemoval, removeHostFromDevice, type HostRemovalEffects } from "./remove-host";
+import {
+  canOfferHostRemoval,
+  createHostRemovalPrompt,
+  planHostRemoval,
+  removeHostFromDevice,
+  type HostRemovalEffects,
+} from "./remove-host";
 
 type Step = keyof HostRemovalEffects | "manage" | "unmanage";
 
@@ -19,8 +25,8 @@ function createDesktop(failing: Step[] = []) {
   return { done, effects };
 }
 
-const remoteHost = { serverId: "srv_studio", isLocalDaemon: false, runsOwnedDaemon: false };
-const ownDaemon = { serverId: "srv_mine", isLocalDaemon: true, runsOwnedDaemon: true };
+const remoteHost = { serverId: "srv_studio", isLocalDaemon: false, stopsOwnedDaemon: false };
+const ownDaemon = { serverId: "srv_mine", isLocalDaemon: true, stopsOwnedDaemon: true };
 
 describe("removeHostFromDevice", () => {
   it("only removes a host that is not the desktop's own daemon", async () => {
@@ -31,10 +37,10 @@ describe("removeHostFromDevice", () => {
     expect(desktop.done).toEqual(["removeHost"]);
   });
 
-  it("stops managing its own daemon even when that daemon is not running", async () => {
+  it("stops managing its own daemon even when it has no daemon to stop", async () => {
     const desktop = createDesktop();
 
-    await removeHostFromDevice({ ...ownDaemon, runsOwnedDaemon: false }, desktop.effects);
+    await removeHostFromDevice({ ...ownDaemon, stopsOwnedDaemon: false }, desktop.effects);
 
     expect(desktop.done).toEqual(["unmanage", "removeHost"]);
   });
@@ -88,12 +94,74 @@ describe("removeHostFromDevice", () => {
   });
 });
 
+/** The desktop's own daemon, as one reading of it reports. */
+function reading(runsOwnedDaemon: boolean | null) {
+  return { status: "resolved", serverId: "srv_mine", runsOwnedDaemon } as const;
+}
+
+describe("planHostRemoval", () => {
+  it("stops the daemon only for the desktop's own host while it runs the one it started", () => {
+    expect(planHostRemoval(" srv_mine ", reading(true))).toEqual(ownDaemon);
+    expect(planHostRemoval("srv_mine", reading(false))).toEqual({
+      ...ownDaemon,
+      stopsOwnedDaemon: false,
+    });
+    expect(planHostRemoval("srv_studio", reading(true))).toEqual(remoteHost);
+    // Another host's removal does not depend on what the desktop's daemon is doing.
+    expect(planHostRemoval("srv_studio", reading(null))).toEqual(remoteHost);
+  });
+
+  it("has no plan while the desktop's daemon is pending or unreadable", () => {
+    expect(planHostRemoval("srv_mine", { status: "loading" })).toBeNull();
+    expect(planHostRemoval("srv_mine", { status: "error" })).toBeNull();
+    expect(planHostRemoval("srv_studio", { status: "loading" })).toBeNull();
+    expect(planHostRemoval("srv_mine", reading(null))).toBeNull();
+  });
+});
+
+describe("createHostRemovalPrompt", () => {
+  it("does nothing when it is confirmed without a plan to ask about", async () => {
+    const desktop = createDesktop();
+    const prompt = createHostRemovalPrompt();
+
+    prompt.ask(planHostRemoval("srv_mine", { status: "error" }));
+    await prompt.confirm(desktop.effects);
+
+    expect(prompt.store.getState().asked).toBeNull();
+    expect(desktop.done).toEqual([]);
+  });
+
+  it("does what it asked, however the daemon has changed since", async () => {
+    const desktop = createDesktop();
+    const prompt = createHostRemovalPrompt();
+    let daemon = reading(false);
+    prompt.ask(planHostRemoval("srv_mine", daemon));
+
+    daemon = reading(true);
+    await prompt.confirm(desktop.effects);
+
+    expect(planHostRemoval("srv_mine", daemon)?.stopsOwnedDaemon).toBe(true);
+    expect(desktop.done).toEqual(["unmanage", "removeHost"]);
+    expect(prompt.store.getState().asked).toBeNull();
+  });
+
+  it("keeps asking when the removal fails", async () => {
+    const desktop = createDesktop(["removeHost"]);
+    const prompt = createHostRemovalPrompt();
+    prompt.ask(remoteHost);
+
+    await expect(prompt.confirm(desktop.effects)).rejects.toThrow("removeHost failed");
+
+    expect(prompt.store.getState().asked).toEqual(remoteHost);
+  });
+});
+
 describe("canOfferHostRemoval", () => {
   it("offers to remove a host that is not the desktop's own daemon", () => {
-    const localDaemon = { status: "resolved", serverId: "srv_mine" } as const;
+    const localDaemon = reading(true);
 
     expect(canOfferHostRemoval("srv_studio", localDaemon)).toBe(true);
-    expect(canOfferHostRemoval("srv_studio", { status: "resolved", serverId: null })).toBe(true);
+    expect(canOfferHostRemoval("srv_studio", { ...localDaemon, serverId: null })).toBe(true);
     expect(canOfferHostRemoval(" srv_mine ", localDaemon)).toBe(false);
   });
 

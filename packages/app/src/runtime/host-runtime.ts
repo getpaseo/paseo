@@ -162,6 +162,14 @@ export interface LinkPairing {
   ): Promise<LinkPairingResult>;
 }
 
+/** One submission to a pairing flow. */
+interface LinkSubmission {
+  /** The link came from outside the app, so replacing a login has to be asked about. */
+  outside: boolean;
+  /** Ends this sign-in, keeping nothing from it. */
+  signal: AbortSignal | undefined;
+}
+
 /** Restricts a pairing flow to one saved host, such as the one that refused this device. */
 export interface LinkPairingScope {
   expectedServerId?: string;
@@ -2420,11 +2428,14 @@ export class HostRuntimeStore {
   private bootPromise: Promise<void> | null = null;
   private registryLoad: Promise<void> | null = null;
   private readonly hostConfirmations = new HostConfirmations();
-  /** The import of a link from outside that is still running. */
+  /**
+   * The newest link from outside. `cancellation` covers every sign-in submitted under it, and
+   * `running` is its import until that settles.
+   */
   private linkImport: {
     key: string;
-    controller: AbortController;
-    result: Promise<ConnectionLinkImport>;
+    cancellation: AbortController;
+    running: Promise<ConnectionLinkImport> | null;
   } | null = null;
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
@@ -2446,12 +2457,7 @@ export class HostRuntimeStore {
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
-    this.onHostTrustReset =
-      input?.onHostTrustReset ??
-      ((serverId) => {
-        pluginExecutionApprovals.clearHost(serverId);
-        forgetHostRefusal(serverId);
-      });
+    this.onHostTrustReset = input?.onHostTrustReset ?? (() => {});
     this.agentArchiveReconciler = createAgentArchiveReconciler({
       getDirectory: (serverId) => this.directorySyncByServer.get(serverId),
       getClient: (serverId) => this.getClient(serverId),
@@ -2946,9 +2952,9 @@ export class HostRuntimeStore {
     return this.hostConfirmations.confirmLink(offer, this.hosts, { replacesLogin });
   }
 
-  private async confirmDirectInvite(endpoint: string, signal: AbortSignal): Promise<boolean> {
+  private async confirmDirectInvite(endpoint: string, signal?: AbortSignal): Promise<boolean> {
     await this.loadRegistry();
-    if (signal.aborted) return false;
+    if (signal?.aborted) return false;
     return this.hostConfirmations.confirmDirectInvite(normalizeHostPort(endpoint), this.hosts);
   }
 
@@ -2975,19 +2981,22 @@ export class HostRuntimeStore {
 
   /**
    * A pairing flow, plus the way in for a link from outside the app. What the user submits to
-   * `pairing` is their own request to sign in. A link from outside has to ask before it replaces a
-   * saved host's login, and ends when `signal` aborts.
+   * `pairing` is their own request to sign in; a link from outside has to ask before it replaces a
+   * saved host's login. `cancellation` is read as each sign-in is submitted, and ends that one.
    */
-  private createLinkPairing(scope: LinkPairingScope) {
+  private createLinkPairing(
+    scope: LinkPairingScope,
+    cancellation: () => AbortSignal | undefined = () => undefined,
+  ) {
     const { expectedServerId } = scope;
     let approvedOffer: ConnectionOffer | null = null;
     const submitDirect = async (
       target: Parameters<LinkPairing["submitDirect"]>[0],
       password: string | undefined,
-      outside?: AbortSignal,
+      { outside, signal }: LinkSubmission,
     ): Promise<LinkPairingResult> => {
       if (outside && target.invite !== undefined) {
-        if (!(await this.confirmDirectInvite(target.endpoint, outside))) {
+        if (!(await this.confirmDirectInvite(target.endpoint, signal))) {
           return { status: "cancelled" };
         }
       }
@@ -2999,7 +3008,7 @@ export class HostRuntimeStore {
             ...(target.invite ? { invite: target.invite } : {}),
             password,
             serverId: expectedServerId,
-            signal: outside,
+            signal,
           }),
         );
       } catch (error) {
@@ -3010,77 +3019,102 @@ export class HostRuntimeStore {
         throw error;
       }
     };
-    const submit = async (
+    const submitLink = async (
       link: string,
       password: string | undefined,
-      outside?: AbortSignal,
+      submission: LinkSubmission,
     ): Promise<LinkPairingResult> => {
       const directInvite = readDirectInviteLink(link);
       if (directInvite.status === "valid") {
-        return submitDirect(directInvite, password ?? directInvite.password, outside);
+        return submitDirect(directInvite, password ?? directInvite.password, submission);
       }
       const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
       if (expectedServerId && offer.serverId !== expectedServerId) {
         return { status: "wrong_host", serverId: offer.serverId };
       }
+      const { outside, signal } = submission;
       const effectivePassword = password ?? linkPassword;
       if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
-        const replacesLogin = Boolean(outside && (offer.invite || effectivePassword));
-        if (!(await this.confirmLink(offer, replacesLogin, outside))) {
+        const replacesLogin = outside && Boolean(offer.invite || effectivePassword);
+        if (!(await this.confirmLink(offer, replacesLogin, signal))) {
           return { status: "cancelled" };
         }
         approvedOffer = offer;
       }
-      return settlePairing(() => this.probeAndUpsertOffer(offer, effectivePassword, outside));
+      return settlePairing(() => this.probeAndUpsertOffer(offer, effectivePassword, signal));
+    };
+    // A cancelled sign-in has no outcome of its own, whether it failed or finished.
+    const cancellable = async (
+      outside: boolean,
+      run: (submission: LinkSubmission) => Promise<LinkPairingResult>,
+    ): Promise<LinkPairingResult> => {
+      const signal = cancellation();
+      try {
+        const result = await run({ outside, signal });
+        return signal?.aborted ? { status: "cancelled" } : result;
+      } catch (error) {
+        if (signal?.aborted) return { status: "cancelled" };
+        throw error;
+      }
     };
     const pairing: LinkPairing = {
-      submit: (link, password) => submit(link, password),
-      submitDirect: (target, password) => submitDirect(target, password),
+      submit: (link, password) =>
+        cancellable(false, (submission) => submitLink(link, password, submission)),
+      submitDirect: (target, password) =>
+        cancellable(false, (submission) => submitDirect(target, password, submission)),
     };
     return {
       pairing,
-      submitFromOutside: (link: string, signal: AbortSignal) => submit(link, undefined, signal),
+      submitFromOutside: (link: string) =>
+        cancellable(true, (submission) => submitLink(link, undefined, submission)),
     };
   }
 
   /**
    * Pairs from a link that reached the app from outside: an opened URL or a scanned code. The newest
-   * link wins: an older import still waiting on the user or its host ends as `cancelled`.
+   * link wins: an older one still asking or connecting ends as `cancelled`, including a password
+   * submitted to the sheet it left open.
    */
   importConnectionLink(link: string, scope?: LinkPairingScope): Promise<ConnectionLinkImport> {
     const key = JSON.stringify([link, scope?.expectedServerId]);
+    const previous = this.linkImport?.key === key ? this.linkImport : null;
     // The same link again, as from a second tap, joins the attempt: it may have spent its invite.
-    if (this.linkImport?.key === key) return this.linkImport.result;
-    this.linkImport?.controller.abort();
+    if (previous?.running) return previous.running;
+    if (!previous) this.linkImport?.cancellation.abort();
     this.hostConfirmations.cancel();
-    const controller = new AbortController();
-    const result = this.runLinkImport(link, scope, controller.signal).finally(() => {
-      if (this.linkImport?.controller === controller) this.linkImport = null;
+    const current: NonNullable<typeof this.linkImport> = {
+      key,
+      cancellation: previous?.cancellation ?? new AbortController(),
+      running: null,
+    };
+    this.linkImport = current;
+    const running = this.runLinkImport(link, scope).finally(() => {
+      current.running = null;
     });
-    this.linkImport = { key, controller, result };
-    return result;
+    current.running = running;
+    return running;
   }
 
   private async runLinkImport(
     link: string,
     scope: LinkPairingScope = {},
-    signal: AbortSignal,
   ): Promise<ConnectionLinkImport> {
-    const { pairing, submitFromOutside } = this.createLinkPairing(scope);
+    const { pairing, submitFromOutside } = this.createLinkPairing(
+      scope,
+      () => this.linkImport?.cancellation.signal,
+    );
     const unpaired = (failure: LinkFailure): ConnectionLinkImport => ({
       status: "unpaired",
       resume: { link, pairing, failure },
     });
     try {
-      const result = await submitFromOutside(link, signal);
-      if (signal.aborted) return { status: "cancelled" };
+      const result = await submitFromOutside(link);
       if (result.status === "connected") return { status: "connected", serverId: result.serverId };
       if (result.status === "password_required" || result.status === "refused") {
         return unpaired(result);
       }
       return result;
     } catch (error) {
-      if (signal.aborted) return { status: "cancelled" };
       console.warn("[HostRuntime] Pairing link failed", error);
       const message = error instanceof Error ? error.message : String(error);
       return unpaired({ status: "failed", message });
@@ -4019,7 +4053,13 @@ export function getHostRuntimeStore(): HostRuntimeStore {
     return existing;
   }
 
-  singletonHostRuntimeStore = new HostRuntimeStore();
+  singletonHostRuntimeStore = new HostRuntimeStore({
+    // What the app remembers about a host outside its runtime.
+    onHostTrustReset: (serverId) => {
+      pluginExecutionApprovals.clearHost(serverId);
+      forgetHostRefusal(serverId);
+    },
+  });
   Reflect.set(globalThis, HOST_RUNTIME_STORE_GLOBAL_KEY, singletonHostRuntimeStore);
   return singletonHostRuntimeStore;
 }
