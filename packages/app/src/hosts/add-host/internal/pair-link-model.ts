@@ -33,7 +33,7 @@ export interface PairLinkOptions {
   externalLink?: string;
   onConnected(serverId: string): void;
   /** The user declined the host an external link named. */
-  onDeclined?(): void;
+  onDeclined(): void;
 }
 
 /** The pairing sheet's work: one link, pairing until its host is saved. */
@@ -72,7 +72,7 @@ export function openPairLink(options: PairLinkOptions): PairLink {
     state.setState({ isPairing: true });
     const outcome = await attempt((signal) => pairing.submitExternal(link, signal));
     // With the host declined there is nothing left to show.
-    if (outcome.status === "cancelled") options.onDeclined?.();
+    if (outcome.status === "cancelled") options.onDeclined();
     else settle(link, outcome);
   }
 

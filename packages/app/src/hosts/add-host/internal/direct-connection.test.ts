@@ -762,6 +762,11 @@ describe("the name shown for a link's host", () => {
 
   it("is the saved name of a host a pairing link names by id", () => {
     expect(resolveFriendlyHostName(OFFER_LINK, saved)).toBe("Studio");
+    expect(
+      resolveFriendlyHostName(`${RELAY_LINK}&password=top-secret`, [
+        { serverId: "srv_abc", label: "Laptop" },
+      ]),
+    ).toBe("Laptop");
   });
 
   it("is the address of a direct link", () => {
