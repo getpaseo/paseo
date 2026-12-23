@@ -6814,7 +6814,7 @@ it("delivers post-load updates as live rows when initialize reports Antigravity 
   }
 });
 
-it("steers an active pending turn without cancelling running tools, continues steering while deferred, and completes cleanly", async () => {
+it("steers one turn twice without cancelling its running tool", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
@@ -6877,7 +6877,7 @@ it("steers an active pending turn without cancelling running tools, continues st
           });
         } else if (promptCount === 2) {
           // Concurrent steer joins the active turn: agy ends the pending prompt and answers
-          // the steer while bg-agy-1 keeps running, transitioning the turn to deferred state.
+          // the steer while bg-agy-1 keeps running.
           if (firstPromptId !== null) {
             send({ id: firstPromptId, result: { stopReason: "end_turn" } });
             firstPromptId = null;
@@ -6894,16 +6894,15 @@ it("steers an active pending turn without cancelling running tools, continues st
             },
           });
           send({ id, result: { stopReason: "end_turn" } });
-          // Emit a post-end_turn update after prompt 2 returns so the test observes
-          // deferred state deterministically without a fixed sleep.
+          // agy keeps talking after the steer's reply while the job runs.
           send({
             method: "session/update",
             params: {
               sessionId: "agy-steer-test",
               update: {
                 sessionUpdate: "agent_message_chunk",
-                messageId: "deferred-wait",
-                content: { type: "text", text: "Waiting on deferred job" },
+                messageId: "job-wait",
+                content: { type: "text", text: "Waiting on the job" },
               },
             },
           });
@@ -6927,7 +6926,7 @@ it("steers an active pending turn without cancelling running tools, continues st
                 sessionId: "agy-steer-test",
                 update: {
                   sessionUpdate: "agent_message_chunk",
-                  content: { type: "text", text: "Deferred steer done (cancels=" + cancelCount + ")." },
+                  content: { type: "text", text: "Second steer done (cancels=" + cancelCount + ")." },
                 },
               },
             });
@@ -6966,7 +6965,7 @@ it("steers an active pending turn without cancelling running tools, continues st
       .poll(() => events.find((e) => e.type === "session.ready"), { timeout: 3_000 })
       .toBeDefined();
 
-    // 1. Active non-deferred turn with running bg-agy-1: prompt.steer joins the turn directly.
+    // 1. While bg-agy-1 runs and the first prompt is pending, prompt.steer joins the turn.
     await connection.send({
       type: "session.prompt",
       sessionId: "s-agy-steer",
@@ -7009,19 +7008,19 @@ it("steers an active pending turn without cancelling running tools, continues st
           (e) =>
             e.type === "timeline.item" &&
             e.item.type === "assistant_message" &&
-            e.item.text === "Waiting on deferred job",
+            e.item.text === "Waiting on the job",
         ),
       )
       .toBeDefined();
 
-    // 2. While deferred on bg-agy-1, another steer succeeds inside the same turn and completes bg-agy-1.
+    // 2. After that reply, another steer joins the same turn and bg-agy-1 completes.
     await connection.send({
       type: "session.prompt",
       sessionId: "s-agy-steer",
       prompt: {
         clientMessageId: "m3",
         delivery: "steer",
-        input: { type: "message", content: [{ type: "text", text: "steer deferred" }] },
+        input: { type: "message", content: [{ type: "text", text: "steer again" }] },
       },
     });
     await expect
@@ -7030,7 +7029,7 @@ it("steers an active pending turn without cancelling running tools, continues st
       )
       .toMatchObject({ result: { type: "steer", turnId: "acp:m1" } });
 
-    // 3. After deferred tool completes and settles, the single turn completes cleanly with zero cancels.
+    // 3. The single turn completes with zero cancels.
     await expect
       .poll(() => events.find((e) => e.type === "session.turn" && e.state === "completed"), {
         timeout: 3_000,

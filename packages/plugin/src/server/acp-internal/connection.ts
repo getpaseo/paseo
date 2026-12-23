@@ -631,7 +631,7 @@ interface ActivePrompt {
   waitingSteers: Array<{ prompt: ContentBlock[]; clientMessageId: string }>;
   onDrained?: () => void;
   lastPromptResponseWireSeq: number | null;
-  postWireFallbackClearedSeq: number | null;
+  postResponseMessageSeq: number | null;
   crossedEndTurn: boolean;
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
@@ -1192,7 +1192,7 @@ class AcpRuntime {
       latestSteerReply: null,
       waitingSteers: [],
       lastPromptResponseWireSeq: null,
-      postWireFallbackClearedSeq: null,
+      postResponseMessageSeq: null,
       crossedEndTurn: false,
       replyState: "idle",
       deferred: null,
@@ -2028,11 +2028,9 @@ class AcpRuntime {
       if (
         this.steerPendingPrompt &&
         this.activePrompt &&
-        this.isPostWirePrompt(this.activePrompt, wireSeq) &&
-        this.activePrompt.postWireFallbackClearedSeq !== this.activePrompt.lastPromptResponseWireSeq
+        this.isPostWirePrompt(this.activePrompt, wireSeq)
       ) {
-        this.fallbackChunkIds.clear();
-        this.activePrompt.postWireFallbackClearedSeq = this.activePrompt.lastPromptResponseWireSeq;
+        this.startPostResponseMessage(this.activePrompt);
       }
       const id = this.resolveChunkId(update.sessionUpdate, update.messageId);
       const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
@@ -2756,7 +2754,7 @@ class AcpRuntime {
     active.unansweredPrompts += 1;
     active.wireUnansweredPrompts += 1;
     active.lastPromptResponseWireSeq = null;
-    active.postWireFallbackClearedSeq = null;
+    active.postResponseMessageSeq = null;
     active.lastAssistantMessage = undefined;
     if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
     this.fallbackChunkIds.clear();
@@ -2826,20 +2824,21 @@ class AcpRuntime {
     const latest = active.latestSteerReply;
     active.latestSteerReply = null;
     if (latest?.outcome) active.outcome = mergeTurnOutcome(active.outcome, latest.outcome);
-    // Keep a later background reply separate from an unlabelled steer response, without
-    // resetting a fresh fallback ID already opened for a post-response chunk during drain.
-    if (
-      latest &&
-      active.deferred &&
-      active.replyState === "idle" &&
-      active.postWireFallbackClearedSeq !== active.lastPromptResponseWireSeq
-    ) {
-      this.fallbackChunkIds.clear();
-      active.postWireFallbackClearedSeq = active.lastPromptResponseWireSeq;
+    // Keep a later background reply separate from an unlabelled steer response.
+    if (latest && active.deferred && active.replyState === "idle") {
+      this.startPostResponseMessage(active);
     }
     if (!active.deferred) active.onDrained?.();
     else if (active.outcome) this.finishDeferredTurn(active, active.outcome);
     else this.scheduleDeferredSettle();
+  }
+
+  // Text that follows a prompt response is a new message. Several phases reach that
+  // boundary; only the first resets, so a message already streaming past it stays whole.
+  private startPostResponseMessage(active: ActivePrompt): void {
+    if (active.postResponseMessageSeq === active.lastPromptResponseWireSeq) return;
+    this.fallbackChunkIds.clear();
+    active.postResponseMessageSeq = active.lastPromptResponseWireSeq;
   }
 
   private async runTurn(active: ActivePrompt, prompt: ContentBlock[]): Promise<void> {
@@ -2851,13 +2850,7 @@ class AcpRuntime {
     let outcome = active.outcome;
     const deferred = !outcome && this.shouldDeferTurn(active);
     if (deferred) {
-      if (
-        !this.steerPendingPrompt ||
-        active.postWireFallbackClearedSeq !== active.lastPromptResponseWireSeq
-      ) {
-        this.fallbackChunkIds.clear();
-        active.postWireFallbackClearedSeq = active.lastPromptResponseWireSeq;
-      }
+      this.startPostResponseMessage(active);
       outcome = await new Promise<DeferredTurnOutcome>((resolve) => {
         active.deferred = { timer: null, resolve };
         this.scheduleDeferredSettle();

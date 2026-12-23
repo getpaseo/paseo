@@ -12211,18 +12211,19 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     await t.received("A");
     t.respond(0);
     await t.reply("Steer reply", false);
-    // Emit steer end_turn, worker completion, and the first background chunk back-to-back,
-    // then stream the continuation chunk after deferred mode starts so both stay one message.
-    t.respond(1);
-    t.tool("worker", "completed");
-    t.notify(textChunk("Background ", "agent_message_chunk"));
-    await waitForEvent(
-      t.events,
-      (e) =>
-        e.type === "timeline.item" &&
-        e.item.type === "assistant_message" &&
-        e.item.text === "Background ",
-    );
+    // The steer's end_turn, worker completion and the first background chunk arrive back to
+    // back. Deferred mode starts from a drain timer, so run it on the fake clock: the
+    // continuation below is then sent after deferred entry, and must join the same message.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(1);
+      t.tool("worker", "completed");
+      t.notify(textChunk("Background ", "agent_message_chunk"));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
     t.notify(textChunk("result", "agent_message_chunk"));
     t.notify({ sessionUpdate: "usage_update", used: 200, size: 1000 });
     await t.expectEnd("completed");
