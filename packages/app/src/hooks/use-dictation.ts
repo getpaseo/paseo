@@ -506,16 +506,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   useLayoutEffect(() => abandon, [abandon, targetKey]);
 
-  useEffect(() => {
-    const attemptGuard = attemptGuardRef.current;
-    const audioStop = audioStopRef;
-    return () => {
-      attemptGuard.cancel();
-      stopDurationTracking();
-      void audioStop.current().catch(() => undefined);
-      senderRef.current?.dispose();
-    };
-  }, [stopDurationTracking]);
+  // The cleanup above drops the recording on unmount too, and the audio source stops itself.
+  // Only the sender is left to release.
+  useEffect(() => () => senderRef.current?.dispose(), []);
 
   return {
     isRecording,

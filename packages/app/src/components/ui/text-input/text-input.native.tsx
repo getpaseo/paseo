@@ -2,6 +2,7 @@ import React, {
   forwardRef,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useReducer,
   useState,
@@ -55,11 +56,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // therefore carried by the replacement's `autoFocus`, which native applies
     // once the view is attached.
     const isAwaitingReplacementRef = useRef(false);
-    const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
     const [replacement, setReplacement] = useState({ revision: 0, autoFocus: false });
-    // Ahead of `replacement.revision` from reset() until the swap commits, so whatever the doomed
-    // input still has queued is recognised and dropped.
-    const revisionRef = useRef(0);
     // Fabric re-measures the Android input when its `text` prop changes. A native edit only
     // refreshes a cached spannable, and batched IME deletes (Gboard hold-to-delete) leave the
     // measured height at the previous content, so an emptied draft keeps several lines. Render
@@ -67,13 +64,18 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     // re-measured. Only this leaf renders; the composer stays isolated from typing.
     const [, bumpTextRevision] = useReducer((revision: number) => revision + 1, 0);
 
+    // A caller can replace this whole editor while the native input still has events queued.
+    const isMountedRef = useRef(true);
+    useLayoutEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+      };
+    }, []);
+
     const assignInputRef = useCallback((input: NativeInput | null) => {
       inputRef.current = input;
-      if (!input) return;
-      isAwaitingReplacementRef.current = false;
-      const selection = pendingSelectionRef.current;
-      pendingSelectionRef.current = null;
-      if (selection) input.setSelection?.(selection.start, selection.end);
+      if (input) isAwaitingReplacementRef.current = false;
     }, []);
 
     const setReplacementFocus = useCallback((autoFocus: boolean) => {
@@ -123,19 +125,14 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           if (selection) inputRef.current?.setSelection?.(selection.start, selection.end);
         },
         setSelection: (selection) => {
-          if (isAwaitingReplacementRef.current) {
-            pendingSelectionRef.current = selection;
-            return;
-          }
           if (inputRef.current?.setSelection) {
             inputRef.current.setSelection(selection.start, selection.end);
             return;
           }
           inputRef.current?.setNativeProps?.({ selection });
         },
-        reset: (nextText = "") => {
-          textRef.current = nextText;
-          pendingSelectionRef.current = null;
+        reset: () => {
+          textRef.current = "";
           const autoFocus = inputRef.current?.isFocused?.() ?? false;
           if (inputRef.current?.replaceText) {
             inputRef.current.replaceText("");
@@ -143,32 +140,29 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
             inputRef.current?.clear?.();
           }
           isAwaitingReplacementRef.current = true;
-          revisionRef.current += 1;
-          setReplacement({ revision: revisionRef.current, autoFocus });
+          setReplacement((current) => ({ revision: current.revision + 1, autoFocus }));
         },
         getNativeRef: () => inputRef.current?.getNativeRef?.() ?? inputRef.current,
       }),
       [setReplacementFocus],
     );
 
-    const revision = replacement.revision;
     const handleChangeText = useCallback(
       (nextText: string) => {
-        if (revision !== revisionRef.current) return;
+        if (!isMountedRef.current) return;
         textRef.current = nextText;
         // Soft and hardware keyboards type without touching the app's root view.
         reportNativeUserActivity();
         onChangeText?.(nextText);
         bumpTextRevision();
       },
-      [onChangeText, revision],
+      [onChangeText],
     );
     const handleSelectionChange = useCallback(
       (event: Parameters<NonNullable<typeof onSelectionChange>>[0]) => {
-        if (revision !== revisionRef.current) return;
-        onSelectionChange?.(event);
+        if (isMountedRef.current) onSelectionChange?.(event);
       },
-      [onSelectionChange, revision],
+      [onSelectionChange],
     );
     const handlePaste = useCallback(
       (error: string | null | undefined, files: PastedFile[]) => {

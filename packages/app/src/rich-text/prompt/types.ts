@@ -93,11 +93,8 @@ export interface PromptEditorHandle {
    */
   replaceText(text: string, selection?: PromptSelection, options?: PromptReplaceOptions): void;
   setSelection(selection: PromptSelection): void;
-  /**
-   * Shows `text`, empty by default, as another document: fresh undo history and layout, and nothing
-   * typed into the previous text reaches `onChangeText` afterwards. Keeps focus intent.
-   */
-  reset(text?: string): void;
+  /** Clears text and undo history. Keeps focus intent. */
+  reset(): void;
 }
 
 interface PromptEditorBaseProps {
@@ -106,6 +103,11 @@ interface PromptEditorBaseProps {
   initialText: string;
   /** Changing the key reloads `initialText` and clears undo history. */
   resetKey: string;
+  /**
+   * Another key is another document: it shows `initialText`, and nothing typed into the previous
+   * one reaches `onChangeText`. The editor may replace its input, so focus does not carry over.
+   */
+  documentKey: string;
   placeholder: string;
   accessibilityLabel: string;
   editable: boolean;

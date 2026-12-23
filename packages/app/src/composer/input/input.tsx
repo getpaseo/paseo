@@ -117,6 +117,7 @@ import {
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
+  resolvePromptDocumentKey,
   resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -710,6 +711,8 @@ const FULLSCREEN_GLYPH_INSET = 36;
 interface ComposerTextSurfaceProps {
   /** Changing it reloads `value` into the editor with a fresh undo history. */
   resetKey: string;
+  /** Changing it shows `value` as another draft's document. */
+  documentKey: string;
   readOnly: boolean;
   value: string;
   editorRef: React.Ref<PromptEditorHandle>;
@@ -780,6 +783,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         uniProps={props.monospace ? monoPromptAppearance : uiPromptAppearance}
         initialText={props.value}
         resetKey={props.resetKey}
+        documentKey={props.documentKey}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
         editable={props.editable}
@@ -1363,6 +1367,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const [promptResetKey, setPromptResetKey] = useState(textReplacement.key);
     const nextPromptResetKey = resolvePromptResetKey(promptResetKey, textReplacement);
     if (nextPromptResetKey !== promptResetKey) setPromptResetKey(nextPromptResetKey);
+    const [promptDocumentKey, setPromptDocumentKey] = useState(textReplacement.key);
+    const nextPromptDocumentKey = resolvePromptDocumentKey(promptDocumentKey, textReplacement);
+    if (nextPromptDocumentKey !== promptDocumentKey) setPromptDocumentKey(nextPromptDocumentKey);
     // Counted per loaded text; the editor reports again for the next one.
     const [renderedLines, setRenderedLines] = useKeyedState(promptResetKey, 1);
     const updateLiveTextPresence = useCallback((text: string) => {
@@ -1387,7 +1394,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // caret is placed now against the text on screen and again when the owner's
     // hydrated text arrives.
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
-    // A blurred input may be replaced before it reports the blur.
+    // A blurred or replaced input may never report the blur.
     const forgetInputFocus = useStableEvent(() => {
       isInputFocusedRef.current = false;
       setIsInputFocused(false);
@@ -1519,18 +1526,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         textReplacement.kind === "replace" ? null : retainedSelectionRef.current;
       // Another draft's initial text is followed by its hydrated text, which needs the caret too.
       if (textReplacement.kind !== "initial") retainedSelectionRef.current = null;
-      if (textReplacement.kind === "initial") {
-        // Another draft gets a fresh input. A native one refuses new text while the user is typing
-        // into it, and keeps the height of the text it had.
-        textInputRef.current?.reset(textReplacement.text);
-      } else if (textReplacement.text === "") {
-        // Clearing also lets the native input drop the sizing of its previous text.
-        textInputRef.current?.reset();
-      } else if (textReplacement.kind === "replace") {
-        textInputRef.current?.replaceText(textReplacement.text);
+      // Another draft's initial text loads through the document key.
+      if (textReplacement.kind !== "initial") {
+        if (textReplacement.text === "") {
+          // Clearing also lets the native input drop the sizing of its previous text.
+          textInputRef.current?.reset();
+        } else if (textReplacement.kind === "replace") {
+          textInputRef.current?.replaceText(textReplacement.text);
+        }
       }
       if (textReplacement.kind !== "replace") {
-        // The editor holds this text with a fresh history, from its reset key or the reset above.
+        // The editor holds this text with a fresh history, from its keys or the reset above.
         const selection = retainedSelection
           ? resolveRetainedSelection(retainedSelection, textReplacement.text.length)
           : { start: textReplacement.text.length, end: textReplacement.text.length };
@@ -2182,6 +2188,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                   )
             }
             resetKey={nextPromptResetKey}
+            documentKey={nextPromptDocumentKey}
             editorRef={textInputRef}
             monospace={mode.isMonospace}
             minHeight={MIN_INPUT_HEIGHT}
@@ -2221,6 +2228,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly,
         textReplacement,
         nextPromptResetKey,
+        nextPromptDocumentKey,
         mode.isMonospace,
         maxInputHeight,
         readOnlyTextStyle,

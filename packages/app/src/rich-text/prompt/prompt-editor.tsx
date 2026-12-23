@@ -42,7 +42,13 @@ function endOf(text: string): PromptSelection {
   return { start: text.length, end: text.length };
 }
 
+// A native input refuses new text while the user is typing into it, and keeps the height of the
+// text it had. Another document therefore gets another input.
 export function PromptEditor(props: PromptEditorProps): ReactElement {
+  return <DocumentEditor key={props.documentKey} {...props} />;
+}
+
+function DocumentEditor(props: PromptEditorProps): ReactElement {
   const {
     ref,
     initialText,
@@ -102,10 +108,10 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         selectionRef.current = selection;
         inputRef.current?.setSelection(selection);
       },
-      reset: (text = "") => {
-        selectionRef.current = endOf(text);
-        setMeasuredText(text);
-        inputRef.current?.reset(text);
+      reset: () => {
+        selectionRef.current = endOf("");
+        setMeasuredText("");
+        inputRef.current?.reset();
       },
     }),
     [getSnapshot, replaceText],

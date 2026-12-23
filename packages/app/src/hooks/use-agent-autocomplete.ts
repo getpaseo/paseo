@@ -796,7 +796,8 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   const { selectedIndex, onKeyPress } = useAutocomplete({
     isVisible,
     options,
-    query: `${targetKey}\n${mode === "command" ? commandFilterQuery : fileFilterQuery}`,
+    query: mode === "command" ? commandFilterQuery : fileFilterQuery,
+    scope: targetKey,
     onSelectOption: selectOptionFromKeyPress,
     onEscape:
       mode === "command" && activeSlashCommand?.position === "start"

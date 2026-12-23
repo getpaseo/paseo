@@ -1187,30 +1187,35 @@ function ComposerContentImpl({
   // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
   const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
 
-  // The input shows whichever target is current. A write made for an earlier one, such as a
-  // failed send putting its text back, goes to that target's draft alone.
+  // The input shows whichever target is current. Work asked for an earlier one finds no input, so
+  // a failed send putting its text back reaches that target's draft alone.
+  const boundInput = useCallback(
+    () => (targetKeyRef.current === targetKey ? messageInputRef.current : null),
+    [targetKey],
+  );
   const replaceUserInput = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
-      if (messageInputRef.current && targetKeyRef.current === targetKey) {
-        messageInputRef.current.replaceText(text, selection, options);
+      const input = boundInput();
+      if (input) {
+        input.replaceText(text, selection, options);
         return;
       }
       onChangeText(text);
     },
-    [onChangeText, targetKey],
+    [boundInput, onChangeText],
   );
 
   const insertUserInput = useCallback(
     (text: string) => {
-      const input = messageInputRef.current;
-      if (!input || targetKeyRef.current !== targetKey) {
+      const input = boundInput();
+      if (!input) {
         onChangeText(textSource.getSnapshot() + text);
         return;
       }
       const inserted = insertAtSelection(input.getInputSnapshot(), text);
       input.replaceText(inserted.text, inserted.selection);
     },
-    [onChangeText, targetKey, textSource],
+    [boundInput, onChangeText, textSource],
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
@@ -1226,10 +1231,10 @@ function ComposerContentImpl({
   const latestFocusRef = useRef<Promise<void> | null>(null);
   const takeInputFocus = useCallback(
     (options?: ComposerFocusOptions) => {
-      const isFocused = () => messageInputRef.current?.isFocused() ?? false;
+      const isFocused = () => boundInput()?.isFocused() ?? false;
       const place = () => {
-        messageInputRef.current?.focus();
-        if (options?.selection) messageInputRef.current?.setSelection(options.selection);
+        boundInput()?.focus();
+        if (options?.selection) boundInput()?.setSelection(options.selection);
       };
       // The sheets, menus and modals this composer opened would otherwise cover the cursor, or take
       // focus back as they close.
@@ -1257,7 +1262,7 @@ function ComposerContentImpl({
       latestFocusRef.current = request;
       return request;
     },
-    [dismissOverlays],
+    [boundInput, dismissOverlays],
   );
   const isComposerLockedRef = useRef(isComposerLocked);
   isComposerLockedRef.current = isComposerLocked;

@@ -9,6 +9,7 @@ import {
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
+  resolvePromptDocumentKey,
   resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -657,6 +658,17 @@ describe("prompt reset key", () => {
   it("keeps undo history when the composer rewrites the text being edited", () => {
     const replaced = { kind: "replace" as const, key: "agent:2", text: "Rewritten" };
     expect(resolvePromptResetKey("agent:1", replaced)).toBe("agent:1");
+  });
+});
+
+describe("prompt document key", () => {
+  it("moves to another document only for a draft shown for the first time", () => {
+    const initial = { kind: "initial" as const, key: "b:0", text: "" };
+    const hydrated = { kind: "hydrated" as const, key: "b:1", text: "Saved draft" };
+    const replaced = { kind: "replace" as const, key: "b:2", text: "Rewritten" };
+    expect(resolvePromptDocumentKey("a:0", initial)).toBe("b:0");
+    expect(resolvePromptDocumentKey("b:0", hydrated)).toBe("b:0");
+    expect(resolvePromptDocumentKey("b:0", replaced)).toBe("b:0");
   });
 });
 

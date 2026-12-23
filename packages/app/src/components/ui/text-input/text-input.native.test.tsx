@@ -28,19 +28,7 @@ vi.mock("@mattermost/react-native-paste-input", async () => {
   const ReactModule = await import("react");
   return {
     default: ReactModule.forwardRef<HTMLInputElement, Record<string, unknown>>((props, ref) =>
-      ReactModule.createElement("input", {
-        ...props,
-        // The native paste input takes a caret through `setSelection`.
-        ref: (node: HTMLInputElement | null) => {
-          if (node) {
-            Object.assign(node, {
-              setSelection: (start: number, end: number) => node.setSelectionRange(start, end),
-            });
-          }
-          if (typeof ref === "function") ref(node);
-          else if (ref) ref.current = node;
-        },
-      }),
+      ReactModule.createElement("input", { ...props, ref }),
     ),
   };
 });
@@ -79,11 +67,6 @@ function createHandleRecorder() {
 }
 
 const attachNoContentDrag = () => () => {};
-
-function createReportRecorder() {
-  const reports: unknown[] = [];
-  return { reports, record: (report: unknown) => void reports.push(report) };
-}
 
 describe("EditingTextInputNative", () => {
   it("uses the bottom-sheet input only inside a bottom sheet", () => {
@@ -168,64 +151,6 @@ describe("EditingTextInputNative", () => {
 
     expect(container?.querySelector("input")).not.toBe(grownInput);
     expect(handleRef.current).toBe(handle);
-  });
-
-  it("shows another document's text in a fresh input", () => {
-    const handleRef = createRef<EditingTextInputHandle>();
-    act(() => root?.render(<EditingTextInput ref={handleRef} initialValue="first" multiline />));
-    const firstInput = container?.querySelector("textarea");
-
-    act(() => handleRef.current?.reset("second draft"));
-
-    const secondInput = container?.querySelector("textarea");
-    expect(secondInput).not.toBe(firstInput);
-    expect(secondInput?.value).toBe("second draft");
-    expect(handleRef.current?.getText()).toBe("second draft");
-  });
-
-  it("ignores what a replaced input reports late", () => {
-    const handleRef = createRef<EditingTextInputHandle>();
-    const changes = createReportRecorder();
-    const selections = createReportRecorder();
-    act(() =>
-      root?.render(
-        <BottomSheetScope attachContentDrag={attachNoContentDrag}>
-          <EditingTextInput
-            ref={handleRef}
-            initialValue="first"
-            onChangeText={changes.record}
-            onSelectionChange={selections.record}
-          />
-        </BottomSheetScope>,
-      ),
-    );
-    // A native event still queued for the old view runs the props that view was given.
-    const replaced = bottomSheetTextInputRender.mock.calls[0]?.[0];
-
-    act(() => handleRef.current?.reset("second"));
-    act(() => {
-      replaced.onChangeText("first, still typing");
-      replaced.onSelectionChange({ nativeEvent: { selection: { start: 1, end: 1 } } });
-    });
-
-    expect(changes.reports).toEqual([]);
-    expect(selections.reports).toEqual([]);
-    expect(handleRef.current?.getText()).toBe("second");
-  });
-
-  it("places a caret requested during a reset in the replacement input", () => {
-    const handleRef = createRef<EditingTextInputHandle>();
-    act(() =>
-      root?.render(<EditingTextInput ref={handleRef} initialValue="first" onPasteImages={noop} />),
-    );
-
-    act(() => {
-      handleRef.current?.reset("second draft");
-      handleRef.current?.setSelection({ start: 3, end: 5 });
-    });
-
-    const input = container?.querySelector("input");
-    expect([input?.selectionStart, input?.selectionEnd]).toEqual([3, 5]);
   });
 
   it("restores focus after replacing a reset native input", () => {

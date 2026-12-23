@@ -8,9 +8,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { CommandCenterProvider } from "@/command-center/provider";
+import { agentComposer } from "@/composer/agent-composer";
+import { useDraftStore } from "@/stores/draft-store";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
@@ -24,6 +26,7 @@ import {
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane/host";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createTestIdleAgent } from "@/test/agent";
 import {
@@ -295,14 +298,14 @@ async function nextFrames() {
 }
 
 async function scrollableTimeline(): Promise<HTMLElement> {
-  const find = () =>
-    [visible("agent-chat-scroll"), ...visible("agent-chat-scroll").querySelectorAll("*")].find(
-      (node): node is HTMLElement =>
-        node instanceof HTMLElement &&
-        node.scrollHeight > node.clientHeight + 200 &&
-        node.scrollTop > 0,
-    );
-  await expect.poll(find).toBeTruthy();
+  // The timeline's own scroller, which the web renderer names.
+  const find = () => document.querySelector<HTMLElement>('[id^="agent-chat-scroll-web-"]');
+  await expect
+    .poll(() => {
+      const list = find();
+      return list && list.scrollHeight > list.clientHeight + 200 && list.scrollTop > 0;
+    })
+    .toBe(true);
   return find()!;
 }
 
@@ -345,18 +348,18 @@ function pasteFile(file: File) {
   );
 }
 
-/** Stands in for the microphone: a silent stream the recorder can read. */
-function fakeMicrophone(): () => Promise<void> {
+/** Stands in for the microphone until the test ends: a silent stream the recorder can read. */
+function fakeMicrophone(): void {
   const context = new AudioContext();
   const { stream } = context.createMediaStreamDestination();
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     configurable: true,
     value: async () => stream.clone(),
   });
-  return async () => {
+  onTestFinished(async () => {
     Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
     await context.close();
-  };
+  });
 }
 
 async function connect(answers?: Partial<DaemonClient>) {
@@ -611,6 +614,11 @@ describe("a pane host that takes the next workspace in place", () => {
     await act(async () =>
       rewind.resolve({ requestId: "rewind", agentId: source.agentId, ok: true, error: null }),
     );
+    // The restore reaches the rewound agent's draft while the next agent is still on screen.
+    const sourceDraft = buildDraftStoreKey({ serverId: SERVER_ID, agentId: source.agentId });
+    await expect
+      .poll(() => useDraftStore.getState().getDraftInput(sourceDraft)?.text)
+      .toBe(`history of ${source.agentId}`);
     await nextFrames();
 
     expect(composerText()).toBe("");
@@ -632,6 +640,21 @@ describe("a pane host that takes the next workspace in place", () => {
     await showAgent(B);
 
     await expect.poll(() => onScreen("agent-controls-model-sheet")).toBe(false);
+  });
+
+  it("drops a focus request for an agent the composer has left", async () => {
+    await page.viewport(820, 844);
+    await connect();
+    await switchTo(A);
+    await userEvent.click(visible("combined-model-selector"));
+    await expect.poll(() => onScreen("agent-controls-model-sheet")).toBe(true);
+    // A plugin asks for the cursor, which first closes the sheet; the user moves on meanwhile.
+    const request = agentComposer(SERVER_ID, A.agentId).focus({ selection: { start: 0, end: 0 } });
+    const refused = expect(request).rejects.toThrow("could not take focus");
+
+    await showAgent(B);
+
+    await refused;
   });
 
   it("shows the whole model name of the next agent", async () => {
@@ -659,7 +682,7 @@ describe("a pane host that takes the next workspace in place", () => {
   });
 
   it("cancels the dictation of the agent it leaves", async () => {
-    const releaseMicrophone = fakeMicrophone();
+    fakeMicrophone();
     const cancelled: string[] = [];
     await connect({
       startDictationStream: async () => {},
@@ -677,7 +700,6 @@ describe("a pane host that takes the next workspace in place", () => {
     expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
 
     await expect.poll(() => cancelled).toHaveLength(1);
-    await releaseMicrophone();
   });
 
   it("keeps a recalled message to the agent it was recalled for", async () => {
