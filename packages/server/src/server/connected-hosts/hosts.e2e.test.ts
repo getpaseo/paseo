@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { randomBytes } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
@@ -181,6 +182,55 @@ test("SDK saves unreachable hosts, rejects syntax and preserves source identity 
   ).rejects.toMatchObject({ code: "source_conflict" });
   await paseo.hosts.remove(saved.registrationId);
   expect((await paseo.hosts.list()).hosts).toEqual([]);
+});
+
+test("a stalled client cannot disconnect another client's connected-host route", async () => {
+  const b = await daemon();
+  const wire = await hostWire(b);
+  const a = await daemon();
+  const { paseo } = await api(a);
+  await paseo.hosts.add({ connection: wire.connection, label: "B" });
+  const directory = await online(paseo);
+  const routed = await paseo.hosts.client(directory.hosts[0]!.serverId!);
+  cleanup.push(() => routed.dispose());
+
+  const accepted = Promise.withResolvers<Socket>();
+  const onConnection = (event: unknown) => {
+    const { socket } = event as { socket: Socket };
+    if (socket.localPort === a.port) accepted.resolve(socket);
+  };
+  const connections = diagnosticsChannel("net.server.socket");
+  connections.subscribe(onConnection);
+  cleanup.push(async () => {
+    connections.unsubscribe(onConnection);
+  });
+  const slow = new WebSocket(`ws://127.0.0.1:${a.port}/ws`);
+  cleanup.push(async () => slow.terminate());
+  await once(slow, "open");
+  const info = once(slow, "message");
+  slow.send(
+    JSON.stringify({
+      type: "hello",
+      clientId: "slow",
+      clientType: "cli",
+      protocolVersion: 1,
+      capabilities: { owned_subscriptions: true },
+    }),
+  );
+  await info;
+  slow.pause();
+  // The daemon echoes the request ID. Leave that response queued above the route limit.
+  slow.send(
+    JSON.stringify({
+      type: "session",
+      message: { type: "hosts.list.request", requestId: "x".repeat(40 * 1024 * 1024) },
+    }),
+  );
+  const socket = await accepted.promise;
+  await expect
+    .poll(() => socket.writableLength, { timeout: 10000 })
+    .toBeGreaterThan(32 * 1024 * 1024);
+  expect((await routed.workspaces.list()).entries).toEqual([]);
 });
 
 test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origin disposal", async () => {
