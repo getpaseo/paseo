@@ -90,6 +90,18 @@ export function scanPixels(
   return { count, bounds };
 }
 
+export interface GpuiMenuItem {
+  id: string;
+  label: string;
+  enabled: boolean;
+}
+
+/** The context menu as displayed. */
+export interface GpuiMenu {
+  open: boolean;
+  items?: GpuiMenuItem[];
+}
+
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
@@ -117,6 +129,13 @@ export interface GpuiDriver {
   waitForComposer(): Promise<DriverNode>;
   openCommandCenter(): Promise<void>;
   closeCommandCenter(): Promise<void>;
+  menu(): Promise<GpuiMenu>;
+  /** Right-clicks `point` and returns the entries of the menu that opens. */
+  openContextMenu(
+    point: { x: number; y: number },
+    modifiers?: { shift?: boolean },
+  ): Promise<GpuiMenuItem[]>;
+  chooseMenuItem(id: string): Promise<void>;
   close(): void;
 }
 
@@ -300,6 +319,30 @@ export async function connectGpuiDriver(options: {
     await client.waitForIdle({ timeout: 5_000 }).catch(() => undefined);
   }
 
+  function menu(): Promise<GpuiMenu> {
+    return request<GpuiMenu>("gpuiMenuState");
+  }
+
+  async function openContextMenu(
+    point: { x: number; y: number },
+    modifiers?: { shift?: boolean },
+  ): Promise<GpuiMenuItem[]> {
+    await request("mouseDown", { ...point, button: "right", modifiers });
+    await request("mouseUp", { ...point, button: "right", modifiers });
+    let state: GpuiMenu | undefined;
+    await expect
+      .poll(async () => {
+        state = await menu();
+        return state.open;
+      })
+      .toBe(true);
+    return state!.items!;
+  }
+
+  async function chooseMenuItem(id: string): Promise<void> {
+    await request("selectGpuiMenuItem", { id });
+  }
+
   return {
     request,
     nodes,
@@ -321,6 +364,9 @@ export async function connectGpuiDriver(options: {
     waitForComposer,
     openCommandCenter,
     closeCommandCenter,
+    menu,
+    openContextMenu,
+    chooseMenuItem,
     close: () => client.disconnect(),
   };
 }

@@ -135,18 +135,6 @@ async function cellPoint(testID: string, column: number, row: number, dx = 0.5) 
   };
 }
 
-async function rightClick(point: { x: number; y: number }, modifiers?: { shift: boolean }) {
-  await driver.request("mouseDown", { ...point, button: "right", modifiers });
-  await driver.request("mouseUp", { ...point, button: "right", modifiers });
-}
-
-interface Menu {
-  open: boolean;
-  items?: { id: string; label: string; enabled: boolean }[];
-}
-
-const menu = () => driver.request<Menu>("gpuiMenuState");
-
 const clipboard = async () => (await driver.request<{ text: string }>("clipboardText")).text;
 
 /** `over` composited on `under` at `alpha`. */
@@ -451,15 +439,13 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
     await expect.poll(clipboard).toBe("abcdefghijX");
 
     await driver.request("setClipboardText", { text: "" });
-    await rightClick(await cellPoint("scene", 5, row));
-    await expect.poll(async () => (await menu()).open).toBe(true);
-    const items = (await menu()).items!;
+    const items = await driver.openContextMenu(await cellPoint("scene", 5, row));
     expect(items.map(({ label, enabled }) => [label, enabled])).toEqual([
       ["Copy", true],
       ["Paste", true],
       ["Select All", true],
     ]);
-    await driver.request("selectGpuiMenuItem", { id: items[0]!.id });
+    await driver.chooseMenuItem(items[0]!.id);
     await expect.poll(clipboard).toBe("abcdefghijX");
 
     await click("scene");
@@ -483,7 +469,7 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
     await driver.request("mouseMove", { ...to, button: "right" });
     await driver.request("mouseUp", { ...to, button: "right" });
     await expect.poll(() => reported("input")).toBe(sent);
-    expect((await menu()).open).toBe(false);
+    expect((await driver.menu()).open).toBe(false);
 
     // Each entry is chosen as displayed, from the menu Shift opens. Each opens on
     // its own cell: the renderer takes right presses at one point in quick
@@ -491,11 +477,12 @@ describe.skipIf(!endpoint || !terminalFixture)("the GPUI terminal pointer", () =
     let column = 2;
     const choose = async (label: string) => {
       column += 3;
-      await rightClick(await cellPoint("mouse", column, 1), { shift: true });
-      await expect.poll(async () => (await menu()).open).toBe(true);
-      const item = (await menu()).items!.find((entry) => entry.label === label)!;
+      const offered = await driver.openContextMenu(await cellPoint("mouse", column, 1), {
+        shift: true,
+      });
+      const item = offered.find((entry) => entry.label === label)!;
       expect(item.enabled, label).toBe(true);
-      await driver.request("selectGpuiMenuItem", { id: item.id });
+      await driver.chooseMenuItem(item.id);
     };
 
     await driver.request("setClipboardText", { text: "" });
