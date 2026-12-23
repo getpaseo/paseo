@@ -547,7 +547,7 @@ function StandardInvite() {
   if (!tierAvailability(SPONSORS, "standard").shouldInvite) return null;
   return (
     <QuietLink href={localize(`/sponsor#${SPONSOR_TIERS.standard.anchor}`)}>
-      {t("sponsor.becomeSponsor")}
+      {t("sponsor.standard.checkout")}
     </QuietLink>
   );
 }
