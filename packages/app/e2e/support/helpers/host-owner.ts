@@ -8,6 +8,8 @@ export interface HostOwner {
   /** A direct link that adds a device to a new account with this name. */
   inviteMember(name: string): Promise<string>;
   revokeMember(name: string): Promise<void>;
+  /** Removes the one device on this account and leaves the account itself. */
+  revokeMemberDevice(name: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -27,6 +29,13 @@ export async function connectHostOwner(daemon: IsolatedHostDaemon): Promise<Host
     throw error;
   }
 
+  async function findMember(name: string) {
+    const { accounts } = await client.listAccessAccounts();
+    const account = accounts.find((entry) => entry.label === name);
+    if (!account) throw new Error(`Host has no account named ${name}`);
+    return account;
+  }
+
   return {
     async inviteMember(name) {
       const { token } = await client.createAccessInvitation({
@@ -37,10 +46,14 @@ export async function connectHostOwner(daemon: IsolatedHostDaemon): Promise<Host
       return `tcp://127.0.0.1:${daemon.port}?invite=${encodeURIComponent(token)}`;
     },
     async revokeMember(name) {
-      const { accounts } = await client.listAccessAccounts();
-      const account = accounts.find((entry) => entry.label === name);
-      if (!account) throw new Error(`Host has no account named ${name}`);
+      const account = await findMember(name);
       await client.revokeAccessAccount(account.id);
+    },
+    async revokeMemberDevice(name) {
+      const account = await findMember(name);
+      const device = account.credentials?.find((credential) => !credential.revokedAt);
+      if (!device) throw new Error(`Account ${name} has no device to revoke`);
+      await client.revokeAccessCredential(device.id);
     },
     close: () => client.close(),
   };
