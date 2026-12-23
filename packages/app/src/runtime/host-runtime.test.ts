@@ -608,6 +608,8 @@ function createPairingStore(
     connectAttempts?: string[];
     /** Every relay key the store dialed, with the password it sent. */
     relayDials?: Array<{ daemonPublicKeyB64: string; password: string | undefined }>;
+    /** The invite or password of every sign-in attempt. */
+    sentLogins?: string[];
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
@@ -627,9 +629,11 @@ function createPairingStore(
         recordRelayDial(host, connection);
         return new FakeDaemonClient() as unknown as DaemonClient;
       },
-      connectToDaemon: async ({ host, connection }) => {
+      connectToDaemon: async ({ host, connection, invite }) => {
         input.connectAttempts?.push(connection.id);
         recordRelayDial(host, connection);
+        const login = invite ?? host.password;
+        if (login) input.sentLogins?.push(login);
         if (input.password && host.password !== input.password) {
           throw new DaemonAuthenticationError("password_required");
         }
@@ -5707,6 +5711,99 @@ describe("HostRuntimeStore", () => {
     ]);
     expect(store.getHosts()).toEqual(savedHosts);
     store.syncHosts([]);
+  });
+
+  describe("a pairing link that carries a login for a saved host", () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const savedStorage = () =>
+      createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedRelay],
+            preferredConnectionId: savedRelay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+    const inviteLink = encodeOfferUrl({ ...makeOffer(), invite: "paseo_inv_test" });
+    const passwordLink =
+      "relay://relay.paseo.sh:443/srv_offer?key=pk_test_offer&ssl=false&password=link-secret";
+
+    const handedLinks = [
+      ["an opened invite link", inviteLink, "openProject", "paseo_inv_test"],
+      ["a scanned invite link", inviteLink, "hostRoot", "paseo_inv_test"],
+      ["an opened password link", passwordLink, "openProject", "link-secret"],
+      ["a scanned password link", passwordLink, "hostRoot", "link-secret"],
+    ] as const;
+
+    it.each(handedLinks)(
+      "asks before %s replaces the saved login, and Cancel sends nothing",
+      async (_name, link, target, login) => {
+        const sentLogins: string[] = [];
+        const store = createPairingStore({ storage: savedStorage(), sentLogins });
+        const requests = answerHostConfirmations(store, false);
+
+        await expect(store.importConnectionLink(link, target)).resolves.toEqual({
+          status: "cancelled",
+        });
+
+        expect(requests).toEqual([
+          {
+            id: expect.any(Number),
+            kind: "replaceLogin",
+            serverId: "srv_offer",
+            savedLabel: "MacBook Pro",
+            keyFingerprint: "pkte stof fer",
+            relayEndpoint: "relay.paseo.sh:443",
+          },
+        ]);
+        expect(sentLogins).not.toContain(login);
+        expect(store.getHosts()[0]?.password).toBe("saved-secret");
+        store.syncHosts([]);
+      },
+    );
+
+    it.each(handedLinks)(
+      "signs in with the login of %s once confirmed",
+      async (_name, link, target, login) => {
+        const sentLogins: string[] = [];
+        const store = createPairingStore({ storage: savedStorage(), sentLogins });
+        answerHostConfirmations(store, true);
+
+        await expect(store.importConnectionLink(link, target)).resolves.toEqual({
+          status: "connected",
+          serverId: "srv_offer",
+        });
+
+        expect(sentLogins).toContain(login);
+        store.syncHosts([]);
+      },
+    );
+
+    it.each([
+      ["invite", inviteLink],
+      ["password", passwordLink],
+    ])("does not ask about a pasted %s link", async (_name, link) => {
+      const store = createPairingStore({ storage: savedStorage() });
+      const requests = answerHostConfirmations(store, false);
+
+      await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+
+      expect(requests).toEqual([]);
+      store.syncHosts([]);
+    });
   });
 
   describe("a pairing link with a different key for a saved host", () => {

@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { expectThisDeviceListedOnce } from "./access-control";
 import { connectToConfirmedHost, hostConfirmation } from "./host-confirmation";
+import { runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
 import {
   chooseSomeoneElseAsCollaborator,
   closePairOrInviteSheet,
@@ -27,6 +28,30 @@ export async function expectSignedInAs(page: Page, account: string): Promise<voi
   // The name comes first in the row; the owner's role badge repeats the same word.
   await expect(card.getByText(account, { exact: true }).first()).toBeVisible();
   await expectThisDeviceListedOnce(page);
+}
+
+/** Creates an invite on the open Devices page that adds one more device to the owner's account. */
+export async function createOwnDeviceInviteLink(page: Page): Promise<string> {
+  await openPairOrInviteSheet(page);
+  await submitInvite(page);
+  const link = await readPairingLink(page);
+  await closePairOrInviteSheet(page);
+  return link;
+}
+
+/**
+ * A shared link as the app under test receives it. It lands on a settings page, which never
+ * navigates by itself.
+ */
+export function onAppUnderTest(link: string): string {
+  return `/settings/general${new URL(link).hash}`;
+}
+
+/** Who the host itself still holds an unredeemed invite for, as `paseo access ls` reports it. */
+export async function listPendingInvitees(daemon: IsolatedHostDaemon): Promise<string[]> {
+  const stdout = await runBuiltCli(["access", "ls", "--home", daemon.paseoHome, "--json"]);
+  const view = JSON.parse(stdout) as { invitations: { target: string }[] };
+  return view.invitations.map((invitation) => invitation.target);
 }
 
 /** Creates an invite on the open Devices page and returns the link the owner would send. */

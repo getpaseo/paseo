@@ -2550,6 +2550,12 @@ export const fr: TranslationResources = {
       relayLabel: "Relais",
       connect: "Se connecter",
       savedHostLabel: "Hôte enregistré",
+      replaceLogin: {
+        title: "Remplacer votre connexion ?",
+        description:
+          "Ce lien contient sa propre connexion à « {{label}} ». L’utiliser remplace la connexion enregistrée sur cet appareil, et vous pourriez perdre l’accès dont vous disposez actuellement.",
+        replace: "Remplacer la connexion",
+      },
       keyChanged: {
         title: "L’identité de l’hôte a changé",
         description:

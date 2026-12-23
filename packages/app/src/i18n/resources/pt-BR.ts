@@ -2512,6 +2512,12 @@ export const ptBR: TranslationResources = {
       relayLabel: "Relay",
       connect: "Conectar",
       savedHostLabel: "Host salvo",
+      replaceLogin: {
+        title: "Substituir seu login?",
+        description:
+          "Este link traz um login próprio para “{{label}}”. Usá-lo substitui o login salvo neste dispositivo, e você pode perder o acesso que tem agora.",
+        replace: "Substituir login",
+      },
       keyChanged: {
         title: "A identidade do host mudou",
         description:

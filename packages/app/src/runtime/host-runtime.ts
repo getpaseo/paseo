@@ -2868,10 +2868,14 @@ export class HostRuntimeStore {
 
   // A pairing link (a URL, a QR code, or a pasted link) asks the user to
   // confirm when it adds a new host or changes a saved host's key, relay, or
-  // TLS setting. The answer needs the saved hosts, so it waits for them to load.
-  private async confirmLink(offer: ConnectionOffer): Promise<boolean> {
+  // TLS setting. An opened or scanned link also asks before its login replaces a
+  // saved one. The answer needs the saved hosts, so it waits for them to load.
+  private async confirmLink(
+    offer: ConnectionOffer,
+    options: { opensWithLogin: boolean },
+  ): Promise<boolean> {
     await this.loadRegistry();
-    return this.hostConfirmations.confirmLink(offer, this.hosts);
+    return this.hostConfirmations.confirmLink(offer, this.hosts, options);
   }
 
   getPendingHostConfirmation(): HostConfirmationRequest | null {
@@ -2892,6 +2896,11 @@ export class HostRuntimeStore {
    * password retry) does not ask again. A new flow asks again.
    */
   beginLinkPairing(): LinkPairing {
+    return this.createLinkPairing(null);
+  }
+
+  /** `handedLink` was opened or scanned; a link typed into the flow is never it. */
+  private createLinkPairing(handedLink: string | null): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
     const submitDirectInvite: LinkPairing["submitDirectInvite"] = async (target, password) => {
       const { endpoint, useTls, invite } = target;
@@ -2912,7 +2921,8 @@ export class HostRuntimeStore {
         }
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
         if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
-          if (!(await this.confirmLink(offer))) return { status: "cancelled" };
+          const opensWithLogin = link === handedLink && Boolean(offer.invite || linkPassword);
+          if (!(await this.confirmLink(offer, { opensWithLogin }))) return { status: "cancelled" };
           approvedOffer = offer;
         }
         const effectivePassword = password ?? linkPassword;
@@ -2928,16 +2938,17 @@ export class HostRuntimeStore {
   ): Promise<ConnectionLinkImport> {
     if (target === "openProject") {
       const { offer, password } = parseOfferConnectionUrl(url);
-      if (!(await this.confirmLink(offer))) return { status: "cancelled" };
+      const opensWithLogin = Boolean(offer.invite || password);
+      if (!(await this.confirmLink(offer, { opensWithLogin }))) return { status: "cancelled" };
       // A credential is checked with the host before anything is saved.
-      if (offer.invite || password) {
+      if (opensWithLogin) {
         const result = await this.probeAndUpsertOffer(offer, password);
         return { status: "connected", serverId: result.serverId };
       }
       const profile = await this.upsertConnectionFromOffer(offer);
       return { status: "connected", serverId: profile.serverId };
     }
-    const pairing = this.beginLinkPairing();
+    const pairing = this.createLinkPairing(url);
     try {
       const result = await pairing.submit(url);
       if (result.status === "cancelled") return result;
