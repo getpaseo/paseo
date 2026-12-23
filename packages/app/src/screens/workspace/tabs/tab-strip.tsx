@@ -158,6 +158,7 @@ function WorkspacePaneToolbarActions({
   const { t } = useTranslation();
   const splitRightKeys = useShortcutKeys("paseo/workspace.pane.split.right");
   const splitDownKeys = useShortcutKeys("paseo/workspace.pane.split.down");
+  const maximizeKeys = useShortcutKeys("paseo/workspace.pane.maximize.toggle");
   const splitActionsVisible = showSplitActions && Boolean(onSplitRight && onSplitDown);
   const splitRightLeading = useMemo(
     () => <ThemedColumns2 size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />,
@@ -194,6 +195,7 @@ function WorkspacePaneToolbarActions({
               ? "workspace.tabs.actions.restorePane"
               : "workspace.tabs.actions.maximizePane",
           )}
+          shortcut={maximizeKeys}
           selected={paneMaximized}
           testID={paneMaximized ? "workspace-restore-pane" : "workspace-maximize-pane"}
           onPress={onTogglePaneMaximized}

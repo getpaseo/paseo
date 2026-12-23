@@ -3581,6 +3581,7 @@ export const ar: TranslationResources = {
         moveTabRight: "نقل علامة التبويب إلى اليمين",
         moveTabUp: "حرك علامة التبويب لأعلى",
         moveTabDown: "حرك علامة التبويب لأسفل",
+        toggleMaximizePane: "تكبير الجزء أو استعادته",
         closePane: "إغلاق الجزء",
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",
