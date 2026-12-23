@@ -1,16 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { DaemonHelloRejectedError } from "@getpaseo/client/internal/daemon-client";
 import type { ConnectionLinkImport, LinkPairing } from "@/runtime/host-runtime";
 import { openPairScan, type PairScanModel } from "./pair-scan-model";
 
 const LINK = "https://app.paseo.sh/#offer=abc";
 const PAIRING: LinkPairing = {
   submit: async () => ({ status: "cancelled" }),
-  submitDirectInvite: async () => ({ status: "cancelled" }),
+  submitDirect: async () => ({ status: "cancelled" }),
 };
 
 /** The host runtime's side of a scan: each import resolves with the next queued outcome. */
-function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {
+function createScanner(outcomes: ConnectionLinkImport[]) {
   const imports: string[] = [];
   const connected: string[] = [];
   const scan = openPairScan({
@@ -18,7 +17,6 @@ function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {
       imports.push(link);
       const outcome = outcomes.shift();
       if (!outcome) throw new Error("No outcome queued for this import");
-      if (outcome instanceof Error) throw outcome;
       return outcome;
     },
     onConnected: (serverId) => connected.push(serverId),
@@ -42,7 +40,7 @@ describe("openPairScan", () => {
     scan.scan(LINK);
     await Promise.resolve();
     expect(imports).toEqual([LINK]);
-    expect(scan.getState()).toEqual({ status: "stopped", error: null });
+    expect(scan.getState()).toEqual({ status: "stopped", reason: "cancelled" });
 
     scan.scanAgain();
     scan.scan(LINK);
@@ -86,7 +84,12 @@ describe("openPairScan", () => {
 
   it("ends the attempt when the password prompt closes", async () => {
     const { scan, imports } = createScanner([
-      { status: "password_required", link: LINK, pairing: PAIRING },
+      {
+        status: "password_required",
+        rejection: { reason: "password_required", accepts: ["password"] },
+        link: LINK,
+        pairing: PAIRING,
+      },
     ]);
 
     scan.scan(LINK);
@@ -100,12 +103,14 @@ describe("openPairScan", () => {
     scan.closePassword();
     scan.scan(LINK);
 
-    expect(scan.getState()).toEqual({ status: "stopped", error: null });
+    expect(scan.getState()).toEqual({ status: "stopped", reason: "cancelled" });
     expect(imports).toEqual([LINK]);
   });
 
   it("stops with the error when an attempt fails", async () => {
-    const { scan, imports } = createScanner([new Error("Server disconnected")]);
+    const { scan, imports } = createScanner([
+      { status: "failed", error: new Error("Server disconnected") },
+    ]);
 
     scan.scan(LINK);
     await settled(scan);
@@ -113,9 +118,8 @@ describe("openPairScan", () => {
 
     expect(scan.getState()).toEqual({
       status: "stopped",
+      reason: "failed",
       error: "Server disconnected",
-      helloRejection: null,
-      hostName: "host",
     });
     expect(imports).toEqual([LINK]);
   });
@@ -126,15 +130,15 @@ describe("openPairScan", () => {
       accepts: ["invite"],
       message: "Re-pair device",
     };
-    const { scan, imports } = createScanner([new DaemonHelloRejectedError(rejection)]);
+    const { scan, imports } = createScanner([{ status: "refused", rejection }]);
 
     scan.scan("relay://relay.example:443/srv_alpha?key=AAAA");
     await settled(scan);
 
     expect(scan.getState()).toEqual({
       status: "stopped",
-      error: "Connection refused (pairing_required)",
-      helloRejection: rejection,
+      reason: "refused",
+      rejection,
       hostName: "srv_alpha",
     });
     expect(imports).toEqual(["relay://relay.example:443/srv_alpha?key=AAAA"]);

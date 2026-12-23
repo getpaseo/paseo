@@ -5637,7 +5637,7 @@ describe("HostRuntimeStore", () => {
     const offerUrl = encodeOfferUrl(makeOffer());
     const pairing = store.beginLinkPairing();
 
-    await expect(pairing.submit(offerUrl)).rejects.toThrow("Password required");
+    await expect(pairing.submit(offerUrl)).resolves.toMatchObject({ status: "password_required" });
     expect(store.getHosts()).toHaveLength(0);
     const result = await pairing.submit(offerUrl, "correct-password");
     expect(result).toMatchObject({ status: "connected", serverId: "srv_offer" });
@@ -6266,9 +6266,9 @@ describe("HostRuntimeStore", () => {
         daemonPublicKeyB64: "pk_unverified_relay",
         relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
       });
-      await expect(store.beginLinkPairing().submit(v3OfferUrl)).rejects.toThrow(
-        "Password required",
-      );
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).resolves.toMatchObject({
+        status: "password_required",
+      });
       expect(relayDials).toEqual([
         {
           daemonPublicKeyB64: "pk_unverified_relay",
@@ -6316,9 +6316,9 @@ describe("HostRuntimeStore", () => {
         daemonPublicKeyB64: "pk_saved_key",
         relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
       });
-      await expect(store.beginLinkPairing().submit(v3OfferUrl)).rejects.toThrow(
-        "Password required",
-      );
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).resolves.toMatchObject({
+        status: "password_required",
+      });
       expect(relayDials).toContainEqual({
         daemonPublicKeyB64: "pk_saved_key",
         password: undefined,
@@ -6333,12 +6333,16 @@ describe("HostRuntimeStore", () => {
     const offerUrl = encodeOfferUrl(makeOffer());
     const pairing = store.beginLinkPairing();
 
-    await expect(pairing.submit(offerUrl)).rejects.toThrow("Password required");
-    await expect(pairing.submit(offerUrl, "wrong-password")).rejects.toThrow();
+    await expect(pairing.submit(offerUrl)).resolves.toMatchObject({ status: "password_required" });
+    await expect(pairing.submit(offerUrl, "wrong-password")).resolves.toMatchObject({
+      status: "password_required",
+    });
     expect(requests).toHaveLength(1);
 
     // A new pairing flow for the same link asks again.
-    await expect(store.beginLinkPairing().submit(offerUrl, "wrong-password")).rejects.toThrow();
+    await expect(
+      store.beginLinkPairing().submit(offerUrl, "wrong-password"),
+    ).resolves.toMatchObject({ status: "password_required" });
     expect(requests).toHaveLength(2);
 
     await expect(pairing.submit(offerUrl, "correct-password")).resolves.toMatchObject({
@@ -7295,7 +7299,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       throw new DaemonAuthenticationError("incorrect_password");
     });
 
-    await expect(opened).rejects.toThrow(DaemonAuthenticationError);
+    await expect(opened).resolves.toMatchObject({
+      status: "password_required",
+      rejection: { reason: "incorrect_password" },
+    });
 
     expect(store.getHosts()).toEqual([]);
     expect(await readRegistry(storage)).toBeNull();
@@ -7422,38 +7429,145 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
   });
 
-  it("importConnectionLink prompts for password only when refusal accepts password", async () => {
-    let nextError: Error = new DaemonHelloRejectedError({
+  describe("pairing outcomes", () => {
+    const relayLink = "relay://relay.example:443/srv_refuse?key=AAAA&ssl=true";
+    const directTarget = { endpoint: "lan.example:6767", useTls: false };
+    const passwordRejection = { reason: "password_expired", accepts: ["password"] };
+    const inviteRejection = {
       reason: "pairing_required",
       accepts: ["invite"],
       message: "Pair again",
-    });
-    const store = new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage(),
-      deps: {
-        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async () => {
-          throw nextError;
-        },
-        getClientId: async () => "cid_link_refusal",
-      },
-    });
-    answerHostConfirmations(store, true);
-    const link = "relay://relay.example:443/srv_refuse?key=AAAA&ssl=true";
+    };
+    const failure = new Error("Server disconnected");
 
-    await expect(store.importConnectionLink(link, "hostRoot")).rejects.toBeInstanceOf(
-      DaemonHelloRejectedError,
+    /** A store whose every probe ends with `error`, and which approves every link. */
+    function createFailingStore(error: Error) {
+      const store = new HostRuntimeStore({
+        storage: createMemoryHostRuntimeStorage(),
+        deps: {
+          createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+          connectToDaemon: async () => {
+            throw error;
+          },
+          getClientId: async () => "cid_pairing_outcome",
+        },
+      });
+      answerHostConfirmations(store, true);
+      return store;
+    }
+
+    const probeEndings = [
+      {
+        ending: "a refusal a password gets past",
+        error: new DaemonHelloRejectedError(passwordRejection),
+        outcome: { status: "password_required", rejection: passwordRejection },
+      },
+      {
+        ending: "a refusal no password gets past",
+        error: new DaemonHelloRejectedError(inviteRejection),
+        outcome: { status: "refused", rejection: inviteRejection },
+      },
+      {
+        ending: "a failure that is not a refusal",
+        error: failure,
+        outcome: { status: "failed", error: failure },
+      },
+    ];
+
+    it.each(probeEndings)(
+      "reports $ending from every way of pairing",
+      async ({ error, outcome }) => {
+        const store = createFailingStore(error);
+        const pairing = store.beginLinkPairing();
+
+        await expect(pairing.submit(relayLink)).resolves.toEqual(outcome);
+        await expect(pairing.submitDirect(directTarget)).resolves.toEqual(outcome);
+
+        expect(store.getHosts()).toEqual([]);
+        store.syncHosts([]);
+      },
     );
 
-    nextError = new DaemonHelloRejectedError({
-      reason: "password_expired",
-      accepts: ["password"],
+    // A link with a password of its own is probed whichever screen it opens.
+    const importedLink = `${relayLink}&password=stale`;
+
+    for (const target of ["hostRoot", "openProject"] as const) {
+      it.each(probeEndings)(
+        `reports $ending from an imported link opening ${target}`,
+        async ({ error, outcome }) => {
+          const store = createFailingStore(error);
+          // Only a password refusal hands back the flow to continue.
+          const retry =
+            outcome.status === "password_required"
+              ? { link: importedLink, pairing: expect.anything() }
+              : {};
+
+          await expect(store.importConnectionLink(importedLink, target)).resolves.toEqual({
+            ...outcome,
+            ...retry,
+          });
+          store.syncHosts([]);
+        },
+      );
+    }
+
+    it.each(["hostRoot", "openProject"] as const)(
+      "reports a link it cannot read as failed when opening %s",
+      async (target) => {
+        const store = createFailingStore(failure);
+
+        await expect(
+          store.importConnectionLink("https://app.paseo.sh/#offer=%", target),
+        ).resolves.toEqual({ status: "failed", error: expect.any(Error) });
+        store.syncHosts([]);
+      },
+    );
+
+    it.each(["hostRoot", "openProject"] as const)(
+      "does not confirm again when a link opening %s is retried with a password",
+      async (target) => {
+        const store = createPairingStore({ password: "correct-password" });
+        const requests = answerHostConfirmations(store, true);
+        const link = "relay://relay.example:443/srv_offer?key=AAAA&ssl=true&password=stale";
+
+        const imported = await store.importConnectionLink(link, target);
+        if (imported.status !== "password_required") throw new Error(imported.status);
+        const retried = await imported.pairing.submit(imported.link, "correct-password");
+
+        expect(retried).toMatchObject({ status: "connected", serverId: "srv_offer" });
+        expect(requests).toHaveLength(1);
+        store.syncHosts([]);
+      },
+    );
+
+    it("reports cancelled when the user declines the host, then connected with the saved host", async () => {
+      const store = createPairingStore({});
+      const declineFirst = (_request: HostConfirmationRequest, index: number) => index > 0;
+      answerHostConfirmations(store, declineFirst);
+      const pairing = store.beginLinkPairing();
+      const offerUrl = encodeOfferUrl(makeOffer());
+
+      await expect(pairing.submit(offerUrl)).resolves.toEqual({ status: "cancelled" });
+      const outcome = await pairing.submit(offerUrl);
+
+      expect(outcome).toEqual({
+        status: "connected",
+        profile: store.getHosts()[0],
+        serverId: "srv_offer",
+        hostname: "paired",
+      });
+      store.syncHosts([]);
     });
-    await expect(store.importConnectionLink(link, "hostRoot")).resolves.toMatchObject({
-      status: "password_required",
-      link,
+
+    it("saves a direct address that needs no invitation", async () => {
+      const store = createPairingStore({ serverIdForHost: () => "srv_direct" });
+
+      const outcome = await store.beginLinkPairing().submitDirect(directTarget);
+
+      expect(outcome).toMatchObject({ status: "connected", serverId: "srv_direct" });
+      expect(store.getHosts()).toMatchObject([{ serverId: "srv_direct" }]);
+      store.syncHosts([]);
     });
-    store.syncHosts([]);
   });
 
   it("attempts the explicit initial connection hint before default localhost bootstrap", async () => {
@@ -8323,7 +8437,9 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(await storage.getItem("@paseo:daemon-registry")).not.toContain("paseo_inv_test");
 
     // A direct address with no invite is the Direct connection form's job, not a pairing link.
-    await expect(store.beginLinkPairing().submit("tcp://100.87.114.102:33367")).rejects.toThrow();
+    await expect(
+      store.beginLinkPairing().submit("tcp://100.87.114.102:33367"),
+    ).resolves.toMatchObject({ status: "failed" });
     expect(invites).toHaveLength(2);
   });
 
@@ -8388,9 +8504,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       ...makeOffer({ serverId: "srv_deep_rejected" }),
       invite: "inv_bad_999",
     });
-    await expect(store.importConnectionLink(rejectedUrl, "openProject")).rejects.toThrow(
-      "Invalid invite",
-    );
+    await expect(store.importConnectionLink(rejectedUrl, "openProject")).resolves.toMatchObject({
+      status: "refused",
+      rejection: { reason: "invalid_invite", message: "Invalid invite" },
+    });
     expect(store.getHosts().some((host) => host.serverId === "srv_deep_rejected")).toBe(false);
 
     store.dispose();
