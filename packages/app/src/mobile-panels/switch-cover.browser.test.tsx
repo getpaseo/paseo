@@ -41,6 +41,7 @@ import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
+import { takesTaps } from "@/test/workspace-switch";
 import { buildHostWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/utils/host-routes";
 
 const SERVER_ID = "srv-t0";
@@ -398,13 +399,6 @@ async function mountSwitchNavigationHarness(options?: {
 
 function opacityOf(element: HTMLElement): string {
   return getComputedStyle(element).opacity;
-}
-
-/** Whether a tap at the middle of `element` would reach it. */
-function takesTaps(element: HTMLElement): boolean {
-  const rect = element.getBoundingClientRect();
-  const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-  return element.contains(hit);
 }
 
 /** How long a test watches to prove a spinner that should not arm never does. */

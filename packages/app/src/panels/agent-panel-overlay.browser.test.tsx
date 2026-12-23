@@ -1,6 +1,6 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useLayoutEffect, useState } from "react";
+import React, { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions } from "react-native";
@@ -11,13 +11,7 @@ import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
-import {
-  SWITCH_SPINNER_DELAY_MS,
-  SwitchDestinationProvider,
-  useWorkspaceSwitchControllerForTest,
-  useWorkspaceSwitchDestination,
-  WorkspaceSwitchProvider,
-} from "@/mobile-panels/switch-cover";
+import { SWITCH_SPINNER_DELAY_MS } from "@/mobile-panels/switch-cover";
 import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
@@ -32,6 +26,7 @@ import {
 } from "@/test/connected-host";
 import { testPane } from "@/test/pane";
 import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
+import { createSwitchDriver, takesTaps } from "@/test/workspace-switch";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -226,27 +221,14 @@ function seenOpacity(target: HTMLElement): number {
   return opacity;
 }
 
-/** Whether a tap at the middle of `target` would reach it. */
-function takesTaps(target: HTMLElement): boolean {
-  const rect = target.getBoundingClientRect();
-  const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-  return target.contains(hit);
-}
-
 function coverOpacity(): string {
   return getComputedStyle(element("workspace-switch-mask")!).opacity;
 }
 
-function panelSwitchOverrides(navigate: () => void) {
-  return { prepare: () => NOOP, navigate };
-}
-
 /** A phone switching to this workspace: the agent panel mounts into the covered switch. */
 async function mountAgentPanelSwitch() {
-  let show!: () => void;
-  let controller!: NonNullable<ReturnType<typeof useWorkspaceSwitchControllerForTest>>;
+  const driver = createSwitchDriver(WORKSPACE);
   const coverAtCommit: string[] = [];
-  const overrides = panelSwitchOverrides(() => show());
 
   function CommitProbe() {
     useLayoutEffect(() => {
@@ -255,40 +237,16 @@ async function mountAgentPanelSwitch() {
     return null;
   }
 
-  function Destination() {
-    const [shown, setShown] = useState(false);
-    show = () => setShown(true);
-    controller = useWorkspaceSwitchControllerForTest()!;
-    const destination = useWorkspaceSwitchDestination(SERVER_ID, WORKSPACE.workspaceId, shown);
-    return (
-      <SwitchDestinationProvider value={destination}>
-        {shown ? (
-          <>
-            <AgentPanelUnderTest />
-            <CommitProbe />
-          </>
-        ) : null}
-      </SwitchDestinationProvider>
-    );
-  }
-
   await renderInWorkspace(
-    <WorkspaceSwitchProvider bindNavigation={false} overrides={overrides}>
-      <Destination />
-    </WorkspaceSwitchProvider>,
+    <driver.Provider>
+      <driver.Destination>
+        <AgentPanelUnderTest />
+        <CommitProbe />
+      </driver.Destination>
+    </driver.Provider>,
   );
 
-  return {
-    coverAtCommit,
-    begin: () =>
-      act(async () => {
-        controller.begin({ serverId: SERVER_ID, workspaceId: WORKSPACE.workspaceId }, NOOP);
-      }),
-    laidOut: () =>
-      act(async () => {
-        controller.getOpeningDestination(SERVER_ID, WORKSPACE.workspaceId)?.laidOut();
-      }),
-  };
+  return { coverAtCommit, begin: driver.begin, laidOut: driver.laidOut };
 }
 
 function composerTextbox(): HTMLElement {
@@ -317,20 +275,6 @@ const HISTORY: StreamItem[] = [
   },
 ];
 
-async function deliverEmptyHistory() {
-  await act(async () => {
-    useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, AGENT_ID, {
-      items: [],
-      head: [],
-      range: null,
-      older: "none",
-      newer: false,
-      synchronized: true,
-      acknowledgedClientMessageIds: [],
-    });
-  });
-}
-
 function findChatList(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
 }
@@ -344,7 +288,7 @@ describe("AgentPanel first visit to a chat with no local history", () => {
     await expect.element(page.getByTestId("agent-history-overlay")).toBeVisible();
     expect(findChatList()).toBeNull();
 
-    await deliverEmptyHistory();
+    await act(async () => deliverHistory([]));
 
     await expect.poll(findChatList).not.toBeNull();
   });
