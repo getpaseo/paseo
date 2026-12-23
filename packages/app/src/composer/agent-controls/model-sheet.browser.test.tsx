@@ -204,6 +204,7 @@ function FoldedHarness({
   );
   return (
     <CompactModelSheet
+      targetKey="agent"
       providers={providers}
       selectedProvider="claude"
       selectedModel={selectedModel}

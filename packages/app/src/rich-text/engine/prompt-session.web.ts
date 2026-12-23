@@ -149,6 +149,7 @@ export class PromptSession {
   /** What the caller knows: the text and selection it was last told or asked for. */
   private reported: PromptSnapshot;
   private appliedResetKey: string;
+  private appliedDocumentKey: string;
   private attributes: Record<string, string>;
   private attributesKey: string;
   private renderedLines: number | null = null;
@@ -169,6 +170,7 @@ export class PromptSession {
   constructor(props: PromptEditorProps) {
     this.props = props;
     this.appliedResetKey = props.resetKey;
+    this.appliedDocumentKey = props.documentKey;
     this.reported = { text: props.initialText, selection: endOf(props.initialText) };
     this.attributes = editorAttributes(props);
     this.attributesKey = JSON.stringify(this.attributes);
@@ -319,13 +321,15 @@ export class PromptSession {
       this.attributesKey = attributesKey;
       view.setProps({});
     }
+    if (props.resetKey !== this.appliedResetKey || props.documentKey !== this.appliedDocumentKey) {
+      this.appliedResetKey = props.resetKey;
+      this.appliedDocumentKey = props.documentKey;
+      this.loadWhenReady(this.props.initialText);
+    }
+    // After a reload, so a new listener hears the count of the text it was passed with.
     if (props.onRenderedLinesChange !== previous.onRenderedLinesChange) {
       this.renderedLines = null;
       this.measureLines();
-    }
-    if (props.resetKey !== this.appliedResetKey) {
-      this.appliedResetKey = props.resetKey;
-      this.loadWhenReady(this.props.initialText);
     }
     if (props.tokenize !== previous.tokenize) this.readTokens(view);
   }

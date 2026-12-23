@@ -90,6 +90,9 @@ export function createConnectedHostClient(input: {
     observeWorkspaces: observe("workspaces", workspaces),
     observeAgents: observe("agents", agents),
   } satisfies Partial<DaemonClient>;
+  Object.defineProperty(client, "isConnected", {
+    get: () => connection.getState().status === "connected",
+  });
   return Object.assign(client, emptyHost, input.answers);
 }
 

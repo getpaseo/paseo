@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -6,6 +6,8 @@ import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-context";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { AgentProfileEditModal } from "./settings/agent-profile-edit-modal";
@@ -86,24 +88,29 @@ type EditorRequest =
 /**
  * The model chooser's create/edit surface. Owns the write path so call sites
  * never see `saveProfiles` or construct profile records themselves.
+ *
+ * The sheet and the saved toast belong to the composer target that opened them. The target key
+ * names the host too, so an editor opened for one host cannot save into another.
  */
-export function useAgentProfileEditor(serverId: string | null): AgentProfileEditorControls {
+export function useAgentProfileEditor(
+  serverId: string | null,
+  composerTargetKey: string,
+): AgentProfileEditorControls {
   const { t } = useTranslation();
   const toast = useToast();
   const { profiles, mutateProfiles } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
-  const [request, setRequest] = useState<EditorRequest | null>(null);
-  const mountedRef = useRef(true);
+  const [request, setRequest] = useKeyedState<EditorRequest | null>(composerTargetKey, null);
+  const isTargetShown = useCommittedKeyGuard(composerTargetKey);
   const dismissSavedToastRef = useRef<(() => void) | null>(null);
 
+  // The cleanup drops the toast of the target being left.
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
       dismissSavedToastRef.current?.();
       dismissSavedToastRef.current = null;
     };
-  }, []);
+  }, [composerTargetKey]);
 
   const undoCreate = useCallback(
     async (profileId: string): Promise<void> => {
@@ -122,7 +129,7 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       const created: AgentProfile = { id: generateAgentProfileId(), ...value };
       try {
         const written = await mutateProfiles((current) => [...current, created]);
-        if (!written || !mountedRef.current) {
+        if (!written || !isTargetShown()) {
           return written ? created : null;
         }
         dismissSavedToastRef.current?.();
@@ -158,12 +165,15 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
         return null;
       }
     },
-    [entries, mutateProfiles, toast, undoCreate],
+    [entries, isTargetShown, mutateProfiles, setRequest, toast, undoCreate],
   );
 
-  const openCreateFromModel = useCallback((seed: AgentProfileSeed) => {
-    setRequest({ mode: "create", seed });
-  }, []);
+  const openCreateFromModel = useCallback(
+    (seed: AgentProfileSeed) => {
+      setRequest({ mode: "create", seed });
+    },
+    [setRequest],
+  );
 
   const openEdit = useCallback(
     (profileId: string) => {
@@ -173,10 +183,10 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       }
       setRequest({ mode: "edit", profile });
     },
-    [profiles],
+    [profiles, setRequest],
   );
 
-  const close = useCallback(() => setRequest(null), []);
+  const close = useCallback(() => setRequest(null), [setRequest]);
 
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
@@ -192,7 +202,7 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       }
       setRequest((current) => (current === savedRequest ? null : current));
     },
-    [mutateProfiles, request],
+    [mutateProfiles, request, setRequest],
   );
 
   const handleRemove = useCallback(
@@ -232,7 +242,7 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       };
       void confirmAndRemove();
     },
-    [mutateProfiles, profiles, t, toast],
+    [mutateProfiles, profiles, setRequest, t, toast],
   );
 
   const element = useMemo(
