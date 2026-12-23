@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useIsFocused } from "expo-router/react-navigation";
 import { StyleSheet, View } from "react-native";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
@@ -60,6 +61,7 @@ function WorkspaceDeckImpl({
   // The compiler caches render-time Date.now() without this directive.
   "use no memo";
 
+  const isScreenFocused = useIsFocused();
   const models = useWorkspaceScreenModels(activeSelection);
   const activeSelectionKey = activeSelection?.key ?? null;
   const [retentionState, setRetentionState] = useState(() => ({
@@ -106,8 +108,13 @@ function WorkspaceDeckImpl({
     [currentRetainedSelections],
   );
   const renderedEntries = useMemo(
-    () => resolveWorkspaceDeckEntries({ selections: renderedSelections, activeSelection }),
-    [activeSelection, renderedSelections],
+    () =>
+      resolveWorkspaceDeckEntries({
+        selections: renderedSelections,
+        activeSelection,
+        isScreenFocused,
+      }),
+    [activeSelection, isScreenFocused, renderedSelections],
   );
 
   useLayoutEffect(() => {

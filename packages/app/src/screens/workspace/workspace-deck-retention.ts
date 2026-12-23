@@ -36,6 +36,7 @@ interface WorkspaceDeckEntryMountInput {
 interface ResolveWorkspaceDeckEntriesInput {
   selections: WorkspaceRef[];
   activeSelection: WorkspaceRef | null;
+  isScreenFocused?: boolean;
 }
 
 export function areWorkspaceSelectionsEqual(
@@ -142,13 +143,15 @@ export function orderWorkspaceSelectionsForStableRender(
 export function resolveWorkspaceDeckEntries({
   selections,
   activeSelection,
+  isScreenFocused = true,
 }: ResolveWorkspaceDeckEntriesInput): Array<{
   selection: WorkspaceRef;
   active: boolean;
 }> {
+  const focusedSelection = isScreenFocused ? activeSelection : null;
   return selections.map((selection) => ({
     selection,
-    active: areWorkspaceSelectionsEqual(selection, activeSelection),
+    active: areWorkspaceSelectionsEqual(selection, focusedSelection),
   }));
 }
 
