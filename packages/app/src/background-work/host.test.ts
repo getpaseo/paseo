@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { createDeferred } from "@/test-utils/deferred";
 import { createHostBackgroundWorkModel } from "./host";
 
 test("retries a failed observation and receives subsequent updates", async () => {
@@ -116,12 +117,15 @@ test("shares one feed without replaying old updates over a new agent's list", as
     buffered.push(message);
     for (const update of observers) update(message);
   }
+  const retry = createDeferred<(typeof item)[]>();
+  let refreshing = false;
   let opens = 0;
   let closes = 0;
   const client = {
     getLastServerInfoMessage: () => ({ features: { agentBackgroundWork: true } }),
     stopAgentBackgroundWork: async () => {},
-    listAgentBackgroundWork: async (id: string) => [{ ...item, id }],
+    listAgentBackgroundWork: (id: string) =>
+      refreshing ? retry.promise : Promise.resolve([{ ...item, id }]),
     observeAgentBackgroundWork: () => {
       opens++;
       return {
@@ -143,17 +147,22 @@ test("shares one feed without replaying old updates over a new agent's list", as
   const leave = first.subscribe(() => {});
   publish("earlier");
   leave();
-  const close = next.subscribe(() => {});
-  await Promise.resolve();
-  await Promise.resolve();
+  const ready = createDeferred();
+  const close = next.subscribe(() => {
+    if (next.getSnapshot().status === "ready") ready.resolve();
+  });
+  await ready.promise;
   expect(next.getSnapshot()).toEqual({ status: "ready", items: [{ ...item, id: "new" }] });
   expect(opens).toBe(1);
   expect(closes).toBe(0);
 
+  refreshing = true;
   next.retry();
+  expect(next.getSnapshot().status).toBe("stale");
   publish("live");
-  await Promise.resolve();
-  await Promise.resolve();
+  retry.resolve([{ ...item, id: "superseded" }]);
+  // Check after the response has passed through the client and the model.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   expect(next.getSnapshot()).toEqual({ status: "ready", items: [{ ...item, id: "live" }] });
   close();
   await Promise.resolve();
