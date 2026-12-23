@@ -625,6 +625,9 @@ function receiveInputs(
 ): AgentFormReducerState {
   const active = action.isVisible && action.isCreateFlow;
   const previous = state.inputs;
+  // A form that has never been open has nothing to reset. Returning it unchanged spares the
+  // chat that mounts it hidden a second render.
+  if (!action.isVisible && !previous) return state;
   const initial = action.initialValues;
   const changed =
     previous?.active !== active ||

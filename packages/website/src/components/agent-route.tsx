@@ -1,12 +1,16 @@
-import { useLoaderData } from "@tanstack/react-router";
+import { getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { LandingPage } from "~/components/landing-page";
+import { LandingPage, type LandingPageProps } from "~/components/landing";
+import { loadLandingData } from "~/components/landing/data";
 import { type AgentPageSlug, getAgentPage } from "~/data/agent-pages";
 import { getTranslator, routeLocale } from "~/i18n";
 import { pageMeta } from "~/meta";
-import { getPluginCount } from "~/plugins";
 
-export function agentRouteOptions(slug: AgentPageSlug) {
+export function agentRouteOptions(
+  slug: AgentPageSlug,
+  slots?: Pick<LandingPageProps, "heroNote" | "details">,
+) {
+  const route = getRouteApi(`/{-$locale}/${slug}`);
   return {
     head: ({ params }: { params: { locale?: string } }) => {
       const locale = routeLocale(params);
@@ -18,14 +22,19 @@ export function agentRouteOptions(slug: AgentPageSlug) {
         locale,
       });
     },
-    loader: () => ({ pluginCount: getPluginCount().catch(() => null) }),
+    loader: loadLandingData,
     component: function AgentLandingPage() {
       const { t } = useTranslation();
-      const { pluginCount } = useLoaderData({ strict: false }) as {
-        pluginCount: Promise<number | null>;
-      };
       const page = getAgentPage(slug, t);
-      return <LandingPage title={page.title} subtitle={page.subtitle} pluginCount={pluginCount} />;
+      return (
+        <LandingPage
+          title={page.title}
+          subtitle={page.subtitle}
+          data={route.useLoaderData()}
+          heroNote={slots?.heroNote}
+          details={slots?.details}
+        />
+      );
     },
   };
 }

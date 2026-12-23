@@ -29,6 +29,13 @@ the titlebar row. Production builds leave the variable unset and show no label.
 
 `npm run dev` is only a shorthand for `npm run dev:server`. Keep `127.0.0.1:6767` for the packaged app and production-style `~/.paseo` state.
 
+## Experimental GPUI client
+
+The opt-in [GPUI target](../packages/app/gpui/README.md) runs the existing React
+Native app on macOS and Linux. Its contributor guide covers setup, the renderer comparison,
+unsupported features, native checks, and experiments to pick up. It connects to
+an already-running daemon and does not replace the Electron dev command.
+
 ## Nix desktop package
 
 The flake exposes `packages.<system>.desktop` on Linux and macOS:
@@ -46,6 +53,7 @@ than downloading a published desktop release.
 
 `PASEO_HOME` is the directory that holds runtime state (agents, worktrees, workspace config, sockets, daemon log). Resolution rules:
 
+- An empty or whitespace-only value counts as unset.
 - The **server itself** (e.g. when launched by the desktop app or `npm run start`) defaults to `~/.paseo` (see `packages/server/src/server/paseo-home.ts`).
 - **Repo dev scripts** default to `$ROOT/.dev/paseo-home`, where `$ROOT` is the current checkout or worktree root. This keeps all dev state scoped to the checkout instead of the packaged desktop app.
 - **`npm run cli -- ...`** runs through the same dev-home wrapper as the dev scripts, so the in-repo CLI automatically targets the current checkout's `.dev/paseo-home` and configured dev daemon endpoint.
@@ -389,7 +397,7 @@ npm run measure:agent-tools --workspace=@getpaseo/server
 
 The command reports compact JSON bytes, estimated tokens, field totals, largest
 tools, and the browser-tools delta. It defaults to the agent-scoped catalog; use
-`-- --scope=top-level` for the unaffiliated `/mcp/agents` shape and `-- --json`
+`-- --scope=top-level` for the top-level catalog and `-- --json`
 for machine-readable output.
 
 ## Worktree starting refs
@@ -474,7 +482,7 @@ so the port may already be bound. `portScript` takes precedence when both values
 
 ## Bundled daemon web UI
 
-> The user-facing guide for this feature (enabling it, reverse proxy, TLS, tunnels, security) lives at [public-docs/web-ui.md](../public-docs/web-ui.md). This section is the contributor/build reference: how the artifact is produced, bundled, and excluded from desktop packaging.
+> The user-facing guide for this feature (enabling it, reverse proxy, TLS, tunnels, security) lives at [public-docs/server/web-ui.md](../public-docs/server/web-ui.md). This section is the contributor/build reference: how the artifact is produced, bundled, and excluded from desktop packaging.
 
 The daemon can optionally serve the browser web client from the same HTTP server. This is disabled by default.
 
@@ -503,7 +511,7 @@ Or persist it in `config.json`:
 }
 ```
 
-When enabled, opening the daemon HTTP origin (for example `http://localhost:6767/`) serves the web app. The same HTTP server continues to serve `/api/*`, `/mcp/*`, `/public/*`, and the WebSocket upgrade. Static files load without daemon bearer auth; API and WebSocket calls still enforce auth.
+When enabled, opening the daemon HTTP origin (for example `http://localhost:6767/`) serves the web app. The same HTTP server continues to serve `/api/*`, `/mcp/*`, and the WebSocket upgrade. Static files load without daemon bearer auth; API and WebSocket calls still enforce auth.
 
 The served app auto-bootstraps a connection to the same origin, so opening `http://localhost:6767/` directly usually skips the Add Host step.
 
@@ -638,6 +646,19 @@ npm run cli -- daemon status         # Check daemon status
 npm run cli -- clone owner/repo --dir ~/workspace # Clone GitHub repo and register project
 ```
 
+`attach <id> --json` (or `--format json` / `-o json`, including `agent attach`)
+streams compact NDJSON: one full received timeline item per line, first all
+projected history, then live items until SIGINT, SIGTERM, or a closed stdout reader.
+Empty history emits no stdout. Non-timeline events such as permission requests
+are excluded; use `permit ls` for pending permissions. For a finite snapshot,
+use `logs <id> --json`, which emits `{agentId, items}`.
+
+Attach notices and diagnostics go to stderr in JSON mode; keep stderr separate
+when parsing stdout. History is projected and live items can be fragments or
+updates. The stream is not gap-free or exactly-once: replacement invalidates
+earlier output, and reconnection may miss events. Watch stderr for these notices
+and use `logs --json` for a fresh snapshot after a discontinuity.
+
 Use the global `--host` option to point the CLI at a different daemon:
 
 ```bash
@@ -646,9 +667,9 @@ npm run cli -- --host ssh://user@host ls -a
 ```
 
 Set `PASEO_HOST` to use the same target across invocations. An explicit
-selector overrides both environment selectors. With both `PASEO_HOME` and `PASEO_HOST` set, pass an explicit selector. See [CLI target selection](../public-docs/cli.md#select-one-daemon).
+selector overrides both environment selectors. With both `PASEO_HOME` and `PASEO_HOST` set, pass an explicit selector. See [CLI target selection](../public-docs/cli.md#selecting-a-daemon).
 
-In an SSH URI, the URL port is the SSH server port. The remote daemon defaults to `127.0.0.1:6767`; use `?daemonPort=7777` to override it. The transport runs non-interactively through the local OpenSSH client and never installs, starts, or configures the remote daemon. User-facing setup and troubleshooting live in [public-docs/connectivity.md](../public-docs/connectivity.md#ssh).
+In an SSH URI, the URL port is the SSH server port. The remote daemon defaults to `127.0.0.1:6767`; use `?daemonPort=7777` to override it. The transport runs non-interactively through the local OpenSSH client and never installs, starts, or configures the remote daemon. User-facing setup and troubleshooting live in [public-docs/server/remote-access.md](../public-docs/server/remote-access.md#ssh).
 
 Desktop integrations can focus an existing agent without creating one or
 sending a message. Use `paseo://h/<server-id>/agent/<agent-id>`, or run
@@ -657,27 +678,24 @@ default; pass `--server <server-id>` when targeting another server.
 
 ## Agent state
 
-Agent data lives at:
-
-```
-$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json
-```
+Agent records live in the `agents` table of `$PASEO_HOME/paseo.db`. See
+[data-model.md](data-model.md#1-agent-record).
 
 Find an agent by ID:
 
 ```bash
-find $PASEO_HOME/agents -name "{agent-id}.json"
+sqlite3 -readonly $PASEO_HOME/paseo.db "SELECT record_json FROM agents WHERE id = '{agent-id}'"
 ```
 
 Find by content:
 
 ```bash
-rg -l "some title text" $PASEO_HOME/agents/
+sqlite3 -readonly $PASEO_HOME/paseo.db "SELECT id FROM agents WHERE record_json LIKE '%some title text%'"
 ```
 
 ## Provider session files
 
-Get the session ID from the agent JSON (`persistence.sessionId`), then:
+Get the session ID from the agent record (`persistence.sessionId`), then:
 
 **Claude:**
 

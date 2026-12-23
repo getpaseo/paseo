@@ -16,11 +16,9 @@ import { PaseoToolInputError } from "./tools/types.js";
 
 const RESERVED_AGENT_LABEL_PREFIX = "paseo.";
 
-export type AgentCallerLineage = "self" | "descendant" | "unrelated";
-export type AgentLineageScope = "descendant" | "self-or-descendant";
+type AgentCallerLineage = "self" | "descendant" | "unrelated";
 
 interface AgentRecordSummary {
-  id: string;
   provider: AgentProvider;
   cwd: string;
   labels: Record<string, string>;
@@ -32,38 +30,27 @@ interface AgentRecordSummary {
 
 export interface LineageTarget {
   agentId: string;
-  serverId?: string;
   labels?: Record<string, string>;
-  lookupLabels?: (address: AgentAddress) => Promise<Record<string, string> | undefined>;
 }
 
-export type CeilingTarget =
-  | {
-      agentId: string;
-      modeId?: string;
-      featurePatch?: ProviderOptions;
-    }
-  | {
-      provider: AgentProvider;
-      cwd?: string;
-      modeId?: string;
-      inheritedProviderOptions?: ProviderOptions;
-      providerOptions?: ProviderOptions;
-      availableModes?: readonly AgentMode[];
-      /** When true, omitting modeId on the same provider inherits caller's mode. */
-      inheritFromSameProvider?: boolean;
-      /** When true, resolves the target config under `unattended: true` before checking ceiling. */
-      resolveUnattended?: boolean;
-    };
+export interface SelfModeChange {
+  agentId: string;
+  modeId?: string;
+  featurePatch?: ProviderOptions;
+}
 
 export interface CreateAgentCallerPolicyInput {
   callerAgentId?: string;
   serverId?: string;
   agentManager: Pick<AgentManager, "getAgent" | "effectiveOptionsFor">;
   agentStorage: Pick<AgentStorage, "get">;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "classifyMode" | "resolveCreateConfig">;
+  providerSnapshotManager: Pick<ProviderSnapshotManager, "classifyMode">;
 }
 
+/**
+ * The invariants the daemon owns for an agent calling Paseo tools. Which providers, modes, and
+ * other agents a caller may act on is the caller's harness decision, as it is for any shell tool.
+ */
 export interface AgentCallerPolicy {
   /** Rejects caller-supplied labels in the reserved `paseo.*` namespace. */
   assertMutableLabels(labels: Record<string, string> | undefined): void;
@@ -71,18 +58,21 @@ export interface AgentCallerPolicy {
   /** Returns whether the target agent is a descendant of the caller (excluding self). */
   isDescendant(target: LineageTarget): Promise<boolean>;
 
-  /** Enforces `descendant` or `self-or-descendant` lineage against a local or remote target. */
-  assertLineage(target: LineageTarget, scope: AgentLineageScope, action: string): Promise<void>;
+  /** Rejects the action unless the target is a descendant of the caller (excluding self). */
+  assertDescendant(target: LineageTarget, action: string): Promise<void>;
 
-  /** Enforces the caller's mode and unattended-option ceiling against a target agent or config. */
-  assertWithinCeiling(target: CeilingTarget): Promise<void>;
+  /**
+   * When the caller targets itself, rejects a mode or option change that is more permissive
+   * than its current mode. Changes to other agents pass through.
+   */
+  assertSelfWithinCeiling(change: SelfModeChange): Promise<void>;
 }
 
-export function isReservedAgentLabel(label: string): boolean {
+function isReservedAgentLabel(label: string): boolean {
   return label.trim().toLowerCase().startsWith(RESERVED_AGENT_LABEL_PREFIX);
 }
 
-export async function resolveAgentLineage(input: {
+async function resolveAgentLineage(input: {
   caller: AgentAddress;
   target: AgentAddress;
   targetLabels?: Record<string, string>;
@@ -114,7 +104,6 @@ export async function resolveAgentLineage(input: {
 
 function summarizeLiveAgent(agent: ManagedAgent): AgentRecordSummary {
   return {
-    id: agent.id,
     provider: agent.provider,
     cwd: agent.cwd,
     labels: agent.labels ?? {},
@@ -130,7 +119,6 @@ function summarizeStoredAgent(
   providerOptions: ProviderOptions | undefined,
 ): AgentRecordSummary {
   return {
-    id: record.id,
     provider: record.provider,
     cwd: record.cwd,
     labels: record.labels,
@@ -146,8 +134,8 @@ const OWNER_POLICY: AgentCallerPolicy = {
   async isDescendant() {
     return true;
   },
-  async assertLineage() {},
-  async assertWithinCeiling() {},
+  async assertDescendant() {},
+  async assertSelfWithinCeiling() {},
 };
 
 export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): AgentCallerPolicy {
@@ -209,28 +197,6 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
     });
   }
 
-  async function requireCaller(): Promise<{
-    agent: AgentRecordSummary;
-    privilege: AgentModePrivilege;
-  }> {
-    const agent = await lookupLocalAgent(callerAgentId!);
-    if (!agent) throw new PaseoToolInputError(`Parent agent ${callerAgentId} not found`);
-    return { agent, privilege: classifyAgent(agent, { useDefaultModeFallback: true }) };
-  }
-
-  async function lineageOf(target: LineageTarget): Promise<AgentCallerLineage> {
-    const targetServerId = target.serverId ?? localServerId;
-    return resolveAgentLineage({
-      caller: callerAddress,
-      target: { serverId: targetServerId, agentId: target.agentId },
-      targetLabels: target.labels,
-      lookupLabels: async (address) =>
-        address.serverId === localServerId
-          ? (await lookupLocalAgent(address.agentId))?.labels
-          : target.lookupLabels?.(address),
-    });
-  }
-
   function assertMutableLabels(labels: Record<string, string> | undefined): void {
     if (!labels) return;
     const reserved = Object.keys(labels).filter(isReservedAgentLabel);
@@ -241,157 +207,61 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
     }
   }
 
+  async function lineageOf(target: LineageTarget): Promise<AgentCallerLineage> {
+    return resolveAgentLineage({
+      caller: callerAddress,
+      target: { serverId: localServerId, agentId: target.agentId },
+      targetLabels: target.labels,
+      lookupLabels: async (address) =>
+        address.serverId === localServerId
+          ? (await lookupLocalAgent(address.agentId))?.labels
+          : undefined,
+    });
+  }
+
   async function isDescendant(target: LineageTarget): Promise<boolean> {
     return (await lineageOf(target)) === "descendant";
   }
 
-  async function assertLineage(
-    target: LineageTarget,
-    scope: AgentLineageScope,
-    action: string,
-  ): Promise<void> {
+  async function assertDescendant(target: LineageTarget, action: string): Promise<void> {
     const lineage = await lineageOf(target);
-    if (scope === "descendant") {
-      if (lineage === "self") {
-        throw new PaseoToolInputError(`Agent ${callerAgentId} cannot ${action} itself`);
-      }
-      if (lineage !== "descendant") {
-        throw new PaseoToolInputError(
-          `Agent ${callerAgentId} is not allowed to ${action} agent ${target.agentId}: target must be a descendant agent`,
-        );
-      }
-      return;
+    if (lineage === "self") {
+      throw new PaseoToolInputError(`Agent ${callerAgentId} cannot ${action} itself`);
     }
-    if (lineage === "unrelated") {
+    if (lineage !== "descendant") {
       throw new PaseoToolInputError(
-        `Agent ${callerAgentId} is not allowed to ${action} agent ${target.agentId}: target must be the caller or a descendant agent`,
+        `Agent ${callerAgentId} is not allowed to ${action} agent ${target.agentId}: target must be a descendant agent`,
       );
     }
   }
 
-  function assertAllowed(caller: AgentModePrivilege, target: AgentModePrivilege): void {
-    const check = checkModeCeiling(caller, target);
-    if (!check.allowed) throw new PaseoToolInputError(check.reason);
-  }
+  async function assertSelfWithinCeiling(change: SelfModeChange): Promise<void> {
+    if (change.agentId !== callerAgentId) return;
+    if (change.modeId === undefined && change.featurePatch === undefined) return;
+    const caller = await lookupLocalAgent(callerAgentId);
+    if (!caller) throw new PaseoToolInputError(`Agent ${callerAgentId} not found`);
+    const current = classifyAgent(caller, { useDefaultModeFallback: true });
+    if (current.isUnattended) return;
 
-  async function assertExistingAgentCeiling(
-    target: Extract<CeilingTarget, { agentId: string }>,
-  ): Promise<void> {
-    if (target.modeId === undefined && target.featurePatch === undefined) return;
-    const { agent: caller, privilege: callerPrivilege } = await requireCaller();
-    if (callerPrivilege.isUnattended) return;
-
-    const existing = target.agentId === caller.id ? caller : await lookupLocalAgent(target.agentId);
-    if (!existing) throw new PaseoToolInputError(`Agent ${target.agentId} not found`);
-
-    const mergedFeatures = applyEffectiveOptionPatch(
-      existing.provider,
-      existing.providerOptions,
-      target.featurePatch,
+    const providerOptions = applyEffectiveOptionPatch(
+      caller.provider,
+      caller.providerOptions,
+      change.featurePatch,
     );
-    if (target.modeId !== undefined) {
-      assertAllowed(
-        callerPrivilege,
-        classifyAgent(existing, { modeId: target.modeId, providerOptions: mergedFeatures }),
+    if (change.modeId !== undefined) {
+      const check = checkModeCeiling(
+        current,
+        classifyAgent(caller, { modeId: change.modeId, providerOptions }),
       );
+      if (!check.allowed) throw new PaseoToolInputError(check.reason);
       return;
     }
-
-    if (
-      !classifyAgent(existing).isUnattended &&
-      classifyAgent(existing, { providerOptions: mergedFeatures }).isUnattended
-    ) {
+    if (classifyAgent(caller, { providerOptions }).isUnattended) {
       throw new PaseoToolInputError(
-        `Agent caller in mode '${formatModePrivilegeLabel(callerPrivilege)}' (${caller.provider}) cannot enable unattended options on '${existing.provider}'`,
+        `Agent caller in mode '${formatModePrivilegeLabel(current)}' (${caller.provider}) cannot enable unattended options on itself`,
       );
     }
   }
 
-  async function resolveScheduleConfig(
-    callerPrivilege: AgentModePrivilege,
-    provider: AgentProvider,
-    cwd: string,
-    modeId: string | undefined,
-    providerOptions: ProviderOptions | undefined,
-  ): Promise<{ modeId: string; providerOptions: ProviderOptions | undefined }> {
-    let resolvedModeId = modeId;
-    let resolvedOptions = providerOptions;
-    try {
-      const resolved = await providerSnapshotManager.resolveCreateConfig({
-        cwd,
-        provider,
-        requestedMode: modeId,
-        providerOptions,
-        parent: null,
-        unattended: true,
-      });
-      resolvedModeId = resolved.modeId;
-      resolvedOptions = resolved.providerOptions;
-    } catch (error) {
-      throw new PaseoToolInputError(error instanceof Error ? error.message : String(error));
-    }
-    if (resolvedModeId === undefined) {
-      throw new PaseoToolInputError(
-        `Agent caller in constrained mode '${formatModePrivilegeLabel(callerPrivilege)}' (${callerPrivilege.provider}) cannot schedule '${provider}' without a classified mode within its ceiling; this requires the user or an unattended caller`,
-      );
-    }
-    return { modeId: resolvedModeId, providerOptions: resolvedOptions };
-  }
-
-  async function assertWithinCeiling(target: CeilingTarget): Promise<void> {
-    if ("agentId" in target) {
-      await assertExistingAgentCeiling(target);
-      return;
-    }
-
-    const { agent: caller, privilege: callerPrivilege } = await requireCaller();
-    if (callerPrivilege.isUnattended) return;
-
-    const sameProvider = target.provider === caller.provider;
-    const cwd = target.cwd ?? caller.cwd;
-    let modeId = target.modeId;
-    const requestedOwn =
-      target.inheritedProviderOptions || target.providerOptions
-        ? applyProviderOptionsPatch({
-            options: target.inheritedProviderOptions,
-            patch: target.providerOptions ?? {},
-          })
-        : undefined;
-    let providerOptions = requestedOwn;
-
-    if (target.resolveUnattended) {
-      ({ modeId, providerOptions } = await resolveScheduleConfig(
-        callerPrivilege,
-        target.provider,
-        cwd,
-        modeId,
-        requestedOwn,
-      ));
-    } else if (target.inheritFromSameProvider && modeId === undefined) {
-      if (!sameProvider) {
-        throw new PaseoToolInputError(
-          `Pass an explicit mode in settings.modeId within the caller's mode ceiling when creating an agent on provider '${target.provider}' (caller is in '${formatModePrivilegeLabel(callerPrivilege)}' on '${caller.provider}'; providers without modes require the user or an unattended caller)`,
-        );
-      }
-      modeId = caller.modeId ?? undefined;
-    }
-
-    const resolvedOptions =
-      target.inheritFromSameProvider || target.resolveUnattended
-        ? effectiveOptions(target.provider, providerOptions)
-        : providerOptions;
-
-    assertAllowed(
-      callerPrivilege,
-      providerSnapshotManager.classifyMode({
-        provider: target.provider,
-        cwd,
-        modeId: modeId ?? null,
-        providerOptions: resolvedOptions,
-        availableModes: target.availableModes,
-      }),
-    );
-  }
-
-  return { assertMutableLabels, isDescendant, assertLineage, assertWithinCeiling };
+  return { assertMutableLabels, isDescendant, assertDescendant, assertSelfWithinCeiling };
 }

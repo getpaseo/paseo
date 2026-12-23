@@ -14,9 +14,9 @@ test("a fresh client restores an archived Codex agent across a reload without ag
     await codexRestore.createWorktreeWithCodex();
     await codexRestore.archiveBeforeBrowserConnects();
   });
-  await test.step("Connect the fresh browser, open History, and restore the workspace", async () => {
+  await test.step("Connect the fresh browser, open the archived workspace, and restore it", async () => {
     await codexRestore.connectFreshBrowser();
-    await codexRestore.openArchivedWorkspaceFromHistory();
+    await codexRestore.openArchivedWorkspaceFromSidebar();
     await codexRestore.restoreWorkspace();
     await codexRestore.expectArchivedAgentSelectedWithHistory();
   });
@@ -47,8 +47,8 @@ test("restore an archived worktree, then unarchive its completed Codex agent", a
   await test.step("4. Assert workspace and agent are archived and the worktree is removed", async () => {
     await codexRestore.expectWorkspaceAndAgentArchived();
   });
-  await test.step("5. Open the archived workspace from History", async () => {
-    await codexRestore.openArchivedWorkspaceFromHistory();
+  await test.step("5. Open the archived workspace from the sidebar Archived group", async () => {
+    await codexRestore.openArchivedWorkspaceFromSidebar();
   });
   await test.step("6. Restore the workspace", async () => {
     await codexRestore.restoreWorkspace();

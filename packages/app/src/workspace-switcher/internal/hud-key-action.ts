@@ -1,20 +1,23 @@
 import {
-  resolveKeyboardShortcut,
-  type ChordState,
+  whenMatchesPlatform,
+  type ChordMatcher,
+  type DisplayPlatform,
+  type EffectiveKeybinding,
   type KeyboardShortcutInput,
-  type ParsedShortcutBinding,
-} from "@/keyboard/keyboard-shortcuts";
+} from "@/keyboard";
 
 export type SwitcherHudKeyAction =
-  | { kind: "cancel"; nextChordState: ChordState }
-  | { kind: "chord-pending"; nextChordState: ChordState }
-  | { kind: "commit-selected"; nextChordState: ChordState }
-  | { kind: "commit-index"; index: number; nextChordState: ChordState }
-  | { kind: "step"; delta: 1 | -1; nextChordState: ChordState }
-  | { kind: "none"; nextChordState: ChordState };
+  | { kind: "cancel" }
+  | { kind: "chord-pending" }
+  | { kind: "commit-selected" }
+  | { kind: "commit-index"; index: number }
+  | { kind: "step"; delta: 1 | -1 }
+  | { kind: "none" };
 
-export function createEmptySwitcherChordState(): ChordState {
-  return { candidateIndices: [], step: 0, timeoutId: null };
+function switcherDelta(actionId: string): 1 | -1 | null {
+  if (actionId === "paseo/workspace.switcher.next") return 1;
+  if (actionId === "paseo/workspace.switcher.previous") return -1;
+  return null;
 }
 
 function parseQuickDigit(event: KeyboardShortcutInput): number | null {
@@ -28,87 +31,59 @@ function parseQuickDigit(event: KeyboardShortcutInput): number | null {
   return null;
 }
 
-function resolveBuiltInHudKeyAction(
-  event: KeyboardShortcutInput,
-  nextChordState: ChordState,
-): SwitcherHudKeyAction {
+function resolveBuiltInHudKeyAction(event: KeyboardShortcutInput): SwitcherHudKeyAction {
   if (event.key === "Enter" || event.code === "Enter") {
-    return { kind: "commit-selected", nextChordState };
+    return { kind: "commit-selected" };
   }
   if (event.key === "ArrowDown" || event.code === "ArrowDown") {
-    return { kind: "step", delta: 1, nextChordState };
+    return { kind: "step", delta: 1 };
   }
   if (event.key === "ArrowUp" || event.code === "ArrowUp") {
-    return { kind: "step", delta: -1, nextChordState };
+    return { kind: "step", delta: -1 };
   }
   if (event.key === "Tab" || event.code === "Tab") {
-    return { kind: "step", delta: event.shiftKey ? -1 : 1, nextChordState };
+    return { kind: "step", delta: event.shiftKey ? -1 : 1 };
   }
 
   const digit = parseQuickDigit(event);
   if (digit !== null) {
-    return { kind: "commit-index", index: digit - 1, nextChordState };
+    return { kind: "commit-index", index: digit - 1 };
   }
 
-  return { kind: "none", nextChordState };
+  return { kind: "none" };
 }
 
 /**
  * Resolves a keydown event while the workspace switcher HUD is open.
  *
- * `Escape` always cancels. Configured `workspace.switcher.cycle` bindings (including multi-step
- * chords whose first or later step collides with a built-in picker key such as `Ctrl+Enter Ctrl+J`
- * or `Ctrl+K Ctrl+Enter`) are resolved before built-in picker keys (`Enter`, `ArrowUp`/`ArrowDown`,
+ * `Escape` always cancels. The switcher's own bindings (including multi-step chords whose first
+ * or later step collides with a built-in picker key such as `Ctrl+Enter Ctrl+J` or
+ * `Ctrl+K Ctrl+Enter`) are resolved before built-in picker keys (`Enter`, `ArrowUp`/`ArrowDown`,
  * `Tab`, `1`–`5`) so custom rebinds step cleanly instead of committing early.
  */
 export function resolveSwitcherHudKeyAction(input: {
   event: KeyboardShortcutInput;
-  bindings: readonly ParsedShortcutBinding[];
-  isMac: boolean;
-  usesDesktopBindings: boolean;
-  chordState?: ChordState;
-  onChordReset?: () => void;
+  bindings: readonly EffectiveKeybinding[];
+  platform: DisplayPlatform;
+  chord: ChordMatcher;
 }): SwitcherHudKeyAction {
-  const { event } = input;
-  const currentChord = input.chordState ?? createEmptySwitcherChordState();
+  const { event, chord } = input;
   if (event.key === "Escape" || event.code === "Escape") {
-    if (currentChord.timeoutId !== null) {
-      clearTimeout(currentChord.timeoutId);
-    }
-    return { kind: "cancel", nextChordState: createEmptySwitcherChordState() };
+    chord.reset();
+    return { kind: "cancel" };
   }
 
-  const cycleBindings = input.bindings.filter(
-    (binding) => binding.action === "workspace.switcher.cycle",
+  const switcherBindings = input.bindings.filter(
+    (binding) =>
+      switcherDelta(binding.actionId) !== null && whenMatchesPlatform(binding.when, input.platform),
   );
-  const resolved = resolveKeyboardShortcut({
-    event,
-    context: {
-      isMac: input.isMac,
-      usesDesktopBindings: input.usesDesktopBindings,
-      focusScope: "other",
-      commandCenterOpen: false,
-    },
-    chordState: currentChord,
-    onChordReset: input.onChordReset ?? (() => {}),
-    bindings: cycleBindings,
-  });
-
-  if (
-    resolved.match?.action === "workspace.switcher.cycle" &&
-    resolved.match.payload &&
-    "delta" in resolved.match.payload
-  ) {
-    return {
-      kind: "step",
-      delta: resolved.match.payload.delta,
-      nextChordState: resolved.nextChordState,
-    };
+  const match = chord.keyDown(event, switcherBindings, input.platform.isMac);
+  const delta = match.kind === "matched" ? switcherDelta(match.binding.actionId) : null;
+  if (delta !== null) {
+    return { kind: "step", delta };
   }
-
-  if (resolved.nextChordState.step > 0) {
-    return { kind: "chord-pending", nextChordState: resolved.nextChordState };
+  if (match.kind === "pending") {
+    return { kind: "chord-pending" };
   }
-
-  return resolveBuiltInHudKeyAction(event, resolved.nextChordState);
+  return resolveBuiltInHudKeyAction(event);
 }

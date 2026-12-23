@@ -5,14 +5,21 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PaneProvider } from "@/panels/pane-context";
+import {
+  createPaneFocusContextValue,
+  PaneFocusProvider,
+  PaneProvider,
+} from "@/panels/pane-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { pluginWorkspaceLayoutSource } from "../workspace-layout";
 import { pluginPanelRegistration } from "./panel";
+import { testPane } from "@/test/pane";
 
 const SERVER_ID = "server-panel-test";
 const WORKSPACE_ID = "workspace-panel-test";
@@ -158,36 +165,36 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
         ? collectAllTabs(layout.root).find((candidate) => candidate.tabId === activeTabId)
         : undefined;
       const PanelComponent = pluginPanelRegistration.component;
-      const paneValue = useMemo(
+      const pane = useMemo(
         () =>
           tab
-            ? {
-                serverId: SERVER_ID,
-                workspaceId: WORKSPACE_ID,
-                host: "main" as const,
+            ? testPane({
+                workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
                 tabId: tab.tabId,
                 target: tab.target,
                 state: tab.state,
                 panelRevision: revision,
-                openTab: () => {},
-                openPreferredTarget: () => {},
-                closeCurrentTab: () => {},
-                retargetCurrentTab: () => {},
-                setCurrentTabState: (nextState: unknown) =>
-                  useWorkspaceLayoutStore
-                    .getState()
-                    .setTabState(WORKSPACE_KEY, tab.tabId, nextState as never),
-                openFileInWorkspace: () => {},
-                openImportSheet: () => {},
-              }
+                commands: {
+                  setCurrentTabState: (nextState) =>
+                    useWorkspaceLayoutStore
+                      .getState()
+                      .setTabState(WORKSPACE_KEY, tab.tabId, nextState),
+                },
+              })
             : null,
         [tab, revision],
       );
-      if (!paneValue) return null;
+      if (!pane) return null;
       return (
-        <PaneProvider value={paneValue}>
-          <PanelComponent />
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider {...pane}>
+            <PaneFocusProvider
+              value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
+            >
+              <PanelComponent />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       );
     }
 

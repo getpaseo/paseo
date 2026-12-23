@@ -1,0 +1,70 @@
+import { expect, type Page } from "@playwright/test";
+import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker-constants";
+import { gotoAppShell } from "./app";
+import { replaceHostsAndReload } from "./hosts";
+import { LISTING } from "./plugin-directory";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
+import { openPlugins, pluginRow } from "./plugin-gallery";
+
+/** Plugins on several hosts: which hosts have a plugin, and acting on some or all of them. */
+
+const PLUGIN_ID = "directory-example";
+
+/** Opens Plugins from the sidebar with only these hosts configured. */
+export async function openPluginsWithHosts(
+  page: Page,
+  hosts: Array<{ serverId: string; label: string; port?: number }>,
+): Promise<void> {
+  await gotoAppShell(page);
+  await replaceHostsAndReload(page, hosts);
+  await openPlugins(page);
+}
+
+export async function selectPluginsHost(page: Page, serverId: string | null): Promise<void> {
+  await page.getByTestId("plugin-host-filter").click();
+  await page
+    .getByTestId(`plugin-host-filter-${serverId ?? ALL_HOSTS_OPTION_ID}`)
+    .filter({ visible: true })
+    .click();
+}
+
+export function installSheet(page: Page) {
+  return page.getByTestId("plugin-install-sheet");
+}
+
+export async function openListingInstall(page: Page): Promise<void> {
+  await page.getByTestId(`plugin-install-${LISTING.id}`).filter({ visible: true }).click();
+  await expect(installSheet(page)).toBeVisible();
+}
+
+export async function toggleInstallHost(page: Page, serverId: string): Promise<void> {
+  await installSheet(page).getByTestId(`plugin-install-host-${serverId}`).click();
+}
+
+/** Confirms the open sheet once its button names `where`, and allows the app code of each host. */
+export async function confirmInstall(page: Page, where: string, hostCount = 1): Promise<void> {
+  const confirm = installSheet(page).getByTestId("plugin-install-confirm");
+  await expect(confirm).toHaveText(`Install ${where}`);
+  await confirm.click();
+  await approveClientPluginsInUi(page, Array<string>(hostCount).fill(PLUGIN_ID));
+}
+
+function hostsPill(page: Page) {
+  return page.getByTestId(`plugin-hosts-${PLUGIN_ID}`).filter({ visible: true });
+}
+
+export async function expectPluginHosts(page: Page, coverage: string): Promise<void> {
+  await expect(hostsPill(page)).toHaveText(coverage, { timeout: 60_000 });
+}
+
+export async function openHostsMenu(page: Page): Promise<void> {
+  await hostsPill(page).click();
+}
+
+export function hostMenuRow(page: Page, serverId: string) {
+  return page.getByTestId(`plugin-host-${serverId}`);
+}
+
+export async function expectPluginStatus(page: Page, status: string): Promise<void> {
+  await expect(pluginRow(page, PLUGIN_ID)).toContainText(status);
+}

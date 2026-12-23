@@ -202,6 +202,7 @@ function nextBurstSize(profile: BurstProfile, sequence: number): number {
 }
 
 interface ActiveTurn {
+  permission?: AgentPermissionRequest;
   turnId: string;
   assistantMessageId: string;
   prompt: AgentPromptInput;
@@ -264,6 +265,12 @@ function shouldEmitPlanApprovalPrompt(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+plan\s+approval/i.test(promptToText(prompt));
 }
 
+function shouldEmitLongOptionsPermission(prompt: AgentPromptInput): boolean {
+  return /emit\s+(?:a\s+)?synthetic\s+permission\s+with\s+long\s+options/i.test(
+    promptToText(prompt),
+  );
+}
+
 function shouldEmitTurnFailure(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+turn\s+failure/i.test(promptToText(prompt));
 }
@@ -288,6 +295,17 @@ function parseHeldToolCallMs(prompt: AgentPromptInput): number | null {
   return Number.isSafeInteger(holdMs) ? Math.min(holdMs, MAX_HELD_TOOL_CALL_MS) : null;
 }
 
+// A turn that starts a shell command in the background and ends. The command stays in the
+// agent's background work for the given time, so the agent is waiting with no turn running.
+function parseBackgroundShellMs(prompt: AgentPromptInput): number | null {
+  const match = /start a background shell command for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const durationMs = Number(match[1]);
+  return Number.isSafeInteger(durationMs) ? Math.min(durationMs, MAX_HELD_TOOL_CALL_MS) : null;
+}
+
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
   const match = /^emit settled assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
     promptToText(prompt),
@@ -309,6 +327,25 @@ function parseMockQuestionPrompt(prompt: AgentPromptInput): MockQuestionPromptRe
   const text = promptToText(prompt);
   if (!/emit\s+(?:a\s+)?synthetic\s+questions?/i.test(text)) {
     return null;
+  }
+
+  if (/with\s+long\s+previews/i.test(text)) {
+    return {
+      questions: [
+        {
+          question: "Which layout should the settings page use?",
+          header: "layout",
+          options: ["Tabs", "Sidebar", "Accordion", "Single page"].map((label) => ({
+            label,
+            description: `${label} layout`,
+            preview: Array.from({ length: 20 }, (_, i) => `${label} preview line ${i + 1}`).join(
+              "\n",
+            ),
+          })),
+          multiSelect: false,
+        },
+      ],
+    };
   }
 
   if (/with\s+links/i.test(text)) {
@@ -840,7 +877,7 @@ export class MockLoadTestAgentSession implements AgentSession {
   private readonly history: AgentStreamEvent[];
   private readonly logger?: Logger;
   private activeTurn: ActiveTurn | null = null;
-  private pendingPermissions = new Map<string, AgentPermissionRequest>();
+
   private modeId: string | null;
   private modelId: string | null;
   private readonly assistantResponse: string | null;
@@ -960,11 +997,27 @@ export class MockLoadTestAgentSession implements AgentSession {
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
     const steeringReplayShape = parseSteeringReplayShape(prompt);
     const heldToolCallMs = parseHeldToolCallMs(prompt);
+    const backgroundShellMs = parseBackgroundShellMs(prompt);
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
+      } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
+        this.emitTurnStarted(turn);
+        this.emitTimeline(turn.turnId, { type: "reasoning", text: "Diagnostic first paragraph." });
+        turn.timer = setTimeout(() => {
+          this.emitTimeline(turn.turnId, { type: "reasoning", text: "\n\n" });
+          turn.timer = setTimeout(() => {
+            this.emitTimeline(turn.turnId, {
+              type: "reasoning",
+              text: "Diagnostic second paragraph.",
+            });
+            turn.timer = setTimeout(() => this.emitSettledAssistantTurn(turn, "Done."), 1500);
+          }, 1000);
+        }, 1000);
       } else if (heldToolCallMs !== null) {
         this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
+      } else if (backgroundShellMs !== null) {
+        this.scheduleBackgroundShellTurn(turn, backgroundShellMs);
       } else if (steeringReplayShape) {
         this.scheduleSteeringReplayTurn(turn, steeringReplayShape);
       } else if (this.streamingAssistantResponse !== null) {
@@ -979,9 +1032,11 @@ export class MockLoadTestAgentSession implements AgentSession {
       } else if (settledAssistantImageMarkdown) {
         this.scheduleSettledAssistantTurn(turn, settledAssistantImageMarkdown);
       } else if (shouldEmitPlanApprovalPrompt(prompt)) {
-        this.schedulePlanApprovalTurn(turn);
+        this.schedulePermission(turn, this.buildPlanRequest(turn));
+      } else if (shouldEmitLongOptionsPermission(prompt)) {
+        this.schedulePermission(turn, this.buildLongOptionsRequest(turn));
       } else if (questionPrompt) {
-        this.scheduleQuestionPromptTurn(turn, questionPrompt);
+        this.schedulePermission(turn, this.buildQuestionRequest(turn, questionPrompt));
       } else if (largePayload) {
         this.scheduleLargePayloadTurn(turn, largePayload);
       } else if (stress) {
@@ -1103,36 +1158,30 @@ export class MockLoadTestAgentSession implements AgentSession {
   }
 
   getPendingPermissions(): AgentPermissionRequest[] {
-    return Array.from(this.pendingPermissions.values());
+    const request = this.activeTurn?.permission;
+    return request ? [request] : [];
   }
 
   async respondToPermission(
     requestId: string,
     response: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void> {
-    const request = this.pendingPermissions.get(requestId);
-    if (!request) {
-      return undefined;
-    }
-    this.pendingPermissions.delete(requestId);
-
     const turn = this.activeTurn;
+    const request = turn?.permission;
+    if (!turn || request?.id !== requestId) return;
+    delete turn.permission;
     this.emit({
       type: "permission_resolved",
       provider: this.provider,
       requestId,
       resolution: response,
-      ...(turn ? { turnId: turn.turnId } : {}),
+      turnId: turn.turnId,
     });
-
-    if (turn) {
-      this.finishTurnWithText(
-        turn,
-        request.kind === "question"
-          ? "Synthetic questions resolved"
-          : "Synthetic plan approval resolved",
-      );
-    }
+    if (this.activeTurn !== turn) return;
+    let text = "Synthetic tool permission resolved";
+    if (request.kind === "plan") text = "Synthetic plan approval resolved";
+    if (request.kind === "question") text = "Synthetic questions resolved";
+    this.finishTurnWithText(turn, text);
     return undefined;
   }
 
@@ -1369,6 +1418,32 @@ export class MockLoadTestAgentSession implements AgentSession {
     turn.timer.unref?.();
   }
 
+  private scheduleBackgroundShellTurn(turn: ActiveTurn, durationMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      this.emit({
+        type: "background_work",
+        provider: this.provider,
+        items: [
+          {
+            id: `${turn.turnId}:background-shell`,
+            kind: "shell",
+            description: `sleep ${Math.ceil(durationMs / 1000)}`,
+            command: `sleep ${Math.ceil(durationMs / 1000)}`,
+          },
+        ],
+      });
+      this.emitSettledAssistantTurn(turn, "Started a background shell command.");
+      const finish = setTimeout(() => {
+        this.emit({ type: "background_work", provider: this.provider, items: [] });
+      }, durationMs);
+      finish.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
   private scheduleSplitClosingFenceTurn(turn: ActiveTurn): void {
     const chunks = [...SPLIT_CLOSING_FENCE_CHUNKS];
     const finalText = chunks.map((chunk) => chunk.text).join("");
@@ -1403,21 +1478,61 @@ export class MockLoadTestAgentSession implements AgentSession {
     turn.timer.unref?.();
   }
 
-  private schedulePlanApprovalTurn(turn: ActiveTurn): void {
+  private schedulePermission(turn: ActiveTurn, request: AgentPermissionRequest): void {
     turn.timer = setTimeout(() => {
-      this.emitPlanApprovalTurn(turn);
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      if (this.activeTurn !== turn) return;
+      turn.permission = request;
+      this.emit({
+        type: "permission_requested",
+        provider: this.provider,
+        request,
+        turnId: turn.turnId,
+      });
     }, 0);
     turn.timer.unref?.();
   }
 
-  private scheduleQuestionPromptTurn(
-    turn: ActiveTurn,
-    questionPrompt: MockQuestionPromptRequest,
-  ): void {
-    turn.timer = setTimeout(() => {
-      this.emitQuestionPromptTurn(turn, questionPrompt);
-    }, 0);
-    turn.timer.unref?.();
+  // A tool permission whose choices carry a label and a long description in one action label,
+  // the way ACP providers forward an agent's multiple-choice question.
+  private buildLongOptionsRequest(turn: ActiveTurn): AgentPermissionRequest {
+    return {
+      id: `mock-long-options-${turn.turnId}`,
+      provider: this.provider,
+      name: "MockLongOptions",
+      kind: "tool",
+      title: "How should I fix the footer so the widget renders again?",
+      description: "Footer fix",
+      input: {},
+      actions: [
+        {
+          id: "relative-date",
+          label:
+            "Use built-in relative date (recommended) - Delete WidgetUpdateAgeFormatStyle and its tests; the footer uses Text(date, style: .relative). Smallest change, proven to archive. Wording becomes system style, e.g. '5 min ago'; seconds are possible on macOS 14.",
+          behavior: "allow",
+          variant: "secondary",
+        },
+        {
+          id: "exact-wording",
+          label:
+            "Keep exact '1min ago' wording - Use static Text strings and add one timeline entry per minute for the next 15 min. No custom type in the archive, wording preserved. About 20 min.",
+          behavior: "allow",
+          variant: "secondary",
+        },
+        {
+          id: "no-change",
+          label: "No code change yet - Stop at the diagnosis; leave the branch untouched.",
+          behavior: "allow",
+          variant: "secondary",
+        },
+        { id: "cancel", label: "Cancel", behavior: "deny", variant: "secondary" },
+      ],
+      metadata: {
+        source: "mock_long_options",
+      },
+    };
   }
 
   private scheduleSettledAssistantTurn(turn: ActiveTurn, finalText: string): void {
@@ -1486,15 +1601,8 @@ export class MockLoadTestAgentSession implements AgentSession {
     });
   }
 
-  private emitPlanApprovalTurn(turn: ActiveTurn): void {
-    if (this.activeTurn !== turn) {
-      return;
-    }
-
-    this.clearTurnTimer(turn);
-    this.emitTurnStarted(turn);
-
-    const request: AgentPermissionRequest = {
+  private buildPlanRequest(turn: ActiveTurn): AgentPermissionRequest {
+    return {
       id: `mock-plan-${turn.turnId}`,
       provider: this.provider,
       name: "MockPlanApproval",
@@ -1528,28 +1636,13 @@ export class MockLoadTestAgentSession implements AgentSession {
         source: "mock_plan_approval",
       },
     };
-
-    this.pendingPermissions.set(request.id, request);
-    this.emit({
-      type: "permission_requested",
-      provider: this.provider,
-      request,
-      turnId: turn.turnId,
-    });
   }
 
-  private emitQuestionPromptTurn(
+  private buildQuestionRequest(
     turn: ActiveTurn,
     questionPrompt: MockQuestionPromptRequest,
-  ): void {
-    if (this.activeTurn !== turn) {
-      return;
-    }
-
-    this.clearTurnTimer(turn);
-    this.emitTurnStarted(turn);
-
-    const request: AgentPermissionRequest = {
+  ): AgentPermissionRequest {
+    return {
       id: `mock-questions-${turn.turnId}`,
       provider: this.provider,
       name: "MockQuestions",
@@ -1562,16 +1655,7 @@ export class MockLoadTestAgentSession implements AgentSession {
         source: "mock_questions",
       },
     };
-
-    this.pendingPermissions.set(request.id, request);
-    this.emit({
-      type: "permission_requested",
-      provider: this.provider,
-      request,
-      turnId: turn.turnId,
-    });
   }
-
   private emitStressTurn(turn: ActiveTurn, stress: AgentStreamStressRequest): void {
     if (this.activeTurn !== turn) {
       return;

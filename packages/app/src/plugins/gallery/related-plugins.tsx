@@ -24,12 +24,10 @@ function toneDotStyle(tone: PluginMeterTone) {
 }
 
 function RelatedPluginCard({
-  serverId,
   listing,
   wide,
   onPrepareOpen,
 }: {
-  serverId: string;
   listing: PluginListing;
   wide: boolean;
   onPrepareOpen(listingId: string): void;
@@ -39,10 +37,7 @@ function RelatedPluginCard({
   const author = listingAuthor(listing);
   const reviewStatus = listing.scorecardSummary?.review?.status;
   const knownStatus = reviewStatus ? pluginKnownReviewStatus(reviewStatus) : undefined;
-  const open = useCallback(
-    () => router.push(buildPluginListingRoute(serverId, listing.id)),
-    [listing.id, serverId],
-  );
+  const open = useCallback(() => router.push(buildPluginListingRoute(listing.id)), [listing.id]);
   const prepare = useCallback(() => onPrepareOpen(listing.id), [listing.id, onPrepareOpen]);
 
   return (
@@ -100,6 +95,7 @@ export function RelatedPluginsSection({
   serverId,
   plugins,
 }: {
+  /** The host the directory is read through. */
   serverId: string;
   plugins: readonly PluginListing[];
 }) {
@@ -115,7 +111,6 @@ export function RelatedPluginsSection({
           {plugins.map((listing) => (
             <RelatedPluginCard
               key={listing.id}
-              serverId={serverId}
               listing={listing}
               wide={!compact}
               onPrepareOpen={prefetchListing}

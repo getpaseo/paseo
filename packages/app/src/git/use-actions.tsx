@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, type ReactElement } from "react";
-import { Info } from "lucide-react-native";
+import Info from "lucide-react-native/icons/info";
 import { withUnistyles } from "react-native-unistyles";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { z } from "zod";
@@ -12,11 +12,11 @@ import { type CheckoutStatusPayload, useCheckoutStatusQuery } from "@/git/use-st
 import { type CheckoutPrStatusPayload, useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import {
   buildGitActions,
-  isCurrentBranchBase,
-  canMergeIntoLocalBase,
   narrowPullRequestState,
+  readBaseBranchRelation,
   readSyncRemotes,
   readUpstreamState,
+  type BaseBranchRelation,
   type BuildGitActionsInput,
   type GitAction,
   type GitActions,
@@ -31,7 +31,10 @@ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-stor
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
 import { selectGitActionsWorkspace } from "@/git/actions-workspace";
-import { type WorktreeArchiveWarningLabels } from "@/git/worktree-archive-warning";
+import {
+  createWorktreeArchiveWarningLabels,
+  type WorktreeArchiveWarningLabels,
+} from "@/git/worktree-archive-warning";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { readValidatedString } from "@/storage/validated-storage";
 
@@ -119,10 +122,10 @@ interface DeriveGitActionsStateArgs {
   hasUncommittedChanges: boolean;
   postShipArchiveSuggested: boolean;
   isStatusLoading: boolean;
-  baseRef: string | undefined;
 }
 
 const NO_SYNC_REMOTES: SyncRemotes = { hasPullRemote: false, hasPushRemote: false };
+const NOT_ON_A_BASE: BaseBranchRelation = { isOnBaseBranch: false, canMergeLocally: false };
 
 interface DerivedGitActionsState extends SyncRemotes {
   actionsDisabled: boolean;
@@ -173,7 +176,6 @@ function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActio
     hasUncommittedChanges,
     postShipArchiveSuggested,
     isStatusLoading,
-    baseRef,
   } = args;
   const actionsDisabled = !isGit || Boolean(status?.error) || isStatusLoading;
   const isPaseoOwnedWorktree = gitStatus?.isPaseoOwnedWorktree ?? false;
@@ -185,8 +187,7 @@ function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActio
     ...(gitStatus ? readSyncRemotes(gitStatus) : NO_SYNC_REMOTES),
     upstream: gitStatus ? readUpstreamState(gitStatus) : "unknown",
     isPaseoOwnedWorktree,
-    isOnBaseBranch: isCurrentBranchBase(gitStatus?.currentBranch, baseRef),
-    canMergeLocally: canMergeIntoLocalBase(gitStatus?.currentBranch, baseRef),
+    ...(gitStatus ? readBaseBranchRelation(gitStatus) : NOT_ON_A_BASE),
     shouldPromoteArchive: computeShouldPromoteArchive({
       hasUncommittedChanges,
       postShipArchiveSuggested,
@@ -642,7 +643,6 @@ export function useGitActions({
     hasUncommittedChanges,
     postShipArchiveSuggested,
     isStatusLoading,
-    baseRef,
   });
   const {
     actionsDisabled,
@@ -1100,33 +1100,5 @@ function translateGitActionUnavailableMessage(
 function getWorktreeArchiveWarningLabels(
   t: (key: string, options?: Record<string, unknown>) => string,
 ): WorktreeArchiveWarningLabels {
-  return {
-    title: (workspaceName) => t("workspace.git.actions.archiveWarning.title", { workspaceName }),
-    confirm: t("workspace.git.actions.archiveWarning.confirm"),
-    cancel: t("workspace.git.actions.archiveWarning.cancel"),
-    uncommittedChanges: t("workspace.git.actions.archiveWarning.uncommittedChanges"),
-    uncommittedChangesWithDiff: (diffStat) =>
-      t("workspace.git.actions.archiveWarning.uncommittedChangesWithDiff", { diffStat }),
-    addedLine: (count) =>
-      t(
-        count === 1
-          ? "workspace.git.actions.archiveWarning.addedLine"
-          : "workspace.git.actions.archiveWarning.addedLines",
-        { count },
-      ),
-    deletedLine: (count) =>
-      t(
-        count === 1
-          ? "workspace.git.actions.archiveWarning.deletedLine"
-          : "workspace.git.actions.archiveWarning.deletedLines",
-        { count },
-      ),
-    unpushedCommit: (count) =>
-      t(
-        count === 1
-          ? "workspace.git.actions.archiveWarning.unpushedCommit"
-          : "workspace.git.actions.archiveWarning.unpushedCommits",
-        { count },
-      ),
-  };
+  return createWorktreeArchiveWarningLabels(t);
 }

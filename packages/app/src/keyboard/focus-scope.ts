@@ -1,4 +1,4 @@
-import type { KeyboardFocusScope } from "@/keyboard/actions";
+import type { KeyboardFocusScope } from "./internal/key-event";
 
 function isElement(value: unknown): value is Element {
   return typeof Element !== "undefined" && value instanceof Element;
@@ -38,11 +38,7 @@ export function resolveKeyboardFocusScope(input: {
     return commandCenterOpen ? "command-center" : "other";
   }
 
-  if (
-    candidates.some((element) =>
-      Boolean(element.closest("[data-testid='terminal-surface']") || element.closest(".xterm")),
-    )
-  ) {
+  if (candidates.some(isTerminalElement)) {
     return "terminal";
   }
 
@@ -64,18 +60,30 @@ export function resolveKeyboardFocusScope(input: {
     return "message-input";
   }
 
-  if (
-    candidates.some((element) => {
-      const editable = element as HTMLElement;
-      if (editable.isContentEditable) {
-        return true;
-      }
-      const tag = element.tagName.toLowerCase();
-      return tag === "input" || tag === "textarea" || tag === "select";
-    })
-  ) {
+  if (candidates.some(isEditableElement)) {
     return commandCenterOpen ? "command-center" : "editable";
   }
 
   return commandCenterOpen ? "command-center" : "other";
+}
+
+function isEditableElement(element: Element): boolean {
+  const tag = element.tagName.toLowerCase();
+  return (
+    (element as HTMLElement).isContentEditable ||
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select"
+  );
+}
+
+function isTerminalElement(element: Element): boolean {
+  return Boolean(element.closest("[data-testid='terminal-surface']") || element.closest(".xterm"));
+}
+
+/** Shortcut scope includes composer controls. Only an editor owns text input. */
+export function getFocusedEditor(): Element | null {
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  if (!active || isTerminalElement(active)) return null;
+  return isEditableElement(active) ? active : null;
 }

@@ -2,13 +2,17 @@ import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { Logger } from "pino";
+import { SCHEDULE_PLUGIN_ACCOUNT, type DaemonCaller } from "../authorization/index.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
-import { ensureAgentLoaded } from "../agent/agent-loading.js";
-import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
+import { ensureAgentLoaded, type AgentLoaderManager } from "../agent/agent-loading.js";
+import {
+  startAgentRun,
+  takeOverOnceAccepted,
+  type AgentRunController,
+} from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -67,6 +71,23 @@ function advanceNextRunAtPast(
   return next;
 }
 
+function nextRunAfterSlot(
+  schedule: StoredSchedule,
+  scheduledFor: string | undefined,
+  now: Date,
+): string | null {
+  // A final slot has no successor until its run limit is raised or cleared.
+  let next: Date;
+  if (schedule.nextRunAt) {
+    next = new Date(schedule.nextRunAt);
+  } else if (scheduledFor) {
+    next = computeNextRunAt(schedule.cadence, new Date(scheduledFor));
+  } else {
+    return null;
+  }
+  return advanceNextRunAtPast(schedule.cadence, next, now).toISOString();
+}
+
 function trimOptionalName(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;
@@ -90,7 +111,7 @@ function normalizePrompt(prompt: string): string {
   return trimmed;
 }
 
-export function applyNewAgentConfig(
+function applyNewAgentConfig(
   target: Extract<ScheduleTarget, { type: "new-agent" }>,
   patch: UpdateScheduleNewAgentConfig,
 ): Extract<ScheduleTarget, { type: "new-agent" }> {
@@ -253,23 +274,27 @@ type ScheduleAgentManager = Pick<
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
 > &
+  AgentLoaderManager &
   Pick<
     AgentManager,
-    | "createAgentFromRecord"
-    | "getRegisteredProviderIds"
-    | "resumeAgentFromPersistence"
     | "runAgent"
     | "waitForAgentEvent"
-    | "waitForAgentClose"
     | "setDaemonBackgroundWork"
     | "removeDaemonBackgroundWork"
+    | "supersedePendingResume"
   >;
 
 interface ScheduleWorkspaceCreateInput {
   cwd: string;
   firstAgentContext: FirstAgentContext;
+  caller?: DaemonCaller;
 }
 
+import type { Logger } from "pino";
+
+function defaultScheduleCaller(scheduleId: string): DaemonCaller {
+  return { account: SCHEDULE_PLUGIN_ACCOUNT, origin: { scheduleId } };
+}
 export interface ScheduleServiceOptions {
   paseoHome: string;
   logger: Logger;
@@ -285,6 +310,14 @@ export interface ScheduleServiceOptions {
   archiveWorkspace: (workspaceId: string) => Promise<void>;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
+}
+
+function createDispatchReadiness() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ready) => {
+    resolve = ready;
+  });
+  return { promise, resolve };
 }
 
 export class ScheduleService {
@@ -308,6 +341,9 @@ export class ScheduleService {
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
   private recovering = false;
+  private recovery: Promise<void> | null = null;
+  private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
+    createDispatchReadiness();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ScheduleServiceOptions) {
@@ -327,10 +363,19 @@ export class ScheduleService {
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
   }
 
-  async start(): Promise<void> {
-    if (this.tickTimer) {
-      return;
-    }
+  recover(): Promise<void> {
+    const ready = (this.dispatchReady ??= createDispatchReadiness());
+    return (this.recovery ??= this.recoverSchedules().catch((error) => {
+      if (this.dispatchReady === ready) {
+        this.recovery = null;
+        this.dispatchReady = null;
+        ready.resolve();
+      }
+      throw error;
+    }));
+  }
+
+  private async recoverSchedules(): Promise<void> {
     this.recovering = true;
     try {
       await this.recoverInterruptedRuns();
@@ -341,6 +386,14 @@ export class ScheduleService {
     for (const schedule of await this.store.list()) {
       this.syncHeartbeat(schedule, "write");
     }
+  }
+
+  async start(): Promise<void> {
+    const recovery = this.recover();
+    await recovery;
+    if (this.tickTimer || this.recovery !== recovery) {
+      return;
+    }
     const timer = setInterval(() => {
       void this.tick().catch((error) => {
         this.logger.error({ err: error }, "Failed to process schedule tick");
@@ -348,9 +401,13 @@ export class ScheduleService {
     }, SCHEDULE_TICK_INTERVAL_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     this.tickTimer = timer;
+    this.dispatchReady?.resolve();
   }
 
   async stop(): Promise<void> {
+    this.recovery = null;
+    this.dispatchReady?.resolve();
+    this.dispatchReady = null;
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -634,6 +691,11 @@ export class ScheduleService {
   }
 
   async runOnce(id: string): Promise<StoredSchedule> {
+    const ready = this.dispatchReady;
+    await ready?.promise;
+    if (!this.tickTimer || this.dispatchReady !== ready) {
+      throw new Error("Schedule service stopped before dispatch");
+    }
     const schedule = await this.inspect(id);
     if (schedule.status === "completed") {
       throw new ScheduleStateConflictError(`Schedule ${id} is already completed`);
@@ -647,7 +709,7 @@ export class ScheduleService {
 
   async tick(): Promise<void> {
     const now = this.now();
-    const schedules = await this.store.list();
+    const schedules = await this.store.listActive();
     for (const schedule of schedules) {
       if (schedule.status !== "active" || !schedule.nextRunAt) {
         continue;
@@ -732,17 +794,12 @@ export class ScheduleService {
         return completeSchedule(updated, now);
       }
 
-      if (
-        updated.status === "active" &&
-        updated.nextRunAt &&
-        new Date(updated.nextRunAt).getTime() <= now.getTime()
-      ) {
-        let nextRunAt = computeNextRunAt(updated.cadence, new Date(updated.nextRunAt));
-        while (nextRunAt.getTime() <= now.getTime()) {
-          nextRunAt = computeNextRunAt(updated.cadence, nextRunAt);
+      if (updated.status === "active") {
+        const nextRunAt = nextRunAfterSlot(updated, updated.runs.at(-1)?.scheduledFor, now);
+        if (nextRunAt && nextRunAt !== updated.nextRunAt) {
+          updated.nextRunAt = nextRunAt;
+          dirty = true;
         }
-        updated = { ...updated, nextRunAt: nextRunAt.toISOString() };
-        dirty = true;
       }
 
       if (dirty) {
@@ -965,16 +1022,11 @@ export class ScheduleService {
           nextRunAt: null,
         };
       } else {
-        // A final slot has no successor until its run limit is raised or cleared.
         // Every runner invocation has a recorded run with this id.
         const finishedRun = completedRuns.find((run) => run.id === params.runId)!;
-        const nextRunAt = updated.nextRunAt
-          ? new Date(updated.nextRunAt)
-          : computeNextRunAt(updated.cadence, new Date(finishedRun.scheduledFor));
-        // Move an overdue cursor past a long run without advancing a future one twice.
         updated = {
           ...updated,
-          nextRunAt: advanceNextRunAtPast(updated.cadence, nextRunAt, now).toISOString(),
+          nextRunAt: nextRunAfterSlot(updated, finishedRun.scheduledFor, now),
         };
       }
 
@@ -1018,17 +1070,25 @@ export class ScheduleService {
         throw new ScheduleTargetGoneError(`Agent ${schedule.target.agentId} is archived`);
       }
 
+      const caller = defaultScheduleCaller(schedule.id);
       const agent = await ensureAgentLoaded(schedule.target.agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
+        caller,
         logger: this.logger,
       });
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
-      await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
+      const result = await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
         replaceRunning: true,
         activeTurnBehavior: "steer",
+        caller,
+      });
+      void takeOverOnceAccepted({
+        prompt: wrappedPrompt,
+        result,
+        takeOver: () => this.agentManager.supersedePendingResume(agent.id),
       });
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,
@@ -1054,10 +1114,11 @@ export class ScheduleService {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
     await this.assertNewAgentCwdDirectory(config.cwd);
+    const caller = defaultScheduleCaller(schedule.id);
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
     try {
-      workspace = await this.createScheduleRunWorkspace(config, schedule.prompt);
+      workspace = await this.createScheduleRunWorkspace(config, schedule.prompt, caller);
       await this.recordRunWorkspace({
         scheduleId: schedule.id,
         runId,
@@ -1080,7 +1141,8 @@ export class ScheduleService {
         thinking: config.thinkingOptionId,
         unattended: true,
         promptFailure: "return-error",
-        notifyOnFinish: false,
+        subscribe: false,
+        caller,
       });
       const agent = created.snapshot;
       agentId = agent.id;
@@ -1093,7 +1155,7 @@ export class ScheduleService {
       if (created.initialPromptError) {
         throw created.initialPromptError;
       }
-      const result = await this.agentManager.runAgent(agent.id, schedule.prompt);
+      const result = await this.agentManager.runAgent(agent.id, schedule.prompt, { caller });
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,
       });
@@ -1141,14 +1203,16 @@ export class ScheduleService {
   private async createScheduleRunWorkspace(
     config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
     prompt: string,
+    caller: DaemonCaller,
   ): Promise<PersistedWorkspaceRecord> {
     const firstAgentContext = { prompt };
     switch (config.isolation ?? "local") {
       case "local":
-        return this.createDirectoryWorkspace({ cwd: config.cwd, firstAgentContext });
+        return this.createDirectoryWorkspace({ cwd: config.cwd, firstAgentContext, caller });
       case "worktree":
-        return (await this.createPaseoWorktreeWorkspace({ cwd: config.cwd, firstAgentContext }))
-          .workspace;
+        return (
+          await this.createPaseoWorktreeWorkspace({ cwd: config.cwd, firstAgentContext, caller })
+        ).workspace;
     }
   }
 

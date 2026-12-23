@@ -1,39 +1,43 @@
 ---
 title: Voice
-description: Paseo voice architecture, local-first model execution, and provider configuration.
+description: Configure local-first ONNX or OpenAI speech models for dictation and hands-free voice mode in Paseo.
 nav: Voice
-order: 41
-category: Configuration
+order: 16
+category: Features
 ---
 
 # Voice
 
-Paseo has first-class voice support for dictation and voice mode conversations with your coding environment.
+Paseo includes built-in voice support for dictating prompts into the composer and holding hands-free voice mode conversations with your coding environment.
 
-## Philosophy
+Voice is local-first. You can run speech recognition and synthesis completely on your own machine with local ONNX models, or configure OpenAI (or any OpenAI-compatible endpoint) per site. For voice mode reasoning and orchestration, Paseo reuses any agent provider already installed and authenticated on your host.
 
-Voice is local-first. You can run speech fully on-device, or choose OpenAI for speech features. For voice reasoning/orchestration, Paseo reuses agent providers already installed and authenticated on your machine.
+## How voice works
 
-This keeps credentials and execution in your environment and avoids introducing a separate cloud-only voice stack.
+- **Speech I/O:** dictation speech-to-text (`features.dictation.stt`), voice mode listening (`features.voiceMode.stt`), and voice mode speaking (`features.voiceMode.tts`) each choose `local` or `openai` independently.
+- **Local speech runtime:** ONNX models executed on CPU by default.
+- **Voice LLM orchestration:** a hidden agent session backed by your configured provider (`features.voiceMode.llm.provider` or `PASEO_VOICE_LLM_PROVIDER`), which accepts any valid configured provider ID on the host.
+- **Voice output tool:** agents can also speak responses through the [`speak`](/docs/reference/mcp#speak) MCP tool.
 
-## Architecture
+Dictation is enabled by default. Voice mode stays off until you turn it on in **Settings → Host → Voice** or set `features.voiceMode.enabled` to `true`.
 
-- Speech I/O: STT and TTS providers per feature (`local` or `openai`)
-- Local speech runtime: ONNX models executed on CPU by default
-- Voice LLM orchestration: hidden agent session using your configured provider (`claude`, `codex`, or `opencode`)
-- Tooling path: MCP stdio bridge for voice tools and agent control
+## Local speech
 
-## Local Speech
+Local speech defaults to `parakeet-tdt-0.6b-v2-int8` for speech-to-text and `kokoro-en-v0_19` (`speakerId: 0`) for text-to-speech.
 
-Local speech defaults to model IDs `parakeet-tdt-0.6b-v2-int8` (STT) and `kokoro-en-v0_19` (TTS, speaker 0 / voice 00).
-
-Dictation is on by default. Voice mode is off until you turn it on in **Settings > Voice** or set `features.voiceMode.enabled: true`.
-
-Missing models for enabled features are downloaded at daemon startup into `$PASEO_HOME/models/local-speech`. Downloads happen only for missing files. **Settings > Voice** lists every local model with its size and languages, and lets you download or delete each one.
+Missing models for enabled features download automatically at daemon startup into `$PASEO_HOME/models/local-speech`. Only missing files are downloaded. Open **Settings → Host → Voice** to inspect each local model's size and language coverage, or to download and delete models manually.
 
 ### Local STT models and language support
 
-**Settings > Voice** lists every local STT model with the languages it supports. The default, `parakeet-tdt-0.6b-v2-int8`, is English-only. For other languages, pick a multilingual model such as `parakeet-tdt-0.6b-v3-int8` (25 European languages) or `whisper-base` (99 languages). The `language` field is passed to STT sessions for both providers. Local recognizers currently detect the spoken language themselves; setting `language` does not expand a model’s supported languages.
+| Model ID                    | Languages                                  |
+| --------------------------- | ------------------------------------------ |
+| `parakeet-tdt-0.6b-v2-int8` | English only (default).                    |
+| `parakeet-tdt-0.6b-v3-int8` | 25 European languages, automatic detection |
+| `whisper-base`              | 99 languages                               |
+
+The `language` field is passed to speech-to-text sessions for both providers. Local recognizers currently detect the spoken language themselves, so setting `language` does not expand a model's supported languages. Leave `features.dictation.stt.language` unset for automatic detection. When `features.voiceMode.stt.language` is omitted, Paseo uses the dictation language before falling back to `en`.
+
+Default local configuration in `config.json`:
 
 ```json
 {
@@ -56,7 +60,7 @@ Missing models for enabled features are downloaded at daemon startup into `$PASE
 }
 ```
 
-For multilingual local dictation, set a multilingual model. No `language` field is needed:
+For multilingual local dictation, select a multilingual model such as `parakeet-tdt-0.6b-v3-int8` or `whisper-base`:
 
 ```json
 {
@@ -69,19 +73,20 @@ For multilingual local dictation, set a multilingual model. No `language` field 
 }
 ```
 
-For either STT provider, set `features.dictation.stt.language` for dictation and `features.voiceMode.stt.language` for voice mode. If voice language is omitted, Paseo uses the dictation language before falling back to `en`.
+## OpenAI speech
 
-## OpenAI Voice Option
-
-Set `provider` to `openai` and enter credentials at each use site that needs them.
-Dictation, listening and speaking each own their key, base URL and model:
+Set `provider` to `openai` and configure credentials inline at each site that uses it. Dictation, voice mode listening, and voice mode speaking each own their own `apiKey`, `baseUrl`, and `model`:
 
 ```json
 {
   "version": 1,
   "features": {
     "dictation": {
-      "stt": { "provider": "openai", "apiKey": "sk-...", "model": "gpt-4o-mini-transcribe" }
+      "stt": {
+        "provider": "openai",
+        "apiKey": "sk-...",
+        "model": "gpt-4o-mini-transcribe"
+      }
     },
     "voiceMode": {
       "enabled": true,
@@ -92,7 +97,12 @@ Dictation, listening and speaking each own their key, base URL and model:
         "model": "gpt-4o-transcribe",
         "language": "en"
       },
-      "tts": { "provider": "openai", "apiKey": "sk-...", "model": "tts-1", "voice": "alloy" }
+      "tts": {
+        "provider": "openai",
+        "apiKey": "sk-...",
+        "model": "tts-1",
+        "voice": "alloy"
+      }
     }
   }
 }
@@ -103,47 +113,34 @@ Dictation, listening and speaking each own their key, base URL and model:
 | `local`  | `model`, `language`                                             | `model`, `speakerId`, `speed`         |
 | `openai` | `apiKey`, `baseUrl`, `model`, `language`, `confidenceThreshold` | `apiKey`, `baseUrl`, `model`, `voice` |
 
-Fields other than `provider` are optional. Omit `model` to use the provider's default.
-OpenAI model and voice names accept custom IDs from compatible servers. Keys saved
-on the host are write-only in the app.
+Fields other than `provider` are optional; omit `model` to use the provider's default. OpenAI `model` and `voice` fields accept custom IDs for OpenAI-compatible servers. Saved API keys are write-only in the app.
 
-A saved `apiKey` or `baseUrl` wins over env settings. Without a saved value, STT
-uses `OPENAI_STT_API_KEY` / `OPENAI_STT_BASE_URL`, TTS uses
-`OPENAI_TTS_API_KEY` / `OPENAI_TTS_BASE_URL`, and both fall back to
-`OPENAI_API_KEY` / `OPENAI_BASE_URL`. These settings affect Paseo speech traffic.
+A saved inline `apiKey` or `baseUrl` takes precedence over environment variables. Without saved inline values, speech-to-text checks `OPENAI_STT_API_KEY` and `OPENAI_STT_BASE_URL`, text-to-speech checks `OPENAI_TTS_API_KEY` and `OPENAI_TTS_BASE_URL`, and both fall back to `OPENAI_API_KEY` and `OPENAI_BASE_URL`. These credentials apply only to Paseo speech traffic.
 
-Existing `providers.openai` settings load automatically into OpenAI use sites that
-lack inline values. Endpoint settings take precedence over the old shared settings.
-The next save writes the inline shape. A legacy key without an OpenAI site to
-receive it is dropped with a warning; enter a key when you later select OpenAI.
+Legacy `providers.openai` settings load automatically into OpenAI sites that lack inline values and migrate to the inline shape on the next save. A legacy key with no OpenAI site to receive it is dropped with a warning.
 
-Paseo uses these paths under the configured OpenAI base URL:
+Under the configured OpenAI `baseUrl`, Paseo calls:
 
-- dictation STT: `/v1/audio/transcriptions`
-- voice mode STT: `/v1/audio/transcriptions`
-- voice mode TTS: `/v1/audio/speech`
+- Dictation STT: `/v1/audio/transcriptions`
+- Voice mode STT: `/v1/audio/transcriptions`
+- Voice mode TTS: `/v1/audio/speech`
 
-## Environment Variables
+## Transcription prompt
 
-Provider, enablement, model, language, voice and tuning env vars override config.
-Keys and base URLs follow the fallback rule above.
+With the OpenAI provider (including compatible servers), Paseo sends no transcription prompt by default. Whisper-family models treat `prompt` as transcript context, so instruction text can distort output or bias the detected language. Omitting it does not prevent every hallucination on silence or background noise.
 
-- `PASEO_DICTATION_ENABLED`, `PASEO_VOICE_MODE_ENABLED`, feature enablement
-- `STT_MODEL`, model override for both OpenAI STT sites
-- `STT_CONFIDENCE_THRESHOLD`, confidence threshold for both OpenAI STT sites
-- `TTS_MODEL`, `TTS_VOICE`, OpenAI speaking model and voice
+To bias OpenAI dictation toward project vocabulary, export `PASEO_DICTATION_TRANSCRIPTION_PROMPT` before starting the daemon from that shell. An empty or whitespace-only value is treated as unset. Local providers ignore this variable, and voice mode never sends a prompt.
 
-- `PASEO_VOICE_LLM_PROVIDER`, voice agent provider override
-- `PASEO_DICTATION_STT_PROVIDER`, `PASEO_VOICE_STT_PROVIDER`, `PASEO_VOICE_TTS_PROVIDER`, speech provider selection (`local` or `openai`)
-- `OPENAI_STT_API_KEY`, `OPENAI_STT_BASE_URL`, OpenAI speech-to-text endpoint (dictation + voice mode STT)
-- `OPENAI_TTS_API_KEY`, `OPENAI_TTS_BASE_URL`, OpenAI text-to-speech endpoint (voice mode TTS)
-- `PASEO_LOCAL_MODELS_DIR`, local model storage directory
-- `PASEO_DICTATION_LOCAL_STT_MODEL`, local dictation STT model ID
-- `PASEO_VOICE_LOCAL_STT_MODEL`, `PASEO_VOICE_LOCAL_TTS_MODEL`, local voice STT/TTS model IDs
-- `PASEO_DICTATION_LANGUAGE`, dictation STT language
-- `PASEO_VOICE_LANGUAGE`, voice mode STT language; falls back to `PASEO_DICTATION_LANGUAGE` when unset
-- `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`, `PASEO_VOICE_LOCAL_TTS_SPEED`, optional local voice TTS tuning
+```bash
+export PASEO_DICTATION_TRANSCRIPTION_PROMPT="Vocabulary: Paseo, TypeScript."
+```
 
-## Operational Notes
+## Live reload and environment overrides
 
-Voice mode can launch and control agents. Treat voice prompts with the same care as direct agent instructions, especially when specifying working directories or destructive operations.
+Changes to `features.dictation.*` and `features.voiceMode.*` apply live when you save in **Settings → Host → Voice** or run `paseo reload`, unless a deployment environment variable overrides that path. Changing `providers.local.modelsDir` requires `paseo daemon restart`.
+
+`PASEO_VOICE_LLM_PROVIDER` accepts any valid provider ID configured on the host, including built-in and custom providers. For the complete list of speech and voice environment variables, see [Environment variables](/docs/reference/configuration#environment-variables).
+
+## Operational notes
+
+Voice mode can launch and control agent sessions. Treat spoken prompts with the same care as typed agent instructions, especially when referencing working directories or destructive operations.

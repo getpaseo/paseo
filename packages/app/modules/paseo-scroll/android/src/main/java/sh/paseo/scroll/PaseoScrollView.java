@@ -8,18 +8,21 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.TextView;
 import androidx.annotation.Nullable;
+import com.facebook.common.logging.FLog;
 import com.facebook.react.R;
+import com.facebook.react.common.ReactConstants;
 import com.facebook.react.views.scroll.MaintainVisibleScrollPositionHelper;
 import com.facebook.react.views.scroll.ReactScrollView;
 import com.facebook.react.views.scroll.ReactScrollViewHelper;
 
 /**
- * React Native's vertical scroll view with five corrections. Java, because the content-position
+ * React Native's vertical scroll view with six corrections. Java, because the content-position
  * config type is internal to React Native's Kotlin module.
  */
 final class PaseoScrollView extends ReactScrollView {
-  // The chat timeline's end pin, packages/app/src/agent-stream/native-end-pin.tsx.
+  // The chat timeline's end pins, packages/app/src/agent-stream/native-end-pin.tsx.
   private static final String END_PIN_NATIVE_ID = "paseo-end-pin";
+  private static final String INITIAL_END_PIN_NATIVE_ID = "paseo-initial-end-pin";
 
   private final ViewTreeObserver.OnPreDrawListener clampBeforeDraw =
       () -> {
@@ -90,6 +93,9 @@ final class PaseoScrollView extends ReactScrollView {
     } finally {
       isFocusRevealSkipped = false;
     }
+    if (isInitialEndPinActive()) {
+      pinToContentEnd();
+    }
   }
 
   @Override
@@ -113,12 +119,31 @@ final class PaseoScrollView extends ReactScrollView {
 
   @Override
   public boolean onTouchEvent(MotionEvent ev) {
-    boolean handled = super.onTouchEvent(ev);
+    boolean handled;
+    try {
+      handled = super.onTouchEvent(ev);
+    } catch (IllegalArgumentException e) {
+      // This seems to be a bug in the android SDK: ScrollView reads a pointer index that is not in
+      // the event when the stream names a pointer it never saw go down. React Native catches the
+      // same exception in onInterceptTouchEvent. A stream that broke ends the drag.
+      FLog.w(ReactConstants.TAG, "Error handling touch event.", e);
+      isUserDragging = false;
+      return false;
+    }
     int action = ev.getActionMasked();
     if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
       isUserDragging = false;
     }
     return handled;
+  }
+
+  @Nullable
+  private Object firstContentChildNativeId() {
+    View content = getChildAt(0);
+    if (!(content instanceof ViewGroup) || ((ViewGroup) content).getChildCount() == 0) {
+      return null;
+    }
+    return ((ViewGroup) content).getChildAt(0).getTag(R.id.view_tag_native_id);
   }
 
   // The helper anchors on the first content child from minIndexForVisible that reaches into the
@@ -127,10 +152,11 @@ final class PaseoScrollView extends ReactScrollView {
     if (visibleContentPosition == null || visibleContentPosition.getMinIndexForVisible() != 0) {
       return false;
     }
-    View content = getChildAt(0);
-    if (!(content instanceof ViewGroup) || ((ViewGroup) content).getChildCount() == 0) return false;
-    Object nativeId = ((ViewGroup) content).getChildAt(0).getTag(R.id.view_tag_native_id);
-    return END_PIN_NATIVE_ID.equals(nativeId);
+    return END_PIN_NATIVE_ID.equals(firstContentChildNativeId());
+  }
+
+  private boolean isInitialEndPinActive() {
+    return INITIAL_END_PIN_NATIVE_ID.equals(firstContentChildNativeId());
   }
 
   // With maintainVisibleContentPosition set, a mount that shrinks the content past the offset would
@@ -156,13 +182,15 @@ final class PaseoScrollView extends ReactScrollView {
       int oldTop,
       int oldRight,
       int oldBottom) {
+    if (isInitialEndPinActive()) {
+      pinToContentEnd();
+      scheduleClampBeforeDraw();
+    } else if (visibleContentPosition != null) {
+      scheduleClampBeforeDraw();
+    }
     if (visibleContentPosition == null) {
       super.onLayoutChange(v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom);
       return;
-    }
-    if (!isClampPending) {
-      isClampPending = true;
-      getViewTreeObserver().addOnPreDrawListener(clampBeforeDraw);
     }
     ReactScrollViewHelper.emitLayoutChangeEvent(this);
   }
@@ -174,17 +202,49 @@ final class PaseoScrollView extends ReactScrollView {
     super.onDetachedFromWindow();
   }
 
+  private void scheduleClampBeforeDraw() {
+    if (!isClampPending) {
+      isClampPending = true;
+      getViewTreeObserver().addOnPreDrawListener(clampBeforeDraw);
+    }
+  }
+
   private void clampToContentEnd() {
     cancelPendingClamp();
+    if (isInitialEndPinActive()) {
+      pinToContentEnd();
+      return;
+    }
     View content = getChildAt(0);
     if (content == null || content.getWidth() == 0 || content.getHeight() == 0 || !isShown()) {
       return;
     }
-    int viewportHeight = getHeight() - getPaddingTop() - getPaddingBottom();
-    int maxScrollY = Math.max(0, content.getHeight() - viewportHeight);
+    int maxScrollY = contentMaxScrollY(content);
     if (getScrollY() > maxScrollY) {
       scrollTo(getScrollX(), maxScrollY);
     }
+  }
+
+  // Initial end-pinning places the scroll offset at maxScrollY in the same layout pass where
+  // content height updates, skipping the JS scrollTo round-trip before the first reveal.
+  private void pinToContentEnd() {
+    if (isUserDragging) return;
+    View content = getChildAt(0);
+    if (content == null || content.getWidth() == 0 || content.getHeight() == 0 || !isShown()) {
+      return;
+    }
+    if (getHeight() == 0) {
+      return;
+    }
+    int maxScrollY = contentMaxScrollY(content);
+    if (getScrollY() != maxScrollY) {
+      scrollTo(getScrollX(), maxScrollY);
+    }
+  }
+
+  private int contentMaxScrollY(View content) {
+    int viewportHeight = getHeight() - getPaddingTop() - getPaddingBottom();
+    return Math.max(0, content.getHeight() - viewportHeight);
   }
 
   private void cancelPendingClamp() {

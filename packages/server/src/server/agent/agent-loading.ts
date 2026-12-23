@@ -1,15 +1,10 @@
 import type { Logger } from "pino";
 
-import type { AgentProvider } from "./agent-sdk-types.js";
+import type { AgentSlashCommand } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+import { dedupeSlashCommands } from "./agent-projections.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
-import {
-  buildConfigOverrides,
-  extractAttention,
-  extractTimestamps,
-  isStoredAgentProviderAvailable,
-  toAgentPersistenceHandle,
-} from "../persistence-hooks.js";
+import type { DaemonCaller } from "../authorization/index.js";
 
 export class AgentNotFoundError extends Error {
   constructor(agentId: string) {
@@ -18,19 +13,28 @@ export class AgentNotFoundError extends Error {
   }
 }
 
-const pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
-
 export type AgentLoaderManager = Pick<
   AgentManager,
-  "createAgentFromRecord" | "getAgent" | "getRegisteredProviderIds" | "resumeAgentFromPersistence"
+  "ensureAgentInitialized" | "getAgent" | "loadAgentFromRecord"
 > &
-  Partial<Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch">>;
+  Partial<Pick<AgentManager, "reconcilePendingProviderSwitch">>;
+
+export type InteractiveAgentLoaderManager = AgentLoaderManager &
+  Pick<AgentManager, "ensureInteractiveSession">;
 
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
   agentStorage: AgentStorage;
-  validProviders?: Iterable<AgentProvider>;
-  purpose?: "history" | "interactive";
+  purpose?: "history";
+  caller?: DaemonCaller;
+  logger: Logger;
+}
+
+export interface EnsureInteractiveAgentLoadedDeps {
+  agentManager: InteractiveAgentLoaderManager;
+  agentStorage: AgentStorage;
+  purpose: "interactive";
+  caller?: DaemonCaller;
   logger: Logger;
 }
 
@@ -64,110 +68,93 @@ export async function loadAgentHistory(
   return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
 }
 
-async function requireLoadableRecord(
-  agentId: string,
-  deps: EnsureAgentLoadedDeps,
-): Promise<StoredAgentRecord> {
-  const record = await deps.agentStorage.get(agentId);
-  if (!record) {
-    throw new AgentNotFoundError(agentId);
-  }
-  const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
-  if (!isStoredAgentProviderAvailable(record, validProviders)) {
-    throw new Error(`Agent ${agentId} references unavailable provider '${record.provider}'`);
-  }
-  return record;
+export type AgentCommandsResult =
+  | { kind: "commands"; commands: AgentSlashCommand[] }
+  | { kind: "unsupported" }
+  | { kind: "not_found" };
+
+export type AgentCommandsManager = AgentLoaderManager &
+  Pick<
+    AgentManager,
+    "queryLiveAgentCommands" | "waitForAgentClose" | "reconcilePendingProviderSwitch"
+  >;
+
+export interface LoadAgentCommandsDeps extends EnsureAgentLoadedDeps {
+  agentManager: AgentCommandsManager;
 }
 
-export async function ensureUnarchivedAgentLoaded(
+function readStoredCommandsResult(stored: StoredAgentRecord): AgentCommandsResult {
+  return {
+    kind: "commands",
+    commands: stored.lastCommands ? dedupeSlashCommands(stored.lastCommands) : [],
+  };
+}
+
+/**
+ * Resolves slash commands for an agent without waking asleep or history-only sessions
+ * when `lastCommands` is already persisted. Waits for in-flight close/reload operations
+ * and reconciles any committed provider switch before trusting stored commands.
+ */
+export async function loadAgentCommands(
   agentId: string,
-  deps: EnsureAgentLoadedDeps & {
-    agentManager: AgentLoaderManager & Pick<AgentManager, "closeAgent">;
-  },
-): Promise<ManagedAgent> {
-  const record = await deps.agentStorage.get(agentId);
-  if (record?.archivedAt) {
-    throw new Error(`Agent is archived: ${agentId}`);
+  deps: LoadAgentCommandsDeps,
+): Promise<AgentCommandsResult> {
+  await deps.agentManager.waitForAgentClose(agentId);
+  // Check the record even when loaded: a timeline read loads an archived agent for history,
+  // and listing its commands would start the provider process.
+  const initialStored = await deps.agentStorage.get(agentId);
+  if (initialStored?.archivedAt) {
+    return { kind: "not_found" };
   }
 
-  const agent = await ensureAgentLoaded(agentId, deps);
-  const latestRecord = await deps.agentStorage.get(agentId);
-  if (latestRecord?.archivedAt) {
-    await deps.agentManager.closeAgent(agentId).catch((error: unknown) => {
-      deps.logger.warn({ err: error, agentId }, "Failed to close concurrently archived agent");
+  const live = await deps.agentManager.queryLiveAgentCommands(agentId);
+  if (live.kind !== "unavailable") {
+    return live;
+  }
+
+  // A concurrent close, cleanup, or reload may have started between the initial wait and query.
+  await deps.agentManager.waitForAgentClose(agentId);
+  let stored = initialStored;
+  if (deps.agentManager.getAgent(agentId) || initialStored) {
+    await deps.agentManager.reconcilePendingProviderSwitch(agentId);
+    stored = await deps.agentStorage.get(agentId);
+    if (stored?.archivedAt) {
+      return { kind: "not_found" };
+    }
+  }
+
+  if (stored && stored.lastCommands !== undefined) {
+    return readStoredCommandsResult(stored);
+  }
+
+  if (deps.agentManager.getAgent(agentId) || stored) {
+    await ensureAgentLoaded(agentId, deps);
+    const upgraded = await deps.agentManager.queryLiveAgentCommands(agentId, {
+      upgradeHistory: true,
     });
-    throw new Error(`Agent is archived: ${agentId}`);
+    return upgraded.kind === "unavailable" ? { kind: "not_found" } : upgraded;
   }
 
-  return agent;
+  return { kind: "not_found" };
 }
 
 export async function ensureAgentLoaded(
   agentId: string,
-  deps: EnsureAgentLoadedDeps,
+  deps: EnsureAgentLoadedDeps | EnsureInteractiveAgentLoadedDeps,
 ): Promise<ManagedAgent> {
-  await deps.agentManager.waitForAgentClose?.(agentId);
-
-  const inflight = pendingAgentInitializations.get(agentId);
-  if (inflight) {
-    return inflight;
-  }
-
-  const existing = deps.agentManager.getAgent(agentId);
-  if (existing) {
-    return existing;
-  }
-
-  // A close may have started after the first barrier observed no in-flight
-  // work. Once the live lookup is empty, this second barrier closes that gap
-  // before storage-backed resume begins.
-  await deps.agentManager.waitForAgentClose?.(agentId);
-
-  const laterInflight = pendingAgentInitializations.get(agentId);
-  if (laterInflight) {
-    return laterInflight;
-  }
-
-  const initPromise = (async () => {
+  const loaded = await deps.agentManager.ensureAgentInitialized(agentId, async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
-    const record = await requireLoadableRecord(agentId, deps);
-    const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
-    const handle = toAgentPersistenceHandle(validProviders, record.persistence);
-
-    let snapshot: ManagedAgent;
-    if (handle) {
-      snapshot = await deps.agentManager.resumeAgentFromPersistence(
-        handle,
-        buildConfigOverrides(record),
-        agentId,
-        {
-          ...extractTimestamps(record),
-          attention: extractAttention(record),
-          approveProjectResources: !record.archivedAt,
-        },
-        deps.purpose ? { purpose: deps.purpose } : undefined,
-      );
-      deps.logger.info({ agentId, provider: record.provider }, "Agent resumed from persistence");
-    } else {
-      // No provider handle to resume: this starts the agent's first session rather than
-      // bringing one back, so it stamps activity and carries no stored attention. Records
-      // without a handle never got far enough to accumulate either. The manager rereads the
-      // record inside the agent's lane, so a write that lands after this read is not lost.
-      snapshot = await deps.agentManager.createAgentFromRecord(agentId);
-      deps.logger.info({ agentId, provider: record.provider }, "Agent created from stored config");
-    }
+    const snapshot = await deps.agentManager.loadAgentFromRecord(
+      agentId,
+      deps.purpose,
+      deps.caller ? { caller: deps.caller } : undefined,
+    );
+    deps.logger.info({ agentId }, "Agent loaded from stored record");
 
     return deps.agentManager.getAgent(agentId) ?? snapshot;
-  })();
-
-  pendingAgentInitializations.set(agentId, initPromise);
-
-  try {
-    return await initPromise;
-  } finally {
-    const current = pendingAgentInitializations.get(agentId);
-    if (current === initPromise) {
-      pendingAgentInitializations.delete(agentId);
-    }
+  });
+  if (deps.purpose === "interactive" && deps.agentManager.getAgent(agentId)) {
+    return deps.agentManager.ensureInteractiveSession(agentId);
   }
+  return loaded;
 }

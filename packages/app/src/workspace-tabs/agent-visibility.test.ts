@@ -1,14 +1,18 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
+import { createSessionAgentIndex, updateSessionAgentIndex } from "@/stores/session-agent-index";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { createWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
   buildWorkspaceTabSnapshot,
   createWorkspaceAgentVisibilitySelector,
   deriveWorkspaceAgentVisibility,
+  ForeignAgentIds,
   shouldPruneWorkspaceAgentTab,
   workspaceAgentVisibilityEqual,
 } from "@/workspace-tabs/agent-visibility";
+import { countFieldReads } from "@/test/count-field-reads";
+import { IterationCountingMap } from "@/test/iteration-counting-map";
 
 function makeAgent(input: {
   id: string;
@@ -65,6 +69,45 @@ function makeAgent(input: {
 
 const WORKSPACE_ID = "ws-1";
 
+/** The visibility of a session holding these agents, indexed as the store would. */
+function deriveFor(input: {
+  workspaceId: string;
+  sessionAgents: Map<string, Agent>;
+  agentDetails?: Map<string, Agent>;
+}) {
+  const agentIndex = updateSessionAgentIndex({
+    index: createSessionAgentIndex(),
+    serverId: "srv",
+    previous: new Map(),
+    next: input.sessionAgents,
+  });
+  return deriveWorkspaceAgentVisibility({
+    workspaceId: input.workspaceId,
+    session: {
+      agents: input.sessionAgents,
+      agentDetails: input.agentDetails ?? new Map(),
+      agentIndex,
+    },
+  });
+}
+
+function foreignAmong(foreign: ForeignAgentIds, agentIds: Iterable<string>): Set<string> {
+  return new Set([...agentIds].filter((agentId) => foreign.has(agentId)));
+}
+
+const AGENT_INDEX = createSessionAgentIndex();
+
+/** Foreign ids of "ws-1" on a host where another workspace owns each of `agentIds`. */
+function foreignIds(...agentIds: string[]): ForeignAgentIds {
+  const agentDetails = new Map(
+    agentIds.map((id) => [id, makeAgent({ id, cwd: "/other", workspaceId: "ws-2" })]),
+  );
+  return ForeignAgentIds.forWorkspace(
+    { agents: new Map(), agentDetails, agentIndex: AGENT_INDEX },
+    "ws-1",
+  );
+}
+
 describe("workspace agent visibility", () => {
   it("removes a restored pinned tab from an unrelated workspace once its owner is known", async () => {
     const values = new Map<string, string>();
@@ -92,7 +135,7 @@ describe("workspace agent visibility", () => {
     await restored.persist.rehydrate();
     const sessionAgents = new Map([[agent.id, agent]]);
     const beforeHydration = buildWorkspaceTabSnapshot({
-      agentVisibility: deriveWorkspaceAgentVisibility({ sessionAgents, workspaceId: "ws-b" }),
+      agentVisibility: deriveFor({ sessionAgents, workspaceId: "ws-b" }),
       agentsHydrated: false,
       terminalsHydrated: true,
       knownTerminalIds: [],
@@ -106,7 +149,7 @@ describe("workspace agent visibility", () => {
       restored.getState().reconcileTabs(
         `srv:${workspaceId}`,
         buildWorkspaceTabSnapshot({
-          agentVisibility: deriveWorkspaceAgentVisibility({ sessionAgents, workspaceId }),
+          agentVisibility: deriveFor({ sessionAgents, workspaceId }),
           agentsHydrated: true,
           terminalsHydrated: true,
           knownTerminalIds: [],
@@ -133,6 +176,109 @@ describe("workspace agent visibility", () => {
     expect(restored.getState().pinnedAgentIdsByWorkspace["srv:ws-b"]).toBeUndefined();
   });
 
+  it("lists auto-opened agents in the order they were created", () => {
+    const first = makeAgent({
+      id: "f1f89db6",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:00:00.000Z"),
+    });
+    const second = makeAgent({
+      id: "ea982679",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:01:00.000Z"),
+    });
+    const third = makeAgent({
+      id: "215ba7aa",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:02:00.000Z"),
+    });
+    const result = deriveFor({
+      workspaceId: WORKSPACE_ID,
+      sessionAgents: new Map([
+        [third.id, third],
+        [first.id, first],
+        [second.id, second],
+      ]),
+    });
+
+    expect([...result.autoOpenAgentIds]).toEqual([first.id, second.id, third.id]);
+  });
+
+  it("sorts only eligible auto-open candidates without reading createdAt on 17,000 unrelated host agents", () => {
+    let unrelatedCreatedAtReads = 0;
+    const sessionAgents = new Map<string, Agent>();
+    for (let i = 0; i < 17_000; i += 1) {
+      const id = `unrelated-${i}`;
+      const unrelated = makeAgent({
+        id,
+        cwd: "/other",
+        workspaceId: `ws-other-${i % 200}`,
+      });
+      Object.defineProperty(unrelated, "createdAt", {
+        enumerable: true,
+        get() {
+          unrelatedCreatedAtReads += 1;
+          return new Date("2026-03-04T00:00:00.000Z");
+        },
+      });
+      sessionAgents.set(id, unrelated);
+    }
+
+    const tieB = makeAgent({
+      id: "agent-b",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:01:00.000Z"),
+    });
+    const tieA = makeAgent({
+      id: "agent-a",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:01:00.000Z"),
+    });
+    const earliest = makeAgent({
+      id: "agent-z",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      createdAt: new Date("2026-03-04T00:00:00.000Z"),
+    });
+    const subagent = makeAgent({
+      id: "subagent-1",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      parentAgentId: earliest.id,
+      createdAt: new Date("2026-03-03T00:00:00.000Z"),
+    });
+    const background = makeAgent({
+      id: "bg-1",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      background: true,
+      createdAt: new Date("2026-03-02T00:00:00.000Z"),
+    });
+
+    sessionAgents.set(tieB.id, tieB);
+    sessionAgents.set(subagent.id, subagent);
+    sessionAgents.set(tieA.id, tieA);
+    sessionAgents.set(background.id, background);
+    sessionAgents.set(earliest.id, earliest);
+
+    const result = deriveFor({
+      workspaceId: WORKSPACE_ID,
+      sessionAgents,
+    });
+
+    expect(unrelatedCreatedAtReads).toBe(0);
+    expect([...result.autoOpenAgentIds]).toEqual([earliest.id, tieA.id, tieB.id]);
+    expect(result.activeAgentIds).toEqual(
+      new Set([earliest.id, tieA.id, tieB.id, subagent.id, background.id]),
+    );
+    expect(foreignAmong(result.foreignAgentIds, sessionAgents.keys()).size).toBe(17_000);
+  });
+
   it("keeps a background agent active without auto-opening its tab", () => {
     const visible = makeAgent({ id: "visible", cwd: "/repo", workspaceId: WORKSPACE_ID });
     const classifier = makeAgent({
@@ -141,7 +287,7 @@ describe("workspace agent visibility", () => {
       workspaceId: WORKSPACE_ID,
       background: true,
     });
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       workspaceId: WORKSPACE_ID,
       sessionAgents: new Map([
         [visible.id, visible],
@@ -164,7 +310,7 @@ describe("workspace agent visibility", () => {
     const own = makeAgent({ id: "own", cwd: "/repo", workspaceId: WORKSPACE_ID });
     const foreign = makeAgent({ id: "foreign", cwd: "/repo", workspaceId: "ws-2" });
     const unknown = makeAgent({ id: "unknown", cwd: "/repo" });
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       workspaceId: WORKSPACE_ID,
       sessionAgents: new Map([
         [own.id, own],
@@ -179,7 +325,9 @@ describe("workspace agent visibility", () => {
     });
 
     expect(result.activeAgentIds).toEqual(new Set([own.id]));
-    expect(result.foreignAgentIds).toEqual(new Set([foreign.id]));
+    expect(foreignAmong(result.foreignAgentIds, ["own", "foreign", "unknown"])).toEqual(
+      new Set([foreign.id]),
+    );
   });
 
   it("recognizes foreign historical ownership without making archived or unknown agents foreign", () => {
@@ -191,7 +339,7 @@ describe("workspace agent visibility", () => {
     });
     const foreign = { ...archived, id: "foreign", workspaceId: "ws-2" };
     const unknown = { ...archived, id: "unknown", workspaceId: undefined };
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       workspaceId: WORKSPACE_ID,
       sessionAgents: new Map(),
       agentDetails: new Map([
@@ -202,7 +350,9 @@ describe("workspace agent visibility", () => {
     });
 
     expect(result.activeAgentIds).toEqual(new Set());
-    expect(result.foreignAgentIds).toEqual(new Set([foreign.id]));
+    expect(foreignAmong(result.foreignAgentIds, ["archived", "foreign", "unknown"])).toEqual(
+      new Set([foreign.id]),
+    );
   });
 
   it("keeps subagents active while excluding them from auto-open", () => {
@@ -218,7 +368,7 @@ describe("workspace agent visibility", () => {
       parentAgentId: "parent-agent",
     });
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents: new Map<string, Agent>([
         [parent.id, parent],
         [child.id, child],
@@ -228,7 +378,9 @@ describe("workspace agent visibility", () => {
 
     expect(result.activeAgentIds).toEqual(new Set(["parent-agent", "child-agent"]));
     expect(result.autoOpenAgentIds).toEqual(new Set(["parent-agent"]));
-    expect(result.foreignAgentIds).toEqual(new Set());
+    expect(foreignAmong(result.foreignAgentIds, ["parent-agent", "child-agent"])).toEqual(
+      new Set(),
+    );
   });
 
   it("excludes archived subagents from active and auto-open", () => {
@@ -240,7 +392,7 @@ describe("workspace agent visibility", () => {
       archivedAt: new Date("2026-03-04T00:01:00.000Z"),
     });
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents: new Map<string, Agent>([[archivedChild.id, archivedChild]]),
       workspaceId: WORKSPACE_ID,
     });
@@ -262,7 +414,7 @@ describe("workspace agent visibility", () => {
       workspaceId: WORKSPACE_ID,
     });
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents: new Map<string, Agent>([
         [child.id, child],
         [parent.id, parent],
@@ -287,7 +439,7 @@ describe("workspace agent visibility", () => {
       parentAgentId: parent.id,
     });
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents: new Map<string, Agent>([
         [parent.id, parent],
         [child.id, child],
@@ -325,7 +477,7 @@ describe("workspace agent visibility", () => {
       [otherWorkspace.id, otherWorkspace],
     ]);
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents,
       workspaceId: WORKSPACE_ID,
     });
@@ -347,7 +499,7 @@ describe("workspace agent visibility", () => {
       archivedAt: new Date("2026-03-04T00:01:00.000Z"),
     });
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents: new Map([[active.id, active]]),
       agentDetails: new Map([[historicalDetail.id, historicalDetail]]),
       workspaceId: WORKSPACE_ID,
@@ -412,7 +564,7 @@ describe("workspace agent visibility", () => {
       ],
     ]);
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents,
       workspaceId: "ws-1",
     });
@@ -432,13 +584,15 @@ describe("workspace agent visibility", () => {
       ],
     ]);
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents,
       workspaceId: "ws-1",
     });
 
     expect(result.activeAgentIds).toEqual(new Set<string>());
-    expect(result.foreignAgentIds).toEqual(new Set(["other-ws-agent"]));
+    expect(foreignAmong(result.foreignAgentIds, sessionAgents.keys())).toEqual(
+      new Set(["other-ws-agent"]),
+    );
   });
 
   it("excludes agents without a workspaceId", () => {
@@ -446,20 +600,20 @@ describe("workspace agent visibility", () => {
       ["ownerless-agent", makeAgent({ id: "ownerless-agent", cwd: "/repo/worktree" })],
     ]);
 
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       sessionAgents,
       workspaceId: "ws-1",
     });
 
     expect(result.activeAgentIds).toEqual(new Set<string>());
-    expect(result.foreignAgentIds).toEqual(new Set<string>());
+    expect(foreignAmong(result.foreignAgentIds, sessionAgents.keys())).toEqual(new Set<string>());
   });
 
   it("builds the tab reconciliation snapshot without callers unpacking agent visibility", () => {
     const agentVisibility = {
       activeAgentIds: new Set(["active-agent"]),
       autoOpenAgentIds: new Set(["root-agent"]),
-      foreignAgentIds: new Set(["foreign-agent"]),
+      foreignAgentIds: foreignIds("foreign-agent"),
     };
 
     expect(
@@ -487,22 +641,6 @@ describe("workspace agent visibility", () => {
 
   describe("createWorkspaceAgentVisibilitySelector", () => {
     const SERVER_ID = "srv";
-
-    class IterationCountingMap<K, V> extends Map<K, V> {
-      iterations = 0;
-      override values() {
-        this.iterations += 1;
-        return super.values();
-      }
-      override entries() {
-        this.iterations += 1;
-        return super.entries();
-      }
-      override [Symbol.iterator]() {
-        this.iterations += 1;
-        return super[Symbol.iterator]();
-      }
-    }
 
     function seedSession(agents: Map<string, Agent>): void {
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
@@ -536,9 +674,10 @@ describe("workspace agent visibility", () => {
     });
 
     it("returns the cached result without walking agents when a stream tick leaves them unchanged", () => {
+      // Copies: watching reads rewrites the objects, and other tests share these fixtures.
       const agents = new IterationCountingMap<string, Agent>([
-        [parent.id, parent],
-        [otherWorkspace.id, otherWorkspace],
+        [parent.id, { ...parent }],
+        [otherWorkspace.id, { ...otherWorkspace }],
       ]);
       seedSession(agents);
       const select = createWorkspaceAgentVisibilitySelector({
@@ -546,6 +685,7 @@ describe("workspace agent visibility", () => {
         workspaceId: WORKSPACE_ID,
       });
       const before = select(useSessionStore.getState());
+      const reads = countFieldReads(agents.values());
       const iterationsAfterFirstSelect = agents.iterations;
 
       for (let tick = 0; tick < 100; tick += 1) {
@@ -555,6 +695,7 @@ describe("workspace agent visibility", () => {
 
       expect(useSessionStore.getState().sessions[SERVER_ID]?.agents).toBe(agents);
       expect(agents.iterations).toBe(iterationsAfterFirstSelect);
+      expect(reads()).toBe(0);
       expect(before.activeAgentIds).toEqual(new Set([parent.id]));
     });
 
@@ -632,7 +773,7 @@ describe("workspace agent visibility", () => {
       expect(after).not.toBe(before);
       expect(after.activeAgentIds).toEqual(before.activeAgentIds);
       expect(after.autoOpenAgentIds).toEqual(before.autoOpenAgentIds);
-      expect(after.foreignAgentIds).toEqual(new Set([otherWorkspace.id]));
+      expect(after.foreignAgentIds.has(otherWorkspace.id)).toBe(true);
     });
   });
 
@@ -641,12 +782,12 @@ describe("workspace agent visibility", () => {
       const a = {
         activeAgentIds: new Set(["a", "b"]),
         autoOpenAgentIds: new Set(["a"]),
-        foreignAgentIds: new Set(["c"]),
+        foreignAgentIds: foreignIds("c"),
       };
       const b = {
         activeAgentIds: new Set(["a", "b"]),
         autoOpenAgentIds: new Set(["a"]),
-        foreignAgentIds: new Set(["c"]),
+        foreignAgentIds: foreignIds("c"),
       };
       expect(workspaceAgentVisibilityEqual(a, b)).toBe(true);
     });
@@ -655,12 +796,12 @@ describe("workspace agent visibility", () => {
       const a = {
         activeAgentIds: new Set(["a"]),
         autoOpenAgentIds: new Set(["a"]),
-        foreignAgentIds: new Set<string>(),
+        foreignAgentIds: foreignIds(),
       };
       const b = {
         activeAgentIds: new Set(["b"]),
         autoOpenAgentIds: new Set(["a"]),
-        foreignAgentIds: new Set<string>(),
+        foreignAgentIds: foreignIds(),
       };
       expect(workspaceAgentVisibilityEqual(a, b)).toBe(false);
     });
@@ -669,12 +810,12 @@ describe("workspace agent visibility", () => {
       const a = {
         activeAgentIds: new Set(["a", "b"]),
         autoOpenAgentIds: new Set(["a"]),
-        foreignAgentIds: new Set<string>(),
+        foreignAgentIds: foreignIds(),
       };
       const b = {
         activeAgentIds: new Set(["a", "b"]),
         autoOpenAgentIds: new Set(["b"]),
-        foreignAgentIds: new Set<string>(),
+        foreignAgentIds: foreignIds(),
       };
       expect(workspaceAgentVisibilityEqual(a, b)).toBe(false);
     });
@@ -683,12 +824,12 @@ describe("workspace agent visibility", () => {
       const a = {
         activeAgentIds: new Set<string>(),
         autoOpenAgentIds: new Set<string>(),
-        foreignAgentIds: new Set<string>(),
+        foreignAgentIds: foreignIds(),
       };
       const b = {
         activeAgentIds: new Set<string>(),
         autoOpenAgentIds: new Set<string>(),
-        foreignAgentIds: new Set<string>(),
+        foreignAgentIds: foreignIds(),
       };
       expect(workspaceAgentVisibilityEqual(a, b)).toBe(true);
     });

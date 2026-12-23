@@ -21,10 +21,15 @@ so a pane’s + menu omits each while that pane already contains it. Closing one
 item available again. Other compatible tabs, including agents, terminals, files, and diffs,
 can move between Explorer and main panes.
 Keep panel implementations independent of either shell. `WorkspacePanelHost` owns mounting and
-retention. The shared Explorer owns its tab rail; its shared frame owns visibility, activity and
-close-gesture lifetime. Platform adapters own resizing and inset geometry.
+retention. The shared Explorer owns its tab rail; `ExplorerFrame` reads `trailing.placement`,
+`trailing.width`, `trailing.minWidth`, and `trailing.containerWidth` directly from `ShellLayout`
+(`useTrailingRegionLayout`) and owns visibility, activity, close-gesture lifetime, and inset
+padding. `ResizableDockFrame` draws the divider and the drag handle, and applies a Reanimated width
+only while the handle is dragged.
 The host keeps three recently used tabs plus modified tabs; unmodified tabs beyond that budget
 can remount. Native retained content stays live, while web chat uses its existing deferred Freeze.
+Background workspaces retained in the workspace deck sit inside `ShellLayoutFreezeBoundary`, so
+shell resizes do not rerender offscreen workspaces until they regain focus.
 
 ## Sheets
 
@@ -53,9 +58,9 @@ dismisses the sheets above it, since the tab would sit under them. The stack is 
 
 Both kinds render the same `SheetPane` (`packages/app/src/screens/workspace/sheet-pane/`): the
 header (icon, title, Back when there is a list to return to, Open as tab, Close), the pane, its
-bottom inset, and its focus. Only the container differs, a workspace sheet in `sheet-tabs.tsx` or a
-menu page in `sheet-pane/page.tsx`, so a fix to what a sheet shows lands in one place. The
-container owns Android Back; the pane never subscribes to it.
+bottom inset, and its focus. Only the container differs, a workspace sheet in
+`workspace-sheets.tsx` or a menu page in `sheet-pane/page.tsx`, so a fix to what a sheet shows lands
+in one place. The container owns Android Back; the pane never subscribes to it.
 
 Sheets are modal and cover both compact sidebars as well as the workspace. The header drags the
 sheet through `SheetDragArea`, because the panel scrolls on its own and content panning would fight
@@ -113,14 +118,22 @@ between compatible panes, but the dock cannot be split or maximized. Selecting a
 does not change workspace focus. Web dragging shares the workspace drag scope; compact layouts
 accept only reordering inside the source pane.
 
+A dock builds its content the first time that workspace's Explorer is on screen and keeps it through
+later hides, so work that has to run while Explorer is closed belongs to the workspace screen, not a
+panel. The frame reads visibility for its own workspace from the layout store, because
+`trailing.placement` follows the route and can still describe the previous workspace during a switch.
+The compact overlay on web builds eagerly so a swipe has content to reveal.
+
 Cmd+E shows or hides Explorer without changing its selected view. All layouts use the same
 workspace tabs, launcher, and panel host. Below 600 points the shell is the swipeable Explorer
 overlay; at 600 points and above it reserves width beside the workspace. Native docking keeps its
 touch resize handle. Full workspace splits remain a separate web-only capability.
 
-The dock reserves at least 240 points and the workspace 360. App navigation yields when it cannot
-share the remaining width with both. This keeps a portrait tablet from rendering three unusably
-narrow columns; widening restores navigation without changing its saved open state.
+The dock reserves at least 240 points (or the active panel's `minWidth`, derived once in
+`useActiveWorkspaceExplorerIntent` for `ShellLayoutProvider`) and the workspace 360. App navigation
+yields in the same synchronous `solveShellLayout` pass when it cannot share the remaining width
+with both. This keeps a portrait tablet from rendering three unusably narrow columns or jumping
+narrow-then-wide on open; widening restores navigation without changing its saved open state.
 
 Compact panel gestures own overlay visibility; the workspace layout owns its tab selection and
 contents on every platform. Explicit pane destinations bypass compact sheet placement, so choosing

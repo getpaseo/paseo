@@ -1,6 +1,7 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ScrollView, Text, View, type ViewStyle } from "react-native";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
@@ -34,7 +35,7 @@ function mount(node: ReactNode): void {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(node));
+  act(() => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
   mounted.push({ root, container });
 }
 
@@ -101,9 +102,31 @@ function mountMenuAbovePill(body: ReactNode): void {
   act(() => element("pill").click());
 }
 
+function mountMenuWithPressHandler(onPress: () => void, onOpenChange: (open: boolean) => void) {
+  mount(
+    <MenuRoot onOpenChange={onOpenChange}>
+      <MenuTrigger accessibilityRole="button" accessibilityLabel="Open menu" onPress={onPress}>
+        <Text>Open menu</Text>
+      </MenuTrigger>
+    </MenuRoot>,
+  );
+}
+
 describe("anchored menu surface on web", () => {
   beforeEach(async () => {
     await page.viewport(1280, 900);
+  });
+
+  it("calls the trigger's press handler before opening the menu", async () => {
+    const events: string[] = [];
+    mountMenuWithPressHandler(
+      () => events.push("press"),
+      (open) => events.push(open ? "open" : "close"),
+    );
+
+    await page.getByRole("button", { name: "Open menu" }).click();
+
+    expect(events).toEqual(["press", "open"]);
   });
 
   it.each([GROWS_BEFORE_CLEANUP_MS, GROWS_AFTER_CLEANUP_MS])(
@@ -211,6 +234,50 @@ describe("submenu flyout on a touch screen", () => {
     await wait(HOVER_CLOSE_SETTLED_MS);
 
     expect(document.querySelector('[data-testid="show-option"]')).not.toBeNull();
+  });
+});
+
+/** A mouse resting on a row: the browser reports it entering, with no click. */
+function hover(target: HTMLElement): void {
+  act(() => {
+    target.dispatchEvent(
+      new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", isPrimary: true }),
+    );
+  });
+}
+
+/** Past the hover-open delay, so a timer the close left behind has fired. */
+const HOVER_OPEN_SETTLED_MS = 300;
+
+describe("submenu hover cut short by closing the menu", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("reopens on its root page", async () => {
+    mount(
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>,
+    );
+    act(() => element("pill").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    hover(element("show-row"));
+    act(() => element("panel-backdrop").click());
+    await wait(HOVER_OPEN_SETTLED_MS);
+    act(() => element("pill").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    expect(document.querySelector('[data-testid="show-row"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="panel-show"]')).toBeNull();
   });
 });
 

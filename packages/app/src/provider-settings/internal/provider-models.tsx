@@ -1,4 +1,5 @@
-import { Plus, Trash2 } from "lucide-react-native";
+import Plus from "lucide-react-native/icons/plus";
+import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
@@ -213,7 +214,7 @@ export function ProviderModels({
               value={query}
               onChangeText={setQuery}
               placeholder={t("settings.providers.models.searchPlaceholder")}
-              clearAccessibilityLabel={t("sessions.actions.clearSearch")}
+              clearAccessibilityLabel={t("providerCatalog.clearSearch")}
               fullWidth
               testID="provider-settings-search"
             />

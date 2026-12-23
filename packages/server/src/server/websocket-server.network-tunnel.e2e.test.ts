@@ -4,8 +4,9 @@ import {
   type AddressInfo,
   type Server as TcpServer,
 } from "node:net";
-import { afterEach, describe, expect, test } from "vitest";
-import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { WebSocket, type RawData } from "ws";
+import { createMemoryDeviceKeyStore } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import {
@@ -21,6 +22,7 @@ import {
   type Transport as RelayClientTransport,
 } from "@getpaseo/relay/e2ee";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
+import { startLocalRelayBridge, type LocalRelayBridge } from "./test-utils/local-relay.js";
 import {
   WSOutboundMessageSchema,
   WSTunnelHandshakeResponseSchema,
@@ -45,7 +47,7 @@ interface TunnelClientHandle {
 let daemon: TestPaseoDaemon | undefined;
 const httpServers: HttpServer[] = [];
 const tcpServers: TcpServer[] = [];
-const wsServers: WebSocketServer[] = [];
+const relays: LocalRelayBridge[] = [];
 const openWebSockets: WebSocket[] = [];
 const daemonClients: DaemonClient[] = [];
 
@@ -76,12 +78,7 @@ afterEach(async () => {
           server.close(() => resolve());
         }),
     ),
-    ...wsServers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
+    ...relays.splice(0).map((relay) => relay.close()),
   ]);
 });
 
@@ -124,108 +121,20 @@ async function startLocalHalfCloseTcpTarget(): Promise<{ port: number }> {
   return { port: (server.address() as AddressInfo).port };
 }
 
-async function startLocalRelayBridge(): Promise<{
-  port: number;
-  waitForServerControl: () => Promise<void>;
-}> {
-  const server = createHttpServer();
-  const wss = new WebSocketServer({ server, path: "/ws" });
-  httpServers.push(server);
-  wsServers.push(wss);
-
-  let controlSocket: WebSocket | null = null;
-  let resolveControlReady!: () => void;
-  const controlReady = new Promise<void>((resolve) => {
-    resolveControlReady = resolve;
-  });
-
-  let nextConnectionSeq = 0;
-  const clientSockets = new Map<string, WebSocket>();
-  const pendingClientMessages = new Map<string, Array<{ data: RawData; isBinary: boolean }>>();
-
-  wss.on("connection", (ws, req) => {
-    openWebSockets.push(ws);
-    const url = new URL(req.url ?? "/ws", "http://127.0.0.1");
-    const role = url.searchParams.get("role");
-    const connectionId = url.searchParams.get("connectionId");
-
-    if (role === "server" && !connectionId) {
-      controlSocket = ws;
-      ws.send(JSON.stringify({ type: "sync", connectionIds: [] }));
-      resolveControlReady();
-      return;
-    }
-
-    if (role === "client") {
-      const id = `conn-${++nextConnectionSeq}`;
-      clientSockets.set(id, ws);
-      const buffered: Array<{ data: RawData; isBinary: boolean }> = [];
-      pendingClientMessages.set(id, buffered);
-      ws.on("message", (data, isBinary) => {
-        const queue = pendingClientMessages.get(id);
-        if (queue) {
-          queue.push({ data, isBinary });
-        }
-      });
-      controlSocket?.send(JSON.stringify({ type: "connected", connectionId: id }));
-      return;
-    }
-
-    if (role === "server" && connectionId) {
-      const clientWs = clientSockets.get(connectionId);
-      if (!clientWs) {
-        ws.close(1008, "Unknown connectionId");
-        return;
-      }
-      const queued = pendingClientMessages.get(connectionId) ?? [];
-      pendingClientMessages.delete(connectionId);
-
-      // Forward queued client messages to server data socket.
-      for (const item of queued) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(item.data, { binary: item.isBinary });
-        }
-      }
-
-      // Bridge live traffic transparently without decrypting (untrusted relay).
-      clientWs.removeAllListeners("message");
-      clientWs.on("message", (data, isBinary) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(data, { binary: isBinary });
-        }
-      });
-      ws.on("message", (data, isBinary) => {
-        if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(data, { binary: isBinary });
-        }
-      });
-      clientWs.on("close", (code, reason) => {
-        if (ws.readyState === WebSocket.OPEN) ws.close(code, reason.toString());
-      });
-      ws.on("close", (code, reason) => {
-        if (clientWs.readyState === WebSocket.OPEN) clientWs.close(code, reason.toString());
-      });
-    }
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-
-  return {
-    port: (server.address() as AddressInfo).port,
-    waitForServerControl: () => controlReady,
-  };
-}
-
-async function connectDirectDaemonClient(port: number, clientId: string): Promise<DaemonClient> {
+async function connectDirectDaemonClient(
+  port: number,
+  clientId: string,
+  options?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+  onSocket?: (socket: WebSocket) => void,
+): Promise<DaemonClient> {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${port}/ws`,
     clientId,
+    ...options,
     webSocketFactory: (url) => {
       const ws = new WebSocket(url);
       openWebSockets.push(ws);
+      onSocket?.(ws);
       return ws as unknown as NonNullable<
         ConstructorParameters<typeof DaemonClient>[0]["webSocketFactory"]
       > extends (u: string) => infer R
@@ -238,12 +147,37 @@ async function connectDirectDaemonClient(port: number, clientId: string): Promis
   return client;
 }
 
-async function openDirectTunnel(port: number, ticket: string): Promise<TunnelClientHandle> {
+/** A client together with the socket it connected on, for a test that has to drop that socket. */
+async function connectDirectDaemonClientWithSocket(
+  port: number,
+  clientId: string,
+  options?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+): Promise<{ client: DaemonClient; socket: WebSocket }> {
+  const sockets: WebSocket[] = [];
+  const client = await connectDirectDaemonClient(port, clientId, options, (opened) => {
+    sockets.push(opened);
+  });
+  const [socket] = sockets;
+  if (!socket) {
+    throw new Error(`${clientId} connected without opening a socket`);
+  }
+  return { client, socket };
+}
+
+type DirectTunnelHandle = TunnelClientHandle & {
+  /** Resolves with the close code when the daemon or the client ends the tunnel. */
+  closed: Promise<number>;
+};
+
+async function openDirectTunnel(port: number, ticket: string): Promise<DirectTunnelHandle> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   openWebSockets.push(ws);
   await new Promise<void>((resolve, reject) => {
     ws.once("open", resolve);
     ws.once("error", reject);
+  });
+  const closed = new Promise<number>((resolve) => {
+    ws.once("close", (code) => resolve(code));
   });
 
   const frames: DecodedNetworkTunnelFrame[] = [];
@@ -291,7 +225,7 @@ async function openDirectTunnel(port: number, ticket: string): Promise<TunnelCli
     throw new Error(`Expected tunnel_ready, got ${handshake.type}: ${handshake.code}`);
   }
 
-  return createTunnelHandle({
+  const handle = createTunnelHandle({
     ready: handshake,
     frames,
     waiters,
@@ -309,6 +243,7 @@ async function openDirectTunnel(port: number, ticket: string): Promise<TunnelCli
     },
     close: () => ws.close(),
   });
+  return { ...handle, closed };
 }
 
 async function openRelayE2eeTunnel(params: {
@@ -472,7 +407,236 @@ function createTunnelHandle(params: {
   };
 }
 
+const realSetTimeout = globalThis.setTimeout;
+const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+
+/**
+ * Ends the control session `sessionId` the way a lost client does: its socket drops and the
+ * daemon's reconnect grace runs out. Only the daemon timers started inside this call are faked,
+ * and `observer` shows when the daemon has seen the disconnect and when the session is gone.
+ */
+async function expireDisconnectedSession(params: {
+  socket: WebSocket;
+  observer: DaemonClient;
+  sessionId: string;
+}): Promise<void> {
+  const sessionOf = async () =>
+    (await params.observer.listConnectedClients({ includeInternal: true })).sessions.find(
+      (session) => session.sessionId === params.sessionId,
+    );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    params.socket.terminate();
+    await expect.poll(async () => (await sessionOf())?.socketCount, { timeout: 10_000 }).toBe(0);
+    await vi.advanceTimersByTimeAsync(90_001);
+    await expect.poll(sessionOf, { timeout: 10_000 }).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+async function currentSessionId(client: DaemonClient): Promise<string> {
+  const { sessions } = await client.listConnectedClients({ includeInternal: true });
+  return sessions.find((session) => session.isCurrentSession)!.sessionId;
+}
+
+/**
+ * Completes an HTTP request on stream 1 of the tunnel and checks the response, which only a live
+ * tunnel can serve.
+ */
+async function expectTunnelServes(
+  tunnel: TunnelClientHandle,
+  httpTargetPort: number,
+): Promise<void> {
+  const streamId = 1;
+  await tunnel.sendFrame({ type: "open", streamId, host: "127.0.0.1", port: httpTargetPort });
+  await tunnel.waitForFrame((frame) => frame.type === "opened" && frame.streamId === streamId);
+  await tunnel.sendFrame({
+    type: "data",
+    streamId,
+    data: new TextEncoder().encode(
+      "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    ),
+  });
+  const response = (await tunnel.collectStreamBytesUntilHalfClose(streamId)).toString("utf8");
+  expect(response).toContain("HTTP/1.1 200 OK");
+  expect(response).toContain("hello from remote daemon target");
+}
+
 describe("WebSocketServer network tunnel E2E", () => {
+  test.each([
+    {
+      action: "turning access control on",
+      closeOpenAccess: (admin: DaemonClient) => admin.setAccessPolicy({ mode: "protected" }),
+    },
+    {
+      action: "setting a password",
+      closeOpenAccess: (admin: DaemonClient) =>
+        admin.setDaemonPassword({ password: "correct horse battery" }),
+    },
+  ])(
+    "$action closes the tunnels opened without credentials after their control session is gone",
+    async ({ closeOpenAccess }) => {
+      daemon = await createTestPaseoDaemon();
+      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-admin", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+      const { client: opener, socket: openerSocket } = await connectDirectDaemonClientWithSocket(
+        daemon.port,
+        "tunnel-open-mode-opener",
+        { reconnect: { enabled: false } },
+      );
+      const openerSessionId = await currentSessionId(opener);
+      const { ticket } = await opener.createNetworkTunnelTicket();
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
+
+      await expireDisconnectedSession({
+        socket: openerSocket,
+        observer: admin,
+        sessionId: openerSessionId,
+      });
+      await expectTunnelServes(tunnel, httpTarget.port);
+
+      await closeOpenAccess(admin);
+
+      await expect(tunnel.closed).resolves.toBe(4401);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "revoking a device credential closes the tunnels it opened after its control session is gone",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const owner = await connectDirectDaemonClient(daemon.port, "tunnel-admin", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+      await owner.setAccessPolicy({ mode: "protected" });
+      const invitation = await owner.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      const { client: pairedDevice, socket: pairedSocket } =
+        await connectDirectDaemonClientWithSocket(daemon.port, "tunnel-paired-device", {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          deviceLabel: "Paired device",
+          invite: invitation.token,
+          serverId: daemon.daemon.getServerId(),
+          reconnect: { enabled: false },
+        });
+      const { ticket } = await pairedDevice.createNetworkTunnelTicket();
+
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
+
+      const pairedSessionId = await currentSessionId(pairedDevice);
+      await expireDisconnectedSession({
+        socket: pairedSocket,
+        observer: owner,
+        sessionId: pairedSessionId,
+      });
+      // The session that issued the ticket is gone and the tunnel still carries traffic.
+      await expectTunnelServes(tunnel, httpTarget.port);
+
+      const directory = await owner.listAccessAccounts();
+      const credentials = directory.accounts.find((account) => account.id === "owner")?.credentials;
+      const pairedCredential = credentials?.find(
+        (credential) => credential.label === "Paired device",
+      );
+      expect(pairedCredential).toBeDefined();
+      await owner.revokeAccessCredential(pairedCredential!.id);
+
+      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
+        4401,
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "revoking the credential a device enrolled when protection came on closes the tunnel it opened before",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const { client: device, socket: deviceSocket } = await connectDirectDaemonClientWithSocket(
+        daemon.port,
+        "tunnel-enrolling-device",
+        {
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          deviceLabel: "Enrolling device",
+          reconnect: { enabled: false },
+        },
+      );
+      const deviceSessionId = await currentSessionId(device);
+      // Opened under the open policy, so the tunnel is admitted without a credential.
+      const { ticket } = await device.createNetworkTunnelTicket();
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
+
+      await device.setAccessPolicy({ mode: "protected" });
+      const invitation = await device.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-enrolled-admin", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        invite: invitation.token,
+        serverId: daemon.daemon.getServerId(),
+        reconnect: { enabled: false },
+      });
+
+      await expireDisconnectedSession({
+        socket: deviceSocket,
+        observer: admin,
+        sessionId: deviceSessionId,
+      });
+      await expectTunnelServes(tunnel, httpTarget.port);
+
+      const directory = await admin.listAccessAccounts();
+      const enrolledCredential = directory.accounts
+        .find((account) => account.id === "owner")
+        ?.credentials?.find((credential) => credential.label === "Enrolling device");
+      expect(enrolledCredential).toBeDefined();
+      await admin.revokeAccessCredential(enrolledCredential!.id);
+
+      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
+        4401,
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a tunnel ticket issued without authentication is refused over the relay once the relay requires it",
+    async () => {
+      const relay = await startLocalRelayBridge();
+      relays.push(relay);
+      daemon = await createTestPaseoDaemon({
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relay.port}`,
+        relayUseTls: false,
+        relayRequireProtectedSecurity: true,
+      });
+      await relay.waitForServerControl();
+      const keyPair = await loadOrCreateDaemonKeyPair(daemon.paseoHome);
+      const direct = await connectDirectDaemonClient(daemon.port, "relay-auth-direct-issuer");
+      await direct.setAccessPolicy({ relayRequiresAuth: true });
+      const { ticket } = await direct.createNetworkTunnelTicket();
+
+      await expect(
+        openRelayE2eeTunnel({
+          relayPort: relay.port,
+          serverId: daemon.daemon.getServerId(),
+          daemonPublicKeyB64: keyPair.publicKeyB64,
+          ticket,
+        }),
+      ).rejects.toThrow("tunnel_error: unauthorized");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   test(
     "direct secondary WS tunnels HTTP + streaming TCP half-close, blocks replay & SSRF, and receives zero control broadcasts",
     async () => {
@@ -496,23 +660,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       });
 
       // Stream 1: real HTTP/1.1 request to local HTTP server
-      await tunnel.sendFrame({
-        type: "open",
-        streamId: 1,
-        host: "127.0.0.1",
-        port: httpTarget.port,
-      });
-      await tunnel.waitForFrame((f) => f.type === "opened" && f.streamId === 1);
-      await tunnel.sendFrame({
-        type: "data",
-        streamId: 1,
-        data: new TextEncoder().encode(
-          "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        ),
-      });
-      const httpResponse = (await tunnel.collectStreamBytesUntilHalfClose(1)).toString("utf8");
-      expect(httpResponse).toContain("HTTP/1.1 200 OK");
-      expect(httpResponse).toContain("hello from remote daemon target");
+      await expectTunnelServes(tunnel, httpTarget.port);
 
       // Stream 2: streaming TCP + half-close
       await tunnel.sendFrame({
@@ -659,6 +807,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       const httpTarget = await startLocalHttpTarget();
       const tcpTarget = await startLocalHalfCloseTcpTarget();
       const relay = await startLocalRelayBridge();
+      relays.push(relay);
 
       daemon = await createTestPaseoDaemon({
         relayEnabled: true,
@@ -681,22 +830,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       expect(tunnel.ready.maxFramePayloadBytes).toBe(64 * 1024);
 
       // HTTP over E2EE relay binary tunnel
-      await tunnel.sendFrame({
-        type: "open",
-        streamId: 1,
-        host: "127.0.0.1",
-        port: httpTarget.port,
-      });
-      await tunnel.waitForFrame((f) => f.type === "opened" && f.streamId === 1);
-      await tunnel.sendFrame({
-        type: "data",
-        streamId: 1,
-        data: new TextEncoder().encode(
-          "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        ),
-      });
-      const httpResponse = (await tunnel.collectStreamBytesUntilHalfClose(1)).toString("utf8");
-      expect(httpResponse).toContain("hello from remote daemon target");
+      await expectTunnelServes(tunnel, httpTarget.port);
 
       // Streaming TCP + half-close over E2EE relay binary tunnel
       await tunnel.sendFrame({
