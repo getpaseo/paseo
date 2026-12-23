@@ -79,8 +79,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
-  // Advances when the dictation's target changes; work started before belongs to the old one.
-  const targetGenerationRef = useRef(0);
+  // Cancelled when the target changes. Separate from transcription: cancelling that keeps a start.
+  const startGuardRef = useRef(new AttemptGuard());
   // These guard the one microphone, so they stay held across a target change until it lets go.
   const actionGateRef = useRef({ starting: false, cancelling: false });
   // A confirm waits on the host, so each target gets a gate of its own.
@@ -286,8 +286,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     }
 
     actionGateRef.current.starting = true;
-    const generation = targetGenerationRef.current;
-    const isAbandoned = () => generation !== targetGenerationRef.current;
+    const startId = startGuardRef.current.next();
     setError(null);
     setStartError(null);
     setPartialTranscript("");
@@ -299,7 +298,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     let captureStarted = false;
     try {
       await audio.start();
-      if (isAbandoned()) {
+      if (!startGuardRef.current.isCurrent(startId)) {
         await audio.stop();
         return;
       }
@@ -315,7 +314,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       }
     } catch (err) {
       await audio.stop().catch(() => undefined);
-      if (isAbandoned()) {
+      if (!startGuardRef.current.isCurrent(startId)) {
         return;
       }
       stopDurationTracking();
@@ -491,7 +490,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   // A transcript belongs to the conversation it was spoken to, so a target change drops the
   // recording, any upload in flight and whatever it had to say.
   const abandon = useCallback(() => {
-    targetGenerationRef.current += 1;
+    startGuardRef.current.cancel();
     attemptGuardRef.current.cancel();
     confirmGateRef.current = { busy: false };
     discardsAudioRef.current = true;

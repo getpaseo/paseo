@@ -341,13 +341,16 @@ function pasteFile(file: File) {
   );
 }
 
-/** Stands in for the microphone until the test ends: a silent stream the recorder can read. */
-function fakeMicrophone(): void {
+/**
+ * Stands in for the microphone until the test ends: a silent stream the recorder can read,
+ * handed out once `opened` settles.
+ */
+function fakeMicrophone(opened: Promise<void> = Promise.resolve()): void {
   const context = new AudioContext();
   const { stream } = context.createMediaStreamDestination();
   Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
     configurable: true,
-    value: async () => stream.clone(),
+    value: () => opened.then(() => stream.clone()),
   });
   onTestFinished(async () => {
     Reflect.deleteProperty(navigator.mediaDevices, "getUserMedia");
@@ -780,6 +783,22 @@ describe("a pane host that takes the next workspace in place", () => {
     // The stream is cancelled, and the recorder's last audio must not open another.
     await recorder.handOver();
     expect(daemon.started).toHaveLength(1);
+  });
+
+  it("drops a recording still opening for the agent it leaves", async () => {
+    const opened = createDeferred();
+    fakeMicrophone(opened.promise);
+    const daemon = fakeDictationDaemon();
+    await connect(daemon.answers);
+    await switchTo(A);
+    await userEvent.click(page.getByRole("button", { name: "Start dictation" }));
+
+    await showAgent(B);
+    await act(async () => opened.resolve());
+    await nextFrames();
+
+    expect(page.getByRole("button", { name: "Cancel dictation" }).query()).toBeNull();
+    expect(daemon.started).toEqual([]);
   });
 
   it("dictates to the next agent while the last one's transcript is still on its way", async () => {
