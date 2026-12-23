@@ -2137,6 +2137,19 @@ export const en = {
       hostDisconnected: "Host is not connected",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Edit",
+      title: "Edit profile",
+      name: "Name",
+      avatar: "Avatar",
+      chooseImage: "Choose image",
+      useInitials: "Use initials",
+      save: "Save changes",
+      saved: "Profile updated",
+      imageTooLarge: "Image is too large",
+    },
+  },
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",
@@ -2164,8 +2177,41 @@ export const en = {
         "This device is connected through Tailscale and will lose its connection to the host.",
       confirmAction: "Turn off",
     },
+    invite: {
+      title: "Pair or invite",
+      addDeviceTitle: "Add device for {{name}}",
+      shareTitle: "Invite {{name}}",
+      myDevice: "My device",
+      someoneElse: "Someone else",
+      name: "Name",
+      role: "Role",
+      roleHint: "Owners can invite people and manage access",
+      openRouteWarning:
+        "Access control is off. Anyone with this address can connect as an owner until you enable access control.",
+      connection: "Connection",
+      direct: "Direct",
+      create: "Create invite",
+      creating: "Creating...",
+      done: "Done",
+      nameRequired: "Enter a name",
+      nameTooLong: "Use {{max}} characters or fewer",
+      relayOff: "Relay is off on this host",
+      noAddress: "This host has no address to share",
+      connectionLost: "{{connection}} is no longer available. Choose another connection.",
+      shareHint: "Scan this with Paseo or open the link",
+      shareHintNamed: "{{name}} can scan this with Paseo or open the link",
+      shareHintAddress: "Scan this with Paseo or paste the link into Add host",
+      shareHintAddressNamed: "{{name}} can scan this with Paseo or paste the link into Add host",
+      expiresMinutes: "Single-use · Expires in {{count}}m",
+      expiresHours: "Single-use · Expires in {{count}}h",
+      expiresDays: "Single-use · Expires in {{count}}d",
+      expired: "Invite expired",
+      createNew: "Create new invite",
+      createFailed: "Could not create the invite",
+      noLink: "The host's address changed while the invite was created. Try again.",
+    },
     access: {
-      title: "Access",
+      title: "Access control",
       passwordLabel: "Password",
       passwordNotSetSummary: "Not set",
       passwordNotSetHint: "Anyone with a pairing link can connect",
@@ -2173,6 +2219,63 @@ export const en = {
       passwordSetHint: "Required for remote connections",
       passwordEnvSummary: "Set by environment",
       passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
+      yourAccountTitle: "Your account",
+      sharedTitle: "Shared access",
+      enableLabel: "Enable access control",
+      enableHint: "Only invited accounts can connect",
+      enableHintPassword: "Invited accounts and anyone with the password can connect",
+      enableEnvHint: "Controlled by PASEO_PASSWORD",
+      relayUpgradeLabel: "Old relay links still connect without an invite.",
+      relayUpgradeAction: "Require invites over relay",
+      relayLatchWarning:
+        "If you disable access control later, relay connections will still need an invite.",
+      roleOwner: "Owner",
+      roleCollaborator: "Collaborator",
+      deviceCountNone: "No devices",
+      deviceCount_one: "{{count}} device",
+      deviceCount_other: "{{count}} devices",
+      online: "Online",
+      revoke: "Revoke",
+      revokeAccess: "Revoke access",
+      addDevice: "Add device",
+      inviteExpiresMinutes: "Invite expires in {{count}}m",
+      inviteExpiresHours: "Invite expires in {{count}}h",
+      inviteExpiresDays: "Invite expires in {{count}}d",
+      inviteeUnnamed: "Invited account",
+      loading: "Loading access...",
+      loadError: "Could not load access",
+      disableTitle: "Disable access control?",
+      disableMessage: "Anyone on your network will be able to connect without an invite.",
+      disableRelayNote: "Relay connections still need an invite.",
+      disableConfirm: "Disable",
+      disableRemovePasswordMessage:
+        "Anyone on your network will be able to connect without an invite, and the host password will be removed.",
+      disabling: "Disabling...",
+      otherConnectionsTitle: "Other connections",
+      revokeDeviceTitle: "Revoke {{name}}?",
+      revokeDeviceMessage: "This device disconnects and loses its access.",
+      revokeAccountTitle: "Revoke access for {{name}}?",
+      revokeAccountMessage: "All of their devices disconnect and lose their access.",
+      revokeInviteTitle: "Revoke invite for {{name}}?",
+      revokeInviteMessage: "The invite link stops working.",
+      revokePasswordNote: "Anyone with the host password can still connect.",
+      changeError: "Unable to change access control",
+      revokeError: "Unable to revoke",
+    },
+    accessImpact: {
+      enableTitle: "Enable access control",
+      enableIntro: "Only invited accounts can connect. Others can reconnect with an invite.",
+      enableConfirm: "Enable access control",
+      enabling: "Enabling...",
+      relayTitle: "Require invites over relay",
+      relayIntro:
+        "Relay connections will need an invite. LAN and Tailscale connections stay open. This can't be undone.",
+      relayConfirm: "Require invites",
+      relayConfirming: "Updating...",
+      staysConnected: "Stays connected",
+      disconnects: "Disconnects",
+      clientsLoading: "Checking who is connected...",
+      clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
     password: {
       setTitle: "Set password",
@@ -2188,10 +2291,15 @@ export const en = {
       hide: "Hide password",
       setInfo:
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
+      setInfoAccessControl:
+        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      changeInfoAccessControl:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
+      removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
       fields: {
         current: "Current password",
         new: "New password",
@@ -2313,6 +2421,36 @@ export const en = {
       title: "Pairing required",
       description: "Pair this device with the host again to connect.",
     },
+    inviteRequired: {
+      title: "Invite required",
+      description: "Only invited accounts can use {{hostName}}. Ask an owner for an invite.",
+    },
+    accessRevoked: {
+      title: "Access revoked",
+      description: "An owner removed your access to this host. Ask them for a new invite.",
+    },
+    deviceRevoked: {
+      title: "Device access revoked",
+      description:
+        "This device no longer has access to {{hostName}}. Ask an owner for a new invite.",
+    },
+    deviceNotVerified: {
+      title: "Device verification failed",
+      description:
+        "This device could not be verified by {{hostName}}. Ask an owner for a new invite.",
+    },
+    inviteUsed: {
+      title: "Invite already used",
+      description: "This invite was already used or cancelled. Ask an owner for a new one.",
+    },
+    inviteExpired: {
+      title: "Invite expired",
+      description: "This invite is no longer valid. Ask an owner for a new invite.",
+    },
+    invalidInvite: {
+      title: "Invalid invite link",
+      description: "This invite link cannot be used. Ask an owner for a new invite.",
+    },
     refusedByHost: {
       title: "Connection refused by {{hostName}}",
       description: "Check this host's settings and try again.",
@@ -2322,13 +2460,16 @@ export const en = {
       passwordRequired: "Password required",
       updateRequired: "Update required",
       pairingRequired: "Pairing required",
+      inviteRequired: "Invite required",
+      accessRevoked: "Access revoked",
       refused: "Refused",
     },
     actions: {
       enterPassword: "Enter password",
-      pairLink: "Paste pairing link",
+      pairLink: "Paste invite link",
       scanQr: "Scan QR code",
       checkForUpdates: "Check for updates",
+      openSignIn: "Sign in",
     },
     passwordSheet: {
       title: "Password for {{hostName}}",
@@ -2340,6 +2481,7 @@ export const en = {
     },
   },
   pairing: {
+    unknownHost: "this host",
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",
@@ -2355,6 +2497,12 @@ export const en = {
       relayLabel: "Relay",
       connect: "Connect",
       savedHostLabel: "Saved host",
+      replaceLogin: {
+        title: "Replace your login?",
+        description:
+          "This link has its own login for “{{label}}”. Using it replaces the login saved on this device, and you could lose access you have now.",
+        replace: "Replace login",
+      },
       keyChanged: {
         title: "Host identity changed",
         description:
@@ -2413,6 +2561,7 @@ export const en = {
         hostRequired: "Host is required",
         invalidPort: "Port must be between 1 and 65535",
         invalidConnection: "Invalid connection",
+        emptyInvite: "The invite link has no invite in it",
         failedTitle: "Connection failed",
         failedToConnect: "We failed to connect to {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (no additional details provided)",
@@ -2930,6 +3079,11 @@ export const en = {
         description: "Receive notifications from agents, terminals, and plugins on this device",
         pausedDescription: "All notifications, including plugins, are paused on this device",
       },
+      hidePreviews: {
+        label: "Hide notification previews",
+        description: "Send generic push alerts without message or command text",
+        info: "Mobile push notifications travel through Expo and Google or Apple push servers unencrypted. Turn this on to keep code, prompts, paths, and plugin details on your device.",
+      },
       events: {
         title: "Events",
         agentPermission: {
@@ -2964,6 +3118,9 @@ export const en = {
       legacyHostTitle: "Update host for push preferences",
       legacyHostHint:
         "Update connected hosts to sync custom push notification preferences from this device",
+      legacyHidePreviewsHostTitle: "Update host to hide previews",
+      legacyHidePreviewsHostHint:
+        "Update connected hosts so push notifications strip previews before leaving your machine",
       desktop: {
         title: "System",
       },
@@ -3513,6 +3670,7 @@ export const en = {
         moveTabRight: "Move tab right",
         moveTabUp: "Move tab up",
         moveTabDown: "Move tab down",
+        toggleMaximizePane: "Toggle maximize pane",
         closePane: "Close pane",
         newTerminal: "New terminal",
         searchFiles: "Search files",
@@ -3961,6 +4119,45 @@ export const en = {
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "Unable to update provider",
+      instance: {
+        saveField: "Save {{label}}",
+        clear: "Clear",
+        clearField: "Clear {{label}}",
+        secretSaved: "Saved",
+        notSet: "Not set",
+        settings: "Settings",
+        name: "Name",
+        description: "Description",
+        optional: "Optional",
+        namePlaceholder: "e.g. Work",
+        signInTitle: "Sign in from a terminal",
+        command: "command",
+        copySignInCommand: "Copy sign-in command",
+        duplicate: "Duplicate",
+        duplicateHint: "Another copy with its own settings and sign-in",
+        duplicateProvider: "Duplicate a provider",
+        base: "Provider",
+        separateFolder: "Separate folder",
+        separateFolderHint: "Its own sign-in and sessions, where the provider supports it",
+        create: "Create",
+        advanced: "Advanced",
+        advancedHint: "Read from config.json",
+        on: "On",
+        off: "Off",
+        launchCommand: "Launch command",
+        defaultValue: "Default",
+        environment: "Environment variables",
+        none: "None",
+        removeHint: "Deletes it with its folder and saved keys",
+        removeMessage:
+          "This deletes the provider, its separate folder and its saved keys. It cannot be undone.",
+        copyLabel: "Create a copy",
+        secretRequiredTitle: "{{field}} required",
+        secretRequiredDescription: "Enter the {{field}} in Settings below to finish setup.",
+        removeHintWithoutFolder: "Deletes it and its saved keys",
+        removeMessageWithoutFolder:
+          "This deletes the provider and its saved keys. It cannot be undone.",
+      },
       actions: {
         menu: "{{name}} actions",
         remove: "Remove provider",
@@ -4177,6 +4374,7 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 
@@ -4202,6 +4400,10 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  devices: TranslationResourcesBase["devices"] & {
+    access: TranslationResourcesBase["devices"]["access"] &
+      Partial<Record<DeviceCountPluralKey, string>>;
+  };
   workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
     manage: TranslationResourcesBase["workspaceLabels"]["manage"] &
       Partial<Record<LabelDeletePluralKey, string>>;

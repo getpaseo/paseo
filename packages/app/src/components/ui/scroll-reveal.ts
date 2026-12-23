@@ -10,29 +10,40 @@ import type {
 } from "react-native";
 import { isNative, isWeb } from "@/constants/platform";
 
+export function getRevealScrollDelta(args: {
+  itemStart: number;
+  itemEnd: number;
+  viewportStart: number;
+  viewportEnd: number;
+}): number | null {
+  if (args.viewportEnd <= args.viewportStart) {
+    return null;
+  }
+
+  if (args.itemStart < args.viewportStart) {
+    return args.itemStart - args.viewportStart;
+  }
+
+  if (args.itemEnd > args.viewportEnd) {
+    return args.itemEnd - args.viewportEnd;
+  }
+
+  return null;
+}
+
 export function getScrollOffsetToRevealItem(args: {
   currentOffset: number;
   viewportHeight: number;
   itemTop: number;
   itemHeight: number;
 }): number {
-  if (args.viewportHeight <= 0) {
-    return args.currentOffset;
-  }
-
-  const itemBottom = args.itemTop + args.itemHeight;
-  const viewportTop = args.currentOffset;
-  const viewportBottom = args.currentOffset + args.viewportHeight;
-
-  if (args.itemTop < viewportTop) {
-    return Math.max(0, args.itemTop);
-  }
-
-  if (itemBottom > viewportBottom) {
-    return Math.max(0, itemBottom - args.viewportHeight);
-  }
-
-  return args.currentOffset;
+  const delta = getRevealScrollDelta({
+    itemStart: args.itemTop,
+    itemEnd: args.itemTop + args.itemHeight,
+    viewportStart: args.currentOffset,
+    viewportEnd: args.currentOffset + args.viewportHeight,
+  });
+  return delta === null ? args.currentOffset : Math.max(0, args.currentOffset + delta);
 }
 
 export interface RevealActiveItemHandlers {

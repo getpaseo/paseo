@@ -87,6 +87,16 @@ export function openProviderSettings(serverId: string, providerId: string): void
   router.push(buildProviderSettingsRoute(serverId, providerId));
 }
 
+/** Leaves a settings page about a removed host for the list of hosts. */
+export function leaveRemovedHostSettings({ isCompact }: { isCompact: boolean }): void {
+  const target = buildSettingsSectionRoute("hosts");
+  if (isCompact) {
+    router.dismissTo(target);
+  } else {
+    router.replace(target);
+  }
+}
+
 export interface ReturnFromSettingsDeps {
   canOpenSidebar: boolean;
   openSidebar: () => void;

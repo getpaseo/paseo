@@ -67,7 +67,7 @@ Use these defaults on the machine where the daemon or Desktop app actually runs.
 
 - Daemon config: `~/.paseo/config.json`
 - Daemon log: `~/.paseo/daemon.log`
-- Agent state directory: `~/.paseo/agents/`
+- Agent records and timelines: `~/.paseo/paseo.db` (SQLite)
 - Default managed worktree root: `~/.paseo/worktrees/`
 - macOS desktop log: `~/Library/Logs/Paseo/main.log`
 - Linux desktop log: `~/.config/Paseo/logs/main.log`

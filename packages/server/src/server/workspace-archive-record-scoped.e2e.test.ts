@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -10,8 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { runPaseoCli } from "./test-utils/cli.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
@@ -65,42 +64,8 @@ function createGitRepo(): string {
   return repoDir;
 }
 
-async function runCliResult(
-  args: string[],
-  cwd: string,
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  try {
-    const result = await promisify(execFile)(
-      process.execPath,
-      [
-        "--conditions=source",
-        "--import",
-        import.meta.resolve("tsx"),
-        fileURLToPath(new URL("../../../cli/src/index.ts", import.meta.url)),
-        "--host",
-        `127.0.0.1:${ctx.daemon.port}`,
-        ...args,
-      ],
-      {
-        cwd,
-        env: {
-          ...Object.fromEntries(
-            Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-          ),
-          PASEO_HOME: ctx.daemon.paseoHome,
-        },
-        timeout: 20000,
-      },
-    );
-    return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
-  } catch (error) {
-    const execError = error as { code?: number; stdout?: string; stderr?: string };
-    return {
-      exitCode: typeof execError.code === "number" ? execError.code : 1,
-      stdout: execError.stdout ?? "",
-      stderr: execError.stderr ?? "",
-    };
-  }
+function runCliResult(args: string[], cwd: string) {
+  return runPaseoCli({ daemon: ctx.daemon, args, cwd });
 }
 
 async function runCli(args: string[], cwd: string): Promise<string> {

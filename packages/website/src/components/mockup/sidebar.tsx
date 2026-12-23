@@ -20,6 +20,7 @@ import type * as React from "react";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { SIDEBAR_W, TITLEBAR_H } from "./geometry";
+import { HOMEPAGE_PR } from "./homepage-pr";
 import { HostBadge, type RemoteHostId } from "./hosts";
 import { PaseoMark } from "./icons";
 import { FADE_IN, FADE_OUT } from "./motion";
@@ -88,7 +89,7 @@ const READY_TO_REVIEW_ROWS: WorkspaceRow[] = [
     title: "Paseo homepage",
     avatar: PASEO,
     host: "devbox",
-    pr: "3981",
+    pr: HOMEPAGE_PR.number,
     passed: true,
     time: "now",
     selected: true,
@@ -128,7 +129,7 @@ const DONE_ROWS: WorkspaceRow[] = [
     title: "Design semantic permission sy…",
     avatar: PASEO,
     host: "devbox",
-    pr: "3981",
+    pr: "3974",
     passed: true,
     time: "7h",
   },

@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import {
+  createFileDeviceKeyStore,
   createLeanHostClient,
+  getDaemonHelloRejection,
   parseHostTarget,
   type DaemonClientCore,
 } from "@getpaseo/client/node/lean";
@@ -55,9 +57,9 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   if (options.target.kind === "endpoint")
     message = message.replaceAll(options.target.host, describeDaemonTarget(options.target));
   let code = "DAEMON_UNREACHABLE";
+  const rejection = getDaemonHelloRejection(error);
   if (typeof error === "object" && error !== null && "code" in error) code = String(error.code);
-  else if (message === "Password required") code = "AUTH_REQUIRED";
-  else if (message === "Incorrect password") code = "AUTH_FAILED";
+  else if (rejection) code = HELLO_REJECTION_CODES[rejection.reason] ?? code;
   return {
     code,
     message: message.startsWith("Cannot connect to daemon at ")
@@ -67,9 +69,28 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   };
 }
 
+// The hello rejection reasons a CLI user can act on.
+const HELLO_REJECTION_CODES: Readonly<Record<string, string>> = {
+  password_required: "AUTH_REQUIRED",
+  incorrect_password: "AUTH_FAILED",
+  auth_required: "PAIRING_REQUIRED",
+  invalid_credential: "PAIRING_REQUIRED",
+  credential_revoked: "PAIRING_REQUIRED",
+  invalid_invite: "INVITE_REJECTED",
+  invite_expired: "INVITE_REJECTED",
+  invite_used: "INVITE_REJECTED",
+  account_revoked: "ACCOUNT_REVOKED",
+};
+
 function describeConnectionRemedy(code: string, target: DaemonTarget, message: string): string {
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
+  if (code === "PAIRING_REQUIRED")
+    return "This daemon only admits paired devices. Ask its owner to run paseo access invite, then connect once with the full link it prints: paseo --host '<link>' ls.";
+  if (code === "INVITE_REJECTED")
+    return "The invite was already used, has expired, or was revoked. Ask the owner for a new one.";
+  if (code === "ACCOUNT_REVOKED")
+    return "This account was revoked by the daemon's owner. Ask for a new invite.";
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
   if (target.kind === "instance")
@@ -97,10 +118,24 @@ function tlsUrlForBareHost(host: string): string | null {
 }
 
 export function resolveDaemonPassword(host: string): string | undefined {
-  const fromUri = parseHostTarget(host).password;
-  if (fromUri) return fromUri;
+  return resolveDaemonPasswordFromTarget(parseHostTarget(host));
+}
+
+function resolveDaemonPasswordFromTarget(
+  target: ReturnType<typeof parseHostTarget>,
+): string | undefined {
+  if (target.password) return target.password;
   const fromEnv = process.env.PASEO_PASSWORD;
   return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+}
+
+export function shouldAttachCliDeviceKeyStore(input: {
+  hasOwnerEndpoint: boolean;
+  password?: string;
+  invite?: string;
+}): boolean {
+  if (input.hasOwnerEndpoint) return false;
+  return Boolean(input.invite) || !input.password;
 }
 
 // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
@@ -189,7 +224,9 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
       ? await waitForDaemonReady(home, { timeoutMs: timeout, instance: options.instance })
       : { listen: options.target.host, ownerEndpoint: undefined };
   const host = target.ownerEndpoint ?? target.listen;
-  const password = target.ownerEndpoint ? undefined : resolveDaemonPassword(host);
+  const parsedTarget = target.ownerEndpoint ? null : parseHostTarget(host);
+  const password = parsedTarget ? resolveDaemonPasswordFromTarget(parsedTarget) : undefined;
+  const invite = parsedTarget?.kind === "socket" ? parsedTarget.invite : undefined;
   let legacyLocalCredential: string | undefined;
   if (!target.ownerEndpoint && !password) {
     legacyLocalCredential =
@@ -208,6 +245,19 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     },
     ...(password ? { password } : {}),
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
+    // Owner IPC admits without a key; password-only CLI commands stay stateless instead of
+    // silently enrolling a lasting device key, while invite and key-auth flows use the key store.
+    // An invite enrolls a new key, so one home can move to another account on a host.
+    ...(shouldAttachCliDeviceKeyStore({
+      hasOwnerEndpoint: Boolean(target.ownerEndpoint),
+      password,
+      invite,
+    })
+      ? {
+          deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }),
+          deviceAuthMode: "enroll" as const,
+        }
+      : {}),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },
   });

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import type * as React from "react";
 import { useTranslation } from "react-i18next";
+import { HOMEPAGE_PR } from "../homepage-pr";
 import { LetterTile, PaseoTile } from "./atoms";
 
 // Icons passed as props are hoisted so they are not rebuilt on every render.
@@ -147,7 +148,7 @@ const READY: RowData[] = [
     icon: <WorkspaceGlyph />,
     title: "Paseo homepage",
     time: "now",
-    pr: "3981",
+    pr: HOMEPAGE_PR.number,
     passed: true,
     selected: true,
   },
@@ -182,7 +183,7 @@ const DONE: RowData[] = [
     title: "Design semantic permission sy…",
     time: "7h",
     host: "my-server",
-    pr: "3981",
+    pr: "3974",
     passed: true,
   },
   {

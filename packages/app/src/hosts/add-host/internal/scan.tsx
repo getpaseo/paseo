@@ -241,30 +241,36 @@ const BARCODE_SCANNER_SETTINGS: BarcodeSettings = { barcodeTypes: ["qr"] };
 function PairScanStoppedError({ scanState }: { scanState: PairScanState }) {
   const { t } = useTranslation();
   if (scanState.status !== "stopped") return null;
-  if (scanState.helloRejection) {
-    const presentation = resolveHostRefusal({
-      rejection: scanState.helloRejection,
-      hostName: scanState.hostName ?? "host",
-      t,
-      canUpdateApp: getIsElectron(),
-      canScanQr: !isWeb,
-    });
-    return (
-      <View style={styles.refusalBox} testID="pair-scan-refusal">
-        <Text style={styles.helperText}>{presentation.title}</Text>
-        <HostRefusalBody
-          presentation={presentation}
-          centered
-          numberOfLines={3}
-          testIDPrefix="pair-scan-refusal"
-        />
-      </View>
-    );
+  switch (scanState.reason) {
+    case "cancelled":
+      return null;
+    case "refused": {
+      const presentation = resolveHostRefusal({
+        rejection: scanState.rejection,
+        hostName: scanState.hostName,
+        t,
+        canUpdateApp: getIsElectron(),
+        canScanQr: !isWeb,
+      });
+      return (
+        <View style={styles.refusalBox} testID="pair-scan-refusal">
+          <Text style={styles.helperText}>{presentation.title}</Text>
+          <HostRefusalBody
+            presentation={presentation}
+            centered
+            numberOfLines={3}
+            testIDPrefix="pair-scan-refusal"
+          />
+        </View>
+      );
+    }
+    case "failed":
+      return (
+        <Text style={styles.helperText} dataDetectorType="none">
+          {scanState.error}
+        </Text>
+      );
+    default:
+      return scanState satisfies never;
   }
-  if (!scanState.error) return null;
-  return (
-    <Text style={styles.helperText} dataDetectorType="none">
-      {scanState.error}
-    </Text>
-  );
 }

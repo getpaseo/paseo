@@ -19,7 +19,7 @@ export function installWebScrollbarStyles(): () => void {
   scrollbar-width: ${WEB_SCROLLBAR_WIDTH};
 }
 
-[data-composer-input] {
+[data-prompt-editor] {
   scrollbar-gutter: stable;
 }
 

@@ -5768,3 +5768,32 @@ describe("Pi native Paseo tools", () => {
     await expect(resumedRegistered[0]!.execute("call-4", {})).rejects.toThrow();
   });
 });
+
+test("live Pi grep shows a multiline diagnostic once as plain text", async () => {
+  const { pi, session, events } = await createSession();
+  onTestFinished(() => session.close());
+  const native = pi.latestSession();
+  await session.startTurn("search");
+  native.emit({
+    type: "tool_execution_start",
+    toolCallId: "missing",
+    toolName: "grep",
+    args: { pattern: "needle" },
+  });
+  const result = { content: [{ type: "text" as const, text: "Missing path\nCheck directory" }] };
+  native.emit({
+    type: "tool_execution_end",
+    toolCallId: "missing",
+    toolName: "grep",
+    result,
+    isError: true,
+  });
+  native.finishTurn();
+  await events.nextTurnCompletion();
+  expect(
+    events.timelineItems().find((item) => item.type === "tool_call" && item.status === "failed"),
+  ).toMatchObject({
+    error: "Missing path\nCheck directory",
+    detail: { type: "search", query: "needle", content: undefined },
+  });
+});

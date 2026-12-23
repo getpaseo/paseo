@@ -25,6 +25,7 @@ export type ProviderCatalogRefreshMode = "background" | "on_demand";
 // own modes at runtime via session/new. We should fetch modes from the provider
 // as source of truth and enrich with UI metadata (icons, colorTier) on top.
 export interface AgentProviderDefinition {
+  authentication?: { sourceId: string; credentialType?: string };
   id: string;
   label: string;
   description: string;

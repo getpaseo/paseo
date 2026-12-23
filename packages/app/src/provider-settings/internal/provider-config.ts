@@ -1,6 +1,8 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
+import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import {
@@ -10,8 +12,11 @@ import {
 } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { createInstanceId, newInstanceConfig, readRemovalCopy, type NewInstance } from "./instance";
+import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
@@ -32,7 +37,9 @@ export interface ProviderConfigActions {
   /** The catalog provider being written to config. */
   addingProviderId: string | null;
   /** Writes a catalog provider to config and probes it; resolves true once it is listed. */
-  add: (entry: AcpProviderCatalogItem) => Promise<boolean>;
+  addFromCatalog: (entry: AcpProviderCatalogItem) => Promise<boolean>;
+  /** Adds another instance of a registered provider under an ID no provider holds. */
+  addInstance: (instance: NewInstance) => { providerId: string; added: Promise<boolean> };
 }
 
 /** Writes a provider's Enabled flag, adds catalog providers and removes config-owned ones. */
@@ -85,9 +92,10 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
       if (removingRef.current) return false;
       removingRef.current = entry.provider;
       try {
+        const copy = readRemovalCopy(entry, config?.providers?.[entry.provider]);
         const confirmed = await confirmDialog({
           title: t("settings.providers.remove.confirmTitle", { name: providerLabel }),
-          message: t("settings.providers.remove.confirmMessage"),
+          message: t(copy.message),
           confirmLabel: t("settings.providers.remove.confirm"),
           destructive: true,
         });
@@ -107,7 +115,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [patchConfig, t],
+    [config, patchConfig, t],
   );
 
   // A sheet outlives each opening, so a finished removal ends here rather than with the sheet.
@@ -116,27 +124,48 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   }
 
   const add = useCallback(
-    async (entry: AcpProviderCatalogItem) => {
+    async (providerId: string, buildPatch: () => MutableDaemonConfigPatch) => {
       if (addingRef.current) return false;
-      addingRef.current = entry.id;
-      setAddingProviderId(entry.id);
+      addingRef.current = providerId;
+      setAddingProviderId(providerId);
       try {
-        await patchConfig(
-          buildAcpProviderConfigPatch(entry, (feature) =>
-            selectHostFeature(useSessionStore.getState(), serverId, feature),
-          ),
-        );
-        await refresh([entry.id]);
+        await patchConfig(buildPatch());
+        await refresh([providerId]);
         return true;
       } catch (error) {
         toast.error(error instanceof Error ? error.message : String(error));
         return false;
       } finally {
-        if (addingRef.current === entry.id) addingRef.current = null;
-        setAddingProviderId((current) => (current === entry.id ? null : current));
+        if (addingRef.current === providerId) addingRef.current = null;
+        setAddingProviderId((current) => (current === providerId ? null : current));
       }
     },
-    [patchConfig, refresh, serverId, toast],
+    [patchConfig, refresh, toast],
+  );
+
+  const addFromCatalog = useCallback(
+    (entry: AcpProviderCatalogItem) =>
+      add(entry.id, () =>
+        buildAcpProviderConfigPatch(entry, (feature) =>
+          selectHostFeature(useSessionStore.getState(), serverId, feature),
+        ),
+      ),
+    [add, serverId],
+  );
+
+  const addInstance = useCallback(
+    (instance: NewInstance) => {
+      const taken = new Set([
+        ...(entries ?? []).map((entry) => entry.provider),
+        ...Object.keys(config?.providers ?? {}),
+      ]);
+      const providerId = createInstanceId(instance.baseId, instance.name, taken);
+      const added = add(providerId, () => ({
+        providers: { [providerId]: newInstanceConfig(instance) },
+      }));
+      return { providerId, added };
+    },
+    [add, config, entries],
   );
 
   return {
@@ -146,6 +175,28 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     removing: removal?.entry ?? null,
     remove,
     addingProviderId,
-    add,
+    addFromCatalog,
+    addInstance,
   };
+}
+
+/** Writes one instance's declared settings: values to config, secrets to the host's secret store. */
+export function useProviderSettingsWriter(
+  serverId: string,
+  providerId: string,
+): ProviderSettingsWriter {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const client = useHostRuntimeClient(serverId);
+  return useMemo(
+    () =>
+      createProviderSettingsWriter({
+        serverId,
+        providerId,
+        queryClient,
+        client,
+        unavailableMessage: t("workspace.terminal.hostDisconnected"),
+      }),
+    [client, providerId, queryClient, serverId, t],
+  );
 }

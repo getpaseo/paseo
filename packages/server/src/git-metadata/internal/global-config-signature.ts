@@ -37,16 +37,18 @@ export interface StampConfigTreesOptions {
   readonly configPaths: readonly string[];
   readonly home: string;
   readonly visited: Set<string>;
+  readonly stampedAtMs: number;
   readonly racyAnchorMs?: number;
 }
 
 export interface ReadGlobalAndSystemStampOptions {
+  readonly stampedAtMs: number;
   readonly racyAnchorMs?: number;
 }
 
 export interface GlobalConfigSigner {
   readGlobalAndSystemStamp(
-    options?: ReadGlobalAndSystemStampOptions,
+    options: ReadGlobalAndSystemStampOptions,
   ): Promise<GlobalAndSystemStampResult | null>;
   stampConfigTrees(input: StampConfigTreesOptions): Promise<StampedConfigTreeResult | null>;
   recordDiscoveredSystemConfigFiles(input: {
@@ -202,9 +204,10 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     readonly home: string;
     readonly visited: Set<string>;
     readonly depth: number;
+    readonly stampedAtMs: number;
     readonly racyAnchorMs?: number;
   }): Promise<StampedConfigTreeResult | null> => {
-    const { configPath, home, visited, depth, racyAnchorMs } = input;
+    const { configPath, home, visited, depth, stampedAtMs, racyAnchorMs } = input;
     if (depth > MAX_INCLUDE_DEPTH) {
       return null;
     }
@@ -215,7 +218,7 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     visited.add(visitKey);
 
     const stamped = await stampFile(configPath, {
-      now: options.now,
+      now: () => stampedAtMs,
       racyAnchorMs,
       includeContentText: true,
     });
@@ -253,6 +256,7 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
         home,
         visited,
         depth: depth + 1,
+        stampedAtMs,
         racyAnchorMs,
       });
       if (child === null) {
@@ -279,6 +283,7 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
         home: input.home,
         visited: input.visited,
         depth: 0,
+        stampedAtMs: input.stampedAtMs,
         racyAnchorMs: input.racyAnchorMs,
       });
       if (tree === null) {
@@ -293,9 +298,9 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
   };
 
   const readGlobalAndSystemStamp = async (
-    stampOptions?: ReadGlobalAndSystemStampOptions,
+    stampOptions: ReadGlobalAndSystemStampOptions,
   ): Promise<GlobalAndSystemStampResult | null> => {
-    const racyAnchorMs = stampOptions?.racyAnchorMs;
+    const { stampedAtMs, racyAnchorMs } = stampOptions;
     const env = options.getEnv();
     if (hasUnsignableGitConfigEnv(env)) {
       return null;
@@ -324,6 +329,7 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
       configPaths: allPaths,
       home,
       visited: visitedKeys,
+      stampedAtMs,
       racyAnchorMs,
     });
     if (tree === null) {

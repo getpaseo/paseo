@@ -1,6 +1,8 @@
 // Repo-specific oxlint rules. Each rule is its own name, so its burn-down list in .oxlintrc.json
 // is one override that cannot interact with the `no-restricted-imports` burn-downs.
 
+import path from "node:path";
+
 const PRESS_PRIMITIVE_SOURCES = new Set(["react-native", "react-native-gesture-handler"]);
 const PRESS_PRIMITIVE_NAMES = new Set([
   "Pressable",
@@ -842,6 +844,112 @@ const noRawSettingsRow = {
   },
 };
 
+// The rich text module hides its editor engine. Engine packages load only inside
+// `rich-text/engine/`, and code outside `rich-text/` imports the module's single entry point.
+const APP_SOURCE_MARKER = "/packages/app/src/";
+const RICH_TEXT_DIR = "rich-text";
+const RICH_TEXT_ENGINE_DIR = "rich-text/engine";
+const ENGINE_PACKAGE_RE = /^(?:@tiptap\/|prosemirror-)/;
+
+export const RICH_TEXT_ENGINE_PACKAGE_MESSAGE =
+  "Editor engine packages load only inside packages/app/src/rich-text/engine/. Use the editor " +
+  'through "@/rich-text".';
+export const RICH_TEXT_ENGINE_IMPORT_MESSAGE =
+  'rich-text/engine/ is internal to the rich text module. Import from "@/rich-text".';
+export const RICH_TEXT_ENTRY_MESSAGE =
+  'Import the rich text module from its entry point, "@/rich-text", not its internal files.';
+
+function isWithin(appPath, dir) {
+  return appPath === dir || appPath.startsWith(`${dir}/`);
+}
+
+/** The file's path relative to packages/app/src, or null outside it. */
+function appSourcePath(filename) {
+  const normalized = filename.replaceAll("\\", "/");
+  const index = normalized.lastIndexOf(APP_SOURCE_MARKER);
+  return index === -1 ? null : normalized.slice(index + APP_SOURCE_MARKER.length);
+}
+
+/** The module a specifier names, relative to packages/app/src, or null for other modules. */
+function resolveAppModule(specifier, importerAppPath) {
+  if (specifier.startsWith("@/")) {
+    return path.posix.normalize(specifier.slice(2));
+  }
+  if (
+    importerAppPath !== null &&
+    (specifier === "." ||
+      specifier.startsWith("./") ||
+      specifier === ".." ||
+      specifier.startsWith("../"))
+  ) {
+    return path.posix.join(path.posix.dirname(importerAppPath), specifier);
+  }
+  return null;
+}
+
+function staticSpecifier(node) {
+  if (!node) return null;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked;
+  }
+  return null;
+}
+
+const richTextBoundary = {
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    const isInsideRichText = importerAppPath !== null && isWithin(importerAppPath, RICH_TEXT_DIR);
+    const isInsideEngine =
+      importerAppPath !== null && isWithin(importerAppPath, RICH_TEXT_ENGINE_DIR);
+
+    function check(sourceNode) {
+      const specifier = staticSpecifier(sourceNode);
+      if (specifier === null) return;
+      if (ENGINE_PACKAGE_RE.test(specifier)) {
+        if (!isInsideEngine) {
+          context.report({ node: sourceNode, message: RICH_TEXT_ENGINE_PACKAGE_MESSAGE });
+        }
+        return;
+      }
+      if (isInsideRichText) return;
+      const target = resolveAppModule(specifier, importerAppPath);
+      if (target === null) return;
+      if (isWithin(target, RICH_TEXT_ENGINE_DIR)) {
+        context.report({ node: sourceNode, message: RICH_TEXT_ENGINE_IMPORT_MESSAGE });
+      } else if (target.startsWith(`${RICH_TEXT_DIR}/`)) {
+        context.report({ node: sourceNode, message: RICH_TEXT_ENTRY_MESSAGE });
+      }
+    }
+
+    return {
+      ImportDeclaration(node) {
+        check(node.source);
+      },
+      ExportNamedDeclaration(node) {
+        check(node.source);
+      },
+      ExportAllDeclaration(node) {
+        check(node.source);
+      },
+      ImportExpression(node) {
+        check(node.source);
+      },
+      TSImportType(node) {
+        check(node.source);
+      },
+      TSExternalModuleReference(node) {
+        check(node.expression);
+      },
+      CallExpression(node) {
+        if (node.callee.type === "Identifier" && node.callee.name === "require") {
+          check(node.arguments[0]);
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
@@ -852,5 +960,6 @@ export default {
     "no-raw-text-input": noRawTextInput,
     "no-sync-io": noSyncIo,
     "require-poll-timeout": requirePollTimeout,
+    "rich-text-boundary": richTextBoundary,
   },
 };
