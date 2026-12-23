@@ -21,6 +21,7 @@ const STOP_WORK_TIMEOUT_MS = 5_000;
 class JsonlRpcRequestTimeout extends Error {}
 
 const STDERR_BUFFER_LIMIT = 8192;
+const STDIN_ERROR_EXIT_GRACE_MS = 100;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 
@@ -97,6 +98,7 @@ export class JsonlRpcProcess {
   private nextRequestId = 1;
   private readonly closeController = new AbortController();
   private streamFailure: ProviderStreamLimitError | null = null;
+  private stdinGrace: { error: Error; timer: NodeJS.Timeout; finish: () => void } | null = null;
   private exited = false;
   private stopTimedOut = false;
   private closing: Promise<void> | null = null;
@@ -148,7 +150,8 @@ export class JsonlRpcProcess {
       for (const subscriber of this.exitSubscribers) {
         subscriber(exit);
       }
-      this.failAll(error);
+      const silentExit = !this.streamFailure && !this.stderrBuffer.trim();
+      this.failAll(silentExit && this.stdinGrace ? this.stdinGrace.error : error);
     });
   }
 
@@ -190,6 +193,7 @@ export class JsonlRpcProcess {
     const startedAt = Date.now();
     const promise = new Promise<unknown>((resolve, reject) => {
       const timer = createRequestTimeout(requestTimeoutMs, () => {
+        if (this.closed.aborted) return;
         this.pending.delete(id);
         reject(
           new JsonlRpcRequestTimeout(
@@ -283,6 +287,7 @@ export class JsonlRpcProcess {
   }
 
   async close(error = new Error(`${this.diagnosticName} process is closed`)): Promise<void> {
+    if (this.stdinGrace) this.failAll(error);
     if (this.closing) return this.closing;
     if (this.closed.aborted) return;
     this.failAll(error);
@@ -336,6 +341,7 @@ export class JsonlRpcProcess {
         ? this.pending.get(message.id)
         : undefined;
     if (pending) {
+      if (this.closed.aborted) return;
       this.settleRequest(pending, message as unknown as JsonlRpcResponse & { id: string });
       return;
     }
@@ -365,18 +371,29 @@ export class JsonlRpcProcess {
     pending.resolve(response.data);
   }
 
-  private handleStdinError(error: unknown): void {
+  private handleStdinError(cause: unknown): void {
     if (this.closed.aborted) {
       return;
     }
-    const err = error instanceof Error ? error : new Error(String(error));
+    const err = cause instanceof Error ? cause : new Error(String(cause));
     this.options.logger.warn({ err }, `${this.diagnosticName} stdin write failed`);
-    void this.close(err);
+    // The launcher can report a broken pipe just before the child's exit diagnostic.
+    const timer = setTimeout(() => this.failAll(err), STDIN_ERROR_EXIT_GRACE_MS);
+    const grace = new Promise<void>((finish) => {
+      this.stdinGrace = { error: err, timer, finish };
+    });
+    this.closing ??= grace.then(() => {
+      if (this.exited) return;
+      return this.terminate();
+    });
+    this.closeController.abort(err);
   }
 
   private failAll(error: Error): void {
-    if (this.closed.aborted) {
-      return;
+    if (this.stdinGrace) {
+      clearTimeout(this.stdinGrace.timer);
+      this.stdinGrace.finish();
+      this.stdinGrace = null;
     }
     this.closeController.abort(error);
     for (const pending of this.pending.values()) {
