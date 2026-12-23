@@ -116,7 +116,12 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
+  return (
+    getAssistantReply(item) !== null ||
+    isTurnTrigger(item) ||
+    item.kind === "compaction" ||
+    item.kind === "provider_switch"
+  );
 }
 
 function canHostSummary(item: StreamItem): boolean {
@@ -159,7 +164,7 @@ function collectCallIds(
 
 /**
  * Folds each answered turn behind a summary row under its user message: everything the agent
- * did before its last message collapses into that row, and the last message stays in the chat.
+ * did before its last message collapses into that row, while every assistant reply stays in the chat.
  * A turn folds only once it is complete, its user message is loaded, and it sent messages or
  * called tools before its reply. Reasoning is revealed only when the turn opens. The running
  * turn is not folded; it reports the calls inside it so the view can leave it as it ran when
@@ -192,7 +197,7 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     }
     const folded = tail.slice(runStart, replyIndex);
     const tools = summarizeTurn(folded, input.getGroupedCalls);
-    if (!hasWork(tools) && !folded.some((item) => getAssistantReply(item))) {
+    if (!hasWork(tools)) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }

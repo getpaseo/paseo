@@ -4,6 +4,9 @@ Expanding or collapsing something in the chat timeline (a turn's summary line, a
 a tool call's inline details, a todo card, a long user message's show more, a plan card) keeps the
 tapped trigger at the same screen y in the first painted frame. No animation.
 
+Turn summaries fold tools and reasoning, not assistant replies. An automatic follow-up can
+arrive without a visible user prompt; its reply must not hide the answer it follows.
+
 ## The contract
 
 A disclosure component knows nothing about the list. It wraps its state change:

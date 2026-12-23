@@ -64,6 +64,26 @@ function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {})
 const ids = (items: StreamItem[]) => items.map((item) => item.id);
 
 describe("collapseTurns", () => {
+  it.each([false, true])(
+    "keeps the original answer visible after a verification follow-up (tools: %s)",
+    (withTools) => {
+      const items = [
+        user("prompt"),
+        reply("original-answer"),
+        ...(withTools ? [shell("verification")] : []),
+        reply("verification-answer"),
+      ];
+      const result = collapse(items);
+      expect(ids(result.tail)).toEqual(
+        withTools
+          ? ["prompt", "turn-summary:prompt", "original-answer", "verification-answer"]
+          : ["prompt", "original-answer", "verification-answer"],
+      );
+      expect(result.hostIdByFoldedMessageId.has("original-answer")).toBe(false);
+      expect(result.hostIdByHiddenRowId.has("original-answer")).toBe(false);
+    },
+  );
+
   it("keeps every card of the final reply outside the folded turn", () => {
     const items = [
       user("prompt"),
@@ -76,10 +96,11 @@ describe("collapseTurns", () => {
     expect(ids(result.tail)).toEqual([
       "prompt",
       "turn-summary:prompt",
+      "acknowledgment",
       "math/final/left",
       "math/final/right",
     ]);
-    expect(result.hostIdByFoldedMessageId.get("acknowledgment")).toBe("prompt");
+    expect(result.hostIdByFoldedMessageId.has("acknowledgment")).toBe(false);
     expect(result.hostIdByFoldedMessageId.has("final")).toBe(false);
     const expanded = collapse(items, { expandedHostIds: new Set(["prompt"]) });
     expect(ids(expanded.tail)).toEqual([
@@ -90,13 +111,13 @@ describe("collapseTurns", () => {
       "math/final/left",
       "math/final/right",
     ]);
-    expect([...expanded.nestedItemIds]).toEqual(["acknowledgment", "call"]);
+    expect([...expanded.nestedItemIds]).toEqual(["call"]);
   });
 
-  it("folds intermediate plugin replies even without tool calls", () => {
+  it("keeps every plugin reply visible when there are no tool calls to fold", () => {
     const result = collapse([user("prompt"), pluginReply("intermediate"), pluginReply("final")]);
-    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "math/final/0"]);
-    expect(result.hostIdByFoldedMessageId.get("intermediate")).toBe("prompt");
+    expect(ids(result.tail)).toEqual(["prompt", "math/intermediate/0", "math/final/0"]);
+    expect(result.hostIdByFoldedMessageId.has("intermediate")).toBe(false);
   });
 
   it.each([undefined, thought("card"), shell("card")])(
@@ -202,7 +223,7 @@ describe("collapseTurns", () => {
       reply("final"),
     ]);
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "final"]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "early", "final"]);
     expect(result.tail[1]).toEqual({
       kind: "turn_summary",
       id: "turn-summary:u1",
@@ -212,7 +233,7 @@ describe("collapseTurns", () => {
       tools: expect.objectContaining({ commandCount: 2 }),
     });
     expect(result.summaryRowsByHostId.get("u1")).toBe(result.tail[1]);
-    expect(result.hostIdByFoldedMessageId.get("early")).toBe("u1");
+    expect(result.hostIdByFoldedMessageId.has("early")).toBe(false);
   });
 
   it("shows an expanded turn's work as nested rows between the prompt and the reply", () => {
