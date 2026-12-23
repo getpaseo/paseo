@@ -1706,6 +1706,24 @@ it.each([
     stopReason: "cancelled",
     expected: { state: "canceled" },
   },
+  {
+    scenario: "a standalone framed status error wrapped in newlines",
+    chunks: ["\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+    stopReason: "end_turn",
+    expected: {
+      state: "failed",
+      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
+    },
+  },
+  {
+    scenario: "a trailing framed status error appended after assistant prose",
+    chunks: ["Checking files.", "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+    stopReason: "end_turn",
+    expected: {
+      state: "failed",
+      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
+    },
+  },
 ])("settles a prompt with $scenario", async ({ chunks, stopReason, expected }) => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
