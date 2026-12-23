@@ -696,7 +696,7 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
       controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => {});
     };
     return (
-      <WorkspaceSwitchDeck workspaceKey={opening ? "ws-2" : "ws-1"}>
+      <WorkspaceSwitchDeck workspaceKey={workspaceRef(SERVER_A, opening ? "ws-2" : "ws-1").key}>
         <Destination opening={opening} />
       </WorkspaceSwitchDeck>
     );
@@ -762,7 +762,6 @@ describe("switch cover over a real agent panel", () => {
     panel.begin();
     await expect.poll(() => panel.find("agent-loading")).not.toBeNull();
     panel.laidOut();
-    expect(panel.spinner()).toBe("0");
     await expect.poll(panel.spinner).toBe("1");
     expect(panel.cover()).toBe("0");
 

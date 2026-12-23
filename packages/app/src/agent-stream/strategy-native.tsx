@@ -46,7 +46,8 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
+import { getInitialStreamPlacement } from "./initial-placement";
+import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { createInitialRowEstimates } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
@@ -528,7 +529,7 @@ function NativeStreamViewport(
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  const usesInitialEndPin = getInitialEndPinMode() !== "none";
+  const usesInitialEndPin = getInitialStreamPlacement().canPaintCachedRows;
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
     if (isListPlaced) {

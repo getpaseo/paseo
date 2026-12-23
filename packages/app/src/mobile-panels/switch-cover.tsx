@@ -44,7 +44,7 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
 import { selectVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
 import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
-import type { WorkspaceRef } from "@/workspace/ref";
+import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { SettledPanelContext } from "./settled-panel";
 import { subscribeMobilePanelSelection } from "./selection";
 import {
@@ -89,10 +89,26 @@ function prepareHistory(destination: ActiveWorkspaceSelection) {
   return () => sync?.replaceVisibleAgentIds(owner, []);
 }
 
-// Zero cancels a press that may never commit. A successful switch never writes an off value.
-function applyEpoch(epoch: SharedValue<number>, spinnerOpacity: SharedValue<number>, id: number) {
+interface SwitchEpoch {
+  id: number;
+  // A → B → A can commit without replacing A's mask. Never cover that destination.
+  destinationKey: string | null;
+}
+
+function coversWorkspace(epoch: SwitchEpoch, mountedEpoch: number, workspaceKey: string) {
   "worklet";
-  epoch.value = id;
+  return epoch.id > mountedEpoch && epoch.destinationKey !== workspaceKey;
+}
+
+// Zero cancels a press that may never commit. A successful switch never writes an off value.
+function applyEpoch(
+  epoch: SharedValue<SwitchEpoch>,
+  spinnerOpacity: SharedValue<number>,
+  next: SwitchEpoch,
+) {
+  "worklet";
+  epoch.value = next;
+  const { id } = next;
   spinnerOpacity.value = id === 0 ? 1 : 0;
   if (id !== 0) {
     spinnerOpacity.value = withDelay(
@@ -105,12 +121,12 @@ function applyEpoch(epoch: SharedValue<number>, spinnerOpacity: SharedValue<numb
 
 interface SwitchControllerRuntime {
   controller: WorkspaceSwitchController;
-  epoch: SharedValue<number>;
+  epoch: SharedValue<SwitchEpoch>;
   spinnerOpacity: SharedValue<number>;
 }
 
 function createRuntime(
-  epoch: SharedValue<number>,
+  epoch: SharedValue<SwitchEpoch>,
   spinnerOpacity: SharedValue<number>,
   overrides?: {
     prepare?: (destination: ActiveWorkspaceSelection) => () => void;
@@ -118,12 +134,18 @@ function createRuntime(
   },
 ): SwitchControllerRuntime {
   const controller = createWorkspaceSwitch({
-    setEpoch(id) {
+    setEpoch(id, destination) {
+      const next = {
+        id,
+        destinationKey: destination
+          ? workspaceRef(destination.serverId, destination.workspaceId).key
+          : null,
+      };
       if (isWeb) {
-        applyEpoch(epoch, spinnerOpacity, id);
+        applyEpoch(epoch, spinnerOpacity, next);
         return;
       }
-      runOnUISync(applyEpoch, epoch, spinnerOpacity, id);
+      runOnUISync(applyEpoch, epoch, spinnerOpacity, next);
     },
     prepare: overrides?.prepare ?? prepareHistory,
     navigate:
@@ -155,7 +177,7 @@ export function WorkspaceSwitchProvider({
   /** Set false in isolated harnesses that mount outside a NavigationContainer. */
   bindNavigation?: boolean;
 }) {
-  const epoch = useSharedValue(0);
+  const epoch = useSharedValue<SwitchEpoch>({ id: 0, destinationKey: null });
   const spinnerOpacity = useSharedValue(1);
   const [runtime] = useState(() => createRuntime(epoch, spinnerOpacity, overrides));
   const { controller } = runtime;
@@ -467,32 +489,44 @@ function SwitchDeck({
   // in the transaction that installs the destination, even if JS is blocked afterwards.
   // Read inside the initializer. React Compiler caches an eager controller.getEpoch() across keys.
   const mountedEpoch = useKeyedObject(workspaceKey, controller.getEpoch);
-  const deckProps = useAnimatedProps(
-    () => ({
-      accessibilityElementsHidden: epoch.value > mountedEpoch,
-      importantForAccessibility:
-        epoch.value > mountedEpoch ? ("no-hide-descendants" as const) : ("auto" as const),
-    }),
-    [epoch, mountedEpoch],
-  );
+  const deckProps = useAnimatedProps(() => {
+    const covered = coversWorkspace(epoch.value, mountedEpoch, workspaceKey);
+    return {
+      accessibilityElementsHidden: covered,
+      importantForAccessibility: covered ? ("no-hide-descendants" as const) : ("auto" as const),
+    };
+  }, [epoch, mountedEpoch, workspaceKey]);
   return (
     <View style={rnStyles.deck} collapsable={false}>
       <Animated.View style={rnStyles.deck} animatedProps={deckProps} collapsable={false}>
         {children}
       </Animated.View>
-      <SwitchMask key={workspaceKey} epoch={epoch} mountedEpoch={mountedEpoch} />
+      <SwitchMask
+        key={workspaceKey}
+        workspaceKey={workspaceKey}
+        epoch={epoch}
+        mountedEpoch={mountedEpoch}
+      />
     </View>
   );
 }
 
-function SwitchMask({ epoch, mountedEpoch }: { epoch: SharedValue<number>; mountedEpoch: number }) {
-  const maskStyle = useAnimatedStyle(
-    () => ({
-      opacity: epoch.value > mountedEpoch ? 1 : 0,
-      pointerEvents: epoch.value > mountedEpoch ? ("auto" as const) : ("none" as const),
-    }),
-    [epoch, mountedEpoch],
-  );
+function SwitchMask({
+  workspaceKey,
+  epoch,
+  mountedEpoch,
+}: {
+  workspaceKey: string;
+  epoch: SharedValue<SwitchEpoch>;
+  mountedEpoch: number;
+}) {
+  const maskStyle = useAnimatedStyle(() => {
+    const covered = coversWorkspace(epoch.value, mountedEpoch, workspaceKey);
+    return {
+      opacity: covered ? 1 : 0,
+      pointerEvents: covered ? ("auto" as const) : ("none" as const),
+    };
+  }, [epoch, mountedEpoch, workspaceKey]);
   // Unistyles and Reanimated must not mutate the same Fabric node on theme change.
   return (
     <Animated.View

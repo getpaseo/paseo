@@ -3,8 +3,7 @@ import { resolveHistoryPresentation } from "./history-presentation";
 
 function resolve(overrides: Partial<Parameters<typeof resolveHistoryPresentation>[0]> = {}) {
   return resolveHistoryPresentation({
-    isNative: true,
-    initialEndPin: "none",
+    placement: { canPaintCachedRows: false, waitsForPlacement: true },
     isInitialHistoryLoading: false,
     hasDraft: false,
     showHistorySyncError: false,
@@ -19,8 +18,7 @@ describe("resolveHistoryPresentation", () => {
   describe("with synchronous Frame 1 native end-pinning (GPUI)", () => {
     it("renders cached history visible on Commit 1 without initial-fill overlay or LegendList hide", () => {
       const presentation = resolve({
-        isNative: true,
-        initialEndPin: "synchronous",
+        placement: { canPaintCachedRows: true, waitsForPlacement: false },
         isInitialHistoryLoading: false,
         isRevealed: false,
       });
@@ -34,8 +32,7 @@ describe("resolveHistoryPresentation", () => {
 
     it("keeps the loading overlay active when an uncached workspace is fetching initial history", () => {
       const presentation = resolve({
-        isNative: true,
-        initialEndPin: "synchronous",
+        placement: { canPaintCachedRows: true, waitsForPlacement: false },
         isInitialHistoryLoading: true,
         isRevealed: false,
       });
@@ -49,8 +46,7 @@ describe("resolveHistoryPresentation", () => {
 
     it("keeps history covered while the history sync overlay is covering the pane", () => {
       const presentation = resolve({
-        isNative: true,
-        initialEndPin: "synchronous",
+        placement: { canPaintCachedRows: true, waitsForPlacement: false },
         isInitialHistoryLoading: false,
         showHistorySyncOverlay: true,
         isRevealed: false,
@@ -63,8 +59,6 @@ describe("resolveHistoryPresentation", () => {
   describe("on native", () => {
     it("waits for placement and shows initial-fill overlay on Commit 1 on iOS", () => {
       const presentation = resolve({
-        isNative: true,
-        initialEndPin: "none",
         isInitialHistoryLoading: false,
         isRevealed: false,
       });
@@ -78,8 +72,6 @@ describe("resolveHistoryPresentation", () => {
 
     it("reveals once the list reports placement", () => {
       const presentation = resolve({
-        isNative: true,
-        initialEndPin: "none",
         isInitialHistoryLoading: false,
         isRevealed: true,
       });
@@ -92,14 +84,18 @@ describe("resolveHistoryPresentation", () => {
     });
 
     it("draws cached Android history immediately while placement still gates deferred work", () => {
-      expect(resolve({ initialEndPin: "native" })).toEqual({
-        isAwaitingPlacement: true,
-        isHistoryShown: true,
-        showInitialHistoryOverlay: false,
-      });
+      expect(resolve({ placement: { canPaintCachedRows: true, waitsForPlacement: true } })).toEqual(
+        {
+          isAwaitingPlacement: true,
+          isHistoryShown: true,
+          showInitialHistoryOverlay: false,
+        },
+      );
       expect(
-        resolve({ initialEndPin: "native", isInitialHistoryLoading: true })
-          .showInitialHistoryOverlay,
+        resolve({
+          placement: { canPaintCachedRows: true, waitsForPlacement: true },
+          isInitialHistoryLoading: true,
+        }).showInitialHistoryOverlay,
       ).toBe(true);
     });
 
@@ -115,8 +111,7 @@ describe("resolveHistoryPresentation", () => {
     it("shows the initial overlay only while initial history is loading", () => {
       expect(
         resolve({
-          isNative: false,
-          initialEndPin: "none",
+          placement: { canPaintCachedRows: false, waitsForPlacement: false },
           isInitialHistoryLoading: false,
         }),
       ).toEqual({
@@ -127,8 +122,7 @@ describe("resolveHistoryPresentation", () => {
 
       expect(
         resolve({
-          isNative: false,
-          initialEndPin: "none",
+          placement: { canPaintCachedRows: false, waitsForPlacement: false },
           isInitialHistoryLoading: true,
         }),
       ).toEqual({

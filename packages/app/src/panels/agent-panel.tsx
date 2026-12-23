@@ -32,7 +32,7 @@ import { useAgentStreamTail } from "@/agent-stream/use-agent-stream-tail";
 import { useMountedAgentTimeline } from "@/timeline/use-mounted-agent-timeline";
 import {
   AgentStreamView,
-  getInitialEndPinMode,
+  getInitialStreamPlacement,
   type AgentStreamViewHandle,
 } from "@/agent-stream/view";
 import { CHAT_COLUMN_RAIL_DATASET, ChatColumnRailSurface } from "@/chat-rail";
@@ -1583,8 +1583,7 @@ function useHistoryPresentation({
   );
   const awaitsHostHistory = !hasCachedHistory && isHistorySourceHost;
   const presentationInput = {
-    isNative,
-    initialEndPin: getInitialEndPinMode(),
+    placement: getInitialStreamPlacement(),
     isInitialHistoryLoading,
     hasDraft: draft !== null,
     showHistorySyncError,

@@ -1,8 +1,7 @@
-import type { InitialEndPinMode } from "@/agent-stream/view";
+import type { InitialStreamPlacement } from "@/agent-stream/view";
 
 export interface HistoryPresentationInput {
-  isNative: boolean;
-  initialEndPin: InitialEndPinMode;
+  placement: InitialStreamPlacement;
   isInitialHistoryLoading: boolean;
   hasDraft: boolean;
   showHistorySyncError: boolean;
@@ -26,18 +25,15 @@ export interface HistoryPresentationState {
 export function resolveHistoryPresentation(
   input: HistoryPresentationInput,
 ): HistoryPresentationState {
-  // Android pins in layout, but placement still gates deferred work. iOS must also
-  // hide the rows until the JS scroll has settled. GPUI places synchronously.
   const waitsForPlacement =
-    input.isNative &&
-    input.initialEndPin !== "synchronous" &&
+    input.placement.waitsForPlacement &&
     !input.hasDraft &&
     !input.showHistorySyncError &&
     !input.isHistoryUnavailable;
   const isAwaitingPlacement =
     (waitsForPlacement || input.isInitialHistoryLoading) && !input.isRevealed;
   const showInitialHistoryOverlay =
-    isAwaitingPlacement && (input.initialEndPin === "none" || input.isInitialHistoryLoading);
+    isAwaitingPlacement && (!input.placement.canPaintCachedRows || input.isInitialHistoryLoading);
   const isHistoryShown =
     !input.isHistoryUnavailable && !showInitialHistoryOverlay && !input.showHistorySyncOverlay;
 

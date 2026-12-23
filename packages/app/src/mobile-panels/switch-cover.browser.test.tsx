@@ -1,3 +1,4 @@
+import { workspaceRef } from "@/workspace/ref";
 import {
   CommonActions,
   createNavigationContainerRef,
@@ -123,7 +124,7 @@ function WorkspaceScreen({
   }, [destination, workspaceId]);
 
   return (
-    <WorkspaceSwitchDeck workspaceKey={workspaceId}>
+    <WorkspaceSwitchDeck workspaceKey={workspaceRef(serverId, workspaceId).key}>
       <View testID={`workspace-screen-${workspaceId}`}>
         <Text>{`${serverId}:${workspaceId}`}</Text>
         <WorkspaceLoadingState />
@@ -408,6 +409,22 @@ describe("t=0 compact mobile workspace switch cover", () => {
     await expect.poll(() => opacityOf(outgoing)).toBe("0");
     expect(h.maskHost()).toBe(outgoing);
     expect(h.getController().isActive()).toBe(false);
+  });
+
+  it("uncovers A when two presses return to it before B commits", async () => {
+    const h = await mountSwitchNavigationHarness();
+    freezeAnimationClock();
+    const outgoing = h.maskHost();
+    act(() => {
+      h.openWorkspace("ws-2");
+      h.openWorkspace("ws-1");
+    });
+    expect(h.openedDestinations.map((d) => d.workspaceId)).toEqual(["ws-2", "ws-1"]);
+    expect(getFocusedWorkspaceSelection()?.workspaceId).toBe("ws-1");
+    await advanceFrames(FRAME_MS * 2);
+    expect(h.maskHost()).toBe(outgoing);
+    expect(opacityOf(h.maskHost())).toBe("0");
+    expect(h.releasedLeases).toEqual([SERVER_ID + ":ws-2"]);
   });
 
   it("reveals C even when two presses share a commit and B never lays out", async () => {

@@ -74,7 +74,7 @@ interface ActiveSwitch {
 }
 
 export function createWorkspaceSwitch(deps: {
-  setEpoch(epoch: number): void;
+  setEpoch(epoch: number, destination: ActiveWorkspaceSelection | null): void;
   prepare(destination: ActiveWorkspaceSelection): () => void;
   navigate(destination: ActiveWorkspaceSelection): void;
   afterPaint: AfterPaintScheduler;
@@ -121,7 +121,7 @@ export function createWorkspaceSwitch(deps: {
   /** Drop the switch with no destination frame to wait for: uncover and go idle now. */
   function abandon(failedBeforeOpening = false): void {
     const ended = endAttempt();
-    if (ended || failedBeforeOpening) deps.setEpoch(0);
+    if (ended || failedBeforeOpening) deps.setEpoch(0, null);
     if (ended) emit();
     setActivity(false);
   }
@@ -216,7 +216,7 @@ export function createWorkspaceSwitch(deps: {
     begin(next: ActiveWorkspaceSelection, close: () => void): number {
       if (endAttempt()) emit();
       const id = ++nextId;
-      deps.setEpoch(id);
+      deps.setEpoch(id, next);
       try {
         // Close first so mobilePanel records closingWorkspaceSidebar: true before navigate()
         // runs showMobileAgent() (which becomes a no-op preserving the close flag and revision).

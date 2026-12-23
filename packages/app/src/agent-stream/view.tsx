@@ -248,7 +248,7 @@ export interface AgentStreamViewHandle {
   prepareForViewportChange(): void;
 }
 
-export { getInitialEndPinMode, type InitialEndPinMode } from "./native-end-pin";
+export { getInitialStreamPlacement, type InitialStreamPlacement } from "./initial-placement";
 
 export interface AgentStreamViewProps {
   agentId: string;
