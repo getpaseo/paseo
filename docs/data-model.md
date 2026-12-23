@@ -51,7 +51,9 @@ $PASEO_HOME/
 ├── config.json                          # Daemon configuration
 ├── server-id                            # Stable daemon identifier (plain text, "srv_<base64url>")
 ├── daemon-keypair.json                  # E2EE keypair for relay (mode 0600)
-├── client-keypair.json                  # Device key the CLI and SDK present to a remote daemon
+├── client-keypair.json.hosts/
+│   └── {sha256(serverId)}.json          # Device key the CLI and SDK present to one remote daemon (mode 0600)
+├── client-keypair.json                  # The one shared device key of older builds; read, never written
 ├── accounts/
 │   └── avatars/{sha256(accountId)}.bin  # Uploaded account avatar images
 ├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
@@ -183,6 +185,10 @@ replaced in the same transaction as its record.
 Only unarchived records are cached in memory, because a long-lived host has many archived agents for
 every unarchived one. A query that includes archived records reads them from SQLite, so it must use
 an index. Do not load the whole table to find a few agents.
+
+Agent history reads agents in order from columns alone and reads a record only when it reaches the
+page, so filter and search it on columns. History ordered by title or status, and `fetch_agents` or
+MCP `list_agents` with archived agents included, still read every record.
 
 ### Import from JSON
 

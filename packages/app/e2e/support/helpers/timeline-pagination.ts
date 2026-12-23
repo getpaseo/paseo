@@ -1,5 +1,5 @@
 import { expect, type Locator, type TestInfo, type Page } from "@playwright/test";
-import { buildAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
+import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { readReplicaCache } from "./replica-cache-storage";
 import {
   delayAgentBootstrapTailResponse,
@@ -319,18 +319,6 @@ export async function expectTimelineAtMaximumScrollWithPromptVisible(
       return isAtMaximumScroll && isPromptFullyVisible;
     })
     .toBe(true);
-}
-
-export async function openAgentTimeline(
-  page: Page,
-  agent: MockAgentWorkspace,
-  serverId?: string,
-): Promise<void> {
-  await page.goto(buildAgentRoute(agent.workspaceId, agent.agentId, serverId));
-  await page.waitForURL(
-    (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
-    { timeout: 60_000 },
-  );
 }
 
 export async function expectTimelinePromptVisible(page: Page, prompt: string): Promise<void> {

@@ -42,7 +42,8 @@ export async function createInstanceFixture(baseProvider: string) {
     home,
     /** Stands for the user's own CLI home. */
     userHome: path.join(home, "user-home"),
-    instanceDir: storage.directoryPath(id),
+    managedPath: storage.directoryPath(id),
+    prepareHome: () => storage.forInstance(id, baseProvider).ensureDirectory(),
     port(override: ProviderInstanceOverride, hooks: ProviderInstanceHooks) {
       return createInProcessInstancePort({ id, baseProvider, override, storage, hooks });
     },

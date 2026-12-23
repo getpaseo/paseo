@@ -838,19 +838,23 @@ export default function contribute(server) {
               OMP_AUTH_BROKER_TOKEN: "global-secret-token",
             },
           }),
-          providerEnvironments: async () => [
-            {
-              provider: "omp",
-              label: "OMP (Broker)",
-              env: {
-                OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
-                OMP_AUTH_BROKER_TOKEN: "secret-broker-token",
-                OMP_PROFILE: "broker",
+          usageProviders: async () => ({
+            environments: [
+              {
+                id: "omp-broker",
+                provider: "omp",
+                label: "OMP (Broker)",
+                env: {
+                  OMP_AUTH_BROKER_URL: "http://127.0.0.1:4321",
+                  OMP_AUTH_BROKER_TOKEN: "secret-broker-token",
+                  OMP_PROFILE: "broker",
+                },
+                configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN", "OMP_PROFILE"],
+                launch: { command: "/opt/omp/bin/omp", args: [] },
               },
-              configuredEnvKeys: ["OMP_AUTH_BROKER_URL", "OMP_AUTH_BROKER_TOKEN", "OMP_PROFILE"],
-              launch: { command: "/opt/omp/bin/omp", args: [] },
-            },
-          ],
+            ],
+            hostProviders: [],
+          }),
         },
       },
     );
@@ -871,7 +875,12 @@ export default function contribute(server) {
     });
     expect(seenScopes).toContainEqual({
       sourceId: "custom-omp",
-      scope: { kind: "session", provider: "omp", env: { OMP_PROFILE: "broker" } },
+      scope: {
+        kind: "session",
+        provider: "omp",
+        env: { OMP_PROFILE: "broker" },
+        instance: { id: "omp-broker", label: "OMP (Broker)" },
+      },
     });
     await service.stopAllPlugins();
   });
@@ -942,7 +951,7 @@ export default function contribute(server) {
             if (provider === "acme") return pluginLaunch;
             return undefined;
           },
-          providerEnvironments: async () => [],
+          usageProviders: async () => ({ environments: [], hostProviders: [] }),
         },
       },
     );

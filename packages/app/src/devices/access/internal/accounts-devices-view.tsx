@@ -235,7 +235,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
       <SharedAccessSection
         serverId={serverId}
         accounts={model.sharedAccounts}
-        invitations={model.pendingInvitations}
+        invitations={model.sharedInvitations}
         nowMs={nowMs}
         actions={actions}
         onAddDeviceForAccount={setInviteFor}

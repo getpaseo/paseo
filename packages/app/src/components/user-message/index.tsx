@@ -12,29 +12,40 @@ import { useSessionStore } from "@/stores/session-store";
 import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
+import { LRUCache } from "@/utils/lru-cache";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { useUserMessageExpanded } from "./expansion-context";
-import { USER_MESSAGE_PREVIEW_HEIGHT } from "./preview-height";
+import { USER_MESSAGE_COLLAPSED_HEIGHT, USER_MESSAGE_PREVIEW_HEIGHT } from "./preview-height";
 
 // Show more and show less sit under the text they open and close.
 const TRIGGER_BELOW_CONTENT = { triggerEdge: "bottom" } as const;
 // Native View still clips with "scroll", but Yoga measures its children without
 // the height cap. "hidden" caps the measured body too, hiding the expand control.
 const previewStyle: ViewStyle = {
-  maxHeight: USER_MESSAGE_PREVIEW_HEIGHT,
+  maxHeight: USER_MESSAGE_COLLAPSED_HEIGHT,
   overflow: isNative ? "scroll" : "hidden",
 };
+
+// Mount the control with the prompt on revisits. A changed width or edited
+// message can invalidate the hint, so layout still checks it before paint.
+const previewOverflow = new LRUCache<string, boolean>(128);
 
 /** Caps a long message at the preview height, with a control to read the rest. */
 export function MessagePreview({ itemId, children }: { itemId: string; children: ReactNode }) {
   const { t } = useTranslation();
   const { expanded, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
   const bodyRef = useRef<View>(null);
-  const [overflowing, setOverflowing] = useState(false);
+  const [overflowing, setOverflowing] = useState(() => previewOverflow.peek(itemId) ?? false);
   // A hidden panel lays out at zero height, which says nothing about the message.
-  const applyBodyHeight = useCallback((height: number) => {
-    if (height > 0) setOverflowing(height > USER_MESSAGE_PREVIEW_HEIGHT);
-  }, []);
+  const applyBodyHeight = useCallback(
+    (height: number) => {
+      if (height <= 0) return;
+      const next = height > USER_MESSAGE_PREVIEW_HEIGHT;
+      previewOverflow.set(itemId, next);
+      setOverflowing(next);
+    },
+    [itemId],
+  );
   // Measure in the commit that mounts the body: an update from a layout effect paints with it, so
   // the first frame already shows the fade and the control. `onLayout` only lands after paint.
   useLayoutEffect(() => {
@@ -51,27 +62,27 @@ export function MessagePreview({ itemId, children }: { itemId: string; children:
   );
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   return (
-    <>
-      <View style={!expanded && previewStyle}>
-        <View ref={bodyRef} style={styles.body} onLayout={measure}>
-          {children}
-        </View>
-        {overflowing && !expanded ? (
-          <EdgeFade edge="bottom" solidFraction={0} backdrop="surface3" style={styles.fade} />
-        ) : null}
+    <View style={!expanded && previewStyle}>
+      <View ref={bodyRef} style={styles.body} onLayout={measure}>
+        {children}
       </View>
       {overflowing ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          style={[styles.toggle, expanded && styles.expandedToggle]}
-          accessibilityState={accessibilityState}
-          onPress={toggle}
-        >
-          {t(expanded ? "turnSummary.showLess" : "turnSummary.showMore")}
-        </Button>
+        <View style={!expanded && styles.collapsedControl}>
+          {!expanded ? (
+            <EdgeFade edge="bottom" solidFraction={0} backdrop="surface3" style={styles.fade} />
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            style={[styles.toggle, expanded && styles.expandedToggle]}
+            accessibilityState={accessibilityState}
+            onPress={toggle}
+          >
+            {t(expanded ? "turnSummary.showLess" : "turnSummary.showMore")}
+          </Button>
+        </View>
       ) : null}
-    </>
+    </View>
   );
 }
 
@@ -162,5 +173,13 @@ const styles = StyleSheet.create((theme) => ({
   senderText: { flexShrink: 1 },
   toggle: { alignSelf: "flex-start", paddingHorizontal: 0, minHeight: 0, borderWidth: 0 },
   expandedToggle: { marginTop: theme.spacing[2] },
-  fade: { position: "absolute", bottom: 0, left: 0, right: 0, height: theme.spacing[12] },
+  // Let the body alone size the row. Measuring overflow only changes what paints at its foot.
+  collapsedControl: {
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: theme.colors.surface3,
+  },
+  fade: { position: "absolute", bottom: "100%", left: 0, right: 0, height: theme.spacing[12] },
 }));

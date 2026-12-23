@@ -399,7 +399,7 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: {
-        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+        work: { extends: harness.registration.id, label: "Work", instanceSettings: {} },
       },
       instanceStorage: createProviderInstanceStorage({ paseoHome }),
     });

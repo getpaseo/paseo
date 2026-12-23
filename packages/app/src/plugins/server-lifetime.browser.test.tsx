@@ -479,6 +479,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
     function PickerHost() {
       const { menuItems, picker } = usePluginAttachmentPicker({
         serverId: SERVER_ID,
+        targetKey: "composer",
         attachments: [],
         onChangeAttachments: noop,
         anchorRef,

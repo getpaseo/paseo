@@ -549,6 +549,64 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it.each([
+    ["issues a challenge", undefined],
+    ["issues no challenge", {}],
+  ])(
+    "signs nothing for a daemon acceptServerId turns down, when it %s",
+    async (_name, legacyDaemon) => {
+      vi.useFakeTimers();
+      const onInviteConsumed = vi.fn();
+      const asked: string[] = [];
+      const fake = createFakeDeviceAuthTransport({ serverId: "srv_saved", legacyDaemon });
+      const client = new DaemonClient({
+        url: "ws://127.0.0.1:6767/ws",
+        clientId: "cid_turned_down",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        invite: "inv_one_time_secret",
+        onInviteConsumed,
+        acceptServerId: (serverId) => {
+          asked.push(serverId);
+          return false;
+        },
+        transportFactory: fake.factory,
+        reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
+      });
+      clients.push(client);
+
+      await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
+      await vi.advanceTimersByTimeAsync(RETRY_DELAY_MS * 10);
+
+      expect(asked).toEqual(["srv_saved"]);
+      expect(fake.sent.some((frame) => frame.type === "hello.proof")).toBe(false);
+      expect(onInviteConsumed).not.toHaveBeenCalled();
+      expect(client.getLastServerInfoMessage()).toBeNull();
+      expect(fake.getAttempts()).toBe(1);
+      expect(fake.allTransportsClosed()).toBe(true);
+    },
+  );
+
+  it("does not ask acceptServerId again about a daemon it has signed in to", async () => {
+    let answer = true;
+    const fake = createFakeDeviceAuthTransport({});
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_accepted_once",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      acceptServerId: () => answer,
+      transportFactory: fake.factory,
+      reconnect: { enabled: true, baseDelayMs: RETRY_DELAY_MS, maxDelayMs: RETRY_DELAY_MS },
+    });
+    clients.push(client);
+    await client.connect();
+
+    answer = false;
+    fake.dropConnection();
+
+    await expect.poll(() => fake.getAttempts()).toBe(2);
+    await expect.poll(() => client.isConnected).toBe(true);
+  });
+
+  it.each([
     "auth_required",
     "invalid_credential",
     "invalid_invite",

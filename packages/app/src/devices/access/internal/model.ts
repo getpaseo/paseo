@@ -66,16 +66,25 @@ export interface DeviceView {
   canRevoke: boolean;
 }
 
-export interface AccountView {
+/** What names an account on screen. */
+export interface AccountIdentity {
   id: string;
   label: string;
   /** Names the account's image; null when it has none. */
   avatarRevision: string | null;
   role: AccountRole;
+}
+
+export interface AccountView extends AccountIdentity {
   devices: DeviceView[];
   onlineCount: number;
   canAddDevice: boolean;
   canRevokeAccount: boolean;
+}
+
+/** Your own account, with the invites still waiting to add a device to it. */
+export interface YourAccountView extends AccountView {
+  pendingInvitations: InvitationView[];
 }
 
 export interface InvitationView {
@@ -97,14 +106,18 @@ export interface AccessImpact {
 
 export type DevicesScreenModel =
   | { mode: "legacy" }
-  | { mode: "collaborator"; yourAccount: AccountView }
+  | { mode: "collaborator"; yourAccount: YourAccountView }
   | {
       mode: "owner_open";
-      /** Set while relay needs authentication or this account has enrolled devices, so they stay revocable. */
-      yourAccount: AccountView | null;
+      /**
+       * Set while relay needs authentication, or this account has enrolled devices or pending
+       * invites, so they stay revocable.
+       */
+      yourAccount: YourAccountView | null;
       /** The other people with access. Service accounts are software, not teammates. */
       sharedAccounts: AccountView[];
-      pendingInvitations: InvitationView[];
+      /** Pending invites to anyone but you. */
+      sharedInvitations: InvitationView[];
       enableImpact: AccessImpact;
       /** Set while old relay links still connect without an invite. */
       relayUpgradeImpact: AccessImpact | null;
@@ -114,12 +127,29 @@ export type DevicesScreenModel =
   | {
       mode: "owner_protected";
       relayRequiresAuth: boolean;
-      yourAccount: AccountView;
+      yourAccount: YourAccountView;
       sharedAccounts: AccountView[];
-      pendingInvitations: InvitationView[];
+      sharedInvitations: InvitationView[];
       /** Live sessions no account card stands for: local, hub, password, legacy and service. */
       otherConnections: DaemonSessionSummary[];
     };
+
+/**
+ * Who this connection is signed in as, from `server_info` alone. Null while disconnected, where the
+ * last answer may no longer hold, and on a host that names no account.
+ */
+export function describeSignedInAccount(input: {
+  isConnected: boolean;
+  /** `server_info.currentAccount`. */
+  currentAccount: Omit<AccountIdentity, "role"> | undefined;
+  /** `server_info.permissions`. */
+  serverPermissions: readonly DaemonPermission[] | undefined;
+}): AccountIdentity | null {
+  const { isConnected, currentAccount, serverPermissions } = input;
+  if (!isConnected || !currentAccount) return null;
+  const role = roleOfEntry({ id: currentAccount.id, permissions: serverPermissions });
+  return { ...currentAccount, role };
+}
 
 /** Null while the host has not answered, which is neither a mode nor a failure. */
 export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScreenModel | null {
@@ -130,15 +160,16 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     return null;
   }
   const context = { ...input, access: input.access };
-  const yourAccount = buildYourAccount(context);
-  if (!canManageAccess(input.serverPermissions)) {
-    return { mode: "collaborator", yourAccount };
-  }
   const { policy, currentAccount, accounts } = context.access;
+  const account = buildYourAccount(context);
   const sharedAccounts = accounts
     .filter((entry) => entry.id !== currentAccount.id && !entry.service)
     .map((entry) => buildAccountView(entry, roleOfEntry(entry), context));
-  const pendingInvitations = buildPendingInvitations(context, [yourAccount, ...sharedAccounts]);
+  const invitations = buildPendingInvitations(context, [account, ...sharedAccounts]);
+  const yourAccount: YourAccountView = { ...account, pendingInvitations: invitations.yours };
+  if (!canManageAccess(input.serverPermissions)) {
+    return { mode: "collaborator", yourAccount };
+  }
   if (policy.mode === "open") {
     const impact = buildAccessImpact(input.clients);
     const cards = [yourAccount, ...sharedAccounts];
@@ -147,9 +178,14 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
       otherConnections: cards.some((card) => card.devices.length > 0)
         ? buildOtherConnections(context, cards)
         : null,
-      yourAccount: policy.relayRequiresAuth || yourAccount.devices.length > 0 ? yourAccount : null,
+      yourAccount:
+        policy.relayRequiresAuth ||
+        yourAccount.devices.length > 0 ||
+        yourAccount.pendingInvitations.length > 0
+          ? yourAccount
+          : null,
       sharedAccounts,
-      pendingInvitations,
+      sharedInvitations: invitations.shared,
       enableImpact: impact,
       relayUpgradeImpact: policy.relayRequiresAuth ? null : overRelay(impact),
     };
@@ -159,7 +195,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     relayRequiresAuth: policy.relayRequiresAuth,
     yourAccount,
     sharedAccounts,
-    pendingInvitations,
+    sharedInvitations: invitations.shared,
     otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
   };
 }
@@ -177,7 +213,10 @@ function holdsAllOf(entry: AccessAccountEntry, context: Context): boolean {
   return (entry.permissions ?? []).every((permission) => held.includes(permission));
 }
 
-function roleOfEntry(entry: Pick<AccessAccountEntry, "id" | "permissions">): AccountRole {
+function roleOfEntry(entry: {
+  id: string;
+  permissions?: readonly DaemonPermission[];
+}): AccountRole {
   return entry.id === BUILT_IN_OWNER_ID || entry.permissions?.includes("access.manage")
     ? "owner"
     : "collaborator";
@@ -270,29 +309,35 @@ function compareDevices(a: DeviceView, b: DeviceView): number {
   return Date.parse(b.lastUsedAt) - Date.parse(a.lastUsedAt);
 }
 
+/** Unexpired invites, soonest first: those that add a device to your account, and the rest. */
 function buildPendingInvitations(
   context: Context,
   accounts: readonly AccountView[],
-): InvitationView[] {
-  return (context.access.invitations ?? [])
+): { yours: InvitationView[]; shared: InvitationView[] } {
+  const yours: InvitationView[] = [];
+  const shared: InvitationView[] = [];
+  const pending = (context.access.invitations ?? [])
     .map((invitation) => ({
       invitation,
       expiresInMs: Date.parse(invitation.expiresAt) - context.nowMs,
     }))
     .filter(({ expiresInMs }) => expiresInMs > 0)
-    .sort((a, b) => a.expiresInMs - b.expiresInMs)
-    .map(({ invitation, expiresInMs }) => {
-      const target = accounts.find((account) => account.id === invitation.targetAccountId);
-      return {
-        id: invitation.id,
-        label: invitation.targetLabel ?? target?.label ?? null,
-        role: roleOfInvitation(invitation, target),
-        expiresInMs,
-        canRevoke:
-          invitation.targetAccountId === null ||
-          mayChangeAccount(context, invitation.targetAccountId),
-      };
+    .sort((a, b) => a.expiresInMs - b.expiresInMs);
+  for (const { invitation, expiresInMs } of pending) {
+    const target = accounts.find((account) => account.id === invitation.targetAccountId);
+    const section =
+      invitation.targetAccountId === context.access.currentAccount.id ? yours : shared;
+    section.push({
+      id: invitation.id,
+      label: invitation.targetLabel ?? target?.label ?? null,
+      role: roleOfInvitation(invitation, target),
+      expiresInMs,
+      canRevoke:
+        invitation.targetAccountId === null ||
+        mayChangeAccount(context, invitation.targetAccountId),
     });
+  }
+  return { yours, shared };
 }
 
 function roleOfInvitation(

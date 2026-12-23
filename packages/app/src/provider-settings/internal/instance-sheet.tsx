@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsCard, SettingsInput, SettingsRow, SettingsSwitch } from "@/components/settings";
+import { SettingsCard, SettingsInput, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { ComboboxItem } from "@/components/ui/combobox";
 import { SelectField, type SelectFieldRenderOptionInput } from "@/components/ui/select-field";
@@ -54,7 +54,7 @@ export function InstanceSheet({
     creating: addingProviderId !== null,
     initialBaseId,
   });
-  const { baseId, instanceDir, creating, canCreate } = state;
+  const { baseId, creating, canCreate } = state;
   const base = bases.find((entry) => entry.provider === baseId);
 
   const close = useCallback(() => {
@@ -158,16 +158,16 @@ export function InstanceSheet({
         </SettingsRow>
         <SettingsInput
           label={t("settings.providers.instance.name")}
-          placeholder={t("settings.providers.instance.namePlaceholder")}
+          placeholder={
+            selectedDisplay
+              ? t("settings.providers.instance.namePlaceholder", {
+                  baseLabel: selectedDisplay.label,
+                })
+              : undefined
+          }
           initialValue=""
           onChangeText={form.setName}
           onSubmitEditing={handleCreate}
-        />
-        <SettingsSwitch
-          label={t("settings.providers.instance.separateFolder")}
-          hint={t("settings.providers.instance.separateFolderHint")}
-          value={instanceDir}
-          onValueChange={form.setInstanceDir}
         />
       </SettingsCard>
     </AdaptiveModalSheet>

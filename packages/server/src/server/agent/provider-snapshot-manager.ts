@@ -26,7 +26,9 @@ import {
   type AgentSessionConfig,
   type FetchCatalogOptions,
   type ProviderSnapshotEntry,
+  type HostUsageProvider,
   type ProviderUsageEnvironment,
+  type UsageProviders,
 } from "./agent-sdk-types.js";
 import {
   classifyModePrivilege,
@@ -49,6 +51,7 @@ import {
   createProviderEnv,
   type AgentProviderRuntimeSettingsMap,
   type ProviderOverride,
+  type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import {
   applyPresentationEdit,
@@ -624,12 +627,57 @@ export class ProviderSnapshotManager {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
 
-  /** Enabled providers that configure their own env or command, for host usage discovery. */
-  async listProviderEnvironments(): Promise<ProviderUsageEnvironment[]> {
-    const environments = await Promise.all(
-      this.generation.order.map((provider) => this.describeUsageEnvironment(provider)),
+  /** The enabled providers of one configuration, for host usage discovery. */
+  async listUsageProviders(): Promise<UsageProviders> {
+    const { order, definitions } = this.generation;
+    const described = await Promise.all(
+      order.map((provider) => this.describeUsageProvider(provider, definitions[provider])),
     );
-    return environments.filter((entry): entry is ProviderUsageEnvironment => entry !== null);
+    return {
+      environments: described.flatMap((entry) => entry.environment ?? []),
+      hostProviders: described.flatMap((entry) => entry.hostProvider ?? []),
+    };
+  }
+
+  // Built-in providers carry instance hooks even when nothing configures them, so one provider can
+  // be configured and still launch with nothing of its own.
+  private async describeUsageProvider(
+    provider: AgentProvider,
+    definition: ProviderDefinition | undefined,
+  ): Promise<{
+    environment?: ProviderUsageEnvironment | null;
+    hostProvider?: HostUsageProvider | null;
+  }> {
+    if (!definition?.enabled) return {};
+    const usage = await this.resolveUsageConfiguration(provider, definition).catch(
+      (error: unknown) => {
+        // An instance that cannot resolve must not be discovered under the ambient environment.
+        this.logger.warn({ provider, err: error }, "Skipping provider for usage discovery");
+        return null;
+      },
+    );
+    if (!usage) return {};
+    return {
+      hostProvider: this.describeHostProvider(provider, definition, usage.runtimeSettings),
+      environment: this.configuresLaunch(definition)
+        ? await this.describeUsageEnvironment(provider, definition, usage)
+        : null,
+    };
+  }
+
+  /** A provider that launches with nothing of its own runs on the host's logins. */
+  private describeHostProvider(
+    provider: AgentProvider,
+    definition: ProviderDefinition,
+    settings: ProviderRuntimeSettings | undefined,
+  ): HostUsageProvider | null {
+    if (definition.instancePort?.hasConfiguredDirectory) return null;
+    if (settings?.command || Object.keys(settings?.env ?? {}).length > 0) return null;
+    return {
+      id: provider,
+      label: definition.label,
+      provider: definition.derivedFromProviderId ?? provider,
+    };
   }
 
   /** Whether the user gave this provider its own env, command or instance settings. */
@@ -651,21 +699,10 @@ export class ProviderSnapshotManager {
 
   private async describeUsageEnvironment(
     provider: AgentProvider,
+    definition: ProviderDefinition,
+    usage: Awaited<ReturnType<ProviderSnapshotManager["resolveUsageConfiguration"]>>,
   ): Promise<ProviderUsageEnvironment | null> {
-    const definition = this.generation.definitions[provider];
-    if (!definition?.enabled || !this.configuresLaunch(definition)) return null;
     const baseProvider = definition.derivedFromProviderId ?? provider;
-    const usage = await this.resolveUsageConfiguration(provider, definition).catch(
-      (error: unknown) => {
-        // An instance that cannot resolve must not be discovered under the ambient environment.
-        this.logger.warn(
-          { provider, err: error },
-          "Skipping provider instance for usage discovery",
-        );
-        return null;
-      },
-    );
-    if (!usage) return null;
     const { client, runtimeSettings } = usage;
     let resolvedLaunch: Awaited<ReturnType<typeof usage.resolveLaunch>>;
     try {
@@ -685,7 +722,10 @@ export class ProviderSnapshotManager {
     } else if (!client.resolveUsageLaunch) {
       launch = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
     }
+    const managedDirPath = definition.instancePort?.selectedManagedDirPath;
     return {
+      id: provider,
+      ...(managedDirPath ? { managedDirPath } : {}),
       provider: baseProvider,
       label: definition.label,
       env,

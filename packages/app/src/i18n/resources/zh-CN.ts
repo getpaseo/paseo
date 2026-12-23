@@ -315,6 +315,8 @@ export const zhCN: TranslationResources = {
       noClipboardImage: "当前剪贴板中没有图片。请尝试通过键盘粘贴。",
       pasteImageFailed: "无法粘贴图片",
       fileTooLarge: "{{fileName}} 太大（最大 {{size}}）",
+      relayFileTooLarge:
+        "{{fileName}} 超过了中继的 {{size}} 上传限制。要上传更大的文件，请使用直接连接或 Tailscale。",
     },
     providerSwitch: {
       switchingNextMessage: "下一条消息将切换到 {{provider}}",
@@ -2028,6 +2030,28 @@ export const zhCN: TranslationResources = {
     actions: {
       settings: "设置",
     },
+    install: {
+      npm: {
+        install: "在电脑上安装 Paseo",
+        start: "启动",
+        getPairingLink: "启用中继以获取配对链接",
+        getQrCode: "启用中继以获取二维码",
+      },
+      docker: {
+        run: "设置你自己的密码，然后运行",
+        connect: "使用“{{label}}”并输入该密码",
+        guide: "指南",
+      },
+      desktop: {
+        label: "桌面端",
+        install: "在电脑上安装应用",
+        download: "下载",
+        openSettings: "打开设置",
+        selectHost: "选择你的主机",
+        pairDevice: "选择“{{label}}”",
+      },
+    },
+    alreadyRunning: "已经在运行 Paseo？",
   },
   modelSelector: {
     title: "选择提供商",
@@ -2172,6 +2196,9 @@ export const zhCN: TranslationResources = {
       expiresDays: "一次性 · {{count}} 天后过期",
       expired: "邀请已过期",
       createNew: "创建新邀请",
+      joined: "{{name}}已加入",
+      devicePaired: "设备已配对",
+      noLongerActive: "邀请已失效",
       createFailed: "无法创建邀请",
       noLink: "创建邀请时主机地址已变化。请重试。",
     },
@@ -2451,8 +2478,15 @@ export const zhCN: TranslationResources = {
       hostLabel: "主机",
       fingerprintLabel: "密钥指纹",
       relayLabel: "中继",
+      addressLabel: "地址",
       connect: "连接",
       savedHostLabel: "已保存的主机",
+      replaceLogin: {
+        title: "替换你的登录信息？",
+        description:
+          "此链接带有它自己的“{{label}}”登录信息。使用它会替换此设备上保存的登录信息，你可能会失去现有的访问权限。",
+        replace: "替换登录信息",
+      },
       keyChanged: {
         title: "主机身份已更改",
         description:
@@ -2465,6 +2499,9 @@ export const zhCN: TranslationResources = {
     },
     connectionMethods: {
       title: "添加连接",
+      manual: {
+        title: "手动连接",
+      },
       direct: {
         title: "直接连接",
         description: "本地网络或 VPN。",
@@ -2574,7 +2611,6 @@ export const zhCN: TranslationResources = {
       cameraPermissionTitle: "相机权限",
       cameraPermissionBody: "允许相机访问，以扫描守护进程提供的配对二维码。",
       grantPermission: "授予权限",
-      pairing: "正在配对...",
       unableToPair: "无法配对主机",
       errorTitle: "错误",
     },
@@ -3512,6 +3548,7 @@ export const zhCN: TranslationResources = {
         moveTabRight: "向右移动标签",
         moveTabUp: "向上移动标签",
         moveTabDown: "向下移动标签",
+        toggleMaximizePane: "切换最大化窗格",
         closePane: "关闭窗格",
         newTerminal: "新建终端",
         searchFiles: "搜索文件",
@@ -3920,6 +3957,11 @@ export const zhCN: TranslationResources = {
           errorMessage: "无法移除主机",
           localErrorMessage: "无法移除 localhost 连接",
         },
+        leave: {
+          title: "退出主机",
+          hint: "撤销此设备的访问权限并移除已保存连接",
+          confirmMessage: "退出 {{name}}？这会撤销此设备的访问权限并删除已保存连接。",
+        },
       },
     },
     providers: {
@@ -3958,7 +4000,16 @@ export const zhCN: TranslationResources = {
         name: "名称",
         description: "说明",
         optional: "可选",
-        namePlaceholder: "例如：工作",
+        namePlaceholder: "例如：{{baseLabel}} (工作)",
+        defaultMode: "默认",
+        managedMode: "托管",
+        customMode: "自定义",
+        managedHint: "Paseo 管理此文件夹，并在移除提供商时将其删除。",
+        folderPath: "文件夹路径",
+        copyField: "复制{{label}}",
+        customHint: "Paseo 托管文件夹之外的文件夹将保留。",
+        removeDirectory:
+          "删除提供商、已保存的密钥以及 Paseo 为其管理的所有文件夹。保留其他文件夹。",
         signInTitle: "在终端中登录",
         command: "命令",
         copySignInCommand: "复制登录命令",
@@ -3966,19 +4017,13 @@ export const zhCN: TranslationResources = {
         duplicateHint: "拥有独立设置和登录的另一个副本",
         duplicateProvider: "复制提供商",
         base: "提供商",
-        separateFolder: "独立文件夹",
-        separateFolderHint: "独立的登录和会话（需提供商支持）",
         create: "创建",
         advanced: "高级",
         advancedHint: "读取自 config.json",
-        on: "开启",
-        off: "关闭",
         launchCommand: "启动命令",
         defaultValue: "默认",
         environment: "环境变量",
         none: "无",
-        removeHint: "同时删除其文件夹和已保存的密钥",
-        removeMessage: "将删除该提供商、其独立文件夹和已保存的密钥。此操作无法撤销。",
         copyLabel: "创建副本",
         secretRequiredTitle: "需要{{field}}",
         secretRequiredDescription: "在下方设置中填写{{field}}即可完成设置。",

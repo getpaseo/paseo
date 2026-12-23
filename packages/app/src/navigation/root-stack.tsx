@@ -9,7 +9,7 @@ export const ROOT_STACK_SCREEN_OPTIONS = {
   animation: "none" as const,
 };
 
-export const COMPACT_SETTINGS_DETAIL_OPTIONS = {
+export const COMPACT_DETAIL_OPTIONS = {
   animation: "default" as const,
 };
 
@@ -30,10 +30,14 @@ export const PROTECTED_ROOT_SCREENS = [
   "open-project",
   "sessions",
   "schedules",
+  "plugins/index",
 ] as const;
 
 export const UNPROTECTED_ROOT_SCREENS = [
   "h/[serverId]",
+  "plugins/hosts/[serverId]/[pluginId]/index",
+  "plugins/hosts/[serverId]/[pluginId]/[screenId]",
+  "plugins/directory/[owner]/[slug]",
   "settings/device-hosts/[serverId]",
   "settings/hosts/[serverId]/index",
   "settings/hosts/[serverId]/[hostSection]",
@@ -45,26 +49,28 @@ export const UNPROTECTED_ROOT_SCREENS = [
   "settings/hosts/[serverId]/providers/[providerId]",
 ] as const;
 
-function isSettingsDetailScreen(name: string): boolean {
-  return name.startsWith("settings/") && name !== "settings/index";
+/** A page opened from a list in Settings or Plugins. */
+function isDetailScreen(name: string): boolean {
+  if (name === "settings/index" || name === "plugins/index") return false;
+  return name.startsWith("settings/") || name.startsWith("plugins/");
 }
 
 export function resolveRootStackScreenOptions(
   name: string,
   isCompactLayout: boolean,
   hasHosts = false,
-): typeof COMPACT_SETTINGS_DETAIL_OPTIONS | typeof COMPACT_SETTINGS_ROOT_OPTIONS | undefined {
+): typeof COMPACT_DETAIL_OPTIONS | typeof COMPACT_SETTINGS_ROOT_OPTIONS | undefined {
   if (!isCompactLayout) return undefined;
   if (name === "settings/index") {
     return hasHosts ? COMPACT_SETTINGS_ROOT_OPTIONS : undefined;
   }
-  return isSettingsDetailScreen(name) ? COMPACT_SETTINGS_DETAIL_OPTIONS : undefined;
+  return isDetailScreen(name) ? COMPACT_DETAIL_OPTIONS : undefined;
 }
 
 type RootStackComponent = ComponentType<ComponentProps<typeof ThemedStack>>;
 type RootScreenComponent = ComponentType<{
   name: string;
-  options?: typeof COMPACT_SETTINGS_DETAIL_OPTIONS | typeof COMPACT_SETTINGS_ROOT_OPTIONS;
+  options?: typeof COMPACT_DETAIL_OPTIONS | typeof COMPACT_SETTINGS_ROOT_OPTIONS;
 }>;
 type RootProtectedComponent = ComponentType<{ guard: boolean; children?: ReactNode }>;
 

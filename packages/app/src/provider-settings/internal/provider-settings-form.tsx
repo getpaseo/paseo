@@ -14,34 +14,61 @@ import {
 } from "@/components/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { toErrorMessage } from "@/utils/error-messages";
+import { DirectorySetting } from "./directory-setting";
 import { DraftTextRow } from "./draft-text-row";
-import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
+import { type ProviderSettingsWriter, type SettingValue } from "./instance-settings";
 
-/** The settings a provider declares, drawn from the snapshot alone. */
+/** The settings a provider declares, holding what the host's config last accepted. */
 export function ProviderSettingsForm({
   settings,
+  values,
   writer,
 }: {
-  settings: ProviderInstanceSettingsSnapshot;
+  /** Its values trail the config, so the form reads config instead. */
+  settings: Omit<ProviderInstanceSettingsSnapshot, "values">;
+  values: Record<string, unknown>;
   writer: ProviderSettingsWriter;
 }) {
   const { t } = useTranslation();
-  const { fields, values, secretStatus } = settings;
-  const shown = visibleProviderConfigFields(fields, values);
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const previewCustom = useCallback((key: string, path: string | undefined) => {
+    setPreviews((current) => {
+      if (current[key] === path) return current;
+      const next = { ...current };
+      if (path === undefined) delete next[key];
+      else next[key] = path;
+      return next;
+    });
+  }, []);
+  const { fields, secretStatus, managedDirPath } = settings;
   const effective = effectiveProviderSettings(fields, values);
+  const preview = { ...values };
+  for (const [key, path] of Object.entries(previews)) preview[key] = { mode: "custom", path };
+  const shown = visibleProviderConfigFields(fields, preview);
   if (shown.length === 0) return null;
   return (
     <SettingsSection title={t("settings.providers.instance.settings")}>
       <SettingsCard testID="provider-settings-form">
-        {shown.map((field) => (
-          <SettingField
-            key={field.key}
-            field={field}
-            value={effective[field.key]}
-            secretStored={secretStatus[field.key] === true}
-            writer={writer}
-          />
-        ))}
+        {shown.map((field) =>
+          field.type === "directory" ? (
+            <DirectorySetting
+              key={field.key}
+              field={field}
+              value={values[field.key]}
+              writer={writer}
+              previewCustom={previewCustom}
+              managedPath={managedDirPath}
+            />
+          ) : (
+            <SettingField
+              key={field.key}
+              field={field}
+              value={effective[field.key]}
+              secretStored={secretStatus[field.key] === true}
+              writer={writer}
+            />
+          ),
+        )}
       </SettingsCard>
     </SettingsSection>
   );
@@ -50,7 +77,7 @@ export function ProviderSettingsForm({
 type SelectConfigField = Extract<ProviderConfigField, { options: unknown }>;
 type ToggleConfigField = Extract<ProviderConfigField, { type: "toggle" }>;
 // The protocol declares text and secret as one shape.
-type TextConfigField = Exclude<ProviderConfigField, SelectConfigField | ToggleConfigField>;
+type TextConfigField = Extract<ProviderConfigField, { type: "text" | "secret" }>;
 
 function SettingField({
   field,
@@ -58,7 +85,7 @@ function SettingField({
   secretStored,
   writer,
 }: {
-  field: ProviderConfigField;
+  field: Exclude<ProviderConfigField, { type: "directory" }>;
   value: unknown;
   secretStored: boolean;
   writer: ProviderSettingsWriter;

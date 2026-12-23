@@ -791,6 +791,7 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     });
     let sentMessageId = "";
     const client: ComposerSendClient = {
+      isRelayed: false,
       sendAgentMessage: (_agentId, _text, options) => {
         sentMessageId = options.messageId;
         markDispatched();
