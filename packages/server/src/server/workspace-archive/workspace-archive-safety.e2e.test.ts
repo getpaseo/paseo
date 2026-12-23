@@ -129,7 +129,7 @@ async function createNestedWorktree(capable: DaemonClient) {
   return { workspaceId, worktreePath, nestedPath };
 }
 
-test.each(["original", "renamed", "mixed"])(
+test.each(["original", "renamed", "reused", "mixed"])(
   "archive protects dirty nested worktrees (%s)",
   async (scenario) => {
     const capable = await connectCapableClient();
@@ -139,10 +139,20 @@ test.each(["original", "renamed", "mixed"])(
         worktreePath,
         nestedPath: original,
       } = await createNestedWorktree(capable);
-      const nestedPath = scenario === "renamed" ? original + "-moved" : original;
-      if (scenario === "renamed") renameSync(original, nestedPath);
-      if (scenario === "mixed") writeFileSync(path.join(worktreePath, "parent.txt"), "parent\n");
-      const count = scenario === "mixed" ? 2 : 1;
+      const moved = scenario === "renamed" || scenario === "reused";
+      const nestedPath = moved ? original + "-moved" : original;
+      if (moved) renameSync(original, nestedPath);
+      if (scenario === "reused") execFileSync("git", ["init", original], { stdio: "pipe" });
+      if (scenario === "mixed") {
+        const tracked = path.join(worktreePath, "parent.txt");
+        writeFileSync(tracked, "one\ntwo\nthree\n");
+        execFileSync("git", ["add", "parent.txt"], { cwd: worktreePath });
+        execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "track parent"], {
+          cwd: worktreePath,
+        });
+        rmSync(tracked);
+      }
+
       const unsaved = path.join(nestedPath, "result.txt");
       writeFileSync(unsaved, "do not lose\n");
 
@@ -151,7 +161,10 @@ test.each(["original", "renamed", "mixed"])(
       expect(blocked.warnings).toEqual([
         {
           code: "worktree.uncommitted_changes",
-          params: { files: count, additions: count, deletions: 0 },
+          params:
+            scenario === "mixed"
+              ? { files: 2, additions: 1, deletions: 3 }
+              : { files: 1, additions: 1, deletions: 0 },
           message:
             scenario === "mixed"
               ? "2 files have uncommitted changes that will be deleted."

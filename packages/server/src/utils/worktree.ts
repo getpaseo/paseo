@@ -1734,35 +1734,15 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   await pruneWorktreesBestEffort(cwd);
 }
 
-/** The worktree and any other worktree of its repository inside it. Git status leaves those out when
- *  their folder is ignored, yet removing the outer folder deletes them too. */
-async function listWorktreesWithin(worktreePath: string): Promise<string[]> {
-  const root = normalizePathForIdentity(worktreePath);
-  const { entries, exact } = await readGitWorktreeEntries(worktreePath);
-  const nested: string[] = [];
-  if (exact) {
-    for (const entry of entries) {
-      if (entry.isBare) continue;
-      const path = normalizePathForIdentity(entry.path);
-      if (entry.unusable || !(await pathExists(join(path, ".git")))) {
-        // A manually moved checkout can still be active under a different path.
-        return scanWorktreesWithin(worktreePath);
-      }
-      if (path !== root && isPathInsideRoot(root, path)) nested.push(path);
-    }
-    return [worktreePath, ...nested];
-  }
-  return scanWorktreesWithin(worktreePath);
-}
-
-async function scanWorktreesWithin(worktreePath: string): Promise<string[]> {
+// Git can list a moved checkout at its old path even after another repository
+// takes its place. Only the directories inside the removal target are at risk.
+export async function readWorktreeStatuses(worktreePath: string) {
   const paths = [worktreePath];
   for await (const path of nestedLinkedWorktrees(worktreePath)) paths.push(path);
-  return paths;
+  return readCheckoutStatuses(paths);
 }
 
-export async function readWorktreeStatuses(worktreePath: string) {
-  const paths = await listWorktreesWithin(worktreePath);
+async function readCheckoutStatuses(paths: string[]) {
   return Promise.all(
     paths.map(async (checkoutPath) => {
       const { stdout } = await runGitCommand(
@@ -1774,13 +1754,20 @@ export async function readWorktreeStatuses(worktreePath: string) {
   );
 }
 
-async function assertCleanWorktree(worktreePath: string): Promise<void> {
+async function assertCleanWorktree(
+  worktreePath: string,
+  nested: "inspect" | "reject",
+): Promise<void> {
+  if (nested === "reject") await assertNoNestedLinkedWorktrees(worktreePath);
   if (!(await pathExists(join(worktreePath, ".git")))) {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
   let clean: boolean;
   try {
-    const statuses = await readWorktreeStatuses(worktreePath);
+    const statuses =
+      nested === "reject"
+        ? await readCheckoutStatuses([worktreePath])
+        : await readWorktreeStatuses(worktreePath);
     clean = statuses.every(({ status }) => status.length === 0);
   } catch {
     throw new Error("Git could not check the worktree for uncommitted changes.");
@@ -1816,8 +1803,7 @@ async function removeCleanWorktree(cwd: string | null, worktreePath: string): Pr
     }
     // Git refuses even a clean initialized submodule. Recheck the contents
     // before using Git's submodule removal path, without a recursive fallback.
-    await assertNoNestedLinkedWorktrees(worktreePath);
-    await assertCleanWorktree(worktreePath);
+    await assertCleanWorktree(worktreePath, "reject");
     await runGitCommand(["worktree", "remove", "--force", worktreePath], options);
   }
 }
@@ -1908,14 +1894,15 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       });
     }
   }
-  if (!force) await assertCleanWorktree(resolvedWorktree);
 
   const effectiveManagerPluginId =
     worktreeManagerPluginId !== undefined
       ? worktreeManagerPluginId
       : ((await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => null))
           ?.worktreeManagerPluginId ?? null);
-  if (effectiveManagerPluginId) {
+  if (!force) {
+    await assertCleanWorktree(resolvedWorktree, effectiveManagerPluginId ? "reject" : "inspect");
+  } else if (effectiveManagerPluginId) {
     await assertNoNestedLinkedWorktrees(resolvedWorktree);
   }
   const branch = effectiveManagerPluginId
