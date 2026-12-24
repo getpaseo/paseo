@@ -215,10 +215,15 @@ export async function expectWorkspaceArchiveOutcome(
   await expectWorkspaceTabVisible(page, input.survivingAgentId);
 }
 
+export async function expectWorkspaceAgentTabSelected(page: Page, agentId: string): Promise<void> {
+  await expect(
+    page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true }),
+  ).toHaveAttribute("aria-selected", "true");
+}
+
 export async function selectWorkspaceAgentTab(page: Page, agentId: string): Promise<void> {
-  const tab = page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true });
-  await tab.click();
-  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true }).click();
+  await expectWorkspaceAgentTabSelected(page, agentId);
 }
 
 export async function closeActiveAgentWithShortcut(page: Page, agentId: string): Promise<void> {
