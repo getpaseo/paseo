@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DraggableList } from "./draggable-list.native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { RetainedPanelActivity } from "./retained-panel";
-import { layoutDelivery } from "@/test/resize";
+import { layoutDelivery, nextFrames } from "@/test/resize";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -48,8 +48,15 @@ it("follows its retained host through hide, show and hide without redrawing rows
       />
     </GestureHandlerRootView>
   );
-  const render = (active: boolean) =>
-    act(() => root.render(<RetainedPanelActivity active={active}>{list}</RetainedPanelActivity>));
+  // A browser has no setImmediate, so gesture handler configures reattached handlers on the next
+  // frame. Its web module throws if they were replaced by then; iOS and Android ignore that. Wait
+  // for the frame before changing presentation again.
+  const render = async (active: boolean) => {
+    await act(() =>
+      root.render(<RetainedPanelActivity active={active}>{list}</RetainedPanelActivity>),
+    );
+    await act(() => nextFrames());
+  };
   await render(true);
   await act(() => layoutDelivery(host));
   expect(host.textContent).toBe("firstsecondthird");
