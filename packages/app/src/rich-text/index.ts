@@ -6,7 +6,6 @@ export {
   hasPromptCommandCandidate,
   insertPromptCompletion,
   promptCompletion,
-  promptTokenizerOf,
   type PromptCommand,
   type PromptCommands,
   type PromptCompletion,
@@ -24,7 +23,4 @@ export type {
   PromptReplaceOptions,
   PromptSelection,
   PromptSnapshot,
-  PromptToken,
-  PromptTokenizer,
-  PromptTokenKind,
 } from "./prompt/types";
