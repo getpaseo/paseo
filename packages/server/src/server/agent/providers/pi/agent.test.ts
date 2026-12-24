@@ -3561,7 +3561,7 @@ describe("PiRpcAgentSession steering", () => {
     );
   });
 
-  test("denies pending permissions that block an accepted steer", async () => {
+  test("keeps pending extension UI dialogs open when a steer is accepted", async () => {
     const { pi, session, events } = await createSession();
     const fakeSession = pi.latestSession();
     const { turnId } = await session.startTurn("work");
@@ -3580,10 +3580,8 @@ describe("PiRpcAgentSession steering", () => {
     });
 
     expect(result).toEqual({ status: "accepted" });
-    expect(fakeSession.extensionUiResponses).toEqual([
-      { id: "perm-1", response: { cancelled: true } },
-    ]);
-    expect(session.getPendingPermissions()).toEqual([]);
+    expect(fakeSession.extensionUiResponses).toEqual([]);
+    expect(session.getPendingPermissions()).toHaveLength(1);
   });
 
   test("leaves permissions open for a steer without the clearing flag", async () => {

@@ -1505,21 +1505,7 @@ export class PiRpcAgentSession implements AgentSession {
       text: payload.text,
       clientMessageId: options.clientMessageId ?? null,
     });
-    if (options.clearPendingPermissions) {
-      await this.clearPendingPermissionsForSteer();
-    }
     return { status: "accepted" };
-  }
-
-  private async clearPendingPermissionsForSteer(): Promise<void> {
-    const requestIds = Array.from(this.pendingExtensionUiRequests.keys());
-    for (const requestId of requestIds) {
-      if (!this.pendingExtensionUiRequests.has(requestId)) continue;
-      await this.respondToPermission(requestId, {
-        behavior: "deny",
-        message: "The user answered with a message instead of approving. Their message follows.",
-      });
-    }
   }
 
   private takePendingSteerSubmission(text: string): PiPendingSteerSubmission | undefined {
