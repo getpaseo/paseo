@@ -39,13 +39,14 @@ interface HoverState {
 
 /**
  * A row that toggles a checkbox: the whole row is the hit area, it announces its checked state,
- * and Space toggles it on web. The caller lays out the row and passes what follows the box.
+ * and Space toggles it on web. The caller lays out the row and passes what sits beside the box.
  */
 export function CheckboxRow({
   checked,
   onToggle,
   accessibilityLabel,
   disabled = false,
+  boxPosition = "leading",
   style,
   testID,
   children,
@@ -54,6 +55,8 @@ export function CheckboxRow({
   onToggle: () => void;
   accessibilityLabel: string;
   disabled?: boolean;
+  /** `trailing` in a list whose other rows end in a value instead of a box. */
+  boxPosition?: "leading" | "trailing";
   style?: StyleProp<ViewStyle>;
   testID?: string;
   children: ReactNode;
@@ -78,8 +81,9 @@ export function CheckboxRow({
       testID={testID}
       {...keyProps}
     >
-      <Checkbox checked={checked} />
+      {boxPosition === "leading" ? <Checkbox checked={checked} /> : null}
       {children}
+      {boxPosition === "trailing" ? <Checkbox checked={checked} /> : null}
     </PressHighlight>
   );
 }

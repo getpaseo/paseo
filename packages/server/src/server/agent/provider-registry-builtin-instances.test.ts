@@ -1,6 +1,8 @@
+import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
 import { createTempDir } from "../../test-utils/temp-dir.js";
@@ -14,11 +16,17 @@ import { buildProviderRegistry } from "./provider-registry.js";
 
 const HOOKS: ProviderInstanceHooks = {
   instanceSettings: {
-    schema: z.object({}),
-    fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+    schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
+    fields: [
+      { type: "directory", key: "config", label: "Config" },
+      { type: "secret", key: "apiKey", label: "API key", required: true },
+    ],
   },
   resolveInstance: (ctx) => ({
-    env: { INSTANCE_HOME: ctx.instanceDir ?? "", INSTANCE_KEY: ctx.secrets.apiKey ?? "" },
+    env: {
+      INSTANCE_HOME: ctx.directories.config?.path ?? "",
+      INSTANCE_KEY: ctx.secrets.apiKey ?? "",
+    },
     unsetEnv: ["INSTANCE_AMBIENT"],
     args: ["--instance-flag"],
   }),
@@ -48,7 +56,7 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
         [instanceId]: {
           extends: base,
           label: `${base} (Work)`,
-          instanceDir: true,
+          instanceSettings: { config: { mode: "managed" } },
           env: { USER_ONLY: "u" },
         },
       },
@@ -58,13 +66,13 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
 
   test("a launch carries the instance's env, unset keys and args", async () => {
     await storage.forInstance(instanceId, base).setSecrets({ apiKey: "sk-work" });
-    const instanceDir = path.join(home, "providers", instanceId);
+    const managedPath = path.join(home, "providers", instanceId);
 
     const launch = await instanceClient().resolveUsageLaunch?.();
 
     expect(launch?.args).toEqual(["--instance-flag"]);
     expect(launch?.env).toMatchObject({
-      INSTANCE_HOME: instanceDir,
+      INSTANCE_HOME: managedPath,
       INSTANCE_KEY: "sk-work",
       USER_ONLY: "u",
     });
@@ -94,7 +102,7 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
         [instanceId]: {
           extends: base,
           label: "Work",
-          instanceDir: true,
+          instanceSettings: { config: { mode: "managed" } },
           env: { INSTANCE_KEY: "explicit" },
         },
       },
@@ -130,9 +138,7 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
 });
 
 describe("native session stores", () => {
-  const codexHome: ProviderInstanceHooks = {
-    resolveInstance: (ctx) => ({ env: { CODEX_HOME: ctx.instanceDir ?? "" } }),
-  };
+  const codexHome = codexInstanceHooks;
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -144,9 +150,23 @@ describe("native session stores", () => {
       builtinInstanceHooks: { codex: codexHome },
       instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
       providerOverrides: {
-        "codex-work": { extends: "codex", label: "Work", instanceDir: true },
-        "codex-home": { extends: "codex", label: "Home", instanceDir: true },
+        "codex-work": {
+          extends: "codex",
+          label: "Work",
+          instanceSettings: { codexHome: { mode: "managed" } },
+        },
+        "codex-home": {
+          extends: "codex",
+          label: "Home",
+          instanceSettings: { codexHome: { mode: "managed" } },
+        },
         "codex-shared": { extends: "codex", label: "Shared" },
+        "codex-invalid": {
+          extends: "codex",
+          label: "Invalid",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: { CODEX_HOME: "" },
+        },
       },
     });
     const storeKey = (id: string) => {
@@ -159,6 +179,10 @@ describe("native session stores", () => {
     };
 
     expect(storeKey("codex-shared")).toBe(storeKey("codex"));
+    expect(storeKey("codex-invalid")).toBe(storeKey("codex"));
+    await expect(registry["codex-invalid"]!.instancePort!.resolveRuntime()).rejects.toThrow(
+      "CODEX_HOME",
+    );
     expect(new Set(["codex", "codex-work", "codex-home"].map(storeKey)).size).toBe(3);
   });
 
@@ -169,20 +193,35 @@ describe("native session stores", () => {
       builtinInstanceHooks: { codex: codexHome },
       instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
       providerOverrides: {
-        "codex-a": { extends: "codex", label: "A", instanceDir: true, env: moved },
-        "codex-b": { extends: "codex", label: "B", instanceDir: true, env: moved },
+        "codex-a": {
+          extends: "codex",
+          label: "A",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: moved,
+        },
+        "codex-b": {
+          extends: "codex",
+          label: "B",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: moved,
+        },
         "codex-c": { extends: "codex", label: "C", env: moved },
+        custom: {
+          extends: "codex",
+          label: "Custom",
+          instanceSettings: { codexHome: { mode: "custom", path: moved.CODEX_HOME } },
+        },
         "codex-keyed": {
           extends: "codex",
           label: "Keyed",
-          instanceDir: true,
+          instanceSettings: { codexHome: { mode: "managed" } },
           env: { OPENAI_API_KEY: "sk" },
         },
       },
     });
     const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();
 
-    expect(new Set(["codex-a", "codex-b", "codex-c"].map(storeKey)).size).toBe(1);
+    expect(new Set(["codex-a", "codex-b", "codex-c", "custom"].map(storeKey)).size).toBe(1);
     expect(storeKey("codex-keyed")).not.toBe(storeKey("codex"));
   });
 
@@ -194,8 +233,18 @@ describe("native session stores", () => {
       builtinInstanceHooks: { codex: codexHome },
       instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
       providerOverrides: {
-        "codex-a": { extends: "codex", label: "A", instanceDir: true, env },
-        "codex-b": { extends: "codex", label: "B", instanceDir: true, env },
+        "codex-a": {
+          extends: "codex",
+          label: "A",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env,
+        },
+        "codex-b": {
+          extends: "codex",
+          label: "B",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env,
+        },
       },
     });
     const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();

@@ -1,13 +1,17 @@
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    rgb, solid_background, AppContext, Entity, InteractiveElement, TestAppContext,
+    rgb, solid_background, AppContext, Entity, Hsla, InteractiveElement, TestAppContext,
     VisualTestContext,
 };
+use paseo_ghostty_vt::{Palette, Rgb};
 
 use super::*;
-use crate::session::tests::options;
+use crate::screen::Highlight;
+use crate::session::tests::create;
+use crate::session::FindStep;
 
 /// Counts the repaints of `surface` from now.
 fn repaints(surface: &Entity<TerminalSurface>, cx: &mut TestAppContext) -> Rc<Cell<usize>> {
@@ -30,7 +34,7 @@ fn surface(
     Rc<Cell<usize>>,
 ) {
     let registry = Arc::<SessionRegistry>::default();
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     let surface = cx.update(|cx| cx.new(|cx| TerminalSurface::new(&registry, "a", presented, cx)));
     settle(cx);
     let repaints = repaints(&surface, cx);
@@ -117,7 +121,7 @@ fn mounted(
     &mut VisualTestContext,
 ) {
     let registry = Arc::<SessionRegistry>::default();
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     let (surface, cx) = cx.add_window_view(|_, cx| TerminalSurface::new(&registry, "a", true, cx));
     settle(cx);
     let repaints = repaints(&surface, cx);
@@ -221,7 +225,7 @@ fn a_replaced_terminal_gets_its_own_timeout(cx: &mut TestAppContext) {
 
     // Replaced, and the new terminal mid-frame, before the view wakes.
     registry.destroy("a");
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     registry.get("a").unwrap().write(&unfinished(GREEN));
     settle(cx);
 
@@ -286,7 +290,7 @@ fn focused_surface<'a>(
     &'a mut VisualTestContext,
 ) {
     let registry = Arc::<SessionRegistry>::default();
-    registry.create("a", options()).unwrap();
+    create(&registry, "a");
     registry.get("a").unwrap().write(output.as_bytes());
     let (node, cx) = cx.add_window_view(|_, cx| Node {
         surface: cx.new(|cx| TerminalSurface::new(&registry, "a", true, cx)),
@@ -368,4 +372,104 @@ fn every_attribute_and_cursor_paints(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(!cx.update(|window, _| window.painted_quads()).is_empty());
     }
+}
+
+/// The outlines of `color` the window last painted, as lines and columns.
+fn outlines(
+    surface: &Entity<TerminalSurface>,
+    color: u32,
+    cx: &mut VisualTestContext,
+) -> Vec<(usize, Range<u16>)> {
+    let cell = surface.read_with(cx, |surface, _| surface.cell());
+    let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let width = f32::from(cell.width) * scale;
+    let height = f32::from(cell.height) * scale;
+    let color = Hsla::from(rgb(color));
+    let mut outlines: Vec<(usize, Range<u16>)> = quads
+        .iter()
+        .filter(|quad| quad.border_color == color && quad.border_widths.top.0 > 0.0)
+        .map(|quad| {
+            let left = quad.bounds.origin.x.0;
+            let right = left + quad.bounds.size.width.0;
+            let line = (quad.bounds.origin.y.0 / height).round() as usize;
+            let columns = (left / width).round() as u16..(right / width).round() as u16;
+            (line, columns)
+        })
+        .collect();
+    outlines.sort_by_key(|(line, columns)| (*line, columns.start));
+    // GPUI paints one outline in several pieces with the same bounds.
+    outlines.dedup();
+    outlines
+}
+
+/// Searches session "a" and waits for the current match to be chosen.
+fn find(registry: &SessionRegistry, query: &str, cx: &mut VisualTestContext) {
+    let (sender, reports) = std::sync::mpsc::channel();
+    let session = registry.get("a").unwrap();
+    session
+        .find(query, FindStep::Current, move |report| {
+            let _ = sender.send(report);
+        })
+        .expect("a search");
+    while reports
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a report")
+        .current
+        .is_none()
+    {}
+    settle(cx);
+}
+
+fn rgb_of(color: u32) -> Rgb {
+    let [_, r, g, b] = color.to_be_bytes();
+    Rgb { r, g, b }
+}
+
+#[gpui::test]
+fn matches_are_outlined_in_the_colors_of_each_theme(cx: &mut TestAppContext) {
+    const DARK: (u32, u32) = (0xe5c07b, 0x61afef);
+    const LIGHT: (u32, u32) = (0xb58900, 0x268bd2);
+    let highlight = |(found, current): (u32, u32)| Highlight {
+        found: rgb_of(found),
+        current: rgb_of(current),
+        ..Highlight::default()
+    };
+    let (registry, surface, _repaints, cx) = mounted(cx);
+    let session = registry.get("a").unwrap();
+    session
+        .set_theme(&Palette::default(), highlight(DARK))
+        .unwrap();
+    // A match that wraps, then one after wide characters.
+    let wrapped = format!("{}needle\r\n漢字needle", "a".repeat(77));
+    session.write(wrapped.as_bytes());
+
+    find(&registry, "needle", cx);
+
+    assert_eq!(
+        outlines(&surface, DARK.0, cx),
+        [(0, 77..80), (1, 0..3)],
+        "the other match"
+    );
+    assert_eq!(
+        outlines(&surface, DARK.1, cx),
+        [(2, 4..10)],
+        "the current match"
+    );
+
+    session
+        .set_theme(&Palette::default(), highlight(LIGHT))
+        .unwrap();
+    settle(cx);
+    assert_eq!(outlines(&surface, LIGHT.0, cx), [(0, 77..80), (1, 0..3)]);
+    assert_eq!(outlines(&surface, LIGHT.1, cx), [(2, 4..10)]);
+    assert_eq!(outlines(&surface, DARK.1, cx), []);
+
+    // A wide character is outlined across both its columns.
+    find(&registry, "字", cx);
+    assert_eq!(outlines(&surface, LIGHT.1, cx), [(2, 2..4)]);
+
+    session.end_find();
+    settle(cx);
+    assert_eq!(outlines(&surface, LIGHT.0, cx), []);
+    assert_eq!(outlines(&surface, LIGHT.1, cx), []);
 }

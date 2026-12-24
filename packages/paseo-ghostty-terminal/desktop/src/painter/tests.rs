@@ -26,13 +26,25 @@ impl<'a> Fixture<'a> {
 
     fn prepare(&mut self, output: &str) -> Vec<Rc<RowLayout>> {
         self.terminal.write(output.as_bytes());
+        let prepared = self.painted(Highlight::default());
+        prepared.rows.into_iter().map(|row| row.layout).collect()
+    }
+
+    fn painted(&mut self, highlight: Highlight) -> Prepared {
+        let has_selection = self.terminal.selection().is_active();
+        let matches = self.terminal.search().results().viewport;
         let mut frame = self.terminal.frame().unwrap();
-        let screen = Screen::capture(&mut frame, self.screen.as_ref());
+        let previous = self.screen.as_ref();
+        let screen = Screen::capture(
+            &mut frame,
+            previous,
+            highlight,
+            has_selection,
+            Some(&matches),
+        );
         self.screen = Some(screen.clone());
         let painter = &mut self.painter;
-        self.cx
-            .update(|window, _| painter.prepare(&screen, window))
-            .rows
+        self.cx.update(|window, _| painter.prepare(&screen, window))
     }
 
     fn first_row(&mut self, output: &str) -> Rc<RowLayout> {
@@ -288,4 +300,62 @@ fn the_cursor_mark_follows_the_program_and_focus() {
     let hidden = cursor("\x1b[?25l");
     assert_eq!(cursor_mark(&hidden, true), None);
     assert_eq!(cursor_mark(&hidden, false), None);
+}
+
+#[gpui::test]
+fn a_selection_is_painted_without_shaping_its_rows_again(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let ink = Rgb { r: 1, g: 2, b: 3 };
+    let highlight = Highlight {
+        background: 0x3300_0000,
+        foreground: Some(ink),
+        ..Highlight::default()
+    };
+    fixture
+        .terminal
+        .write("a│ \x1b[4mb\x1b[0m\r\n漢字".as_bytes());
+    let unselected = fixture.painted(highlight).rows;
+    let rows: Vec<Rc<RowLayout>> = unselected.into_iter().map(|row| row.layout).collect();
+
+    fixture.terminal.selection().select_all();
+    let selected = fixture.painted(highlight);
+
+    assert_eq!(
+        selected.selection_quads().collect::<Vec<_>>(),
+        [(0..80, 0), (0..4, 1)]
+    );
+    for (line, row) in selected.rows.iter().enumerate() {
+        assert!(Rc::ptr_eq(&row.layout, &rows[line]), "line {line}");
+        assert_eq!(row.selected.is_some(), line < 2, "line {line}");
+    }
+    let recolored = selected.rows[0].selected.as_ref().unwrap();
+    assert_eq!(runs(recolored), runs(&rows[0]));
+    assert_eq!(recolored.sprites[0].column, rows[0].sprites[0].column);
+    assert_eq!(recolored.sprites[0].color, ink);
+    assert_eq!(recolored.decorations[0].color, ink);
+
+    // Selecting again finds the layouts already made.
+    fixture.terminal.selection().clear();
+    let cleared = fixture.painted(highlight);
+    assert_eq!(cleared.selection_quads().count(), 0);
+    fixture.terminal.selection().select_all();
+    let again = fixture.painted(highlight);
+    assert!(Rc::ptr_eq(
+        again.rows[0].selected.as_ref().unwrap(),
+        recolored
+    ));
+}
+
+#[gpui::test]
+fn matches_are_highlighted_without_shaping_their_rows_again(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let before = fixture.prepare("hay needle\r\n漢字 needle");
+
+    fixture.terminal.search().set_query("needle").unwrap();
+    let found = fixture.painted(Highlight::default());
+
+    assert_eq!(found.screen.matches.len(), 2);
+    for (line, row) in found.rows.iter().enumerate() {
+        assert!(Rc::ptr_eq(&row.layout, &before[line]), "line {line}");
+    }
 }

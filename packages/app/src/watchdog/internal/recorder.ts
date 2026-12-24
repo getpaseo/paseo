@@ -1,3 +1,4 @@
+import { createSwitchDiagnostics } from "./workspace-switch";
 import type { DaemonClientTrace } from "@getpaseo/client/internal/daemon-client";
 
 type Fields = Record<string, string>;
@@ -13,10 +14,13 @@ interface RenderSample {
 export function createRecorder(write: (name: string, fields: Fields) => void, now: () => number) {
   let nextClient = 0;
   const renders = new Map<string, { count: number; totalMs: number; maxMs: number }>();
-  const record = (name: string, fields: Fields = {}) =>
-    write(name, { ...fields, jsMonoMs: String(now()) });
+  const record = (name: string, fields: Fields = {}, at = now()) =>
+    write(name, { ...fields, jsMonoMs: String(at) });
+  const workspaceSwitch = createSwitchDiagnostics(record);
   return {
     record,
+    now,
+    workspaceSwitch: workspaceSwitch.diagnostics,
     trace(context: Fields): DaemonClientTrace {
       const client = String(++nextClient);
       let sequence = 0;
@@ -47,7 +51,10 @@ export function createRecorder(write: (name: string, fields: Fields) => void, no
       };
     },
     render(sample: RenderSample) {
-      if (sample.actualDuration >= 16) {
+      const slow = sample.actualDuration >= 16;
+      // The root includes every nested region in the commit.
+      if (sample.id === "App") workspaceSwitch.appCommit(sample.actualDuration, slow);
+      if (slow) {
         record("react.render.slow", {
           region: sample.id,
           phase: sample.phase,

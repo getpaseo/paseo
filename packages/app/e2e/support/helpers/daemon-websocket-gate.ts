@@ -1,4 +1,4 @@
-import type { Page, WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 import { createWsFrameAssembler, sendWsFrames } from "./ws-frames";
 
@@ -1306,9 +1306,13 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       }
     },
     async waitForAgentStreamEvent(type: string, count = 1): Promise<void> {
-      while ((agentStreamEventCounts.get(type) ?? 0) < count) {
-        await new Promise<void>((resolve) => serverMessageWaiters.add(resolve));
-      }
+      await expect
+        .poll(() => agentStreamEventCounts.get(type) ?? 0, {
+          message: `Waiting for ${count} "${type}" agent_stream event(s). The daemon sends them only to a client already subscribed to that agent's timeline.`,
+          timeout: 30_000,
+          intervals: [50],
+        })
+        .toBeGreaterThanOrEqual(count);
     },
     routeClientRequests(
       decide: (request: ClientRequest) => ClientRequestRouteDecision | null,

@@ -4,7 +4,6 @@
     "untranslated": "This page has not been translated into your language yet, so it is shown in English.",
     "notFound": "Page not found.",
     "notFoundTitle": "Not Found - Paseo",
-    "more": "+{{count}} more",
     "copy": "Copy",
     "copied": "Copied",
     "close": "Close",
@@ -398,84 +397,76 @@
     "intro": "Paseo supports many agents natively. It also runs any <acp>ACP agent</acp>, and you can add new providers with <plugins>plugins</plugins>."
   },
   "landing": {
-    "hubEyebrow": {
-      "product": "Paseo Hub",
-      "label": "Automations on your machines"
+    "intro": "<lead>Paseo is an open source environment for working with coding agents.</lead> Start them, see what each one is doing, review their changes and merge, all in one place.",
+    "agents": {
+      "title": "Bring your agents and subscriptions",
+      "description": "Paseo runs them as you installed them, with your skills and configuration.",
+      "all": "All {{count}} providers"
     },
-    "eyebrows": {
-      "providers": "Providers",
-      "plugins": "Plugins",
-      "openSource": "Open source"
+    "showcase": {
+      "heading": "Everything on your desktop is on your phone",
+      "subheading": "The iOS and Android apps are native. Start agents, review changes and merge from wherever you are.",
+      "sidebarLabel": "Paseo workspace drawer",
+      "chatLabel": "Paseo agent chat",
+      "diffLabel": "Paseo diff view"
     },
-    "closingCta": {
-      "title": "Get started with Paseo",
-      "description": "Download the desktop app or run the daemon on any machine. Open source under Apache 2.0."
-    },
-    "socialProof": {
-      "title": "Loved by developers",
-      "description": "See what developers are saying about Paseo",
-      "readPost": "Read {{name}}'s original post"
-    },
-    "providers": {
-      "title": "Works with your tools",
-      "description": "Bring your subscriptions, skills and configuration"
-    },
-    "runAnywhere": {
-      "title": "Run it anywhere",
-      "description": "Use Paseo locally, from another machine, or with a team",
-      "desktopTitle": "Desktop app",
-      "desktopDescription": "The one click experience, download the app and it just works, no server required",
-      "mobileTitle": "Mobile",
-      "mobileDescription": "Full client and native, not a WebView",
-      "mobileCta": "Download",
-      "remoteTitle": "Remote machines",
-      "remoteDescription": "Run Paseo on a home lab, or a cloud machine",
-      "remoteCta": "Docs",
-      "teamsTitle": "Teams and triggers",
-      "teamsDescription": "Share daemons with your team and automate runs with Paseo Hub",
-      "teamsCta": "Paseo Hub"
-    },
-    "hubSection": {
-      "description": "Run agents on your machines from GitHub, Linear, Slack, Discord, schedules, or webhooks.",
-      "flowTriggers": "Trigger sources",
-      "flowDaemons": "Your connected daemons",
-      "flowOpenSession": "Open live session in Paseo",
-      "exploreCta": "Explore Paseo Hub",
-      "docsCta": "Self-host docs"
-    },
-    "automation": {
-      "title": "Built for automation",
-      "description": "Use MCP, the CLI, or the TypeScript SDK to automate Paseo",
-      "mcpCaption": "From another agent",
-      "cliCaption": "From the terminal",
-      "sdkCaption": "From code",
-      "mcpDocs": "MCP docs",
-      "cliDocs": "CLI docs",
-      "sdkDocs": "SDK docs",
-      "transcriptRequest": "Take the open GitHub issues labeled ready and fan them out to separate worktree agents.",
-      "transcriptPlan": "I found two ready issues. I will run each in its own worktree.",
-      "transcriptDone": "Done, two agents are running. I will let you know when they finish.",
-      "otherHostComment": "# Target another host"
+    "machines": {
+      "title": "Run agents on any machine and reach them from any device",
+      "description": "Start with the desktop app on your laptop. When you want more, run the same server on a home lab or a cloud machine.",
+      "pictureLabel": "Agents running on a laptop, a devbox, a Mac mini and a workstation, all reached from the laptop and a phone",
+      "laptopTitle": "On your laptop",
+      "laptopDescription": "Download the desktop app and start working. There is nothing to set up.",
+      "laptopCta": "Download",
+      "serverTitle": "On a machine you own",
+      "serverDescription": "Run the server at home or in the cloud. Connect over SSH, Tailscale or the relay.",
+      "serverCta": "Server docs",
+      "teamTitle": "With your team",
+      "teamDescription": "Share machines and start agents from GitHub, Linear or Slack.",
+      "teamCta": "Paseo Hub"
     },
     "plugins": {
       "title": "Ask Paseo to change Paseo",
-      "description": "Build or install a plugin once on your server, and it works across <desktop>desktop</desktop>, <web>web</web>, and <mobile>native mobile</mobile> with no restart.",
-      "request": "Add a sidebar panel with the PRs waiting on my review.",
-      "plan": "I'll build it as a local plugin and install it.",
-      "done": "Review queue is in your sidebar.",
-      "panelTitle": "Review queue",
-      "libraryTitle": "Community plugins",
-      "libraryTitleCount_one": "{{count}} community plugin",
-      "libraryTitleCount_other": "{{count}} community plugins",
-      "libraryDescription": "Built by developers on the same plugin API your agents use",
+      "description": "Your agents can change the app itself. What they build installs as a plugin on desktop, web and mobile, with no restart.",
+      "pictureLabel": "Paseo desktop app after an agent added a panel to it, then the same panel on a phone",
+      "communityTitle": "Community plugins",
+      "communityDescription": "Providers, panels, themes and commands, built on the same plugin API your agents use.",
       "browse": "Browse plugins",
+      "browseAll": "Browse all {{total}} plugins",
       "docs": "Plugin docs",
-      "license": "Paseo is Apache 2.0.",
       "fork": "Fork the repo"
     },
+    "automation": {
+      "title": "Built to be automated from the start",
+      "description": "The desktop and mobile apps are clients of the same server API that is open to you.",
+      "mcpTitle": "From another agent",
+      "mcpDescription": "Agents start and manage other agents with Paseo's MCP tools.",
+      "mcpDocs": "MCP docs",
+      "cliTitle": "From the terminal",
+      "cliDescription": "Start, list and follow agents on any host with the paseo command.",
+      "cliDocs": "CLI docs",
+      "sdkTitle": "From code",
+      "sdkDescription": "The TypeScript client talks to the same server the apps use.",
+      "sdkDocs": "SDK docs",
+      "transcriptRequest": "Fix the issues labeled ready, one worktree each.",
+      "transcriptPlan": "I found two ready issues. I will run each in its own worktree.",
+      "transcriptDone": "Done, two agents are running."
+    },
+    "hubSection": {
+      "description": "A GitHub issue, a Slack message or a schedule starts the run, on your machines.",
+      "flowTriggers": "Trigger sources",
+      "flowOpenSession": "Open live session in Paseo",
+      "exploreCta": "Explore Paseo Hub",
+      "docsCta": "Self-host docs",
+      "title": "Start agents when something happens, even while you are away",
+      "flowMachines": "Your machines"
+    },
+    "quotes": {
+      "title": "Thousands of developers use Paseo every day",
+      "readPost": "Read {{name}}'s original post"
+    },
     "philosophy": {
-      "title": "Philosophy",
-      "description": "What Paseo stands for, and what every feature is built on",
+      "title": "What Paseo stands for",
+      "description": "Every feature is built on these six things.",
       "privateTitle": "Private",
       "privateDescription": "No telemetry, tracking, or forced login. Code stays on your machine.",
       "independentTitle": "Independent",
@@ -488,29 +479,6 @@
       "composableDescription": "Run agents on a laptop or a server, and connect from any device.",
       "extensibleTitle": "Extensible",
       "extensibleDescription": "If Paseo doesn't fit how you work, change it with a plugin or fork."
-    },
-    "getStarted": {
-      "supports": "Supports",
-      "downloadFor": "Download for {{platform}}",
-      "getStoreApp": "Get the {{store}} app",
-      "desktopApp": "Desktop app",
-      "serverInstallLabel": "Install the daemon on a remote machine",
-      "serverInstallTitle": "Run agents on a remote machine",
-      "serverInstallDescription": "For headless machines you want to connect to from the Paseo apps. The desktop app already includes a built-in daemon",
-      "serverInstallFootnote": "Requires Node.js 18+. Run <code>paseo</code> to start the daemon."
-    },
-    "showcase": {
-      "heading": "When you want to step away from your desk, you can.",
-      "subheading": "The native mobile app has full feature parity with desktop.",
-      "sidebarLabel": "Paseo workspace drawer",
-      "chatLabel": "Paseo agent chat",
-      "diffLabel": "Paseo diff view"
-    },
-    "trustStrip": {
-      "noTelemetry": "No telemetry",
-      "e2eeRelay": "Built-in E2EE relay",
-      "openSource": "Open source",
-      "independent": "Independent"
     },
     "faq": {
       "title": "FAQ",
@@ -535,6 +503,19 @@
       "worktreesQuestion": "How do worktrees work?",
       "worktreesAnswer": "When you launch an agent with the worktree option (from the app, desktop, or CLI), Paseo creates a git worktree and runs the agent inside it. The agent works on an isolated branch without touching your main working directory. See the <worktrees>worktrees docs</worktrees>."
     },
+    "closingCta": {
+      "title": "Get started with Paseo",
+      "description": "Download the desktop app or run the server on any machine. Open source under Apache 2.0."
+    },
+    "getStarted": {
+      "downloadFor": "Download for {{platform}}",
+      "getStoreApp": "Get the {{store}} app",
+      "desktopApp": "Desktop app",
+      "serverInstallLabel": "Install the daemon on a remote machine",
+      "serverInstallTitle": "Run agents on a remote machine",
+      "serverInstallDescription": "For headless machines you want to connect to from the Paseo apps. The desktop app already includes a built-in daemon",
+      "serverInstallFootnote": "Requires Node.js 18+. Run <code>paseo</code> to start the daemon."
+    },
     "mockup": {
       "alt": "Paseo desktop app with coding agents, a conversation, and a code diff open side by side",
       "orchestrate": "Orchestration",
@@ -542,15 +523,18 @@
       "review": "Code review",
       "ship": "Pull requests",
       "extend": "Plugins",
+      "onPhone": "Plugins work on mobile too",
+      "replay": "Play the demo again",
       "app": {
-        "newWorkspace": "New workspace",
-        "history": "History",
-        "schedules": "Schedules",
+        "workspaces": "Workspaces",
+        "needsInput": "Needs input",
+        "ranCommands": "Ran {{count}} commands",
+        "workedFor": "Worked for 1m 3s",
+        "allChanges": "All changes",
         "pinned": "Pinned",
         "readyToReview": "Ready to review",
         "working": "Working",
         "done": "Done",
-        "addProject": "Add project",
         "addHost": "Add host",
         "hosts": "Hosts",
         "hostLinks": {
@@ -595,20 +579,20 @@
   },
   "sponsor": {
     "metaTitle": "Sponsor Paseo",
-    "metaDescription": "Paseo is an independent project used by tens of thousands of developers daily. It has one maintainer and is shaped by the community, with no investors. Support the work on GitHub Sponsors, Open Collective or Buy Me a Coffee, or sponsor it as a company.",
+    "metaDescription": "Paseo is an independent project used by tens of thousands of developers daily. It is shaped by the community, with no investors. Support the work on GitHub Sponsors, Open Collective or Buy Me a Coffee, or sponsor it as a company.",
     "title": "Support Paseo",
     "sponsors": "Sponsors",
     "becomeSponsor": "Become a sponsor",
     "maintainer": "<maintainer>Mo</maintainer>, maintainer",
     "note": {
       "independent": "Paseo is an independent project used by tens of thousands of developers daily.",
-      "maintained": "It has one maintainer and is shaped by the community. There are no investors, no board and no company behind it. I have turned down funding offers to keep it that way.",
+      "maintained": "It is shaped by the community. There is no big company or VC behind it. I have turned down funding offers to keep it that way.",
       "community": "The community helps Paseo grow through feedback, testing, bug reports, code contributions and plugins. Your sponsorship helps me keep improving and maintaining it.",
       "neutral": "A tool that sits between you and your code, your keys and your machines has to stay neutral, and that gets hard once someone else owns a return on it. Funding creates pressure to monetize, and that pressure changes what gets built.",
       "selfFunded": "Paseo is self-funded: the work is paid for by sponsorship and by <hub>Paseo Hub</hub>, an optional hosted service. Your support is what lets me keep working on it."
     },
     "shortNote": {
-      "maintained": "It has one maintainer and is shaped by the community. There are no investors and no company behind it. I have turned down funding to keep it that way. A tool that sits between you and your code, your keys and your machines has to stay neutral, and funding creates pressure to monetize.",
+      "maintained": "It is shaped by the community. There is no big company or VC behind it. I have turned down funding to keep it that way. A tool that sits between you and your code, your keys and your machines has to stay neutral, and funding creates pressure to monetize.",
       "selfFunded": "Paseo is self-funded through sponsorship and <hub>Paseo Hub</hub>. Your support is what lets me keep working on it."
     },
     "company": {
@@ -642,7 +626,7 @@
       "note": "Sponsorship covers site and README placement only, not social or Discord announcements. Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
     },
     "contributors": {
-      "count": "<count>{{count}}</count> contributors",
+      "count": "{{count}} contributors.",
       "all": "All contributors",
       "thanks": "Thank you to everyone who has contributed to Paseo.",
       "list": "Contributors",

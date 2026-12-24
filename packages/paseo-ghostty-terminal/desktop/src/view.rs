@@ -1,54 +1,47 @@
 //! The `PaseoGhosttyTerminalView` host component.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
-    div, AnyElement, App, AppContext, Bounds, Entity, FocusHandle, IntoElement, Pixels, WeakEntity,
-    Window,
-};
-use react_native_gpui::extensions::InteractiveComponent;
+use gpui::{div, AnyElement, App, AppContext, Entity, IntoElement, Subscription, Window};
 
+use crate::controller::{Controller, Emit, Output};
+use crate::input::{AppShortcut, Platform};
+use crate::menu::register_view;
 use crate::painter::FontSpec;
 use crate::session::SessionRegistry;
 use crate::surface::TerminalSurface;
 use crate::{
-    shared_registry, PaseoGhosttyTerminalViewChanged, PaseoGhosttyTerminalViewContext,
+    shared_registry, OnTerminalInput, OnTerminalLinkActivate, OnTerminalLinkLine, OnTerminalResize,
+    OnTerminalSelectionChange, PaseoGhosttyTerminalViewChanged, PaseoGhosttyTerminalViewContext,
     PaseoGhosttyTerminalViewProps, PaseoGhosttyTerminalViewSpec,
 };
 
-/// Keeps a [`TerminalSurface`] matching the node's props. Unmounting drops it,
-/// which detaches it from its session.
-#[derive(Default)]
+/// Keeps a [`TerminalSurface`] and its [`Controller`] matching the node's props.
+/// Unmounting drops them, which detaches the surface from its session.
 pub struct TerminalView {
-    surface: Option<Entity<TerminalSurface>>,
-    keyboard: Rc<Keyboard>,
+    attached: Option<Attached>,
+    controller: Rc<Controller>,
 }
 
-/// Makes the node focusable, so that the cursor shows whether the terminal has
-/// the keyboard. It claims no keys and takes no text.
-#[derive(Default)]
-struct Keyboard {
-    surface: RefCell<Option<WeakEntity<TerminalSurface>>>,
-}
-
-impl InteractiveComponent for Keyboard {
-    fn handle_input(
-        &self,
-        _bounds: Bounds<Pixels>,
-        focus: &FocusHandle,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let surface = self.surface.borrow().as_ref().and_then(WeakEntity::upgrade);
-        if let Some(surface) = surface {
-            surface.update(cx, |surface, cx| surface.track_focus(focus, window, cx));
-        }
-    }
+struct Attached {
+    surface: Entity<TerminalSurface>,
+    _events: Subscription,
 }
 
 impl TerminalView {
+    pub fn new(platform: Platform, emit: Emit) -> TerminalView {
+        TerminalView {
+            attached: None,
+            controller: Rc::new(Controller::new(platform, emit)),
+        }
+    }
+
+    /// What the node's keys, commands and input go to.
+    pub fn controller(&self) -> &Rc<Controller> {
+        &self.controller
+    }
+
     pub fn show(
         &mut self,
         registry: &Arc<SessionRegistry>,
@@ -57,19 +50,28 @@ impl TerminalView {
         font: FontSpec,
         cx: &mut App,
     ) -> &Entity<TerminalSurface> {
-        let surface = self
-            .surface
+        let attached = self
+            .attached
             .take()
-            .filter(|surface| surface.read(cx).session_id() == session_id)
+            .filter(|attached| attached.surface.read(cx).session_id() == session_id)
             .unwrap_or_else(|| {
-                cx.new(|cx| TerminalSurface::new(registry, session_id, presented, cx))
+                let surface =
+                    cx.new(|cx| TerminalSurface::new(registry, session_id, presented, cx));
+                self.controller.attach(&surface, cx);
+                let controller = self.controller.clone();
+                let events = cx.subscribe(&surface, move |_, event, _| {
+                    controller.surface_event(event);
+                });
+                Attached {
+                    surface,
+                    _events: events,
+                }
             });
-        surface.update(cx, |surface, cx| {
+        attached.surface.update(cx, |surface, cx| {
             surface.set_presented(presented);
             surface.set_font(font, cx);
         });
-        self.keyboard.surface.replace(Some(surface.downgrade()));
-        self.surface.insert(surface)
+        &self.attached.insert(attached).surface
     }
 
     fn apply(
@@ -77,6 +79,19 @@ impl TerminalView {
         props: &PaseoGhosttyTerminalViewProps,
         cx: &mut PaseoGhosttyTerminalViewContext,
     ) {
+        self.controller.set_shortcuts(
+            props
+                .app_shortcuts()
+                .iter()
+                .map(|shortcut| AppShortcut {
+                    code: shortcut.code().to_string(),
+                    shift: shortcut.shift(),
+                    alt: shortcut.alt(),
+                    ctrl: shortcut.ctrl(),
+                    meta: shortcut.meta(),
+                })
+                .collect(),
+        );
         // A mount batch, which is what creates and updates a node, has an `App`.
         if let Some(app) = cx.host_mut().app() {
             self.show(
@@ -98,9 +113,38 @@ impl PaseoGhosttyTerminalViewSpec for TerminalView {
         props: &PaseoGhosttyTerminalViewProps,
         cx: &mut PaseoGhosttyTerminalViewContext,
     ) -> Self {
-        let mut view = TerminalView::default();
+        let events = cx.event_sender();
+        let emit = Rc::new(move |output| match output {
+            Output::Input(data) => events.terminal_input(OnTerminalInput { data }),
+            Output::Resize { cols, rows } => events.terminal_resize(OnTerminalResize {
+                cols: cols.into(),
+                rows: rows.into(),
+            }),
+            Output::Selection(has_selection) => {
+                events.terminal_selection_change(OnTerminalSelectionChange { has_selection })
+            }
+            Output::LinkLine {
+                line,
+                text,
+                hyperlinks,
+            } => events.terminal_link_line(OnTerminalLinkLine {
+                line,
+                text,
+                hyperlink_spans: hyperlinks
+                    .iter()
+                    .flat_map(|link| [link.start, link.end])
+                    .collect(),
+                hyperlink_uris: hyperlinks.into_iter().map(|link| link.uri).collect(),
+            }),
+            Output::LinkActivate { line, offset, side } => {
+                events.terminal_link_activate(OnTerminalLinkActivate { line, offset, side })
+            }
+        });
+        let mut view = TerminalView::new(Platform::CURRENT, emit);
         view.apply(props, cx);
-        cx.host_mut().set_interactive(view.keyboard.clone());
+        cx.host_mut().set_interactive(view.controller().clone());
+        let tag = cx.tag();
+        register_view(tag, view.controller());
         view
     }
 
@@ -113,14 +157,30 @@ impl PaseoGhosttyTerminalViewSpec for TerminalView {
         self.apply(props, cx);
     }
 
+    fn focus(&mut self, cx: &mut PaseoGhosttyTerminalViewContext) {
+        cx.with_window(|window, app| self.controller.focus(window, app));
+    }
+
+    fn blur(&mut self, cx: &mut PaseoGhosttyTerminalViewContext) {
+        cx.with_window(|window, app| self.controller.blur(window, app));
+    }
+
+    fn paste(&mut self, text: String, _cx: &mut PaseoGhosttyTerminalViewContext) {
+        self.controller.paste(&text);
+    }
+
+    fn set_links(&mut self, line: i32, spans: Vec<i32>, cx: &mut PaseoGhosttyTerminalViewContext) {
+        cx.with_window(|_, app| self.controller.set_links(line, &spans, app));
+    }
+
     fn render(
         &mut self,
         _props: &PaseoGhosttyTerminalViewProps,
         _window: &mut Window,
         _cx: &mut PaseoGhosttyTerminalViewContext,
     ) -> AnyElement {
-        match &self.surface {
-            Some(surface) => surface.clone().into_any_element(),
+        match &self.attached {
+            Some(attached) => attached.surface.clone().into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -135,7 +195,7 @@ mod tests {
     #[gpui::test]
     fn the_surface_follows_the_props_and_detaches_on_unmount(cx: &mut TestAppContext) {
         let registry = Arc::<SessionRegistry>::default();
-        let mut view = TerminalView::default();
+        let mut view = TerminalView::new(Platform::Linux, Rc::new(|_| {}));
         let mut show = |id: &str, presented, cx: &mut TestAppContext| {
             let surface = cx.update(|cx| {
                 view.show(&registry, id, presented, FontSpec::default(), cx)

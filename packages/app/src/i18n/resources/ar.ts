@@ -323,6 +323,8 @@ export const ar: TranslationResources = {
       noClipboardImage: "لا توجد صورة في الحافظة الحالية. جرّب اللصق من لوحة المفاتيح.",
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "يتجاوز {{fileName}} حد الرفع عبر الترحيل البالغ {{size}}. استخدم اتصالاً مباشرًا أو Tailscale لرفع ملفات أكبر.",
     },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
@@ -2065,6 +2067,28 @@ export const ar: TranslationResources = {
     actions: {
       settings: "إعدادات",
     },
+    install: {
+      npm: {
+        install: "ثبّت Paseo على جهاز الكمبيوتر",
+        start: "شغّله",
+        getPairingLink: "فعّل الترحيل للحصول على رابط اقتران",
+        getQrCode: "فعّل الترحيل للحصول على رمز QR",
+      },
+      docker: {
+        run: "عيّن كلمة مرور خاصة بك، ثم شغّل",
+        connect: "استخدم «{{label}}» مع كلمة المرور هذه",
+        guide: "الدليل",
+      },
+      desktop: {
+        label: "سطح المكتب",
+        install: "ثبّت التطبيق على جهاز الكمبيوتر",
+        download: "تحميل",
+        openSettings: "افتح الإعدادات",
+        selectHost: "اختر مضيفك",
+        pairDevice: "اختر «{{label}}»",
+      },
+    },
+    alreadyRunning: "هل يعمل Paseo لديك بالفعل؟",
   },
   modelSelector: {
     title: "حدد المزود",
@@ -2209,6 +2233,9 @@ export const ar: TranslationResources = {
       expiresDays: "استخدام واحد · تنتهي خلال {{count}} يوم",
       expired: "انتهت صلاحية الدعوة",
       createNew: "إنشاء دعوة جديدة",
+      joined: "انضم {{name}}",
+      devicePaired: "تم إقران الجهاز",
+      noLongerActive: "الدعوة لم تعد نشطة",
       createFailed: "تعذّر إنشاء الدعوة",
       noLink: "تغيّر عنوان المضيف أثناء إنشاء الدعوة. حاول مرة أخرى.",
     },
@@ -2498,8 +2525,15 @@ export const ar: TranslationResources = {
       hostLabel: "المضيف",
       fingerprintLabel: "بصمة المفتاح",
       relayLabel: "المُرحّل",
+      addressLabel: "العنوان",
       connect: "اتصال",
       savedHostLabel: "المضيف المحفوظ",
+      replaceLogin: {
+        title: "هل تريد استبدال تسجيل دخولك؟",
+        description:
+          "يحمل هذا الرابط تسجيل دخول خاصًا به إلى “{{label}}”. استخدامه يستبدل تسجيل الدخول المحفوظ على هذا الجهاز، وقد تفقد صلاحيات لديك الآن.",
+        replace: "استبدال تسجيل الدخول",
+      },
       keyChanged: {
         title: "تغيّرت هوية المضيف",
         description:
@@ -2513,6 +2547,9 @@ export const ar: TranslationResources = {
     },
     connectionMethods: {
       title: "إضافة اتصال",
+      manual: {
+        title: "الاتصال يدويًا",
+      },
       direct: {
         title: "اتصال مباشر",
         description: "الشبكة المحلية أو VPN.",
@@ -2624,7 +2661,6 @@ export const ar: TranslationResources = {
       cameraPermissionTitle: "إذن الكاميرا",
       cameraPermissionBody: "اسمح بالوصول إلى الكاميرا لمسح رمز الاقتران QR من البرنامج الخفي لديك.",
       grantPermission: "منح الإذن",
-      pairing: "الاقتران...",
       unableToPair: "غير قادر على إقران المضيف",
       errorTitle: "خطأ",
     },
@@ -3575,6 +3611,7 @@ export const ar: TranslationResources = {
         moveTabRight: "نقل علامة التبويب إلى اليمين",
         moveTabUp: "حرك علامة التبويب لأعلى",
         moveTabDown: "حرك علامة التبويب لأسفل",
+        toggleMaximizePane: "تكبير الجزء أو استعادته",
         closePane: "إغلاق الجزء",
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",
@@ -3980,6 +4017,12 @@ export const ar: TranslationResources = {
           errorMessage: "غير قادر على إزالة المضيف",
           localErrorMessage: "Unable to remove localhost connection",
         },
+        leave: {
+          title: "مغادرة المضيف",
+          hint: "يُلغي وصول هذا الجهاز ويزيل الاتصالات المحفوظة للمضيف",
+          confirmMessage:
+            "مغادرة {{name}}؟ سيؤدي هذا إلى إلغاء وصول هذا الجهاز وحذف الاتصالات المحفوظة للمضيف.",
+        },
       },
     },
     providers: {
@@ -4018,7 +4061,16 @@ export const ar: TranslationResources = {
         name: "الاسم",
         description: "الوصف",
         optional: "اختياري",
-        namePlaceholder: "مثلاً: العمل",
+        namePlaceholder: "مثلاً: {{baseLabel}} (العمل)",
+        defaultMode: "افتراضي",
+        managedMode: "مُدار",
+        customMode: "مخصص",
+        managedHint: "يدير Paseo هذا المجلد ويحذفه عند إزالة المزوّد.",
+        folderPath: "مسار المجلد",
+        copyField: "نسخ {{label}}",
+        customHint: "تبقى المجلدات خارج المجلد الذي يديره Paseo.",
+        removeDirectory:
+          "يحذف المزوّد ومفاتيحه المحفوظة وأي مجلد يديره Paseo له. تبقى المجلدات الأخرى.",
         signInTitle: "تسجيل الدخول من الطرفية",
         command: "الأمر",
         copySignInCommand: "نسخ أمر تسجيل الدخول",
@@ -4026,20 +4078,13 @@ export const ar: TranslationResources = {
         duplicateHint: "نسخة أخرى بإعداداتها وتسجيل دخولها",
         duplicateProvider: "تكرار مزوّد",
         base: "المزوّد",
-        separateFolder: "مجلد منفصل",
-        separateFolderHint: "تسجيل دخول وجلسات خاصة به، إن كان المزوّد يدعم ذلك",
         create: "إنشاء",
         advanced: "خيارات متقدمة",
         advancedHint: "تُقرأ من config.json",
-        on: "مفعّل",
-        off: "متوقف",
         launchCommand: "أمر التشغيل",
         defaultValue: "افتراضي",
         environment: "متغيرات البيئة",
         none: "لا شيء",
-        removeHint: "يحذفه مع مجلده ومفاتيحه المحفوظة",
-        removeMessage:
-          "سيؤدي هذا إلى حذف المزوّد ومجلده المنفصل ومفاتيحه المحفوظة. لا يمكن التراجع عن ذلك.",
         copyLabel: "إنشاء نسخة",
         secretRequiredTitle: "{{field}} مطلوب",
         secretRequiredDescription: "أدخل {{field}} في الإعدادات أدناه لإكمال الإعداد.",

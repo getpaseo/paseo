@@ -632,6 +632,45 @@ describe("resolveHostRefusal", () => {
     }
   });
 
+  describe("retry", () => {
+    const INVITE_ONLY = ["invite"];
+    const DEVICE = ["device_auth", "invite"];
+    const DEVICE_OR_PASSWORD = ["password", "device_auth", "invite"];
+
+    // Every reason the daemon sends, with the `accepts` lists it sends beside it.
+    it.each<[string, readonly string[], boolean]>([
+      ["password_required", ["password"], false],
+      ["incorrect_password", ["password"], false],
+      ["auth_required", DEVICE, false],
+      ["auth_required", DEVICE_OR_PASSWORD, false],
+      ["invalid_credential", DEVICE, false],
+      ["invalid_credential", DEVICE_OR_PASSWORD, false],
+      ["credential_revoked", DEVICE, false],
+      ["credential_revoked", DEVICE_OR_PASSWORD, false],
+      ["account_revoked", DEVICE, false],
+      ["invalid_invite", INVITE_ONLY, false],
+      ["invite_expired", INVITE_ONLY, false],
+      ["invite_used", INVITE_ONLY, false],
+      // The host or a plugin can change these answers without a new credential.
+      ["incompatible_protocol", [], true],
+      ["access_denied", [], true],
+      ["plugin_auth_required", [], true],
+      ["a_reason_from_a_newer_daemon", [], true],
+    ])("after %s accepting %j is offered: %s", (reason, accepts, offered) => {
+      for (const canScanQr of [false, true]) {
+        const { primaryAction, secondaryActions } = resolveHostRefusal({
+          rejection: { reason, accepts },
+          hostName: "devbox",
+          t,
+          canScanQr,
+        });
+        const actions = [primaryAction, ...secondaryActions];
+        if (offered) expect(actions).toContainEqual({ kind: "retry" });
+        else expect(actions).not.toContainEqual({ kind: "retry" });
+      }
+    });
+  });
+
   it("maps every HostRefusalAction to a localized label", () => {
     expect(getHostRefusalActionLabel({ kind: "open_url", url: "https://example.com" }, t)).toBe(
       "Sign in",

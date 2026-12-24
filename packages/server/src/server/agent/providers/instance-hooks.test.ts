@@ -15,6 +15,8 @@ import { createCodexInstanceHooks } from "./codex/instance-hooks.js";
 const PROVIDERS = [
   {
     baseProvider: "claude",
+    directoryKey: "configDir",
+    prefix: "ANTHROPIC",
     createHooks: (userHome: string) =>
       createClaudeInstanceHooks({ env: { CLAUDE_CONFIG_DIR: userHome } }),
     homeVariable: "CLAUDE_CONFIG_DIR",
@@ -24,6 +26,8 @@ const PROVIDERS = [
   },
   {
     baseProvider: "codex",
+    directoryKey: "codexHome",
+    prefix: "OPENAI",
     createHooks: (userHome: string) => createCodexInstanceHooks({ env: { CODEX_HOME: userHome } }),
     homeVariable: "CODEX_HOME",
     ownKey: "OPENAI_API_KEY",
@@ -34,6 +38,7 @@ const PROVIDERS = [
 
 describe.each(PROVIDERS)("which home a $baseProvider instance uses", (provider) => {
   const { homeVariable, ownKey } = provider;
+  const { directoryKey, prefix } = provider;
   let fixture: Awaited<ReturnType<typeof createInstanceFixture>>;
 
   beforeEach(async () => {
@@ -56,25 +61,69 @@ describe.each(PROVIDERS)("which home a $baseProvider instance uses", (provider) 
   });
 
   test("an instance with its own directory is cut off from the ambient login", async () => {
-    const port = instance({ instanceDir: true });
+    const port = instance({ instanceSettings: { [directoryKey]: { mode: "managed" } } });
 
     await expect(launch(port)).resolves.toEqual({
-      env: { [homeVariable]: fixture.instanceDir },
+      env: { [homeVariable]: fixture.managedPath },
       unsetEnv: new Set(provider.ambient),
       args: [],
     });
     const line = await port.signInCommand();
     expect(line).toContain(`${homeVariable}=`);
-    expect(line).toContain(fixture.instanceDir);
+    expect(line).toContain(fixture.managedPath);
     expect(line).toContain(provider.login);
   });
+
+  test("Custom signs in without preparing or deleting the user's folder", async () => {
+    const chosen = fixture.userHome;
+    const port = instance({
+      instanceSettings: {
+        [directoryKey]: { mode: "custom", path: chosen },
+        shareStaticConfig: true,
+        baseUrl: "https://gateway.test",
+      },
+    });
+    const runtime = await launch(port);
+    expect(runtime.env[homeVariable]).toBe(chosen);
+    expect(runtime.env[prefix + "_BASE_URL"]).toBe("https://gateway.test");
+    expect(await port.signInCommand()).toContain(chosen);
+    expect(existsSync(chosen)).toBe(false);
+    await mkdir(chosen);
+    await port.cleanup();
+    expect(existsSync(chosen)).toBe(true);
+    expect(existsSync(fixture.managedPath)).toBe(false);
+  });
+
+  test.each(["default", "managed", "custom"] as const)(
+    "API key and endpoint with %s folder",
+    async (mode) => {
+      const dir = mode === "custom" ? { mode, path: fixture.userHome } : { mode };
+      const baseUrl = "https://gateway.test";
+      const port = instance({
+        instanceSettings: {
+          credentialSource: "api_key",
+          baseUrl,
+          ...(mode === "default" ? {} : { [directoryKey]: dir }),
+        },
+      });
+      await port.setSecrets({ apiKey: "sk-test" });
+      const { env, unsetEnv } = await launch(port);
+
+      expect(env[prefix + "_API_KEY"]).toBe("sk-test");
+      expect(env[prefix + "_BASE_URL"]).toBe(baseUrl);
+      const paths = { default: undefined, managed: fixture.managedPath, custom: fixture.userHome };
+      expect(env[homeVariable]).toBe(paths[mode]);
+      expect(unsetEnv).toEqual(new Set(provider.ambient));
+      expect(await port.signInCommand()).toBeUndefined();
+      expect(existsSync(fixture.userHome)).toBe(false);
+    },
+  );
 
   test("a home in the instance's own env is the one signed in to and left as is", async () => {
     await mkdir(path.join(fixture.userHome, "skills"), { recursive: true });
     const chosen = path.join(fixture.home, "chosen-home");
     const port = instance({
-      instanceDir: true,
-      instanceSettings: { shareStaticConfig: true },
+      instanceSettings: { [directoryKey]: { mode: "managed" }, shareStaticConfig: true },
       env: { [homeVariable]: chosen },
     });
 
@@ -83,14 +132,17 @@ describe.each(PROVIDERS)("which home a $baseProvider instance uses", (provider) 
 
     expect(runtime.env[homeVariable]).toBe(chosen);
     expect(line).toContain(chosen);
-    expect(line).not.toContain(fixture.instanceDir);
+    expect(line).not.toContain(fixture.managedPath);
     expect(existsSync(chosen)).toBe(false);
-    await expect(readdir(fixture.instanceDir)).resolves.toEqual([]);
+    await expect(readdir(fixture.managedPath)).resolves.toEqual([]);
   });
 
   // Both CLIs read an empty value as unset, which is the user's main account.
   test("an instance with its own directory does not launch with a blank home", async () => {
-    const port = instance({ instanceDir: true, env: { [homeVariable]: "" } });
+    const port = instance({
+      instanceSettings: { [directoryKey]: { mode: "managed" } },
+      env: { [homeVariable]: "" },
+    });
 
     await expect(port.resolveRuntime()).rejects.toThrow(homeVariable);
     await expect(port.signInCommand()).rejects.toThrow(homeVariable);

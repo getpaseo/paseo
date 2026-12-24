@@ -343,7 +343,7 @@ describe("Session hot-path optimizations", () => {
     };
     internals.buildProjectPlacementForWorkspace = async () => placement;
     internals.agentDirectory.listCandidates = async () =>
-      snapshots.map((agent) => ({ ...agent, snapshot: () => agent }));
+      snapshots.map((agent) => ({ ...agent, snapshot: () => agent, load: async () => agent }));
 
     // Collect all pages with limit=7 sorted by updated_at desc
     const collectedIds: string[] = [];

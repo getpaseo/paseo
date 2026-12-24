@@ -1,4 +1,4 @@
-export { PluginGalleryPage } from "./gallery-page";
-export { PluginGalleryMenu } from "./menus";
-export { PluginPage, type PluginPageSubject } from "./plugin-page";
+export { PluginScreen, PluginsScreen } from "./lazy-screens";
+export { PluginSettingsRedirect } from "./settings-redirect";
 export { buildPluginListingRoute, buildPluginPageRoute } from "./routes";
+export { choosePluginHost } from "./scope-store";

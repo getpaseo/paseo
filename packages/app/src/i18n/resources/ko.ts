@@ -315,6 +315,8 @@ export const ko: TranslationResources = {
       noClipboardImage: "현재 클립보드에 이미지가 없습니다. 키보드에서 붙여넣기를 시도해 보세요.",
       pasteImageFailed: "이미지를 붙여넣지 못했습니다.",
       fileTooLarge: "{{fileName}}이(가) 너무 큽니다 (최대 {{size}})",
+      relayFileTooLarge:
+        "{{fileName}}이(가) 릴레이 업로드 제한({{size}})을 초과합니다. 더 큰 파일을 업로드하려면 직접 연결 또는 Tailscale을 사용하세요.",
     },
     providerSwitch: {
       switchingNextMessage: "다음 메시지에서 {{provider}}(으)로 전환합니다",
@@ -2059,6 +2061,28 @@ export const ko: TranslationResources = {
     actions: {
       settings: "설정",
     },
+    install: {
+      npm: {
+        install: "컴퓨터에 Paseo 설치",
+        start: "시작하기",
+        getPairingLink: "릴레이를 켜고 페어링 링크 받기",
+        getQrCode: "릴레이를 켜고 QR 코드 받기",
+      },
+      docker: {
+        run: "직접 정한 비밀번호로 바꾼 뒤 실행",
+        connect: "그 비밀번호로 ‘{{label}}’ 사용",
+        guide: "가이드",
+      },
+      desktop: {
+        label: "데스크톱",
+        install: "컴퓨터에 앱 설치",
+        download: "다운로드",
+        openSettings: "설정 열기",
+        selectHost: "호스트 선택",
+        pairDevice: "‘{{label}}’ 선택",
+      },
+    },
+    alreadyRunning: "이미 Paseo를 실행 중인가요?",
   },
   modelSelector: {
     title: "프로바이더 선택",
@@ -2204,6 +2228,9 @@ export const ko: TranslationResources = {
       expiresDays: "1회용 · {{count}}일 후 만료",
       expired: "초대가 만료되었습니다",
       createNew: "새 초대 만들기",
+      joined: "{{name}} 님이 참여했습니다",
+      devicePaired: "기기가 페어링되었습니다",
+      noLongerActive: "초대가 더 이상 유효하지 않습니다",
       createFailed: "초대를 만들 수 없습니다",
       noLink: "초대를 만드는 동안 호스트 주소가 변경되었습니다. 다시 시도하세요.",
     },
@@ -2496,8 +2523,15 @@ export const ko: TranslationResources = {
       hostLabel: "호스트",
       fingerprintLabel: "키 지문",
       relayLabel: "릴레이",
+      addressLabel: "주소",
       connect: "연결",
       savedHostLabel: "저장된 호스트",
+      replaceLogin: {
+        title: "로그인을 교체할까요?",
+        description:
+          "이 링크에는 “{{label}}”에 대한 별도의 로그인이 포함되어 있습니다. 사용하면 이 기기에 저장된 로그인이 교체되며 현재 가진 접근 권한을 잃을 수 있습니다.",
+        replace: "로그인 교체",
+      },
       keyChanged: {
         title: "호스트 식별 정보가 변경되었습니다",
         description:
@@ -2511,6 +2545,9 @@ export const ko: TranslationResources = {
     },
     connectionMethods: {
       title: "연결 추가",
+      manual: {
+        title: "수동으로 연결",
+      },
       direct: {
         title: "직접 연결",
         description: "로컬 네트워크 또는 VPN.",
@@ -2621,7 +2658,6 @@ export const ko: TranslationResources = {
       cameraPermissionTitle: "카메라 권한",
       cameraPermissionBody: "데몬에서 페어링 QR 코드를 스캔하려면 카메라 접근을 허용하세요.",
       grantPermission: "권한 허용",
-      pairing: "페어링 중...",
       unableToPair: "호스트를 페어링할 수 없습니다",
       errorTitle: "오류",
     },
@@ -3586,6 +3622,7 @@ export const ko: TranslationResources = {
         moveTabRight: "탭을 오른쪽으로 이동",
         moveTabUp: "탭을 위로 이동",
         moveTabDown: "탭을 아래로 이동",
+        toggleMaximizePane: "창 최대화 토글",
         closePane: "창 닫기",
         newTerminal: "새 터미널",
         searchFiles: "파일 검색",
@@ -3998,6 +4035,12 @@ export const ko: TranslationResources = {
           errorMessage: "호스트를 제거할 수 없습니다",
           localErrorMessage: "localhost 연결을 제거할 수 없습니다",
         },
+        leave: {
+          title: "호스트 나가기",
+          hint: "이 기기의 액세스 권한을 취소하고 저장된 연결을 제거합니다",
+          confirmMessage:
+            "{{name}}에서 나갈까요? 이 기기의 액세스 권한이 취소되고 저장된 연결이 삭제됩니다.",
+        },
       },
     },
     providers: {
@@ -4036,7 +4079,16 @@ export const ko: TranslationResources = {
         name: "이름",
         description: "설명",
         optional: "선택 사항",
-        namePlaceholder: "예: 업무용",
+        namePlaceholder: "예: {{baseLabel}} (업무용)",
+        defaultMode: "기본값",
+        managedMode: "관리형",
+        customMode: "사용자 지정",
+        managedHint: "Paseo가 이 폴더를 관리하며 제공자를 삭제할 때 함께 삭제합니다.",
+        folderPath: "폴더 경로",
+        copyField: "{{label}} 복사",
+        customHint: "Paseo 관리 폴더 외부의 폴더는 유지됩니다.",
+        removeDirectory:
+          "제공자와 저장된 키, Paseo가 이 제공자용으로 관리하는 폴더를 삭제합니다. 다른 폴더는 유지됩니다.",
         signInTitle: "터미널에서 로그인",
         command: "명령",
         copySignInCommand: "로그인 명령 복사",
@@ -4044,19 +4096,13 @@ export const ko: TranslationResources = {
         duplicateHint: "자체 설정과 로그인을 가진 또 하나의 사본",
         duplicateProvider: "제공자 복제",
         base: "제공자",
-        separateFolder: "별도 폴더",
-        separateFolderHint: "제공자가 지원하는 경우 로그인과 세션을 따로 보관합니다",
         create: "만들기",
         advanced: "고급",
         advancedHint: "config.json에서 읽음",
-        on: "켜짐",
-        off: "꺼짐",
         launchCommand: "실행 명령",
         defaultValue: "기본값",
         environment: "환경 변수",
         none: "없음",
-        removeHint: "폴더와 저장된 키까지 삭제합니다",
-        removeMessage: "제공자와 별도 폴더, 저장된 키가 삭제됩니다. 되돌릴 수 없습니다.",
         copyLabel: "복사본 만들기",
         secretRequiredTitle: "{{field}} 필요",
         secretRequiredDescription: "아래 설정에서 {{field}} 항목을 입력해 설정을 마치세요.",
