@@ -665,7 +665,8 @@ export const en = {
       },
       confirmRevert: {
         title: "Discard changes?",
-        message: 'Changes to "{{name}}" will be permanently discarded.',
+        message:
+          'This permanently discards changes to "{{name}}". New files are deleted even if staged.',
         confirm: "Discard",
         cancel: "Cancel",
         failed: "Failed to discard changes",
@@ -928,21 +929,23 @@ export const en = {
         closeTerminalMessage: "Any running process in this terminal will be stopped immediately.",
         archiveRunningAgentTitle: "Archive running agent?",
         archiveRunningAgentMessage:
-          "This agent is still running. Archiving it will stop the agent and close the tab.",
+          "Archiving stops this agent, clears its queued messages, and closes the tab. Undo can't resume the turn or restore those messages.",
         closeTabsLeftTitle: "Close tabs to the left?",
         closeTabsRightTitle: "Close tabs to the right?",
         closeOtherTabsTitle: "Close other tabs?",
         bulk: {
-          all: "This will archive {{agents}} agent(s), close {{terminals}} terminal(s), and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
+          all: "This archives {{agents}} agent(s) and closes {{terminals}} terminal(s) and {{tabs}} tab(s). Running agents stop and queued messages are lost, even if you undo the archive. Processes in those terminals stop immediately.",
           agentsAndTerminals:
-            "This will archive {{agents}} agent(s) and close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
+            "This archives {{agents}} agent(s) and closes {{terminals}} terminal(s). Running agents stop and queued messages are lost, even if you undo the archive. Processes in those terminals stop immediately.",
           terminalsAndTabs:
             "This will close {{terminals}} terminal(s) and close {{tabs}} tab(s). Any running process in a closed terminal will be stopped immediately.",
-          agentsAndTabs: "This will archive {{agents}} agent(s) and close {{tabs}} tab(s).",
+          agentsAndTabs:
+            "This archives {{agents}} agent(s) and closes {{tabs}} tab(s). Running agents stop and queued messages are lost, even if you undo the archive.",
           terminals:
             "This will close {{terminals}} terminal(s). Any running process in a closed terminal will be stopped immediately.",
           tabs: "This will close {{tabs}} tab(s).",
-          agents: "This will archive {{agents}} agent(s).",
+          agents:
+            "This archives {{agents}} agent(s). Running agents stop and queued messages are lost, even if you undo the archive.",
         },
       },
     },
@@ -1754,7 +1757,7 @@ export const en = {
         attachedMessage: "This daemon was not launched by this Desktop session.",
         stopTitle: "Stop local daemon?",
         stopMessage:
-          "{{ownership}}\nHome: {{home}}\nSupervisor PID: {{pid}}\nRunning agent work will be interrupted.",
+          "{{ownership}}\nHome: {{home}}\nSupervisor PID: {{pid}}\nRunning agents are interrupted and terminals close.",
         stop: "Stop daemon",
         stopping: "Stopping…",
         stopFailed: "Unable to stop daemon",
@@ -1852,7 +1855,7 @@ export const en = {
         whatsNew: "What's new",
         downloadingAction: "Downloading...",
         installingAction: "Installing...",
-        downloadAndRestart: "Download",
+        downloadAndRestart: "Download & restart",
         installAndRestart: "Install & restart",
         downloadingVersionDescription: "Downloading {{version}}... {{percent}}%",
         downloadingDescription: "Downloading update... {{percent}}%",
@@ -2553,11 +2556,11 @@ export const en = {
       },
       scanQr: {
         title: "Scan QR code",
-        description: "Encrypted relay connection.",
+        description: "Direct or encrypted relay connection.",
       },
       pasteLink: {
         title: "Paste pairing link",
-        description: "Encrypted relay connection.",
+        description: "Direct or encrypted relay connection.",
       },
     },
     direct: {
@@ -3364,7 +3367,7 @@ export const en = {
           "Any connected host can run plugin code inside Paseo and reach your other hosts",
         confirmTitle: "Run plugins without asking?",
         confirmMessage:
-          "Any connected host can run plugin code inside Paseo and reach your other connected hosts. Only turn this on if you trust every host you connect to.",
+          "Any connected host can run plugin code in Paseo and reach your other connected hosts. Even plugins you blocked can run. Only turn this on if you trust every host you connect to.",
         confirmAction: "Turn on",
       },
       externalAppLinks: {
@@ -3540,13 +3543,15 @@ export const en = {
         label: "App updates",
         readyToInstall: "Ready to install: {{version}}",
         downloadTitle: "Download desktop update",
-        downloadMessage: "This downloads and installs the Paseo update on this computer",
+        downloadMessage:
+          "This downloads and installs the update, then restarts Paseo on this computer. Agents running on the built-in daemon stop.",
         downloadConfirm: "Download & install",
         download: "Download",
         downloadTo: "Download {{version}}",
         downloading: "Downloading...",
         installTitle: "Install desktop update",
-        installMessage: "This updates Paseo on this computer",
+        installMessage:
+          "This updates and restarts Paseo on this computer. Agents running on the built-in daemon stop.",
         installConfirm: "Install update",
         update: "Update",
         updateTo: "Update to {{version}}",
@@ -3825,7 +3830,8 @@ export const en = {
       connections: {
         title: "Connections",
         removeTitle: "Remove connection",
-        removeMessage: "Remove {{name}}? This cannot be undone.",
+        removeMessage:
+          "Permanently remove {{name}}? Removing the last connection also removes the host and its key from this device. You may need a new invite to reconnect.",
         removeAction: "Remove",
         removeErrorTitle: "Error",
         removeErrorMessage: "Unable to remove connection",
@@ -3850,7 +3856,7 @@ export const en = {
         updateTitle: "Update Paseo skills?",
         uninstallTitle: "Uninstall Paseo skills?",
         uninstallMessage:
-          "Removes all Paseo orchestration skills from ~/.agents, ~/.claude, ~/.codex, and ~/.gemini/config on this host.",
+          "Removes all Paseo skills from ~/.agents, ~/.claude, ~/.codex, and ~/.gemini/config on this host. This also deletes any files you added to those skill folders.",
         choose: "Choose skills",
         chooseAll: "All skills",
         chooseAllHint: "Keep every bundled skill installed, including ones added later.",
@@ -4056,7 +4062,7 @@ export const en = {
           confirm: "Restart",
           confirmTitle: "Restart {{name}}",
           confirmMessage:
-            "This will restart the daemon. Agents running on it will keep going; the app will reconnect automatically.",
+            "Restarting the daemon interrupts running agents. With “Resume agents after restart” on, agents resume automatically. The app reconnects automatically.",
           restarting: "Restarting...",
           unableToReconnectTitle: "Unable to reconnect",
           unableToReconnectMessage:
@@ -4073,7 +4079,7 @@ export const en = {
           closeTerminals: "Restart and close terminals",
           closeTerminalsHint: "Restart and also close every terminal running on this host.",
           closeTerminalsConfirmMessage:
-            "This will restart the daemon and close every terminal on it, ending the programs running in them. The app will reconnect automatically.",
+            "Restarting the daemon interrupts running agents and closes all its terminals, ending the programs in them. With “Resume agents after restart” on, agents resume automatically. The app reconnects automatically.",
           dialogFailedMessage: "Unable to open the restart confirmation dialog.",
         },
         update: {
@@ -4111,7 +4117,7 @@ export const en = {
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "Remove {{name}}? This will delete its saved connections.",
           localConfirmMessage:
-            "This will remove the localhost connection, turn off built-in daemon management, and stop the managed daemon. Remote hosts remain connected.",
+            "This removes the localhost connection, turns off built-in daemon management, and stops the managed daemon. Running agents are interrupted and terminals close. Remote hosts stay connected.",
           errorTitle: "Error",
           errorMessage: "Unable to remove host",
           localErrorMessage: "Unable to remove localhost connection",
@@ -4363,7 +4369,7 @@ export const en = {
         cancel: "Cancel",
       },
       dangerZone: "Danger zone",
-      removeHint: "Removes this project from Paseo without deleting files on disk",
+      removeHint: "Keeps the project folder but may remove Paseo worktrees",
     },
   },
   externalProtocolPrompt: {

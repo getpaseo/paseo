@@ -65,7 +65,7 @@ describe("workspace bulk close helpers", () => {
       layoutOnlyAgentTabs: [{ tabId: "agent_child", agentId: "child" }],
     });
     expect(buildBulkCloseConfirmationMessage(groups)).toBe(
-      "This will archive 1 agent(s) and close 1 tab(s).",
+      "This archives 1 agent(s) and closes 1 tab(s). Running agents stop and queued messages are lost, even if you undo the archive.",
     );
   });
 
@@ -80,7 +80,7 @@ describe("workspace bulk close helpers", () => {
     );
 
     expect(message).toBe(
-      "This will archive 2 agent(s), close 1 terminal(s), and close 1 tab(s). Any running process in a closed terminal will be stopped immediately.",
+      "This archives 2 agent(s) and closes 1 terminal(s) and 1 tab(s). Running agents stop and queued messages are lost, even if you undo the archive. Processes in those terminals stop immediately.",
     );
   });
 

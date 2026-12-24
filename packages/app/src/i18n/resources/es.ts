@@ -672,7 +672,8 @@ export const es: TranslationResources = {
       },
       confirmRevert: {
         title: "¿Descartar cambios?",
-        message: 'Los cambios en "{{name}}" se descartarán permanentemente.',
+        message:
+          'Se descartan definitivamente los cambios en "{{name}}". Si es un archivo nuevo, se elimina aunque esté preparado para el commit.',
         confirm: "Descartar",
         cancel: "Cancelar",
         failed: "No se pudieron descartar los cambios",
@@ -938,21 +939,23 @@ export const es: TranslationResources = {
           "Cualquier proceso en ejecución en esta terminal se detendrá inmediatamente.",
         archiveRunningAgentTitle: "¿Agente de ejecución de archivos?",
         archiveRunningAgentMessage:
-          "Este agente todavía está ejecutándose. Archivarlo detendrá al agente y cerrará la pestaña.",
+          "Archivar este agente lo detiene, borra sus mensajes en cola y cierra la pestaña. Deshacer no reanuda el turno ni recupera los mensajes.",
         closeTabsLeftTitle: "¿Cerrar pestañas a la izquierda?",
         closeTabsRightTitle: "¿Cerrar pestañas a la derecha?",
         closeOtherTabsTitle: "¿Cerrar otras pestañas?",
         bulk: {
-          all: "Esto archivará los agentes{{agents}}, cerrará los terminales{{terminals}}y cerrará las pestañas{{tabs}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
+          all: "Se archivan {{agents}} agente(s) y se cierran {{terminals}} terminal(es) y {{tabs}} pestaña(s). Los agentes en ejecución se detienen y los mensajes en cola se pierden aunque deshagas la acción. Los procesos de esas terminales se detienen de inmediato.",
           agentsAndTerminals:
-            "Esto archivará los agentes{{agents}}y cerrará los terminales{{terminals}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
+            "Se archivan {{agents}} agente(s) y se cierran {{terminals}} terminal(es). Los agentes en ejecución se detienen y los mensajes en cola se pierden aunque deshagas la acción. Los procesos de esas terminales se detienen de inmediato.",
           terminalsAndTabs:
             "Esto cerrará los terminales{{terminals}}y cerrará las pestañas{{tabs}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
-          agentsAndTabs: "Esto archivará los agentes{{agents}}y cerrará las pestañas{{tabs}}.",
+          agentsAndTabs:
+            "Se archivan {{agents}} agente(s) y se cierran {{tabs}} pestaña(s). Los agentes en ejecución se detienen y los mensajes en cola se pierden aunque deshagas la acción.",
           terminals:
             "Esto cerrará los terminales{{terminals}}. Cualquier proceso en ejecución en una terminal cerrada se detendrá inmediatamente.",
           tabs: "Esto cerrará las pestañas{{tabs}}.",
-          agents: "Esto archivará los agentes{{agents}}.",
+          agents:
+            "Se archivan {{agents}} agente(s). Los agentes en ejecución se detienen y los mensajes en cola se pierden aunque deshagas la acción.",
         },
       },
     },
@@ -1867,7 +1870,7 @@ export const es: TranslationResources = {
         whatsNew: "Qué hay de nuevo",
         downloadingAction: "Descargando...",
         installingAction: "Instalando...",
-        downloadAndRestart: "Descargar",
+        downloadAndRestart: "Descargar y reiniciar",
         installAndRestart: "Instalar y reiniciar",
         downloadingVersionDescription: "Descargando {{version}}... {{percent}}%",
         downloadingDescription: "Descargando actualización... {{percent}}%",
@@ -2586,11 +2589,11 @@ export const es: TranslationResources = {
       },
       scanQr: {
         title: "Escanea el códigoQR",
-        description: "Conexión de retransmisión cifrada.",
+        description: "Conexión directa o cifrada mediante relé.",
       },
       pasteLink: {
         title: "Pegar enlace de emparejamiento",
-        description: "Conexión de retransmisión cifrada.",
+        description: "Conexión directa o cifrada mediante relé.",
       },
     },
     direct: {
@@ -3273,7 +3276,7 @@ export const es: TranslationResources = {
           "Cualquier host conectado puede ejecutar código de plugins en Paseo y acceder a tus otros hosts",
         confirmTitle: "¿Ejecutar plugins sin preguntar?",
         confirmMessage:
-          "Cualquier host conectado puede ejecutar código de plugins en Paseo y acceder a tus otros hosts conectados. Actívalo solo si confías en cada host al que te conectas.",
+          "Cualquier host conectado puede ejecutar código de plugins en Paseo y acceder a tus otros hosts conectados. Incluso los plugins que bloqueaste pueden ejecutarse. Actívalo solo si confías en cada host al que te conectas.",
         confirmAction: "Activar",
       },
       externalAppLinks: {
@@ -3454,13 +3457,15 @@ export const es: TranslationResources = {
         label: "Actualizaciones de aplicaciones",
         readyToInstall: "Listo para instalar:{{version}}",
         downloadTitle: "Descargar actualización de escritorio",
-        downloadMessage: "Esto descarga e instala la actualización de Paseo en esta computadora.",
+        downloadMessage:
+          "Se descarga e instala la actualización y luego se reinicia Paseo en esta computadora. Se detienen los agentes que se ejecutan en el demonio integrado.",
         downloadConfirm: "Descargar e instalar",
         download: "Descargar",
         downloadTo: "Descargar {{version}}",
         downloading: "Descargando...",
         installTitle: "Instalar actualización de escritorio",
-        installMessage: "Esto actualizaPaseoen esta computadora.",
+        installMessage:
+          "Se actualiza y reinicia Paseo en esta computadora. Se detienen los agentes que se ejecutan en el demonio integrado.",
         installConfirm: "Instalar actualización",
         update: "Actualizar",
         updateTo: "Actualización a{{version}}",
@@ -3743,7 +3748,8 @@ export const es: TranslationResources = {
       connections: {
         title: "Conexiones",
         removeTitle: "Quitar conexión",
-        removeMessage: "¿Quitar{{name}}? Esto no se puede deshacer.",
+        removeMessage:
+          "¿Quitar {{name}} de forma permanente? Al quitar la última conexión, también se eliminan el host y su clave de este dispositivo. Puede que necesites otra invitación para volver a conectarte.",
         removeAction: "Eliminar",
         removeErrorTitle: "Error",
         removeErrorMessage: "No se puede eliminar la conexión",
@@ -3761,7 +3767,7 @@ export const es: TranslationResources = {
         updateTitle: "¿Actualizar las habilidades dePaseo?",
         uninstallTitle: "¿Desinstalar las habilidadesPaseo?",
         uninstallMessage:
-          "Elimina todas las habilidades de orquestación Paseo de ~/.agents, ~/.claude, ~/.codex y ~/.gemini/config.",
+          "Elimina todas las habilidades de Paseo de ~/.agents, ~/.claude, ~/.codex y ~/.gemini/config en este host. También se eliminan los archivos que hayas añadido a esas carpetas de habilidades.",
         choose: "Elegir habilidades",
         chooseAll: "Todas las habilidades",
         chooseAllHint:
@@ -3962,7 +3968,7 @@ export const es: TranslationResources = {
           confirm: "Reiniciar",
           confirmTitle: "Reiniciar{{name}}",
           confirmMessage:
-            "Esto reiniciará el demonio. Los agentes que se ejecutan en él seguirán funcionando; la aplicación se volverá a conectar automáticamente.",
+            "Reiniciar el demonio interrumpe el trabajo de los agentes en ejecución. Los agentes se reanudan automáticamente si está activado «Reanudar agentes tras reiniciar». La app se reconecta automáticamente.",
           restarting: "Reiniciando...",
           unableToReconnectTitle: "No se puede volver a conectar",
           unableToReconnectMessage:
@@ -3980,7 +3986,7 @@ export const es: TranslationResources = {
           closeTerminalsHint:
             "Reinicia y además cierra todas las terminales abiertas en este host.",
           closeTerminalsConfirmMessage:
-            "Esto reiniciará el daemon y cerrará todas sus terminales, terminando los programas que se ejecutan en ellas. La app se reconectará automáticamente.",
+            "Reiniciar el demonio interrumpe el trabajo de los agentes, cierra todas sus terminales y finaliza los programas que se ejecutan en ellas. Los agentes se reanudan automáticamente si está activado «Reanudar agentes tras reiniciar». La app se reconecta automáticamente.",
           dialogFailedMessage:
             "No se puede abrir el cuadro de diálogo de confirmación de reinicio.",
         },
@@ -4019,7 +4025,7 @@ export const es: TranslationResources = {
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "¿Quitar{{name}}? Esto eliminará sus conexiones guardadas.",
           localConfirmMessage:
-            "This will remove the localhost connection, turn off built-in daemon management, and stop the managed daemon. Remote hosts remain connected.",
+            "Se quita la conexión a localhost, se desactiva la gestión del demonio integrado y se detiene el demonio administrado. Se interrumpe el trabajo de los agentes y se cierran las terminales. Los hosts remotos siguen conectados.",
           errorTitle: "Error",
           errorMessage: "No se puede eliminar el host",
           localErrorMessage: "Unable to remove localhost connection",
@@ -4274,7 +4280,7 @@ export const es: TranslationResources = {
         cancel: "Cancelar",
       },
       dangerZone: "Zona de peligro",
-      removeHint: "Quita este proyecto de Paseo sin eliminar los archivos en el disco",
+      removeHint: "Conserva la carpeta del proyecto y puede eliminar los worktrees de Paseo",
     },
   },
   externalProtocolPrompt: {

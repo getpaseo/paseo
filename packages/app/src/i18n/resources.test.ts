@@ -511,7 +511,9 @@ describe("translation resources", () => {
 
   it("uses reservation wording for Korean schedule labels", () => {
     expect(ko.sidebar.sections.schedules).toBe("예약");
-    expect(ko.mcpServer.presets.fullHint).toBe("워크스페이스를 만들고 보관하며 예약도 관리합니다.");
+    expect(ko.mcpServer.presets.fullHint).toBe(
+      "오케스트레이션에 워크스페이스 생성·보관 및 예약 관리 추가",
+    );
     expect(ko.settings.host.tools.groups.schedules).toEqual({
       title: "예약",
       hint: "예약 및 하트비트 생성과 관리",
@@ -1106,7 +1108,7 @@ describe("translation resources", () => {
   it("localizes project removal danger zone keys across all 9 locales", () => {
     expect(en.settings.project.dangerZone).toBe("Danger zone");
     expect(en.settings.project.removeHint).toBe(
-      "Removes this project from Paseo without deleting files on disk",
+      "Keeps the project folder but may remove Paseo worktrees",
     );
     for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);

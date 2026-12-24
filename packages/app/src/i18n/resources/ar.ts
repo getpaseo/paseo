@@ -674,7 +674,8 @@ export const ar: TranslationResources = {
       },
       confirmRevert: {
         title: "تجاهل التغييرات؟",
-        message: 'سيتم تجاهل التغييرات في "{{name}}" نهائيًا.',
+        message:
+          'يتم تجاهل التغييرات في "{{name}}" نهائيًا. إذا كان الملف جديدًا، يُحذف حتى لو كان مُجهّزًا للإيداع.',
         confirm: "تجاهل",
         cancel: "إلغاء",
         failed: "فشل تجاهل التغييرات",
@@ -938,22 +939,23 @@ export const ar: TranslationResources = {
         closeTerminalMessage: "سيتم إيقاف أي عملية جارية في هذه المحطة على الفور.",
         archiveRunningAgentTitle: "وكيل تشغيل الأرشيف؟",
         archiveRunningAgentMessage:
-          "هذا الوكيل لا يزال قيد التشغيل. ستؤدي أرشفته إلى إيقاف الوكيل وإغلاق علامة التبويب.",
+          "تؤدي الأرشفة إلى إيقاف هذا الوكيل وحذف رسائله من قائمة الانتظار وإغلاق علامة التبويب. لا يستأنف التراجع الجولة المتوقفة ولا يستعيد الرسائل.",
         closeTabsLeftTitle: "هل تريد إغلاق علامات التبويب على اليسار؟",
         closeTabsRightTitle: "هل تريد إغلاق علامات التبويب على اليمين؟",
         closeOtherTabsTitle: "هل تريد إغلاق علامات التبويب الأخرى؟",
         bulk: {
-          all: "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}، وإغلاق محطة (محطات){{terminals}}، وإغلاق علامة (علامات) تبويب{{tabs}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
+          all: "تتم أرشفة {{agents}} وكيل وإغلاق {{terminals}} طرفية و{{tabs}} علامة تبويب. يتوقف الوكلاء قيد التشغيل وتُفقد الرسائل في قائمة الانتظار حتى إذا تراجعت عن الأرشفة. تتوقف العمليات في هذه الطرفيات فورًا.",
           agentsAndTerminals:
-            "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}وإغلاق محطة (محطات){{terminals}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
+            "تتم أرشفة {{agents}} وكيل وإغلاق {{terminals}} طرفية. يتوقف الوكلاء قيد التشغيل وتُفقد الرسائل في قائمة الانتظار حتى إذا تراجعت عن الأرشفة. تتوقف العمليات في هذه الطرفيات فورًا.",
           terminalsAndTabs:
             "سيؤدي هذا إلى إغلاق محطة (محطات){{terminals}}وإغلاق علامة تبويب (علامات تبويب){{tabs}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
           agentsAndTabs:
-            "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}وإغلاق علامة (علامات) تبويب{{tabs}}.",
+            "تتم أرشفة {{agents}} وكيل وإغلاق {{tabs}} علامة تبويب. يتوقف الوكلاء قيد التشغيل وتُفقد الرسائل في قائمة الانتظار حتى إذا تراجعت عن الأرشفة.",
           terminals:
             "سيؤدي هذا إلى إغلاق محطة (محطات){{terminals}}. سيتم إيقاف أي عملية جارية في محطة مغلقة على الفور.",
           tabs: "سيؤدي هذا إلى إغلاق علامة التبويب (علامات التبويب){{tabs}}.",
-          agents: "سيؤدي هذا إلى أرشفة وكيل (وكلاء){{agents}}.",
+          agents:
+            "تتم أرشفة {{agents}} وكيل. يتوقف الوكلاء قيد التشغيل وتُفقد الرسائل في قائمة الانتظار حتى إذا تراجعت عن الأرشفة.",
         },
       },
     },
@@ -1852,7 +1854,7 @@ export const ar: TranslationResources = {
         whatsNew: "ما هو الجديد",
         downloadingAction: "جارٍ التنزيل...",
         installingAction: "جارٍ التثبيت...",
-        downloadAndRestart: "تنزيل",
+        downloadAndRestart: "تنزيل وإعادة تشغيل",
         installAndRestart: "التثبيت وإعادة التشغيل",
         downloadingVersionDescription: "جارٍ تنزيل {{version}}... {{percent}}%",
         downloadingDescription: "جارٍ تنزيل التحديث... {{percent}}%",
@@ -2556,11 +2558,11 @@ export const ar: TranslationResources = {
       },
       scanQr: {
         title: "مسح رمز QR",
-        description: "اتصال التتابع المشفر.",
+        description: "اتصال مباشر أو اتصال مشفّر عبر التتابع.",
       },
       pasteLink: {
         title: "الصق رابط الاقتران",
-        description: "اتصال التتابع المشفر.",
+        description: "اتصال مباشر أو اتصال مشفّر عبر التتابع.",
       },
     },
     direct: {
@@ -3275,7 +3277,7 @@ export const ar: TranslationResources = {
           "يمكن لأي مضيف متصل تشغيل تعليمات الإضافات داخل Paseo والوصول إلى المضيفين الآخرين",
         confirmTitle: "تشغيل الإضافات دون سؤال؟",
         confirmMessage:
-          "يمكن لأي مضيف متصل تشغيل تعليمات الإضافات داخل Paseo والوصول إلى المضيفين المتصلين الآخرين. فعّل هذا الخيار فقط إذا كنت تثق بكل مضيف تتصل به.",
+          "يمكن لأي مضيف متصل تشغيل تعليمات الإضافات داخل Paseo والوصول إلى المضيفين المتصلين الآخرين. حتى الإضافات التي حظرتها يمكنها العمل. فعّل هذا الخيار فقط إذا كنت تثق بكل مضيف تتصل به.",
         confirmAction: "تفعيل",
       },
       externalAppLinks: {
@@ -3451,13 +3453,15 @@ export const ar: TranslationResources = {
         label: "تحديثات التطبيق",
         readyToInstall: "جاهز للتثبيت:{{version}}",
         downloadTitle: "تنزيل تحديث سطح المكتب",
-        downloadMessage: "سيؤدي هذا إلى تنزيل تحديث Paseo وتثبيته على هذا الكمبيوتر",
+        downloadMessage:
+          "يتم تنزيل التحديث وتثبيته ثم إعادة تشغيل Paseo على هذا الكمبيوتر. يتوقف الوكلاء العاملون على البرنامج الخفي المدمج.",
         downloadConfirm: "تنزيل وتثبيت",
         download: "تنزيل",
         downloadTo: "تنزيل {{version}}",
         downloading: "جارٍ التنزيل...",
         installTitle: "تثبيت تحديث سطح المكتب",
-        installMessage: "يؤدي هذا إلى تحديث Paseo على هذا الكمبيوتر",
+        installMessage:
+          "يتم تحديث Paseo وإعادة تشغيله على هذا الكمبيوتر. يتوقف الوكلاء العاملون على البرنامج الخفي المدمج.",
         installConfirm: "تثبيت التحديث",
         update: "تحديث",
         updateTo: "التحديث إلى{{version}}",
@@ -3737,7 +3741,8 @@ export const ar: TranslationResources = {
       connections: {
         title: "اتصالات",
         removeTitle: "إزالة الاتصال",
-        removeMessage: "إزالة{{name}}؟ لا يمكن التراجع عن هذا.",
+        removeMessage:
+          "هل تريد إزالة {{name}} نهائيًا؟ تؤدي إزالة آخر اتصال إلى إزالة المضيف ومفتاحه من هذا الجهاز أيضًا. قد تحتاج إلى دعوة جديدة لإعادة الاتصال.",
         removeAction: "يزيل",
         removeErrorTitle: "خطأ",
         removeErrorMessage: "غير قادر على إزالة الاتصال",
@@ -3755,7 +3760,7 @@ export const ar: TranslationResources = {
         updateTitle: "تحديث مهارات Paseo ؟",
         uninstallTitle: "إلغاء تثبيت مهارات Paseo ؟",
         uninstallMessage:
-          "يزيل جميع مهارات تنسيق Paseo من ~/.agents و~/.claude و~/.codex و~/.gemini/config.",
+          "يزيل كل مهارات Paseo من ~/.agents و~/.claude و~/.codex و~/.gemini/config على هذا المضيف. تُحذف أيضًا الملفات التي أضفتها إلى مجلدات هذه المهارات.",
         choose: "اختيار المهارات",
         chooseAll: "كل المهارات",
         chooseAllHint: "أبقِ جميع المهارات المرفقة مثبتة، بما فيها ما يُضاف لاحقًا.",
@@ -3954,7 +3959,7 @@ export const ar: TranslationResources = {
           confirm: "إعادة التشغيل",
           confirmTitle: "أعد تشغيل{{name}}",
           confirmMessage:
-            "سيؤدي هذا إلى إعادة تشغيل البرنامج الخفي. سيستمر العملاء الذين يعملون عليه؛ سيتم إعادة الاتصال بالتطبيق تلقائيًا.",
+            "تؤدي إعادة تشغيل البرنامج الخفي إلى قطع عمل الوكلاء قيد التشغيل. يستأنف الوكلاء عملهم تلقائيًا عند تفعيل «استئناف الوكلاء بعد إعادة التشغيل». يعيد التطبيق الاتصال تلقائيًا.",
           restarting: "جارٍ إعادة التشغيل...",
           unableToReconnectTitle: "غير قادر على إعادة الاتصال",
           unableToReconnectMessage: "لم يعد{{name}}متصلاً بالإنترنت. يرجى التحقق من إعادة تشغيله.",
@@ -3970,7 +3975,7 @@ export const ar: TranslationResources = {
           closeTerminals: "إعادة التشغيل وإغلاق الطرفيات",
           closeTerminalsHint: "يعيد التشغيل ويغلق أيضًا كل الطرفيات المفتوحة على هذا المضيف.",
           closeTerminalsConfirmMessage:
-            "سيُعاد تشغيل الخدمة وتُغلق كل طرفياتها، مما ينهي البرامج التي تعمل فيها. سيعيد التطبيق الاتصال تلقائيًا.",
+            "تؤدي إعادة تشغيل البرنامج الخفي إلى قطع عمل الوكلاء وإغلاق كل طرفياته وإنهاء البرامج التي تعمل فيها. يستأنف الوكلاء عملهم تلقائيًا عند تفعيل «استئناف الوكلاء بعد إعادة التشغيل». يعيد التطبيق الاتصال تلقائيًا.",
           dialogFailedMessage: "غير قادر على فتح مربع حوار تأكيد إعادة التشغيل.",
         },
         update: {
@@ -4008,7 +4013,7 @@ export const ar: TranslationResources = {
           localConfirmTitle: "Remove localhost connection and stop daemon?",
           confirmMessage: "إزالة{{name}}؟ سيؤدي هذا إلى حذف اتصالاته المحفوظة.",
           localConfirmMessage:
-            "This will remove the localhost connection, turn off built-in daemon management, and stop the managed daemon. Remote hosts remain connected.",
+            "تتم إزالة اتصال localhost وتعطيل إدارة البرنامج الخفي المدمج وإيقاف البرنامج الخفي المُدار. ينقطع عمل الوكلاء وتُغلق الطرفيات. يبقى الاتصال بالمضيفين البعيدين قائمًا.",
           errorTitle: "خطأ",
           errorMessage: "غير قادر على إزالة المضيف",
           localErrorMessage: "Unable to remove localhost connection",
@@ -4259,7 +4264,7 @@ export const ar: TranslationResources = {
         cancel: "يلغي",
       },
       dangerZone: "منطقة الخطر",
-      removeHint: "يزيل هذا المشروع من Paseo دون حذف الملفات على القرص",
+      removeHint: "يحتفظ بمجلد المشروع وقد يزيل أشجار العمل التي أنشأها Paseo",
     },
   },
   externalProtocolPrompt: {

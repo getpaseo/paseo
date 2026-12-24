@@ -672,7 +672,8 @@ export const fr: TranslationResources = {
       },
       confirmRevert: {
         title: "Abandonner les modifications ?",
-        message: "Les modifications de « {{name}} » seront définitivement abandonnées.",
+        message:
+          "Les modifications de « {{name}} » sont définitivement abandonnées. S’il s’agit d’un nouveau fichier, il est supprimé même s’il est déjà indexé.",
         confirm: "Abandonner",
         cancel: "Annuler",
         failed: "Impossible d’abandonner les modifications",
@@ -938,22 +939,23 @@ export const fr: TranslationResources = {
         closeTerminalMessage: "Tout processus en cours dans ce terminal sera arrêté immédiatement.",
         archiveRunningAgentTitle: "Archiver l’agent en cours ?",
         archiveRunningAgentMessage:
-          "Cet agent est toujours en cours d’exécution. L’archiver arrêtera l’agent et fermera l’onglet.",
+          "L’archivage arrête cet agent, supprime ses messages en attente et ferme l’onglet. Annuler ne relance pas le tour et ne restaure pas les messages.",
         closeTabsLeftTitle: "Fermer les onglets à gauche ?",
         closeTabsRightTitle: "Fermer les onglets à droite ?",
         closeOtherTabsTitle: "Fermer les autres onglets ?",
         bulk: {
-          all: "Cette action archivera {{agents}} agent(s), fermera {{terminals}} terminal(s) et fermera {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
+          all: "Cette action archive {{agents}} agent(s) et ferme {{terminals}} terminal(s) et {{tabs}} onglet(s). Les agents en cours s’arrêtent et les messages en attente sont perdus, même si vous annulez l’archivage. Les processus de ces terminaux s’arrêtent immédiatement.",
           agentsAndTerminals:
-            "Cette action archivera {{agents}} agent(s) et fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
+            "Cette action archive {{agents}} agent(s) et ferme {{terminals}} terminal(s). Les agents en cours s’arrêtent et les messages en attente sont perdus, même si vous annulez l’archivage. Les processus de ces terminaux s’arrêtent immédiatement.",
           terminalsAndTabs:
             "Cette action fermera {{terminals}} terminal(s) et {{tabs}} onglet(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           agentsAndTabs:
-            "Cette action archivera {{agents}} agent(s) et fermera {{tabs}} onglet(s).",
+            "Cette action archive {{agents}} agent(s) et ferme {{tabs}} onglet(s). Les agents en cours s’arrêtent et les messages en attente sont perdus, même si vous annulez l’archivage.",
           terminals:
             "Cette action fermera {{terminals}} terminal(s). Tout processus en cours dans un terminal fermé sera arrêté immédiatement.",
           tabs: "Cette action fermera {{tabs}} onglet(s).",
-          agents: "Cette action archivera {{agents}} agent(s).",
+          agents:
+            "Cette action archive {{agents}} agent(s). Les agents en cours s’arrêtent et les messages en attente sont perdus, même si vous annulez l’archivage.",
         },
       },
     },
@@ -1775,7 +1777,7 @@ export const fr: TranslationResources = {
           "Ce daemon n’a pas été lancé par cette session de l’application de bureau.",
         stopTitle: "Arrêter le daemon local ?",
         stopMessage:
-          "{{ownership}}\nRépertoire Paseo : {{home}}\nPID du superviseur : {{pid}}\nLe travail des agents en cours sera interrompu.",
+          "{{ownership}}\nRépertoire Paseo : {{home}}\nPID du superviseur : {{pid}}\nLe travail des agents en cours est interrompu et les terminaux se ferment.",
         stop: "Arrêter le daemon",
         stopping: "Arrêt…",
         stopFailed: "Impossible d’arrêter le daemon",
@@ -1879,7 +1881,7 @@ export const fr: TranslationResources = {
         whatsNew: "Nouveautés",
         downloadingAction: "Téléchargement…",
         installingAction: "Installation…",
-        downloadAndRestart: "Télécharger",
+        downloadAndRestart: "Télécharger et redémarrer",
         installAndRestart: "Installer et redémarrer",
         downloadingVersionDescription: "Téléchargement de {{version}}… {{percent}} %",
         downloadingDescription: "Téléchargement de la mise à jour… {{percent}} %",
@@ -2605,11 +2607,11 @@ export const fr: TranslationResources = {
       },
       scanQr: {
         title: "Scanner le code QR",
-        description: "Connexion chiffrée via le relais.",
+        description: "Connexion directe ou chiffrée via le relais.",
       },
       pasteLink: {
         title: "Coller le lien d’association",
-        description: "Connexion chiffrée via le relais.",
+        description: "Connexion directe ou chiffrée via le relais.",
       },
     },
     direct: {
@@ -3338,7 +3340,7 @@ export const fr: TranslationResources = {
           "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes",
         confirmTitle: "Exécuter les plugins sans demander ?",
         confirmMessage:
-          "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes connectés. Activez cette option uniquement si vous faites confiance à chaque hôte auquel vous vous connectez.",
+          "Tout hôte connecté peut exécuter du code de plugin dans Paseo et accéder à vos autres hôtes connectés. Même les plugins que vous avez bloqués peuvent s’exécuter. Activez cette option uniquement si vous faites confiance à chaque hôte auquel vous vous connectez.",
         confirmAction: "Activer",
       },
       externalAppLinks: {
@@ -3521,13 +3523,15 @@ export const fr: TranslationResources = {
         label: "Mises à jour de l’application",
         readyToInstall: "Prête à installer : {{version}}",
         downloadTitle: "Télécharger la mise à jour de l’app de bureau",
-        downloadMessage: "La mise à jour de Paseo sera téléchargée et installée sur cet ordinateur",
+        downloadMessage:
+          "La mise à jour est téléchargée et installée, puis Paseo redémarre sur cet ordinateur. Les agents qui tournent sur le daemon intégré s’arrêtent.",
         downloadConfirm: "Télécharger et installer",
         download: "Télécharger",
         downloadTo: "Télécharger {{version}}",
         downloading: "Téléchargement…",
         installTitle: "Installer la mise à jour de l’app de bureau",
-        installMessage: "Paseo sera mis à jour sur cet ordinateur",
+        installMessage:
+          "Paseo se met à jour et redémarre sur cet ordinateur. Les agents qui tournent sur le daemon intégré s’arrêtent.",
         installConfirm: "Installer la mise à jour",
         update: "Mettre à jour",
         updateTo: "Mettre à jour vers {{version}}",
@@ -3812,7 +3816,8 @@ export const fr: TranslationResources = {
       connections: {
         title: "Connexions",
         removeTitle: "Supprimer la connexion",
-        removeMessage: "Supprimer {{name}} ? Cette action est irréversible.",
+        removeMessage:
+          "Supprimer définitivement {{name}} ? Supprimer la dernière connexion retire aussi l’hôte et sa clé de cet appareil. Une nouvelle invitation peut être nécessaire pour vous reconnecter.",
         removeAction: "Supprimer",
         removeErrorTitle: "Erreur",
         removeErrorMessage: "Impossible de supprimer la connexion",
@@ -3833,7 +3838,7 @@ export const fr: TranslationResources = {
         updateTitle: "Mettre à jour les skills Paseo ?",
         uninstallTitle: "Désinstaller les skills Paseo ?",
         uninstallMessage:
-          "Supprime tous les skills d’orchestration Paseo de ~/.agents, ~/.claude, ~/.codex et ~/.gemini/config sur cet hôte.",
+          "Supprime tous les skills Paseo de ~/.agents, ~/.claude, ~/.codex et ~/.gemini/config sur cet hôte. Les fichiers ajoutés dans les dossiers de ces skills sont aussi supprimés.",
         choose: "Choisir les skills",
         chooseAll: "Tous les skills",
         chooseAllHint:
@@ -4037,7 +4042,7 @@ export const fr: TranslationResources = {
           confirm: "Redémarrer",
           confirmTitle: "Redémarrer {{name}}",
           confirmMessage:
-            "Le daemon va redémarrer. Les agents qui y tournent continueront de s’exécuter et l’application se reconnectera automatiquement.",
+            "Le redémarrage du daemon interrompt le travail des agents en cours d’exécution. Les agents reprennent automatiquement si « Reprendre les agents après un redémarrage » est activé. L’application se reconnecte automatiquement.",
           restarting: "Redémarrage…",
           unableToReconnectTitle: "Impossible de se reconnecter",
           unableToReconnectMessage:
@@ -4054,7 +4059,7 @@ export const fr: TranslationResources = {
           closeTerminals: "Redémarrer et fermer les terminaux",
           closeTerminalsHint: "Redémarre et ferme aussi tous les terminaux ouverts sur cet hôte.",
           closeTerminalsConfirmMessage:
-            "Le daemon va redémarrer et fermer tous ses terminaux, ce qui arrêtera les programmes qui y tournent. L'app se reconnectera automatiquement.",
+            "Le redémarrage du daemon interrompt le travail des agents, ferme tous ses terminaux et arrête les programmes qui y tournent. Les agents reprennent automatiquement si « Reprendre les agents après un redémarrage » est activé. L’application se reconnecte automatiquement.",
           dialogFailedMessage:
             "Impossible d’ouvrir la boîte de dialogue de confirmation du redémarrage.",
         },
@@ -4095,7 +4100,7 @@ export const fr: TranslationResources = {
           localConfirmTitle: "Supprimer la connexion localhost et arrêter le daemon ?",
           confirmMessage: "Supprimer {{name}} ? Ses connexions enregistrées seront supprimées.",
           localConfirmMessage:
-            "La connexion localhost sera supprimée, la gestion du daemon intégré désactivée et le daemon géré arrêté. Les hôtes distants restent connectés.",
+            "Cette action supprime la connexion localhost, désactive la gestion du daemon intégré et arrête le daemon géré. Le travail des agents est interrompu et les terminaux se ferment. Les hôtes distants restent connectés.",
           errorTitle: "Erreur",
           errorMessage: "Impossible de supprimer l’hôte",
           localErrorMessage: "Impossible de supprimer la connexion localhost",
@@ -4353,7 +4358,7 @@ export const fr: TranslationResources = {
         cancel: "Annuler",
       },
       dangerZone: "Zone de danger",
-      removeHint: "Retire ce projet de Paseo sans supprimer les fichiers sur le disque",
+      removeHint: "Conserve le dossier du projet mais peut supprimer les worktrees de Paseo",
     },
   },
   externalProtocolPrompt: {

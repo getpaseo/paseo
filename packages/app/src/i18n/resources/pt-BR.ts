@@ -671,7 +671,8 @@ export const ptBR: TranslationResources = {
       },
       confirmRevert: {
         title: "Descartar alterações?",
-        message: 'As alterações em "{{name}}" serão descartadas permanentemente.',
+        message:
+          'Isso descarta permanentemente as alterações em "{{name}}". Se for um arquivo novo, ele é excluído mesmo que já esteja preparado para o commit.',
         confirm: "Descartar",
         cancel: "Cancelar",
         failed: "Falha ao descartar alterações",
@@ -935,21 +936,23 @@ export const ptBR: TranslationResources = {
           "Qualquer processo em execução neste terminal será interrompido imediatamente.",
         archiveRunningAgentTitle: "Arquivar agente em execução?",
         archiveRunningAgentMessage:
-          "Este agente ainda está em execução. Arquivá-lo interromperá o agente e fechará a aba.",
+          "Arquivar este agente interrompe a execução, apaga as mensagens na fila e fecha a aba. Desfazer não retoma o turno nem recupera as mensagens.",
         closeTabsLeftTitle: "Fechar abas à esquerda?",
         closeTabsRightTitle: "Fechar abas à direita?",
         closeOtherTabsTitle: "Fechar outras abas?",
         bulk: {
-          all: "Isso vai arquivar {{agents}} agente(s), fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
+          all: "Isso arquiva {{agents}} agente(s) e fecha {{terminals}} terminal(ais) e {{tabs}} aba(s). Os agentes em execução param e as mensagens na fila são perdidas, mesmo se você desfizer a ação. Os processos nesses terminais param imediatamente.",
           agentsAndTerminals:
-            "Isso vai arquivar {{agents}} agente(s) e fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
+            "Isso arquiva {{agents}} agente(s) e fecha {{terminals}} terminal(ais). Os agentes em execução param e as mensagens na fila são perdidas, mesmo se você desfizer a ação. Os processos nesses terminais param imediatamente.",
           terminalsAndTabs:
             "Isso vai fechar {{terminals}} terminal(ais) e fechar {{tabs}} aba(s). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
-          agentsAndTabs: "Isso vai arquivar {{agents}} agente(s) e fechar {{tabs}} aba(s).",
+          agentsAndTabs:
+            "Isso arquiva {{agents}} agente(s) e fecha {{tabs}} aba(s). Os agentes em execução param e as mensagens na fila são perdidas, mesmo se você desfizer a ação.",
           terminals:
             "Isso vai fechar {{terminals}} terminal(ais). Qualquer processo em execução em um terminal fechado será interrompido imediatamente.",
           tabs: "Isso vai fechar {{tabs}} aba(s).",
-          agents: "Isso vai arquivar {{agents}} agente(s).",
+          agents:
+            "Isso arquiva {{agents}} agente(s). Os agentes em execução param e as mensagens na fila são perdidas, mesmo se você desfizer a ação.",
         },
       },
     },
@@ -1856,7 +1859,7 @@ export const ptBR: TranslationResources = {
         whatsNew: "Novidades",
         downloadingAction: "Baixando...",
         installingAction: "Instalando...",
-        downloadAndRestart: "Baixar",
+        downloadAndRestart: "Baixar e reiniciar",
         installAndRestart: "Instalar e reiniciar",
         downloadingVersionDescription: "Baixando {{version}}... {{percent}}%",
         downloadingDescription: "Baixando atualização... {{percent}}%",
@@ -2568,11 +2571,11 @@ export const ptBR: TranslationResources = {
       },
       scanQr: {
         title: "Escanear QR code",
-        description: "Conexão relay criptografada.",
+        description: "Conexão direta ou criptografada via relay.",
       },
       pasteLink: {
         title: "Colar link de pareamento",
-        description: "Conexão relay criptografada.",
+        description: "Conexão direta ou criptografada via relay.",
       },
     },
     direct: {
@@ -3256,7 +3259,7 @@ export const ptBR: TranslationResources = {
           "Qualquer host conectado pode executar código de plugin no Paseo e acessar seus outros hosts",
         confirmTitle: "Executar plugins sem perguntar?",
         confirmMessage:
-          "Qualquer host conectado pode executar código de plugin no Paseo e acessar seus outros hosts conectados. Ative esta opção apenas se você confia em todos os hosts aos quais se conecta.",
+          "Qualquer host conectado pode executar código de plugin no Paseo e acessar seus outros hosts conectados. Até os plugins que você bloqueou podem ser executados. Ative esta opção apenas se você confia em todos os hosts aos quais se conecta.",
         confirmAction: "Ativar",
       },
       externalAppLinks: {
@@ -3436,13 +3439,15 @@ export const ptBR: TranslationResources = {
         label: "Atualizações do app",
         readyToInstall: "Pronta para instalar: {{version}}",
         downloadTitle: "Baixar atualização desktop",
-        downloadMessage: "Isso baixa e instala a atualização do Paseo neste computador",
+        downloadMessage:
+          "Isso baixa e instala a atualização e reinicia o Paseo neste computador. Os agentes em execução no daemon integrado param.",
         downloadConfirm: "Baixar e instalar",
         download: "Baixar",
         downloadTo: "Baixar {{version}}",
         downloading: "Baixando...",
         installTitle: "Instalar atualização desktop",
-        installMessage: "Isso atualiza o Paseo neste computador",
+        installMessage:
+          "Isso atualiza e reinicia o Paseo neste computador. Os agentes em execução no daemon integrado param.",
         installConfirm: "Instalar atualização",
         update: "Atualizar",
         updateTo: "Atualizar para {{version}}",
@@ -3725,7 +3730,8 @@ export const ptBR: TranslationResources = {
       connections: {
         title: "Conexões",
         removeTitle: "Remover conexão",
-        removeMessage: "Remover {{name}}? Isso não pode ser desfeito.",
+        removeMessage:
+          "Remover {{name}} permanentemente? Remover a última conexão também remove o host e a chave dele deste dispositivo. Talvez seja necessário um novo convite para se reconectar.",
         removeAction: "Remover",
         removeErrorTitle: "Erro",
         removeErrorMessage: "Não foi possível remover a conexão",
@@ -3743,7 +3749,7 @@ export const ptBR: TranslationResources = {
         updateTitle: "Atualizar Paseo skills?",
         uninstallTitle: "Desinstalar Paseo skills?",
         uninstallMessage:
-          "Remove todas as skills de orquestração do Paseo de ~/.agents, ~/.claude, ~/.codex e ~/.gemini/config.",
+          "Remove todas as skills do Paseo de ~/.agents, ~/.claude, ~/.codex e ~/.gemini/config neste host. Também exclui os arquivos que você adicionou às pastas dessas skills.",
         choose: "Escolher skills",
         chooseAll: "Todas as skills",
         chooseAllHint:
@@ -3945,7 +3951,7 @@ export const ptBR: TranslationResources = {
           confirm: "Reiniciar",
           confirmTitle: "Reiniciar {{name}}",
           confirmMessage:
-            "Isso vai reiniciar o daemon. Agentes em execução nele continuarão rodando; o app reconectará automaticamente.",
+            "Reiniciar o daemon interrompe o trabalho dos agentes em execução. Os agentes retomam o trabalho automaticamente se “Retomar agentes após reiniciar” estiver ativo. O app se reconecta automaticamente.",
           restarting: "Reiniciando...",
           unableToReconnectTitle: "Não foi possível reconectar",
           unableToReconnectMessage:
@@ -3962,7 +3968,7 @@ export const ptBR: TranslationResources = {
           closeTerminals: "Reiniciar e fechar terminais",
           closeTerminalsHint: "Reinicia e também fecha todos os terminais abertos neste host.",
           closeTerminalsConfirmMessage:
-            "Isso reiniciará o daemon e fechará todos os terminais dele, encerrando os programas que rodam neles. O app vai se reconectar automaticamente.",
+            "Reiniciar o daemon interrompe o trabalho dos agentes, fecha todos os terminais dele e encerra os programas em execução neles. Os agentes retomam o trabalho automaticamente se “Retomar agentes após reiniciar” estiver ativo. O app se reconecta automaticamente.",
           dialogFailedMessage: "Não foi possível abrir o diálogo de confirmação de reinício.",
         },
         update: {
@@ -4001,7 +4007,7 @@ export const ptBR: TranslationResources = {
           localConfirmTitle: "Remover conexão localhost e parar daemon?",
           confirmMessage: "Remover {{name}}? Isso excluirá suas conexões salvas.",
           localConfirmMessage:
-            "Isso vai remover a conexão localhost, desativar o gerenciamento do daemon integrado e parar o daemon gerenciado. Hosts remotos permanecem conectados.",
+            "Isso remove a conexão localhost, desativa o gerenciamento do daemon integrado e para o daemon gerenciado. O trabalho dos agentes é interrompido e os terminais são fechados. Os hosts remotos continuam conectados.",
           errorTitle: "Erro",
           errorMessage: "Não foi possível remover host",
           localErrorMessage: "Não foi possível remover a conexão localhost",
@@ -4254,7 +4260,7 @@ export const ptBR: TranslationResources = {
         cancel: "Cancelar",
       },
       dangerZone: "Zona de perigo",
-      removeHint: "Remove este projeto do Paseo sem excluir os arquivos no disco",
+      removeHint: "Mantém a pasta do projeto e pode remover os worktrees do Paseo",
     },
   },
   externalProtocolPrompt: {

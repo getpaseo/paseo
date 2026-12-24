@@ -76,7 +76,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
     expect(descriptor?.dismissalKey).toBe("desktop-update:installing:1.2.3");
   });
 
-  it("labels the callout as Download when the update has not been downloaded yet", () => {
+  it("labels the callout as Download & restart before the update is downloaded", () => {
     const descriptor = resolveUpdateCalloutDescriptor(
       input({ availableUpdate: { latestVersion: "1.2.3", readyToInstall: false } }),
     );
@@ -89,7 +89,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
     });
     expect(descriptor?.actions).toEqual([
       { role: "changelog", label: "What's new" },
-      { role: "install", label: "Download", variant: "primary", disabled: false },
+      { role: "install", label: "Download & restart", variant: "primary", disabled: false },
     ]);
   });
 

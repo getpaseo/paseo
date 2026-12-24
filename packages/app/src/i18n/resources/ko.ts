@@ -667,7 +667,8 @@ export const ko: TranslationResources = {
       },
       confirmRevert: {
         title: "변경 사항을 버릴까요?",
-        message: '"{{name}}"의 변경 사항이 영구적으로 삭제됩니다.',
+        message:
+          '"{{name}}"의 변경 사항을 영구적으로 버립니다. 새 파일은 스테이징한 경우에도 삭제됩니다.',
         confirm: "버리기",
         cancel: "취소",
         failed: "변경 사항을 버리지 못했습니다",
@@ -931,21 +932,23 @@ export const ko: TranslationResources = {
         closeTerminalMessage: "이 터미널에서 실행 중인 프로세스가 즉시 중지됩니다.",
         archiveRunningAgentTitle: "실행 중인 에이전트를 보관할까요?",
         archiveRunningAgentMessage:
-          "이 에이전트는 아직 실행 중입니다. 보관하면 에이전트가 중지되고 탭이 닫힙니다.",
+          "보관하면 이 에이전트가 중지되고 대기 중인 메시지가 삭제되며 탭이 닫힙니다. 실행을 취소해도 중단된 턴이나 메시지는 복구할 수 없습니다.",
         closeTabsLeftTitle: "왼쪽 탭을 닫을까요?",
         closeTabsRightTitle: "오른쪽 탭을 닫을까요?",
         closeOtherTabsTitle: "다른 탭을 닫을까요?",
         bulk: {
-          all: "에이전트 {{agents}}개를 보관하고, 터미널 {{terminals}}개를 닫고, 탭 {{tabs}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
+          all: "에이전트 {{agents}}개를 보관하고 터미널 {{terminals}}개와 탭 {{tabs}}개를 닫습니다. 실행 중인 에이전트가 중지되고 대기 중인 메시지가 삭제되며, 실행을 취소해도 복구할 수 없습니다. 닫히는 터미널의 프로세스는 즉시 중지됩니다.",
           agentsAndTerminals:
-            "에이전트 {{agents}}개를 보관하고 터미널 {{terminals}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
+            "에이전트 {{agents}}개를 보관하고 터미널 {{terminals}}개를 닫습니다. 실행 중인 에이전트가 중지되고 대기 중인 메시지가 삭제되며, 실행을 취소해도 복구할 수 없습니다. 닫히는 터미널의 프로세스는 즉시 중지됩니다.",
           terminalsAndTabs:
             "터미널 {{terminals}}개를 닫고 탭 {{tabs}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
-          agentsAndTabs: "에이전트 {{agents}}개를 보관하고 탭 {{tabs}}개를 닫습니다.",
+          agentsAndTabs:
+            "에이전트 {{agents}}개를 보관하고 탭 {{tabs}}개를 닫습니다. 실행 중인 에이전트가 중지되고 대기 중인 메시지가 삭제되며, 실행을 취소해도 복구할 수 없습니다.",
           terminals:
             "터미널 {{terminals}}개를 닫습니다. 닫히는 터미널에서 실행 중인 프로세스는 즉시 중지됩니다.",
           tabs: "탭 {{tabs}}개를 닫습니다.",
-          agents: "에이전트 {{agents}}개를 보관합니다.",
+          agents:
+            "에이전트 {{agents}}개를 보관합니다. 실행 중인 에이전트가 중지되고 대기 중인 메시지가 삭제되며, 실행을 취소해도 복구할 수 없습니다.",
         },
       },
     },
@@ -1750,7 +1753,7 @@ export const ko: TranslationResources = {
         attachedMessage: "이 데몬은 현재 데스크톱 세션에서 시작되지 않았습니다.",
         stopTitle: "로컬 데몬을 중지할까요?",
         stopMessage:
-          "{{ownership}}\n홈: {{home}}\n슈퍼바이저 PID: {{pid}}\n실행 중인 에이전트 작업이 중단됩니다.",
+          "{{ownership}}\n홈: {{home}}\n슈퍼바이저 PID: {{pid}}\n실행 중인 에이전트 작업이 중단되고 터미널이 닫힙니다.",
         stop: "데몬 중지",
         stopping: "중지 중…",
         stopFailed: "데몬을 중지할 수 없습니다",
@@ -1848,7 +1851,7 @@ export const ko: TranslationResources = {
         whatsNew: "새로운 기능",
         downloadingAction: "다운로드 중...",
         installingAction: "설치 중...",
-        downloadAndRestart: "다운로드",
+        downloadAndRestart: "다운로드 후 재시작",
         installAndRestart: "설치 후 재시작",
         downloadingVersionDescription: "{{version}} 다운로드 중... {{percent}}%",
         downloadingDescription: "업데이트 다운로드 중... {{percent}}%",
@@ -2554,11 +2557,11 @@ export const ko: TranslationResources = {
       },
       scanQr: {
         title: "QR 코드 스캔",
-        description: "암호화된 릴레이 연결.",
+        description: "직접 연결 또는 암호화된 릴레이 연결.",
       },
       pasteLink: {
         title: "페어링 링크 붙여넣기",
-        description: "암호화된 릴레이 연결.",
+        description: "직접 연결 또는 암호화된 릴레이 연결.",
       },
     },
     direct: {
@@ -3284,7 +3287,7 @@ export const ko: TranslationResources = {
           "연결된 모든 호스트가 Paseo 내에서 플러그인 코드를 실행하고 다른 호스트에 접근할 수 있습니다",
         confirmTitle: "확인 없이 플러그인을 실행할까요?",
         confirmMessage:
-          "연결된 모든 호스트가 Paseo 내에서 플러그인 코드를 실행하고 연결된 다른 호스트에 접근할 수 있습니다. 연결하는 모든 호스트를 신뢰하는 경우에만 켜세요.",
+          "연결된 모든 호스트가 Paseo 내에서 플러그인 코드를 실행하고 연결된 다른 호스트에 접근할 수 있습니다. 이전에 차단한 플러그인도 실행할 수 있습니다. 연결하는 모든 호스트를 신뢰하는 경우에만 켜세요.",
         confirmAction: "켜기",
       },
       externalAppLinks: {
@@ -3462,13 +3465,15 @@ export const ko: TranslationResources = {
         label: "앱 업데이트",
         readyToInstall: "설치 준비됨: {{version}}",
         downloadTitle: "데스크톱 업데이트 다운로드",
-        downloadMessage: "이 컴퓨터에 Paseo 업데이트를 다운로드하고 설치합니다",
+        downloadMessage:
+          "이 컴퓨터에 업데이트를 다운로드하고 설치한 후 Paseo를 재시작합니다. 내장 데몬에서 실행 중인 에이전트는 중지됩니다.",
         downloadConfirm: "다운로드 및 설치",
         download: "다운로드",
         downloadTo: "{{version}} 다운로드",
         downloading: "다운로드 중...",
         installTitle: "데스크톱 업데이트 설치",
-        installMessage: "이 컴퓨터의 Paseo를 업데이트합니다",
+        installMessage:
+          "이 컴퓨터의 Paseo를 업데이트하고 재시작합니다. 내장 데몬에서 실행 중인 에이전트는 중지됩니다.",
         installConfirm: "업데이트 설치",
         update: "업데이트",
         updateTo: "{{version}}(으)로 업데이트",
@@ -3748,7 +3753,8 @@ export const ko: TranslationResources = {
       connections: {
         title: "연결",
         removeTitle: "연결 제거",
-        removeMessage: "{{name}}을(를) 제거할까요? 되돌릴 수 없습니다.",
+        removeMessage:
+          "{{name}}을(를) 영구적으로 제거할까요? 마지막 연결을 제거하면 이 기기에서 호스트와 해당 키도 제거됩니다. 다시 연결하려면 새 초대가 필요할 수 있습니다.",
         removeAction: "제거",
         removeErrorTitle: "오류",
         removeErrorMessage: "연결을 제거할 수 없습니다",
@@ -3770,7 +3776,7 @@ export const ko: TranslationResources = {
         updateTitle: "Paseo 스킬을 업데이트할까요?",
         uninstallTitle: "Paseo 스킬을 제거할까요?",
         uninstallMessage:
-          "~/.agents, ~/.claude, ~/.codex, ~/.gemini/config에서 모든 Paseo 오케스트레이션 스킬을 제거합니다.",
+          "이 호스트의 ~/.agents, ~/.claude, ~/.codex, ~/.gemini/config에서 모든 Paseo 스킬을 제거합니다. 해당 스킬 폴더에 추가한 파일도 삭제됩니다.",
         choose: "스킬 선택",
         chooseAll: "모든 스킬",
         chooseAllHint: "나중에 추가되는 항목을 포함하여 모든 번들 스킬을 설치된 상태로 유지합니다.",
@@ -3970,7 +3976,7 @@ export const ko: TranslationResources = {
           confirm: "재시작",
           confirmTitle: "{{name}} 재시작",
           confirmMessage:
-            "데몬을 재시작합니다. 데몬에서 실행 중인 에이전트는 계속 동작하며 앱이 자동으로 다시 연결됩니다.",
+            "데몬을 재시작하면 실행 중인 에이전트 작업이 중단됩니다. ‘재시작 후 에이전트 재개’가 켜져 있으면 작업이 자동으로 재개됩니다. 앱은 자동으로 다시 연결됩니다.",
           restarting: "재시작 중...",
           unableToReconnectTitle: "다시 연결할 수 없습니다",
           unableToReconnectMessage:
@@ -3987,7 +3993,7 @@ export const ko: TranslationResources = {
           closeTerminals: "재시작하고 터미널 닫기",
           closeTerminalsHint: "재시작하면서 이 호스트의 모든 터미널도 닫습니다.",
           closeTerminalsConfirmMessage:
-            "데몬을 재시작하고 모든 터미널을 닫습니다. 터미널에서 실행 중인 프로그램은 종료됩니다. 앱은 자동으로 다시 연결됩니다.",
+            "데몬을 재시작하면 에이전트 작업이 중단되고 모든 터미널이 닫히며 그 안의 프로그램이 종료됩니다. ‘재시작 후 에이전트 재개’가 켜져 있으면 작업이 자동으로 재개됩니다. 앱은 자동으로 다시 연결됩니다.",
           dialogFailedMessage: "재시작 확인 대화 상자를 열 수 없습니다.",
         },
         update: {
@@ -4026,7 +4032,7 @@ export const ko: TranslationResources = {
           localConfirmTitle: "localhost 연결을 제거하고 데몬을 중지할까요?",
           confirmMessage: "{{name}}을(를) 제거할까요? 저장된 연결이 삭제됩니다.",
           localConfirmMessage:
-            "localhost 연결을 제거하고, 내장 데몬 관리를 끄고, 관리되는 데몬을 중지합니다. 원격 호스트는 연결된 상태로 유지됩니다.",
+            "localhost 연결을 제거하고 내장 데몬 관리를 끄고 관리되는 데몬을 중지합니다. 실행 중인 에이전트 작업이 중단되고 터미널이 닫힙니다. 원격 호스트는 연결된 상태로 유지됩니다.",
           errorTitle: "오류",
           errorMessage: "호스트를 제거할 수 없습니다",
           localErrorMessage: "localhost 연결을 제거할 수 없습니다",
@@ -4277,7 +4283,7 @@ export const ko: TranslationResources = {
         cancel: "취소",
       },
       dangerZone: "위험 구역",
-      removeHint: "디스크의 파일을 삭제하지 않고 Paseo에서 이 프로젝트를 제거합니다",
+      removeHint: "프로젝트 폴더는 유지되지만 Paseo가 만든 워크트리는 삭제될 수 있습니다",
     },
   },
   externalProtocolPrompt: {

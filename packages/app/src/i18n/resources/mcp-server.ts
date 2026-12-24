@@ -65,7 +65,8 @@ const en = {
     neverUsed: "Never used",
     revoke: "Revoke",
     revokeTitle: "Revoke {{label}}?",
-    revokeMessage: "{{label}} loses access right away.",
+    revokeMessage:
+      "This revokes the credential for {{label}} immediately. If Bearer tokens and OAuth are both off, default access still applies.",
     revokeFailed: "Could not revoke: {{message}}",
     createToken: "Create token",
     createTokenHint: "For one app or script, with its own access",
@@ -82,9 +83,10 @@ const en = {
     read: "Read-only",
     orchestrate: "Orchestrate",
     full: "Full",
-    readHint: "Sees hosts, workspaces, and agents.",
-    orchestrateHint: "Also starts agents and sends them prompts.",
-    fullHint: "Also creates and archives workspaces and manages schedules.",
+    readHint: "Sees hosts, workspaces, agents, and terminal output",
+    orchestrateHint:
+      "Runs and prompts agents, answers permission requests, runs scripts, controls terminals",
+    fullHint: "Orchestrate plus workspace creation, archiving, and schedule management",
   },
   token: {
     title: "Create token",
@@ -231,7 +233,8 @@ const ar: McpServerStrings = {
     neverUsed: "لم يُستخدم بعد",
     revoke: "إلغاء الوصول",
     revokeTitle: "إلغاء وصول {{label}}؟",
-    revokeMessage: "يفقد {{label}} الوصول فورًا.",
+    revokeMessage:
+      "تُلغى بيانات اعتماد {{label}} فورًا. عند تعطيل رموز Bearer وOAuth معًا، يظل الوصول الافتراضي ساريًا.",
     revokeFailed: "تعذّر إلغاء الوصول: {{message}}",
     createToken: "إنشاء رمز وصول",
     createTokenHint: "لتطبيق أو سكربت واحد، بصلاحياته الخاصة",
@@ -248,9 +251,10 @@ const ar: McpServerStrings = {
     read: "قراءة فقط",
     orchestrate: "التنسيق",
     full: "كامل",
-    readHint: "يرى المضيفين ومساحات العمل والوكلاء.",
-    orchestrateHint: "ويبدأ أيضًا الوكلاء ويرسل إليهم التعليمات.",
-    fullHint: "وينشئ أيضًا مساحات العمل ويؤرشفها ويدير الجداول الزمنية.",
+    readHint: "يرى المضيفين ومساحات العمل والوكلاء ومخرجات الطرفيات",
+    orchestrateHint:
+      "يضيف تشغيل الوكلاء وتوجيههم والرد على طلبات الأذونات وتشغيل البرامج النصية والتحكم بالطرفيات",
+    fullHint: "يشمل صلاحيات التنسيق وإنشاء مساحات العمل وأرشفتها وإدارة الجداول الزمنية",
   },
   token: {
     title: "إنشاء رمز وصول",
@@ -396,7 +400,8 @@ const es: McpServerStrings = {
     neverUsed: "Nunca usada",
     revoke: "Revocar",
     revokeTitle: "¿Revocar {{label}}?",
-    revokeMessage: "{{label}} pierde el acceso de inmediato.",
+    revokeMessage:
+      "La credencial de {{label}} se revoca de inmediato. Si los tokens Bearer y OAuth están desactivados, se sigue aplicando el acceso predeterminado.",
     revokeFailed: "No se pudo revocar: {{message}}",
     createToken: "Crear token",
     createTokenHint: "Para una app o script, con su propio acceso",
@@ -413,9 +418,11 @@ const es: McpServerStrings = {
     read: "Solo lectura",
     orchestrate: "Orquestar",
     full: "Completo",
-    readHint: "Ve hosts, workspaces y agentes.",
-    orchestrateHint: "Además inicia agentes y les envía prompts.",
-    fullHint: "Además crea y archiva workspaces y gestiona programaciones.",
+    readHint: "Ve hosts, workspaces, agentes y la salida de las terminales",
+    orchestrateHint:
+      "También inicia agentes, envía prompts, decide permisos, ejecuta scripts y controla terminales",
+    fullHint:
+      "Incluye «Orquestar» y permite crear y archivar workspaces y gestionar programaciones",
   },
   token: {
     title: "Crear token",
@@ -566,7 +573,8 @@ const fr: McpServerStrings = {
     neverUsed: "Jamais utilisée",
     revoke: "Révoquer",
     revokeTitle: "Révoquer {{label}} ?",
-    revokeMessage: "{{label}} perd l'accès immédiatement.",
+    revokeMessage:
+      "L’identifiant de {{label}} est révoqué immédiatement. Si les jetons Bearer et OAuth sont désactivés, l’accès par défaut s’applique toujours.",
     revokeFailed: "Impossible de révoquer : {{message}}",
     createToken: "Créer un jeton",
     createTokenHint: "Pour une app ou un script, avec son propre accès",
@@ -583,9 +591,11 @@ const fr: McpServerStrings = {
     read: "Lecture seule",
     orchestrate: "Orchestration",
     full: "Complet",
-    readHint: "Voit les hôtes, les workspaces et les agents.",
-    orchestrateHint: "Lance aussi des agents et leur envoie des prompts.",
-    fullHint: "Crée et archive aussi des workspaces et gère les planifications.",
+    readHint: "Voit les hôtes, les workspaces, les agents et la sortie des terminaux",
+    orchestrateHint:
+      "Lance aussi agents et scripts, envoie des prompts, traite les autorisations et pilote les terminaux",
+    fullHint:
+      "Inclut Orchestration, la création et l’archivage de workspaces et la gestion des planifications",
   },
   token: {
     title: "Créer un jeton",
@@ -737,7 +747,8 @@ const ja: McpServerStrings = {
     neverUsed: "未使用",
     revoke: "取り消す",
     revokeTitle: "{{label}} のアクセスを取り消しますか？",
-    revokeMessage: "{{label}} はすぐにアクセスを失います。",
+    revokeMessage:
+      "{{label}} の認証情報を直ちに失効させます。Bearer トークンと OAuth が両方オフの場合、デフォルトのアクセス権は引き続き適用されます。",
     revokeFailed: "取り消せませんでした: {{message}}",
     createToken: "トークンを作成",
     createTokenHint: "1 つのアプリやスクリプト用。それぞれ独自のアクセス権を持ちます",
@@ -754,9 +765,10 @@ const ja: McpServerStrings = {
     read: "読み取り専用",
     orchestrate: "オーケストレーション",
     full: "フル",
-    readHint: "ホスト、ワークスペース、エージェントを表示できます。",
-    orchestrateHint: "さらにエージェントを起動し、プロンプトを送信できます。",
-    fullHint: "さらにワークスペースの作成・アーカイブとスケジュールの管理ができます。",
+    readHint: "ホスト、ワークスペース、エージェント、ターミナル出力を表示できます",
+    orchestrateHint:
+      "さらにエージェント起動、プロンプト送信、権限要求への応答、スクリプト実行、ターミナル操作",
+    fullHint: "オーケストレーションに加え、ワークスペースの作成・アーカイブとスケジュール管理",
   },
   token: {
     title: "トークンを作成",
@@ -905,7 +917,8 @@ const ko: McpServerStrings = {
     neverUsed: "사용한 적 없음",
     revoke: "접근 취소",
     revokeTitle: "{{label}}의 접근을 취소할까요?",
-    revokeMessage: "{{label}}은(는) 즉시 접근 권한을 잃습니다.",
+    revokeMessage:
+      "{{label}}의 자격 증명이 즉시 취소됩니다. Bearer 토큰과 OAuth가 모두 꺼져 있으면 기본 접근 권한이 계속 적용됩니다.",
     revokeFailed: "접근을 취소하지 못했습니다: {{message}}",
     createToken: "토큰 만들기",
     createTokenHint: "하나의 앱이나 스크립트용이며, 고유한 접근 권한을 가집니다",
@@ -922,9 +935,10 @@ const ko: McpServerStrings = {
     read: "읽기 전용",
     orchestrate: "오케스트레이션",
     full: "전체",
-    readHint: "호스트, 워크스페이스, 에이전트를 봅니다.",
-    orchestrateHint: "에이전트를 시작하고 프롬프트도 보냅니다.",
-    fullHint: "워크스페이스를 만들고 보관하며 예약도 관리합니다.",
+    readHint: "호스트, 워크스페이스, 에이전트, 터미널 출력을 봅니다",
+    orchestrateHint:
+      "에이전트 시작, 프롬프트 전송, 권한 요청 응답, 스크립트 실행, 터미널 조작도 가능",
+    fullHint: "오케스트레이션에 워크스페이스 생성·보관 및 예약 관리 추가",
   },
   token: {
     title: "토큰 만들기",
@@ -1071,7 +1085,8 @@ const ptBR: McpServerStrings = {
     neverUsed: "Nunca usado",
     revoke: "Revogar",
     revokeTitle: "Revogar {{label}}?",
-    revokeMessage: "{{label}} perde o acesso imediatamente.",
+    revokeMessage:
+      "A credencial de {{label}} é revogada imediatamente. Com os tokens Bearer e o OAuth desativados, o acesso padrão continua valendo.",
     revokeFailed: "Não foi possível revogar: {{message}}",
     createToken: "Criar token",
     createTokenHint: "Para um app ou script, com acesso próprio",
@@ -1088,9 +1103,10 @@ const ptBR: McpServerStrings = {
     read: "Somente leitura",
     orchestrate: "Orquestrar",
     full: "Completo",
-    readHint: "Vê hosts, workspaces e agentes.",
-    orchestrateHint: "Também inicia agentes e envia prompts para eles.",
-    fullHint: "Também cria e arquiva workspaces e gerencia agendamentos.",
+    readHint: "Vê hosts, workspaces, agentes e a saída dos terminais",
+    orchestrateHint:
+      "Também inicia agentes, envia prompts, decide permissões, executa scripts e controla terminais",
+    fullHint: "Inclui Orquestrar e permite criar e arquivar workspaces e gerenciar agendamentos",
   },
   token: {
     title: "Criar token",
@@ -1240,7 +1256,8 @@ const ru: McpServerStrings = {
     neverUsed: "Не использовалось",
     revoke: "Отозвать",
     revokeTitle: "Отозвать доступ {{label}}?",
-    revokeMessage: "{{label}} сразу теряет доступ.",
+    revokeMessage:
+      "Учётные данные {{label}} сразу отзываются. Если Bearer-токены и OAuth отключены, доступ по умолчанию сохраняется.",
     revokeFailed: "Не удалось отозвать доступ: {{message}}",
     createToken: "Создать токен",
     createTokenHint: "Для одного приложения или скрипта, со своим доступом",
@@ -1257,9 +1274,11 @@ const ru: McpServerStrings = {
     read: "Только чтение",
     orchestrate: "Оркестрация",
     full: "Полный",
-    readHint: "Видит хосты, рабочие пространства и агентов.",
-    orchestrateHint: "Также запускает агентов и отправляет им промпты.",
-    fullHint: "Также создаёт и архивирует рабочие пространства и управляет расписаниями.",
+    readHint: "Видит хосты, рабочие пространства, агентов и вывод терминалов",
+    orchestrateHint:
+      "Также запускает агентов и скрипты, отправляет промпты, отвечает на запросы разрешений и управляет терминалами",
+    fullHint:
+      "Включает «Оркестрацию», создание и архивацию рабочих пространств и управление расписаниями",
   },
   token: {
     title: "Создать токен",
@@ -1406,7 +1425,8 @@ const zhCN: McpServerStrings = {
     neverUsed: "从未使用",
     revoke: "撤销",
     revokeTitle: "撤销 {{label}}？",
-    revokeMessage: "{{label}} 会立即失去访问权限。",
+    revokeMessage:
+      "这会立即撤销 {{label}} 的凭据。Bearer 令牌和 OAuth 都关闭时，默认访问权限仍然适用。",
     revokeFailed: "无法撤销：{{message}}",
     createToken: "创建令牌",
     createTokenHint: "用于一个应用或脚本，拥有独立的访问权限",
@@ -1423,9 +1443,9 @@ const zhCN: McpServerStrings = {
     read: "只读",
     orchestrate: "编排",
     full: "完全",
-    readHint: "可查看主机、工作区和智能体。",
-    orchestrateHint: "还可以启动智能体并向其发送提示词。",
-    fullHint: "还可以创建和归档工作区，并管理计划任务。",
+    readHint: "可查看主机、工作区、智能体和终端输出",
+    orchestrateHint: "还可启动智能体、发送提示词、回应权限请求、运行脚本和操作终端",
+    fullHint: "包含“编排”的所有权限，还可创建和归档工作区、管理计划任务",
   },
   token: {
     title: "创建令牌",

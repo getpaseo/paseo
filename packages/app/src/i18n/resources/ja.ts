@@ -672,7 +672,8 @@ export const ja: TranslationResources = {
       },
       confirmRevert: {
         title: "変更を破棄しますか？",
-        message: "「{{name}}」への変更は完全に破棄されます。",
+        message:
+          "「{{name}}」への変更は完全に破棄されます。新規ファイルはステージ済みでも削除されます。",
         confirm: "破棄",
         cancel: "キャンセル",
         failed: "変更の破棄に失敗しました",
@@ -935,21 +936,23 @@ export const ja: TranslationResources = {
         closeTerminalMessage: "このターミナルで実行中のプロセスはすぐに停止されます。",
         archiveRunningAgentTitle: "実行中のエージェントをアーカイブしますか？",
         archiveRunningAgentMessage:
-          "このエージェントはまだ実行中です。アーカイブするとエージェントが停止してタブが閉じられます。",
+          "アーカイブすると、このエージェントが停止し、キュー内のメッセージが削除され、タブが閉じます。元に戻しても、中断したターンやメッセージは復元できません。",
         closeTabsLeftTitle: "左のタブを閉じますか？",
         closeTabsRightTitle: "右のタブを閉じますか？",
         closeOtherTabsTitle: "他のタブを閉じますか？",
         bulk: {
-          all: "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
+          all: "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルと{{tabs}}件のタブを閉じます。実行中のエージェントは停止し、キュー内のメッセージは削除され、元に戻しても復元できません。閉じたターミナルのプロセスはすぐに停止します。",
           agentsAndTerminals:
-            "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
+            "{{agents}}件のエージェントをアーカイブし、{{terminals}}件のターミナルを閉じます。実行中のエージェントは停止し、キュー内のメッセージは削除され、元に戻しても復元できません。閉じたターミナルのプロセスはすぐに停止します。",
           terminalsAndTabs:
             "{{terminals}}件のターミナルを閉じ、{{tabs}}件のタブを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
-          agentsAndTabs: "{{agents}}件のエージェントをアーカイブし、{{tabs}}件のタブを閉じます。",
+          agentsAndTabs:
+            "{{agents}}件のエージェントをアーカイブし、{{tabs}}件のタブを閉じます。実行中のエージェントは停止し、キュー内のメッセージは削除され、元に戻しても復元できません。",
           terminals:
             "{{terminals}}件のターミナルを閉じます。閉じたターミナルで実行中のプロセスはすぐに停止されます。",
           tabs: "{{tabs}}件のタブを閉じます。",
-          agents: "{{agents}}件のエージェントをアーカイブします。",
+          agents:
+            "{{agents}}件のエージェントをアーカイブします。実行中のエージェントは停止し、キュー内のメッセージは削除され、元に戻しても復元できません。",
         },
       },
     },
@@ -1842,7 +1845,7 @@ export const ja: TranslationResources = {
         whatsNew: "新機能",
         downloadingAction: "ダウンロード中...",
         installingAction: "インストール中...",
-        downloadAndRestart: "ダウンロード",
+        downloadAndRestart: "ダウンロードして再起動",
         installAndRestart: "インストールして再起動",
         downloadingVersionDescription: "{{version}} をダウンロード中... {{percent}}%",
         downloadingDescription: "更新をダウンロード中... {{percent}}%",
@@ -2553,11 +2556,11 @@ export const ja: TranslationResources = {
       },
       scanQr: {
         title: "QRコードをスキャン",
-        description: "暗号化されたリレー接続。",
+        description: "直接接続または暗号化されたリレー接続。",
       },
       pasteLink: {
         title: "ペアリングリンクを貼り付け",
-        description: "暗号化されたリレー接続。",
+        description: "直接接続または暗号化されたリレー接続。",
       },
     },
     direct: {
@@ -3241,7 +3244,7 @@ export const ja: TranslationResources = {
           "接続中のどのホストも Paseo 内でプラグインコードを実行し、他のホストにアクセスできます",
         confirmTitle: "確認せずにプラグインを実行しますか？",
         confirmMessage:
-          "接続中のどのホストも Paseo 内でプラグインコードを実行し、接続中の他のホストにアクセスできます。接続するすべてのホストを信頼する場合にのみオンにしてください。",
+          "接続中のどのホストも Paseo 内でプラグインコードを実行し、接続中の他のホストにアクセスできます。以前ブロックしたプラグインも実行できます。接続するすべてのホストを信頼する場合にのみオンにしてください。",
         confirmAction: "オンにする",
       },
       externalAppLinks: {
@@ -3416,13 +3419,15 @@ export const ja: TranslationResources = {
         label: "アプリの更新",
         readyToInstall: "インストール準備完了: {{version}}",
         downloadTitle: "デスクトップの更新をダウンロード",
-        downloadMessage: "このコンピューターにPaseoの更新をダウンロードしてインストールします",
+        downloadMessage:
+          "このコンピューターに更新をダウンロードしてインストールし、Paseo を再起動します。組み込みデーモンで実行中のエージェントは停止します。",
         downloadConfirm: "ダウンロードしてインストール",
         download: "ダウンロード",
         downloadTo: "{{version}}をダウンロード",
         downloading: "ダウンロード中...",
         installTitle: "デスクトップの更新をインストール",
-        installMessage: "このコンピューターのPaseoを更新します",
+        installMessage:
+          "このコンピューターの Paseo を更新して再起動します。組み込みデーモンで実行中のエージェントは停止します。",
         installConfirm: "更新をインストール",
         update: "更新",
         updateTo: "{{version}}に更新",
@@ -3706,7 +3711,8 @@ export const ja: TranslationResources = {
       connections: {
         title: "接続",
         removeTitle: "接続を削除",
-        removeMessage: "{{name}}を削除しますか？この操作は元に戻せません。",
+        removeMessage:
+          "{{name}}を完全に削除しますか？最後の接続を削除すると、このデバイスからホストとその鍵も削除されます。再接続には新しい招待が必要な場合があります。",
         removeAction: "削除",
         removeErrorTitle: "エラー",
         removeErrorMessage: "接続を削除できません",
@@ -3724,7 +3730,7 @@ export const ja: TranslationResources = {
         updateTitle: "Paseoスキルを更新しますか？",
         uninstallTitle: "Paseoスキルをアンインストールしますか？",
         uninstallMessage:
-          "~/.agents、~/.claude、~/.codex、~/.gemini/configからすべてのPaseoオーケストレーションスキルを削除します。",
+          "このホストの ~/.agents、~/.claude、~/.codex、~/.gemini/config からすべての Paseo スキルを削除します。各スキルのフォルダに追加したファイルも削除されます。",
         choose: "スキルを選択",
         chooseAll: "すべてのスキル",
         chooseAllHint:
@@ -3927,7 +3933,7 @@ export const ja: TranslationResources = {
           confirm: "再起動",
           confirmTitle: "{{name}}を再起動",
           confirmMessage:
-            "これによりデーモンが再起動されます。実行中のエージェントは継続し、アプリは自動的に再接続します。",
+            "デーモンを再起動すると、実行中のエージェントの作業が中断されます。「再起動後にエージェントを再開」がオンの場合、作業が自動的に再開されます。アプリは自動的に再接続します。",
           restarting: "再起動中...",
           unableToReconnectTitle: "再接続できません",
           unableToReconnectMessage:
@@ -3944,7 +3950,7 @@ export const ja: TranslationResources = {
           closeTerminals: "再起動してターミナルを閉じる",
           closeTerminalsHint: "再起動し、このホストのすべてのターミナルも閉じます。",
           closeTerminalsConfirmMessage:
-            "デーモンを再起動し、すべてのターミナルを閉じます。ターミナルで実行中のプログラムは終了します。アプリは自動的に再接続します。",
+            "デーモンを再起動すると、エージェントの作業が中断され、すべてのターミナルとその中のプログラムが終了します。「再起動後にエージェントを再開」がオンの場合、作業が自動的に再開されます。アプリは自動的に再接続します。",
           dialogFailedMessage: "再起動確認ダイアログを開けませんでした。",
         },
         update: {
@@ -3983,7 +3989,7 @@ export const ja: TranslationResources = {
           localConfirmTitle: "localhost接続を削除してデーモンを停止しますか？",
           confirmMessage: "{{name}}を削除しますか？保存された接続が削除されます。",
           localConfirmMessage:
-            "localhost接続を削除し、組み込みデーモン管理をオフにして、管理されているデーモンを停止します。リモートホストは接続されたままです。",
+            "localhost接続を削除し、組み込みデーモン管理をオフにして、管理対象のデーモンを停止します。実行中のエージェントの作業が中断され、ターミナルが閉じます。リモートホストは接続されたままです。",
           errorTitle: "エラー",
           errorMessage: "ホストを削除できません",
           localErrorMessage: "localhost接続を削除できません",
@@ -4234,7 +4240,8 @@ export const ja: TranslationResources = {
         cancel: "キャンセル",
       },
       dangerZone: "危険な操作",
-      removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
+      removeHint:
+        "プロジェクトフォルダは残りますが、Paseo のワークツリーは削除される場合があります",
     },
   },
   externalProtocolPrompt: {

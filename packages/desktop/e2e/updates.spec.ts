@@ -114,7 +114,7 @@ test.describe("Desktop updates", () => {
     await expect(page.getByRole("button", { name: "Download v1.2.3" })).toBeEnabled();
   });
 
-  test("notify mode shows Download and live download progress", async ({ page }) => {
+  test("notify mode shows Download & restart and live download progress", async ({ page }) => {
     await installDesktopRuntime(page, {
       serverId: getServerId(),
       updateMode: "notify",
@@ -128,7 +128,7 @@ test.describe("Desktop updates", () => {
     const callout = page.getByTestId("update-callout");
     await expect(callout).toBeVisible({ timeout: 15_000 });
     await expect(callout).toContainText("v1.2.3 is available to download.");
-    await page.getByRole("button", { name: "Download", exact: true }).click();
+    await page.getByRole("button", { name: "Download & restart", exact: true }).click();
     await expect(callout).toContainText("Downloading v1.2.3... 42%");
     await expect(callout.getByRole("progressbar")).toBeVisible();
   });
@@ -239,7 +239,7 @@ test.describe("Desktop daemon management", () => {
           "This daemon was launched by this Desktop session.",
           `Home: ${daemonHome}`,
           `Supervisor PID: ${realState.pid}`,
-          "Running agent work will be interrupted.",
+          "Running agents are interrupted and terminals close.",
         ].join("\n"),
       });
       await expectDaemonStatusPid(page, confirmShouldAccept ? null : realState.pid);

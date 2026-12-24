@@ -666,7 +666,7 @@ export const zhCN: TranslationResources = {
       },
       confirmRevert: {
         title: "放弃更改？",
-        message: "对“{{name}}”的更改将被永久放弃。",
+        message: "这会永久放弃对“{{name}}”的更改。如果是新文件，即使已暂存也会被删除。",
         confirm: "放弃",
         cancel: "取消",
         failed: "放弃更改失败",
@@ -927,20 +927,23 @@ export const zhCN: TranslationResources = {
         closeTerminalTitle: "关闭终端？",
         closeTerminalMessage: "此终端中任何正在运行的进程都会立即停止。",
         archiveRunningAgentTitle: "归档正在运行的智能体？",
-        archiveRunningAgentMessage: "此智能体仍在运行。归档会停止该智能体并关闭标签。",
+        archiveRunningAgentMessage:
+          "归档会停止此智能体、清除排队中的消息并关闭标签。撤销也无法恢复中断的轮次或这些消息。",
         closeTabsLeftTitle: "关闭左侧标签？",
         closeTabsRightTitle: "关闭右侧标签？",
         closeOtherTabsTitle: "关闭其他标签？",
         bulk: {
-          all: "这会归档 {{agents}} 个智能体，关闭 {{terminals}} 个终端，并关闭 {{tabs}} 个标签。已关闭终端中任何正在运行的进程都会立即停止。",
+          all: "这会归档 {{agents}} 个智能体，并关闭 {{terminals}} 个终端和 {{tabs}} 个标签。正在运行的智能体会停止，排队中的消息会被清除，撤销也无法恢复。这些终端中的进程会立即停止。",
           agentsAndTerminals:
-            "这会归档 {{agents}} 个智能体，并关闭 {{terminals}} 个终端。已关闭终端中任何正在运行的进程都会立即停止。",
+            "这会归档 {{agents}} 个智能体，并关闭 {{terminals}} 个终端。正在运行的智能体会停止，排队中的消息会被清除，撤销也无法恢复。这些终端中的进程会立即停止。",
           terminalsAndTabs:
             "这会关闭 {{terminals}} 个终端，并关闭 {{tabs}} 个标签。已关闭终端中任何正在运行的进程都会立即停止。",
-          agentsAndTabs: "这会归档 {{agents}} 个智能体，并关闭 {{tabs}} 个标签。",
+          agentsAndTabs:
+            "这会归档 {{agents}} 个智能体，并关闭 {{tabs}} 个标签。正在运行的智能体会停止，排队中的消息会被清除，撤销也无法恢复。",
           terminals: "这会关闭 {{terminals}} 个终端。已关闭终端中任何正在运行的进程都会立即停止。",
           tabs: "这会关闭 {{tabs}} 个标签。",
-          agents: "这会归档 {{agents}} 个智能体。",
+          agents:
+            "这会归档 {{agents}} 个智能体。正在运行的智能体会停止，排队中的消息会被清除，撤销也无法恢复。",
         },
       },
     },
@@ -1729,7 +1732,7 @@ export const zhCN: TranslationResources = {
         attachedMessage: "此守护进程并非由当前桌面会话启动。",
         stopTitle: "停止本地守护进程？",
         stopMessage:
-          "{{ownership}}\n主目录：{{home}}\n监管进程 PID：{{pid}}\n正在运行的智能体任务将被中断。",
+          "{{ownership}}\n主目录：{{home}}\n监管进程 PID：{{pid}}\n正在运行的智能体任务会中断，终端会关闭。",
         stop: "停止守护进程",
         stopping: "正在停止…",
         stopFailed: "无法停止守护进程",
@@ -1824,7 +1827,7 @@ export const zhCN: TranslationResources = {
         whatsNew: "更新内容",
         downloadingAction: "正在下载...",
         installingAction: "正在安装...",
-        downloadAndRestart: "下载",
+        downloadAndRestart: "下载并重启",
         installAndRestart: "安装并重启",
         downloadingVersionDescription: "正在下载 {{version}}... {{percent}}%",
         downloadingDescription: "正在下载更新... {{percent}}%",
@@ -2508,11 +2511,11 @@ export const zhCN: TranslationResources = {
       },
       scanQr: {
         title: "扫描二维码",
-        description: "加密中继连接。",
+        description: "直接连接或加密中继连接。",
       },
       pasteLink: {
         title: "粘贴配对链接",
-        description: "加密中继连接。",
+        description: "直接连接或加密中继连接。",
       },
     },
     direct: {
@@ -3220,7 +3223,7 @@ export const zhCN: TranslationResources = {
         description: "任何已连接的主机都可以在 Paseo 内运行插件代码，并访问您的其他主机",
         confirmTitle: "无需询问直接运行插件？",
         confirmMessage:
-          "任何已连接的主机都可以在 Paseo 内运行插件代码，并访问您连接的其他主机。仅在信任您连接的每个主机时开启此选项。",
+          "任何已连接的主机都可以在 Paseo 内运行插件代码，并访问您连接的其他主机。您之前屏蔽的插件也能运行。仅在信任您连接的每个主机时开启此选项。",
         confirmAction: "开启",
       },
       externalAppLinks: {
@@ -3391,13 +3394,14 @@ export const zhCN: TranslationResources = {
         label: "应用更新",
         readyToInstall: "可安装：{{version}}",
         downloadTitle: "下载桌面版更新",
-        downloadMessage: "这会在此电脑上下载并安装 Paseo 更新",
+        downloadMessage:
+          "这会在此电脑上下载并安装更新，随后重启 Paseo。内置守护进程上运行的智能体会停止。",
         downloadConfirm: "下载并安装",
         download: "下载",
         downloadTo: "下载 {{version}}",
         downloading: "正在下载...",
         installTitle: "安装桌面版更新",
-        installMessage: "这会更新此电脑上的 Paseo",
+        installMessage: "这会在此电脑上更新并重启 Paseo。内置守护进程上运行的智能体会停止。",
         installConfirm: "安装更新",
         update: "更新",
         updateTo: "更新到 {{version}}",
@@ -3674,7 +3678,8 @@ export const zhCN: TranslationResources = {
       connections: {
         title: "连接",
         removeTitle: "移除连接",
-        removeMessage: "移除 {{name}}？此操作无法撤销。",
+        removeMessage:
+          "永久移除 {{name}}？移除最后一个连接也会从此设备移除主机及其密钥。重新连接时可能需要新邀请。",
         removeAction: "移除",
         removeErrorTitle: "错误",
         removeErrorMessage: "无法移除连接",
@@ -3695,7 +3700,7 @@ export const zhCN: TranslationResources = {
         updateTitle: "更新 Paseo 技能？",
         uninstallTitle: "卸载 Paseo 技能？",
         uninstallMessage:
-          "会从此主机上的 ~/.agents、~/.claude、~/.codex、~/.gemini/config 移除所有 Paseo 技能。",
+          "会从此主机上的 ~/.agents、~/.claude、~/.codex 和 ~/.gemini/config 移除所有 Paseo 技能。您在这些技能文件夹中添加的文件也会被删除。",
         choose: "选择技能",
         chooseAll: "全部技能",
         chooseAllHint: "保持安装所有内置技能，包括以后新增的。",
@@ -3901,7 +3906,8 @@ export const zhCN: TranslationResources = {
           hint: "重启守护进程。应用会自动重新连接",
           confirm: "重启",
           confirmTitle: "重启 {{name}}",
-          confirmMessage: "这会重启守护进程。其上运行的智能体会继续运行；应用会自动重新连接。",
+          confirmMessage:
+            "重启守护进程会中断正在运行的智能体任务。开启“重启后恢复智能体”后，智能体会自动恢复工作。应用会自动重新连接。",
           restarting: "正在重启...",
           unableToReconnectTitle: "无法重新连接",
           unableToReconnectMessage: "{{name}} 没有重新上线。请确认它已重启。",
@@ -3914,7 +3920,7 @@ export const zhCN: TranslationResources = {
           closeTerminals: "重启并关闭终端",
           closeTerminalsHint: "重启的同时关闭此主机上的所有终端。",
           closeTerminalsConfirmMessage:
-            "这将重启守护进程并关闭其所有终端，终端中运行的程序会被结束。应用会自动重新连接。",
+            "重启守护进程会中断正在运行的智能体任务，关闭其所有终端并结束其中的程序。开启“重启后恢复智能体”后，智能体会自动恢复工作。应用会自动重新连接。",
           dialogFailedMessage: "无法打开重启确认对话框。",
         },
         update: {
@@ -3948,7 +3954,7 @@ export const zhCN: TranslationResources = {
           localConfirmTitle: "移除 localhost 连接并停止守护进程？",
           confirmMessage: "移除 {{name}}？这会删除其已保存连接。",
           localConfirmMessage:
-            "这会移除 localhost 连接、关闭内置守护进程管理，并停止托管守护进程。远程主机会保持连接。",
+            "这会移除 localhost 连接、关闭内置守护进程管理，并停止托管守护进程。正在运行的智能体任务会中断，终端会关闭。远程主机会保持连接。",
           errorTitle: "错误",
           errorMessage: "无法移除主机",
           localErrorMessage: "无法移除 localhost 连接",
@@ -4196,7 +4202,7 @@ export const zhCN: TranslationResources = {
         cancel: "取消",
       },
       dangerZone: "危险操作",
-      removeHint: "从 Paseo 移除此项目，不会删除磁盘上的文件",
+      removeHint: "保留项目文件夹，可能会移除 Paseo 创建的 worktree",
     },
   },
   externalProtocolPrompt: {

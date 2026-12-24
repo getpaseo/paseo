@@ -1316,7 +1316,7 @@ test("lets Settings -> General toggle bypass client plugin approval, persists ac
       const modal = pluginExecutionBypassConfirmModal(page);
       await expect(modal).toContainText("Run plugins without asking?");
       await expect(modal).toContainText(
-        "Any connected host can run plugin code inside Paseo and reach your other connected hosts.",
+        "Any connected host can run plugin code in Paseo and reach your other connected hosts. Even plugins you blocked can run.",
       );
       await expectPluginExecutionBypass(page, false);
       await expect(modal.getByRole("dialog")).toBeVisible();
