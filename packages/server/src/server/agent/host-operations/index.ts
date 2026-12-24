@@ -287,6 +287,7 @@ const remoteCreate = z
         modeId: z.string().optional(),
         thinkingOptionId: z.string().optional(),
         features: z.record(z.string(), z.unknown()).optional(),
+        systemPrompt: z.string().trim().optional(),
       })
       .optional(),
   })
@@ -497,6 +498,7 @@ export function createHostResolver(input: {
                 modeId,
                 thinkingOptionId: parsed.settings?.thinkingOptionId,
                 featureValues: parsed.settings?.features,
+                systemPrompt: parsed.settings?.systemPrompt || undefined,
               },
               workspaceId: parsed.workspaceId,
               // Older hosts reject any background with a workspaceId, so a visible create omits it.

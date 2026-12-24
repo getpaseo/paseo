@@ -13,6 +13,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
+import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
 import {
   agentSubscriptionsSchema,
   createSqliteAgentSubscriptionStore,
@@ -2434,6 +2435,63 @@ test(
     expect(await remoteMode("claude/claude-test", { modeId: "default" })).toBe("default");
     // Another provider's modes are unknown here, so the destination applies its own default.
     expect(await remoteMode("codex/gpt-5.4")).toBeNull();
+  },
+);
+
+test(
+  "MCP creation preserves explicit system prompts on connected hosts",
+  { timeout: 30000 },
+  async () => {
+    const a = await daemon({ mcpEnabled: true });
+    const b = await daemon();
+    const origin = await api(a);
+    const destination = await api(b);
+    await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+    const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
+    const workspace = await origin.paseo.workspaces.create({
+      source: { kind: "directory", path: a.workDir },
+    });
+    const remoteWorkspace = await destination.paseo.workspaces.create({
+      source: { kind: "directory", path: b.workDir },
+    });
+    const parent = await workspace.agents.create({
+      config: { provider: "claude/claude-test", systemPrompt: "Parent instructions" },
+      title: "Prompt parent",
+    });
+    const mcp = new Client({ name: "prompt-parent", version: "1" });
+    cleanup.push(() => mcp.close());
+    await mcp.connect(mcpTransport(a, parent.id));
+
+    for (const scenario of [
+      { home: a.paseoHome, workspaceId: workspace.id, prompt: "  Child instructions  " },
+      {
+        home: b.paseoHome,
+        workspaceId: remoteWorkspace.id,
+        serverId,
+        prompt: "  Child instructions  ",
+      },
+      { home: b.paseoHome, workspaceId: remoteWorkspace.id, serverId, prompt: "   " },
+      { home: b.paseoHome, workspaceId: remoteWorkspace.id, serverId, prompt: undefined },
+    ]) {
+      const response = await mcp.callTool({
+        name: "create_agent",
+        arguments: {
+          serverId: scenario.serverId,
+          workspaceId: scenario.workspaceId,
+          provider: "claude/claude-test",
+          title: "Prompt child",
+          initialPrompt: "Report your instructions",
+          settings: scenario.prompt === undefined ? undefined : { systemPrompt: scenario.prompt },
+        },
+      });
+      expect(response.isError, JSON.stringify(response)).not.toBe(true);
+      const { agentId } = z.object({ agentId: z.string() }).parse(response.structuredContent);
+      const record = await withHomeAgentStorage(scenario.home, (storage) => storage.get(agentId));
+      expect(record).not.toBeNull();
+      expect(record?.config?.systemPrompt, scenario.serverId ? "remote child" : "local child").toBe(
+        scenario.prompt?.trim() || undefined,
+      );
+    }
   },
 );
 
