@@ -18,7 +18,6 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { HelloRejectedAction } from "@getpaseo/protocol/access";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
@@ -88,11 +87,6 @@ export type AccessHttpAdmissionResult =
   | { ok: true; accountId: "owner" }
   | { ok: false; status: 401 | 429; throttled: boolean };
 
-export type AccessWsUpgradeResult =
-  | { kind: "none" }
-  | { kind: "admitted"; admission: AccessAdmission }
-  | { kind: "rejected"; closeCode: number; reason: string; throttled: boolean };
-
 export type AccessHelloResolution =
   | { kind: "admitted"; admission: AccessAdmission }
   | {
@@ -100,6 +94,19 @@ export type AccessHelloResolution =
       reason: KnownHelloRejectedReason | "throttled";
       message: string;
       authMethod: AccessAuthMethod | "invite";
+    };
+
+/** Who a sign-in plugin says is connecting. */
+type PluginIdentity =
+  | { type: "account"; accountId: string }
+  | {
+      type: "external";
+      provider: string;
+      subject: string;
+      label?: string;
+      permissions?: readonly DaemonPermission[];
+      service?: boolean;
+      metadata?: Readonly<Record<string, JsonValue>>;
     };
 
 /** A sign-in plugin's refusal carries its own reason and action, so this is wider than ours. */
@@ -111,10 +118,15 @@ export interface AccessHelloRejection {
   action?: HelloRejectedAction;
 }
 
-/** A device key and the host password version its challenge was issued under. */
+/** Where the correct host password was sent, or why there is none. */
+type HostPasswordVerdict =
+  | { kind: "correct"; sentIn: "hello" | "upgrade" }
+  | { kind: "wrong" }
+  | { kind: "throttled" };
+
+/** What a device proves by signing its challenge. */
 export interface AccessDeviceProof {
   device: ProvenDeviceIdentity;
-  passwordVersion: number;
 }
 
 export type AccessHelloAnswer<Admission = AccessAdmission> =
@@ -128,20 +140,11 @@ export interface AccessHelloEvidence<Admission = AccessAdmission> {
   /** Carries the host password sent in the hello, the device key and the invitation. */
   hello: WSHelloMessage;
   transport?: "direct" | "relay";
-  /**
-   * How the socket was admitted when it opened: over local IPC, by the host itself, or, as
-   * `header_bearer`, by a correct host password.
-   */
+  /** The host password sent as a direct connection opened. */
+  passwordOnOpen?: string;
+  /** How the socket was admitted when it opened: over local IPC, or by the host itself. */
   admittedOnOpen?: Admission | null;
-  /**
-   * Asks the installed sign-in plugins about this connection. With `requireMatch`, none of them
-   * recognizing it is a refusal.
-   */
-  askPlugin?: (options: {
-    requireMatch: boolean;
-  }) => Promise<
-    { kind: "abstain" } | { kind: "admitted"; admission: Admission } | AccessHelloRejection
-  >;
+  signInPlugins?: AccessSignInPlugins<Admission>;
   /** From the challenge, once the device has signed it. */
   proof?: AccessDeviceProof;
   beforeInvitationRedeem?: (invitation: {
@@ -149,6 +152,22 @@ export interface AccessHelloEvidence<Admission = AccessAdmission> {
     targetAccountId: string | null;
   }) => Promise<{ allowed: true } | { allowed: false; message: string }>;
 }
+
+export interface AccessSignInPlugins<Admission = AccessAdmission> {
+  /** Whether any installed plugin judges connections. */
+  areInstalled: () => Promise<boolean>;
+  /** With `requireMatch`, none of them recognizing the connection is a refusal. */
+  authenticate: (options: {
+    requireMatch: boolean;
+    /** The password sent on open is not theirs to see. */
+    withholdPasswordOnOpen: boolean;
+  }) => Promise<PluginAnswer<Admission>>;
+}
+
+type PluginAnswer<Admission> =
+  | { kind: "abstain" }
+  | { kind: "admitted"; admission: Admission }
+  | AccessHelloRejection;
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -243,25 +262,16 @@ export interface AccessServiceOptions {
   randomBytes?: (size: number) => Buffer;
 }
 
-/**
- * A correct password sent on open is set aside when the hello brings one with a device key, so the
- * device is enrolled and its session stands on that credential.
- */
-function signsInAgainWithHello(
-  admittedOnOpen: { authMethod?: string },
-  hello: WSHelloMessage,
-): boolean {
-  return (
-    admittedOnOpen.authMethod === "header_bearer" &&
-    hello.auth?.kind === "password" &&
-    hello.device !== undefined
-  );
-}
-
-/** Plugins judge their own credential, and a hello that brings neither a password nor an invite. */
-function isForPlugin(hello: WSHelloMessage): boolean {
-  if (hello.auth) return hello.auth.kind === "plugin";
-  return hello.invite === undefined;
+function refusePassword(verdict: {
+  kind: "wrong" | "throttled";
+}): Extract<AccessHelloResolution, { kind: "rejected" }> {
+  return {
+    kind: "rejected",
+    ...(verdict.kind === "throttled"
+      ? { reason: "throttled", message: "Too many password attempts" }
+      : { reason: "incorrect_password", message: "Incorrect password" }),
+    authMethod: "password",
+  };
 }
 
 export class AccessService {
@@ -499,57 +509,12 @@ export class AccessService {
     };
   }
 
-  async admitWsUpgrade(input: {
-    localIpc: boolean;
-    bearerToken: string | null;
-  }): Promise<AccessWsUpgradeResult> {
-    if (input.localIpc) {
-      return {
-        kind: "admitted",
-        admission: this.buildOwnerAdmission({ authMethod: "local_credential" }),
-      };
-    }
-    if (input.bearerToken === null) {
-      return { kind: "none" };
-    }
-
-    const passwordStore = this.passwordStore;
-    const passwordHash = passwordStore?.getPasswordHash();
-    if (!passwordHash || !passwordStore) {
-      if (this.policy.mode === "protected") {
-        return {
-          kind: "rejected",
-          closeCode: WS_CLOSE_DAEMON_AUTH_FAILED,
-          reason: "Authentication failed",
-          throttled: false,
-        };
-      }
-      return { kind: "none" };
-    }
-
-    const versionBefore = passwordStore.getVersion();
-    const verification = await passwordStore.verify(input.bearerToken);
-    if (!verification.ok) {
-      return {
-        kind: "rejected",
-        closeCode: verification.throttled ? 4408 : WS_CLOSE_DAEMON_AUTH_FAILED,
-        reason: verification.throttled ? "Too many password attempts" : "Incorrect password",
-        throttled: verification.throttled,
-      };
-    }
-    if (passwordStore.getVersion() !== versionBefore && passwordStore.getPasswordHash()) {
-      return {
-        kind: "rejected",
-        closeCode: WS_CLOSE_DAEMON_AUTH_FAILED,
-        reason: "Incorrect password",
-        throttled: false,
-      };
-    }
-
-    return {
-      kind: "admitted",
-      admission: this.buildOwnerAdmission({ authMethod: "header_bearer" }),
-    };
+  /**
+   * Who is let in as a socket opens: only the host machine itself. Everyone else is judged in
+   * `resolveHello`, once the host knows everything the device brings.
+   */
+  admitOnOpen({ localIpc }: { localIpc: boolean }): AccessAdmission | null {
+    return localIpc ? this.buildOwnerAdmission({ authMethod: "local_credential" }) : null;
   }
 
   async admitHttpRequest(input: {
@@ -605,79 +570,134 @@ export class AccessService {
   }
 
   /**
-   * Who gets in after a device's first message. This is the whole order: whatever comes first
-   * decides. The connection sends the challenge, reaches the plugins and delivers the answer.
-   *
-   * A wrong host password sent as a direct connection opens is refused before this, in
-   * `admitWsUpgrade`.
+   * Who gets in after a device's first message. The host decides once, when it has everything the
+   * device brings, so a device that names a key signs a challenge first. The connection sends the
+   * challenge, reaches the plugins and delivers the answer.
    */
-  resolveHello<Admission extends { authMethod?: string } = AccessAdmission>(
+  resolveHello<Admission = AccessAdmission>(
     evidence: AccessHelloEvidence<Admission>,
   ): MaybePromise<AccessHelloAnswer<Admission | AccessAdmission>> {
-    const { hello, admittedOnOpen, proof } = evidence;
-    const provenDevice = proof?.device;
-
-    if (admittedOnOpen && !signsInAgainWithHello(admittedOnOpen, hello)) {
+    const { hello, admittedOnOpen, signInPlugins, proof } = evidence;
+    if (admittedOnOpen) {
       // Answered without a promise: such a client may send requests right behind its hello.
       return { kind: "admitted", admission: admittedOnOpen };
     }
+    // With the plugin's own credential its answer is final, and an invitation's key goes unused. A
+    // client that signs a challenge and gets in saves that key over the one the host has stored.
+    const keyGoesUnused =
+      signInPlugins && hello.auth?.kind === "plugin" && hello.invite !== undefined;
+    if (hello.device && !proof && !keyGoesUnused) return this.challengeDevice(hello, hello.device);
+    return this.decideHello(evidence);
+  }
 
-    return (async () => {
-      const passwordVersion = proof?.passwordVersion ?? this.getPasswordVersion();
+  /** This is the whole order: whatever comes first decides. */
+  private async decideHello<Admission>(
+    evidence: AccessHelloEvidence<Admission>,
+  ): Promise<AccessHelloAnswer<Admission | AccessAdmission>> {
+    const { hello, passwordOnOpen, proof } = evidence;
+    const provenDevice = proof?.device;
+    // A password sent along with an invitation is not looked at.
+    const sentPassword =
+      hello.invite === undefined && (hello.auth !== undefined || passwordOnOpen !== undefined);
 
-      if (!provenDevice) {
-        if (evidence.askPlugin && isForPlugin(hello)) {
-          const answer = await evidence.askPlugin({
-            requireMatch: hello.auth?.kind === "plugin",
-          });
-          if (answer.kind !== "abstain") return answer;
-        }
-        if (hello.device) return this.challengeDevice(hello, hello.device, passwordVersion);
-      }
+    const asked = await this.askSignInPlugins(evidence, sentPassword);
+    if (asked.answer) return asked.answer;
 
-      if (hello.invite !== undefined) {
-        const redeemed = await this.redeemInvite(evidence, hello.invite);
-        return this.refuseIfPasswordChanged(redeemed, hello, passwordVersion);
-      }
+    if (hello.invite !== undefined) return this.redeemInvite(evidence, hello.invite);
 
-      const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
-      if (hello.auth && this.hasHostPassword()) {
-        const refusal = await this.refuseWrongPassword(hello.auth);
-        if (refusal) return refusal;
-        const admitted =
-          signIn?.kind === "admitted" ? signIn : this.admitWithPassword(provenDevice);
-        return this.refuseIfPasswordChanged(admitted, hello, passwordVersion);
-      }
-      if (signIn) return signIn;
-      if (this.hasHostPassword()) {
-        return {
-          kind: "rejected",
-          reason: "password_required",
-          message: "Daemon password required",
-          authMethod: "password",
-        };
-      }
-      if (this.requiresSignIn(evidence.transport)) {
-        return {
-          kind: "rejected",
-          reason: "auth_required",
-          message: "Daemon requires authentication",
-          authMethod: provenDevice ? "device_key" : "unprotected",
-        };
-      }
+    const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
+    if (signIn?.kind === "admitted") return signIn;
+
+    if (this.hasHostPassword() && sentPassword) {
+      const password = asked.password ?? (await this.judgeHostPassword(evidence));
+      if (password.kind !== "correct") return refusePassword(password);
+      return this.admitWithPassword(password.sentIn, provenDevice);
+    }
+    if (signIn) return signIn;
+    if (this.hasHostPassword()) {
       return {
-        kind: "admitted",
-        admission: this.buildOwnerAdmission({ authMethod: "unprotected", provenDevice }),
+        kind: "rejected",
+        reason: "password_required",
+        message: "Daemon password required",
+        authMethod: "password",
       };
-    })();
+    }
+    if (this.requiresSignIn(evidence.transport)) {
+      return {
+        kind: "rejected",
+        reason: "auth_required",
+        message: "Daemon requires authentication",
+        authMethod: provenDevice ? "device_key" : "unprotected",
+      };
+    }
+    return {
+      kind: "admitted",
+      admission: this.buildOwnerAdmission({ authMethod: "unprotected", provenDevice }),
+    };
+  }
+
+  /**
+   * What the sign-in plugins decide about a device that the host password does not let in. Without
+   * an answer from them, `password` is the host password's verdict if it had to be checked.
+   */
+  private async askSignInPlugins<Admission>(
+    evidence: AccessHelloEvidence<Admission>,
+    sentPassword: boolean,
+  ): Promise<{
+    answer?: AccessHelloAnswer<Admission | AccessAdmission>;
+    password?: HostPasswordVerdict;
+  }> {
+    const { hello, signInPlugins } = evidence;
+    const ownCredential = hello.auth?.kind === "plugin";
+    if (!signInPlugins || (hello.invite !== undefined && !ownCredential)) return {};
+
+    // Checking a password can cost the device an attempt, so without a plugin that waits.
+    if (!ownCredential && !(await signInPlugins.areInstalled())) return {};
+
+    let password: HostPasswordVerdict | undefined;
+    if (sentPassword && this.hasHostPassword()) {
+      password = await this.judgeHostPassword(evidence);
+      if (password.kind === "correct") return { password };
+      // It might have been right, and then the plugins have no say.
+      if (password.kind === "throttled") return { answer: refusePassword(password) };
+    }
+    const answer = await signInPlugins.authenticate({
+      requireMatch: ownCredential,
+      withholdPasswordOnOpen: this.hasHostPassword() || this.requiresSignIn("direct"),
+    });
+    return answer.kind === "abstain" ? { password } : { answer };
+  }
+
+  /**
+   * A correct password counts wherever it was sent, and plugin hooks are told where. The one sent
+   * on open is tried first, except for a device that proved a key: only the hello's enrolls it.
+   */
+  private async judgeHostPassword({
+    hello,
+    passwordOnOpen,
+    proof,
+  }: AccessHelloEvidence<unknown>): Promise<HostPasswordVerdict> {
+    const onOpen = { sentIn: "upgrade" as const, password: passwordOnOpen };
+    const inHello = {
+      sentIn: "hello" as const,
+      password: hello.auth?.kind === "password" ? hello.auth.password : undefined,
+    };
+    const [first, second] = proof ? [inHello, onOpen] : [onOpen, inHello];
+    // Clients send the same one in both places, which is one attempt.
+    const sent = first.password === second.password ? [first] : [first, second];
+    for (const { sentIn, password } of sent) {
+      if (password === undefined) continue;
+      // The store accepts anything once it holds no password, which can happen between two checks.
+      if (!this.hasHostPassword()) return { kind: "wrong" };
+      const verification = await this.passwordStore?.verify(password);
+      if (verification?.ok) return { kind: "correct", sentIn };
+      if (verification?.throttled) return { kind: "throttled" };
+    }
+    return { kind: "wrong" };
   }
 
   private hasHostPassword(): boolean {
     return Boolean(this.passwordStore?.getPasswordHash());
-  }
-
-  private getPasswordVersion(): number {
-    return this.passwordStore?.getVersion() ?? 0;
   }
 
   private requiresSignIn(transport: "direct" | "relay" = "direct"): boolean {
@@ -711,7 +731,6 @@ export class AccessService {
   private challengeDevice(
     hello: WSHelloMessage,
     device: NonNullable<WSHelloMessage["device"]>,
-    passwordVersion: number,
   ): AccessHelloAnswer {
     if (hello.capabilities?.[CLIENT_CAPS.deviceAuth] !== true) {
       return {
@@ -737,37 +756,8 @@ export class AccessService {
           label: sanitizeClientDisplayText(device.label, 128) ?? hello.clientType,
           clientType: hello.clientType,
         },
-        passwordVersion,
       },
     };
-  }
-
-  private async refuseWrongPassword(
-    auth: NonNullable<WSHelloMessage["auth"]>,
-  ): Promise<AccessHelloRejection | null> {
-    const verification =
-      auth.kind === "password" ? await this.passwordStore?.verify(auth.password) : undefined;
-    if (verification?.ok) return null;
-    return {
-      kind: "rejected",
-      ...(verification?.throttled
-        ? { reason: "throttled", message: "Too many password attempts" }
-        : { reason: "incorrect_password", message: "Incorrect password" }),
-      authMethod: "password",
-    };
-  }
-
-  /** A device that sent a password is refused if the password changed since its hello. */
-  private refuseIfPasswordChanged(
-    answer: AccessHelloResolution,
-    hello: WSHelloMessage,
-    passwordVersion: number,
-  ): AccessHelloAnswer {
-    const changed = this.hasHostPassword() && this.getPasswordVersion() !== passwordVersion;
-    if (answer.kind === "admitted" && hello.auth !== undefined && changed) {
-      return { kind: "rejected", reason: "incorrect_password", authMethod: "password" };
-    }
-    return answer;
   }
 
   private async redeemInvite(
@@ -825,8 +815,20 @@ export class AccessService {
     return { kind: "admitted", admission: this.buildDeviceAdmission(redemption, provenDevice) };
   }
 
-  /** Signs in as the Owner, and enrolls the device if it proved a key. */
-  private admitWithPassword(provenDevice?: ProvenDeviceIdentity): AccessHelloResolution {
+  /**
+   * Signs in as the Owner, and enrolls the device if it proved a key and sent the password in its
+   * hello. A password sent only on open stores nothing.
+   */
+  private admitWithPassword(
+    sentIn: "hello" | "upgrade",
+    provenDevice?: ProvenDeviceIdentity,
+  ): AccessHelloResolution {
+    if (sentIn === "upgrade") {
+      return {
+        kind: "admitted",
+        admission: this.buildOwnerAdmission({ authMethod: "header_bearer" }),
+      };
+    }
     if (!provenDevice) {
       return { kind: "admitted", admission: this.buildOwnerAdmission({ authMethod: "password" }) };
     }
@@ -987,19 +989,7 @@ export class AccessService {
    * Resolves an identity asserted by a pluggable access authenticator against live account state.
    * External identities reuse the unique `(external_provider, external_subject)` upsert path.
    */
-  resolvePluginAuthenticatedAccount(
-    identity:
-      | { type: "account"; accountId: string }
-      | {
-          type: "external";
-          provider: string;
-          subject: string;
-          label?: string;
-          permissions?: readonly DaemonPermission[];
-          service?: boolean;
-          metadata?: Readonly<Record<string, JsonValue>>;
-        },
-  ): AccessHelloResolution {
+  resolvePluginAuthenticatedAccount(identity: PluginIdentity): AccessHelloResolution {
     if (identity.type === "account") {
       return this.resolvePluginAccountById(identity.accountId);
     }

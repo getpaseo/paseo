@@ -1019,7 +1019,7 @@ async function assemblePaseoDaemon({
             : {}),
           ...(sanitizedHeaders ? { headers: sanitizedHeaders } : {}),
         },
-        authenticate: (conn) => pluginRuntime.authenticateAccess(conn),
+        authenticate: pluginRuntime.accessAuthenticators.authenticate,
         resolveIdentity: (identity) => accessService.resolvePluginAuthenticatedAccount(identity),
       });
       if (auth.kind === "abstain") return auth;

@@ -60,7 +60,7 @@ function makeDeviceKeyPair() {
 
 /** A proof for a challenge issued before any password change. */
 function proofOf(device: ProvenDeviceIdentity): AccessDeviceProof {
-  return { device, passwordVersion: 0 };
+  return { device };
 }
 
 function signChallenge(input: {
@@ -1307,67 +1307,163 @@ describe("AccessService", () => {
     });
   });
 
-  test("a hello with the password and a device key outranks a bearer upgrade, and only that", async () => {
+  test("a socket admitted on open is answered at once, whatever its hello brings", async () => {
     const { service } = await createHarness({ password: "secret-pass" });
-    const hello = {
-      type: "hello" as const,
-      protocolVersion: 1,
-      clientId: "cid-browser",
-      clientType: "browser" as const,
-    };
-    const auth = { kind: "password" as const, password: "secret-pass" };
-    const device = { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 };
-    const capabilities = { device_auth: true };
-    const bearer = { authMethod: "header_bearer" as const };
     const local = { authMethod: "local_credential" as const };
 
     expect(
-      await service.resolveHello({
-        hello: { ...hello, auth, device, capabilities },
-        admittedOnOpen: bearer,
-      }),
-    ).toMatchObject({ kind: "challenge" });
-    expect(service.resolveHello({ hello: { ...hello, auth }, admittedOnOpen: bearer })).toEqual({
-      kind: "admitted",
-      admission: bearer,
-    });
-    expect(
-      service.resolveHello({ hello: { ...hello, device, capabilities }, admittedOnOpen: bearer }),
-    ).toEqual({ kind: "admitted", admission: bearer });
-    expect(
       service.resolveHello({
-        hello: { ...hello, auth, device, capabilities },
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-desktop",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          auth: { kind: "password", password: "wrong-pass" },
+          device: { alg: "ed25519", publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
+        },
+        passwordOnOpen: "wrong-pass",
         admittedOnOpen: local,
       }),
     ).toEqual({ kind: "admitted", admission: local });
   });
 
-  test("a device that sent the password is refused when it changes before the device answers", async () => {
+  test("the host password that counts is the one set when the device has signed its challenge", async () => {
     const passwordStore = new DaemonPasswordStore({
       initialHash: await hashDaemonPasswordAsync("old-pass"),
     });
     const { service } = await createHarness({ passwordStore });
-    const evidence = {
+    let asked = 0;
+    const evidenceWith = (password: string) => ({
       hello: {
         type: "hello" as const,
         protocolVersion: 1,
         clientId: "cid-browser",
         clientType: "browser" as const,
         capabilities: { device_auth: true },
-        auth: { kind: "password" as const, password: "new-pass" },
+        auth: { kind: "password" as const, password },
         device: { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
       },
-    };
-    const challenged = await service.resolveHello(evidence);
-    if (challenged.kind !== "challenge") throw new Error("expected a challenge");
+      signInPlugins: {
+        areInstalled: async () => true,
+        authenticate: async () => {
+          asked += 1;
+          return { kind: "abstain" as const };
+        },
+      },
+    });
+    const sendsOld = evidenceWith("old-pass");
+    const sendsNew = evidenceWith("new-pass");
+    const oldChallenge = await service.resolveHello(sendsOld);
+    const newChallenge = await service.resolveHello(sendsNew);
+    if (oldChallenge.kind !== "challenge") throw new Error("expected a challenge");
+    if (newChallenge.kind !== "challenge") throw new Error("expected a challenge");
+    asked = 0;
 
     passwordStore.reloadFromPersisted(await hashDaemonPasswordAsync("new-pass"));
 
-    expect(await service.resolveHello({ ...evidence, proof: challenged.proof })).toMatchObject({
+    expect(await service.resolveHello({ ...sendsNew, proof: newChallenge.proof })).toMatchObject({
+      kind: "admitted",
+      admission: { authMethod: "password" },
+    });
+    expect(asked).toBe(0);
+    expect(await service.resolveHello({ ...sendsOld, proof: oldChallenge.proof })).toMatchObject({
       kind: "rejected",
       reason: "incorrect_password",
     });
+    expect(asked).toBe(1);
   });
+
+  test("a malformed device key is refused before a plugin is asked", async () => {
+    const { service } = await createHarness();
+    let asked = 0;
+
+    expect(
+      await service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-browser",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          device: { alg: "ed25519", publicKeyB64: "not-a-key" },
+        },
+        signInPlugins: {
+          areInstalled: async () => true,
+          authenticate: async () => {
+            asked += 1;
+            return { kind: "abstain" };
+          },
+        },
+      }),
+    ).toMatchObject({ kind: "rejected", reason: "invalid_credential" });
+    expect(asked).toBe(0);
+  });
+
+  test.each([
+    {
+      answers: "refuses",
+      answer: { kind: "rejected" as const, reason: "sso_denied" },
+      outcome: { kind: "rejected", reason: "sso_denied" },
+    },
+    {
+      answers: "names another account",
+      answer: { kind: "admitted" as const, admission: { accountId: "bob" } },
+      outcome: { kind: "admitted", admission: { accountId: "bob" } },
+    },
+    {
+      answers: "abstains",
+      answer: { kind: "abstain" as const },
+      outcome: { kind: "rejected", reason: "auth_required" },
+    },
+  ])(
+    "a plugin that $answers is asked once when the password is removed while a wrong one is compared",
+    async ({ answer, outcome }) => {
+      const comparison = gate();
+      const passwordStore = new DaemonPasswordStore({
+        initialHash: await hashDaemonPasswordAsync("host-pass"),
+        comparePassword: async () => {
+          await comparison.pass();
+          return false;
+        },
+      });
+      const { service } = await createHarness({ passwordStore });
+      let asked = 0;
+      const evidence = {
+        hello: {
+          type: "hello" as const,
+          protocolVersion: 1,
+          clientId: "cid-browser",
+          clientType: "browser" as const,
+          capabilities: { device_auth: true },
+          auth: { kind: "password" as const, password: "wrong-in-hello" },
+          device: { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
+        },
+        // A second wrong password, judged once the host has none left to compare it to.
+        passwordOnOpen: "wrong-on-open",
+        signInPlugins: {
+          areInstalled: async () => true,
+          authenticate: async () => {
+            asked += 1;
+            return answer;
+          },
+        },
+      };
+      const signIn = async () => {
+        const first = await service.resolveHello(evidence);
+        if (first.kind !== "challenge") return first;
+        return service.resolveHello({ ...evidence, proof: first.proof });
+      };
+      const resolving = signIn();
+      await comparison.enteredDuring(resolving);
+
+      passwordStore.reloadFromPersisted(undefined);
+      comparison.release();
+
+      expect(await resolving).toMatchObject(outcome);
+      expect(asked).toBe(1);
+    },
+  );
 
   test("a plugin that does not recognize a device ends only an attempt made with plugin credentials", async () => {
     const { service } = await createHarness();
@@ -1377,17 +1473,22 @@ describe("AccessService", () => {
       clientId: "cid-browser",
       clientType: "browser" as const,
     };
-    const askPlugin = async ({ requireMatch }: { requireMatch: boolean }) =>
-      requireMatch
-        ? { kind: "rejected" as const, reason: "auth_required" }
-        : { kind: "abstain" as const };
+    const signInPlugins = {
+      areInstalled: async () => true,
+      authenticate: async ({ requireMatch }: { requireMatch: boolean }) =>
+        requireMatch
+          ? { kind: "rejected" as const, reason: "auth_required" }
+          : { kind: "abstain" as const },
+    };
     const auth = { kind: "plugin" as const, pluginId: "sso" };
 
-    expect(await service.resolveHello({ hello: { ...hello, auth }, askPlugin })).toMatchObject({
+    expect(await service.resolveHello({ hello: { ...hello, auth }, signInPlugins })).toMatchObject({
       kind: "rejected",
       reason: "auth_required",
     });
-    expect(await service.resolveHello({ hello, askPlugin })).toMatchObject({ kind: "admitted" });
+    expect(await service.resolveHello({ hello, signInPlugins })).toMatchObject({
+      kind: "admitted",
+    });
   });
 
   test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {

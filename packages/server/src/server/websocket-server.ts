@@ -210,12 +210,7 @@ import {
 } from "@getpaseo/protocol/agent-attention-notification";
 import { createGitHubService } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
-import {
-  extractHttpBearerToken,
-  extractWsBearerProtocol,
-  extractWsBearerToken,
-  type DaemonAuthConfig,
-} from "./auth.js";
+import { extractWsBearerToken, separateUpgradePassword, type DaemonAuthConfig } from "./auth.js";
 import {
   DaemonPasswordStore,
   type DaemonPasswordChangeEvent,
@@ -294,7 +289,7 @@ export type SessionAuthMethod =
 
 export type WebSocketServerPluginRuntime = NonNullable<SessionOptions["pluginRuntime"]> & {
   needsAdmissionCheck?: () => boolean;
-  authenticateAccess?: import("./plugins/index.js").PluginService["authenticateAccess"];
+  accessAuthenticators?: import("./plugins/index.js").PluginService["accessAuthenticators"];
   checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
   checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
   checkAccessInvitationBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessInvitationBefore"];
@@ -329,11 +324,19 @@ interface SocketDetachDetails {
   error?: Error;
 }
 
+/** How a socket starts out: admitted, or with what it sent to be judged at its hello. */
+interface SocketOpening {
+  admission: SessionAdmission | null;
+  passwordOnOpen?: string;
+}
+
 interface PendingConnection {
   connectionLogger: pino.Logger;
   helloTimeout: ReturnType<typeof setTimeout> | null;
   identity: WebSocketConnectionIdentity;
   admission: SessionAdmission | null;
+  /** The host password sent as the socket opened, judged with the hello. */
+  passwordOnOpen?: string;
   authenticating: boolean;
   challengeState?: PendingChallengeState;
 }
@@ -1586,53 +1589,34 @@ export class VoiceAssistantWebSocketServer {
     ws.pause();
     try {
       // COMPAT(headerAuth): added in v0.9.1, remove after 2027-03-24.
-      const protocol = extractWsBearerProtocol(request.headers["sec-websocket-protocol"]);
-      const token =
-        extractHttpBearerToken(request.headers.authorization) ?? extractWsBearerToken(protocol);
-      const upgradeResult = await this.resolveWsUpgradeAdmission(ws, request, token);
-      if (upgradeResult === "rejected") {
+      const { password } = separateUpgradePassword(request.headers);
+      const opened = await this.admitOnOpen(ws, request, password);
+      if (opened === "rejected") {
         return;
       }
       if (isOwnerSocket(request.socket)) this.ownerIpcSockets.add(ws);
-      await this.attachSocket(ws, request, undefined, false, upgradeResult);
+      await this.attachSocket(ws, request, undefined, false, opened);
     } finally {
       ws.resume();
     }
   }
 
-  private async resolveWsUpgradeAdmission(
+  private async admitOnOpen(
     ws: WebSocket,
     request: IncomingMessage,
     token: string | null,
-  ): Promise<SessionAdmission | null | "rejected"> {
+  ): Promise<SocketOpening | "rejected"> {
     if (this.accessService) {
-      const upgrade = await this.accessService.admitWsUpgrade({
-        localIpc: isOwnerSocket(request.socket),
-        bearerToken: token,
-      });
-      if (upgrade.kind === "rejected") {
-        const requestMetadata = extractSocketRequestMetadata(request);
-        this.logger.warn(
-          { ...requestMetadata, hasToken: token !== null },
-          upgrade.throttled
-            ? "Throttled WebSocket connection due to password verification load"
-            : "Rejected WebSocket upgrade with invalid credentials",
-        );
-        ws.close(
-          upgrade.throttled ? WS_CLOSE_TRY_AGAIN_LATER : WS_CLOSE_DAEMON_AUTH_FAILED,
-          upgrade.reason,
-        );
-        return "rejected";
-      }
-      return upgrade.kind === "admitted" ? upgrade.admission : null;
+      const admission = this.accessService.admitOnOpen({ localIpc: isOwnerSocket(request.socket) });
+      return { admission, ...(token !== null ? { passwordOnOpen: token } : {}) };
     }
 
     if (isOwnerSocket(request.socket)) {
-      return { ...OWNER_SESSION_ADMISSION, authMethod: "local_credential" };
+      return { admission: { ...OWNER_SESSION_ADMISSION, authMethod: "local_credential" } };
     }
     const password = this.passwordStore.getPasswordHash();
     if (!password || token === null) {
-      return null;
+      return { admission: null };
     }
     const versionBefore = this.passwordStore.getVersion();
     const requestMetadata = extractSocketRequestMetadata(request);
@@ -1661,10 +1645,7 @@ export class VoiceAssistantWebSocketServer {
       ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Incorrect password");
       return "rejected";
     }
-    return {
-      ...OWNER_SESSION_ADMISSION,
-      authMethod: "header_bearer",
-    };
+    return { admission: { ...OWNER_SESSION_ADMISSION, authMethod: "header_bearer" } };
   }
 
   public broadcast(message: WSOutboundMessage): void {
@@ -1737,7 +1718,7 @@ export class VoiceAssistantWebSocketServer {
     if (metadata?.transport === "relay") {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
     }
-    await this.attachSocket(ws, undefined, metadata, false, admission, initialHello);
+    await this.attachSocket(ws, undefined, metadata, false, { admission }, initialHello);
   }
 
   public describeHost(): PluginServerHost {
@@ -1818,7 +1799,7 @@ export class VoiceAssistantWebSocketServer {
     this.pluginSockets.set(ws, registration);
     this.pluginSocketCleanup.set(ws, resolve);
     try {
-      await this.attachSocket(ws, undefined, undefined, true, admission);
+      await this.attachSocket(ws, undefined, undefined, true, { admission });
     } catch (error) {
       this.pluginSockets.delete(ws);
       this.finishPluginSocketCleanup(ws);
@@ -2247,7 +2228,7 @@ export class VoiceAssistantWebSocketServer {
     request?: unknown,
     metadata?: ExternalSocketMetadata,
     allowDuringStartup = false,
-    admission: SessionAdmission | null = null,
+    opening: SocketOpening = { admission: null },
     initialHello?: WSHelloMessage,
   ): Promise<void> {
     if (
@@ -2273,7 +2254,7 @@ export class VoiceAssistantWebSocketServer {
       connectionLogger,
       helloTimeout: null,
       identity,
-      admission,
+      ...opening,
       authenticating: false,
     };
     const timeout = setTimeout(() => {
@@ -3075,7 +3056,12 @@ export class VoiceAssistantWebSocketServer {
   private buildPluginAccessConnection(
     message: WSHelloMessage,
     identity: WebSocketConnectionIdentity,
+    withholdPasswordOnOpen: boolean,
   ): PluginAccessConnection {
+    const headers =
+      identity.headers && withholdPasswordOnOpen
+        ? separateUpgradePassword(identity.headers).otherHeaders
+        : identity.headers;
     return {
       transport: this.classifyAccessTransport(identity),
       peer: identity.peer,
@@ -3083,7 +3069,7 @@ export class VoiceAssistantWebSocketServer {
       ...(identity.host ? { host: identity.host } : {}),
       ...(identity.origin ? { origin: identity.origin } : {}),
       ...(identity.userAgent ? { userAgent: identity.userAgent } : {}),
-      ...(identity.headers ? { headers: identity.headers } : {}),
+      ...(headers ? { headers } : {}),
       ...(message.auth?.kind === "plugin"
         ? {
             auth: {
@@ -3110,21 +3096,27 @@ export class VoiceAssistantWebSocketServer {
         ? { kind: "admitted", admission: pending.admission }
         : this.resolveLegacySessionHello(message);
     }
-    const plugins = this.pluginRuntime;
+    const authenticators = this.pluginRuntime?.accessAuthenticators;
     return accessService.resolveHello<SessionAdmission>({
       hello: message,
       transport: pending.identity.transport === "relay" ? "relay" : "direct",
       admittedOnOpen: pending.admission,
-      askPlugin:
-        plugins?.authenticateAccess &&
-        (({ requireMatch }) =>
+      passwordOnOpen: pending.passwordOnOpen,
+      signInPlugins: authenticators && {
+        areInstalled: authenticators.areInstalled,
+        authenticate: ({ requireMatch, withholdPasswordOnOpen }) =>
           authenticateAndResolve({
-            connection: this.buildPluginAccessConnection(message, pending.identity),
-            authenticate: (connection) => plugins.authenticateAccess!(connection),
+            connection: this.buildPluginAccessConnection(
+              message,
+              pending.identity,
+              withholdPasswordOnOpen,
+            ),
+            authenticate: authenticators.authenticate,
             resolveIdentity: (identity) =>
               accessService.resolvePluginAuthenticatedAccount(identity),
             requireMatch,
-          })),
+          }),
+      },
       proof,
       beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
     });
@@ -3150,7 +3142,10 @@ export class VoiceAssistantWebSocketServer {
     message: WSHelloMessage,
     rejection: Parameters<VoiceAssistantWebSocketServer["handleHelloResolutionRejection"]>[2],
   ): Promise<void> {
-    this.clearPendingConnection(ws);
+    const pending = this.clearPendingConnection(ws);
+    if (rejection.reason === "incorrect_password" || rejection.reason === "throttled") {
+      pending?.connectionLogger.warn({ reason: rejection.reason }, "Refused a daemon password");
+    }
     await this.handleHelloResolutionRejection(ws, message, rejection);
   }
 
@@ -5132,9 +5127,11 @@ export class VoiceAssistantWebSocketServer {
         admit: (socket, permissions) => {
           this.socketViaSessionIds.set(socket, connection.session.getSessionId());
           return this.attachSocket(socket, undefined, undefined, false, {
-            principalId: connection.principalId,
-            permissions,
-            authMethod: connection.authMethod,
+            admission: {
+              principalId: connection.principalId,
+              permissions,
+              authMethod: connection.authMethod,
+            },
           });
         },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),
