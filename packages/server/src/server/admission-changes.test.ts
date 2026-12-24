@@ -8,6 +8,7 @@ import {
 import {
   createAdmissionHosts,
   describePolicy,
+  hashPassword,
   PASSWORD,
   PASSWORD_HASH,
   signedIn,
@@ -51,12 +52,6 @@ async function statuses(connections: Record<string, Connection>): Promise<Record
   return Object.fromEntries(entries);
 }
 
-async function outcome(host: RunningHost, route: Route, credentials: Credentials) {
-  const connection = await host.connect(route, credentials);
-  connection.close();
-  return connection.outcome;
-}
-
 describe("password changes", () => {
   test("setting one on an open host disconnects clients that have no device key [T5]", async () => {
     const host = await hosts.start("off", "none");
@@ -96,9 +91,9 @@ describe("password changes", () => {
 
     expect({
       ...(await statuses(sessions)),
-      "old password again": await outcome(host, "direct", { password: PASSWORD }),
-      "new password": await outcome(host, "direct", { password: NEW_PASSWORD }),
-      "old password's key": await outcome(host, "relay", { key: mintedKey }),
+      "old password again": await host.admissionOutcome("direct", { password: PASSWORD }),
+      "new password": await host.admissionOutcome("direct", { password: NEW_PASSWORD }),
+      "old password's key": await host.admissionOutcome("relay", { key: mintedKey }),
     }).toEqual({
       "Stable, direct": PASSWORD_WRONG,
       "Stable, relay": PASSWORD_WRONG,
@@ -124,9 +119,9 @@ describe("password changes", () => {
 
     expect({
       ...(await statuses(sessions)),
-      "no credential": await outcome(host, "direct", {}),
-      "saved password": await outcome(host, "direct", { password: PASSWORD }),
-      "minted key": await outcome(host, "direct", { key: mintedKey }),
+      "no credential": await host.admissionOutcome("direct", {}),
+      "saved password": await host.admissionOutcome("direct", { password: PASSWORD }),
+      "minted key": await host.admissionOutcome("direct", { key: mintedKey }),
     }).toEqual({
       "Stable, direct": OPEN,
       "Nightly first sign-in": OPEN,
@@ -150,7 +145,7 @@ describe("password changes", () => {
     expect(response.payload).toMatchObject({ passwordConfigured: false });
     expect({
       "its session": await stable.status(),
-      "next connection": await outcome(host, "relay", {}),
+      "next connection": await host.admissionOutcome("relay", {}),
     }).toEqual({
       "its session": OPEN,
       "next connection": AUTH_REQUIRED,
@@ -167,7 +162,7 @@ describe("password changes", () => {
 
     expect({
       caller: await caller.status(),
-      "its key alone": await outcome(host, "direct", { key }),
+      "its key alone": await host.admissionOutcome("direct", { key }),
     }).toEqual({ caller: OPEN, "its key alone": "owner + device credential" });
   });
 
@@ -181,23 +176,26 @@ describe("password changes", () => {
     await host.reloadConfigPassword(PASSWORD_HASH);
     const added = await statuses(before);
     const stable = await host.connect("direct", { password: PASSWORD });
-    // Any other valid hash; a different one is what makes it a change.
-    const otherHash = PASSWORD_HASH.replace(/.$/, (c) => (c === "a" ? "b" : "a"));
-    await host.reloadConfigPassword(otherHash);
+    await host.reloadConfigPassword(hashPassword(NEW_PASSWORD));
 
-    expect({ added, changed: await stable.status() }).toEqual({
+    expect({
+      added,
+      changed: await stable.status(),
+      "new password": await host.admissionOutcome("direct", { password: NEW_PASSWORD }),
+    }).toEqual({
       added: { "no key": PASSWORD_NEEDED, "Owner device": OPEN },
       changed: PASSWORD_WRONG,
+      "new password": "owner",
     });
   });
 
   test("setting one on an invite-only host lets Stable clients in (the bridge)", async () => {
     const host = await hosts.start("everywhere", "none");
-    const before = await outcome(host, "relay", {});
+    const before = await host.admissionOutcome("relay", {});
 
     await (await host.operator()).setDaemonPassword({ password: PASSWORD });
 
-    expect([before, await outcome(host, "relay", { password: PASSWORD })]).toEqual([
+    expect([before, await host.admissionOutcome("relay", { password: PASSWORD })]).toEqual([
       AUTH_REQUIRED,
       "owner",
     ]);
@@ -275,30 +273,30 @@ describe("access control changes", () => {
 });
 
 describe("revocation", () => {
-  test("revoking a device, then its account, disconnects only those sessions", async () => {
+  test("revoking a device, then another account, disconnects only the sessions of each", async () => {
     const host = await hosts.start("everywhere", "none");
     const operator = await host.operator();
     const second = createDeviceKey();
     const sessions = await connectAll(host, {
       "Teammate, direct": ["direct", { key: host.seed.devices.teammate }],
       "Teammate, relay": ["relay", { key: host.seed.devices.teammate }],
-      "Teammate's invitee": ["direct", { key: second, invite: host.seed.invitations.direct }],
+      Invitee: ["direct", { key: second, invite: host.seed.invitations.direct }],
       "Owner device": ["relay", { key: host.seed.devices.owner }],
     });
     await operator.revokeAccessCredential(host.seed.teammate.credentialId);
     const deviceRevoked = await statuses(sessions);
-    const revokedKey = await outcome(host, "direct", { key: host.seed.devices.teammate });
-    await operator.revokeAccessAccount(signedIn(sessions["Teammate's invitee"]).accountId);
+    const revokedKey = await host.admissionOutcome("direct", { key: host.seed.devices.teammate });
+    await operator.revokeAccessAccount(signedIn(sessions.Invitee).accountId);
     const accountRevoked = await statuses(sessions);
-    const revokedAccountKey = await outcome(host, "direct", { key: second });
+    const revokedAccountKey = await host.admissionOutcome("direct", { key: second });
 
     expect(deviceRevoked).toEqual({
       "Teammate, direct": "closed 4401 Credential revoked",
       "Teammate, relay": "closed 4401 Credential revoked",
-      "Teammate's invitee": OPEN,
+      Invitee: OPEN,
       "Owner device": OPEN,
     });
-    expect(accountRevoked["Teammate's invitee"]).toBe("closed 4401 Account revoked");
+    expect(accountRevoked.Invitee).toBe("closed 4401 Account revoked");
     expect(accountRevoked["Owner device"]).toBe(OPEN);
     expect([revokedKey, revokedAccountKey]).toEqual([
       "refused credential_revoked [device_auth, invite], closed 4401 Device access revoked",

@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { loadConfig } from "./config.js";
 import {
   createDeviceKey,
   ROUTES,
@@ -10,7 +9,6 @@ import {
   createAdmissionHosts,
   PASSWORD,
   PASSWORD_HASH,
-  writeConfigPassword,
   type PasswordSource,
   type SeededHome,
   type SeededHost,
@@ -187,19 +185,13 @@ const hosts = createAdmissionHosts();
 
 afterAll(() => hosts.dispose());
 
-async function admit(host: SeededHost, route: Route, credentials: Credentials): Promise<string> {
-  const connection = await host.connect(route, credentials);
-  connection.close();
-  return connection.outcome;
-}
-
 async function observeAdmissions(host: SeededHost) {
   const network: Record<string, NetworkOutcome> = {};
   const socket: Record<string, string> = {};
   for (const [name, client] of Object.entries(CLIENTS)) {
     const outcomes = {} as Record<Route, string>;
     for (const route of ROUTES) {
-      outcomes[route] = await admit(host, route, client(host.seed, route));
+      outcomes[route] = await host.admissionOutcome(route, client(host.seed, route));
     }
     socket[name] = outcomes.socket;
     network[name] =
@@ -243,18 +235,15 @@ describe.each(HOSTS)("password from $password, stored access $stored", ({ passwo
 
 describe("PASEO_PASSWORD beside a config.json password (Docker)", () => {
   test("only the environment password signs in, and it is reported as env-managed", async () => {
-    let managedByEnv: boolean | undefined;
-    const host = await hosts.start("off", (paseoHome) => {
-      writeConfigPassword(paseoHome, PASSWORD_HASH);
-      const { auth } = loadConfig(paseoHome, { env: { PASEO_PASSWORD: "environment-password" } });
-      managedByEnv = auth?.managedByEnv;
-      return auth;
+    const { host, managedByEnv } = await hosts.startFromPasswordInputs("off", {
+      configFileHash: PASSWORD_HASH,
+      environmentPassword: "environment-password",
     });
 
     expect({
       managedByEnv,
-      environment: await admit(host, "direct", { password: "environment-password" }),
-      file: await admit(host, "direct", { password: PASSWORD }),
+      environment: await host.admissionOutcome("direct", { password: "environment-password" }),
+      file: await host.admissionOutcome("direct", { password: PASSWORD }),
     }).toEqual({
       managedByEnv: true,
       environment: OWNER,

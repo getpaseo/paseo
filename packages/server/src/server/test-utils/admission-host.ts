@@ -6,6 +6,7 @@ import { hashSync } from "bcryptjs";
 import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol/access";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import type { DaemonAuthConfig } from "../auth.js";
+import { loadConfig } from "../config.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
 import { loadPersistedConfig, savePersistedConfig } from "../persisted-config.js";
 import {
@@ -22,8 +23,12 @@ import { startLocalRelayBridge } from "./local-relay.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./paseo-daemon.js";
 
 export const PASSWORD = "correct-password";
-// The lowest bcrypt cost: these tests verify passwords hundreds of times.
-export const PASSWORD_HASH = hashSync(PASSWORD, 4);
+export const PASSWORD_HASH = hashPassword(PASSWORD);
+
+/** At the lowest bcrypt cost: these tests verify passwords hundreds of times. */
+export function hashPassword(password: string): string {
+  return hashSync(password, 4);
+}
 
 export type StoredAccess = "off" | "relay only" | "everywhere";
 export type PasswordSource = "none" | "config.json" | "PASEO_PASSWORD";
@@ -52,6 +57,8 @@ export interface RunningHost extends DaemonAddress {
   /** A client on the local socket, which is always the Owner, to change the host with. */
   operator(): Promise<DaemonClient>;
   connect(route: Route, credentials?: Credentials): Promise<Connection>;
+  /** Connect, report how the daemon answered, and disconnect. */
+  admissionOutcome(route: Route, credentials?: Credentials): Promise<string>;
   /** GET /api/status, returning the HTTP status. */
   httpStatus(route: "socket" | "direct", bearer?: string): Promise<number>;
   /** Put a password hash in config.json and have the daemon reload it. */
@@ -94,8 +101,14 @@ export function signedIn(connection: Connection): SignedIn {
   return { accountId, credentialId };
 }
 
+/** The two places a password comes from when both are set, as on a Docker install. */
+export interface PasswordInputs {
+  configFileHash: string;
+  environmentPassword: string;
+}
+
 /** Write a password hash into config.json, as an edit of the file by hand would. */
-export function writeConfigPassword(paseoHome: string, hash: string): void {
+function writeConfigPassword(paseoHome: string, hash: string): void {
   const config = loadPersistedConfig(paseoHome);
   savePersistedConfig(paseoHome, {
     ...config,
@@ -103,8 +116,6 @@ export function writeConfigPassword(paseoHome: string, hash: string): void {
     daemon: { ...config.daemon, auth: { password: hash }, relay: { enabled: true } },
   });
 }
-
-type Password = PasswordSource | ((paseoHome: string) => DaemonAuthConfig | undefined);
 
 /** Owns every home and daemon a suite creates. Call `dispose` when the suite is done. */
 export function createAdmissionHosts() {
@@ -146,20 +157,37 @@ export function createAdmissionHosts() {
     return seeded;
   }
 
+  async function startSeeded(
+    stored: StoredAccess,
+    resolveAuth: (paseoHome: string) => DaemonAuthConfig | undefined,
+  ): Promise<SeededHost> {
+    const home = await seed(stored);
+    const homeRoot = await createHome();
+    const paseoHome = path.join(homeRoot, ".paseo");
+    await cp(path.join(home.homeRoot, ".paseo"), paseoHome, { recursive: true });
+    const host = await boot(homeRoot, resolveAuth(paseoHome));
+    return Object.assign(host, { seed: home });
+  }
+
   return {
     /** A host over a fresh copy of the home seeded with `stored`. */
-    async start(stored: StoredAccess, password: Password): Promise<SeededHost> {
-      const home = await seed(stored);
-      const homeRoot = await createHome();
-      await cp(path.join(home.homeRoot, ".paseo"), path.join(homeRoot, ".paseo"), {
-        recursive: true,
+    start(stored: StoredAccess, password: PasswordSource): Promise<SeededHost> {
+      return startSeeded(stored, () => passwordAuth(password));
+    },
+    /** Like `start`, but the daemon's own config loading decides which password applies. */
+    async startFromPasswordInputs(
+      stored: StoredAccess,
+      inputs: PasswordInputs,
+    ): Promise<{ host: SeededHost; managedByEnv: boolean | undefined }> {
+      let managedByEnv: boolean | undefined;
+      const host = await startSeeded(stored, (paseoHome) => {
+        writeConfigPassword(paseoHome, inputs.configFileHash);
+        const env = { PASEO_PASSWORD: inputs.environmentPassword };
+        const { auth } = loadConfig(paseoHome, { env });
+        managedByEnv = auth?.managedByEnv;
+        return auth;
       });
-      const auth =
-        typeof password === "function"
-          ? password(path.join(homeRoot, ".paseo"))
-          : passwordAuth(password);
-      const host = await boot(homeRoot, auth);
-      return Object.assign(host, { seed: home });
+      return { host, managedByEnv };
     },
     /** Stop the host, then start it again over what it left on disk. */
     async restart(host: RunningHost, password: PasswordSource): Promise<RunningHost> {
@@ -180,7 +208,14 @@ async function startHost(
 ): Promise<RunningHost> {
   const relay = await startLocalRelayBridge();
   let daemon: TestPaseoDaemon | undefined;
+  let address: DaemonAddress;
   const clients: Array<{ close(): unknown }> = [];
+
+  async function connectTracked(route: Route, credentials: Credentials): Promise<Connection> {
+    const connection = await connectClient(address, route, credentials);
+    clients.push(connection);
+    return connection;
+  }
 
   async function stop(): Promise<void> {
     await Promise.all(clients.map((client) => client.close()));
@@ -202,10 +237,11 @@ async function startHost(
       relayUseTls: false,
     });
     await relay.waitForServerControl();
-    const { port, paseoHome } = daemon;
-    const socketPath = daemon.ownerEndpoint!;
+    const { port, paseoHome, ownerEndpoint: socketPath } = daemon;
+    // Without it the operator would silently use TCP, the path under test.
+    if (!socketPath) throw new Error("The test daemon started without its local owner socket");
     const keyPair = await loadOrCreateDaemonKeyPair(paseoHome);
-    const address: DaemonAddress = {
+    address = {
       serverId: daemon.daemon.getServerId(),
       port,
       socketPath,
@@ -232,10 +268,11 @@ async function startHost(
       homeRoot,
       paseoHome,
       operator: connectOperator,
-      async connect(route, credentials = {}) {
-        const connection = await connectClient(address, route, credentials);
-        clients.push(connection);
-        return connection;
+      connect: (route, credentials = {}) => connectTracked(route, credentials),
+      async admissionOutcome(route, credentials = {}) {
+        const connection = await connectTracked(route, credentials);
+        connection.close();
+        return connection.outcome;
       },
       httpStatus(route, bearer) {
         return new Promise((resolve, reject) => {
