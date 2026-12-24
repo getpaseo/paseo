@@ -1,6 +1,7 @@
 import type { Route } from "@playwright/test";
 import { expect, type Page } from "../fixtures";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
+import { blockDeveloperDaemon } from "./developer-daemon";
 import { wsRoutePatternForPort } from "./daemon-port";
 import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
 import { openPhoneHostsPicker, phoneFloatingControls } from "./phone-sidebar";
@@ -261,13 +262,6 @@ class StartupAssertions {
     await expect(this.page).not.toHaveURL(/\/h\/undefined\/workspace\/undefined/);
     return this;
   }
-}
-
-async function blockDeveloperDaemon(page: Page): Promise<void> {
-  await page.route(/:6767\b/, (route) => route.abort());
-  await page.routeWebSocket(/:6767\b/, async (ws) => {
-    await ws.close({ code: 1008, reason: "Blocked developer daemon during e2e." });
-  });
 }
 
 async function installDesktopBridge(page: Page, daemon: DesktopDaemon): Promise<void> {

@@ -88,6 +88,14 @@ const FIND_OUTPUT = `${CSI}?25l${[
   "$ ",
 ].join("\r\n")}`;
 
+// Each kind of link for a 24x4 terminal: a URL in the text, an OSC 8 link, a
+// file, and a URL that wraps onto a second row.
+const LINK_OUTPUT = `${CSI}?25l${[
+  "see https://paseo.sh now",
+  "\x1b]8;;https://docs.example\x1b\\the docs\x1b]8;;\x1b\\ at src/app.ts:3",
+  "https://example.com/a/long/path",
+].join("\r\n")}`;
+
 module.exports = {
   CSI,
   DARK,
@@ -98,4 +106,5 @@ module.exports = {
   gradient,
   FIND_GRID,
   FIND_OUTPUT,
+  LINK_OUTPUT,
 };

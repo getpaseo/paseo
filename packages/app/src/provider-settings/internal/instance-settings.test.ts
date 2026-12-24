@@ -19,7 +19,7 @@ it("reads only declared non-secret values from accepted config", () => {
 
 describe("createProviderSettingsWriter", () => {
   it("keeps the other stored values when a write follows one a closed form still has pending", async () => {
-    const host = hostWith({ authMode: "api_key" });
+    const host = hostWith({ credentialSource: "api_key" });
 
     const first = host.writer().saveValue("baseUrl", "https://llm.example.test");
     const second = host.writer().saveValue("share", true);
@@ -31,25 +31,25 @@ describe("createProviderSettingsWriter", () => {
     await second;
 
     expect(host.sent[1]).toEqual({
-      authMode: "api_key",
+      credentialSource: "api_key",
       baseUrl: "https://llm.example.test",
       share: true,
     });
   });
 
   it("unsets a value", async () => {
-    const host = hostWith({ authMode: "api_key", baseUrl: "https://llm.example.test" });
+    const host = hostWith({ credentialSource: "api_key", baseUrl: "https://llm.example.test" });
 
     const write = host.writer().saveValue("baseUrl", undefined);
     await expect.poll(() => host.sent.length).toBe(1);
     host.answers[0]?.();
     await write;
 
-    expect(host.sent).toEqual([{ authMode: "api_key" }]);
+    expect(host.sent).toEqual([{ credentialSource: "api_key" }]);
   });
 
   it("writes nothing while the host's config has not loaded", async () => {
-    const host = hostWith({ authMode: "api_key" });
+    const host = hostWith({ credentialSource: "api_key" });
     host.queryClient.removeQueries({ queryKey: host.key });
 
     await expect(host.writer().saveValue("share", true)).rejects.toThrow("Host disconnected");

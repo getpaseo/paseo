@@ -7,7 +7,7 @@ import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import type { PromptSelection } from "@/rich-text";
+import { hasPromptCommandCandidate, type PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -127,15 +127,9 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import {
-  hasCommandCandidate,
-  useAgentAutocomplete,
-  usePromptTokenizer,
-} from "@/hooks/use-agent-autocomplete";
-import {
-  type PluginClientSlashCommand,
-  usePluginClientSlashCommands,
-} from "@/plugins/client-slash-commands";
+import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
+import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { useComposerPluginCommands } from "@/agent-commands";
 import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
@@ -1165,7 +1159,7 @@ function ComposerContentImpl({
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
   });
-  const installedPluginClientSlashCommands = usePluginClientSlashCommands({
+  const installedPluginClientSlashCommands = useComposerPluginCommands({
     serverId,
     workspaceId,
     agentId,
@@ -1179,10 +1173,10 @@ function ComposerContentImpl({
   // Re-renders only when the draft gains or loses a `/` that could be a command.
   const draftHasCommandCandidate = useSyncExternalStore(
     textSource.subscribe,
-    () => hasCommandCandidate(textSource.getSnapshot()),
-    () => hasCommandCandidate(textSource.getSnapshot()),
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
   );
-  const promptTokenizer = usePromptTokenizer({
+  const promptLanguage = useComposerPromptLanguage({
     serverId,
     agentId,
     draft: commandDraft,
@@ -1191,7 +1185,7 @@ function ComposerContentImpl({
     listCommands: !isNative && mode.showAutocomplete && draftHasCommandCandidate,
   });
   // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
-  const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
+  const prompt = mode.showAutocomplete ? promptLanguage : undefined;
 
   // The input shows whichever target is current. Work asked for an earlier one finds no input, so
   // a failed send putting its text back reaches that target's draft alone.
@@ -2457,7 +2451,7 @@ function ComposerContentImpl({
         readOnly={readOnly}
         textReplacement={textReplacement}
         submitLabel={submitLabel}
-        tokenize={tokenize}
+        prompt={prompt}
       />
     </RenderProfile>
   );

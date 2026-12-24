@@ -92,15 +92,12 @@ export async function expectHostIdentityChangedWarning(
 }
 
 /** The question shown when an opened link would sign in to a saved host again. */
-export async function expectReplaceLoginQuestion(
-  page: Page,
-  host: { serverId: string },
-): Promise<void> {
+export async function expectReplaceLoginQuestion(page: Page, savedLabel: string): Promise<void> {
   const sheet = hostConfirmation(page);
   await expect(sheet.getByText("Replace your login?", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(sheet.getByTestId("host-confirmation-saved-host")).toContainText(host.serverId);
+  await expect(sheet.getByTestId("host-confirmation-saved-host")).toHaveText(savedLabel);
 }
 
 export async function replaceLogin(page: Page): Promise<void> {

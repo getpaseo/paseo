@@ -10,19 +10,28 @@ import {
   reopenPairingLinkWithSavedHosts,
   replaceLogin,
 } from "../support/helpers/host-confirmation";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { expectPairingSheetClosed } from "../support/helpers/opened-link";
+import { renameHostFromSettings } from "../support/helpers/hosts";
 import { expectPendingInviteFor } from "../support/helpers/pair-device";
 import {
   confirmNewRouteToHost,
   createInviteLinkFor,
   createOwnDeviceInviteLink,
   expectHostPageAccount,
+  expectInviteJoined,
+  expectInviteNoLongerActive,
   expectInviteRefused,
   expectPastedLinkAccepted,
   expectSignedInAs,
+  joinFromAnotherBrowser,
   listPendingInvitees,
   openHostDevices,
   openPasteLink,
+  revokeInviteFor,
+  showAnotherInvite,
+  showInviteFor,
+  showNextInviteFor,
   submitPastedLink,
 } from "../support/helpers/paste-invite";
 import { startRelayHost } from "../support/helpers/relay-host";
@@ -34,6 +43,7 @@ import {
 } from "../support/helpers/settings";
 
 const PASSWORD = "invite-link-password";
+const SAVED_LABEL = "Studio Mac";
 
 /** A password-protected daemon with a relay, and the address its owner types to add it. */
 async function startSharedHost(serverId: string) {
@@ -117,11 +127,13 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "Owner");
       demoLink = onAppUnderTest(await createInviteLinkFor(page, "demo"));
+      await openClientHostSettings(page, daemon.serverId);
+      await renameHostFromSettings(page, SAVED_LABEL);
     });
 
     await test.step("Cancel keeps the owner signed in and the invite unused", async () => {
       await reopenPairingLinkWithSavedHosts(page, demoLink);
-      await expectReplaceLoginQuestion(page, daemon);
+      await expectReplaceLoginQuestion(page, SAVED_LABEL);
       await cancelHostConfirmation(page);
       await expectPairingSheetClosed(page);
       await expectAppRoute(page, PAIRING_LANDING_ROUTE);
@@ -133,7 +145,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
 
     await test.step("Replace login switches to demo", async () => {
       await reopenPairingLinkWithSavedHosts(page, demoLink);
-      await expectReplaceLoginQuestion(page, daemon);
+      await expectReplaceLoginQuestion(page, SAVED_LABEL);
       await replaceLogin(page);
       await expectAppRoute(page, buildNewWorkspaceRoute({ serverId: daemon.serverId }));
       await openSettings(page);
@@ -141,6 +153,43 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await expectSignedInAs(page, "demo");
     });
   } finally {
+    await host.close();
+  }
+});
+
+test("the open invite sheet says what became of the invite", async ({ browser, page }) => {
+  const host = await startSharedHost("invite-live-status");
+  const { daemon, address } = host;
+  const ownerConnection = await installDaemonWebSocketGate(page, { port: daemon.port });
+  const invitee = await browser.newContext();
+
+  try {
+    await test.step("the owner shows demo an invite and someone else redeems it", async () => {
+      await gotoAppShell(page);
+      await openSettings(page);
+      await addDirectHostFromSettings(page, address);
+      await openHostDevices(page, daemon);
+      const link = await showInviteFor(page, "demo");
+      await joinFromAnotherBrowser(invitee, page, link);
+      await expectInviteJoined(page, "demo");
+    });
+
+    await test.step("an invite revoked elsewhere stops being offered", async () => {
+      await showNextInviteFor(page, "reviewer");
+      await revokeInviteFor(daemon, "reviewer");
+      await expectInviteNoLongerActive(page);
+    });
+
+    await test.step("a revoke missed while disconnected shows on reconnect", async () => {
+      await showAnotherInvite(page, "reviewer");
+      await ownerConnection.drop();
+      await ownerConnection.waitForBlockedConnection();
+      await revokeInviteFor(daemon, "reviewer");
+      ownerConnection.restore();
+      await expectInviteNoLongerActive(page);
+    });
+  } finally {
+    await invitee.close();
     await host.close();
   }
 });
