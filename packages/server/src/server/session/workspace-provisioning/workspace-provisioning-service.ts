@@ -172,6 +172,10 @@ export function createWorkspaceProvisioningService(deps: {
     return checkout;
   }
 
+  function archiveOwnsWorkspace(workspace: PersistedWorkspaceRecord | null | undefined): boolean {
+    return !workspace || !!workspace.archivedAt || !!deps.getArchivingAt?.(workspace.workspaceId);
+  }
+
   async function runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
     operation: (
@@ -187,11 +191,11 @@ export function createWorkspaceProvisioningService(deps: {
     const assertActive = async (id: string) => {
       const current = await workspaceRegistry.get(id);
       const project = current?.projectId ? await projectRegistry.get(current.projectId) : null;
-      if (!current || current.archivedAt || deps.getArchivingAt?.(id)) {
+      if (archiveOwnsWorkspace(current)) {
         archiveObserved = true;
         throw new Error("Import workspace is no longer active");
       }
-      if (current.projectId && (!project || project.archivedAt)) {
+      if (current?.projectId && (!project || project.archivedAt)) {
         throw new Error("Import workspace is no longer active");
       }
     };
@@ -283,7 +287,7 @@ export function createWorkspaceProvisioningService(deps: {
     try {
       // A concurrent archive owns the workspace and its recovery state.
       const current = await workspaceRegistry.get(workspace.workspaceId);
-      if (!current || current.archivedAt || deps.getArchivingAt?.(workspace.workspaceId)) return;
+      if (archiveOwnsWorkspace(current)) return;
       await workspaceRegistry.remove(workspace.workspaceId);
       if (!workspace.projectId) {
         return;
