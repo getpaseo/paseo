@@ -8,6 +8,7 @@
 - Fixed Antigravity turns showing as completed when the model emits a framed status error such as `NOT_FOUND (code 404)` ([#14535](https://github.com/getpaseo/paseo/pull/14535) by [@shofel](https://github.com/shofel))
 - Fixed Codex agents staying busy and refusing new prompts when a reconnect fails after the process exits while preparing a prompt ([#14545](https://github.com/getpaseo/paseo/pull/14545) by [@thomasvan](https://github.com/thomasvan))
 - Fixed Mistral Vibe sign-in checks and connections timing out after 10 seconds on slower hosts by allowing up to 20 seconds for startup ([#14590](https://github.com/getpaseo/paseo/pull/14590))
+- Fixed new Parakeet v3 downloads for local dictation failing with a size mismatch ([#14511](https://github.com/getpaseo/paseo/pull/14511))
 - Fixed plugins receiving empty provider and model lists after the app rebuilds its connection ([#14589](https://github.com/getpaseo/paseo/pull/14589) by [@is-pan](https://github.com/is-pan))
 - Fixed clicking **Display** in the compact desktop workspace drawer moving the window when **New workspace** is behind it ([#14335](https://github.com/getpaseo/paseo/pull/14335) by [@GeorgeR](https://github.com/GeorgeR))
 - Fixed attachment rows and sent user message bubbles oscillating between expanded and collapsed states on web and desktop when chip type labels wrap ([#14554](https://github.com/getpaseo/paseo/pull/14554) by [@ZionJura](https://github.com/ZionJura))

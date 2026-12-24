@@ -8,6 +8,7 @@
 - 修复 Antigravity 返回 `NOT_FOUND (code 404)` 等带框状态错误时仍将轮次标记为已完成的问题 ([#14535](https://github.com/getpaseo/paseo/pull/14535)，贡献者：[@shofel](https://github.com/shofel))
 - 修复 Codex 进程在准备提示词期间退出且后续重连失败后，Agent 持续显示忙碌并拒绝新提示词的问题 ([#14545](https://github.com/getpaseo/paseo/pull/14545)，贡献者：[@thomasvan](https://github.com/thomasvan))
 - 修复较慢主机上 Mistral Vibe 登录检查与连接在 10 秒后超时的问题，现将启动超时延长至 20 秒 ([#14590](https://github.com/getpaseo/paseo/pull/14590))
+- 修复新下载用于本地听写的 Parakeet v3 模型时因大小不匹配而失败的问题 ([#14511](https://github.com/getpaseo/paseo/pull/14511))
 - 修复应用重建连接后插件收到空的 Provider 与模型列表的问题 ([#14589](https://github.com/getpaseo/paseo/pull/14589)，贡献者：[@is-pan](https://github.com/is-pan))
 - 修复桌面端紧凑布局下当 **新建工作区** 位于后方时，点击工作区抽屉中的 **显示** 会拖动窗口的问题 ([#14335](https://github.com/getpaseo/paseo/pull/14335)，贡献者：[@GeorgeR](https://github.com/GeorgeR))
 - 修复 Web 端与桌面端在附件标签类型名换行时，附件栏与已发送用户消息气泡在展开与折叠状态间反复抖动的问题 ([#14554](https://github.com/getpaseo/paseo/pull/14554)，贡献者：[@ZionJura](https://github.com/ZionJura))
