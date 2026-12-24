@@ -1,11 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
-import { afterEach, expect, onTestFinished, test } from "vitest";
-import { compileDirectoryPlugin, compilePlugin } from "../compiler.js";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { DaemonConfigStore } from "../../daemon-config-store.js";
+import { PluginCompiler, compileDirectoryPlugin, compilePlugin } from "../compiler.js";
+import { PluginService } from "../index.js";
 import { readPluginManifest } from "../manifest.js";
 import { PluginRuntime } from "../runtime.js";
 import { createTestSessionHost } from "../test-fixtures/test-session-host.js";
@@ -91,7 +93,7 @@ function countingRuntime(plugin: { directory: string }) {
   const compiled: string[] = [];
   const runtime = new PluginRuntime(pino({ level: "silent" }), "0.9.2", {
     dataDirectory: path.join(path.dirname(plugin.directory), "data"),
-    compileBuiltinSource: (directory, version, builtinId) => {
+    compileDirectory: (directory, version, builtinId) => {
       compiled.push(directory);
       return compileDirectoryPlugin(directory, version, builtinId);
     },
@@ -348,3 +350,224 @@ test("directory, Git, and npm installs reject a reserved ID", async () => {
     await daemon.close();
   }
 }, 60_000);
+
+const STALL_TIMEOUT_MS = 3_000;
+const LOADING = "[paseo] Loading plugin";
+const READY = "[paseo] Plugin ready";
+const TIMED_OUT = `[paseo] Plugin failed to load: Plugin compilation timed out after ${STALL_TIMEOUT_MS / 1_000} seconds`;
+const RETRYING = "[paseo] Retrying plugin on a fresh compiler after compilation timeout";
+const SKIPPED = "[paseo] Plugin skipped after 2 consecutive plugin compilation timeouts";
+
+async function createStartupFixture(input: {
+  builtins?: readonly string[];
+  plugins?: readonly string[];
+  required?: readonly string[];
+  stalledWorkers: number;
+  poolSize?: number;
+}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-startup-stall-"));
+  roots.push(root);
+  const stalledWorkerScript = path.join(root, "stalled-worker.cjs");
+  await writeFile(
+    stalledWorkerScript,
+    'setInterval(() => {}, 60_000); process.on("message", () => {});',
+  );
+  for (const id of input.builtins ?? []) {
+    await fixture(root, id);
+  }
+  const required = new Set(input.required ?? []);
+  const plugins: Record<
+    string,
+    { source: "directory"; path: string; enabled: boolean; required?: boolean }
+  > = {};
+  for (const id of input.plugins ?? []) {
+    plugins[id] = {
+      source: "directory",
+      path: await fixture(root, id),
+      enabled: true,
+      ...(required.has(id) ? { required: true } : {}),
+    };
+  }
+  let spawned = 0;
+  const compiler = new PluginCompiler({
+    poolSize: input.poolSize ?? 1,
+    compileTimeoutMs: STALL_TIMEOUT_MS,
+    stopTimeoutMs: 500,
+    forkWorker: (modulePath, args, options) => {
+      spawned += 1;
+      if (spawned <= input.stalledWorkers) {
+        return fork(stalledWorkerScript, [], { ...options, execArgv: [] });
+      }
+      return fork(modulePath, args, options);
+    },
+  });
+  const store = new DaemonConfigStore(root, {
+    mcp: { injectIntoAgents: true },
+    browserTools: { enabled: false },
+    providers: {},
+    metadataGeneration: { providers: [] },
+    autoArchiveAfterMerge: false,
+    enableTerminalAgentHooks: false,
+    appendSystemPrompt: "",
+    pluginsEnabled: true,
+    plugins,
+  });
+  const logger = pino({ level: "silent" });
+  const dataDirectory = path.join(root, "data");
+  const service = new PluginService(logger, store, "0.9.2", {
+    dataDirectory,
+    runtime: new PluginRuntime(logger, "0.9.2", {
+      dataDirectory,
+      sessionHost: createTestSessionHost("0.9.2"),
+      compileDirectory: (directory, version, builtinId, breaker) =>
+        compiler.run({ kind: "directory", directory, version, builtinId }, undefined, breaker),
+    }),
+    builtinPlugins: new BuiltinPluginLoader(root, input.builtins ?? []),
+  });
+  onTestFinished(async () => {
+    await service.stopAllPlugins();
+    await compiler.close();
+  });
+
+  return {
+    service,
+    spawnedWorkers: () => spawned,
+    messages: (pluginId: string) => service.getLogs(pluginId).map(({ message }) => message),
+    statuses: async () =>
+      Object.fromEntries((await service.listPlugins()).map(({ id, status }) => [id, status])),
+  };
+}
+
+test("retries a built-in plugin once after a compilation timeout and loads remaining built-ins", async () => {
+  const startup = await createStartupFixture({
+    builtins: ["first-builtin", "second-builtin"],
+    stalledWorkers: 1,
+  });
+
+  await startup.service.start();
+
+  expect(startup.service.catalog().map(({ id }) => id)).toEqual([
+    "first-builtin",
+    "second-builtin",
+  ]);
+  const outcomes = ["first-builtin", "second-builtin"].map(startup.messages);
+  expect(outcomes).toHaveLength(2);
+  expect(outcomes).toContainEqual([LOADING, TIMED_OUT, RETRYING, LOADING, READY]);
+  expect(outcomes).toContainEqual([LOADING, READY]);
+}, 30_000);
+
+test("a stalled compiler skips the remaining user plugins instead of timing out each one", async () => {
+  const startup = await createStartupFixture({
+    plugins: ["alpha", "beta", "gamma", "delta"],
+    stalledWorkers: 2,
+  });
+
+  await startup.service.start();
+
+  expect(startup.spawnedWorkers()).toBe(2);
+  expect(await startup.statuses()).toEqual({
+    alpha: "failed",
+    beta: "failed",
+    delta: "failed",
+    gamma: "failed",
+  });
+  expect(startup.messages("alpha")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, SKIPPED]);
+  expect(startup.messages("beta")).toEqual([LOADING, TIMED_OUT]);
+  expect(startup.messages("gamma")).toEqual([LOADING, SKIPPED]);
+  expect(startup.messages("delta")).toEqual([LOADING, SKIPPED]);
+
+  // The skip lasts for startup only: a reload reaches the compiler again.
+  await startup.service.reloadPlugin("gamma");
+  expect((await startup.statuses()).gamma).toBe("running");
+}, 30_000);
+
+test("a stalled compiler shares its startup breaker across configured plugins and built-ins", async () => {
+  const startup = await createStartupFixture({
+    builtins: ["first-builtin", "second-builtin"],
+    plugins: ["alpha", "beta"],
+    stalledWorkers: 2,
+  });
+
+  await startup.service.start();
+
+  expect(startup.spawnedWorkers()).toBe(2);
+  expect(startup.service.catalog()).toEqual([]);
+  expect(startup.messages("alpha")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, SKIPPED]);
+  expect(startup.messages("beta")).toEqual([LOADING, TIMED_OUT]);
+  for (const skipped of ["first-builtin", "second-builtin"]) {
+    expect(startup.messages(skipped)).toEqual([LOADING, SKIPPED]);
+  }
+}, 30_000);
+
+test("does not retry or publish a built-in plugin after stopAllPlugins during a stalled compile", async () => {
+  const startup = await createStartupFixture({
+    builtins: ["stalled-builtin"],
+    stalledWorkers: 1,
+  });
+
+  const starting = startup.service.start();
+  await vi.waitFor(() => expect(startup.spawnedWorkers()).toBe(1), { timeout: 5_000 });
+  await startup.service.stopAllPlugins();
+  await starting;
+
+  expect(startup.spawnedWorkers()).toBe(1);
+  expect(startup.service.catalog()).toEqual([]);
+  expect(startup.messages("stalled-builtin")).toEqual([LOADING, TIMED_OUT]);
+}, 30_000);
+
+test("a required plugin still compiles after the stalled compiler skipped other plugins", async () => {
+  const startup = await createStartupFixture({
+    plugins: ["alpha", "beta", "gamma", "delta"],
+    required: ["delta"],
+    stalledWorkers: 2,
+  });
+
+  await startup.service.start();
+
+  expect(startup.spawnedWorkers()).toBe(3);
+  expect(startup.messages("gamma")).toEqual([LOADING, SKIPPED]);
+  expect(startup.messages("delta")).toEqual([LOADING, READY]);
+  // The required plugin's successful compile shows the compiler recovered, so the queued retry runs.
+  expect(startup.messages("alpha")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, READY]);
+  expect(await startup.statuses()).toEqual({
+    alpha: "running",
+    beta: "failed",
+    delta: "running",
+    gamma: "failed",
+  });
+}, 30_000);
+
+test("a required plugin whose compile keeps timing out stops startup with the timeout", async () => {
+  const startup = await createStartupFixture({
+    plugins: ["alpha", "beta", "gamma"],
+    required: ["gamma"],
+    stalledWorkers: 10,
+  });
+
+  await expect(startup.service.start()).rejects.toThrow(
+    `Required plugin failed to start: gamma (Plugin compilation timed out after ${STALL_TIMEOUT_MS / 1_000} seconds). Fix the plugin, or clear the required flag with "paseo plugin unrequire gamma --offline" or in config.json.`,
+  );
+
+  expect(startup.spawnedWorkers()).toBe(4);
+  expect(startup.messages("gamma")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, TIMED_OUT]);
+  expect(startup.messages("alpha")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, SKIPPED]);
+}, 30_000);
+
+test("a one-off stall on a user plugin retries it and loads every user plugin with the default pool", async () => {
+  const startup = await createStartupFixture({
+    plugins: ["alpha", "beta", "gamma"],
+    stalledWorkers: 1,
+    poolSize: 2,
+  });
+
+  await startup.service.start();
+
+  expect(await startup.statuses()).toEqual({
+    alpha: "running",
+    beta: "running",
+    gamma: "running",
+  });
+  expect(startup.messages("alpha")).toEqual([LOADING, TIMED_OUT, RETRYING, LOADING, READY]);
+  expect(startup.messages("beta")).toEqual([LOADING, READY]);
+  expect(startup.messages("gamma")).toEqual([LOADING, READY]);
+}, 30_000);

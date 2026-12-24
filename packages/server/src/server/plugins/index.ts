@@ -24,6 +24,7 @@ import type { DaemonConfigStore } from "../daemon-config-store.js";
 import { type ManagedPluginCandidate, ManagedPluginSources } from "./managed-source.js";
 import { readPluginManifest } from "./manifest.js";
 import { expandTilde } from "../../utils/path.js";
+import { CompileStallBreaker, PluginCompileTimeoutError } from "./compiler.js";
 import { runPluginBuild } from "./preparation.js";
 import {
   PluginRuntime,
@@ -78,6 +79,7 @@ interface PluginRuntimePort {
   invokeWithPermissions: PluginRuntime["invokeWithPermissions"];
   startSubscription: PluginRuntime["startSubscription"];
   getLogs(pluginId: string): PluginLogEntry[];
+  recordLog?: PluginRuntime["recordLog"];
   clearLogs(pluginId: string): void;
   getProviderRegistrations?(pluginId: string): readonly PluginProviderMetadata[];
   getUsageSourceRegistrations(pluginId: string): readonly PluginUsageSourceMetadata[];
@@ -100,8 +102,14 @@ interface PluginRuntimePort {
     path: string,
     canPublish: () => boolean,
     publishTurn?: Promise<unknown>,
+    breaker?: CompileStallBreaker,
   ): Promise<void>;
-  startBuiltinPlugin?(plugin: BuiltinPlugin, publishTurn: Promise<unknown>): Promise<void>;
+  startBuiltinPlugin?(
+    plugin: BuiltinPlugin,
+    publishTurn: Promise<unknown>,
+    breaker?: CompileStallBreaker,
+    canPublish?: () => boolean,
+  ): Promise<void>;
   stopPluginById(pluginId: string): Promise<boolean>;
   stopAll(): Promise<void>;
   subscribe(listener: (pluginId: string, error?: string) => void): () => void;
@@ -113,6 +121,7 @@ interface PluginRuntimePort {
 interface GroupStart {
   publishTurn: Promise<unknown>;
   announceProviders: () => void;
+  breaker?: CompileStallBreaker;
 }
 
 interface PluginServiceDependencies {
@@ -467,7 +476,10 @@ export class PluginService {
     const enabledIds = Object.entries(config.plugins ?? {})
       .filter(([, source]) => source.enabled !== false)
       .map(([pluginId]) => pluginId);
-    await this.startBootPlugins(config.pluginsEnabled === true ? enabledIds : []);
+    await this.startBootPlugins(
+      config.pluginsEnabled === true ? enabledIds : [],
+      new Set(enabledRequired),
+    );
     if (config.pluginsEnabled === true) {
       if (enabledRequired.length > 0) {
         const running = new Set(this.runtime.catalog().map((plugin) => plugin.id));
@@ -922,33 +934,80 @@ export class PluginService {
    * Starts built-ins and configured plugins together. Built-ins publish first, in loader order, then
    * configured plugins in config order.
    */
-  private async startBootPlugins(configuredIds: readonly string[]): Promise<void> {
+  private async startBootPlugins(
+    configuredIds: readonly string[],
+    requiredIds: ReadonlySet<string>,
+  ): Promise<void> {
+    // Startup only: later enables, installs and reloads always reach the compiler.
+    const breaker = new CompileStallBreaker();
     await this.announceTogether(configuredIds, async (announceProviders) => {
       // The compiler takes work in call order. Configured plugins go first because they also have a
       // process to launch, so built-ins start one tick later.
-      const builtins = Promise.resolve().then(() => this.startBuiltinPlugins(announceProviders));
+      const builtins = Promise.resolve().then(() =>
+        this.startBuiltinPlugins(announceProviders, breaker),
+      );
       const configured = startInPublishOrder({
         items: configuredIds,
         after: builtins,
         start: async (pluginId, publishTurn) => {
           // A built-in owns its ID: a configured plugin of that ID starts only if it failed.
           if (this.builtinPluginIds.has(pluginId)) await publishTurn;
-          await this.startConfigured(pluginId, { publishTurn, announceProviders });
+          await this.startConfigured(pluginId, {
+            publishTurn,
+            announceProviders,
+            breaker: requiredIds.has(pluginId) ? breaker.neverSkipping() : breaker,
+          });
         },
       });
       await Promise.all([builtins, configured]);
     });
   }
 
-  private async startBuiltinPlugins(announceProviders: () => void): Promise<void> {
+  private async startBuiltinPlugins(
+    announceProviders: () => void,
+    breaker: CompileStallBreaker,
+  ): Promise<void> {
+    const canPublish = () => !this.stopping;
     await this.builtinPlugins.load(async (plugin, publishTurn) => {
       try {
-        await this.runtime.startBuiltinPlugin?.(plugin, publishTurn);
+        await this.retryAfterCompileTimeout(
+          plugin.id,
+          breaker,
+          async () => {
+            await this.runtime.startBuiltinPlugin?.(plugin, publishTurn, breaker, canPublish);
+          },
+          canPublish,
+        );
         await this.publishContributions(plugin.id, plugin.directory, announceProviders);
       } catch (error) {
         this.logger.error({ err: error, pluginId: plugin.id }, "Failed to start built-in plugin");
       }
     });
+  }
+
+  private async retryAfterCompileTimeout(
+    pluginId: string,
+    breaker: CompileStallBreaker,
+    start: () => Promise<void>,
+    canRetry: () => boolean,
+  ): Promise<void> {
+    try {
+      await start();
+    } catch (error) {
+      if (!(error instanceof PluginCompileTimeoutError) || breaker.skipsCompiles || !canRetry()) {
+        throw error;
+      }
+      this.logger.warn(
+        { err: error, pluginId },
+        "Plugin compilation timed out; retrying once on a fresh compiler",
+      );
+      this.runtime.recordLog?.(
+        pluginId,
+        "stderr",
+        "[paseo] Retrying plugin on a fresh compiler after compilation timeout",
+      );
+      await start();
+    }
   }
 
   /**
@@ -1038,12 +1097,21 @@ export class PluginService {
     sourcePath: string,
     group?: GroupStart,
   ): Promise<void> {
-    await this.runtime.startPlugin(
-      pluginId,
-      sourcePath,
-      () => this.canPublish(pluginId),
-      group?.publishTurn,
-    );
+    const launch = () =>
+      this.runtime.startPlugin(
+        pluginId,
+        sourcePath,
+        () => this.canPublish(pluginId),
+        group?.publishTurn,
+        group?.breaker,
+      );
+    if (group?.breaker) {
+      await this.retryAfterCompileTimeout(pluginId, group.breaker, launch, () =>
+        this.canPublish(pluginId),
+      );
+    } else {
+      await launch();
+    }
     await this.publishContributions(pluginId, sourcePath, group?.announceProviders);
   }
 

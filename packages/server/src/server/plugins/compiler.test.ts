@@ -1,4 +1,5 @@
 import { type ChildProcess, execFile, fork, type ForkOptions } from "node:child_process";
+import { once } from "node:events";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -9,7 +10,12 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
+import { probeTcpEndpoint, waitForProcessExit } from "../../test-utils/process-probe.js";
+import { withTimeout } from "../../utils/promise-timeout.js";
 import {
+  CompileStallBreaker,
+  PluginCompileSkippedError,
+  PluginCompileTimeoutError,
   PluginCompiler,
   compilePlugin,
   compileDirectoryPlugin,
@@ -1377,4 +1383,309 @@ process.on("message", (message) => {
     expect(observed.workers.map(hasExited)).toEqual([true, true]);
     expect(await results).toEqual([compiled, compiled, compiled]);
   }, 30_000);
+});
+
+function readFirstStdoutLine(child: ChildProcess): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buffer = "";
+    const onData = (chunk: Buffer | string) => {
+      buffer += chunk.toString();
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      cleanup();
+      resolve(buffer.slice(0, newline).trim());
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(
+        new Error(
+          `Worker exited before signaling readiness (code ${code ?? "null"}, signal ${signal ?? "null"})`,
+        ),
+      );
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const cleanup = () => {
+      child.stdout?.off("data", onData);
+      child.off("exit", onExit);
+      child.off("error", onError);
+    };
+    child.stdout?.on("data", onData);
+    child.once("exit", onExit);
+    child.once("error", onError);
+  });
+}
+
+describe("compiler worker deadlines", () => {
+  it("times out an unanswered compile, kills the worker process tree, and compiles on a fresh worker", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-compiler-timeout-"));
+    temporaryDirectories.push(directory);
+    const stalledScript = path.join(directory, "stalled-compiler.cjs");
+    const responderScript = path.join(directory, "responder-compiler.cjs");
+    const nextPlugin = path.join(directory, "next-plugin.ts");
+    await writeFile(
+      stalledScript,
+      `const { spawn } = require("node:child_process");
+const child = spawn(
+  process.execPath,
+  [
+    "-e",
+    'const net = require("node:net"); const server = net.createServer(); setTimeout(() => process.exit(0), 25_000); server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port) + "\\\\n"));',
+  ],
+  { stdio: ["ignore", "pipe", "ignore"] },
+);
+child.stdout.once("data", (chunk) => {
+  process.stdout.write(String(Number(String(chunk).trim())) + "\\n");
+});
+process.on("message", () => {});
+`,
+    );
+    await writeFile(
+      responderScript,
+      `process.stdout.write("ready\\n");
+process.on("message", (task) => {
+  if (process.connected) {
+    process.send({
+      kind: "result",
+      value: { clientBundle: null, serverBundle: "fresh worker built " + task.entries.server },
+    });
+  }
+});
+`,
+    );
+    await writeFile(nextPlugin, 'export default () => "next plugin loaded";');
+
+    const stalledWorker = fork(stalledScript, [], {
+      execArgv: [],
+      serialization: "advanced",
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
+    });
+    const freshWorker = fork(responderScript, [], {
+      execArgv: [],
+      serialization: "advanced",
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
+    });
+    let compiler: PluginCompiler | undefined;
+
+    try {
+      const [portLine] = await Promise.all([
+        withTimeout(
+          readFirstStdoutLine(stalledWorker),
+          8_000,
+          "Stalled compiler worker did not spawn grandchild",
+        ),
+        withTimeout(readFirstStdoutLine(freshWorker), 8_000, "Fresh compiler worker did not start"),
+      ]);
+      const grandchildPort = Number(portLine.trim());
+      expect(Number.isInteger(grandchildPort) && grandchildPort > 0).toBe(true);
+      expect(await probeTcpEndpoint(grandchildPort)).toEqual({ status: "accepting" });
+
+      const workerExited = once(stalledWorker, "exit");
+      let launches = 0;
+      compiler = new PluginCompiler({
+        poolSize: 1,
+        compileTimeoutMs: 250,
+        stopTimeoutMs: 10_000,
+        forkWorker: () => {
+          launches += 1;
+          return launches === 1 ? stalledWorker : freshWorker;
+        },
+      });
+
+      const failure = await withTimeout(
+        compiler
+          .run({ kind: "entries", entries: { client: null, server: nextPlugin } })
+          .catch((error: unknown) => error),
+        2_500,
+        "Timed-out compile waited for stuck worker cleanup",
+      );
+      expect(failure).toBeInstanceOf(PluginCompileTimeoutError);
+      expect(failure).toMatchObject({
+        name: "PluginCompileTimeoutError",
+        timeoutMs: 250,
+        message: "Plugin compilation timed out after 0.25 seconds",
+      });
+
+      await withTimeout(workerExited, 8_000, "Timed-out compiler worker did not exit");
+      await waitForProcessExit({ kind: "tcp", port: grandchildPort }, { timeoutMs: 8_000 });
+
+      const bundles = await compiler.run({
+        kind: "entries",
+        entries: { client: null, server: nextPlugin },
+      });
+      expect(bundles.serverBundle).toBe(`fresh worker built ${nextPlugin}`);
+      expect(launches).toBe(2);
+    } finally {
+      if (stalledWorker.exitCode === null && stalledWorker.signalCode === null) {
+        stalledWorker.kill("SIGKILL");
+      }
+      if (freshWorker.exitCode === null && freshWorker.signalCode === null) {
+        freshWorker.kill("SIGKILL");
+      }
+      await compiler?.close();
+    }
+  }, 20_000);
+
+  it("bounds waiting for a disconnected worker that never exits", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-compiler-stop-bound-"));
+    temporaryDirectories.push(directory);
+    const hangingScript = path.join(directory, "hanging-disconnect.cjs");
+    const nextPlugin = path.join(directory, "next-plugin.ts");
+    await writeFile(
+      hangingScript,
+      `setInterval(() => {}, 60_000);
+process.stdout.write("ready\\n");
+process.on("message", () => {
+  process.disconnect();
+});
+`,
+    );
+    await writeFile(nextPlugin, 'export default () => "recovered after disconnect";');
+
+    const hangingWorker = fork(hangingScript, [], {
+      execArgv: [],
+      serialization: "advanced",
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
+    });
+    let compiler: PluginCompiler | undefined;
+
+    try {
+      await withTimeout(
+        readFirstStdoutLine(hangingWorker),
+        8_000,
+        "Hanging disconnect worker did not start",
+      );
+      const workerExited = once(hangingWorker, "exit");
+      let launches = 0;
+      compiler = new PluginCompiler({
+        poolSize: 1,
+        stopTimeoutMs: 250,
+        forkWorker: (modulePath, args, options) => {
+          launches += 1;
+          return launches === 1 ? hangingWorker : fork(modulePath, args, options);
+        },
+      });
+
+      await expect(
+        withTimeout(
+          compiler.run({ kind: "entries", entries: { client: null, server: nextPlugin } }),
+          5_000,
+          "Compiler waited indefinitely for a disconnected worker to exit",
+        ),
+      ).rejects.toThrow("Plugin compiler worker disconnected");
+
+      await withTimeout(workerExited, 8_000, "Disconnected compiler worker was not killed");
+
+      const bundles = await compiler.run({
+        kind: "entries",
+        entries: { client: null, server: nextPlugin },
+      });
+      expect(bundles.serverBundle).toContain("recovered after disconnect");
+      expect(launches).toBe(2);
+    } finally {
+      if (hangingWorker.exitCode === null && hangingWorker.signalCode === null) {
+        hangingWorker.kill("SIGKILL");
+      }
+      await compiler?.close();
+    }
+  }, 20_000);
+
+  it("keeps the sibling pool slot compiling when one slot times out and cleans up on close", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-compiler-pool-timeout-"));
+    temporaryDirectories.push(directory);
+    const stalledScript = path.join(directory, "stalled.cjs");
+    const fastScript = path.join(directory, "fast.cjs");
+    const pluginA = path.join(directory, "a.ts");
+    const pluginB = path.join(directory, "b.ts");
+    await writeFile(
+      stalledScript,
+      'setInterval(() => {}, 60_000); process.on("message", () => {});',
+    );
+    await writeFile(
+      fastScript,
+      `process.on("message", (task) => {
+  if (process.connected) {
+    process.send({
+      kind: "result",
+      value: {
+        serverBundle: "compiled " + task.entries.server,
+        clientBundle: null,
+      },
+    });
+  }
+});
+`,
+    );
+
+    const workers: ChildProcess[] = [];
+    let launches = 0;
+    const compiler = new PluginCompiler({
+      poolSize: 2,
+      compileTimeoutMs: 1_500,
+      forkWorker: (_modulePath, _args, options) => {
+        launches += 1;
+        const script = launches === 1 ? stalledScript : fastScript;
+        const worker = fork(script, [], { ...options, execArgv: [] });
+        workers.push(worker);
+        return worker;
+      },
+    });
+
+    try {
+      let firstSettled = false;
+      const first = compiler
+        .run({ kind: "entries", entries: { client: null, server: pluginA } })
+        .catch((error: unknown) => error)
+        .finally(() => {
+          firstSettled = true;
+        });
+      const second = compiler.run({ kind: "entries", entries: { client: null, server: pluginB } });
+
+      // Healthy sibling slot finishes while the stalled slot is still waiting for its timeout.
+      expect((await second).serverBundle).toBe(`compiled ${pluginB}`);
+      expect(firstSettled).toBe(false);
+      expect(await first).toBeInstanceOf(PluginCompileTimeoutError);
+
+      // Both slots (including the timed-out slot on a fresh worker) serve subsequent compiles.
+      const [retriedA, retriedB] = await Promise.all([
+        compiler.run({ kind: "entries", entries: { client: null, server: pluginA } }),
+        compiler.run({ kind: "entries", entries: { client: null, server: pluginB } }),
+      ]);
+      expect(retriedA.serverBundle).toBe(`compiled ${pluginA}`);
+      expect(retriedB.serverBundle).toBe(`compiled ${pluginB}`);
+      expect(launches).toBeGreaterThanOrEqual(3);
+    } finally {
+      await compiler.close();
+      for (const worker of workers) {
+        expect(worker.exitCode !== null || worker.signalCode !== null).toBe(true);
+      }
+    }
+  }, 20_000);
+});
+
+it("stops compiling only after back-to-back timeouts", async () => {
+  const breaker = new CompileStallBreaker();
+  const required = breaker.neverSkipping();
+  const timeOut = () => Promise.reject(new PluginCompileTimeoutError());
+  const attempt = (target: CompileStallBreaker, compile: () => Promise<unknown>) =>
+    target.guard(compile).catch((error: unknown) => error);
+
+  await attempt(breaker, timeOut);
+  await attempt(breaker, async () => "built");
+  await attempt(breaker, timeOut);
+  expect(await attempt(breaker, async () => "built")).toBe("built");
+
+  await attempt(breaker, timeOut);
+  await attempt(breaker, () => Promise.reject(new Error("syntax error")));
+  await attempt(breaker, timeOut);
+  expect(await attempt(breaker, async () => "built")).toBe("built");
+
+  await attempt(breaker, timeOut);
+  await attempt(breaker, timeOut);
+  expect(await attempt(breaker, async () => "built")).toBeInstanceOf(PluginCompileSkippedError);
+  // Required view shares the count without skipping and resets it on success.
+  expect(await attempt(required, async () => "required-built")).toBe("required-built");
+  expect(await attempt(breaker, async () => "built-after-recovery")).toBe("built-after-recovery");
 });
