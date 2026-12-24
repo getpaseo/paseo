@@ -4,6 +4,7 @@ import Bot from "lucide-react-native/icons/bot";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import { SvgXml } from "react-native-svg";
 import { afterEach, describe, expect, it } from "vitest";
+import { DeepSeekIcon } from "@/components/icons/deepseek-icon";
 import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { useProviderIcon, useProviderIcons, type ProviderIconComponent } from "./provider-icons";
 
@@ -27,6 +28,16 @@ describe("useProviderIcon", () => {
       expect(typeof Icon).toBe("function");
     },
   );
+
+  it("shows the DeepSeek mark for dsh unless the host supplies its own SVG", () => {
+    const { result } = renderHook(() => useProviderIcon("dsh", "dsh-host"));
+    expect(result.current).toBe(DeepSeekIcon);
+    expect(renderHook(() => useProviderIcon("dsh-custom")).result.current).toBe(Bot);
+
+    const svg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+    act(() => replaceProviderSnapshotIcons("dsh-host", [{ provider: "dsh", iconSvg: svg }]));
+    expect(renderIcon(result.current)).toMatchObject({ type: SvgXml, props: { xml: svg } });
+  });
 
   it("renders registered snapshot SVG metadata with the requested size and color", () => {
     const svg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
