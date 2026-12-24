@@ -565,7 +565,11 @@ describe("live daemon password management and session eviction", () => {
       await compareStartedPromise;
 
       // Change the password while header-auth compare is still awaiting.
-      await passwordStore.setPassword({ password: nextPassword, isLocalCredential: true });
+      await passwordStore.setPassword({
+        password: nextPassword,
+        isLocalCredential: true,
+        canSignInWithoutPassword: () => true,
+      });
 
       // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
       releaseCompare();

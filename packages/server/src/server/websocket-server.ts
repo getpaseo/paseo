@@ -217,7 +217,10 @@ import {
   extractWsBearerToken,
   type DaemonAuthConfig,
 } from "./auth.js";
-import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import {
+  DaemonPasswordStore,
+  type DaemonPasswordChangeEvent,
+} from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
   AccessError,
@@ -609,13 +612,14 @@ type PasswordChangeCloseReason =
   | "Incorrect password"
   | "Authentication required";
 
-function closeReasonForPasswordChange(change: {
-  configured: boolean;
-  previousConfigured: boolean;
-}): PasswordChangeCloseReason {
-  if (!change.configured) return "Authentication required";
-  return change.previousConfigured ? "Incorrect password" : "Password required";
-}
+const CLOSE_REASON_AFTER_PASSWORD_CHANGE: Record<
+  DaemonPasswordChangeEvent["action"],
+  PasswordChangeCloseReason
+> = {
+  set: "Password required",
+  changed: "Incorrect password",
+  removed: "Authentication required",
+};
 
 function toServerCapabilityState(params: {
   state: SpeechReadinessSnapshot["dictation"];
@@ -4059,7 +4063,7 @@ export class VoiceAssistantWebSocketServer {
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
-      canSignInWithoutPassword: this.canSignInWithoutPassword(connection),
+      canSignInWithoutPassword: () => this.canSignInWithoutPassword(connection),
     });
     if (!result.changed) {
       return {
@@ -4069,10 +4073,7 @@ export class VoiceAssistantWebSocketServer {
     }
     const eviction = this.evictSessionsAfterPasswordChange({
       exceptSessionId: connection.session.getSessionId(),
-      closeReason: closeReasonForPasswordChange({
-        configured: result.passwordConfigured,
-        previousConfigured: result.previousConfigured,
-      }),
+      closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[result.action],
     });
     if (result.passwordConfigured) {
       const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
@@ -4127,7 +4128,7 @@ export class VoiceAssistantWebSocketServer {
       if (event.source !== "reload") return;
       this.evictInBackground(
         this.evictSessionsAfterPasswordChange({
-          closeReason: closeReasonForPasswordChange(event),
+          closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[event.action],
         }),
       );
       if (event.configured) {

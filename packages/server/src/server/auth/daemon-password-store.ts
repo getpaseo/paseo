@@ -44,15 +44,16 @@ export interface SetDaemonPasswordInput {
   password: string | null;
   currentPassword?: string;
   isLocalCredential: boolean;
-  /** Whether the caller gets back in once there is no password. Unless it does, removal is refused. */
-  canSignInWithoutPassword?: boolean;
+  /**
+   * Whether the caller gets back in once there is no password, asked when the removal's turn comes.
+   * Unless it answers true, the removal is refused.
+   */
+  canSignInWithoutPassword?: () => boolean;
 }
 
-export interface SetDaemonPasswordResult {
-  passwordConfigured: boolean;
-  previousConfigured: boolean;
-  changed: boolean;
-}
+export type SetDaemonPasswordResult =
+  | { changed: false; passwordConfigured: false }
+  | { changed: true; passwordConfigured: boolean; action: DaemonPasswordChangeEvent["action"] };
 
 type ChangeListener = (event: DaemonPasswordChangeEvent) => void;
 
@@ -198,9 +199,9 @@ export class DaemonPasswordStore {
 
     if (input.password === null) {
       if (!previousConfigured) {
-        return { passwordConfigured: false, previousConfigured: false, changed: false };
+        return { changed: false, passwordConfigured: false };
       }
-      if (!input.isLocalCredential && !input.canSignInWithoutPassword) {
+      if (!input.canSignInWithoutPassword?.()) {
         throw new DaemonPasswordError(
           "device_key_required",
           "Password not removed: this connection signs in with the password alone, so removing it would lock you out. Remove it on the host machine with: paseo daemon set-password --remove",
@@ -222,7 +223,7 @@ export class DaemonPasswordStore {
         previousConfigured: true,
         source: "mutation",
       });
-      return { passwordConfigured: false, previousConfigured: true, changed: true };
+      return { changed: true, passwordConfigured: false, action: "removed" };
     }
 
     const nextHash = await this.hashPassword(input.password);
@@ -236,13 +237,9 @@ export class DaemonPasswordStore {
     this.passwordHash = nextHash;
     this.version += 1;
     this.limiter.reset();
-    this.notify({
-      action: previousConfigured ? "changed" : "set",
-      configured: true,
-      previousConfigured,
-      source: "mutation",
-    });
-    return { passwordConfigured: true, previousConfigured, changed: true };
+    const action = previousConfigured ? "changed" : "set";
+    this.notify({ action, configured: true, previousConfigured, source: "mutation" });
+    return { changed: true, passwordConfigured: true, action };
   }
 
   private notify(event: DaemonPasswordChangeEvent): void {

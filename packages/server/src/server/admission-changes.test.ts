@@ -208,14 +208,17 @@ describe("password changes", () => {
 });
 
 describe("removing the password", () => {
-  async function remove(caller: Connection, currentPassword = PASSWORD): Promise<string> {
-    const response = await caller.request({
-      type: "daemon.auth.password.set.request",
-      password: null,
-      currentPassword,
-    });
-    return response.type === "rpc_error" ? String(response.payload?.code) : response.type;
+  const ADDED = { passwordConfigured: true };
+  const REMOVED = { passwordConfigured: false };
+  const REFUSED = { refused: "device_key_required" };
+
+  async function setPassword(caller: Connection, input: Record<string, unknown>) {
+    const response = await caller.request({ type: "daemon.auth.password.set.request", ...input });
+    return response.type === "rpc_error" ? { refused: response.payload?.code } : response.payload;
   }
+  const add = (caller: Connection) => setPassword(caller, { password: PASSWORD });
+  const remove = (caller: Connection) =>
+    setPassword(caller, { password: null, currentPassword: PASSWORD });
 
   test("ends every other session that the password alone admitted", async () => {
     const host = await hosts.start("off", "config.json");
@@ -228,7 +231,10 @@ describe("removing the password", () => {
       "local socket": ["socket", {}],
     });
 
-    expect(await remove(sessions.caller)).toBe("daemon.auth.password.set.response");
+    expect(await remove(sessions.caller)).toMatchObject({
+      ...REMOVED,
+      disconnectedSessionCount: 2,
+    });
 
     expect(await statuses(sessions)).toEqual({
       caller: OPEN,
@@ -244,26 +250,37 @@ describe("removing the password", () => {
     const host = await hosts.start("off", "config.json");
     const stable = await host.connect("direct", { password: PASSWORD });
 
-    expect(await remove(stable)).toBe("device_key_required");
+    expect(await remove(stable)).toEqual(REFUSED);
     expect(await host.admissionOutcome("direct", { password: PASSWORD })).toBe("owner");
   });
 
   test("is refused from the keyless client that set it", async () => {
     const host = await hosts.start("off", "none");
     const setter = await host.connect("relay");
-    await setter.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
+    expect(await add(setter)).toMatchObject(ADDED);
 
-    expect(await remove(setter)).toBe("device_key_required");
+    expect(await remove(setter)).toEqual(REFUSED);
     expect(await setter.status()).toBe(OPEN);
+  });
+
+  test("is refused when that client asks before its own set has finished", async () => {
+    const host = await hosts.start("off", "none");
+    const setter = await host.connect("relay");
+
+    const [added, removed] = await Promise.all([add(setter), remove(setter)]);
+
+    expect(added).toMatchObject(ADDED);
+    expect(removed).toEqual(REFUSED);
+    expect(await host.admissionOutcome("relay", { password: PASSWORD })).toBe("owner");
   });
 
   test("is allowed from the client with a device key that set it", async () => {
     const host = await hosts.start("off", "none");
     const key = createDeviceKey();
     const setter = await host.connect("relay", { key });
-    await setter.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
+    expect(await add(setter)).toMatchObject(ADDED);
 
-    expect(await remove(setter)).toBe("daemon.auth.password.set.response");
+    expect(await remove(setter)).toMatchObject(REMOVED);
     expect(await host.admissionOutcome("relay", { key })).toBe("owner + device credential");
   });
 
@@ -272,7 +289,7 @@ describe("removing the password", () => {
     const key = createDeviceKey();
     const nightly = await host.connect("direct", { password: PASSWORD, key });
 
-    expect(await remove(nightly)).toBe("daemon.auth.password.set.response");
+    expect(await remove(nightly)).toMatchObject(REMOVED);
     expect(await host.admissionOutcome("direct", { key })).toBe("owner + device credential");
   });
 
