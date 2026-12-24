@@ -175,6 +175,11 @@ export function getConnectionHelloRejection(error: unknown): DaemonHelloRejectio
   return getDaemonHelloRejection(error);
 }
 
+/** What the app says about a refusal where it has only one line to say it in. */
+export function getHelloRejectionMessage(rejection: DaemonHelloRejection): string {
+  return createHelloRejectedError(rejection).message;
+}
+
 export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailureReason | null {
   if (error instanceof DaemonConnectionTestError) return error.authFailureReason;
   return getDaemonAuthFailureReason(error);
@@ -188,6 +193,7 @@ interface ClientConfigOptions {
   invite?: string;
   /** Sign in with a key of this login's own, as an invitation always does. */
   enrollNewKey?: boolean;
+  acceptServerId?: DaemonClientConfig["acceptServerId"];
 }
 
 interface BaseClientConfigInput {
@@ -219,6 +225,7 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     // A new login enrolls its own key: the saved one belongs to the account it already signs in.
     ...(options.invite || options.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
     ...(input.serverId ? { serverId: input.serverId } : {}),
+    ...(options.acceptServerId ? { acceptServerId: options.acceptServerId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
     createPluginClientBundleStore: options.createPluginClientBundleStore,
@@ -300,6 +307,7 @@ export function connectAndProbe<TClient extends DaemonProbeClient>(
   config: DaemonClientConfig,
   timeoutMs: number,
   deps: Pick<DaemonConnectionDependencies<TClient>, "createClient">,
+  signal?: AbortSignal,
 ): Promise<DaemonProbeResult<TClient>>;
 export function connectAndProbe(
   config: DaemonClientConfig,
@@ -308,10 +316,11 @@ export function connectAndProbe(
     DaemonConnectionDependencies<DaemonProbeClient>,
     "createClient"
   > = defaultDaemonConnectionDependencies,
+  signal?: AbortSignal,
 ): Promise<DaemonProbeResult<DaemonProbeClient>> {
   const client = deps.createClient(config);
 
-  return probeClient(client, timeoutMs).then((host) => ({ client, ...host }));
+  return probeClient(client, timeoutMs, signal).then((host) => ({ client, ...host }));
 }
 
 function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
@@ -326,7 +335,7 @@ function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
       : null);
   const authFailureReason = deriveAuthFailureReason(helloRejection);
   const message = helloRejection
-    ? createHelloRejectedError(helloRejection).message
+    ? getHelloRejectionMessage(helloRejection)
     : pickBestReason(reason, lastError);
   void client.close().catch(() => undefined);
   return new DaemonConnectionTestError(message, {
@@ -340,6 +349,9 @@ function closeAndDescribeFailure(client: DaemonProbeClient, error: unknown) {
 /**
  * Connects `client`, giving up after `timeoutMs` or once `signal` aborts. A client that fails is
  * closed, and the error says why.
+ *
+ * `signal` counts only until the host admits the client. By then the client has stored the key the
+ * host took, in place of the saved one, so the sign-in has to be kept.
  */
 export function probeClient(
   client: DaemonProbeClient,
@@ -357,7 +369,11 @@ export function probeClient(
         }),
       );
     }
-    const abort = () => giveUp("Connection attempt ended");
+    const abort = () => {
+      // Server info is the admission; `connect` is about to resolve with it.
+      if (client.getLastServerInfoMessage()) return;
+      giveUp("Connection attempt ended");
+    };
     const timer = setTimeout(() => giveUp("Connection timed out"), timeoutMs);
     function settle() {
       clearTimeout(timer);
@@ -394,9 +410,12 @@ interface ProbeOptions {
   password?: string;
   invite?: string;
   enrollNewKey?: boolean;
+  acceptServerId?: DaemonClientConfig["acceptServerId"];
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  /** Ends the sign-in, unless the host has admitted it. See `probeClient`. */
+  signal?: AbortSignal;
 }
 
 function resolveTimeout(connection: HostConnection, options?: ProbeOptions): number {
@@ -423,7 +442,8 @@ export async function connectToDaemon(
   const config = await buildClientConfig(connection, options?.serverId, options, deps);
   let serverId = options?.serverId;
   config.logger = deps.createLogger(() => serverId);
-  const result = await connectAndProbe(config, resolveTimeout(connection, options), deps);
+  const timeoutMs = resolveTimeout(connection, options);
+  const result = await connectAndProbe(config, timeoutMs, deps, options?.signal);
   serverId = result.serverId;
   return result;
 }

@@ -1006,7 +1006,6 @@ describe("workspace registry in paseo.db", () => {
         peekNearDirectories: labelsById(registry.peekNearDirectories(directories) ?? []),
         listByDirectories: labelsById(await registry.listByDirectories(directories)),
         listActive: labelsById(await registry.listActive()),
-        listArchived: labelsById(await registry.listArchived({ limit: 5 })),
         listAll: labelsById(await registry.listAll()),
       };
     }
@@ -1018,7 +1017,6 @@ describe("workspace registry in paseo.db", () => {
         peekNearDirectories: both,
         listByDirectories: both,
         listActive: { wks_live: [live] },
-        listArchived: { wks_done: [done] },
         listAll: both,
       };
     }

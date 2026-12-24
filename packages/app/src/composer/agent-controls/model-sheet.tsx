@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Keyboard,
@@ -19,6 +19,7 @@ import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { resolveModelTriggerLabels } from "@/composer/agent-controls/layout";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import {
   toolbarContentSlot,
   toolbarSlot,
@@ -35,6 +36,8 @@ import { AgentSettingsDrawer } from "./agent-settings-drawer";
 import type { AgentSheetControls } from "./sheet-home";
 
 interface CompactModelSheetProps {
+  /** The agent or draft being configured. The sheet and its pages belong to it. */
+  targetKey: string;
   providers: ProviderSelectorProvider[];
   selectedProvider: string;
   selectedModel: string;
@@ -102,6 +105,7 @@ function useModelTriggerLabels(input: {
 }
 
 export function CompactModelSheet({
+  targetKey,
   providers,
   selectedProvider,
   selectedModel,
@@ -129,7 +133,7 @@ export function CompactModelSheet({
 }: CompactModelSheetProps) {
   const { t } = useTranslation();
   const toggleActionId = useModelPickerShortcut(disabled).action?.id;
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useKeyedState(targetKey, false);
   const availableProviders = useMemo(() => {
     if (canSwitchProvider) return providers;
     const fixedProvider =
@@ -149,12 +153,12 @@ export function CompactModelSheet({
     Keyboard.dismiss();
     setIsOpen(true);
     onOpen?.();
-  }, [onOpen]);
+  }, [onOpen, setIsOpen]);
 
   const close = useCallback(() => {
     setIsOpen(false);
     onClose?.();
-  }, [onClose]);
+  }, [onClose, setIsOpen]);
 
   const toggle = useCallback(() => {
     if (isOpen) {
@@ -182,6 +186,7 @@ export function CompactModelSheet({
       />
 
       <AgentSettingsDrawer
+        key={targetKey}
         visible={isOpen}
         onClose={close}
         toggleActionId={toggleActionId}

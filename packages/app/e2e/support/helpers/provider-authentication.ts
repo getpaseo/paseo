@@ -115,9 +115,8 @@ export async function browserHandoff(journey: AuthenticationJourney) {
 export async function reconnect(journey: AuthenticationJourney) {
   // Reload reconstructs the public client/observations from persisted IDs. No start RPC.
   const before = journey.page.url();
-  await journey.page.reload();
+  await reloadWithAttempt(journey);
   await expect(journey.page).toHaveURL(before);
-  await expectProviderAccount(journey.page);
   await expect(journey.page.getByText("Approve browser sign-in", { exact: true })).toBeVisible();
 }
 export async function compact(journey: AuthenticationJourney) {
@@ -139,6 +138,11 @@ export async function blockBrowserActions(journey: AuthenticationJourney) {
       },
     });
   });
+  await reloadWithAttempt(journey);
+}
+/** The attempt shows before it is saved, and a reload recovers only a saved one. */
+async function reloadWithAttempt(journey: AuthenticationJourney) {
+  await expect.poll(() => recoveryId(journey)).not.toBeNull();
   await journey.page.reload();
   await expectProviderAccount(journey.page);
 }

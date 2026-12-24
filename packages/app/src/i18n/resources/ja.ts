@@ -318,6 +318,8 @@ export const ja: TranslationResources = {
         "現在のクリップボードに画像がありません。キーボードから貼り付けてみてください。",
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
+      relayFileTooLarge:
+        "{{fileName}}はリレーのアップロード上限（{{size}}）を超えています。大きいファイルをアップロードするには、直接接続またはTailscaleを使用してください。",
     },
     providerSwitch: {
       switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
@@ -2055,6 +2057,28 @@ export const ja: TranslationResources = {
     actions: {
       settings: "設定",
     },
+    install: {
+      npm: {
+        install: "コンピューターに Paseo をインストール",
+        start: "起動する",
+        getPairingLink: "リレーを有効にしてペアリングリンクを取得",
+        getQrCode: "リレーを有効にして QR コードを取得",
+      },
+      docker: {
+        run: "パスワードを自分で設定して実行",
+        connect: "そのパスワードで「{{label}}」を使用",
+        guide: "ガイド",
+      },
+      desktop: {
+        label: "デスクトップ",
+        install: "コンピューターにアプリをインストール",
+        download: "ダウンロード",
+        openSettings: "設定を開く",
+        selectHost: "ホストを選択",
+        pairDevice: "「{{label}}」を選択",
+      },
+    },
+    alreadyRunning: "すでに Paseo を実行中ですか？",
   },
   modelSelector: {
     title: "プロバイダーを選択",
@@ -2200,6 +2224,9 @@ export const ja: TranslationResources = {
       expiresDays: "1回限り · {{count}}日後に期限切れ",
       expired: "招待の有効期限が切れました",
       createNew: "新しい招待を作成",
+      joined: "{{name}}が参加しました",
+      devicePaired: "デバイスをペアリングしました",
+      noLongerActive: "招待は無効になりました",
       createFailed: "招待を作成できませんでした",
       noLink: "招待の作成中にホストのアドレスが変わりました。もう一度お試しください。",
     },
@@ -2495,8 +2522,15 @@ export const ja: TranslationResources = {
       hostLabel: "ホスト",
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
+      addressLabel: "アドレス",
       connect: "接続",
       savedHostLabel: "保存済みのホスト",
+      replaceLogin: {
+        title: "ログインを置き換えますか？",
+        description:
+          "このリンクには「{{label}}」への別のログインが含まれています。使用するとこのデバイスに保存されているログインが置き換えられ、現在のアクセス権を失う可能性があります。",
+        replace: "ログインを置き換える",
+      },
       keyChanged: {
         title: "ホストの識別情報が変わりました",
         description:
@@ -2510,6 +2544,9 @@ export const ja: TranslationResources = {
     },
     connectionMethods: {
       title: "接続を追加",
+      manual: {
+        title: "手動で接続",
+      },
       direct: {
         title: "直接接続",
         description: "ローカルネットワークまたはVPN。",
@@ -2622,7 +2659,6 @@ export const ja: TranslationResources = {
       cameraPermissionBody:
         "デーモンからのペアリングQRコードをスキャンするためにカメラへのアクセスを許可してください。",
       grantPermission: "権限を許可",
-      pairing: "ペアリング中...",
       unableToPair: "ホストをペアリングできません",
       errorTitle: "エラー",
     },
@@ -3542,6 +3578,7 @@ export const ja: TranslationResources = {
         moveTabRight: "タブを右に移動",
         moveTabUp: "タブを上に移動",
         moveTabDown: "タブを下に移動",
+        toggleMaximizePane: "ペインの最大化を切り替え",
         closePane: "ペインを閉じる",
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
@@ -3955,6 +3992,12 @@ export const ja: TranslationResources = {
           errorMessage: "ホストを削除できません",
           localErrorMessage: "localhost接続を削除できません",
         },
+        leave: {
+          title: "ホストから退出",
+          hint: "このデバイスのアクセス権を取り消し、保存された接続を削除します",
+          confirmMessage:
+            "{{name}}から退出しますか？このデバイスのアクセス権が取り消され、保存された接続が削除されます。",
+        },
       },
     },
     providers: {
@@ -3993,7 +4036,16 @@ export const ja: TranslationResources = {
         name: "名前",
         description: "説明",
         optional: "任意",
-        namePlaceholder: "例: 仕事用",
+        namePlaceholder: "例: {{baseLabel}} (仕事用)",
+        defaultMode: "既定",
+        managedMode: "管理対象",
+        customMode: "カスタム",
+        managedHint: "Paseo がこのフォルダーを管理し、プロバイダーの削除時に削除します。",
+        folderPath: "フォルダーのパス",
+        copyField: "{{label}}をコピー",
+        customHint: "Paseo の管理フォルダーの外にあるフォルダーは残ります。",
+        removeDirectory:
+          "プロバイダー、保存済みのキー、Paseo がこのプロバイダー用に管理するフォルダーを削除します。他のフォルダーは残ります。",
         signInTitle: "ターミナルからサインイン",
         command: "コマンド",
         copySignInCommand: "サインインコマンドをコピー",
@@ -4001,20 +4053,13 @@ export const ja: TranslationResources = {
         duplicateHint: "独自の設定とサインインを持つもう 1 つのコピー",
         duplicateProvider: "プロバイダーを複製",
         base: "プロバイダー",
-        separateFolder: "専用フォルダー",
-        separateFolderHint:
-          "プロバイダーが対応していれば、サインインとセッションを分けて保持します",
         create: "作成",
         advanced: "詳細設定",
         advancedHint: "config.json の値",
-        on: "オン",
-        off: "オフ",
         launchCommand: "起動コマンド",
         defaultValue: "デフォルト",
         environment: "環境変数",
         none: "なし",
-        removeHint: "フォルダーと保存済みキーも削除します",
-        removeMessage: "プロバイダー、専用フォルダー、保存済みキーを削除します。元に戻せません。",
         copyLabel: "コピーを作成",
         secretRequiredTitle: "{{field}}が必要です",
         secretRequiredDescription: "下の設定で{{field}}を入力すると、セットアップが完了します。",

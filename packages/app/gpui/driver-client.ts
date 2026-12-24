@@ -90,10 +90,30 @@ export function scanPixels(
   return { count, bounds };
 }
 
+/** An entry that can be chosen. */
+export interface GpuiMenuItem {
+  type: "item";
+  id: string;
+  label: string;
+  enabled: boolean;
+}
+
+export type GpuiMenuEntry =
+  | GpuiMenuItem
+  | { type: "submenu"; id: string; label: string; enabled: boolean; items: GpuiMenuEntry[] }
+  | { type: "separator" }
+  | { type: "role"; role: string };
+
+/** The context menu as displayed. */
+export type GpuiMenu = { open: false } | { open: true; items: GpuiMenuEntry[] };
+
+export type ImeStep = { mark: string } | { commit: string };
+
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
-  query(by: "testID" | "text", value: string): Promise<QueryMatch[]>;
+  /** Views whose `testID` or text contains `value`, or equals it with `exact`, in no fixed order. */
+  query(by: "testID" | "text", value: string, options?: { exact?: boolean }): Promise<QueryMatch[]>;
   nodeWithId(testID: string, requireLayout?: boolean): Promise<DriverNode>;
   /**
    * Screenshots one element and decodes it. A node can have layout before the renderer has a frame
@@ -103,11 +123,17 @@ export interface GpuiDriver {
   /** Screenshots the entire active window (including modal overlays) and decodes it. */
   captureWindow(): Promise<ElementCapture>;
   click(tag: number): Promise<void>;
+  /** Presses and releases at a window point, where the renderer's own hit testing resolves it. */
+  clickAt(point: { x: number; y: number }): Promise<void>;
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
   typeText(tag: number, text: string): Promise<void>;
+  /** What a platform input method does: show text being composed, or commit it. */
+  ime(tag: number, steps: ImeStep[]): Promise<void>;
   getText(tag: number): Promise<string>;
   replaceText(tag: number, text: string): Promise<void>;
+  /** The clipboard's text, or `null` when it holds none. */
+  clipboardText(): Promise<string | null>;
   clipboardImage(): Promise<ClipboardImageResult>;
   setClipboardImage(input: SetClipboardImageInput): Promise<void>;
   setClipboardFiles(input: SetClipboardFilesInput): Promise<void>;
@@ -117,6 +143,13 @@ export interface GpuiDriver {
   waitForComposer(): Promise<DriverNode>;
   openCommandCenter(): Promise<void>;
   closeCommandCenter(): Promise<void>;
+  menu(): Promise<GpuiMenu>;
+  /** Right-clicks `point` and returns what can be chosen from the menu that opens. */
+  openContextMenu(
+    point: { x: number; y: number },
+    modifiers?: { shift?: boolean },
+  ): Promise<GpuiMenuItem[]>;
+  chooseMenuItem(id: string): Promise<void>;
   close(): void;
 }
 
@@ -145,8 +178,12 @@ export async function connectGpuiDriver(options: {
     return (await client.tree()).children.flatMap(flatten);
   }
 
-  async function query(by: "testID" | "text", value: string): Promise<QueryMatch[]> {
-    const matches = await client.query(by, value);
+  async function query(
+    by: "testID" | "text",
+    value: string,
+    match?: { exact?: boolean },
+  ): Promise<QueryMatch[]> {
+    const matches = await client.query(by, value, match);
     return matches.filter((node) => node.visible !== false);
   }
 
@@ -165,6 +202,12 @@ export async function connectGpuiDriver(options: {
     await client.click(tag);
   }
 
+  async function clickAt({ x, y }: { x: number; y: number }): Promise<void> {
+    await request("mouseMove", { x, y });
+    await request("mouseDown", { x, y });
+    await request("mouseUp", { x, y });
+  }
+
   async function hover(tag: number): Promise<void> {
     await client.hover(tag);
   }
@@ -177,6 +220,10 @@ export async function connectGpuiDriver(options: {
     await client.typeText(tag, text);
   }
 
+  async function ime(tag: number, steps: ImeStep[]): Promise<void> {
+    await client.ime(tag, steps);
+  }
+
   async function getText(tag: number): Promise<string> {
     return (await client.getProps(tag)).text;
   }
@@ -187,6 +234,10 @@ export async function connectGpuiDriver(options: {
     await pressKey("backspace");
     if (text) await typeText(tag, text);
     await expect.poll(() => getText(tag)).toBe(text);
+  }
+
+  async function clipboardText(): Promise<string | null> {
+    return (await request<{ text: string | null }>("clipboardText")).text;
   }
 
   function clipboardImage(): Promise<ClipboardImageResult> {
@@ -300,6 +351,31 @@ export async function connectGpuiDriver(options: {
     await client.waitForIdle({ timeout: 5_000 }).catch(() => undefined);
   }
 
+  function menu(): Promise<GpuiMenu> {
+    return request<GpuiMenu>("gpuiMenuState");
+  }
+
+  async function openContextMenu(
+    point: { x: number; y: number },
+    modifiers?: { shift?: boolean },
+  ): Promise<GpuiMenuItem[]> {
+    await request("mouseDown", { ...point, button: "right", modifiers });
+    await request("mouseUp", { ...point, button: "right", modifiers });
+    let entries: GpuiMenuEntry[] = [];
+    await expect
+      .poll(async () => {
+        const state = await menu();
+        if (state.open) entries = state.items;
+        return state.open;
+      })
+      .toBe(true);
+    return entries.filter((entry): entry is GpuiMenuItem => entry.type === "item");
+  }
+
+  async function chooseMenuItem(id: string): Promise<void> {
+    await request("selectGpuiMenuItem", { id });
+  }
+
   return {
     request,
     nodes,
@@ -308,11 +384,14 @@ export async function connectGpuiDriver(options: {
     captureElement,
     captureWindow,
     click,
+    clickAt,
     hover,
     pressKey,
     typeText,
+    ime,
     getText,
     replaceText,
+    clipboardText,
     clipboardImage,
     setClipboardImage,
     setClipboardFiles,
@@ -321,6 +400,9 @@ export async function connectGpuiDriver(options: {
     waitForComposer,
     openCommandCenter,
     closeCommandCenter,
+    menu,
+    openContextMenu,
+    chooseMenuItem,
     close: () => client.disconnect(),
   };
 }

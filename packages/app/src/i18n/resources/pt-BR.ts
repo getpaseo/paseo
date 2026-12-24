@@ -317,6 +317,8 @@ export const ptBR: TranslationResources = {
       noClipboardImage: "Não há imagem na área de transferência atual. Tente colar pelo teclado.",
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} excede o limite de envio de {{size}} do relay. Use uma conexão direta ou Tailscale para enviar arquivos maiores.",
     },
     providerSwitch: {
       switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
@@ -2068,6 +2070,28 @@ export const ptBR: TranslationResources = {
     actions: {
       settings: "Configurações",
     },
+    install: {
+      npm: {
+        install: "Instale o Paseo no seu computador",
+        start: "Inicie",
+        getPairingLink: "Ative o relay para obter um link de pareamento",
+        getQrCode: "Ative o relay para obter um QR code",
+      },
+      docker: {
+        run: "Defina sua própria senha e execute",
+        connect: "Use “{{label}}” com essa senha",
+        guide: "Guia",
+      },
+      desktop: {
+        label: "Desktop",
+        install: "Instale o app no seu computador",
+        download: "Baixar",
+        openSettings: "Abra as Configurações",
+        selectHost: "Selecione seu host",
+        pairDevice: "Escolha “{{label}}”",
+      },
+    },
+    alreadyRunning: "Já está com o Paseo rodando?",
   },
   modelSelector: {
     title: "Selecionar provedor",
@@ -2216,6 +2240,9 @@ export const ptBR: TranslationResources = {
       expiresDays: "Uso único · Expira em {{count}} d",
       expired: "Convite expirado",
       createNew: "Criar novo convite",
+      joined: "{{name}} entrou",
+      devicePaired: "Dispositivo pareado",
+      noLongerActive: "O convite não está mais ativo",
       createFailed: "Não foi possível criar o convite",
       noLink: "O endereço do host mudou enquanto o convite era criado. Tente novamente.",
     },
@@ -2510,8 +2537,15 @@ export const ptBR: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Impressão da chave",
       relayLabel: "Relay",
+      addressLabel: "Endereço",
       connect: "Conectar",
       savedHostLabel: "Host salvo",
+      replaceLogin: {
+        title: "Substituir seu login?",
+        description:
+          "Este link traz um login próprio para “{{label}}”. Usá-lo substitui o login salvo neste dispositivo, e você pode perder o acesso que tem agora.",
+        replace: "Substituir login",
+      },
       keyChanged: {
         title: "A identidade do host mudou",
         description:
@@ -2525,6 +2559,9 @@ export const ptBR: TranslationResources = {
     },
     connectionMethods: {
       title: "Adicionar conexão",
+      manual: {
+        title: "Conectar manualmente",
+      },
       direct: {
         title: "Conexão direta",
         description: "Rede local ou VPN.",
@@ -2638,7 +2675,6 @@ export const ptBR: TranslationResources = {
       cameraPermissionBody:
         "Permita acesso à câmera para escanear o QR code de pareamento do daemon.",
       grantPermission: "Conceder permissão",
-      pairing: "Pareando...",
       unableToPair: "Não foi possível parear host",
       errorTitle: "Erro",
     },
@@ -3562,6 +3598,7 @@ export const ptBR: TranslationResources = {
         moveTabRight: "Mover aba para a direita",
         moveTabUp: "Mover aba para cima",
         moveTabDown: "Mover aba para baixo",
+        toggleMaximizePane: "Maximizar ou restaurar painel",
         closePane: "Fechar painel",
         newTerminal: "Novo terminal",
         searchFiles: "Pesquisar arquivos",
@@ -3973,6 +4010,12 @@ export const ptBR: TranslationResources = {
           errorMessage: "Não foi possível remover host",
           localErrorMessage: "Não foi possível remover a conexão localhost",
         },
+        leave: {
+          title: "Sair do host",
+          hint: "Revoga o acesso deste dispositivo e remove as conexões salvas do host",
+          confirmMessage:
+            "Sair de {{name}}? Isso revogará o acesso deste dispositivo e excluirá as conexões salvas.",
+        },
       },
     },
     providers: {
@@ -4011,7 +4054,16 @@ export const ptBR: TranslationResources = {
         name: "Nome",
         description: "Descrição",
         optional: "Opcional",
-        namePlaceholder: "ex.: Trabalho",
+        namePlaceholder: "ex.: {{baseLabel}} (Trabalho)",
+        defaultMode: "Padrão",
+        managedMode: "Gerenciada",
+        customMode: "Personalizada",
+        managedHint: "O Paseo gerencia esta pasta e a exclui ao remover o provedor.",
+        folderPath: "Caminho da pasta",
+        copyField: "Copiar {{label}}",
+        customHint: "As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
+        removeDirectory:
+          "Exclui o provedor, as chaves salvas e as pastas que o Paseo gerencia para ele. As outras pastas são mantidas.",
         signInTitle: "Entrar pelo terminal",
         command: "comando",
         copySignInCommand: "Copiar comando de login",
@@ -4019,20 +4071,13 @@ export const ptBR: TranslationResources = {
         duplicateHint: "Outra cópia com configurações e login próprios",
         duplicateProvider: "Duplicar um provedor",
         base: "Provedor",
-        separateFolder: "Pasta separada",
-        separateFolderHint: "Login e sessões próprios, quando o provedor oferece suporte",
         create: "Criar",
         advanced: "Avançado",
         advancedHint: "Lido do config.json",
-        on: "Ativado",
-        off: "Desativado",
         launchCommand: "Comando de inicialização",
         defaultValue: "Padrão",
         environment: "Variáveis de ambiente",
         none: "Nenhuma",
-        removeHint: "Exclui junto com a pasta e as chaves salvas",
-        removeMessage:
-          "Isso exclui o provedor, a pasta separada e as chaves salvas. Não é possível desfazer.",
         copyLabel: "Criar uma cópia",
         secretRequiredTitle: "{{field}} obrigatório",
         secretRequiredDescription: "Informe {{field}} nas configurações abaixo para concluir.",

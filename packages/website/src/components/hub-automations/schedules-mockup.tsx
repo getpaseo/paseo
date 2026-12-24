@@ -56,7 +56,7 @@ function ScheduleChrome() {
           <span className="wrap-anywhere">.paseo/triggers/daily-ci-optimizer.yml</span>
         </div>
       </div>
-      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand-green/50 bg-brand-green/20 px-2 py-0.5 text-[10.5px] font-medium text-[#6CB17B]">
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emphasis/50 bg-emphasis/20 px-2 py-0.5 text-[10.5px] font-medium text-[#6CB17B]">
         <span className="h-1.5 w-1.5 rounded-full bg-[#35C264]" />
         {t("hub.demo.schedules.active")}
       </span>
@@ -91,7 +91,7 @@ function ScheduleStepsList() {
   return (
     <div className="space-y-3">
       <MockupStep delay={STEP_DELAYS.triggered} className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-brand-green/45 bg-brand-green/15 text-[#6CB17B]">
+        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-emphasis/45 bg-emphasis/15 text-[#6CB17B]">
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -106,7 +106,7 @@ function ScheduleStepsList() {
       </MockupStep>
 
       <MockupStep delay={STEP_DELAYS.prOpened} className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-brand-green/45 bg-brand-green/15 text-[#6CB17B]">
+        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-emphasis/45 bg-emphasis/15 text-[#6CB17B]">
           <GitPullRequest className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
