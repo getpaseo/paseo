@@ -31,6 +31,8 @@ export interface DeviceKey {
 
 export interface Credentials {
   password?: string;
+  /** A password sent on the upgrade alone, with nothing in the hello. The relay has no upgrade. */
+  upgradePassword?: string;
   key?: DeviceKey;
   invite?: string;
 }
@@ -91,7 +93,7 @@ export async function connectClient(
   credentials: Credentials,
 ): Promise<Connection> {
   connectionCounter += 1;
-  const { password, key, invite } = credentials;
+  const { password, upgradePassword = password, key, invite } = credentials;
   let rejection: string | null = null;
   let closedAs: string | null = null;
   let serverInfo: Record<string, unknown> | null = null;
@@ -146,7 +148,7 @@ export async function connectClient(
   wire =
     route === "relay"
       ? await openRelayWire(daemon, listener)
-      : await openSocketWire(daemon, route, password, listener);
+      : await openSocketWire(daemon, route, upgradePassword, listener);
   wire.send({
     type: "hello",
     clientId: `cid_admission_${connectionCounter}`,

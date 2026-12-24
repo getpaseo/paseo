@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
-import { createMemoryDeviceKeyStore, DaemonRpcError, type DeviceKeyStore } from "@getpaseo/client";
+import {
+  createMemoryDeviceKeyStore,
+  DaemonRpcError,
+  generateDeviceKeypair,
+  type DeviceKeyStore,
+} from "@getpaseo/client";
 import {
   DaemonClient as SocketDaemonClient,
   type WebSocketLike,
@@ -59,6 +64,19 @@ async function rawHello(
   });
 }
 
+/** Upgrades with a wrong password, sends at most one frame, and reports how the daemon answered. */
+async function upgradeWithWrongPassword(url: string, frame: Record<string, unknown> | null) {
+  const ws = new WebSocket(url, { headers: { Authorization: "Bearer wrong-secret" } });
+  const received: string[] = [];
+  ws.on("message", (data) => received.push(data.toString()));
+  // Longer than the daemon's hello timeout, which is what closes a silent socket.
+  const closed = waitForClose(ws, 25_000);
+  if (frame) {
+    ws.once("open", () => ws.send(JSON.stringify(frame)));
+  }
+  return { ...(await closed), received };
+}
+
 async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -73,6 +91,7 @@ function clientHoldingProof(input: {
   url: string;
   clientId: string;
   deviceKeyStore: DeviceKeyStore;
+  password?: string;
 }) {
   const proof = gate();
   const client = new SocketDaemonClient({
@@ -562,6 +581,17 @@ describe("live daemon password management and session eviction", () => {
         headers: { Authorization: "Bearer old-pass-123" },
       });
       const headerClose = waitForClose(headerWs);
+      // Every client says hello on open. The daemon answers the refusal once it has read it.
+      headerWs.once("open", () =>
+        headerWs.send(
+          JSON.stringify({
+            type: "hello",
+            clientId: "cid_header_during_change",
+            clientType: "cli",
+            protocolVersion: 1,
+          }),
+        ),
+      );
       await compareStartedPromise;
 
       // Change the password while header-auth compare is still awaiting.
@@ -696,5 +726,154 @@ describe("live daemon password management and session eviction", () => {
     await phone.client.close();
     await stranger.client.close();
     await admin.close();
+  }, 20_000);
+
+  test("lets a saved sign-in finish when the password it sent changes during the handshake", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    const admin = new DaemonClient({
+      url,
+      clientId: "admin",
+      socketPath: testDaemon.ownerEndpoint,
+      reconnect: { enabled: false },
+    });
+    await admin.connect();
+    await admin.setDaemonPassword({ password: "old-password" });
+    const password = "old-password";
+    const enrolledKeys = createMemoryDeviceKeyStore();
+    const enrollment = new DaemonClient({
+      url,
+      clientId: "phone",
+      password,
+      deviceKeyStore: enrolledKeys,
+      reconnect: { enabled: false },
+    });
+    await enrollment.connect();
+    await enrollment.close();
+
+    const phone = clientHoldingProof({
+      url,
+      clientId: "phone",
+      deviceKeyStore: enrolledKeys,
+      password,
+    });
+    const stranger = clientHoldingProof({
+      url,
+      clientId: "stranger",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      password,
+    });
+    const phoneSignIn = phone.client.connect().then(
+      () => "connected",
+      (error: unknown) => error,
+    );
+    const strangerSignIn = stranger.client.connect().then(
+      () => "connected",
+      (error: unknown) => error,
+    );
+    await Promise.all([phone.proof.entered, stranger.proof.entered]);
+
+    await admin.setDaemonPassword({ password: "next-password" });
+    phone.proof.release();
+    stranger.proof.release();
+
+    expect(await phoneSignIn).toBe("connected");
+    expect(await strangerSignIn).toMatchObject({ reason: "incorrect_password" });
+
+    await phone.client.close();
+    await stranger.client.close();
+    await admin.close();
+  }, 20_000);
+
+  test("refuses a wrong password on the upgrade however the socket goes on", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("correct-secret") },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    const hello = {
+      type: "hello",
+      clientId: "cid_wrong_password",
+      clientType: "browser",
+      protocolVersion: 1,
+    };
+    const strangerDevice = {
+      device: { alg: "ed25519", publicKeyB64: generateDeviceKeypair().publicKeyB64 },
+      capabilities: { [CLIENT_CAPS.deviceAuth]: true },
+    };
+    const attempts = [
+      { sends: "nothing", frame: null },
+      { sends: "a tunnel ticket", frame: { type: "tunnel_hello", ticket: "ticket" } },
+      { sends: "a hello with an unknown device key", frame: { ...hello, ...strangerDevice } },
+      { sends: "a hello with no device key", frame: hello },
+      { sends: "an unsupported protocol version", frame: { ...hello, protocolVersion: 0 } },
+    ];
+
+    const results = await Promise.all(
+      attempts.map(async ({ sends, frame }) => ({
+        sends,
+        ...(await upgradeWithWrongPassword(wsUrl, frame)),
+      })),
+    );
+
+    expect(results).toEqual(
+      attempts.map(({ sends }) => ({
+        sends,
+        code: 4401,
+        reason: "Incorrect password",
+        received: [],
+      })),
+    );
+  }, 30_000);
+
+  test("paces wrong passwords on the upgrade, verifying each connection once", async () => {
+    const delays: number[] = [];
+    let comparisons = 0;
+    const passwordStore = new DaemonPasswordStore({
+      initialHash: hashDaemonPassword("correct-secret"),
+      limiter: new PasswordAttemptLimiter({
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+      }),
+      comparePassword: async () => {
+        comparisons += 1;
+        return false;
+      },
+    });
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: {
+        password: passwordStore.getPasswordHash(),
+        passwordStore,
+        getPasswordHash: () => passwordStore.getPasswordHash(),
+        verifyPassword: (candidate) => passwordStore.verify(candidate),
+      },
+    });
+    daemons.push(testDaemon);
+    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+
+    for (const attempt of [1, 2, 3, 4, 5]) {
+      const answer = await upgradeWithWrongPassword(wsUrl, {
+        type: "hello",
+        clientId: `cid_guess_${attempt}`,
+        clientType: "browser",
+        protocolVersion: 1,
+        auth: { kind: "password", password: "wrong-secret" },
+      });
+      expect(answer).toMatchObject({ code: 4401, reason: "Incorrect password" });
+    }
+
+    expect(comparisons).toBe(5);
+    expect(delays).toHaveLength(1);
   }, 20_000);
 });

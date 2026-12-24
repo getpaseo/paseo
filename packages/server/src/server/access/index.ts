@@ -38,6 +38,7 @@ import {
   AccessStore,
   resolveNextAccessPolicy,
   type ResolvedAccountRecord,
+  type ResolvedDeviceCredential,
   toPublicAccountEntry,
 } from "./internal/store.js";
 
@@ -81,7 +82,7 @@ export interface AccessAdmission {
 }
 
 export type AccessHttpAdmissionResult =
-  | { ok: true; accountId: "owner" }
+  | { ok: true; accountId: "owner"; authMethod: "unprotected" | "header_bearer" }
   | { ok: false; status: 401 | 429; throttled: boolean };
 
 export type AccessWsUpgradeResult =
@@ -250,8 +251,19 @@ export class AccessService {
     return this.policy;
   }
 
-  isProtected(): boolean {
-    return this.getPolicy().mode === "protected";
+  /**
+   * Whether a device on this route needs an invite or a saved sign-in. The host's own machine never
+   * does, so callers let it in as Owner before asking.
+   */
+  isInviteMandatoryOn(route: "direct" | "relay"): boolean {
+    const policy = this.getPolicy();
+    return policy.mode === "protected" || (route === "relay" && policy.relayRequiresAuth);
+  }
+
+  /** Whether the device holding this key has a saved sign-in that is still valid. Writes nothing. */
+  hasSavedSignIn(publicKeyB64: string): boolean {
+    const found = this.store.findCredentialByPublicKey(publicKeyB64);
+    return found !== null && isValidSignIn(found);
   }
 
   /** The credential kinds a client may retry with after a hello rejection. */
@@ -478,7 +490,7 @@ export class AccessService {
     const passwordStore = this.passwordStore;
     const passwordHash = passwordStore?.getPasswordHash();
     if (!passwordHash || !passwordStore) {
-      if (this.policy.mode === "protected") {
+      if (this.isInviteMandatoryOn("direct")) {
         return {
           kind: "rejected",
           closeCode: WS_CLOSE_DAEMON_AUTH_FAILED,
@@ -518,20 +530,15 @@ export class AccessService {
     localIpc: boolean;
     bearerToken: string | null;
   }): Promise<AccessHttpAdmissionResult> {
+    if (!this.isInviteMandatoryOn("direct")) {
+      return { ok: true, accountId: "owner", authMethod: "unprotected" };
+    }
     if (input.localIpc) {
-      return { ok: true, accountId: "owner" };
+      return { ok: true, accountId: "owner", authMethod: "header_bearer" };
     }
 
     const passwordStore = this.passwordStore;
-    const passwordHash = passwordStore?.getPasswordHash();
-    if (!passwordHash || !passwordStore) {
-      if (this.policy.mode === "protected") {
-        return { ok: false, status: 401, throttled: false };
-      }
-      return { ok: true, accountId: "owner" };
-    }
-
-    if (input.bearerToken === null) {
+    if (!passwordStore?.getPasswordHash() || input.bearerToken === null) {
       return { ok: false, status: 401, throttled: false };
     }
     const verification = await passwordStore.verify(input.bearerToken);
@@ -542,7 +549,7 @@ export class AccessService {
         throttled: verification.throttled,
       };
     }
-    return { ok: true, accountId: "owner" };
+    return { ok: true, accountId: "owner", authMethod: "header_bearer" };
   }
 
   async admitAgentMcpBearer(input: {
@@ -575,10 +582,7 @@ export class AccessService {
       targetAccountId: string | null;
     }) => Promise<{ allowed: true } | { allowed: false; message: string }>;
   }): Promise<AccessHelloResolution> {
-    const policy = this.getPolicy();
-    const transport = input.transport ?? "direct";
-    const authRequired =
-      policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
+    const authRequired = this.isInviteMandatoryOn(input.transport ?? "direct");
     const passwordStore = this.passwordStore;
     const passwordConfigured = Boolean(passwordStore?.getPasswordHash());
     const versionBefore = passwordStore?.getVersion() ?? 0;
@@ -592,6 +596,7 @@ export class AccessService {
     }
 
     if (input.provenDevice) {
+      // A saved sign-in is looked at before any password the device sends.
       const deviceResolution = await this.resolveProvenDeviceHello({
         hello: input.hello,
         provenDevice: input.provenDevice,
@@ -691,21 +696,7 @@ export class AccessService {
     if (!resolved) {
       return null;
     }
-    if (resolved.account.revokedAt === null && resolved.credential.revokedAt === null) {
-      if (input.passwordConfigured && input.hello.auth !== undefined) {
-        const passwordCheck = await this.verifyPasswordForAdmission(
-          input.hello.auth,
-          input.versionBefore,
-        );
-        if (!passwordCheck.ok) {
-          return {
-            kind: "rejected",
-            reason: passwordCheck.reason,
-            message: passwordCheck.message,
-            authMethod: "password",
-          };
-        }
-      }
+    if (isValidSignIn(resolved)) {
       return {
         kind: "admitted",
         admission: {
@@ -1446,6 +1437,10 @@ export class AccessService {
       throw error;
     }
   }
+}
+
+function isValidSignIn(signIn: ResolvedDeviceCredential): boolean {
+  return signIn.account.revokedAt === null && signIn.credential.revokedAt === null;
 }
 
 function callerIdentityOf(caller: AccessCallerContext): AccessCallerIdentity {

@@ -17,11 +17,15 @@ Accounts are the principals that people and software sign in as, and they all ha
 
 A pairing invitation is neither. It is an expiring, single-use exchange that creates a principal and credential with the permissions selected by its issuer. A spent invitation is refused as `invite_used` whether it was redeemed or cancelled: the store records one consumed time for both.
 
+## Admission order
+
+A device connecting from the host's own machine is the Owner. From anywhere else the daemon looks at a saved sign-in first: a valid one is its account, with that account's permissions, whatever password comes with it and whether or not the route requires an invite. The WebSocket upgrade reads a password before the daemon knows the device, so it holds a refusal until `hello` names the device key. A plugin authenticator is the exception: it still runs before the saved sign-in is looked at. HTTP has no `hello`, so a password refusal there is immediate and saved sign-ins do not apply.
+
 ## Device keys in the app
 
 The app keeps one device key per daemon, so hosts cannot correlate a device by its key and removing a host ends that host's login. These rules keep that true:
 
-- On a host with accounts, the password is an Owner sign-in and is never saved. The app sends it once with a new key and keeps only the key. A saved password would sign a revoked device back in as Owner, and would be refused after a rotation. A host without accounts has no device keys, so the app saves its password. A password saved by an older build is removed once the device's key is admitted.
+- On a host with accounts, the password is an Owner sign-in and is never saved. The app sends it once with a new key and keeps only the key. A saved password would sign a revoked device back in as Owner. A host without accounts has no device keys, so the app saves its password. A password saved by an older build is removed once the device's key is admitted.
 - Every invitation and password sign-in enrolls a new key, saved only once the daemon admits it. Reusing the saved key would fail with `device_key_conflict` when the invitation names a different account or the key was revoked.
 - A pairing attempt can be cancelled until the daemon admits it. After that the key is saved and the invitation is spent, so the host is kept. A cancel that lands between the daemon redeeming an invitation and the app reading its answer saves nothing and leaves the invitation spent.
 - Removing a host deletes its key. Removing it while connected revokes the credential first; offline, the daemon keeps listing the device.

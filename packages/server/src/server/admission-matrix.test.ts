@@ -21,8 +21,7 @@ import {
  * These tables pin current behavior, including behavior the access-decouple tasks call wrong. A row
  * marked `T2` to `T5b` is one that task changes on purpose; change the expectation in that task's PR.
  *
- * `T5` makes the daemon ignore device keys while access control is off: the connection is then judged
- * as if it carried none.
+ * A device with a saved sign-in is that account whatever password it sends, on every row below.
  */
 
 const OWNER = "owner";
@@ -36,7 +35,7 @@ const DEVICE_REVOKED =
   "refused credential_revoked [device_auth, invite], closed 4401 Device access revoked";
 const DEVICE_REVOKED_ON_PASSWORD_HOST =
   "refused credential_revoked [password, device_auth, invite], closed 4401 Device access revoked";
-// Off the relay a password also travels on the upgrade, which is refused before the hello is read.
+// Off the relay a password also travels on the upgrade, whose refusal has no hello.rejected.
 const INCORRECT_PASSWORD_ON_UPGRADE = "closed 4401 Incorrect password";
 const INCORRECT_PASSWORD_ON_HELLO =
   "refused incorrect_password [password], closed 4401 Incorrect password";
@@ -65,6 +64,19 @@ const CLIENTS = {
   "Key only: unknown device": () => ({ key: createDeviceKey() }),
   "Key only: revoked device": (seed, route) => ({ key: seed.devices.revoked[route] }),
   "Right password, Teammate key": (seed) => ({ password: PASSWORD, key: seed.devices.teammate }),
+  "Wrong password, Teammate key": (seed) => ({
+    password: "wrong-password",
+    key: seed.devices.teammate,
+  }),
+  // The password only on the upgrade, as behind a proxy that adds the Authorization header.
+  "Right password on the upgrade only, Teammate key": (seed) => ({
+    upgradePassword: PASSWORD,
+    key: seed.devices.teammate,
+  }),
+  "Wrong password, revoked key": (seed, route) => ({
+    password: "wrong-password",
+    key: seed.devices.revoked[route],
+  }),
   "Right password, revoked key": (seed, route) => ({
     password: PASSWORD,
     key: seed.devices.revokedForPasswordSignIn[route],
@@ -88,23 +100,17 @@ const PASSWORD_HOST: Profile = {
   // without a credential it retries with the key alone, and this host refuses an unknown key.
   "Nightly first sign-in: right password, new key": OWNER_DEVICE,
   "Nightly before #14501: saved password, its key": OWNER_DEVICE,
-  // T3: a valid key is refused because of the stale password beside it.
-  "Nightly before #14501: stale password, its key": [
-    INCORRECT_PASSWORD_ON_UPGRADE,
-    INCORRECT_PASSWORD_ON_HELLO,
-  ],
-  // T5: with stored access off (after T2), this key is ignored and the password is asked for.
+  "Nightly before #14501: stale password, its key": OWNER_DEVICE,
   "Key only: Owner device": OWNER_DEVICE,
-  // T5: same.
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": PASSWORD_REQUIRED,
-  // T5: with stored access off (after T2), the key is ignored, so this asks for the password.
   "Key only: revoked device": DEVICE_REVOKED_ON_PASSWORD_HOST,
-  // T5: with stored access off (after T2), the key is ignored and the password alone makes an Owner.
   "Right password, Teammate key": TEAMMATE_DEVICE,
+  "Wrong password, Teammate key": TEAMMATE_DEVICE,
+  "Right password on the upgrade only, Teammate key": TEAMMATE_DEVICE,
+  "Wrong password, revoked key": [INCORRECT_PASSWORD_ON_UPGRADE, INCORRECT_PASSWORD_ON_HELLO],
   // T3: the password restores a revoked Teammate device, as the Owner.
   "Right password, revoked key": OWNER_DEVICE,
-  // T5: with stored access off (after T2), an invitation is no longer redeemed.
   "Invitation: new device": INVITEE_DEVICE,
 };
 
@@ -115,19 +121,17 @@ const OPEN_HOST: Profile = {
   // No credential: a Nightly since #14501 reads this as an open host and reconnects without the
   // password, which is the "unknown device" row.
   "Nightly first sign-in: right password, new key": OWNER,
-  // T5: the host is open with access off, so every key below is ignored and connects as the Owner.
   "Nightly before #14501: saved password, its key": OWNER_DEVICE,
   "Nightly before #14501: stale password, its key": OWNER_DEVICE,
   "Key only: Owner device": OWNER_DEVICE,
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": OWNER,
-  // T5: a revoked key is ignored too, instead of refused.
   "Key only: revoked device": DEVICE_REVOKED,
-  // T5: the Teammate key is ignored.
   "Right password, Teammate key": TEAMMATE_DEVICE,
-  // T5: ignored, not refused.
+  "Wrong password, Teammate key": TEAMMATE_DEVICE,
+  "Right password on the upgrade only, Teammate key": TEAMMATE_DEVICE,
+  "Wrong password, revoked key": DEVICE_REVOKED,
   "Right password, revoked key": DEVICE_REVOKED,
-  // T5: an invitation is no longer redeemed with access off.
   "Invitation: new device": INVITEE_DEVICE,
 };
 
@@ -143,24 +147,30 @@ const RELAY_ONLY_HOST: Profile = {
   "Key only: unknown device": [OWNER, AUTH_REQUIRED],
   "Key only: revoked device": DEVICE_REVOKED,
   "Right password, Teammate key": TEAMMATE_DEVICE,
+  "Wrong password, Teammate key": TEAMMATE_DEVICE,
+  "Right password on the upgrade only, Teammate key": TEAMMATE_DEVICE,
+  "Wrong password, revoked key": DEVICE_REVOKED,
   "Right password, revoked key": DEVICE_REVOKED,
   "Invitation: new device": INVITEE_DEVICE,
 };
 
-// A client that still holds a password, on a host that has none, is refused off the relay even with a
-// valid key, because of the password on the upgrade.
+// A client that still holds a password, on a host that has none, is refused off the relay because of
+// the password on the upgrade, unless it has a saved sign-in.
 const PROTECTED_HOST: Profile = {
   "Stable: no password": AUTH_REQUIRED,
   "Stable: right password": [UNWANTED_BEARER_ON_UPGRADE, AUTH_REQUIRED],
   "Stable: wrong password": [UNWANTED_BEARER_ON_UPGRADE, AUTH_REQUIRED],
   "Nightly first sign-in: right password, new key": [UNWANTED_BEARER_ON_UPGRADE, AUTH_REQUIRED],
-  "Nightly before #14501: saved password, its key": [UNWANTED_BEARER_ON_UPGRADE, OWNER_DEVICE],
-  "Nightly before #14501: stale password, its key": [UNWANTED_BEARER_ON_UPGRADE, OWNER_DEVICE],
+  "Nightly before #14501: saved password, its key": OWNER_DEVICE,
+  "Nightly before #14501: stale password, its key": OWNER_DEVICE,
   "Key only: Owner device": OWNER_DEVICE,
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": AUTH_REQUIRED,
   "Key only: revoked device": DEVICE_REVOKED,
-  "Right password, Teammate key": [UNWANTED_BEARER_ON_UPGRADE, TEAMMATE_DEVICE],
+  "Right password, Teammate key": TEAMMATE_DEVICE,
+  "Wrong password, Teammate key": TEAMMATE_DEVICE,
+  "Right password on the upgrade only, Teammate key": TEAMMATE_DEVICE,
+  "Wrong password, revoked key": [UNWANTED_BEARER_ON_UPGRADE, DEVICE_REVOKED],
   "Right password, revoked key": [UNWANTED_BEARER_ON_UPGRADE, DEVICE_REVOKED],
   "Invitation: new device": INVITEE_DEVICE,
 };

@@ -880,9 +880,8 @@ export class AccessStore {
     return inserted;
   }
 
-  resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
-    const nowIso = this.now().toISOString();
-    return this.database.write((sql) => {
+  findCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
+    return this.database.read((sql) => {
       const credRow = sql.get<CredentialRow>(
         "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
           "FROM device_credentials WHERE public_key_b64 = ?",
@@ -891,15 +890,28 @@ export class AccessStore {
       if (!credRow) return null;
       const accountRow = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, credRow.account_id);
       if (!accountRow) return null;
-      if (credRow.revoked_at === null && accountRow.revoked_at === null) {
-        sql.run("UPDATE device_credentials SET last_used_at = ? WHERE id = ?", nowIso, credRow.id);
-        credRow.last_used_at = nowIso;
-      }
       return {
         credential: toCredentialSummary(credRow),
         account: toResolvedAccount(accountRow),
       };
     });
+  }
+
+  /** `findCredentialByPublicKey` for a device that is signing in: a valid one is marked used. */
+  resolveCredentialByPublicKey(publicKeyB64: string): ResolvedDeviceCredential | null {
+    const found = this.findCredentialByPublicKey(publicKeyB64);
+    if (!found || found.credential.revokedAt !== null || found.account.revokedAt !== null) {
+      return found;
+    }
+    const nowIso = this.now().toISOString();
+    this.database.write((sql) =>
+      sql.run(
+        "UPDATE device_credentials SET last_used_at = ? WHERE id = ?",
+        nowIso,
+        found.credential.id,
+      ),
+    );
+    return { ...found, credential: { ...found.credential, lastUsedAt: nowIso } };
   }
 
   enrollPasswordDevice(input: {

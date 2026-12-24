@@ -878,7 +878,7 @@ describe("AccessService", () => {
       name: "AccessError",
       code: "permission_denied",
     });
-    expect(open.service.isProtected()).toBe(false);
+    expect(open.service.isInviteMandatoryOn("direct")).toBe(false);
 
     // A proven device is enrolled atomically, so the caller can reconnect.
     const device = {
@@ -888,18 +888,18 @@ describe("AccessService", () => {
       clientType: "browser",
     };
     open.service.setPolicy({ ...remoteOwner, provenDevice: device }, { mode: "protected" });
-    expect(open.service.isProtected()).toBe(true);
+    expect(open.service.isInviteMandatoryOn("direct")).toBe(true);
 
     const local = await createHarness();
     local.service.setPolicy(
       { ...remoteOwner, transport: "local_ipc" as const },
       { mode: "protected" },
     );
-    expect(local.service.isProtected()).toBe(true);
+    expect(local.service.isInviteMandatoryOn("direct")).toBe(true);
 
     const withPassword = await createHarness({ password: "secret-pass" });
     withPassword.service.setPolicy(remoteOwner, { mode: "protected" });
-    expect(withPassword.service.isProtected()).toBe(true);
+    expect(withPassword.service.isInviteMandatoryOn("direct")).toBe(true);
   });
 
   test("a passwordless remote caller that requires invites over the relay keeps a way back in", async () => {
@@ -1562,7 +1562,7 @@ describe("AccessService", () => {
     service.subscribe((event) => seen.push(event.kind));
 
     expect(() => service.setPolicy(LOCAL_OWNER, { mode: "protected" })).not.toThrow();
-    expect(service.isProtected()).toBe(true);
+    expect(service.isInviteMandatoryOn("direct")).toBe(true);
     expect(seen).toContain("policy_changed");
 
     const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);

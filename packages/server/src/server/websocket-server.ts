@@ -328,11 +328,20 @@ interface SocketDetachDetails {
   error?: Error;
 }
 
+/** The close the upgrade's password check calls for. */
+interface UpgradeRefusal {
+  closeCode: number;
+  reason: string;
+  throttled: boolean;
+}
+
 interface PendingConnection {
   connectionLogger: pino.Logger;
   helloTimeout: ReturnType<typeof setTimeout> | null;
   identity: WebSocketConnectionIdentity;
   admission: SessionAdmission | null;
+  /** Held until `hello` shows whether the device has a saved sign-in, which is checked first. */
+  upgradeRefusal?: UpgradeRefusal;
   authenticating: boolean;
   challengeState?: PendingChallengeState;
 }
@@ -1461,7 +1470,8 @@ export class VoiceAssistantWebSocketServer {
       handleProtocols: (protocols) =>
         selectWebSocketProtocol(
           protocols,
-          Boolean(this.passwordStore.getPasswordHash() || this.accessService?.isProtected()),
+          this.accessService?.isInviteMandatoryOn("direct") ??
+            Boolean(this.passwordStore.getPasswordHash()),
         ),
       verifyClient: ({ req }, callback) => {
         this.verifyWsUpgrade(
@@ -1603,25 +1613,18 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocket,
     request: IncomingMessage,
     token: string | null,
-  ): Promise<SessionAdmission | null | "rejected"> {
+  ): Promise<SessionAdmission | UpgradeRefusal | null | "rejected"> {
     if (this.accessService) {
       const upgrade = await this.accessService.admitWsUpgrade({
         localIpc: isOwnerSocket(request.socket),
         bearerToken: token,
       });
       if (upgrade.kind === "rejected") {
-        const requestMetadata = extractSocketRequestMetadata(request);
-        this.logger.warn(
-          { ...requestMetadata, hasToken: token !== null },
-          upgrade.throttled
-            ? "Throttled WebSocket connection due to password verification load"
-            : "Rejected WebSocket upgrade with invalid credentials",
-        );
-        ws.close(
-          upgrade.throttled ? WS_CLOSE_TRY_AGAIN_LATER : WS_CLOSE_DAEMON_AUTH_FAILED,
-          upgrade.reason,
-        );
-        return "rejected";
+        return {
+          closeCode: upgrade.throttled ? WS_CLOSE_TRY_AGAIN_LATER : WS_CLOSE_DAEMON_AUTH_FAILED,
+          reason: upgrade.reason,
+          throttled: upgrade.throttled,
+        };
       }
       return upgrade.kind === "admitted" ? upgrade.admission : null;
     }
@@ -2246,7 +2249,7 @@ export class VoiceAssistantWebSocketServer {
     request?: unknown,
     metadata?: ExternalSocketMetadata,
     allowDuringStartup = false,
-    admission: SessionAdmission | null = null,
+    upgrade: SessionAdmission | UpgradeRefusal | null = null,
     initialHello?: WSHelloMessage,
   ): Promise<void> {
     if (
@@ -2272,14 +2275,24 @@ export class VoiceAssistantWebSocketServer {
       connectionLogger,
       helloTimeout: null,
       identity,
-      admission,
+      admission: null,
       authenticating: false,
     };
+    if (upgrade && "closeCode" in upgrade) {
+      pending.upgradeRefusal = upgrade;
+    } else {
+      pending.admission = upgrade;
+    }
     const timeout = setTimeout(() => {
       if (this.pendingConnections.get(ws) !== pending) {
         return;
       }
       pending.helloTimeout = null;
+      // A socket the upgrade refused closes as refused unless a saved sign-in is being proven.
+      if (pending.upgradeRefusal && !pending.challengeState) {
+        this.refuseUpgrade(ws, pending, pending.upgradeRefusal);
+        return;
+      }
       this.pendingConnections.delete(ws);
       pending.connectionLogger.warn(
         { ...toConnectionLogFields(identity), timeoutMs: HELLO_TIMEOUT_MS },
@@ -2731,6 +2744,12 @@ export class VoiceAssistantWebSocketServer {
   }): Promise<void> {
     const { ws, message, pending } = params;
 
+    const signsInWithSavedSignIn = this.signsInWithSavedSignIn(message, pending);
+    if (pending.upgradeRefusal && !signsInWithSavedSignIn) {
+      this.refuseUpgrade(ws, pending, pending.upgradeRefusal);
+      return;
+    }
+
     if (message.protocolVersion < 1) {
       this.clearPendingConnection(ws);
       pending.connectionLogger.warn(
@@ -2750,6 +2769,12 @@ export class VoiceAssistantWebSocketServer {
     }
 
     pending.authenticating = true;
+    if (signsInWithSavedSignIn) {
+      // Straight to the challenge: nothing that judges a password or a plugin credential runs first.
+      pending.admission = null;
+      await this.issuePendingDeviceChallenge(ws, message, pending, this.passwordStore.getVersion());
+      return;
+    }
     if (
       pending.admission &&
       this.accessService?.helloSupersedesUpgrade(pending.admission, message)
@@ -2765,6 +2790,41 @@ export class VoiceAssistantWebSocketServer {
 
     const finalizing = this.finalizeHello({ ws, message, pending });
     if (finalizing) await finalizing;
+  }
+
+  /**
+   * Whether this `hello` signs in with a saved sign-in although the upgrade judged a password. The
+   * saved sign-in wins whatever the password was. An invitation is redeemed instead.
+   */
+  private signsInWithSavedSignIn(hello: WSHelloMessage, pending: PendingConnection): boolean {
+    const upgradeJudgedPassword =
+      pending.upgradeRefusal !== undefined || pending.admission?.authMethod === "header_bearer";
+    return (
+      upgradeJudgedPassword &&
+      hello.invite === undefined &&
+      hello.device !== undefined &&
+      hello.capabilities?.[CLIENT_CAPS.deviceAuth] === true &&
+      this.accessService?.hasSavedSignIn(hello.device.publicKeyB64) === true
+    );
+  }
+
+  private refuseUpgrade(
+    ws: WebSocketLike,
+    pending: PendingConnection,
+    refusal: UpgradeRefusal,
+  ): void {
+    this.clearPendingConnection(ws);
+    pending.connectionLogger.warn(
+      { hasToken: true },
+      refusal.throttled
+        ? "Throttled WebSocket connection due to password verification load"
+        : "Rejected WebSocket upgrade with invalid credentials",
+    );
+    try {
+      ws.close(refusal.closeCode, refusal.reason);
+    } catch {
+      // The transport may already be closed.
+    }
   }
 
   private hasAcceptableClientId(
@@ -3468,7 +3528,9 @@ export class VoiceAssistantWebSocketServer {
       await this.handleHelloResolutionRejection(ws, challengeState.hello, resolution);
       return;
     }
+    // A saved sign-in does not rest on the password, so a change during the handshake is not a reason.
     if (
+      resolution.admission.authMethod !== "device_key" &&
       this.passwordStore.getVersion() !== challengeState.passwordVersionBefore &&
       this.passwordStore.getPasswordHash() &&
       challengeState.hello.auth !== undefined
@@ -4187,7 +4249,7 @@ export class VoiceAssistantWebSocketServer {
       }
       if (event.kind === "policy_changed") {
         this.latestPolicyEviction = this.evictInBackground(
-          this.evictSessionsForPolicy(event.policy, event.originSessionId),
+          this.evictSessionsForPolicy(accessService, event.originSessionId),
         );
       }
     });
@@ -4203,48 +4265,33 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private async evictSessionsForPolicy(
-    policy: { mode: "open" | "protected"; relayRequiresAuth: boolean },
+    accessService: AccessService,
     exceptSessionId?: string,
   ): Promise<number> {
+    const everywhere = accessService.isInviteMandatoryOn("direct");
+    if (!accessService.isInviteMandatoryOn("relay")) {
+      this.broadcastServerInfoUpdate();
+      this.connectedClientsNotifier.notify();
+      return 0;
+    }
     // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
-    if (policy.mode === "protected") {
-      this.networkTunnel.revokeUnprotected({ relayOnly: false, exceptSessionId });
-    } else if (policy.relayRequiresAuth) {
-      this.networkTunnel.revokeUnprotected({ relayOnly: true, exceptSessionId });
-    }
-    if (policy.mode === "protected") {
-      return this.evictSessionsMatching({
-        shouldEvict: (connection) =>
-          !this.shouldPreserveSessionOnPasswordChange(connection, exceptSessionId) &&
-          connection.authMethod === "unprotected",
-        shouldEvictPending: (ws, pending) =>
-          !this.isProtectedPendingExempt(ws, pending) &&
-          pending.admission?.authMethod === "unprotected",
-        closeReason: "Authentication required",
-        logReason: "Session evicted after daemon protection enabled",
-        auditReason: "policy_changed",
-        broadcastServerInfo: true,
-      });
-    }
-    if (policy.relayRequiresAuth) {
-      return this.evictSessionsMatching({
-        shouldEvict: (connection) =>
-          !this.shouldPreserveSessionOnPasswordChange(connection, exceptSessionId) &&
-          connection.authMethod === "unprotected" &&
-          this.connectionUsesRelayTransport(connection),
-        shouldEvictPending: (ws, pending) =>
-          !this.isProtectedPendingExempt(ws, pending) &&
-          pending.identity.transport === "relay" &&
-          pending.admission?.authMethod === "unprotected",
-        closeReason: "Authentication required",
-        logReason: "Relay session evicted after relay authentication required",
-        auditReason: "policy_changed",
-        broadcastServerInfo: true,
-      });
-    }
-    this.broadcastServerInfoUpdate();
-    this.connectedClientsNotifier.notify();
-    return 0;
+    this.networkTunnel.revokeUnprotected({ relayOnly: !everywhere, exceptSessionId });
+    return this.evictSessionsMatching({
+      shouldEvict: (connection) =>
+        !this.shouldPreserveSessionOnPasswordChange(connection, exceptSessionId) &&
+        connection.authMethod === "unprotected" &&
+        (everywhere || this.connectionUsesRelayTransport(connection)),
+      shouldEvictPending: (ws, pending) =>
+        !this.isProtectedPendingExempt(ws, pending) &&
+        pending.admission?.authMethod === "unprotected" &&
+        (everywhere || pending.identity.transport === "relay"),
+      closeReason: "Authentication required",
+      logReason: everywhere
+        ? "Session evicted after daemon protection enabled"
+        : "Relay session evicted after relay authentication required",
+      auditReason: "policy_changed",
+      broadcastServerInfo: true,
+    });
   }
 
   private accessCallerOf(connection: SessionConnection): AccessCallerIdentity {
@@ -4916,6 +4963,12 @@ export class VoiceAssistantWebSocketServer {
     pendingConnection: PendingConnection;
   }): void {
     const { ws, message, pendingConnection } = params;
+    const refusal = pendingConnection.upgradeRefusal;
+    // A refused socket gets to say `hello`, and then only to prove a saved sign-in.
+    if (refusal && !pendingConnection.challengeState && message.type !== "hello") {
+      this.refuseUpgrade(ws, pendingConnection, refusal);
+      return;
+    }
     if (
       message.type === "hello" &&
       !pendingConnection.authenticating &&
@@ -5001,7 +5054,7 @@ export class VoiceAssistantWebSocketServer {
     if (
       viaRelay &&
       redeemed.admission?.unprotected === true &&
-      this.accessService?.getPolicy().relayRequiresAuth === true
+      this.accessService?.isInviteMandatoryOn("relay") === true
     ) {
       pending.connectionLogger.warn(
         { principalId: redeemed.principalId },

@@ -272,10 +272,6 @@ async function resolveAccessHttpIdentity(
       };
     }
   }
-  const isProtected = accessService.isProtected() || Boolean(resolveDaemonPasswordHash(auth));
-  if (!isProtected) {
-    return { accountId: "owner", authMethod: "unprotected" };
-  }
   const token = extractHttpBearerToken(req.header("authorization"));
   const admission = await accessService.admitHttpRequest({ localIpc, bearerToken: token });
   if (!admission.ok) {
@@ -285,7 +281,7 @@ async function resolveAccessHttpIdentity(
     });
     return null;
   }
-  return { accountId: admission.accountId, authMethod: "header_bearer" };
+  return { accountId: admission.accountId, authMethod: admission.authMethod };
 }
 
 const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);
