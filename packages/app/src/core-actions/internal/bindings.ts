@@ -617,6 +617,7 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     id: "agent-interrupt",
     actionId: "paseo/agent.interrupt",
     combo: "Escape",
+    repeat: false,
     when: { commandCenter: false, focusScope: ["message-input", "other"] },
     preventDefault: false,
     stopPropagation: false,
