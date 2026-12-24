@@ -22,7 +22,8 @@ export function isWindowsCommandScript(
 export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string | undefined {
   if (name.includes("/") || name.includes("\\") || extname(name)) return undefined;
   const extensions = (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
-  for (const directory of (readEnv(env, "PATH") ?? "").split(";").filter(Boolean)) {
+  const directories = (readEnv(env, "PATH") ?? "").split(";").map(stripWindowsPathQuotes);
+  for (const directory of directories.filter(Boolean)) {
     for (const extension of extensions) {
       const candidate = join(directory, name + extension);
       if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
@@ -43,6 +44,12 @@ function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
     .filter((candidate) => candidate.toLowerCase() === name.toLowerCase())
     .sort();
   return key === undefined ? undefined : env[key] || undefined;
+}
+
+// Node's spawn and cmd.exe both drop a leading or trailing quote on its own (measured on Node
+// v24.21.0, Windows 11). They disagree on a quote that spans `;`, so entries split on `;` first.
+export function stripWindowsPathQuotes(entry: string): string {
+  return entry.replace(/^"|"$/gu, "");
 }
 
 // The cmd.exe metacharacters, as cross-spawn's `lib/util/escape.js` lists them.

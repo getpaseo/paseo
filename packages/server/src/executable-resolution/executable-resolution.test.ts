@@ -259,6 +259,17 @@ describe("findExecutable", () => {
       expectWindowsPathsEqual(await findExecutable("foo"), cmd);
     });
 
+    test.each([
+      { layout: "leading", before: '"', after: "" },
+      { layout: "trailing", before: "", after: '"' },
+    ])("finds a command in a PATH entry with an unmatched $layout quote", async (entry) => {
+      const dir = makeTempDir();
+      const cmd = writeExecutable(path.join(dir, "paseo-quoted.cmd"), "@exit /b 0\r\n");
+
+      const env = { PATH: `${entry.before}${dir}${entry.after}`, PATHEXT: ".CMD" };
+      expectWindowsPathsEqual(await findExecutable("paseo-quoted", { env }), cmd);
+    });
+
     test("finds a .cmd for an extensionless absolute path", async () => {
       const dir = makeTempDir();
       const command = path.join(dir, "codex");

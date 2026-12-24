@@ -109,4 +109,18 @@ describe("findWindowsCommand", () => {
       expect(findWindowsCommand("provider", env)).toBe(firstWins ? firstScript : secondScript);
     },
   );
+
+  test.each([
+    { layout: "matched quotes", before: '"', after: '"' },
+    { layout: "an unmatched leading quote", before: '"', after: "" },
+    { layout: "an unmatched trailing quote", before: "", after: '"' },
+  ])("finds a script in a PATH directory with $layout", async ({ before, after }) => {
+    const tools = await mkdtemp(path.join(os.tmpdir(), "windows command tools "));
+    roots.push(tools);
+    const scriptPath = path.join(tools, "provider.CMD");
+    await writeFile(scriptPath, "");
+
+    const env = { Path: `${before}${tools}${after}`, PathExt: ".CMD" };
+    expect(findWindowsCommand("provider", env)).toBe(scriptPath);
+  });
 });
