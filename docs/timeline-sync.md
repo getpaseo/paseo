@@ -378,6 +378,13 @@ its completion advances `seqEnd`, followed by a merged assistant message. The ap
 remaining page through the existing stream reducer. It must not append full projected text to a
 live prefix.
 
+Match live text rows by position. A row spans `anchorSeq..seq`, and a projected reply or thought
+replaces every row of its kind whose span overlaps its source ranges, including one that arrived
+live wholly after the cached cursor. A second copy shares the reply's ID, and turn completion
+keeps the older copy. Page rows then go ahead of live rows with a later position. If a live row
+already reached past the page end, the replacement is shorter than what was shown, so the app
+fetches `after` the page end.
+
 Every path that sends a message to an agent — composer send, dictation accept-and-send, queued
 send-now, and the host runtime's automatic queue drain — goes through
 `dispatchComposerAgentMessage` with a submission writer. There is no second transport for the same

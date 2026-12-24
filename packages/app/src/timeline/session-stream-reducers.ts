@@ -882,12 +882,41 @@ function replaceLiveAssistantWithProjectedText(params: {
   return next;
 }
 
+// A row spans `anchorSeq..seq`. Live chunks can take it past the end of the page that owns its
+// start, so any overlap counts.
 function coversItem(unit: TimelineUnit, epoch: string, item: StreamItem): boolean {
   const cursor = item.timelineCursor;
   return (
     cursor?.epoch === epoch &&
-    unit.sourceSeqRanges.some((range) => range.startSeq <= cursor.seq && cursor.seq <= range.endSeq)
+    unit.sourceSeqRanges.some(
+      (range) => range.startSeq <= cursor.seq && cursor.anchorSeq <= range.endSeq,
+    )
   );
+}
+
+// A covered row past the loaded end arrived live, ahead of the page that owns it.
+function coversLiveItem(
+  unit: TimelineUnit,
+  epoch: string,
+  currentEndSeq: number,
+  item: StreamItem,
+): boolean {
+  return coversItem(unit, epoch, item) && (item.timelineCursor?.seq ?? 0) > currentEndSeq;
+}
+
+// The projected row takes the target's place and consumes every other row it covers.
+function replaceProjectedRows(input: {
+  items: StreamItem[];
+  target: StreamItem;
+  replacement: StreamItem;
+  covered: (item: StreamItem) => boolean;
+}): StreamItem[] {
+  const { items, target, replacement, covered } = input;
+  if (!items.some((item) => item === target || covered(item))) return items;
+  return items.flatMap((item) => {
+    if (item === target) return [replacement];
+    return covered(item) ? [] : [item];
+  });
 }
 
 function reconcileOverlappingProjectedAssistant(params: {
@@ -915,67 +944,45 @@ function reconcileOverlappingProjectedAssistant(params: {
     projectedMessageId !== undefined &&
     unit.seqEnd > currentEndSeq &&
     unit.sourceSeqRanges.some((range) => range.endSeq <= currentEndSeq);
-  if (!crossesCursor && !bridgesSteer) return unchanged;
+  const sameReply = (item: StreamItem): item is AssistantMessageItem =>
+    item.kind === "assistant_message" &&
+    (!projectedMessageId || !item.messageId || item.messageId === projectedMessageId);
+  const covered = (item: StreamItem) => sameReply(item) && coversItem(unit, epoch, item);
+  const coversLiveRow = [...params.tail, ...params.head].some(
+    (item) => sameReply(item) && coversLiveItem(unit, epoch, currentEndSeq, item),
+  );
+  if (!crossesCursor && !bridgesSteer && !coversLiveRow) return unchanged;
 
   const matches = (item: StreamItem) => {
-    if (item.kind !== "assistant_message") return false;
-    if (bridgesSteer) return item.messageId === projectedMessageId && coversItem(unit, epoch, item);
+    if (covered(item)) return true;
+    if (!crossesCursor || bridgesSteer || item.kind !== "assistant_message") return false;
     if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
     return projectedText.startsWith(item.text);
   };
   const findMatch = (items: StreamItem[]) => {
-    const index = items.findLastIndex(matches);
-    const current = items[index];
-    return current?.kind === "assistant_message" ? { current, index } : null;
+    const current = items.findLast(matches);
+    return current?.kind === "assistant_message" ? current : undefined;
   };
 
   const headMatch = findMatch(params.head);
   const tailMatch = findMatch(params.tail);
   // Keep a cached reply before the steer even if a live suffix also exists.
-  const match = bridgesSteer ? (tailMatch ?? headMatch) : (headMatch ?? tailMatch);
-  if (!match) return unchanged;
+  const target = bridgesSteer ? (tailMatch ?? headMatch) : (headMatch ?? tailMatch);
+  if (!target) return unchanged;
 
-  const messageId = projectedMessageId ?? match.current.messageId;
+  const messageId = projectedMessageId ?? target.messageId;
   const replacement: AssistantMessageItem = {
-    ...match.current,
+    ...target,
     ...(messageId !== undefined ? { messageId } : {}),
     text: projectedText,
     timestamp: unit.timestamp,
     timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
   };
-  const replaceMatch = (items: StreamItem[], index: number) => {
-    const next = [...items];
-    next[index] = replacement;
-    return next;
-  };
-
-  const removeMatch = (items: StreamItem[], index: number) => [
-    ...items.slice(0, index),
-    ...items.slice(index + 1),
-  ];
-  if (bridgesSteer && tailMatch) {
-    return {
-      tail: replaceMatch(params.tail, tailMatch.index),
-      head: headMatch ? removeMatch(params.head, headMatch.index) : params.head,
-      reconciled: true,
-    };
-  }
-  if (headMatch) {
-    return {
-      // Live chunks can arrive before catch-up while their cached prefix is still painted.
-      // The projected reply owns both copies; keeping the prefix would duplicate it and
-      // cause completion to discard the updated head as an already-committed item.
-      tail:
-        tailMatch && coversItem(unit, epoch, tailMatch.current)
-          ? removeMatch(params.tail, tailMatch.index)
-          : params.tail,
-      head: replaceMatch(params.head, headMatch.index),
-      reconciled: true,
-    };
-  }
+  // Live chunks can arrive before catch-up while their cached prefix is still painted. Keeping
+  // any covered copy would duplicate the reply and make completion discard the updated head.
   return {
-    tail: replaceMatch(params.tail, match.index),
-    head: params.head,
+    tail: replaceProjectedRows({ items: params.tail, target, replacement, covered }),
+    head: replaceProjectedRows({ items: params.head, target, replacement, covered }),
     reconciled: true,
   };
 }
@@ -987,16 +994,16 @@ function reconcileOverlappingProjectedReasoning(params: {
   epoch: string;
   currentEndSeq: number;
 }): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit } = params;
-  if (
-    unit.event.type !== "timeline" ||
-    unit.event.item.type !== "reasoning" ||
-    !unit.sourceSeqRanges.some(
-      (range) => range.startSeq <= params.currentEndSeq && range.endSeq >= params.currentEndSeq,
-    )
-  ) {
-    return { tail: params.tail, head: params.head, reconciled: false };
-  }
+  const { unit, epoch, currentEndSeq } = params;
+  const unchanged = { tail: params.tail, head: params.head, reconciled: false };
+  if (unit.event.type !== "timeline" || unit.event.item.type !== "reasoning") return unchanged;
+  const crossesCursor = unit.sourceSeqRanges.some(
+    (range) => range.startSeq <= currentEndSeq && range.endSeq >= currentEndSeq,
+  );
+  const coversLiveRow = [...params.tail, ...params.head].some(
+    (item) => item.kind === "thought" && coversLiveItem(unit, epoch, currentEndSeq, item),
+  );
+  if (!crossesCursor && !coversLiveRow) return unchanged;
 
   const { chunk: projectedText } = normalizeChunk(unit.event.item.text);
   // An optimistic prompt can split one daemon thought across the tail and head.
@@ -1009,23 +1016,20 @@ function reconcileOverlappingProjectedReasoning(params: {
     return projectedText.startsWith(item.text);
   };
   const target = first ?? params.head.findLast(legacy) ?? params.tail.findLast(legacy);
-  if (!target || target.kind !== "thought")
-    return { tail: params.tail, head: params.head, reconciled: false };
-  const replaceIn = (items: StreamItem[]) => {
-    if (!items.some((item) => item === target || covered(item))) return items;
-    return items.flatMap((item): StreamItem[] => {
-      if (item !== target) return covered(item) ? [] : [item];
-      return [
-        {
-          ...target,
-          text: projectedText,
-          timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
-          timestamp: unit.timestamp,
-          status: items === params.tail ? "ready" : target.status,
-        },
-      ];
+  if (!target || target.kind !== "thought") return unchanged;
+  const replaceIn = (items: StreamItem[]) =>
+    replaceProjectedRows({
+      items,
+      target,
+      covered,
+      replacement: {
+        ...target,
+        text: projectedText,
+        timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
+        timestamp: unit.timestamp,
+        status: items === params.tail ? "ready" : target.status,
+      },
     });
-  };
   return { tail: replaceIn(params.tail), head: replaceIn(params.head), reconciled: true };
 }
 
@@ -1143,6 +1147,45 @@ function applyCanonicalForwardUnit(params: {
   };
 }
 
+/**
+ * Live rows can arrive before the page holding the history ahead of them, and page rows are
+ * appended after them. Puts everything past the loaded end back in sequence order. Rows without
+ * a position stay after the rows they followed.
+ */
+function orderRowsPastLoadedEnd(input: {
+  tail: StreamItem[];
+  head: StreamItem[];
+  liveHead: StreamItem[];
+  epoch: string;
+  currentEndSeq: number | undefined;
+}): { tail: StreamItem[]; head: StreamItem[] } {
+  const { tail, head, epoch, currentEndSeq } = input;
+  const unchanged = { tail, head };
+  if (currentEndSeq === undefined) return unchanged;
+
+  const anchorOf = (item: StreamItem) =>
+    item.timelineCursor?.epoch === epoch ? item.timelineCursor.anchorSeq : undefined;
+  const rows = [...tail, ...head];
+  const start = rows.findIndex((item) => (anchorOf(item) ?? 0) > currentEndSeq);
+  if (start < 0) return unchanged;
+
+  let latestAnchor = currentEndSeq;
+  const past = rows.slice(start).map((item) => {
+    const anchor = anchorOf(item);
+    latestAnchor = Math.max(latestAnchor, anchor ?? latestAnchor);
+    return { item, anchor: anchor ?? latestAnchor };
+  });
+  past.sort((left, right) => left.anchor - right.anchor);
+  const ordered = [...rows.slice(0, start), ...past.map(({ item }) => item)];
+  if (ordered.every((item, index) => item === rows[index])) return unchanged;
+
+  // A reply or thought that was streaming keeps streaming only while it is still last.
+  const streamingIds = new Set(input.liveHead.map((item) => item.id));
+  let headStart = ordered.length;
+  while (headStart > 0 && streamingIds.has(ordered[headStart - 1].id)) headStart -= 1;
+  return { tail: ordered.slice(0, headStart), head: ordered.slice(headStart) };
+}
+
 function applyAcceptedForwardTimelineUnits(params: {
   units: TimelineUnit[];
   epoch: string;
@@ -1172,9 +1215,17 @@ function applyAcceptedForwardTimelineUnits(params: {
     head = applied.head;
   }
 
-  return {
-    tail: finalizeActiveThoughts(tail),
+  const ordered = orderRowsPastLoadedEnd({
+    tail,
     head,
+    liveHead: params.currentHead,
+    epoch: params.epoch,
+    currentEndSeq: params.currentEndSeq,
+  });
+
+  return {
+    tail: finalizeActiveThoughts(ordered.tail),
+    head: ordered.head,
     acknowledgedClientMessageIds: deriveCanonicalAcknowledgements({
       units: params.units,
       epoch: params.epoch,
@@ -1294,6 +1345,16 @@ function applyAcceptedTimelinePage(input: {
   };
 }
 
+function hasTextRowAcross(items: StreamItem[], epoch: string, seq: number): boolean {
+  return items.some(
+    ({ kind, timelineCursor }) =>
+      (kind === "assistant_message" || kind === "thought") &&
+      timelineCursor?.epoch === epoch &&
+      timelineCursor.anchorSeq <= seq &&
+      timelineCursor.seq > seq,
+  );
+}
+
 function applyTimelineIncrementalPath(args: {
   timelineUnits: TimelineUnit[];
   payload: ProcessTimelineResponseInput["payload"];
@@ -1343,6 +1404,22 @@ function applyTimelineIncrementalPath(args: {
     currentHead,
     currentCursor,
   });
+
+  // The page replaced a live reply or thought that already reached past it. Fetch the rest.
+  // A page with more to come continues from its own end.
+  const overtakenEndSeq =
+    acceptedUnits.length > 0 && payload.direction !== "before" && !payload.hasNewer
+      ? cursor?.endSeq
+      : undefined;
+  if (
+    overtakenEndSeq !== undefined &&
+    hasTextRowAcross([...currentTail, ...currentHead], payload.epoch, overtakenEndSeq)
+  ) {
+    sideEffects.push({
+      type: "catch_up",
+      cursor: { epoch: payload.epoch, endSeq: overtakenEndSeq },
+    });
+  }
 
   if (cursor && (!currentCursor || !timelineCursorEquals(currentCursor, cursor))) {
     nextCursor = cursor;

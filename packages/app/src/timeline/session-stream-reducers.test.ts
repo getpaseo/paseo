@@ -4395,6 +4395,162 @@ describe("processTimelineResponse", () => {
 // processAgentStreamEvent
 // ---------------------------------------------------------------------------
 
+describe("catch-up after reloading before the reply streams", () => {
+  const prompt = createUserMessage({
+    clientMessageId: "prompt",
+    text: "prompt",
+    timestamp: new Date(1000),
+    timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+  });
+  const cachedCursor: TimelineCursor = { epoch: "epoch-1", startSeq: 1, endSeq: 1 };
+
+  // The cache painted the chat up to the prompt. These rows arrive before the catch-up page.
+  function receiveBeforeCatchUp(events: AgentStreamReducerEvent[]) {
+    return processAgentStreamEvents({
+      events,
+      currentTail: [prompt],
+      currentHead: [],
+      currentCursor: undefined,
+      hasAuthoritativeBaseline: false,
+    });
+  }
+
+  function catchUp(
+    live: { tail: StreamItem[]; head: StreamItem[] },
+    endSeq: number,
+    entries: TimelineResponseEntry[],
+  ) {
+    return processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: cachedCursor,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 2 },
+        endCursor: { seq: endSeq },
+        entries,
+      },
+    });
+  }
+
+  function finishTurn(
+    page: ReturnType<typeof processTimelineResponse>,
+    events: AgentStreamReducerEvent[],
+  ) {
+    return processAgentStreamEvents({
+      events: [
+        ...events,
+        {
+          event: { type: "turn_completed", provider: "claude" },
+          timestamp: new Date(3000),
+          seq: undefined,
+          epoch: undefined,
+        },
+      ],
+      currentTail: page.tail,
+      currentHead: page.head,
+      currentCursor: page.cursor ?? undefined,
+    });
+  }
+
+  function chunk(text: string, seq: number) {
+    return makeStreamReducerEvent(makeAssistantTimelineEvent(text, "reply"), seq);
+  }
+
+  function replyEntry(text: string, seq: number, seqEnd: number): TimelineResponseEntry {
+    return {
+      ...makeTimelineEntry(seq, text, "assistant_message", seqEnd),
+      item: { type: "assistant_message", text, messageId: "reply" },
+    };
+  }
+
+  function getRows(state: { tail: StreamItem[]; head: StreamItem[] }) {
+    return [...state.tail, ...state.head].map((item) => ({
+      kind: item.kind,
+      text: "text" in item ? item.text : undefined,
+    }));
+  }
+
+  function expectUniqueIds(state: { tail: StreamItem[]; head: StreamItem[] }) {
+    const ids = [...state.tail, ...state.head].map((item) => item.id);
+    expect(ids).toEqual([...new Set(ids)]);
+  }
+
+  // Reply rows: seq 3 was streamed while the app was away, 4-5 arrive live before the page.
+  it.each([
+    { name: "page ends at the live rows", pageEnd: 5, pageText: "one two three " },
+    { name: "page already holds the rest", pageEnd: 7, pageText: "one two three four five" },
+  ])("keeps the whole reply when the $name", ({ pageEnd, pageText }) => {
+    const live = receiveBeforeCatchUp([chunk("two ", 4), chunk("three ", 5)]);
+
+    const page = catchUp(live, pageEnd, [
+      makeTimelineEntry(2, "thinking", "reasoning"),
+      replyEntry(pageText, 3, pageEnd),
+    ]);
+    const done = finishTurn(page, [chunk("four ", 6), chunk("five", 7)]);
+
+    expectUniqueIds(page);
+    expectUniqueIds(done);
+    expect(getRows(done)).toEqual([
+      { kind: "user_message", text: "prompt" },
+      { kind: "thought", text: "thinking" },
+      { kind: "assistant_message", text: "one two three four five" },
+    ]);
+  });
+
+  it("recovers the rest of a reply when a live chunk overtakes the page", () => {
+    const live = receiveBeforeCatchUp([chunk("two ", 4), chunk("three ", 5), chunk("four ", 6)]);
+
+    const page = catchUp(live, 5, [replyEntry("one two three ", 3, 5)]);
+
+    expectUniqueIds(page);
+    expect(page.sideEffects).toContainEqual({
+      type: "catch_up",
+      cursor: { epoch: "epoch-1", endSeq: 5 },
+    });
+    const recovered = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: page.tail,
+      currentHead: page.head,
+      currentCursor: page.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 6 },
+        endCursor: { seq: 6 },
+        entries: [replyEntry("one two three four ", 3, 6)],
+      },
+    });
+    const done = finishTurn(recovered, []);
+
+    expectUniqueIds(done);
+    expect(getRows(done)).toEqual([
+      { kind: "user_message", text: "prompt" },
+      { kind: "assistant_message", text: "one two three four " },
+    ]);
+  });
+
+  function thoughtChunk(text: string, seq: number) {
+    return makeStreamReducerEvent(makeTimelineEvent(text, "reasoning"), seq);
+  }
+
+  it("keeps the whole thought when the app reloads before it streams", () => {
+    const live = receiveBeforeCatchUp([thoughtChunk("two ", 3), thoughtChunk("three ", 4)]);
+
+    const page = catchUp(live, 4, [makeTimelineEntry(2, "one two three ", "reasoning", 4)]);
+    const done = finishTurn(page, [thoughtChunk("four", 5)]);
+
+    expectUniqueIds(page);
+    expectUniqueIds(done);
+    expect(getRows(done)).toEqual([
+      { kind: "user_message", text: "prompt" },
+      { kind: "thought", text: "one two three four" },
+    ]);
+  });
+});
+
 describe("processAgentStreamEvent", () => {
   it("preserves the live timeline cursor on an assistant error", () => {
     const result = processAgentStreamEvent({
