@@ -148,6 +148,47 @@ export function providersSnapshotQuery(input: {
   };
 }
 
+/**
+ * Fetches a snapshot in place of whatever is fetching it now. Whoever was waiting on the old fetch
+ * gets the new answer. Never cancel a snapshot fetch any other way: TanStack Query hands a plainly
+ * cancelled fetch the data from before.
+ */
+export async function replaceProvidersSnapshotFetch(input: {
+  client: SnapshotClient;
+  queryClient: QueryClient;
+  serverId: string;
+  cwd: string | null;
+  cache?: ProviderSnapshotCache;
+  /** A snapshot the host pushed, applied instead of asking for one. */
+  announcement?: Snapshot;
+}): Promise<Snapshot> {
+  const cwd = normalizeProvidersSnapshotCwd(input.cwd);
+  const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
+  let announcement = input.announcement;
+  function queryFn({ signal }: { signal: AbortSignal }) {
+    const snapshot = announcement;
+    announcement = undefined;
+    return fetchProvidersSnapshot({ ...input, cwd, snapshot, signal });
+  }
+  // Nothing may be awaited before the next fetch starts, or the cancelled one has none to follow.
+  void input.queryClient.cancelQueries({ queryKey, exact: true }, { silent: true, revert: false });
+  for (;;) {
+    try {
+      return await input.queryClient.fetchQuery({
+        queryKey,
+        queryFn,
+        staleTime: 0,
+        retry: false,
+        structuralSharing: false,
+      });
+    } catch (error) {
+      // TanStack Query follows one replacement. After a second, join the fetch now running.
+      if (!(error instanceof CancelledError && error.silent)) throw error;
+    }
+  }
+}
+
+/** Resolves once the cache holds what the host found, so "checking" can end there. */
 export async function refreshAndApplyProvidersSnapshot(input: {
   client: SnapshotClient & Pick<DaemonClient, "refreshProvidersSnapshot">;
   queryClient: QueryClient;
@@ -159,14 +200,7 @@ export async function refreshAndApplyProvidersSnapshot(input: {
   const result = await input.client.refreshProvidersSnapshot(
     providersSnapshotRequestOptions(input),
   );
-  const queryKey = providersSnapshotQueryKey(input.serverId, input.cwd);
-  await input.queryClient.cancelQueries({ queryKey, exact: true });
-  await input.queryClient.fetchQuery({
-    queryKey,
-    staleTime: 0,
-    structuralSharing: false,
-    queryFn: ({ signal }) => fetchProvidersSnapshot({ ...input, signal }),
-  });
+  await replaceProvidersSnapshotFetch(input);
   void input.queryClient.invalidateQueries({
     queryKey: agentCommandsQueryRoot(input.serverId),
     exact: false,
