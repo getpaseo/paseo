@@ -7,7 +7,9 @@ import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
+import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
+import { ProviderStatusLine } from "./provider-status-line";
 import { renderInHost } from "./render-in-host";
 
 const config = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false } });
@@ -27,27 +29,162 @@ function connectHost(queryClient: QueryClient, serverId: string) {
   queryClient.setQueryData(daemonConfigQueryKey(serverId), config);
 }
 
+const installedState: ProviderDetailState["installation"] = {
+  state: {
+    status: "ready",
+    installation: { inspection: { status: "installed", version: "1.0.0" }, canUpdate: false },
+  },
+  updates: { status: "hidden" },
+  action: undefined,
+  refresh: stay,
+  refreshing: false,
+};
+
+function found(entry: ProviderEntry): ProviderDetailState {
+  return {
+    provider: entry.provider,
+    label: entry.provider,
+    presence: { kind: "found", entry },
+    canRemove: () => false,
+    removing: false,
+    remove: stay,
+    toggling: false,
+    setEnabled: stay,
+    installation: installedState,
+    checking: false,
+    checkAgain: stay,
+  };
+}
+
+function settingsFields(fields: ProviderConfigField[]) {
+  return { fields, values: {}, secretStatus: {} };
+}
+
 function account(
   provider: string,
   fields: ProviderConfigField[] = [{ type: "secret", key: "token", label: "Token" }],
 ): ProviderDetailState {
-  return {
+  return found({
     provider,
-    label: provider,
-    presence: {
-      kind: "found",
-      entry: {
-        provider,
-        status: "ready",
-        enabled: true,
-        instanceSettings: { fields, values: {}, secretStatus: {} },
-      },
-    },
-    canRemove: () => false,
-    removing: false,
-    remove: () => {},
-  };
+    status: "ready",
+    enabled: true,
+    instanceSettings: settingsFields(fields),
+  });
 }
+
+/** The page's sections, top to bottom, by test ID. */
+const SECTIONS = [
+  "provider-instance-identity",
+  "provider-settings-form",
+  "provider-sign-in-command",
+  "provider-installation",
+  "provider-advanced",
+  "provider-models",
+];
+
+function shownSections(): string[] {
+  const selector = SECTIONS.map((id) => `[data-testid="${id}"]`).join(",");
+  return [...document.querySelectorAll<HTMLElement>(selector)].map(
+    (element) => element.dataset.testid ?? "",
+  );
+}
+
+const signInCommand = "claude auth login";
+const url: ProviderConfigField[] = [{ type: "text", key: "url", label: "Base URL" }];
+
+it.each([
+  {
+    kind: "a built-in provider",
+    entry: {
+      provider: "claude",
+      status: "ready",
+      enabled: true,
+      instanceSettings: settingsFields(url),
+      signInCommand,
+    },
+    configured: { enabled: true },
+    sections: SECTIONS.slice(1),
+  },
+  {
+    kind: "a duplicate",
+    entry: {
+      provider: "claude-work",
+      extends: "claude",
+      status: "ready",
+      enabled: true,
+      instanceSettings: settingsFields(url),
+      signInCommand,
+    },
+    configured: { extends: "claude" },
+    sections: SECTIONS,
+  },
+  {
+    kind: "a provider from the registry",
+    entry: { provider: "goose", status: "ready", enabled: true },
+    configured: { extends: "acp" },
+    sections: ["provider-installation", "provider-advanced", "provider-models"],
+  },
+] as const)("orders the sections of $kind", async ({ entry, configured, sections }) => {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.setQueryData(daemonConfigQueryKey("host"), {
+    ...config,
+    providers: { [entry.provider]: configured },
+  });
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <ToastApiProvider api={toast}>
+        <ProviderDetail serverId="host" detail={found(entry)} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
+  );
+
+  await expect.poll(shownSections).toEqual(sections);
+});
+
+it.each([
+  { status: { kind: "available" }, line: "Available", errorTone: false },
+  { status: { kind: "checking" }, line: "Checking...", errorTone: false },
+  { status: { kind: "removing" }, line: "Removing...", errorTone: false },
+  { status: { kind: "notInstalled" }, line: "Not installed", errorTone: false },
+  { status: { kind: "disabled" }, line: "Disabled", errorTone: false },
+  {
+    status: { kind: "secretRequired", field: "OAuth token" },
+    line: "Needs OAuth token",
+    errorTone: false,
+  },
+  {
+    status: { kind: "unavailable", error: "spawn ENOENT" },
+    line: "Claude isn't available",
+    errorTone: true,
+  },
+] as const)("says $line on the status line", async ({ status, line, errorTone }) => {
+  renderInHost(
+    <ToastApiProvider api={toast}>
+      <ProviderStatusLine label="Claude" status={status} refresh={null} />
+    </ToastApiProvider>,
+  );
+
+  await expect.element(page.getByTestId("provider-status")).toHaveTextContent(line);
+  expect(page.getByTestId("settings-row-error-dot").elements()).toHaveLength(errorTone ? 1 : 0);
+});
+
+const rejectedKey = {
+  kind: "unavailable",
+  error: "claude exited with code 1\nAPI Error: 401 invalid x-api-key",
+} as const;
+
+it("opens the host's whole error from the status line", async () => {
+  renderInHost(
+    <ToastApiProvider api={toast}>
+      <ProviderStatusLine label="Claude" status={rejectedKey} refresh={null} />
+    </ToastApiProvider>,
+  );
+
+  await page.getByRole("button", { name: "Claude isn't available" }).click();
+
+  await expect.element(page.getByTestId("provider-error")).toHaveTextContent("invalid x-api-key");
+});
 
 it("drops a typed secret when the same detail moves to another account", async () => {
   const queryClient = new QueryClient();
@@ -56,7 +193,7 @@ it("drops a typed secret when the same detail moves to another account", async (
   const detail = (serverId: string, provider: string) => (
     <QueryClientProvider client={queryClient}>
       <ToastApiProvider api={toast}>
-        <ProviderDetail serverId={serverId} detail={account(provider)} onOpenProvider={stay} />
+        <ProviderDetail serverId={serverId} detail={account(provider)} />
       </ToastApiProvider>
     </QueryClientProvider>
   );
@@ -79,7 +216,7 @@ it("follows accepted config for the selected account without a catalog refresh",
   renderInHost(
     <QueryClientProvider client={client}>
       <ToastApiProvider api={toast}>
-        <ProviderDetail serverId="host" detail={detail} onOpenProvider={stay} />
+        <ProviderDetail serverId="host" detail={detail} />
       </ToastApiProvider>
     </QueryClientProvider>,
   );

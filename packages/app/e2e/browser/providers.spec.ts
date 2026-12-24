@@ -48,6 +48,11 @@ import {
   workspaceSelection,
 } from "../support/helpers/provider-authentication";
 import {
+  chooseProviderAction,
+  expectProviderActions,
+  expectProviderStatus,
+} from "../support/helpers/provider-header";
+import {
   chooseProviderSetting,
   chooseProviderToCopy,
   copySignInCommand,
@@ -159,7 +164,7 @@ async function clickRemoveProviderAndAcceptWarning(
     expect(dialog.message()).toContain(consequence);
     void dialog.accept();
   });
-  await page.getByTestId("provider-remove").click();
+  await chooseProviderAction(page, "Remove");
   if (!warning) {
     throw new Error("Expected a provider removal confirmation dialog, but none was shown.");
   }
@@ -245,7 +250,7 @@ async function hasFocusWithin(locator: Locator): Promise<boolean> {
 async function expectProviderSettingsVisible(page: Page) {
   await expect(page.getByTestId("provider-settings-sheet")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("button", { name: "Add model" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Diagnostic report" })).toBeVisible();
+  await expect(page.getByTestId("provider-menu")).toBeVisible();
 }
 
 async function exerciseProviderSettingsStack(page: Page) {
@@ -257,7 +262,7 @@ async function exerciseProviderSettingsStack(page: Page) {
   await expect(page.getByPlaceholder("e.g. openai/gpt-5")).not.toBeVisible({ timeout: 10_000 });
   await expectProviderSettingsVisible(page);
 
-  await page.getByRole("button", { name: "Diagnostic report" }).click();
+  await chooseProviderAction(page, "Diagnostic report");
   await expect(page.getByTestId("provider-diagnostic-sheet")).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: /Refresh diagnostic/ }).click();
   await expect(page.getByTestId("provider-diagnostic-sheet")).toBeVisible({ timeout: 10_000 });
@@ -314,7 +319,7 @@ test.describe("Provider settings, catalog, and removal", () => {
     });
 
     await test.step("shows the diagnostic report running again on its re-run button", async () => {
-      await page.getByRole("button", { name: "Diagnostic report", exact: true }).click();
+      await chooseProviderAction(page, "Diagnostic report");
       const sheet = page.getByTestId("provider-diagnostic-sheet");
       const rerun = sheet.getByRole("button", { name: "Refresh diagnostic", exact: true });
       await expect(rerun).toBeEnabled({ timeout: 30_000 });
@@ -348,9 +353,14 @@ test.describe("Provider settings, catalog, and removal", () => {
       await openSettingsHost(page, getServerId());
       await openSettingsHostSection(page, getServerId(), "providers");
 
-      await test.step("built-in provider has no Danger zone", async () => {
+      await test.step("built-in provider offers no Remove", async () => {
         await openProviderDetail(page, "Claude");
-        await expect(page.getByTestId("provider-remove")).toHaveCount(0);
+        await expectProviderActions(page, [
+          "Check again",
+          "Duplicate",
+          "Diagnostic report",
+          "Docs",
+        ]);
         await leaveProviderDetail(page);
       });
 
@@ -362,7 +372,7 @@ test.describe("Provider settings, catalog, and removal", () => {
 
         await openProviderDetail(page, CUSTOM_PROVIDER.name);
         await expectInstallOpensGuide(page, CUSTOM_PROVIDER.installGuide);
-        await expect(page.getByTestId("provider-remove")).toBeVisible();
+        await expectProviderActions(page, ["Check again", "Diagnostic report", "Remove"]);
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
         await clickRemoveProviderAndAcceptWarning(page, {
@@ -371,11 +381,9 @@ test.describe("Provider settings, catalog, and removal", () => {
         });
         await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
         await expectProviderSource(client, undefined);
-        // Until the removal is answered, the page keeps the provider and the pressed button says so.
-        const removeButton = page.getByTestId("provider-remove");
-        await expect(removeButton).toHaveText("Removing...");
-        await expect(removeButton.getByRole("progressbar")).toBeVisible();
-        await expect(removeButton).toBeDisabled();
+        // Until the removal is answered, the page keeps the provider and its status line says so.
+        await expectProviderStatus(page, "Removing...");
+        await expect(page.getByTestId("provider-menu")).toBeDisabled();
         await expect(page.getByTestId("provider-detail-title")).toHaveText(CUSTOM_PROVIDER.name);
         gate.releaseHeldServerMessage(CONFIG_RESPONSE);
         // Removing leaves the provider's page for the list, without first calling it missing.
@@ -431,7 +439,7 @@ test.describe("Provider settings, catalog, and removal", () => {
         });
         await expect(pluginProviderRow).toBeVisible();
         await openProviderDetail(page, PLUGIN_PROVIDER.name);
-        await expect(page.getByTestId("provider-remove")).toHaveCount(0);
+        await expectProviderActions(page, ["Check again", "Duplicate", "Diagnostic report"]);
         await leaveProviderDetail(page);
 
         // The provider survives a removeProviders patch pointed at it: the
@@ -505,10 +513,8 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       });
       await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
       // The key is setup left to do, said once and by its field's name.
-      await expect(page.getByTestId("provider-error")).toContainText("API key required", {
-        timeout: 30_000,
-      });
-      await expect(page.getByTestId("provider-error")).not.toContainText("missing required");
+      await expectProviderStatus(page, "Needs API key");
+      await expect(page.getByText(/missing required/)).toHaveCount(0);
       await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);
@@ -577,10 +583,9 @@ test("offers no provider instances on a host without the feature", async ({ page
   await expect(page.getByRole("button", { name: "Duplicate a provider" })).toHaveCount(0);
 
   await openProviderDetail(page, "Claude");
-  await expect(page.getByRole("button", { name: "Diagnostic report" })).toBeVisible();
+  await expectProviderActions(page, ["Check again", "Diagnostic report", "Docs"]);
   // The host still publishes Claude's settings in its snapshot.
   await expect(page.getByTestId("provider-settings-form")).toHaveCount(0);
-  await expect(page.getByTestId("provider-duplicate")).toHaveCount(0);
   await expect(page.getByTestId("provider-advanced")).toHaveCount(0);
 });
 

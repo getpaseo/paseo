@@ -1,4 +1,5 @@
 import type { ProviderInstallationRead } from "@/components/provider-installation";
+import type { ProviderInstallationState } from "@/components/provider-installation-section";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { readMissingSecret } from "./instance-settings";
 import type { ProviderEntry } from "./provider-config";
@@ -25,7 +26,12 @@ type InstallationFacts = Pick<ProviderInstallationRead, "state" | "updates" | "a
  * CLI is not a fault; then the version and update state once the host has answered.
  */
 export function readRowSummary(entry: ProviderEntry, facts: InstallationFacts): RowSummary {
-  return readRunningUpdate(facts) ?? readBlocker(entry, facts) ?? readSettled(entry, facts);
+  return (
+    readRunningUpdate(facts) ??
+    readBlocker(entry, facts.state) ??
+    readFailedUpdate(facts) ??
+    readSettled(entry, facts)
+  );
 }
 
 function readRunningUpdate({ updates, action }: InstallationFacts): RowSummary | null {
@@ -35,10 +41,17 @@ function readRunningUpdate({ updates, action }: InstallationFacts): RowSummary |
   return { kind: "updating", target: versions?.length === 1 ? versions[0] : null };
 }
 
-function readBlocker(
+/**
+ * What keeps the provider from running, or null. The list row and the page's status line both read
+ * it, so the two never disagree.
+ */
+export function readBlocker(
   entry: ProviderEntry,
-  { state, action }: InstallationFacts,
-): RowSummary | null {
+  state: ProviderInstallationState,
+): Extract<
+  RowSummary,
+  { kind: "notInstalled" | "disabled" | "secretRequired" | "failing" }
+> | null {
   // A missing CLI wins over Disabled, so the row offers no switch that turning on would take away.
   // Without an inspection a disabled provider is only Disabled: the host never probes it.
   const inspection = state.status === "ready" ? state.installation?.inspection : undefined;
@@ -50,6 +63,10 @@ function readBlocker(
     if (field !== null) return { kind: "secretRequired", field };
     return { kind: "failing", message: entry.error?.trim() || null };
   }
+  return null;
+}
+
+function readFailedUpdate({ action }: InstallationFacts): RowSummary | null {
   const operation = action?.current?.operation;
   if (operation?.status === "failed") {
     return { kind: "failing", message: operation.message.trim() || null };

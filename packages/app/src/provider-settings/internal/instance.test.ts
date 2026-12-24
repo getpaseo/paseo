@@ -4,7 +4,7 @@ import {
   createInstanceId,
   newInstanceConfig,
   readBaseProviderId,
-  readRemovalCopy,
+  readRemovalMessage,
 } from "./instance";
 
 const taken = (...ids: string[]) => new Set(ids);
@@ -67,5 +67,5 @@ describe("newInstanceConfig", () => {
 it("explains managed folder ownership regardless of the current selection", () => {
   const entry = { extends: "base", instanceSettings: { fields: [{ type: "directory" }] } };
   const copy = "settings.providers.instance.removeDirectory";
-  expect(readRemovalCopy(entry)).toEqual({ hint: copy, message: copy });
+  expect(readRemovalMessage(entry)).toBe(copy);
 });

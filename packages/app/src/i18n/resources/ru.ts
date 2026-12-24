@@ -4096,15 +4096,10 @@ export const ru: TranslationResources = {
       detail: {
         backToProviders: "Назад к провайдерам",
         notOnHost: "Этого провайдера нет на этом хосте",
-        enabled: "Включён",
         unavailableTitle: "{{name}} недоступен",
-        troubleshooting: "Диагностика",
-        status: "Состояние провайдера",
         checked: "Проверено {{time}}",
         diagnosticReport: "Диагностический отчёт",
         docs: "Документация",
-        dangerZone: "Опасная зона",
-        removeHint: "Удаляет этого провайдера из config.json",
       },
       providerDetails: "Сведения о провайдере {{name}}",
       enableProvider: "Включить {{name}}",
@@ -4136,7 +4131,6 @@ export const ru: TranslationResources = {
         command: "команда",
         copySignInCommand: "Копировать команду входа",
         duplicate: "Дублировать",
-        duplicateHint: "Ещё одна копия со своими настройками и входом",
         duplicateProvider: "Дублировать провайдера",
         base: "Провайдер",
         create: "Создать",
@@ -4146,17 +4140,14 @@ export const ru: TranslationResources = {
         defaultValue: "По умолчанию",
         environment: "Переменные окружения",
         none: "Нет",
-        copyLabel: "Создать копию",
         secretRequiredTitle: "Требуется: {{field}}",
-        secretRequiredDescription:
-          "Чтобы завершить настройку, укажите {{field}} в настройках ниже.",
-        removeHintWithoutFolder: "Удаляется вместе с сохранёнными ключами",
+        needsField: "Нужно указать: {{field}}",
         removeMessageWithoutFolder:
           "Провайдер и сохранённые ключи будут удалены. Это нельзя отменить.",
       },
       actions: {
         menu: "Действия с {{name}}",
-        remove: "Удалить провайдера",
+        checkAgain: "Проверить снова",
         removing: "Удаление...",
       },
       remove: {

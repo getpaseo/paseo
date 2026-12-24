@@ -256,7 +256,7 @@ export function ProviderModels({
 
 /** How many models the provider reports, when it last reported them, and the way to ask again. */
 function DiscoveredTrailing({ count, refresh }: { count: number; refresh: ProviderRefresh }) {
-  const checked = useCheckedLabel(refresh);
+  const checked = useCheckedLabel(refresh.checkedAt);
   const facts = [count > 0 ? String(count) : null, checked].filter(Boolean).join(" · ");
   return (
     <View style={styles.headerTrailing}>
@@ -265,7 +265,7 @@ function DiscoveredTrailing({ count, refresh }: { count: number; refresh: Provid
           {facts}
         </Text>
       ) : null}
-      <ProviderRefreshButton refresh={refresh} form="icon" />
+      <ProviderRefreshButton refresh={refresh} />
     </View>
   );
 }
