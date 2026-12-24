@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { AgentProvider, JsonValue } from "./agent-types.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 
+export const ChildAgentSpeedSchema = z.enum(["cheaper", "copy", "never"]);
+
 // WebSocket payloads and config files have already crossed JSON serialization. Keeping this as
 // unknown avoids zod-aot's recursive z.json() object-codegen regression.
 export const JsonWireValueSchema = z.unknown() as z.ZodType<JsonValue>;

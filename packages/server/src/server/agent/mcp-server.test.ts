@@ -4062,11 +4062,11 @@ describe("create_agent MCP tool", () => {
     );
   });
 
-  it("accepts provider features from caller agents and passes them through createAgent", async () => {
+  it("lets explicit provider features override inherited speed", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.getAgent.mockReturnValue({
       id: "parent-agent",
-      config: {},
+      config: { providerOptions: { fast_mode: false } },
       cwd: existingCwd,
       workspaceId: "wks_parent",
       provider: "claude",
@@ -4097,7 +4097,7 @@ describe("create_agent MCP tool", () => {
     const input = {
       ...subagentCurrentWorkspace(),
       title: "Child",
-      provider: "codex/gpt-5.4",
+      provider: "claude/sonnet",
       initialPrompt: "Do work",
       settings: { features: { fast_mode: true } },
     };
@@ -4109,8 +4109,8 @@ describe("create_agent MCP tool", () => {
 
     expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
       expect.objectContaining({
-        provider: "codex",
-        model: "gpt-5.4",
+        provider: "claude",
+        model: "sonnet",
         providerOptions: { fast_mode: true },
       }),
       undefined,
@@ -4181,6 +4181,82 @@ describe("create_agent MCP tool", () => {
       expect.any(Object),
     );
   });
+
+  it.each([
+    [undefined, "codex", { service_tier: "priority" }, false],
+    [undefined, "codex", { service_tier: "flex" }, true],
+    ["cheaper", "codex", { service_tier: "priority" }, false],
+    ["cheaper", "codex", { service_tier: "fast" }, false],
+    ["cheaper", "codex", { service_tier: "unknown-tier" }, false],
+    ["cheaper", "codex", { service_tier: "default" }, true],
+    ["cheaper", "codex", { service_tier: "flex" }, true],
+    ["cheaper", "claude", { fast_mode: true }, false],
+    ["cheaper", "claude", { fast_mode: false }, true],
+    ["copy", "codex", { service_tier: "priority" }, true],
+    ["copy", "claude", { fast_mode: true }, true],
+    ["never", "codex", { service_tier: "priority" }, false],
+    ["never", "codex", { service_tier: "flex" }, false],
+    ["never", "claude", { fast_mode: true }, false],
+    ["never", "claude", { fast_mode: false }, false],
+  ] as const)(
+    "applies %s to %s speed %j for children and schedules",
+    async (policy, provider, speed, copy) => {
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      const otherOptions = provider === "codex" ? { sandbox_mode: "workspace-write" } : undefined;
+      const providerOptions = { ...otherOptions, ...speed };
+      spies.agentManager.getAgent.mockReturnValue({
+        id: "parent-agent",
+        cwd: existingCwd,
+        workspaceId: "wks_parent",
+        provider,
+        currentModeId: null,
+        config: { providerOptions },
+      } as ManagedAgent);
+      spies.agentManager.createAgent.mockResolvedValue({
+        id: "child-agent",
+        cwd: existingCwd,
+        lifecycle: "idle",
+        currentModeId: null,
+        availableModes: [],
+        config: { title: "Child" },
+      } as ManagedAgent);
+      const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
+        createStoredSchedule(input),
+      );
+      const daemonConfigStore = daemonConfigStoreStub();
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        scheduleService: { createOrReplace } as unknown as ScheduleService,
+        daemonConfigStore,
+        callerAgentId: "parent-agent",
+        logger,
+      });
+
+      // A daemon config change also applies to an already connected caller.
+      daemonConfigStore.get().childAgentSpeed = policy;
+      await registeredTool(server, "create_agent").handler({
+        ...subagentCurrentWorkspace(),
+        title: "Child",
+        provider: provider === "codex" ? "codex/gpt-5.4" : "claude/sonnet",
+        initialPrompt: "Do work",
+      });
+      const expected = copy ? { ...otherOptions, ...speed } : otherOptions;
+      expect(spies.agentManager.createAgent).toHaveBeenCalledTimes(1);
+      expect(spies.agentManager.createAgent.mock.calls[0][0].providerOptions).toEqual(expected);
+
+      const response = await registeredTool(server, "create_schedule").handler({
+        prompt: "Do work",
+        cron: "*/5 * * * *",
+      });
+      expect(response.structuredContent.target).toEqual({
+        type: "new-agent",
+        config: { provider, cwd: existingCwd, providerOptions: expected },
+      });
+      expect(providerOptions).toEqual({ ...otherOptions, ...speed });
+    },
+  );
 
   it("inherits the parent's workspaceId when an MCP child is created in the parent's working tree", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-workspace-inherit-"));

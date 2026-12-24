@@ -340,6 +340,7 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     mcp: { enabled: boolean, injectIntoAgents: boolean }, // legacy, read only when `tools` is absent
     git: { maxProcessesPerSecond: number, maxProcessConcurrency: number },
     appendSystemPrompt: string,    // appended to supported provider system/developer prompts
+    childAgentSpeed: "cheaper" | "copy" | "never",
     terminalProfiles: TerminalProfile[],  // named shell commands; omitted means DEFAULT_TERMINAL_PROFILES
     agentProfiles: AgentProfile[],        // named agent launch bundles; omitted means none
     cors: { allowedOrigins: string[] },
@@ -411,6 +412,17 @@ defaults, so both mean none.
 rather than storing something it cannot describe. That is why the client gates the agent profiles
 UI on `server_info.features.agentProfiles` instead of letting a save appear to succeed against an
 older daemon.
+
+### Child agent speed
+
+`daemon.childAgentSpeed` controls which speed settings an agent passes to a same-provider child
+or a new-agent schedule when it creates one. The default, `cheaper`, copies speeds known to cost
+no more than normal. It keeps Codex `service_tier` values `default` and `flex` and Claude
+`fast_mode: false`. Faster and unknown values fall back to the provider's defaults.
+
+Run `paseo daemon config set daemon.childAgentSpeed copy` to inherit every speed or use `never`
+to skip speed inheritance entirely. Other provider options still carry over. An explicit speed
+in `create_agent`'s `settings.features` wins in every mode. Existing schedules keep their saved settings.
 
 ### Agent provider Paseo tools
 
