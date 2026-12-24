@@ -2617,13 +2617,13 @@ const styles = StyleSheet.create((theme: Theme) => ({
     bottom: 0,
   },
   inputWrapperSplit: {
-    width: "50%",
-    alignSelf: "flex-start",
+    width: { xs: "50%", md: "75%" },
+    alignSelf: "flex-end",
   },
   overlayContainerSplit: {
-    left: "50%",
-    width: "50%",
-    paddingLeft: theme.spacing[2],
+    right: "auto",
+    width: { xs: "50%", md: "25%" },
+    paddingRight: theme.spacing[2],
   },
 })) as unknown as Record<string, object>;
 

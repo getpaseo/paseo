@@ -37,7 +37,7 @@ const OVERLAY_PRESENTATION: ComposerSurfacePresentation = {
   overlay: { opacity: 1, pointerEvents: "auto" },
 };
 
-/** Voice mode shares the composer: the text field on the left, the voice controls on the right. */
+/** Voice mode shares the composer: the voice controls on the left, the text field on the right. */
 const SPLIT_PRESENTATION: ComposerSurfacePresentation = {
   input: { opacity: 1, pointerEvents: "auto" },
   overlay: { opacity: 1, pointerEvents: "auto" },
