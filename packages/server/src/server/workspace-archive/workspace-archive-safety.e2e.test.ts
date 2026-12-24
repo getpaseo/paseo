@@ -187,6 +187,58 @@ test.each(["original", "renamed", "reused", "mixed"])(
   60_000,
 );
 
+test("archive warns about commits that exist only in the worktree's submodule", async () => {
+  const config = [
+    "protocol.file.allow=always",
+    "commit.gpgsign=false",
+    "user.name=Paseo Test",
+    "user.email=test@getpaseo.local",
+  ].flatMap((entry) => ["-c", entry]);
+  const run = (cwd: string, ...args: string[]) =>
+    execFileSync("git", [...config, ...args], { cwd, stdio: "pipe" });
+  const repoDir = createGitRepo();
+  const source = createGitRepo();
+  // No branch has the pinned commit, so Git fetches it by its id.
+  run(source, "commit", "--allow-empty", "-m", "pinned");
+  run(repoDir, "submodule", "add", source, "lib");
+  run(repoDir, "commit", "-m", "add submodule");
+  run(source, "reset", "--hard", "HEAD~1");
+
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, branchName: "with-submodule" },
+    });
+    expect(created.error).toBeNull();
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+    run(worktreePath, "submodule", "update", "--init", "--depth", "1");
+    const inspected = await capable.inspectWorkspaceArchive([workspaceId]);
+    expect(inspected.results.map((result) => result.warnings)).toEqual([[]]);
+
+    run(path.join(worktreePath, "lib"), "commit", "--allow-empty", "-m", "only here");
+    run(worktreePath, "commit", "-am", "use it");
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked.archivedAt).toBeNull();
+    expect(blocked.warnings).toEqual([
+      {
+        code: "worktree.unpushed_submodule_commits",
+        params: { count: 1 },
+        message: "1 unpushed commit in a submodule will be deleted.",
+      },
+    ]);
+    expect(existsSync(worktreePath)).toBe(true);
+
+    // An older client gets no warnings, so the archive keeps the folder instead.
+    const legacy = await ctx.client.archiveWorkspace(workspaceId);
+    expect(legacy.removedDirectory).toBe(false);
+    expect(existsSync(path.join(worktreePath, "lib"))).toBe(true);
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
 test("archive retains a nested worktree when Git cannot read its config", async () => {
   const capable = await connectCapableClient();
   try {

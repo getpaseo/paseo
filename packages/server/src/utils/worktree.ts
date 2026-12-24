@@ -1754,6 +1754,23 @@ async function readCheckoutStatuses(paths: string[]) {
   );
 }
 
+// A worktree has its own copy of each submodule's repository, so removing the worktree also
+// removes commits that were only made there. Git fetches a pinned commit by its id when no
+// branch has it, as in a shallow submodule, and FETCH_HEAD is then the only sign of that.
+const COUNT_UNPUSHED_COMMITS =
+  "git rev-list --count HEAD --branches --not --remotes --tags $(git rev-parse --quiet --verify FETCH_HEAD)";
+
+export async function countUnpushedSubmoduleCommits(worktreePath: string): Promise<number> {
+  const { stdout } = await runGitCommand(
+    ["submodule", "--quiet", "foreach", "--recursive", COUNT_UNPUSHED_COMMITS],
+    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
+  );
+  return stdout
+    .split("\n")
+    .filter(Boolean)
+    .reduce((total, count) => total + Number.parseInt(count, 10), 0);
+}
+
 async function assertCleanWorktree(
   worktreePath: string,
   nested: "inspect" | "reject",
@@ -1774,6 +1791,9 @@ async function assertCleanWorktree(
   }
   if (!clean) {
     throw new Error("The worktree has uncommitted changes.");
+  }
+  if ((await countUnpushedSubmoduleCommits(worktreePath)) > 0) {
+    throw new Error("The worktree has unpushed commits in a submodule.");
   }
 }
 
