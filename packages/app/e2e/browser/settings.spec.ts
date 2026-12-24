@@ -1547,6 +1547,45 @@ test.describe("Settings i18n", () => {
       await page.getByRole("menuitem", { name: "English - 英语", exact: true }).click();
       await expect(page.getByText("Language", { exact: true }).first()).toBeVisible();
     });
+
+    await test.step("Traditional Chinese translates General, sidebar, and Chat & panes", async () => {
+      await page.getByRole("button", { name: "English", exact: true }).click();
+      await page
+        .getByRole("menuitem", { name: "繁體中文 - Traditional Chinese", exact: true })
+        .click();
+      await expect(page.getByText("語言", { exact: true }).first()).toBeVisible();
+      await page.reload();
+      await expect(page.getByRole("button", { name: "繁體中文", exact: true })).toBeVisible();
+
+      const sidebar = page.getByTestId("settings-sidebar");
+      await sidebar.getByRole("button", { name: "對話與窗格", exact: true }).click();
+      await expect(
+        page.getByText(/^Agent 執行時，(Ctrl|⌘)\+Enter 會引導目前回合。Enter 會插入換行。$/),
+      ).toBeVisible();
+      await sidebar.getByRole("button", { name: "一般", exact: true }).click();
+
+      await page.getByRole("button", { name: "繁體中文", exact: true }).click();
+      await page.getByRole("menuitem", { name: "English - 英文", exact: true }).click();
+      await expect(page.getByText("Language", { exact: true }).first()).toBeVisible();
+    });
+  });
+
+  test.describe("Traditional Chinese system language", () => {
+    test.use({ locale: "zh-TW", timezoneId: "Asia/Taipei" });
+
+    test("follows a Taiwan system language", async ({ page }) => {
+      await gotoAppShell(page);
+      await expect(page.getByTestId("sidebar-workspaces-section-header-title")).toHaveText(
+        "工作區",
+        { timeout: 30_000 },
+      );
+      await openSettings(page);
+
+      const sidebar = page.getByTestId("settings-sidebar");
+      for (const name of ["供應商", "工作區", "終端機", "常駐程式"]) {
+        await expect(sidebar.getByRole("button", { name, exact: true })).toBeVisible();
+      }
+    });
   });
 
   test.describe("Korean schedule creation", () => {

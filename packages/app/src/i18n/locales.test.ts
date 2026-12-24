@@ -9,8 +9,10 @@ import {
 describe("parseAppLanguage", () => {
   it("accepts system and all supported language locales", () => {
     expect(
-      ["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"].map(parseAppLanguage),
-    ).toEqual(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"]);
+      ["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN", "zh-TW"].map(
+        parseAppLanguage,
+      ),
+    ).toEqual(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN", "zh-TW"]);
   });
 
   it("returns null for unknown values", () => {
@@ -30,6 +32,7 @@ describe("parseAppLanguage", () => {
       "pt-BR",
       "ru",
       "zh-CN",
+      "zh-TW",
     ]);
   });
 });
@@ -42,6 +45,7 @@ describe("formatLanguageOptionLabel", () => {
     const portuguese = LANGUAGE_OPTIONS.find((option) => option.value === "pt-BR");
     const spanish = LANGUAGE_OPTIONS.find((option) => option.value === "es");
     const chinese = LANGUAGE_OPTIONS.find((option) => option.value === "zh-CN");
+    const traditionalChinese = LANGUAGE_OPTIONS.find((option) => option.value === "zh-TW");
 
     expect([
       formatLanguageOptionLabel(arabic!, "en", "System"),
@@ -50,6 +54,7 @@ describe("formatLanguageOptionLabel", () => {
       formatLanguageOptionLabel(portuguese!, "en", "System"),
       formatLanguageOptionLabel(spanish!, "en", "System"),
       formatLanguageOptionLabel(chinese!, "en", "System"),
+      formatLanguageOptionLabel(traditionalChinese!, "en", "System"),
     ]).toEqual([
       "العربية - Arabic",
       "日本語 - Japanese",
@@ -57,6 +62,7 @@ describe("formatLanguageOptionLabel", () => {
       "Português brasileiro - Brazilian Portuguese",
       "Español - Spanish",
       "简体中文 - Simplified Chinese",
+      "繁體中文 - Traditional Chinese",
     ]);
   });
 
@@ -82,6 +88,8 @@ describe("formatLanguageOptionLabel", () => {
     expect(formatLanguageOptionLabel(japanese!, "ja", "システム")).toBe("日本語");
     expect(formatLanguageOptionLabel(korean!, "ko", "시스템")).toBe("한국어");
     expect(formatLanguageOptionLabel(portuguese!, "pt-BR", "Sistema")).toBe("Português brasileiro");
+    const traditionalChinese = LANGUAGE_OPTIONS.find((option) => option.value === "zh-TW");
+    expect(formatLanguageOptionLabel(traditionalChinese!, "zh-TW", "系統")).toBe("繁體中文");
   });
 
   it("uses the active-language name for System", () => {
@@ -102,6 +110,8 @@ describe("resolveSupportedLocale", () => {
     expect(resolveSupportedLocale("pt-BR", ["en-US"])).toBe("pt-BR");
     expect(resolveSupportedLocale("ru", ["en-US"])).toBe("ru");
     expect(resolveSupportedLocale("zh-CN", ["en-US"])).toBe("zh-CN");
+    expect(resolveSupportedLocale("zh-CN", ["zh-TW"])).toBe("zh-CN");
+    expect(resolveSupportedLocale("zh-TW", ["en-US"])).toBe("zh-TW");
   });
 
   it("maps supported system locales", () => {
@@ -135,12 +145,21 @@ describe("resolveSupportedLocale", () => {
     expect(resolveSupportedLocale("system", ["zh"])).toBe("zh-CN");
     expect(resolveSupportedLocale("system", ["zh-CN"])).toBe("zh-CN");
     expect(resolveSupportedLocale("system", ["zh-Hans-US"])).toBe("zh-CN");
+    expect(resolveSupportedLocale("system", ["zh-Hans-TW"])).toBe("zh-CN");
+    expect(resolveSupportedLocale("system", ["zh-Hans-HK"])).toBe("zh-CN");
   });
 
-  it("does not map Traditional Chinese system locales to Simplified Chinese", () => {
-    expect(resolveSupportedLocale("system", ["zh-TW"])).toBe("en");
-    expect(resolveSupportedLocale("system", ["zh-Hant"])).toBe("en");
-    expect(resolveSupportedLocale("system", ["zh-HK"])).toBe("en");
+  it.each(["zh-TW", "zh-Hant", "zh-Hant-TW", "zh-Hant-HK", "zh-HK", "zh-MO", "zh-Hant-CN"])(
+    "maps the Traditional Chinese system locale %s to Traditional Chinese",
+    (locale) => {
+      expect(resolveSupportedLocale("system", [locale])).toBe("zh-TW");
+    },
+  );
+
+  it("follows the order of the system languages when both Chinese scripts are listed", () => {
+    expect(resolveSupportedLocale("system", ["zh-TW", "zh-CN"])).toBe("zh-TW");
+    expect(resolveSupportedLocale("system", ["zh-CN", "zh-TW"])).toBe("zh-CN");
+    expect(resolveSupportedLocale("system", ["zh-CN-u-ca-chinese", "zh-TW"])).toBe("zh-CN");
   });
 
   it("maps unsupported or missing system locales to English", () => {

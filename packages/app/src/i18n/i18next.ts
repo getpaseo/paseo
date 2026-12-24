@@ -16,6 +16,7 @@ const localeLoaders: Record<Exclude<SupportedLocale, "en">, () => Promise<object
   "pt-BR": async () => (await import("./resources/pt-BR")).ptBR,
   ru: async () => (await import("./resources/ru")).ru,
   "zh-CN": async () => (await import("./resources/zh-CN")).zhCN,
+  "zh-TW": async () => (await import("./resources/zh-TW")).zhTW,
 };
 
 const bundledTranslations: BackendModule = {

@@ -3393,6 +3393,7 @@ export const es: TranslationResources = {
           ptBR: "Português brasileiro",
           ru: "Русский",
           zhCN: "中文",
+          zhTW: "Chino tradicional",
         },
       },
     },

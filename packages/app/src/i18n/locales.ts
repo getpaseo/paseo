@@ -1,4 +1,14 @@
-export type SupportedLocale = "ar" | "en" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh-CN";
+export type SupportedLocale =
+  | "ar"
+  | "en"
+  | "es"
+  | "fr"
+  | "ja"
+  | "ko"
+  | "pt-BR"
+  | "ru"
+  | "zh-CN"
+  | "zh-TW";
 export type AppLanguage = "system" | SupportedLocale;
 
 export interface LanguageOption {
@@ -19,6 +29,7 @@ export const LANGUAGE_OPTIONS: LanguageOption[] = [
   { value: "pt-BR", labelKey: "settings.general.language.options.ptBR" },
   { value: "ru", labelKey: "settings.general.language.options.ru" },
   { value: "zh-CN", labelKey: "settings.general.language.options.zhCN" },
+  { value: "zh-TW", labelKey: "settings.general.language.options.zhTW" },
 ];
 
 const SUPPORTED_LANGUAGES = new Set<AppLanguage>([
@@ -32,6 +43,7 @@ const SUPPORTED_LANGUAGES = new Set<AppLanguage>([
   "pt-BR",
   "ru",
   "zh-CN",
+  "zh-TW",
 ]);
 const LANGUAGE_NATIVE_NAMES: Record<SupportedLocale, string> = {
   ar: "العربية",
@@ -43,6 +55,7 @@ const LANGUAGE_NATIVE_NAMES: Record<SupportedLocale, string> = {
   "pt-BR": "Português brasileiro",
   ru: "Русский",
   "zh-CN": "简体中文",
+  "zh-TW": "繁體中文",
 };
 const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, string>> = {
   ar: {
@@ -55,6 +68,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "البرتغالية البرازيلية",
     ru: "الروسية",
     "zh-CN": "الصينية المبسطة",
+    "zh-TW": "الصينية التقليدية",
   },
   en: {
     ar: "Arabic",
@@ -66,6 +80,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "Brazilian Portuguese",
     ru: "Russian",
     "zh-CN": "Simplified Chinese",
+    "zh-TW": "Traditional Chinese",
   },
   es: {
     ar: "árabe",
@@ -77,6 +92,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "portugués brasileño",
     ru: "ruso",
     "zh-CN": "chino simplificado",
+    "zh-TW": "chino tradicional",
   },
   fr: {
     ar: "arabe",
@@ -88,6 +104,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "portugais brésilien",
     ru: "russe",
     "zh-CN": "chinois simplifié",
+    "zh-TW": "chinois traditionnel",
   },
   ja: {
     ar: "アラビア語",
@@ -99,6 +116,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "ブラジルポルトガル語",
     ru: "ロシア語",
     "zh-CN": "簡体字中国語",
+    "zh-TW": "繁体字中国語",
   },
   ko: {
     ar: "아랍어",
@@ -110,6 +128,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "브라질 포르투갈어",
     ru: "러시아어",
     "zh-CN": "중국어 간체",
+    "zh-TW": "중국어 번체",
   },
   "pt-BR": {
     ar: "árabe",
@@ -121,6 +140,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "Português brasileiro",
     ru: "russo",
     "zh-CN": "chinês simplificado",
+    "zh-TW": "chinês tradicional",
   },
   ru: {
     ar: "арабский",
@@ -132,6 +152,7 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "бразильский португальский",
     ru: "русский",
     "zh-CN": "упрощенный китайский",
+    "zh-TW": "традиционный китайский",
   },
   "zh-CN": {
     ar: "阿拉伯语",
@@ -143,6 +164,19 @@ const LANGUAGE_NAMES_BY_LOCALE: Record<SupportedLocale, Record<SupportedLocale, 
     "pt-BR": "巴西葡萄牙语",
     ru: "俄语",
     "zh-CN": "简体中文",
+    "zh-TW": "繁体中文",
+  },
+  "zh-TW": {
+    ar: "阿拉伯文",
+    en: "英文",
+    es: "西班牙文",
+    fr: "法文",
+    ja: "日文",
+    ko: "韓文",
+    "pt-BR": "巴西葡萄牙文",
+    ru: "俄文",
+    "zh-CN": "簡體中文",
+    "zh-TW": "繁體中文",
   },
 };
 
@@ -198,8 +232,12 @@ export function resolveSupportedLocale(
     if (normalized === "pt" || normalized === "pt-br") {
       return "pt-BR";
     }
-    if (normalized === "zh" || normalized === "zh-cn" || normalized.startsWith("zh-hans")) {
+    if (normalized === "zh" || /^zh-(?:hans|cn)(?:-|$)/.test(normalized)) {
       return "zh-CN";
+    }
+    // Hong Kong and Macau also read Traditional Chinese, so they get it instead of English.
+    if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(normalized)) {
+      return "zh-TW";
     }
   }
 

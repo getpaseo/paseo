@@ -563,16 +563,16 @@ describe("loadAppSettingsFromStorage", () => {
     });
   });
 
-  it("loads a persisted explicit language", async () => {
+  it.each(["zh-CN", "zh-TW"])("loads the persisted explicit language %s", async (language) => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
-        [APP_SETTINGS_KEY]: JSON.stringify({ language: "zh-CN" }),
+        [APP_SETTINGS_KEY]: JSON.stringify({ language }),
       }),
     });
 
     const result = await loadAppSettingsFromStorage(deps);
 
-    expect(result.language).toBe("zh-CN");
+    expect(result.language).toBe(language);
   });
 
   it("drops an unknown persisted language back to system", async () => {

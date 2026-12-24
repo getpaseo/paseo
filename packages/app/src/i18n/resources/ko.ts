@@ -3401,6 +3401,7 @@ export const ko: TranslationResources = {
           ptBR: "브라질 포르투갈어",
           ru: "Русский",
           zhCN: "简体中文",
+          zhTW: "繁體中文",
         },
       },
     },

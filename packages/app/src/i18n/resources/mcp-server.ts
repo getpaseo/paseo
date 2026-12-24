@@ -1502,8 +1502,171 @@ const zhCN: McpServerStrings = {
   },
 };
 
+const zhTW: McpServerStrings = {
+  title: "MCP 伺服器",
+  unavailable: "連線到此主機，才能變更 MCP 伺服器。",
+  unsupported: "更新此主機，才能執行 MCP 伺服器。",
+  loadFailed: "無法載入 MCP 伺服器：{{message}}",
+  server: {
+    section: "伺服器",
+    enable: "啟用 MCP 伺服器",
+    enableHint: "在此主機的 /mcp 路徑透過 HTTP 提供 Paseo 工具",
+    statusListening: "監聽中",
+    statusStopped: "已停止",
+    saveFailed: "無法儲存：{{message}}",
+  },
+  urls: {
+    section: "URL",
+    network: "此網路",
+    local: "這台電腦",
+    none: "啟用 MCP 伺服器即可取得 URL",
+    tunnel: "通道",
+    tunnelHint: "供雲端用戶端使用的公開 HTTPS URL",
+    tunnelAdd: "新增通道",
+    tunnelRequiresAuth: "開啟 Bearer 權杖或 OAuth 後才能使用通道",
+    tunnelConnecting: "正在連線...",
+    tunnelReconnecting: "正在重新連線...",
+    tunnelOpensWhenOn: "{{provider}} · 啟用 MCP 伺服器後才會開啟",
+    tunnelEphemeral: "{{provider}} · 通道重新啟動後，URL 會變更",
+    tunnelFailed: "無法開啟通道",
+    tunnelStop: "停止通道",
+    tunnelActions: "通道操作",
+    customUrl: "自訂 URL",
+    customUrlHint: "你自己的 HTTPS 位址（例如反向代理），會轉送到此主機",
+    customUrlAdd: "新增自訂 URL",
+    customUrlEdit: "編輯",
+    customUrlRemove: "移除",
+    customUrlActions: "自訂 URL 操作",
+    customUrlPlaceholder: "https://mcp.example.com",
+  },
+  guides: {
+    section: "設定指南",
+    none: "啟用 MCP 伺服器即可檢視設定步驟",
+    connect: "連接用戶端",
+    connectHint: "Claude、ChatGPT、Claude Code、Codex、Cursor 等用戶端的步驟",
+  },
+  auth: {
+    section: "身分驗證",
+    bearerTokens: "Bearer 權杖",
+    bearerTokensHint: "適用於由你提供權杖的用戶端，例如 Claude Code、Codex 和 Cursor",
+    oauth: "OAuth",
+    oauthHint: "適用於以登入方式連線的用戶端，例如 Claude 和 ChatGPT",
+    oauthActions: "OAuth 操作",
+    lastWayInHint:
+      "使用通道時，至少須開啟一種驗證方式。若要關閉此項，請先開啟另一種驗證方式或停止通道。",
+    noAuthTitle: "Bearer 權杖和 OAuth 已關閉",
+    noAuthDescription:
+      "任何能連到 MCP URL 的用戶端，都會取得下方的預設存取權限。重新開啟其中一種驗證方式後，對應的權杖或登入授權才會再次生效。",
+    defaultAccess: "預設存取權限",
+    defaultAccessNone: "無（無工具）",
+    defaultAccessNoneHint: "選擇存取層級之前，不會公開任何工具",
+    defaultAccessCustom: "自訂",
+  },
+  access: {
+    empty: "還沒有權杖或登入。",
+    lastUsed: "上次使用：{{time}}",
+    neverUsed: "從未使用",
+    revoke: "撤銷",
+    revokeTitle: "撤銷 {{label}}？",
+    revokeMessage: "{{label}} 會立即失去存取權限。",
+    revokeFailed: "無法撤銷：{{message}}",
+    createToken: "建立權杖",
+    createTokenHint: "供單一應用程式或指令碼使用，有自己的存取權限",
+    signedIn: "已登入",
+    createCode: "建立核准碼",
+    createCodeHint: "在瀏覽器的登入頁面上核准一次登入",
+    waiting: "等待核准",
+    waitingHint: "返回至 {{host}} · 代碼 {{code}}",
+    review: "檢視",
+    loadFailed: "無法載入權杖和登入：{{message}}",
+  },
+  presets: {
+    label: "存取權限",
+    read: "唯讀",
+    orchestrate: "協調",
+    full: "完整",
+    readHint: "可檢視主機、工作區和 Agent。",
+    orchestrateHint: "還可以啟動 Agent 並向其傳送提示詞。",
+    fullHint: "還可以建立和封存工作區，並管理排程。",
+  },
+  token: {
+    title: "建立權杖",
+    name: "名稱",
+    namePlaceholder: "我的應用程式",
+    create: "建立權杖",
+    copyNow: "請立即複製此權杖。Paseo 只保留權杖的指紋，之後無法再次顯示。",
+    failed: "無法建立權杖：{{message}}",
+  },
+  approval: {
+    title: "核准登入",
+    description: "{{app}} 想在 {{host}} 上使用 Paseo 工具。",
+    returnsTo: "返回至",
+    codeHint: "請確認登入頁面顯示相同的代碼，再核准。",
+    approve: "核准",
+    deny: "拒絕",
+    failed: "無法回應登入請求：{{message}}",
+  },
+  code: {
+    title: "建立核准碼",
+    hint: "在登入頁面的「Enter an approval code」中輸入此代碼。代碼只能使用一次，10 分鐘後失效。",
+    create: "建立代碼",
+    failed: "無法建立代碼：{{message}}",
+  },
+  connect: {
+    title: "連接用戶端",
+    other: "其他 MCP 用戶端",
+    url: "MCP URL",
+    config: "設定",
+    noAuthNotice: "Bearer 權杖和 OAuth 已關閉。任何能連到此 URL 的人都會取得預設存取權限。",
+    message: "訊息",
+    open: "開啟 {{app}}",
+    docs: "{{app}} MCP 文件",
+    needsPublic: "{{app}} 會從網際網路連線。請先新增通道或自訂 URL。",
+    needsSignIn: "{{app}} 無法傳送權杖。請先開啟 OAuth。",
+    needsHostUpdate: "請更新此主機，{{app}} 才能登入。",
+    tokenSteps: {
+      hermes:
+        "在下方建立權杖。\n將下方設定加入 ~/.hermes/config.yaml。\n在 Hermes 中執行 /reload mcp，或開始新對話。",
+      openclaw: "在下方建立權杖。\n執行下方指令，將 Paseo 連同權杖一起儲存。",
+      "claude-code": "在下方建立權杖。\n在終端機中執行下方指令。",
+      codex:
+        "在下方建立權杖。\n在終端機中執行下方指令。\nCodex 啟動時從 PASEO_MCP_TOKEN 讀取權杖，因此也請在 shell 設定檔中設定該變數。",
+      cursor: "在下方建立權杖。\n將下方設定加入 ~/.cursor/mcp.json。",
+      other:
+        "在下方建立權杖。\n使用 MCP URL 新增遠端 MCP 伺服器，並在 Authorization 標頭中以 Bearer <token> 傳送權杖。",
+    },
+    signInSteps: {
+      hermes:
+        "將下方設定加入 ~/.hermes/config.yaml。\n在終端機中執行 hermes mcp login paseo，然後在 Paseo 中核准登入。\n在 Hermes 中執行 /reload mcp，或開始新對話。",
+      claude: "選擇「開啟 Claude」，然後選擇 Add。\n選擇 Connect，然後在 Paseo 中核准登入。",
+      chatgpt:
+        "複製 MCP URL，然後選擇「開啟 ChatGPT」。\n選擇 +，然後選擇 Add custom MCP server。貼上 URL 並選擇 OAuth。\n將其建立為外掛並安裝，然後在 Paseo 中核准登入。",
+      poke: "選擇「開啟 Poke」，然後加入整合。\n在 Paseo 中核准登入。",
+      grok: "複製訊息，然後選擇「開啟 Grok Bot」。\n將訊息傳送給你的任一個 Grok Bot，然後在 Paseo 中核准登入。\n你的所有 Grok Bot 會共用此連線。",
+      "claude-code":
+        "在終端機中執行下方指令。\n在 Claude Code 中執行 /mcp，選擇 paseo 並登入。\n在 Paseo 中核准登入。",
+      cursor:
+        "將下方設定加入 ~/.cursor/mcp.json。\n在 Cursor 的 MCP 設定中登入 paseo。\n在 Paseo 中核准登入。",
+      openclaw: "在執行 OpenClaw 的環境中執行這些指令。\n登入頁面開啟後，在 Paseo 中核准登入。",
+      codex:
+        "在終端機中執行下方指令。\nlogin 指令會開啟瀏覽器。請在瀏覽器中登入，然後在 Paseo 中核准登入。",
+      other:
+        "使用 MCP URL 新增遠端 MCP 伺服器。\n在該應用程式要求時登入，然後在 Paseo 中核准登入。",
+    },
+    noAuthSteps: {
+      hermes:
+        "將下方設定加入 ~/.hermes/config.yaml。\n在 Hermes 中執行 /reload mcp，或開始新對話。",
+      openclaw: "執行下方指令，儲存 Paseo。",
+      "claude-code": "在終端機中執行下方指令。",
+      codex: "在終端機中執行下方指令。",
+      cursor: "將下方設定加入 ~/.cursor/mcp.json。",
+      other: "使用 MCP URL 新增遠端 MCP 伺服器。",
+    },
+  },
+};
+
 export const mcpServer: Record<
-  "en" | "ar" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh-CN",
+  "en" | "ar" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh-CN" | "zh-TW",
   McpServerStrings
 > = {
   en,
@@ -1515,4 +1678,5 @@ export const mcpServer: Record<
   "pt-BR": ptBR,
   ru,
   "zh-CN": zhCN,
+  "zh-TW": zhTW,
 };

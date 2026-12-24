@@ -12,11 +12,19 @@ import { ko } from "./resources/ko";
 import { ptBR } from "./resources/pt-BR";
 import { ru } from "./resources/ru";
 import { zhCN } from "./resources/zh-CN";
+import { zhTW } from "./resources/zh-TW";
 
-const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN } satisfies Record<
-  Exclude<SupportedLocale, "en">,
-  unknown
->;
+const locales = {
+  ar,
+  es,
+  fr,
+  ja,
+  ko,
+  "pt-BR": ptBR,
+  ru,
+  "zh-CN": zhCN,
+  "zh-TW": zhTW,
+} satisfies Record<Exclude<SupportedLocale, "en">, unknown>;
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (typeof value !== "object" || value === null) {
@@ -212,6 +220,7 @@ describe("translation resources", () => {
     expect(canonicalKeys(ptBR)).toEqual(englishKeys);
     expect(canonicalKeys(ru)).toEqual(englishKeys);
     expect(canonicalKeys(zhCN)).toEqual(englishKeys);
+    expect(canonicalKeys(zhTW)).toEqual(englishKeys);
   });
 
   it("describes uncommitted changes in the Russian archive setting", () => {
@@ -313,6 +322,7 @@ describe("translation resources", () => {
     expect(countMatchingEnglishStrings(ptBR)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(ru)).toBeLessThan(maxFallbackStrings);
     expect(countMatchingEnglishStrings(zhCN)).toBeLessThan(maxFallbackStrings);
+    expect(countMatchingEnglishStrings(zhTW)).toBeLessThan(maxFallbackStrings);
   });
 
   it("identifies the host in Chinese skill availability and deletion messages", () => {
@@ -407,8 +417,55 @@ describe("translation resources", () => {
     );
   });
 
+  it("limits Traditional Chinese English matches to those of Simplified Chinese and Latin terms", () => {
+    const english = flattenStrings(en);
+    const matchingKeys = (resource: unknown) =>
+      Object.entries(flattenStrings(resource))
+        .filter(([key, value]) => english[key] === value)
+        .map(([key]) => key);
+    const simplifiedKeys = new Set(matchingKeys(zhCN));
+
+    expect(
+      matchingKeys(zhTW)
+        .filter((key) => !simplifiedKeys.has(key))
+        .sort(),
+    ).toEqual([
+      "devices.details.app",
+      "providerUsage.duration.pair",
+      "settings.host.connectionKinds.localhost",
+      "shell.commandCenter.agent",
+      "workspace.tabs.fallback.agent",
+      "workspace.tabs.toasts.agentIdCopiedLabel",
+    ]);
+  });
+
+  it("writes Traditional Chinese with Traditional characters and Taiwan terms", () => {
+    // Characters that only Simplified Chinese uses, and Mainland terms with a different Taiwan
+    // word. A string copied from zh-CN that has any of them fails here.
+    const simplified =
+      /[机无连请开体载设个并会选运启码区败关项标将备闭没择终动档检复进问时装归览录签显护发这创访换为过应图务试断浏权对编话删输称内链从态继认状题页辑侧当变数边审计线异夹销网语径划离错仅风脚诊误写栏暂盘统据麦与户许词间详隐处听预队贴评导远续论该环结义键点来确维记读扫条绝视还库获测说单缩转弃仓击贮询静传监压适况现钥钟议报账络构电脑资让组号级经独达给轮历刚蓝顶吗拥馈观颜长实叠证调宽强滚专丢树较帮验带余响赞闲节们绿筛两绪细欢旧头须简则释缓顺钩险规张尝频递阅围联业讨红赖识纹种样积执声础纲绑参场优类赠骤么迟极见订临踪领决随协亲墙盖费触额尽荐稳浅纯笔罗兰洁溃碍软属团约辅担册国门东车书几]/;
+    const mainlandTerms =
+      /默認|信息|軟件|網絡|質量|激活|硬盤|屏幕|用戶名|登錄|菜單|鏈接|文檔|服務器|緩存|智慧體|智能體|剪貼板|粘貼|獲取|訪問|搜索|保存|添加|全屏|查找|配置|更改|插件|刷新|聊天|端口|提供商|消息|文本|查看|隧道|重命名|窗口|視頻|打印|日志|每周|后台|稍后/;
+    const wrong = Object.entries(flattenStrings(zhTW))
+      .filter(([, text]) => simplified.test(text) || mainlandTerms.test(text))
+      .map(([key]) => key);
+    expect(wrong).toEqual([]);
+  });
+
+  it("fits the Traditional Chinese host phrases into the gallery sentences", async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "zh-TW", resources: { "zh-TW": { translation: zhTW } } });
+    const hosts = "settings.plugins.gallery.hosts";
+    const one = i18n.t(`${hosts}.onHost`, { host: "Mac mini" });
+    const many = i18n.t(`${hosts}.onHosts`, { count: 3 });
+
+    expect(i18n.t(`${hosts}.installOn`, { where: one })).toBe("安裝到 Mac mini");
+    expect(i18n.t(`${hosts}.installOn`, { where: many })).toBe("安裝到 3 台主機");
+    expect(i18n.t(`${hosts}.updateOn`, { where: many })).toBe("更新（3 台主機）");
+  });
+
   it("localizes the pull request empty state in every supported language", () => {
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       expect(resource.panels.pullRequest.emptyTitle).not.toBe(en.panels.pullRequest.emptyTitle);
       expect(resource.panels.pullRequest.emptyDescription).not.toBe(
         en.panels.pullRequest.emptyDescription,
@@ -447,6 +504,7 @@ describe("translation resources", () => {
     expect(findInterpolationMismatches(ptBR)).toEqual([]);
     expect(findInterpolationMismatches(ru)).toEqual([]);
     expect(findInterpolationMismatches(zhCN)).toEqual([]);
+    expect(findInterpolationMismatches(zhTW)).toEqual([]);
   });
 
   it("keeps reported Spanish settings and scripts labels clean", () => {
@@ -469,6 +527,7 @@ describe("translation resources", () => {
     expect(ptBR.modelSelector.modelCountPlural).toBe("{{count}} modelos");
     expect(ru.modelSelector.modelCountPlural).toBe("{{count}} моделей");
     expect(zhCN.modelSelector.modelCountPlural).toBe("{{count}} 个模型");
+    expect(zhTW.modelSelector.modelCountPlural).toBe("{{count}} 個模型");
     expect(ar.settings.providers.models.many).toBe("{{count}} نماذج");
     expect(es.settings.providers.models.many).toBe("{{count}} modelos");
     expect(fr.settings.providers.models.many).toBe("{{count}} modèles");
@@ -476,6 +535,7 @@ describe("translation resources", () => {
     expect(ptBR.settings.providers.models.many).toBe("{{count}} modelos");
     expect(ru.settings.providers.models.many).toBe("{{count}} моделей");
     expect(zhCN.settings.providers.models.many).toBe("{{count}} 个模型");
+    expect(zhTW.settings.providers.models.many).toBe("{{count}} 個模型");
   });
 
   it("preserves reviewed Korean status labels", () => {
@@ -549,7 +609,7 @@ describe("translation resources", () => {
 
   it("keeps pull request panel and sidebar status group labels translated", () => {
     expect(findUntranslatedPullRequestPanelLabels()).toEqual([]);
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       const pr = resource.workspace.git.pr;
       const englishPr = en.workspace.git.pr;
       expect(pr.sections.activity).not.toBe(englishPr.sections.activity);
@@ -1097,18 +1157,18 @@ describe("translation resources", () => {
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
   });
 
-  it("registers the proper-noun Nikus theme label across all 9 locales", () => {
-    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+  it("registers the proper-noun Nikus theme label across all locales", () => {
+    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
     }
   });
 
-  it("localizes project removal danger zone keys across all 9 locales", () => {
+  it("localizes project removal danger zone keys across all locales", () => {
     expect(en.settings.project.dangerZone).toBe("Danger zone");
     expect(en.settings.project.removeHint).toBe(
       "Removes this project from Paseo without deleting files on disk",
     );
-    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN, zhTW]) {
       expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
       expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
     }

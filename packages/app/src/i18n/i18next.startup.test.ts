@@ -98,6 +98,7 @@ describe("bundled translation startup", () => {
     ["pt-BR", "Cancelar"],
     ["ru", "Отмена"],
     ["zh-CN", "取消"],
+    ["zh-TW", "取消"],
   ])("loads %s on selection and reuses it", (locale, cancel) => {
     const result = runStartupProbe(`
       i18n.addResource("en", "translation", "startupProbeOnlyInEnglish", "English fallback");
