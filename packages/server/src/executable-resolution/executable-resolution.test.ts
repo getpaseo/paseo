@@ -319,6 +319,24 @@ describe("findExecutable", () => {
       }
     });
 
+    test("finds a winget portable executable in the package's bin directory", async () => {
+      const localAppData = makeTempDir();
+      const packageBin = path.join(
+        localAppData,
+        "Microsoft",
+        "WinGet",
+        "Packages",
+        "Paseo.TestTool",
+        "bin",
+      );
+      mkdirSync(packageBin, { recursive: true });
+      const binary = path.join(packageBin, "paseo-portable-tool.exe");
+      copyFileSync(process.execPath, binary);
+
+      const env = { PATH: "", LocalAppData: localAppData };
+      await expect(findExecutable("paseo-portable-tool", { env })).resolves.toBe(binary);
+    });
+
     test("respects PATH order when the working directory is listed later", async () => {
       const first = makeTempDir();
       const cwd = makeTempDir();

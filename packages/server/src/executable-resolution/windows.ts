@@ -49,7 +49,10 @@ async function enumerateWingetPackageCandidates(
   }
 
   const exeName = `${name}.exe`;
-  return packageDirs.map((packageDir) => join(wingetPackages, packageDir, exeName));
+  return [
+    ...packageDirs.map((packageDir) => join(wingetPackages, packageDir, exeName)),
+    ...packageDirs.map((packageDir) => join(wingetPackages, packageDir, "bin", exeName)),
+  ];
 }
 
 async function find(input: string, options: WindowsFindExecutableOptions): Promise<string | null> {
