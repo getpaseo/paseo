@@ -172,7 +172,7 @@ Its test mounts a view tree that parcels to over 500 KB and checks that the over
 near-empty bundle:
 
 ```bash
-./gradlew :paseo-saved-state:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+./gradlew :paseo-saved-state:connectedDebugAndroidTest --no-daemon --max-workers=2 "-Dorg.gradle.parallel=false"
 ```
 
 ### Diagnostic logs without ADB
