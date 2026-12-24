@@ -404,16 +404,18 @@ export function SheetHeaderIconButton({
 export function SheetHeaderMenuButton({
   icon,
   label,
+  disabled = false,
   testID,
 }: {
   icon: LucideIcon;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
+  disabled?: boolean;
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
   return (
-    <ToolbarButton kind="menu" label={label} compact={compact} testID={testID}>
+    <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
       <ThemedHeaderGlyph
         icon={icon}
         size={iconButtonChromeGlyphSize("large", compact)}

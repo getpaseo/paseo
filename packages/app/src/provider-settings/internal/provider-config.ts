@@ -15,7 +15,12 @@ import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { createInstanceId, newInstanceConfig, readRemovalCopy, type NewInstance } from "./instance";
+import {
+  createInstanceId,
+  newInstanceConfig,
+  readRemovalMessage,
+  type NewInstance,
+} from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
@@ -92,10 +97,9 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
       if (removingRef.current) return false;
       removingRef.current = entry.provider;
       try {
-        const copy = readRemovalCopy(entry);
         const confirmed = await confirmDialog({
           title: t("settings.providers.remove.confirmTitle", { name: providerLabel }),
-          message: t(copy.message),
+          message: t(readRemovalMessage(entry)),
           confirmLabel: t("settings.providers.remove.confirm"),
           destructive: true,
         });
