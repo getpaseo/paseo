@@ -1,4 +1,3 @@
-import { compare } from "bcryptjs";
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import { createMemoryDeviceKeyStore, DaemonRpcError, type DeviceKeyStore } from "@getpaseo/client";
@@ -9,6 +8,7 @@ import {
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestPaseoDaemon, DaemonClient, type TestPaseoDaemon } from "./test-utils/index.js";
 import { gate } from "./test-utils/gate.js";
+import { createCountingPassword } from "./test-utils/admission-host.js";
 import { hashDaemonPassword } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
@@ -106,20 +106,30 @@ async function signInWithProofHeld(
   devices: ReturnType<typeof clientHoldingProof>[],
   whileHeld: () => Promise<unknown>,
 ): Promise<unknown[]> {
-  const signIns = devices.map(({ client }) =>
-    client.connect().then(
+  const signIns = devices.map(async ({ client, proof }) => {
+    const ended = client.connect().then(
       () => "connected",
       (error: unknown) => error,
-    ),
-  );
-  await Promise.all(devices.map(({ proof }) => proof.entered));
-  await whileHeld();
-  for (const { proof } of devices) {
-    proof.release();
+    );
+    const endedEarly = ended.then((outcome) => {
+      throw new Error(`A sign-in ended before its proof: ${String(outcome)}`);
+    });
+    await Promise.race([proof.entered, endedEarly]);
+    return { ended };
+  });
+  try {
+    const held = await Promise.all(signIns);
+    await whileHeld();
+    for (const { proof } of devices) {
+      proof.release();
+    }
+    return await Promise.all(held.map(({ ended }) => ended));
+  } finally {
+    for (const { proof } of devices) {
+      proof.release();
+    }
+    await Promise.all(devices.map(({ client }) => client.close()));
   }
-  const outcomes = await Promise.all(signIns);
-  await Promise.all(devices.map(({ client }) => client.close()));
-  return outcomes;
 }
 
 /** Signs a device in once with `password`, which stores a sign-in for its key, and disconnects. */
@@ -155,29 +165,15 @@ async function connectWithKeyAlone(url: string, deviceKeyStore: DeviceKeyStore) 
 }
 
 /** A daemon whose password comparisons and attempt-limit delays are counted instead of slept. */
-async function startCountingDaemon(password: string) {
-  const counted = { comparisons: 0, delays: [] as number[] };
-  const passwordStore = new DaemonPasswordStore({
-    initialHash: hashDaemonPassword(password),
-    limiter: new PasswordAttemptLimiter({
-      sleep: async (ms) => {
-        counted.delays.push(ms);
-      },
-    }),
-    comparePassword: (candidate, hash) => {
-      counted.comparisons += 1;
-      return compare(candidate, hash);
-    },
-  });
+async function startCountingDaemon(
+  password: string,
+  beforeCompare?: (candidate: string) => Promise<void>,
+) {
+  const { auth, counted } = createCountingPassword(password, { beforeCompare });
   const daemon = await createTestPaseoDaemon({
     relayEnabled: false,
     lazyTerminalWorker: true,
-    auth: {
-      password: passwordStore.getPasswordHash(),
-      passwordStore,
-      getPasswordHash: () => passwordStore.getPasswordHash(),
-      verifyPassword: (candidate) => passwordStore.verify(candidate),
-    },
+    auth,
   });
   return { daemon, counted, url: `ws://127.0.0.1:${daemon.port}/ws` };
 }
@@ -784,25 +780,12 @@ describe("live daemon password management and session eviction", () => {
       clientId: "stranger",
       deviceKeyStore: createMemoryDeviceKeyStore(),
     });
-    const phoneSignIn = phone.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
+    const [phoneSignIn, strangerSignIn] = await signInWithProofHeld([phone, stranger], () =>
+      admin.setDaemonPassword({ password: "owner-password" }),
     );
-    const strangerSignIn = stranger.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
-    );
-    await Promise.all([phone.proof.entered, stranger.proof.entered]);
 
-    await admin.setDaemonPassword({ password: "owner-password" });
-    phone.proof.release();
-    stranger.proof.release();
-
-    expect(await phoneSignIn).toBe("connected");
-    expect(await strangerSignIn).toMatchObject({ reason: "password_required" });
-
-    await phone.client.close();
-    await stranger.client.close();
+    expect(phoneSignIn).toBe("connected");
+    expect(strangerSignIn).toMatchObject({ reason: "password_required" });
     await admin.close();
   }, 20_000);
 
@@ -953,20 +936,22 @@ describe("live daemon password management and session eviction", () => {
   }, 30_000);
 
   test("does not take a request sent right behind a hello that relies on the upgrade password", async () => {
-    const testDaemon = await createTestPaseoDaemon({
-      relayEnabled: false,
-      lazyTerminalWorker: true,
-      auth: { password: hashDaemonPassword("correct-secret") },
-    });
-    daemons.push(testDaemon);
+    // Held, so the request arrives while the password is still being checked.
+    const comparison = gate();
+    const { daemon, url } = await startCountingDaemon("correct-secret", () => comparison.pass());
+    daemons.push(daemon);
 
-    // Published clients wait for the reply to their hello before they send anything else.
-    const answer = await upgradeWith(`ws://127.0.0.1:${testDaemon.port}/ws`, "correct-secret", [
-      { type: "hello", clientId: "cid_eager", clientType: "cli", protocolVersion: 1 },
-      { type: "session", message: { type: "ping", requestId: "eager" } },
-    ]);
+    try {
+      // Published clients wait for the reply to their hello before they send anything else.
+      const answer = await upgradeWith(url, "correct-secret", [
+        { type: "hello", clientId: "cid_eager", clientType: "cli", protocolVersion: 1 },
+        { type: "session", message: { type: "ping", requestId: "eager" } },
+      ]);
 
-    expect(answer).toEqual({ code: 4002, reason: "Session message before hello", received: [] });
+      expect(answer).toEqual({ code: 4002, reason: "Session message before hello", received: [] });
+    } finally {
+      comparison.release();
+    }
   }, 30_000);
 
   test("redeems an invitation whose sender's password changed during the handshake", async () => {

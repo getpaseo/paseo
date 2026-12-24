@@ -294,8 +294,7 @@ export type SessionAuthMethod =
 
 export type WebSocketServerPluginRuntime = NonNullable<SessionOptions["pluginRuntime"]> & {
   needsAdmissionCheck?: () => boolean;
-  authenticateAccess?: import("./plugins/index.js").PluginService["authenticateAccess"];
-  hasAccessAuthenticator?: import("./plugins/index.js").PluginService["hasAccessAuthenticator"];
+  accessAuthenticators?: import("./plugins/runtime.js").AccessAuthenticators;
   checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
   checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
   checkAccessInvitationBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessInvitationBefore"];
@@ -3104,14 +3103,14 @@ export class VoiceAssistantWebSocketServer {
         ? { kind: "admitted", admission: pending.admission }
         : this.resolveLegacySessionHello(message);
     }
-    const plugins = this.pluginRuntime;
+    const authenticators = this.pluginRuntime?.accessAuthenticators;
     return accessService.resolveHello<SessionAdmission>({
       hello: message,
       transport: pending.identity.transport === "relay" ? "relay" : "direct",
       admittedOnOpen: pending.admission,
       passwordOnOpen: pending.passwordOnOpen,
-      signInPlugins: plugins?.authenticateAccess && {
-        areInstalled: async () => (await plugins.hasAccessAuthenticator?.()) ?? true,
+      signInPlugins: authenticators && {
+        areInstalled: authenticators.areInstalled,
         authenticate: ({ requireMatch, withholdPasswordOnOpen }) =>
           authenticateAndResolve({
             connection: this.buildPluginAccessConnection(
@@ -3119,7 +3118,7 @@ export class VoiceAssistantWebSocketServer {
               pending.identity,
               withholdPasswordOnOpen ? pending.passwordOnOpen : undefined,
             ),
-            authenticate: (connection) => plugins.authenticateAccess!(connection),
+            authenticate: authenticators.authenticate,
             resolveIdentity: (identity) =>
               accessService.resolvePluginAuthenticatedAccount(identity),
             requireMatch,

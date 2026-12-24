@@ -29,6 +29,8 @@ A device on the local socket is the Owner. Every other connection, one to `127.0
 
 A wrong host password counts as none. A sign-in plugin is asked about a device that the host password has not let in, if the device brings the plugin's credential or no invitation. With a plugin installed, a saved sign-in's password is therefore checked, and a wrong one counts against the attempt limit. Without one it is never checked.
 
+When the attempt queue is full, the password cannot be checked and might have been right. A sign-in plugin is still asked, but only `abstain` counts: a saved sign-in then gets in. Any other answer is replaced by "Too many password attempts", because a checked password might have prevented it.
+
 A password is judged before anything is stored, so a password refusal spends no invitation and saves no sign-in. HTTP has no `hello`: a wrong password is refused at once and saved sign-ins do not apply.
 
 ## Device keys in the app

@@ -656,6 +656,7 @@ export class AccessService {
     checkPassword: (() => Promise<HostPasswordVerdict>) | null,
   ): Promise<PluginAnswer<Admission>> {
     const ownCredential = hello.auth?.kind === "plugin";
+    let unchecked: HostPasswordVerdict | null = null;
     if (hello.invite !== undefined) {
       if (!ownCredential) return { kind: "abstain" };
     } else if (checkPassword && this.hasHostPassword()) {
@@ -663,13 +664,16 @@ export class AccessService {
       if (ownCredential || (await plugins.areInstalled())) {
         const verdict = await checkPassword();
         if (verdict.kind === "correct") return { kind: "abstain" };
-        if (verdict.kind === "throttled") return refusePassword(verdict);
+        if (verdict.kind === "throttled") unchecked = verdict;
       }
     }
-    return plugins.authenticate({
+    const answer = await plugins.authenticate({
       requireMatch: ownCredential,
       withholdPasswordOnOpen: this.requiresSignIn("direct"),
     });
+    // A password nobody could check might have been right, so only "no opinion" is safe to act on.
+    if (unchecked && answer.kind !== "abstain") return refusePassword(unchecked);
+    return answer;
   }
 
   /** A correct password counts wherever it was sent; the hello's is tried first. */
