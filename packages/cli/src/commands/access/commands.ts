@@ -50,6 +50,8 @@ export interface AccessPolicyView {
   relayRequiresAuth: boolean;
   updatedAt: string;
   account: AccessStatus["account"];
+  /** Said in human output only. */
+  hostPasswordSet: boolean;
   /** The daemon is stopped; the policy was read or written in `paseo.db`. */
   offline: boolean;
   /** Remote sessions closed because the policy changed. Set by commands that change it. */
@@ -67,6 +69,7 @@ function describePolicy(view: AccessPolicyView): string {
 
 const policySchema: OutputSchema<AccessPolicyView> = {
   idField: "mode",
+  serialize: ({ hostPasswordSet: _, ...view }) => view,
   columns: [
     { header: "ACCESS CONTROL", field: (view) => (view.mode === "protected" ? "on" : "off") },
     {
@@ -79,6 +82,7 @@ const policySchema: OutputSchema<AccessPolicyView> = {
     const view = result.data as AccessPolicyView;
     const lines = [
       `Access control: ${describePolicy(view)}`,
+      ...(view.hostPasswordSet ? ["Host password:  set, anyone with it can connect"] : []),
       `Account:        ${view.account.label} (${view.account.id})`,
       view.offline
         ? "Daemon:         stopped, editing paseo.db directly; the next start picks this up"
@@ -102,6 +106,7 @@ function toPolicyView(input: {
     relayRequiresAuth: state.policy.relayRequiresAuth,
     updatedAt: state.policy.updatedAt,
     account: { id: state.account.id, service: state.account.service, label: state.account.label },
+    hostPasswordSet: state.hostPasswordSet,
     offline: control.offline,
     ...(disconnectedSessionCount !== undefined ? { disconnectedSessionCount } : {}),
   };

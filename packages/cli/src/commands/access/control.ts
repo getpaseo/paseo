@@ -29,6 +29,8 @@ export interface AccessSnapshot {
 export interface AccessStatus {
   policy: AccessPolicy;
   account: Pick<AccessAccountSummary, "id" | "service" | "label">;
+  /** A host password gets a client in whatever the policy says. */
+  hostPasswordSet: boolean;
 }
 
 export interface AccessPolicyChange {
@@ -150,7 +152,11 @@ function createOnlineControl(
     getStatus: () =>
       translateErrors(async () => {
         const status = await client.getAccessStatus();
-        return { policy: status.policy, account: status.currentAccount };
+        return {
+          policy: status.policy,
+          account: status.currentAccount,
+          hostPasswordSet: admitsByHostPassword(client),
+        };
       }),
     setPolicy: (input) =>
       translateErrors(async () => {
@@ -188,6 +194,29 @@ function createOnlineControl(
   };
 }
 
+function admitsByHostPassword(client: DaemonClientCore): boolean {
+  const serverInfo = client.getLastServerInfoMessage();
+  // COMPAT(accessControlOffWithPassword): added in v0.23.0, remove gate after 2027-06-24. An older
+  // daemon's status keeps the output it had.
+  return (
+    serverInfo?.features?.accessControlOffWithPassword === true &&
+    serverInfo.passwordConfigured === true
+  );
+}
+
+/** A stopped daemon's settings, or null: a damaged config must not block recovery. */
+function readOfflineConfig(home: string) {
+  try {
+    return resolveConfigFromPersisted(
+      home,
+      readPersistedConfig(home, { defaultsIfMissing: true }),
+      { env: {} },
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function openOfflineControl(home: string): Promise<AccessControl> {
   // Loaded only here: the database and crypto behind it are not needed to talk to a running daemon.
   const { openOfflineAccess, isAccessError } = await import("@getpaseo/server/access-offline");
@@ -203,7 +232,11 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
   };
   return {
     offline: true,
-    getStatus: () => run(() => access.getStatus()),
+    getStatus: () =>
+      run(() => ({
+        ...access.getStatus(),
+        hostPasswordSet: Boolean(readOfflineConfig(home)?.auth?.password),
+      })),
     setPolicy: (input) =>
       run(() => ({ policy: access.setPolicy(input).policy, disconnectedSessionCount: 0 })),
     createInvitation: (input) => run(() => access.createInvitation(input)),
@@ -214,17 +247,8 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
       return (await resolveLocalPairingOffer({ paseoHome: home })).url;
     },
     getDirectEndpoint: () => {
-      // Read only to compose an invite link: a damaged config must not block recovery.
-      try {
-        const config = resolveConfigFromPersisted(
-          home,
-          readPersistedConfig(home, { defaultsIfMissing: true }),
-          { env: {} },
-        );
-        return directEndpointOfListen(config.listen);
-      } catch {
-        return null;
-      }
+      const config = readOfflineConfig(home);
+      return config ? directEndpointOfListen(config.listen) : null;
     },
     close: async () => access.close(),
   };

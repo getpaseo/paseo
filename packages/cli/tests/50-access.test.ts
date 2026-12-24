@@ -35,6 +35,13 @@ function parseJson<T>(result: CliRun): T {
   return JSON.parse(result.stdout) as T;
 }
 
+const HOST_PASSWORD_LINE = "Host password:  set, anyone with it can connect";
+
+function assertMentionsHostPassword(result: CliRun, expected: boolean): void {
+  assert.strictEqual(result.exitCode, 0, result.stderr);
+  assert.strictEqual(result.stdout.includes(HOST_PASSWORD_LINE), expected, result.stdout);
+}
+
 function parseError(result: CliRun): { code: string; message: string; details?: unknown } {
   assert.notStrictEqual(result.exitCode, 0, `expected failure:\n${result.stdout}`);
   return JSON.parse(result.stderr).error;
@@ -87,6 +94,7 @@ try {
     assert.strictEqual(status.account.id, "owner");
     assert.strictEqual(status.account.service, false);
     assert.strictEqual(status.offline, false);
+    assertMentionsHostPassword(await owner("status"), false);
     console.log("✓ status\n");
   }
 
@@ -314,7 +322,9 @@ try {
     const config = await readFile(configPath, "utf8");
     await writeFile(configPath, JSON.stringify({ daemon: { auth: { password: PASSWORD_HASH } } }));
     assert.strictEqual(parseJson<PolicyView>(await offline("disable", "--json")).mode, "open");
+    assertMentionsHostPassword(await offline("status"), true);
     await writeFile(configPath, config);
+    assertMentionsHostPassword(await offline("status"), false);
 
     restartedDaemon = await startTestDaemon({ ...offlineDirs, probeViaHome: true });
     assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "open");
@@ -335,6 +345,7 @@ try {
       const initialPassword = "owner pw initial";
       const rotatedPassword = "owner pw rotated";
       await ownerClient.setDaemonPassword({ password: initialPassword });
+      assertMentionsHostPassword(await owner("status"), true);
       const initialDevices = parseJson<ListView>(await owner("ls", "--json")).accounts.find(
         (account) => account.id === "owner",
       )?.devices;
