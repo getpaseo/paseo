@@ -6,7 +6,8 @@ const { openAiConstructorOptionsMock, transcriptionsCreateMock } = vi.hoisted(()
   transcriptionsCreateMock: vi.fn(),
 }));
 
-vi.mock("openai", () => ({
+vi.mock("openai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openai")>()),
   OpenAI: vi.fn(function OpenAI(options: unknown) {
     openAiConstructorOptionsMock(options);
     return {
@@ -19,6 +20,7 @@ vi.mock("openai", () => ({
   }),
 }));
 
+import { APIConnectionError } from "openai";
 import { OpenAISTT } from "./stt.js";
 
 describe("OpenAISTT", () => {
@@ -121,6 +123,32 @@ describe("OpenAISTT", () => {
     } else {
       expect(request).not.toHaveProperty("language");
       expect(request).not.toHaveProperty("prompt");
+    }
+  });
+
+  test("asks again with the same audio while the server is unreachable", async () => {
+    vi.useFakeTimers();
+    try {
+      transcriptionsCreateMock
+        .mockRejectedValueOnce(new APIConnectionError({ message: "refused" }))
+        .mockResolvedValueOnce({ text: "hello" });
+      const provider = new OpenAISTT({ apiKey: "sk-test" }, pino({ level: "silent" }));
+      const session = provider.createSession({ logger: pino({ level: "silent" }) });
+      const transcript = new Promise<string>((resolve, reject) => {
+        session.on("transcript", (event) => resolve(event.transcript));
+        session.on("error", (error) => reject(error));
+      });
+
+      await session.connect();
+      session.appendPcm16(Buffer.from([0, 0, 0, 0]));
+      session.commit();
+      await vi.waitFor(() => expect(transcriptionsCreateMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(transcript).resolves.toBe("hello");
+      expect(transcriptionsCreateMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

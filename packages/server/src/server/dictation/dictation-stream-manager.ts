@@ -17,7 +17,8 @@ import { readTranscriptionPromptOverride } from "./transcription-prompt.js";
 
 const PCM_CHANNELS = 1;
 const PCM_BITS_PER_SAMPLE = 16;
-const DEFAULT_DICTATION_FINAL_TIMEOUT_MS = 10000;
+// Longer than the speech-to-text retry window, or a dictation gives up while it is still being asked again.
+const DEFAULT_DICTATION_FINAL_TIMEOUT_MS = 215_000;
 const DEFAULT_DICTATION_AUTO_COMMIT_SECONDS = 15;
 const DICTATION_FINAL_TIMEOUT_MAX_MS = 5 * 60 * 1000;
 const DICTATION_FINAL_TIMEOUT_PER_PENDING_SEGMENT_MS = 15 * 1000;

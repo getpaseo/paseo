@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type pino from "pino";
-import { OpenAI } from "openai";
+import { APIConnectionError, APIError, OpenAI } from "openai";
 import { writeFile, unlink } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -49,6 +49,34 @@ function isLogprobTokenArray(value: unknown): value is LogprobToken[] {
 // The SDK default is a 10 minute timeout with two retries. A dictation or voice turn has long given up by
 // then, while the request keeps the connection (and a self-hosted server's decode) busy.
 const STT_REQUEST_OPTIONS = { timeout: 60_000, maxRetries: 0 };
+
+// A speech server that restarts or crashes must not cost the user what was said, so keep asking while
+// the audio is still in hand.
+const STT_RETRY_WINDOW_MS = 150_000;
+const STT_RETRY_FIRST_DELAY_MS = 1_000;
+const STT_RETRY_MAX_DELAY_MS = 10_000;
+
+// Unreachable, timed out, overloaded or broken server: worth asking again. A rejected request is not.
+function isTransientError(error: unknown): boolean {
+  if (error instanceof APIConnectionError) return true;
+  if (!(error instanceof APIError)) return false;
+  return error.status === 429 || (error.status ?? 0) >= 500;
+}
+
+async function retryWhileTransient<T>(request: () => Promise<T>, logger: pino.Logger): Promise<T> {
+  const deadline = Date.now() + STT_RETRY_WINDOW_MS;
+  let delay = STT_RETRY_FIRST_DELAY_MS;
+  for (;;) {
+    try {
+      return await request();
+    } catch (error) {
+      if (!isTransientError(error) || Date.now() >= deadline) throw error;
+      logger.warn({ err: error, retryInMs: delay }, "Transcription failed, asking again");
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, STT_RETRY_MAX_DELAY_MS);
+    }
+  }
+}
 
 export class OpenAISTT implements SpeechToTextProvider {
   private readonly openaiClient: OpenAI;
@@ -207,17 +235,19 @@ export class OpenAISTT implements SpeechToTextProvider {
         modelToUse === "gpt-4o-transcribe" || modelToUse === "gpt-4o-mini-transcribe";
       const includeLogprobs: ["logprobs"] = ["logprobs"];
 
-      const response = await this.openaiClient.audio.transcriptions.create(
-        {
-          file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
-          ...(language ? { language } : {}),
-          model: modelToUse,
-          ...(prompt ? { prompt } : {}),
-          ...(supportsLogprobs ? { include: includeLogprobs } : {}),
-          response_format: "json",
-        },
-        STT_REQUEST_OPTIONS,
-      );
+      const request = async () =>
+        this.openaiClient.audio.transcriptions.create(
+          {
+            file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
+            ...(language ? { language } : {}),
+            model: modelToUse,
+            ...(prompt ? { prompt } : {}),
+            ...(supportsLogprobs ? { include: includeLogprobs } : {}),
+            response_format: "json",
+          },
+          STT_REQUEST_OPTIONS,
+        );
+      const response = await retryWhileTransient(request, logger);
 
       const duration = Date.now() - startTime;
       const confidenceThreshold = this.config.confidenceThreshold ?? -3.0;
