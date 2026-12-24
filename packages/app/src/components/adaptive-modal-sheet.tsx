@@ -1,6 +1,6 @@
 import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -27,7 +27,7 @@ import {
   useBottomSheetSafeAreaPaddingStyle,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import { RetainedPanelActiveContext } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
@@ -767,7 +767,7 @@ export function getDialogPresentation({
 }
 
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
-  const panelActive = useRetainedPanelActive();
+  const panelActive = isWeb ? use(RetainedPanelActiveContext) : true;
   const isCompact = useIsCompactFormFactor();
   const { visible, onClose, onDismiss } = props;
   const canRenderPresentation = !isWeb || panelActive;

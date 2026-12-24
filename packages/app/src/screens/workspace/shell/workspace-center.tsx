@@ -233,7 +233,6 @@ export function WorkspaceCenter({
       shouldPaintPaneSurface={shouldRenderDesktopPaneFallback}
     >
       <WorkspaceBody
-        key={workspaceKey}
         isPaneFocused={gate.isPaneRouteFocused}
         paneFocusSuspended={gate.paneFocusSuspended}
         isGated={gate.cover !== null}

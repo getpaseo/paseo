@@ -103,6 +103,11 @@ interface PromptEditorBaseProps {
   initialText: string;
   /** Changing the key reloads `initialText` and clears undo history. */
   resetKey: string;
+  /**
+   * Another key is another document: it shows `initialText`, and nothing typed into the previous
+   * one reaches `onChangeText`. The editor may replace its input, so focus does not carry over.
+   */
+  documentKey: string;
   placeholder: string;
   accessibilityLabel: string;
   editable: boolean;

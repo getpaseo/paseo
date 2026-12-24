@@ -39,7 +39,7 @@ import {
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { resolveManagedWorkspaceScopeAsync } from "./managed-workspace.js";
-import { getCurrentBranch } from "./checkout-git.js";
+import { getCurrentBranch, isValidGitBranchName } from "./checkout-git.js";
 import { isSyntheticPrRemote, sortGitRemoteNames } from "../git-metadata/index.js";
 import {
   resolveBaseRefBranch,
@@ -174,16 +174,25 @@ export type PrepareWorktreeLifecycleCommand = (
   command: WorktreeLifecycleCommand,
 ) => Promise<PreparedWorktreeLifecycleCommand>;
 
+interface PrepareLifecycleCommandOptions {
+  prepare: PrepareWorktreeLifecycleCommand | undefined;
+  command: WorktreeLifecycleCommand;
+  fail: (message: string) => Error;
+}
+
 /**
  * Asks the hooks how to run `command`. Resolves to `null` when `signal` aborts first, such as at the
  * teardown deadline or when archive cancels setup; the command must then not start.
  */
-async function prepareLifecycleCommand(options: {
-  prepare: PrepareWorktreeLifecycleCommand | undefined;
-  command: WorktreeLifecycleCommand;
-  signal: AbortSignal | undefined;
-  fail: (message: string) => Error;
-}): Promise<PreparedWorktreeLifecycleCommand | null> {
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal?: never },
+): Promise<PreparedWorktreeLifecycleCommand>;
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal: AbortSignal | undefined },
+): Promise<PreparedWorktreeLifecycleCommand | null>;
+export async function prepareLifecycleCommand(
+  options: PrepareLifecycleCommandOptions & { signal?: AbortSignal },
+): Promise<PreparedWorktreeLifecycleCommand | null> {
   const { prepare, command, signal } = options;
   if (signal?.aborted) return null;
   if (!prepare) return { env: command.env };
@@ -301,6 +310,8 @@ export type WorktreeSource =
       localBranchName?: string;
       pushRemoteUrl?: string;
       trackOriginHead?: boolean;
+      /** Set for a head the forge does not trust; marks the push remote added for it. */
+      untrustedSource?: PaseoWorktreeUntrustedSource;
     }
   | {
       kind: "checkout-github-pr";
@@ -1723,17 +1734,45 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   await pruneWorktreesBestEffort(cwd);
 }
 
-async function assertCleanWorktree(worktreePath: string): Promise<void> {
+// Git can list a moved checkout at its old path even after another repository
+// takes its place. Only the directories inside the removal target are at risk.
+export async function readWorktreeStatuses(worktreePath: string) {
+  const paths = [worktreePath];
+  for await (const path of nestedLinkedWorktrees(worktreePath)) paths.push(path);
+  return readCheckoutStatuses(paths);
+}
+
+async function readCheckoutStatuses(paths: string[]) {
+  return Promise.all(
+    paths.map(async (checkoutPath) => {
+      const { stdout } = await runGitCommand(
+        ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
+        { cwd: checkoutPath, envOverlay: READ_ONLY_GIT_ENV },
+      );
+      return { checkoutPath, status: stdout };
+    }),
+  );
+}
+
+async function assertCleanWorktree(
+  worktreePath: string,
+  nested: "inspect" | "reject",
+): Promise<void> {
+  if (nested === "reject") await assertNoNestedLinkedWorktrees(worktreePath);
   if (!(await pathExists(join(worktreePath, ".git")))) {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
-  const status = await runGitCommand(
-    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
-    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => {
+  let clean: boolean;
+  try {
+    const statuses =
+      nested === "reject"
+        ? await readCheckoutStatuses([worktreePath])
+        : await readWorktreeStatuses(worktreePath);
+    clean = statuses.every(({ status }) => status.length === 0);
+  } catch {
     throw new Error("Git could not check the worktree for uncommitted changes.");
-  });
-  if (status.stdout.length > 0) {
+  }
+  if (!clean) {
     throw new Error("The worktree has uncommitted changes.");
   }
 }
@@ -1764,13 +1803,20 @@ async function removeCleanWorktree(cwd: string | null, worktreePath: string): Pr
     }
     // Git refuses even a clean initialized submodule. Recheck the contents
     // before using Git's submodule removal path, without a recursive fallback.
-    await assertNoNestedLinkedWorktrees(worktreePath);
-    await assertCleanWorktree(worktreePath);
+    await assertCleanWorktree(worktreePath, "reject");
     await runGitCommand(["worktree", "remove", "--force", worktreePath], options);
   }
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
+  for await (const directory of nestedLinkedWorktrees(worktreePath)) {
+    throw new Error(
+      `Refusing to delete worktree ${worktreePath}: contains nested Git worktree ${directory}`,
+    );
+  }
+}
+
+async function* nestedLinkedWorktrees(worktreePath: string): AsyncGenerator<string> {
   const pending = [worktreePath];
   for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
     let entries: Dirent[];
@@ -1785,9 +1831,7 @@ async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void
       entries.some((entry) => entry.name === ".git" && !entry.isDirectory()) &&
       (await isLinkedGitWorktree(directory))
     ) {
-      throw new Error(
-        `Refusing to delete worktree ${worktreePath}: contains nested Git worktree ${directory}`,
-      );
+      yield directory;
     }
     for (const entry of entries) {
       if (entry.name !== ".git" && entry.isDirectory()) {
@@ -1804,8 +1848,8 @@ async function isLinkedGitWorktree(directory: string): Promise<boolean> {
   const result = await runGitCommand(
     ["rev-parse", "--path-format=absolute", "--git-path", "commondir"],
     { cwd: directory, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => null);
-  return result !== null && (await pathExists(result.stdout.replace(/\r?\n$/, "")));
+  );
+  return pathExists(result.stdout.replace(/\r?\n$/, ""));
 }
 
 async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
@@ -1850,14 +1894,15 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       });
     }
   }
-  if (!force) await assertCleanWorktree(resolvedWorktree);
 
   const effectiveManagerPluginId =
     worktreeManagerPluginId !== undefined
       ? worktreeManagerPluginId
       : ((await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => null))
           ?.worktreeManagerPluginId ?? null);
-  if (effectiveManagerPluginId) {
+  if (!force) {
+    await assertCleanWorktree(resolvedWorktree, effectiveManagerPluginId ? "reject" : "inspect");
+  } else if (effectiveManagerPluginId) {
     await assertNoNestedLinkedWorktrees(resolvedWorktree);
   }
   const branch = effectiveManagerPluginId
@@ -2873,15 +2918,8 @@ async function resolveChangeRequestRemotePlan(
     const destination = createHash("sha256")
       .update(JSON.stringify([pushRemoteUrl, source.headRef, track]))
       .digest("hex");
-    const untrustedSource: PaseoWorktreeUntrustedSource | undefined =
-      track && source.kind === "checkout-change-request" && source.headRepository
-        ? {
-            kind: "change_request",
-            forge: source.forge,
-            number: source.changeRequestNumber,
-            headRepository: source.headRepository,
-          }
-        : undefined;
+    const untrustedSource =
+      track && source.kind === "checkout-change-request" ? source.untrustedSource : undefined;
     remotePlan.pushRemote = {
       name: `paseo-pr-${changeRequestNumber}-${destination}`,
       url: pushRemoteUrl,
@@ -3094,12 +3132,7 @@ async function configureWorktreeTrackingRemote(options: {
 }
 
 async function validateGitBranchName(cwd: string, branchName: string): Promise<void> {
-  const result = await runGitCommand(["check-ref-format", "--branch", branchName], {
-    cwd,
-    timeout: 30_000,
-    acceptExitCodes: [0, 1, 128],
-  });
-  if (result.exitCode !== 0) {
+  if (!(await isValidGitBranchName(cwd, branchName))) {
     throw new InvalidGitBranchNameError(branchName);
   }
 }

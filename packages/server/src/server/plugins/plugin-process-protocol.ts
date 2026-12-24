@@ -257,6 +257,8 @@ export type PluginProcessRequest =
       appVersion: string;
       pluginDirectory: string;
       settingsDirectory?: string;
+      dataDir: string;
+      host: { id: string; label: string };
     }
   | {
       type: "provider.catalog_key";
@@ -634,6 +636,8 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         appVersion: z.string(),
         pluginDirectory: z.string(),
         settingsDirectory: z.string().optional(),
+        dataDir: z.string().min(1),
+        host: z.object({ id: z.string().min(1), label: z.string() }).strict(),
       })
       .strict(),
     z
@@ -1607,7 +1611,12 @@ const REQUEST_VALIDATORS: Readonly<Record<string, ObjectValidator>> = {
     typeof v.bundle === "string" &&
     typeof v.appVersion === "string" &&
     typeof v.pluginDirectory === "string" &&
-    checkOptFields(v, 5, INITIALIZE_OPT),
+    isNonEmptyString(v.dataDir) &&
+    isPlainObject(v.host) &&
+    isNonEmptyString(v.host.id) &&
+    isString(v.host.label) &&
+    ownKeyCount(v.host) === 2 &&
+    checkOptFields(v, 7, INITIALIZE_OPT),
   "provider.catalog_key": (v) =>
     isNonEmptyString(v.requestId) &&
     isNonEmptyString(v.providerId) &&

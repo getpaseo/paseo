@@ -186,7 +186,7 @@ it("updates window actions on panel changes without rendering the header", async
   expect(headerRenders).toBeGreaterThan(rendersBeforeFocusChange);
 });
 
-it("closes its tab switcher when rebound to another workspace", async () => {
+it("keeps its tab switcher mounted and closed when rebound to another workspace", async () => {
   // A wide window opens the switcher as a popover, which needs no sheet host.
   await page.viewport(WIDE.width, WIDE.height);
   await showPanel("showMobileAgent");
@@ -197,17 +197,23 @@ it("closes its tab switcher when rebound to another workspace", async () => {
   await act(async () => (trigger.element() as HTMLElement).click());
   await expect.element(switcherAction).toBeInTheDocument();
 
+  const mounted = trigger.element();
+
   await renderHeader({ paneTabs: PANE_TABS, layout: WIDE_WINDOW, workspace: NEXT_WORKSPACE });
   await expect.element(switcherAction).not.toBeInTheDocument();
+  expect(trigger.element()).toBe(mounted);
 });
 
-it("closes its menu when rebound to another workspace", async () => {
+it("keeps its menu button mounted and closed when rebound to another workspace", async () => {
   await showPanel("showMobileAgent");
   await renderHeader({ paneTabs: PANE_TABS });
   const menu = page.getByTestId("workspace-header-menu-trigger");
   await act(async () => menu.click());
   await expect.element(menu).toHaveAttribute("aria-expanded", "true");
 
+  const mounted = menu.element();
+
   await renderHeader({ paneTabs: PANE_TABS, workspace: NEXT_WORKSPACE });
   await expect.element(menu).toHaveAttribute("aria-expanded", "false");
+  expect(menu.element()).toBe(mounted);
 });

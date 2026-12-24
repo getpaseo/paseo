@@ -25,9 +25,13 @@ agents or workspaces, private helpers and Hub-owned executions retain their own 
 Explicit creation environment overrides are saved with the agent and reapplied when reopening.
 
 Startup chooses candidates before anything else reads or repairs persisted running state, then
-opens connections and resumes every candidate in the background. A provider that is slow to reopen
-holds back only its own agent; a failed reopen is logged. Graceful shutdown records intent before
-closing runtimes.
+opens connections and resumes the candidates in the background, four at a time. A provider that is
+slow to reopen gives up its place after 30 seconds and carries on; a failed reopen is logged.
+Graceful shutdown records intent before closing runtimes, including for agents still in line.
+
+An agent in line counts as working. A prompt replaces its resume once the provider accepts it, or
+once it is queued; Stop, archive and kill cancel it. A refused prompt or a slash command leaves the
+resume in place.
 
 This is best-effort continuation. A crash between saving intent and dispatching a prompt can lose
 or repeat a continuation. Provider resume owns conversation restoration; there is no recovery retry
@@ -561,13 +565,8 @@ Closing a subagent's tab on one client doesn't affect other clients' layouts. Th
 
 ## Storage
 
-```
-$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json
-```
-
-`{cwd-with-dashes}` is derived from the agent's filesystem `cwd`. It is not the workspace id; agent storage stays cwd-keyed while workspace identity is the opaque workspace id.
-
-Each agent is a single JSON file. Fields relevant to this doc:
+Each agent is one record in the daemon database, keyed by agent id. See
+[data-model.md](data-model.md#1-agent-record). Fields relevant to this doc:
 
 | Field                                        | Type          | Meaning                                                                            |
 | -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------- |

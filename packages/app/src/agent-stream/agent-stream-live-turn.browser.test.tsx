@@ -5,9 +5,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { AgentStreamView, type AgentStreamViewProps } from "@/agent-stream/view";
+import { estimateInitialStreamItemHeight } from "@/agent-stream/initial-row-estimate";
+import { useAccountDirectory } from "@/accounts";
 import type { ToastApi } from "@/components/toast-host";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -29,6 +32,8 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
+import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 
 void testI18n;
 
@@ -49,28 +54,31 @@ const noopToast: ToastApi = {
 const STREAM_FRAME_STYLE = { width: 760, height: 520 };
 const SCROLLABLE_FRAME_STYLE = { width: 760, height: 420 };
 
+const PANE_FOCUS = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+
+function streamTree(node: ReactNode): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <PortalProvider>
+        <CoreRegistriesProvider>
+          <ToastApiProvider api={noopToast}>
+            <PaneFocusProvider value={PANE_FOCUS}>
+              <View style={STREAM_FRAME_STYLE}>{node}</View>
+              <FloatingPanelPortalHost />
+            </PaneFocusProvider>
+          </ToastApiProvider>
+        </CoreRegistriesProvider>
+      </PortalProvider>
+    </QueryClientProvider>
+  );
+}
+
 function mountStream(node: ReactNode): HTMLDivElement {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   queryClient = new QueryClient();
-  const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-  act(() =>
-    root.render(
-      <QueryClientProvider client={queryClient}>
-        <PortalProvider>
-          <CoreRegistriesProvider>
-            <ToastApiProvider api={noopToast}>
-              <PaneFocusProvider value={focus}>
-                <View style={STREAM_FRAME_STYLE}>{node}</View>
-                <FloatingPanelPortalHost />
-              </PaneFocusProvider>
-            </ToastApiProvider>
-          </CoreRegistriesProvider>
-        </PortalProvider>
-      </QueryClientProvider>,
-    ),
-  );
+  act(() => root.render(streamTree(node)));
   return container;
 }
 
@@ -203,25 +211,7 @@ describe("AgentStreamView flat live turn", () => {
   });
 
   function renderLive(props: AgentStreamViewProps) {
-    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-    act(() =>
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <PortalProvider>
-            <CoreRegistriesProvider>
-              <ToastApiProvider api={noopToast}>
-                <PaneFocusProvider value={focus}>
-                  <View style={STREAM_FRAME_STYLE}>
-                    <AgentStreamView {...props} />
-                  </View>
-                  <FloatingPanelPortalHost />
-                </PaneFocusProvider>
-              </ToastApiProvider>
-            </CoreRegistriesProvider>
-          </PortalProvider>
-        </QueryClientProvider>,
-      ),
-    );
+    act(() => root.render(streamTree(<AgentStreamView {...props} />)));
   }
 
   it("keeps live turn rows stable as work arrives, folds Turn 1 once on steer, and keeps Turn 2 flat", async () => {
@@ -722,7 +712,11 @@ describe("AgentStreamView completed turn collapse with a scrolled reader", () =>
     act(() => {
       const store = useSessionStore.getState();
       store.initializeSession("host-a", null, 0);
-      store.setAgentTimelineHasNewer("host-a", new Map([[agentId, true]]));
+      store.applyDiscardedTimelineResponse("host-a", agentId, {
+        newer: true,
+        synchronized: false,
+        acknowledgedClientMessageIds: [],
+      });
     });
     await nextFrames();
 
@@ -797,6 +791,7 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     });
     let sentMessageId = "";
     const client: ComposerSendClient = {
+      isRelayed: false,
       sendAgentMessage: (_agentId, _text, options) => {
         sentMessageId = options.messageId;
         markDispatched();
@@ -1281,5 +1276,147 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     } finally {
       useSessionStore.getState().clearSession("host-a");
     }
+  });
+});
+
+describe("AgentStreamView history row renders", () => {
+  const HOST = "host-accounts";
+  const OWNER = { id: "owner", label: "Robin", avatarRevision: null, service: false };
+  const SECOND = { id: "second", label: "Alex", avatarRevision: null, service: false };
+  let publishAccounts: ((accounts: AccessAccountsSnapshot["accounts"]) => void) | null = null;
+  let hostRuntime: HostRuntimeStore;
+
+  // A host with accounts, whose account list arrives when the test says so.
+  beforeEach(async () => {
+    const observeAccessAccounts: DaemonClient["observeAccessAccounts"] = (listener) => {
+      const subscriptionId = "accounts";
+      type Ready = Awaited<ReturnType<DaemonClient["observeAccessAccounts"]>["ready"]>;
+      let resolveReady: (first: Ready) => void = () => {};
+      const ready = new Promise<Ready>((resolve) => {
+        resolveReady = resolve;
+      });
+      publishAccounts = (accounts) => {
+        listener?.({ accounts });
+        resolveReady({ requestId: "accounts-request", subscriptionId, accounts });
+      };
+      return {
+        subscriptionId,
+        ready,
+        subscribe: () => () => {},
+        release: async () => {
+          publishAccounts = null;
+        },
+      };
+    };
+    hostRuntime = await connectHostRuntime({
+      serverId: HOST,
+      client: createConnectedHostClient({
+        serverId: HOST,
+        features: { daemonAccounts: true },
+        answers: { observeAccessAccounts },
+      }),
+    });
+    globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = true;
+    globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
+    // Runs after the stream is unmounted.
+    return () => {
+      globalThis.__PASEO_RENDER_PROFILE_ENABLED__ = false;
+      globalThis.__PASEO_RENDER_PROFILE_REASONS__ = {};
+      hostRuntime.dispose();
+      useSessionStore.getState().clearSession(HOST);
+    };
+  });
+
+  /** How many times a prompt's row has rendered. */
+  function promptRowRenders(): number {
+    return globalThis.__PASEO_RENDER_PROFILE_REASONS__?.["StreamRow:user_message"]?.render ?? 0;
+  }
+
+  function thread(history: StreamItem[], head: StreamItem[]): AgentStreamViewProps {
+    const props = baseProps("agent-rows", history, head, head.length > 0);
+    return { ...props, serverId: HOST, context: { ...props.context, serverId: HOST } };
+  }
+
+  /** Reads the same directory stream as the chat, to show when the chat has it. */
+  function AccountCount() {
+    const directory = useAccountDirectory(HOST, true);
+    return <div data-testid="account-count">{directory?.snapshot?.accounts.length ?? 0}</div>;
+  }
+
+  function show(props: AgentStreamViewProps) {
+    const view = (
+      <HostRuntimeStoreProvider store={hostRuntime}>
+        <AgentStreamView {...props} />
+        <AccountCount />
+      </HostRuntimeStoreProvider>
+    );
+    if (container?.isConnected) {
+      act(() => root.render(streamTree(view)));
+    } else {
+      mountStream(view);
+    }
+  }
+
+  async function receiveAccounts(accounts: AccessAccountsSnapshot["accounts"]) {
+    await expect.poll(() => publishAccounts).not.toBeNull();
+    act(() => publishAccounts?.(accounts));
+    await expect
+      .element(page.getByTestId("account-count"))
+      .toHaveTextContent(String(accounts.length));
+  }
+
+  it("keeps mounted history rows when a solo host's account list arrives", async () => {
+    const prompt = userPrompt("u1", "Fix webhook timeout");
+    show(thread([prompt, assistantReply("a1", "Done.")], []));
+    await expect.poll(() => container.textContent).toContain("Done.");
+    const rendersOnMount = promptRowRenders();
+    expect(rendersOnMount).toBeGreaterThan(0);
+
+    await receiveAccounts([OWNER]);
+
+    expect(promptRowRenders()).toBe(rendersOnMount);
+  });
+
+  it("keeps mounted history rows while the live turn grows", async () => {
+    // The only prompt is in history, so every prompt row render counted here is a history row.
+    const history = [userPrompt("u1", "Fix webhook timeout"), assistantReply("a1", "Done.")];
+    show(thread(history, [assistantReply("a2", "Looking.")]));
+    await expect.poll(() => container.textContent).toContain("Looking.");
+    await receiveAccounts([OWNER]);
+    const rendersBeforeGrowth = promptRowRenders();
+    expect(rendersBeforeGrowth).toBeGreaterThan(0);
+
+    show(thread(history, [assistantReply("a2", "Looking. Found")]));
+    show(thread(history, [assistantReply("a2", "Looking. Found it.")]));
+
+    await expect.poll(() => container.textContent).toContain("Found it.");
+    expect(promptRowRenders()).toBe(rendersBeforeGrowth);
+  });
+
+  it("estimates a collapsed long prompt at the height its row draws", async () => {
+    const prompt = userPrompt("u1", "Check the retry limit.\n\n".repeat(60));
+    show(thread([prompt, assistantReply("a1", "Done.")], []));
+    await expect.poll(() => container.textContent).toContain("Done.");
+    const rowTop = (testId: string) =>
+      page.getByTestId(testId).element().getBoundingClientRect().top;
+    const drawn = rowTop("assistant-message") - rowTop("user-message");
+
+    const estimate = estimateInitialStreamItemHeight(prompt, STREAM_FRAME_STYLE.width) ?? 0;
+
+    expect(Math.abs(estimate - drawn)).toBeLessThanOrEqual(8);
+  });
+
+  it("redraws history rows with authors once the account list shows a shared host", async () => {
+    const prompt: UserMessageItem = {
+      ...userPrompt("u1", "Fix webhook timeout"),
+      author: { accountId: "second", label: "Alex" },
+    };
+    show(thread([prompt, assistantReply("a1", "Done.")], []));
+    await expect.poll(() => container.textContent).toContain("Done.");
+    expect(container.textContent).not.toContain("Alex");
+
+    await receiveAccounts([OWNER, SECOND]);
+
+    await expect.poll(() => container.textContent).toContain("Alex");
   });
 });

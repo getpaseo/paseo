@@ -266,6 +266,8 @@ const VALID_REQUESTS: unknown[] = [
     bundle: "module.exports = {}",
     appVersion: "1.0.0",
     pluginDirectory: "/plugins/my-plugin",
+    dataDir: "/data",
+    host: { id: "host-1", label: "mac-mini" },
   },
   {
     type: "initialize",
@@ -273,6 +275,8 @@ const VALID_REQUESTS: unknown[] = [
     bundle: "module.exports = {}",
     appVersion: "1.0.0",
     pluginDirectory: "/plugins/my-plugin",
+    dataDir: "/data",
+    host: { id: "host-1", label: "mac-mini" },
     settingsDirectory: "/settings/my-plugin",
   },
   {
@@ -547,6 +551,25 @@ describe("plugin-process-protocol fast parsers parity", () => {
     for (const request of VALID_REQUESTS) {
       expectRequestParity(request);
     }
+  });
+
+  it("rejects an initialize request without a valid data directory and host identically to Zod", () => {
+    const request = {
+      type: "initialize",
+      pluginId: "my-plugin",
+      bundle: "module.exports = {}",
+      appVersion: "1.0.0",
+      pluginDirectory: "/plugins/my-plugin",
+      dataDir: "/data",
+      host: { id: "host-1", label: "mac-mini" },
+    };
+    const { dataDir: _dataDir, ...withoutDataDir } = request;
+    const { host: _host, ...withoutHost } = request;
+    expectRequestParity(withoutDataDir);
+    expectRequestParity(withoutHost);
+    expectRequestParity({ ...request, dataDir: "" });
+    expectRequestParity({ ...request, host: { id: "", label: "mac-mini" } });
+    expectRequestParity({ ...request, host: { ...request.host, extra: true } });
   });
 
   it("rejects extra unknown keys on .strict() message objects identically to Zod", () => {

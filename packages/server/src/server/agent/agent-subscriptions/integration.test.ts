@@ -21,7 +21,7 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
-import { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { sendPreparedPromptToAgent, waitForQueuedRunStart } from "../agent-prompt.js";
 import { createAgentSubscriptions } from "./index.js";
@@ -421,7 +421,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       await subscriptions.subscribe({
         subscriberAgentId: callerId,
         targetAgentId: targetId,
-        initiallyActive: true,
+        initialState: { kind: "active" },
       });
       return delivery.enqueue({
         recipientId: targetId,
@@ -980,6 +980,25 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     }
   });
 
+  test("an agent still waiting for its restart resume has local root work", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-pending-resume-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, {});
+
+    try {
+      const child = await daemon.createAgent("Child");
+      daemon.manager.setPendingResumes({
+        hasPending: (agentId) => agentId === child.id,
+        supersedePending: () => false,
+        cancelPending: () => null,
+      });
+
+      expect(daemon.observation.hasLocalRootWork(child.id)).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+
   test("queued finish notice does not count as local root work for its sender across SQLite daemon restart", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-sqlite-restart-"));
     homes.push(home);
@@ -1093,11 +1112,8 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
           const ev = await observation.next();
           if (ev.kind === "outcome") finalOutcome = ev;
         }
-        expect(finalOutcome).toMatchObject({
-          kind: "outcome",
-          status: "idle",
-          lastMessage: "Recovered cleanly",
-        });
+        expect(finalOutcome).toMatchObject({ kind: "outcome", status: "idle" });
+        expect(await observation.readTurnReply(finalOutcome.turnId)).toBe("Recovered cleanly");
       } finally {
         controller.abort();
         await observation.close();

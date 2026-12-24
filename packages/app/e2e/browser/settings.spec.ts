@@ -588,7 +588,11 @@ test.describe("Settings host page and connections", () => {
       await expect(checkbox).toBeFocused();
       await checkbox.press("Space");
       await expect(checkbox).toBeChecked({ checked: initial });
-      await page.getByRole("button", { name: "Close", exact: true }).click();
+      // The method picker behind this form may still be closing, with a Close button of its own.
+      await page
+        .getByTestId("add-host-modal-layer")
+        .getByRole("button", { name: "Close", exact: true })
+        .click();
       await expect(
         page.getByRole("button", { name: "Direct connection", exact: true }),
       ).toBeHidden();

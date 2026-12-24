@@ -1,24 +1,32 @@
-import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
+import { buildPluginsRoute } from "@/utils/host-routes";
 import { expect, type Page } from "../fixtures";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { escapeRegex } from "./regex";
 
 /**
- * Settings → Host → Plugins: the Installed and Browse tabs, the page menu, the install sheet and a
+ * Plugins: the Installed and Browse tabs, the page menu, the install sheet and a
  * plugin's own page. Helpers that take a plugin name expect the manifest name, which is the plugin
  * ID when the manifest has none.
  */
 
-export function pluginsRoute(serverId = getServerId()): string {
-  return buildSettingsHostSectionRoute(serverId, "plugins");
-}
-
 export function pluginPageRoute(pluginId: string, serverId = getServerId()): string {
-  return `${pluginsRoute(serverId)}/${encodeURIComponent(pluginId)}`;
+  return `${buildPluginsRoute()}/hosts/${encodeURIComponent(serverId)}/${encodeURIComponent(pluginId)}`;
 }
 
-/** Settings keeps the Plugins page mounted beneath a plugin's page, so read visible rows only. */
+/** Opens Plugins from the sidebar's footer. */
+export async function openPlugins(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-plugins").filter({ visible: true }).click();
+  await expectPluginsRoute(page);
+}
+
+/** Opens Plugins from the host shown in Settings, which shows that host's plugins. */
+export async function openHostPlugins(page: Page): Promise<void> {
+  await page.getByTestId("settings-host-section-plugins").click();
+  await expectPluginsRoute(page);
+}
+
+/** Plugins stays mounted beneath a plugin's page, so read visible rows only. */
 export function pluginRow(page: Page, pluginId: string) {
   return page.getByTestId(`plugin-row-${pluginId}`).filter({ visible: true });
 }
@@ -295,5 +303,5 @@ export async function removePluginFromPage(page: Page, name: string): Promise<vo
 }
 
 export async function expectPluginsRoute(page: Page): Promise<void> {
-  await expectAppRoute(page, pluginsRoute());
+  await expectAppRoute(page, buildPluginsRoute());
 }

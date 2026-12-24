@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   DAEMON_PASSWORD_MAX_BYTES,
   DAEMON_PASSWORD_MIN_CHARS,
+  daemonPasswordChange,
   openDaemonPasswordForm,
   shouldSyncHostProfilePassword,
 } from "./daemon-password-form-model";
@@ -196,5 +197,55 @@ describe("daemon password form model", () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  /** What the sheet's submit saves on this device, over a relay connection. */
+  async function savedByChange(input: { daemonAccounts: boolean; password: string | null }) {
+    const saved: string[] = [];
+    await daemonPasswordChange({
+      client: {
+        setDaemonPassword: async () => ({
+          requestId: "req_password",
+          passwordConfigured: input.password !== null,
+          disconnectedSessionCount: 0,
+        }),
+        getLastServerInfoMessage: () => ({
+          status: "server_info",
+          serverId: "srv_password",
+          hostname: "test",
+          version: "0.9.0",
+          features: input.daemonAccounts ? { daemonAccounts: true } : {},
+        }),
+      },
+      payload: { password: input.password },
+      connections: [
+        {
+          id: "relay:relay.paseo.sh:443",
+          type: "relay",
+          relayEndpoint: "relay.paseo.sh:443",
+          daemonPublicKeyB64: "pk",
+        },
+      ],
+      saveHostPassword: async (password) => {
+        saved.push(password);
+      },
+    }).apply();
+    return saved;
+  }
+
+  test.each([
+    ["changing", "new-password"],
+    ["removing", null],
+  ])(
+    "%s the password of a host with accounts drops any copy saved on this device",
+    async (_name, password) => {
+      expect(await savedByChange({ daemonAccounts: true, password })).toEqual([""]);
+    },
+  );
+
+  test("changing the password of a host from before accounts saves the new one", async () => {
+    expect(await savedByChange({ daemonAccounts: false, password: "new-password" })).toEqual([
+      "new-password",
+    ]);
   });
 });

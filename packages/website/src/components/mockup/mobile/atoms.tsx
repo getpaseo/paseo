@@ -18,7 +18,7 @@ export function LetterTile({
 }) {
   return (
     <span
-      className={`flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-[10px] font-semibold text-white ${TILE_TONE[tone]}`}
+      className={`flex size-[20px] shrink-0 items-center justify-center rounded-[5px] text-[10px] font-semibold text-white ${TILE_TONE[tone]}`}
     >
       {letter}
     </span>
@@ -35,8 +35,8 @@ const TILE_TONE = {
 /** The Paseo project tile — white butterfly on the black app plate. */
 export function PaseoTile() {
   return (
-    <span className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px] bg-black text-white">
-      <PaseoMark size={14} />
+    <span className="flex size-[20px] shrink-0 items-center justify-center bg-black text-white">
+      <PaseoMark size={16} />
     </span>
   );
 }

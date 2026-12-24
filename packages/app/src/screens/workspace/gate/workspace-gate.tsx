@@ -10,7 +10,6 @@ import {
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
-import { PostUnarchiveRevealHoldsProvider } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
@@ -55,6 +54,7 @@ function SwitchLaidOutProbe({
     [isRouteFocused],
   );
   useLayoutEffect(() => {
+    if (isRouteFocused) destination?.measure?.("committed");
     if (destination && isRouteFocused && hasLaidOutRef.current) {
       destination.laidOut();
     }
@@ -105,9 +105,7 @@ export function WorkspaceGate({
           accessibilityElementsHidden={isHoldingHandoff}
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
-          <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? gate.revealHolds : null}>
-            <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
-          </PostUnarchiveRevealHoldsProvider>
+          <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
         </View>
       ) : null}
       {cover ? (

@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 export async function getWorkspaceTabTestIds(page: Page): Promise<string[]> {
-  const tabs = page.locator('[data-testid^="workspace-tab-"]');
+  const tabs = page.locator('[data-testid^="workspace-tab-"]').filter({ visible: true });
   const count = await tabs.count();
   const ids: string[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -175,16 +175,7 @@ export async function createAgentTabFromMenu(page: Page): Promise<void> {
 }
 
 export async function getVisibleWorkspaceAgentTabIds(page: Page): Promise<string[]> {
-  const tabs = page.locator('[data-testid^="workspace-tab-agent_"]').filter({ visible: true });
-  const count = await tabs.count();
-  const ids: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const testId = await tabs.nth(index).getAttribute("data-testid");
-    if (testId && !ids.includes(testId)) {
-      ids.push(testId);
-    }
-  }
-  return ids;
+  return (await getWorkspaceTabTestIds(page)).filter((id) => id.startsWith("workspace-tab-agent_"));
 }
 
 export async function expectOnlyWorkspaceAgentTabsVisible(

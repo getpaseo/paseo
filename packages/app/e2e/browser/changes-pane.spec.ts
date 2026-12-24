@@ -1562,9 +1562,14 @@ test("a pinned file header hides the review affordance of the line it covers", a
   await openSelectionWorkspaceChanges(page, workspace);
 
   const scroller = page.getByTestId("git-diff-scroll");
-  await scroller.evaluate((element) => {
+  // Hover only after the browser has delivered the scroll event: a late one hides the affordance.
+  await scroller.evaluate(async (element) => {
+    if (element.scrollTop === 240) return;
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true });
+    });
     element.scrollTop = 240;
-    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+    await scrolled;
   });
   const header = page.locator('[data-diff-header-path="src/selection.ts"]');
   const headerBounds = await header.boundingBox();

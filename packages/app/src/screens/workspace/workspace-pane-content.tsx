@@ -36,6 +36,11 @@ export interface WorkspacePaneContentProps {
   panelRevision: number;
   paneId: string | null;
   host: PaneHost;
+  /**
+   * Keys the panel component. A host that rebinds one mounted panel to another tab passes a key
+   * that does not name the tab. The default remounts the panel per tab.
+   */
+  panelKey?: string;
   focusPaneBeforeOpen?: boolean;
   /** Replaces the guarded tab close, for a host that closes its tab another way. */
   onCloseCurrentTab?: () => void;
@@ -96,6 +101,7 @@ export function WorkspacePaneContent({
   panelRevision,
   paneId,
   host,
+  panelKey,
   focusPaneBeforeOpen = false,
   onCloseCurrentTab,
   isWorkspaceFocused,
@@ -146,7 +152,8 @@ export function WorkspacePaneContent({
   );
   // One element for the life of the panel, so this component's renders stop here and the panel
   // re-renders only for the pane values it reads.
-  const panel = useMemo(() => <Component key={key} />, [Component, key]);
+  const componentKey = panelKey ?? key;
+  const panel = useMemo(() => <Component key={componentKey} />, [Component, componentKey]);
 
   return (
     <RenderProfile id={`WorkspacePaneContent:${target.kind}:${tabId}`}>

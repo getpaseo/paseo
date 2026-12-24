@@ -1,3 +1,4 @@
+import { watchdog } from "@/watchdog";
 import {
   createContext,
   useCallback,
@@ -42,6 +43,7 @@ import {
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
 import { selectVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
+import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { SettledPanelContext } from "./settled-panel";
 import { subscribeMobilePanelSelection } from "./selection";
@@ -120,6 +122,7 @@ function createRuntime(
   },
 ): SwitchControllerRuntime {
   const controller = createWorkspaceSwitch({
+    diagnostics: watchdog?.workspaceSwitch,
     present(next) {
       if (isWeb) {
         applySwitchPresentation(covering, spinnerOpacity, next.covering);
@@ -131,6 +134,7 @@ function createRuntime(
     navigate:
       overrides?.navigate ??
       (({ serverId, workspaceId }) => navigateToWorkspace({ serverId, workspaceId })),
+    afterPaint: afterPaintScheduler,
   });
   return { controller, covering, spinnerOpacity };
 }
@@ -228,6 +232,7 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
 
   const [command] = useState<WorkspaceSwitchCommand>(() =>
     createWorkspaceSwitchCommand({
+      pressClock: watchdog?.now,
       isCompactNative: () => isNative && stateRef.current.isCompact,
       getController: () => stateRef.current.runtime?.controller ?? null,
       getFocusedWorkspace: getFocusedWorkspaceSelection,
@@ -275,7 +280,7 @@ export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => voi
  */
 export function useGetIsWorkspaceSwitchActive(): () => boolean {
   const controller = useContext(SwitchContext)?.controller ?? null;
-  return useCallback(() => (controller ? controller.getSnapshot() !== null : false), [controller]);
+  return useCallback(() => controller?.isActive() ?? false, [controller]);
 }
 
 /**
@@ -291,11 +296,68 @@ export function useSubscribeToWorkspaceSwitchActivity(): (listener: () => void) 
   );
 }
 
-/** True while a compact native workspace switch is in flight. */
+/** True from the start of a compact native workspace switch until its destination has painted. */
 export function useIsWorkspaceSwitchActive(): boolean {
   const subscribe = useSubscribeToWorkspaceSwitchActivity();
   const getSnapshot = useGetIsWorkspaceSwitchActive();
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/**
+ * Mounts `children` once the switch the caller mounted into has ended, or at once outside one, and
+ * keeps them through later switches. For what nothing on screen needs before the reveal; `needed`
+ * mounts them regardless.
+ */
+export function AfterWorkspaceSwitch({
+  needed = false,
+  children,
+}: {
+  needed?: boolean;
+  children: ReactNode;
+}) {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  const settledRef = useRef(false);
+  const getSettled = useCallback(() => {
+    settledRef.current ||= !getIsActive();
+    return settledRef.current;
+  }, [getIsActive]);
+  const settled = useSyncExternalStore(subscribe, getSettled, getSettled);
+  return settled || needed ? children : null;
+}
+
+/**
+ * Returns a stable runner for work that nothing on screen needs before a switch reveals its
+ * destination. Work runs at once outside a switch, otherwise when the switch ends; calling what the
+ * runner returns drops work that has not run. Never subscribes the caller to switch state.
+ */
+export function useRunAfterWorkspaceSwitch(): (work: () => void) => () => void {
+  const subscribe = useSubscribeToWorkspaceSwitchActivity();
+  const getIsActive = useGetIsWorkspaceSwitchActive();
+  return useCallback(
+    (work: () => void) => {
+      if (!getIsActive()) {
+        work();
+        return noopUnsubscribe;
+      }
+      const stop = subscribe(() => {
+        if (getIsActive()) return;
+        stop();
+        work();
+      });
+      return stop;
+    },
+    [subscribe, getIsActive],
+  );
+}
+
+/** The same wait as a promise, for a read that is already asynchronous. */
+export function useWaitForWorkspaceSwitch(): () => Promise<void> {
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
+  return useCallback(
+    () => new Promise<void>((resolve) => void runAfterSwitch(resolve)),
+    [runAfterSwitch],
+  );
 }
 
 /**
@@ -341,6 +403,11 @@ export function useScopedSwitchDestination(
       activeScopeRef.current.parent === parent && activeScopeRef.current.scopeKey === scopeKey;
     return {
       id: parent.id,
+      measure: parent.measure
+        ? (signal) => {
+            if (isCurrent()) parent.measure?.(signal);
+          }
+        : undefined,
       laidOut() {
         if (!isCurrent()) return;
         parent.laidOut();

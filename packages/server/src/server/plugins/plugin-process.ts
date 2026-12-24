@@ -35,6 +35,7 @@ import type {
 } from "@getpaseo/plugin/server";
 import { toDaemonCaller } from "../authorization/index.js";
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
   PluginSubscriptionHandlers,
@@ -83,6 +84,9 @@ function isHttpUrl(value: string): boolean {
     return false;
   }
 }
+
+const CALL_SCOPE_ENDED_MESSAGE =
+  "Caller-scoped context.paseo cannot be used after its handler returned; use the current handler's context.paseo or server.paseo.";
 
 /**
  * The operation the daemon calls for each instance hook. Validation and registration both read
@@ -712,6 +716,7 @@ export function createPluginWorker(options: {
     appVersion: string;
     reconnect: boolean;
     transportFactory: typeof transportFactory;
+    closedMessage?: string;
   }): DaemonClient {
     return new DaemonClient({
       url: clientOptions.url,
@@ -720,6 +725,7 @@ export function createPluginWorker(options: {
       appVersion: clientOptions.appVersion,
       reconnect: { enabled: clientOptions.reconnect },
       transportFactory: clientOptions.transportFactory,
+      closedMessage: clientOptions.closedMessage,
       // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
       capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
@@ -738,6 +744,7 @@ export function createPluginWorker(options: {
       clientId: `${createPluginClientId(initializedPluginId)}:scope:${callScopeId}`,
       appVersion: initializedAppVersion,
       reconnect: false,
+      closedMessage: CALL_SCOPE_ENDED_MESSAGE,
       transportFactory: createPluginDaemonTransportFactory(
         {
           send(message) {
@@ -800,7 +807,10 @@ export function createPluginWorker(options: {
           send({ type: "settings.changed", settingsId }),
         )
       : null;
-    const contributedCleanup = contribute({
+    await mkdir(message.dataDir, { recursive: true });
+    const contributedCleanup = await contribute({
+      host: message.host,
+      dataDir: message.dataDir,
       paseo,
       handle,
       registerProvider,

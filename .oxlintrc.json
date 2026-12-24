@@ -232,7 +232,8 @@
                 "statSync"
               ],
               // TODO: legacy realpath helpers still serve install-origin validation and other synchronous consumers; migrate remaining callers before removing them.
-              "utils/path.ts": ["realpathSync"]
+              // existsSync: synchronous ownership checks identify every saved workspace path once, and a probe is far cheaper than a thrown realpath error per missing one.
+              "utils/path.ts": ["existsSync", "realpathSync"]
             }
           }
         ]
@@ -495,7 +496,6 @@
               "server/bootstrap-web-ui.test.ts": ["mkdtemp", "rm"],
               "server/bootstrap.smoke.test.ts": ["mkdtemp", "rm"],
               "server/bootstrap.test.ts": ["mkdtempSync", "rmSync"],
-              "server/checkout-diff-manager.test.ts": ["mkdtemp", "rm"],
               "server/cli-agent-logs.test.ts": ["mkdtemp", "rm"],
               "server/cli-run-workspace-precedence.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/client-activity.e2e.test.ts": ["mkdtempSync", "rmSync"],
@@ -509,7 +509,6 @@
               "server/config-web-ui.test.ts": ["mkdtemp", "rm"],
               "server/config.test.ts": ["mkdtemp", "rm"],
               "server/creation/creation.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/creation/index.test.ts": ["mkdtemp", "rm"],
               "server/daemon-client.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-config-store.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/agent-archive.native.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
@@ -690,7 +689,6 @@
               "server/mcp-server/internal/credential-store.test.ts": ["mkdtemp", "rm"],
               "server/mcp-server/internal/http-server.test.ts": ["mkdtemp", "rm"],
               "server/mcp-server/internal/signing-key.test.ts": ["mkdtemp", "rm"],
-              "server/message-receipts/index.test.ts": ["mkdtemp", "rm"],
               "server/migrations/backfill-workspace-id.migration.test.ts": [
                 "mkdtempSync",
                 "rmSync"
@@ -925,7 +923,6 @@
               "server/connected-hosts/link.test.ts",
               "server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts",
               "server/daemon-e2e/agent-archive-detach-updates.e2e.test.ts",
-              "server/daemon-e2e/agent-message-behaviors.test.ts",
               "server/daemon-e2e/agent-rpc-durability.e2e.test.ts",
               "server/daemon-e2e/agent-unarchive.e2e.test.ts",
               "server/daemon-e2e/checkout-diff-content.e2e.test.ts",
@@ -1198,7 +1195,6 @@
         "packages/app/src/components/ui/external-link.tsx",
         "packages/app/src/components/volume-meter.tsx",
         "packages/app/src/components/web-desktop-scrollbar.tsx",
-        "packages/app/src/components/welcome-screen.tsx",
         "packages/app/src/composer/agent-controls/index.tsx",
         "packages/app/src/composer/agent-controls/mode-control.tsx",
         "packages/app/src/constants/layout.ts",
@@ -1391,7 +1387,6 @@
         "packages/app/src/components/terminal-emulator-native-grid.native.tsx",
         "packages/app/src/components/terminal-pane.tsx",
         "packages/app/src/components/toast-host.tsx",
-        "packages/app/src/components/welcome-screen.tsx",
         "packages/app/src/components/workspace-hover-card.tsx",
         "packages/app/src/components/zoomable-viewport/toolbar.tsx",
         "packages/app/src/composer/agent-controls/index.tsx",

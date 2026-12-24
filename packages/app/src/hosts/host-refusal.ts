@@ -54,8 +54,10 @@ const KNOWN_REASONS: ReadonlyMap<string, KnownReasonKind> = new Map([
   ["incompatible_protocol", "update"],
   ["account_revoked", "identity"],
   ["invalid_credential", "identity"],
+  ["credential_revoked", "identity"],
   ["invite_expired", "identity"],
   ["invalid_invite", "identity"],
+  ["invite_used", "identity"],
   ["auth_required", "auth_required"],
 ]);
 
@@ -171,10 +173,22 @@ function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunct
         description: t("hostRefusal.accessRevoked.description"),
         shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
       };
+    case "credential_revoked":
+      return {
+        title: t("hostRefusal.deviceRevoked.title"),
+        description: t("hostRefusal.deviceRevoked.description", { hostName }),
+        shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
+      };
     case "invalid_credential":
       return {
-        title: t("hostRefusal.deviceNotRecognized.title"),
-        description: t("hostRefusal.deviceNotRecognized.description", { hostName }),
+        title: t("hostRefusal.deviceNotVerified.title"),
+        description: t("hostRefusal.deviceNotVerified.description", { hostName }),
+        shortStatus: inviteRequired,
+      };
+    case "invite_used":
+      return {
+        title: t("hostRefusal.inviteUsed.title"),
+        description: t("hostRefusal.inviteUsed.description"),
         shortStatus: inviteRequired,
       };
     case "invite_expired":
@@ -247,6 +261,10 @@ function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadAction
   return { primaryAction: { kind: "pair_link" }, secondaryActions: password };
 }
 
+// Retry dials again with the same credentials, so it is offered only when something else can change
+// the answer: the host (a refusal that names no way in, or a version mismatch this app cannot update
+// away) or a sign-in page the refusal links to. A refusal fixed by a password or an invite,
+// revocation included, never offers it.
 function resolveActions(
   lead: RefusalLead,
   facts: RejectionFacts,
@@ -322,6 +340,14 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
   }
 
   return { ...base, ...resolveActions(lead, facts, { canUpdateApp, canScanQr }) };
+}
+
+/** Why a password sign-in was refused, as the line under the password field. */
+export function describePasswordRejection(
+  options: Pick<ResolveHostRefusalOptions, "rejection" | "hostName" | "t">,
+): string {
+  const refusal = resolveHostRefusal(options);
+  return refusal.hostMessage ?? refusal.title;
 }
 
 export function getHostRefusalActionLabel(action: HostRefusalAction, t: TFunction): string {
