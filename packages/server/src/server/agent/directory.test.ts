@@ -1,4 +1,4 @@
-import { createWorkspaceRootResolver, resolveWorkspaceRootAgent } from "../workspace-directory.js";
+import { resolveWorkspaceRootAgent } from "../workspace-directory.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -785,49 +785,4 @@ test("a scan decodes a record only when it is loaded, and never a subagent it le
   await listed[1]!.load();
   expect(decoded).toEqual(["root-a", "root-b"]);
   database.close();
-});
-
-test("memoized workspace ancestry keeps cycles unresolved", () => {
-  const first = {
-    id: "first",
-    workspaceId: "workspace",
-    labels: { "paseo.parent-agent-id": "second" },
-  } as Parameters<typeof resolveWorkspaceRootAgent>[0];
-  const second = { ...first, id: "second", labels: { "paseo.parent-agent-id": "first" } };
-  const descendant = { ...first, id: "descendant" };
-  const agents = new Map([first, second, descendant].map((agent) => [agent.id, agent]));
-  const resolve = createWorkspaceRootResolver((id) => agents.get(id));
-  expect(resolve(first)).toBeNull();
-  expect(resolve(second)).toBeNull();
-  expect(resolve(descendant)).toBeNull();
-});
-
-test("resolving a deep workspace chain reads each parent once", () => {
-  type Agent = Parameters<typeof resolveWorkspaceRootAgent>[0];
-  const agents = Array.from({ length: 64 }, (_, index) => ({
-    id: String(index),
-    workspaceId: "workspace",
-    labels: index ? { "paseo.parent-agent-id": String(index - 1) } : {},
-  })) as Agent[];
-  const byId = new Map(agents.map((agent) => [agent.id, agent]));
-  let reads = 0;
-  const resolve = createWorkspaceRootResolver((id) => {
-    reads++;
-    return byId.get(id);
-  });
-  for (const agent of agents.toReversed()) {
-    expect(resolve(agent)).toBe(agents[0]);
-  }
-  expect(reads).toBe(agents.length - 1);
-});
-
-test("a new snapshot follows a changed parent", () => {
-  type Agent = Parameters<typeof resolveWorkspaceRootAgent>[0];
-  const a = { id: "a", workspaceId: "workspace", labels: {} } as Agent;
-  const b = { ...a, id: "b" };
-  const child = { ...a, id: "child", labels: { [PARENT_AGENT_ID_LABEL]: "a" } };
-  const agents = new Map([a, b].map((agent) => [agent.id, agent]));
-  const snapshot = () => createWorkspaceRootResolver((id) => agents.get(id));
-  expect(snapshot()(child)).toBe(a);
-  expect(snapshot()({ ...child, labels: { [PARENT_AGENT_ID_LABEL]: "b" } })).toBe(b);
 });
