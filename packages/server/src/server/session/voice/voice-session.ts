@@ -159,6 +159,7 @@ export interface VoiceSessionOptions {
     unregisterVoiceSpeakHandler?: (agentId: string, handler?: VoiceSpeakHandler) => boolean | void;
     registerVoiceCallerContext?: (agentId: string, context: VoiceCallerContext) => void;
     unregisterVoiceCallerContext?: (agentId: string) => void;
+    claimVoiceDevice?: (release: () => Promise<void>) => void;
   };
   dictation?: {
     finalTimeoutMs?: number;
@@ -188,6 +189,7 @@ export class VoiceSession {
   private processingPhase: ProcessingPhase = "idle";
 
   private isVoiceMode = false;
+  private readonly claimVoiceDevice?: (release: () => Promise<void>) => void;
   /** Set from the moment the detector hears the user until their turn ends. */
   private userTurn: { ended: Promise<boolean>; end: (playHeldSpeech: boolean) => void } | null =
     null;
@@ -243,6 +245,7 @@ export class VoiceSession {
     this.unregisterVoiceSpeakHandler = voiceBridge?.unregisterVoiceSpeakHandler;
     this.registerVoiceCallerContext = voiceBridge?.registerVoiceCallerContext;
     this.unregisterVoiceCallerContext = voiceBridge?.unregisterVoiceCallerContext;
+    this.claimVoiceDevice = voiceBridge?.claimVoiceDevice;
     this.getSpeechReadiness = dictation?.getSpeechReadiness;
 
     this.ttsManager = new TTSManager(this.sessionId, this.sessionLogger, tts);
@@ -427,6 +430,7 @@ export class VoiceSession {
           "set_voice_mode voice turn controller started",
         );
         this.isVoiceMode = !this.closed;
+        if (this.isVoiceMode) this.claimVoiceDevice?.(this.releaseVoiceDevice);
         this.sessionLogger.info(
           {
             agentId: this.voiceModeAgentId,
@@ -497,6 +501,29 @@ export class VoiceSession {
       throw error;
     }
   }
+
+  /** Voice mode was switched on somewhere else: only one device has it at a time. */
+  private readonly releaseVoiceDevice = async (): Promise<void> => {
+    if (!this.isVoiceMode) return;
+    const agentId = this.voiceModeAgentId;
+    this.isVoiceMode = false;
+    try {
+      await this.disableVoiceModeForActiveAgent(true);
+    } catch (error) {
+      this.sessionLogger.warn({ err: error, agentId }, "Failed to release the voice device");
+    }
+    this.emit({
+      type: "set_voice_mode_response",
+      payload: {
+        requestId: "",
+        enabled: false,
+        agentId,
+        accepted: true,
+        error: null,
+        reasonCode: "moved_to_other_device",
+      },
+    });
+  };
 
   private parseVoiceTargetAgentId(rawId: string, source: string): string {
     const parsed = AgentIdSchema.safeParse(rawId.trim());

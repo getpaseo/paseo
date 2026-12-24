@@ -250,6 +250,54 @@ describe("VoiceSession streaming transcription", () => {
     expect(reloads).toEqual(["desk", "phone", "desk"]);
   });
 
+  test("voice switched on by another device releases this one and keeps the new one", async () => {
+    const handlers = new VoiceSpeakHandlers();
+    let release: (() => Promise<void>) | null = null;
+    let released: Promise<void> | undefined;
+    function connect(name: string) {
+      const messages: unknown[] = [];
+      const host = createFakeHost();
+      host.reloadAgentSession = async (agentId) => ({ id: agentId }) as unknown as ManagedAgent;
+      host.emit = (message) => messages.push(message);
+      const session = new VoiceSession({
+        host,
+        logger: pino({ level: "silent" }),
+        sessionId: name,
+        sttLanguage: "en",
+        tts: null,
+        voiceBridge: {
+          registerVoiceSpeakHandler: (id, handler) => handlers.register(id, handler),
+          unregisterVoiceSpeakHandler: (id, handler) => handlers.unregister(id, handler),
+          claimVoiceDevice: (next) => {
+            if (release && release !== next) released = release();
+            release = next;
+          },
+        },
+        stt: { id: "local", createSession: () => new FakeVoiceSttSession() },
+        voice: {
+          turnDetection: { id: "local", createSession: () => new FakeVoiceTurnDetectionSession() },
+        },
+      });
+      return { session, messages };
+    }
+    const desk = connect("desk");
+    const phone = connect("phone");
+    await desk.session.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await phone.session.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await released;
+    const owner = handlers.get(VOICE_AGENT_ID);
+    expect(desk.messages).toContainEqual(
+      expect.objectContaining({
+        type: "set_voice_mode_response",
+        payload: expect.objectContaining({ reasonCode: "moved_to_other_device" }),
+      }),
+    );
+    await desk.session.handleSetVoiceMode(false);
+    expect(handlers.get(VOICE_AGENT_ID)).toBe(owner);
+    await phone.session.cleanup();
+    expect(handlers.get(VOICE_AGENT_ID)).toBeNull();
+  });
+
   test("session abort stops later audio even when the speak tool supplies its own signal", async () => {
     const tts: TextToSpeechProvider = {
       async synthesizeSpeech() {

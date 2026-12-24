@@ -1019,6 +1019,7 @@ export class VoiceAssistantWebSocketServer {
     finalTimeoutMs?: number;
   } | null;
   private readonly voiceSpeakHandlers = new VoiceSpeakHandlers();
+  private releaseVoiceDevice: (() => Promise<void>) | null = null;
   private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
@@ -2582,6 +2583,11 @@ export class VoiceAssistantWebSocketServer {
         },
         unregisterVoiceSpeakHandler: (agentId, handler) =>
           this.voiceSpeakHandlers.unregister(agentId, handler),
+        claimVoiceDevice: (release) => {
+          const previous = this.releaseVoiceDevice;
+          this.releaseVoiceDevice = release;
+          if (previous && previous !== release) void previous();
+        },
         registerVoiceCallerContext: (agentId, context) => {
           this.voiceCallerContexts.set(agentId, context);
         },

@@ -171,6 +171,8 @@ export interface VoiceRuntime {
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
   startVoice(serverId: string, agentId: string): Promise<void>;
   stopVoice(): Promise<void>;
+  /** The daemon moved voice mode to another device: stop here without telling it to. */
+  onVoiceMovedAway(serverId: string): void;
   destroy(): Promise<void>;
   toggleMute(): void;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
@@ -829,6 +831,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           resetToDisabledState();
         }
       }
+    },
+
+    onVoiceMovedAway(serverId) {
+      if (!state.snapshot.isVoiceMode || state.snapshot.activeServerId !== serverId) return;
+      state.generation += 1;
+      state.serverSpeechDetected = false;
+      state.transportReady = false;
+      resetCaptureTelemetry();
+      void performLocalStop();
     },
 
     async destroy() {
