@@ -957,16 +957,19 @@ describe("relative typed-entry configuration", () => {
     }
     writeFileSync(path.join(folder, "checkouts_update.py"), "");
 
-    const results = await searchRelativeDirectoryEntries({
-      cwd: workspaceDir,
-      query: "apps/brevo/services/checkouts_update.py",
-      limit: 1,
-      includeFiles: true,
-      includeDirectories: false,
-      matchMode: "suffix",
-      maxEntriesScanned: 100,
-    });
+    const search = (maxEntriesScanned: number) =>
+      searchRelativeDirectoryEntries({
+        cwd: workspaceDir,
+        query: "apps/brevo/services/checkouts_update.py",
+        limit: 1,
+        includeFiles: true,
+        includeDirectories: false,
+        matchMode: "suffix",
+        maxEntriesScanned,
+      });
 
+    expect(await search(2)).toEqual([]);
+    const results = await search(100);
     expect(results).toEqual([
       { path: "worktrees/backend/apps/brevo/services/checkouts_update.py", kind: "file" },
     ]);
@@ -1273,6 +1276,33 @@ describe("home-tree scan cost", () => {
       ));
       process.stdout.write(JSON.stringify(results));
     `;
+    await expectEmptySearchesWithinHeap(source, 14);
+  }, 120_000);
+
+  it("scans a wide file listing for nested suffixes within a bounded heap", async () => {
+    const moduleUrl = new URL("./directory-suggestions.ts", import.meta.url).href;
+    await expectEmptySearchesWithinHeap(
+      `
+      const { searchDirectoryEntries } = await import(${JSON.stringify(moduleUrl)});
+      const files = Array.from({ length: 180000 }, (_, i) => ({ name: i + ".ts", kind: "file" }));
+      const result = await searchDirectoryEntries({
+        root: ${JSON.stringify(scanRoot)},
+        query: "lib/missing.ts",
+        pathFormat: "relative",
+        includeFiles: true,
+        includeDirectories: false,
+        matchMode: "suffix",
+        pathQueryPolicy: "slashes",
+        deadlineMs: 15000,
+        readDirectory: async () => files,
+      });
+      process.stdout.write(JSON.stringify([result]));
+    `,
+      1,
+    );
+  }, 30000);
+
+  async function expectEmptySearchesWithinHeap(source: string, count: number) {
     const child = spawn(
       process.execPath,
       [
@@ -1307,8 +1337,8 @@ describe("home-tree scan cost", () => {
       signal: null,
       outOfMemory: false,
     });
-    expect(JSON.parse(stdout)).toEqual(Array.from({ length: 14 }, () => []));
-  }, 120_000);
+    expect(JSON.parse(stdout)).toEqual(Array.from({ length: count }, () => []));
+  }
 
   it("derives no containment for a tree that cannot leave the root", async () => {
     const checks = await countContainmentChecks(scanWholeTree);
