@@ -130,6 +130,7 @@ import {
   appendUniquePreviousSession,
   clearPersistedSessionTruth,
   nextAgentUpdatedAt,
+  providerSessionHandles,
   type SerializableAgentConfig,
   type StoredAgentRecord,
   type AgentStorage,
@@ -693,6 +694,7 @@ interface ImportAgentSessionInput {
 }
 
 interface ProviderImportRegistration {
+  reservation: ProviderSessionReservation;
   history: readonly TimelineEntry[];
   subagents: readonly ProviderSubagentStreamEvent[];
   assertWorkspaceActive: ImportAgentSessionInput["assertWorkspaceActive"];
@@ -803,6 +805,13 @@ interface NativeArchiveTarget {
   lockKey: string | undefined;
   wasEnabled: boolean;
   role: "current" | "previous";
+}
+
+interface ProviderSessionReservation {
+  reserve(sessions: readonly StoredAgentRecord["persistence"][]): Promise<void>;
+  recheckOwners(registeringAgent?: ActiveManagedAgent): Promise<void> | undefined;
+  assertStoresUnchanged(): void;
+  release(): void;
 }
 
 export interface ProviderAvailability {
@@ -1674,7 +1683,7 @@ export class AgentManager {
     RetiredInternalAgent & { expiresAt: number }
   >();
   private readonly sessionStoreProviders = new Map<AgentProvider, readonly AgentProvider[]>();
-  private readonly nativeStoreKeys = new Map<AgentProvider, string>();
+  private providerRegistryGeneration = 0;
   private readonly clients = new Map<AgentProvider, AgentClient>();
   private readonly providerAvailabilityCache = new Map<
     AgentProvider,
@@ -1741,6 +1750,7 @@ export class AgentManager {
   private readonly providerSwitchReservations = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly nativeArchiveTails = new Map<string, Promise<void>>();
+  private readonly activatingProviderSessions = new Map<string, "restored" | "imported">();
   private readonly pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly activeStopCancellations = new Map<string, ActiveStopCancellation>();
@@ -1881,18 +1891,15 @@ export class AgentManager {
 
     this.clients.clear();
     this.sessionStoreProviders.clear();
-    this.nativeStoreKeys.clear();
+    this.providerRegistryGeneration += 1;
     for (const [provider, client] of Object.entries(input.clients)) {
       if (client) this.clients.set(provider, client);
     }
     // Disabling a profile removes its client, but its unarchived agents still own threads.
     const stores = new Map<string, AgentProvider[]>();
     for (const provider of this.getConfiguredProviderIds()) {
-      const key =
-        this.clients.get(provider)?.nativeSessionStoreKey?.() ??
-        this.providerDefinitions.get(provider)?.nativeSessionStoreKey?.();
+      const key = this.getNativeSessionStoreKey(provider);
       if (!key) continue;
-      this.nativeStoreKeys.set(provider, key);
       const group = stores.get(key) ?? [];
       group.push(provider);
       stores.set(key, group);
@@ -1917,8 +1924,107 @@ export class AgentManager {
     }
   }
 
+  private getNativeSessionStoreKey(provider: AgentProvider): string | undefined {
+    return (
+      this.clients.get(provider)?.nativeSessionStoreKey?.() ??
+      this.providerDefinitions.get(provider)?.nativeSessionStoreKey?.()
+    );
+  }
+
   getSessionStoreProviders(provider: AgentProvider): readonly AgentProvider[] {
     return this.sessionStoreProviders.get(provider) ?? [provider];
+  }
+
+  // Different agents have separate lifecycle lanes. Hold each handle across the
+  // ownership lookup and activation, including aliases learned during import.
+  private createProviderSessionReservation(restoringAgentId?: string): ProviderSessionReservation {
+    const reserved = new Set<string>();
+    let checkedGeneration = this.providerRegistryGeneration;
+    const stores = new Map<AgentProvider, { key?: string; handles: Set<string> }>();
+    const checkOwners = async (
+      providers: readonly AgentProvider[],
+      handle: string,
+      registeringAgent?: ActiveManagedAgent,
+    ): Promise<void> => {
+      const owners = await this.requireRegistry().listByProviderSession(providers, handle, {
+        includePreviousSessions: true,
+      });
+      if (owners.some((owner) => owner.id !== restoringAgentId && !owner.archivedAt)) {
+        throw new Error("Provider session is already imported");
+      }
+      // A failed initial write followed by a failed close leaves a live writer
+      // with no stored owner. Archived history runtimes are already accounted for.
+      for (const agent of this.agents.values()) {
+        const session = agent.persistence;
+        if (
+          agent !== registeringAgent &&
+          agent.id !== restoringAgentId &&
+          session &&
+          providers.includes(session.provider) &&
+          providerSessionHandles(session).some((entry) => entry.handle === handle) &&
+          !owners.some((owner) => owner.id === agent.id)
+        ) {
+          throw new Error("Provider session is already imported");
+        }
+      }
+    };
+    const assertStoresUnchanged = () => {
+      for (const [provider, { key }] of stores) {
+        if (this.getNativeSessionStoreKey(provider) !== key) {
+          throw new Error(`Native session store changed for provider '${provider}'`);
+        }
+      }
+    };
+    return {
+      reserve: async (sessions) => {
+        if (!this.registry) return;
+        assertStoresUnchanged();
+        const pending: { providers: readonly AgentProvider[]; handle: string }[] = [];
+        for (const session of sessions) {
+          if (!session) continue;
+          const providers = this.getSessionStoreProviders(session.provider);
+          const storeKey = this.getNativeSessionStoreKey(session.provider);
+          const group = stores.get(session.provider) ?? {
+            key: storeKey,
+            handles: new Set<string>(),
+          };
+          stores.set(session.provider, group);
+          const store = storeKey ? `store:${storeKey}` : `provider:${session.provider}`;
+          for (const { handle } of providerSessionHandles(session)) {
+            const key = JSON.stringify([store, handle]);
+            if (reserved.has(key)) continue;
+            const existing = this.activatingProviderSessions.get(key);
+            if (existing) throw new Error(`Provider session is already being ${existing}`);
+            this.activatingProviderSessions.set(key, restoringAgentId ? "restored" : "imported");
+            reserved.add(key);
+            group.handles.add(handle);
+            pending.push({ providers, handle });
+          }
+        }
+        for (const { providers, handle } of pending) {
+          await checkOwners(providers, handle);
+        }
+      },
+      assertStoresUnchanged,
+      recheckOwners: (registeringAgent) => {
+        assertStoresUnchanged();
+        // A profile can leave the store, acquire a thread and return with the same name.
+        if (checkedGeneration === this.providerRegistryGeneration) return undefined;
+        checkedGeneration = this.providerRegistryGeneration;
+        const recheck = async () => {
+          for (const [provider, group] of stores) {
+            const peers = this.getSessionStoreProviders(provider);
+            for (const handle of group.handles) {
+              await checkOwners(peers, handle, registeringAgent);
+            }
+          }
+        };
+        return recheck();
+      },
+      release: () => {
+        for (const key of reserved) this.activatingProviderSessions.delete(key);
+      },
+    };
   }
 
   /**
@@ -3458,16 +3564,25 @@ export class AgentManager {
   importProviderSession(input: ImportAgentSessionInput): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     return this.trackAgentRegistrationOperation(
-      this.launchAgent(resolvedAgentId, () => this.importAgentSession(input, resolvedAgentId)),
+      this.launchAgent(resolvedAgentId, async () => {
+        const reservation = this.createProviderSessionReservation();
+        try {
+          return await this.importAgentSession(input, resolvedAgentId, reservation);
+        } finally {
+          reservation.release();
+        }
+      }),
     );
   }
 
   private async importAgentSession(
     input: ImportAgentSessionInput,
     resolvedAgentId: string,
+    reservation: ProviderSessionReservation,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     this.requireEnabledProvider(input.provider);
+    await reservation.reserve([{ provider: input.provider, sessionId: input.providerHandleId }]);
 
     const client = await this.requireAvailableClient({ provider: input.provider });
     if (!client.importSession) {
@@ -3505,6 +3620,7 @@ export class AgentManager {
         toolSupport,
       );
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+      reservation.assertStoresUnchanged();
       const imported = await client.importSession(
         {
           providerHandleId: input.providerHandleId,
@@ -3514,6 +3630,7 @@ export class AgentManager {
       );
       await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
       unregisteredSession = imported.session;
+      await reservation.reserve([imported.persistence]);
       const runtimeInfo = await imported.session.getRuntimeInfo();
       const importedConfig = await this.normalizeConfig(
         stripInternalPaseoMcpServer({
@@ -3525,12 +3642,14 @@ export class AgentManager {
       const importedEntries = projectImportedTimelineEntries(input.provider, imported.timeline);
       const initialTitle = resolveImportedAgentTitle(importedConfig, importedEntries);
 
+      reservation.assertStoresUnchanged();
       handedToRegistration = true;
       const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
         launchedOptions,
         labels: input.labels,
         workspaceId: input.workspaceId,
         providerImport: {
+          reservation,
           history: importedEntries,
           subagents: imported.providerSubagentEvents ?? [],
           assertWorkspaceActive: input.assertWorkspaceActive,
@@ -5719,32 +5838,48 @@ export class AgentManager {
       return false;
     }
 
-    // Close and native restore share the lifecycle lane with persisted resume.
-    // No new history or interactive runtime can acquire the writer between them.
-    // Defer state emission across the close so closing an archived history runtime
-    // does not broadcast a spurious archived removal before the unarchived snapshot lands.
-    const closedAgent = this.agents.has(agentId)
-      ? await this.closeAgentRuntime(agentId, undefined, { emitState: false })
-      : null;
-
+    const reservation = this.createProviderSessionReservation(agentId);
+    let closedAgent: ManagedAgentClosed | null = null;
     let nextRecord: StoredAgentRecord;
     try {
-      nextRecord = await this.restoreNativeSessions(record, async () => {
-        const restored = {
-          ...record,
-          ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
-          ...(updates?.labels ? { labels: applyRecordPatch(record.labels, updates.labels) } : {}),
-          archivedAt: null,
-          updatedAt: new Date().toISOString(),
-        };
-        await registry.upsert(restored);
-        return restored;
-      });
+      await reservation.reserve([record.persistence, ...(record.previousSessions ?? [])]);
+
+      // Close and native restore share the lifecycle lane with persisted resume.
+      // No new history or interactive runtime can acquire the writer between them.
+      // Defer state emission across the close so closing an archived history runtime
+      // does not broadcast a spurious archived removal before the unarchived snapshot lands.
+      if (this.agents.has(agentId)) {
+        closedAgent = await this.closeAgentRuntime(agentId, undefined, { emitState: false });
+      }
+      reservation.assertStoresUnchanged();
+      const recheckOwners = async () => {
+        for (let check = reservation.recheckOwners(); check; check = reservation.recheckOwners()) {
+          await check;
+        }
+      };
+      nextRecord = await this.restoreNativeSessions(
+        record,
+        async () => {
+          await recheckOwners();
+          const restored = {
+            ...record,
+            ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
+            ...(updates?.labels ? { labels: applyRecordPatch(record.labels, updates.labels) } : {}),
+            archivedAt: null,
+            updatedAt: new Date().toISOString(),
+          };
+          await registry.upsert(restored);
+          return restored;
+        },
+        recheckOwners,
+      );
     } catch (error) {
       if (closedAgent) {
         this.emitState(closedAgent, { persist: "changes" });
       }
       throw error;
+    } finally {
+      reservation.release();
     }
 
     if (this.getAgent(agentId)) {
@@ -8129,9 +8264,10 @@ export class AgentManager {
       const initialPersistedTitle = await this.resolveInitialPersistedTitle(
         resolvedAgentId,
         config,
-        options?.initialTitle ?? null,
+        options.initialTitle ?? null,
       );
 
+      options.providerImport?.reservation.assertStoresUnchanged();
       const now = new Date();
       // Read history before publishing the agent: a provider failure must leave the
       // session unregistered so the registration catch closes it.
@@ -8155,7 +8291,7 @@ export class AgentManager {
           launchedOptions: options.launchedOptions,
         }),
         now,
-        background: options?.background === true,
+        background: options.background === true,
         options:
           timelineInit.kind === "imported" &&
           timelineInit.sessionMetrics !== undefined &&
@@ -8175,7 +8311,12 @@ export class AgentManager {
       // Archive enumerates live agents before marking the workspace archived.
       // Check after history replay, immediately before the agent becomes visible.
       if (options.providerImport) {
-        await options.providerImport.assertWorkspaceActive();
+        const { reservation, assertWorkspaceActive } = options.providerImport;
+        await assertWorkspaceActive();
+        for (let check = reservation.recheckOwners(); check; check = reservation.recheckOwners()) {
+          await check;
+          await assertWorkspaceActive();
+        }
       }
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
@@ -8188,12 +8329,17 @@ export class AgentManager {
       await this.applyInitialRegisterTimeline(managed, session, timelineInit);
       await this.refreshRuntimeInfo(managed, { emit: false });
       this.assertAgentRegistrationActive(managed);
-      await this.persistSnapshot(
+      await this.persistInitialRegistration({
         managed,
-        buildInitialRegisterPersistOptions(initialPersistedTitle, options?.previousSessions),
-      );
+        overrides: buildInitialRegisterPersistOptions(
+          initialPersistedTitle,
+          options.previousSessions,
+        ),
+        reservation: options.providerImport?.reservation,
+        importedHistory,
+      });
       this.assertAgentRegistrationActive(managed);
-      if (!options?.publishWhenReady) {
+      if (!options.publishWhenReady) {
         this.emitState(managed, { persist: "changes" });
       }
 
@@ -8204,7 +8350,7 @@ export class AgentManager {
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the
       // sidebar every time a chat was reopened, because workspace `statusEnteredAt` is
       // re-derived from persisted agent `updatedAt` on every daemon start.
-      if (!options?.restoring) {
+      if (!options.restoring) {
         this.touchUpdatedAt(managed);
       }
       await this.persistSnapshot(managed);
@@ -8227,6 +8373,49 @@ export class AgentManager {
           await this.discardUnregisteredImport(agentId, { importedHistory });
         }
         await this.closeUnregisteredSession(session);
+      }
+      throw error;
+    }
+  }
+
+  private async persistInitialRegistration({
+    managed,
+    overrides,
+    reservation,
+    importedHistory,
+  }: {
+    managed: ActiveManagedAgent;
+    overrides: SnapshotOverrides | undefined;
+    reservation?: ProviderSessionReservation;
+    importedHistory: boolean;
+  }): Promise<void> {
+    const { id: resolvedAgentId } = managed;
+    try {
+      for (
+        let check = reservation?.recheckOwners(managed);
+        check;
+        check = reservation?.recheckOwners(managed)
+      ) {
+        await check;
+        this.assertAgentRegistrationActive(managed);
+      }
+      await this.persistSnapshot(managed, overrides);
+    } catch (error) {
+      if (reservation) {
+        // A fresh import has no durable owner yet. Closing normally would write it again.
+        await this.runLifecycleMutation(resolvedAgentId, async () => {
+          if (this.agents.get(resolvedAgentId) !== managed) return;
+          await this.shutdownAgentRuntimeUnlocked(resolvedAgentId);
+          this.paseoToolPolicies.delete(resolvedAgentId);
+          if (importedHistory && !(await this.registry?.get(resolvedAgentId))) {
+            await this.timeline.delete({ agentId: resolvedAgentId });
+          }
+        }).catch((err) => {
+          this.logger.warn(
+            { err, agentId: resolvedAgentId },
+            "Failed to clean up imported session",
+          );
+        });
       }
       throw error;
     }
@@ -10900,7 +11089,7 @@ export class AgentManager {
       role: NativeArchiveTarget["role"],
     ) => {
       const nativeSessionId = handle.nativeHandle ?? handle.sessionId;
-      const storeKey = this.nativeStoreKeys.get(provider);
+      const storeKey = this.getNativeSessionStoreKey(provider);
       targets.push({
         provider,
         handle,
@@ -10920,7 +11109,7 @@ export class AgentManager {
 
   private isNativeArchiveTargetUnchanged(target: NativeArchiveTarget): boolean {
     return (
-      this.nativeStoreKeys.get(target.provider) === target.storeKey &&
+      this.getNativeSessionStoreKey(target.provider) === target.storeKey &&
       this.clients.has(target.provider) === target.wasEnabled
     );
   }
@@ -10964,11 +11153,16 @@ export class AgentManager {
   private async restoreNativeSessions<T>(
     record: Pick<StoredAgentRecord, "provider" | "persistence" | "previousSessions">,
     commit: () => Promise<T>,
+    beforeRestore?: () => Promise<void>,
   ): Promise<T> {
     const targets = this.resolveNativeArchiveTargets(record);
     const allTargetsUnchanged = () =>
       targets.every((target) => this.isNativeArchiveTargetUnchanged(target));
     return this.withNativeArchiveLocks(targets, async () => {
+      if (!allTargetsUnchanged()) {
+        throw new Error("Native session store changed during restore. Retry the operation.");
+      }
+      await beforeRestore?.();
       for (const target of targets) {
         if (!allTargetsUnchanged()) {
           throw new Error("Native session store changed during restore. Retry the operation.");
