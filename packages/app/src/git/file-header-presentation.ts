@@ -48,10 +48,20 @@ export function diffFileChangeKind(file: {
   return "modified";
 }
 
+function fileDirectory(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? "" : path.slice(0, slash);
+}
+
 export function diffFileOldPathLabel(file: {
   isNew: boolean;
   isDeleted: boolean;
   oldPath?: string;
+  path: string;
 }): string | null {
-  return diffFileChangeKind(file) === "renamed" && file.oldPath ? `← ${file.oldPath}` : null;
+  if (diffFileChangeKind(file) !== "renamed" || !file.oldPath) return null;
+  const oldDirectory = fileDirectory(file.oldPath);
+  const targetDirectory = fileDirectory(file.path);
+  if (!targetDirectory || targetDirectory === oldDirectory) return `← ${file.oldPath}`;
+  return `${targetDirectory} ← ${file.oldPath}`;
 }

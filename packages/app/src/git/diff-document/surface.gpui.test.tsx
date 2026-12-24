@@ -84,6 +84,17 @@ describe("GPUI DiffSurface", () => {
     expect(markup).toContain('data-icon="ArrowRightLeft"');
   });
 
+  it("keeps the destination directory when a renamed file moves across directories", () => {
+    const renamed: ParsedDiffFile = {
+      ...GREETING_FILE,
+      path: "lib/new-name.ts",
+      oldPath: "src/old-name.ts",
+    };
+    const markup = renderSurface({ files: [renamed] });
+
+    expect(markup).toContain("lib ← src/old-name.ts");
+  });
+
   it("renders every file in the document", () => {
     const other: ParsedDiffFile = {
       ...GREETING_FILE,

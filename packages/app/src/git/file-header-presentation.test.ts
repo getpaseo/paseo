@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { allocateDiffHeaderTextWidths, diffFileChangeKind } from "./file-header-presentation";
+import {
+  allocateDiffHeaderTextWidths,
+  diffFileChangeKind,
+  diffFileOldPathLabel,
+} from "./file-header-presentation";
 
 describe("diff file header text allocation", () => {
   it("gives the filename its full width before truncating the directory", () => {
@@ -32,5 +36,35 @@ describe("diff file change kind", () => {
     expect(diffFileChangeKind({ isNew: true, isDeleted: false })).toBe("added");
     expect(diffFileChangeKind({ isNew: false, isDeleted: true })).toBe("deleted");
     expect(diffFileChangeKind({ isNew: false, isDeleted: false })).toBe("modified");
+  });
+});
+
+describe("diff file old path label", () => {
+  it("keeps the destination directory when a rename crosses directories", () => {
+    expect(
+      diffFileOldPathLabel({
+        path: "lib/foo.ts",
+        isNew: false,
+        isDeleted: false,
+        oldPath: "src/features/foo.ts",
+      }),
+    ).toBe("lib ← src/features/foo.ts");
+  });
+
+  it("omits the destination directory when the rename stays in the same directory", () => {
+    expect(
+      diffFileOldPathLabel({
+        path: "src/new-name.ts",
+        isNew: false,
+        isDeleted: false,
+        oldPath: "src/old-name.ts",
+      }),
+    ).toBe("← src/old-name.ts");
+  });
+
+  it("returns null when the file is not renamed", () => {
+    expect(
+      diffFileOldPathLabel({ path: "src/greeting.ts", isNew: false, isDeleted: false }),
+    ).toBeNull();
   });
 });
