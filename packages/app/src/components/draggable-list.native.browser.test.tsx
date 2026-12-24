@@ -1,11 +1,12 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DraggableList } from "./draggable-list.native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import { RetainedPanelActivity } from "./retained-panel";
+import { layoutDelivery } from "@/test/resize";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -23,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
 });
 
 const ROWS = ["first", "second", "third"];
@@ -34,14 +36,7 @@ const renderRow = ({ item }: DraggableRenderItemInfo<string>) => {
   return <Text>{item}</Text>;
 };
 
-async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-  });
-}
-
-it("does not redraw its rows when its retained host is hidden and shown", async () => {
+it("tells only the gesture detector when its retained host is hidden", async () => {
   const list = (
     <GestureHandlerRootView>
       <DraggableList
@@ -56,14 +51,16 @@ it("does not redraw its rows when its retained host is hidden and shown", async 
   const render = (active: boolean) =>
     act(() => root.render(<RetainedPanelActivity active={active}>{list}</RetainedPanelActivity>));
   render(true);
-  await settle();
+  await act(() => layoutDelivery(host));
   expect(host.textContent).toBe("firstsecondthird");
   drawn.length = 0;
+  // While hidden, the patched detector adds a disabled gesture so that the handlers reattach.
+  const hiddenGesture = vi.spyOn(Gesture, "Manual");
 
+  // The new activity reaches its readers before `act` returns.
   render(false);
-  await settle();
+  expect(hiddenGesture).toHaveBeenCalled();
   render(true);
-  await settle();
 
   expect(drawn).toEqual([]);
 });
