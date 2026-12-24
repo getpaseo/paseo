@@ -1664,6 +1664,365 @@ async function codexProfiles() {
   return { manager, providers, storage, clients: state.clients, owner, cwd, logger };
 }
 
+test("restoring a switched chat checks historical native handles across shared homes", async () => {
+  const { manager, storage, clients, owner } = await codexProfiles();
+  const restore = vi.spyOn(clients.other!, "unarchiveNativeSession").mockResolvedValue(undefined);
+  const previous = vi.spyOn(clients.work!, "unarchiveNativeSession").mockResolvedValue(undefined);
+  const archivedAt = "2026-04-30T12:00:00.000Z";
+  await storage.upsert({
+    ...owner,
+    id: "switched",
+    provider: "other",
+    config: { provider: "other", cwd: owner.cwd },
+    persistence: { provider: "other", sessionId: "thread" },
+    archivedAt,
+    previousSessions: [{ provider: "work", sessionId: "different-id", nativeHandle: "thread" }],
+  });
+  await expect(
+    manager.unarchiveSnapshotByHandle({ provider: "other", sessionId: "thread" }),
+  ).rejects.toThrow(/already imported/i);
+  expect(restore).not.toHaveBeenCalled();
+  expect(previous).not.toHaveBeenCalled();
+  expect((await storage.get("switched"))?.archivedAt).toBe(archivedAt);
+  await storage.upsert({ ...owner, archivedAt });
+  await expect(manager.unarchiveSnapshot("switched")).resolves.toBe(true);
+  expect(restore).toHaveBeenCalledOnce();
+  expect(previous).toHaveBeenCalledOnce();
+});
+
+test("restore allows the same thread id in a separate home and releases reservations on failure", async () => {
+  const { manager, storage, clients, owner } = await codexProfiles();
+  const restore = vi
+    .spyOn(clients.other!, "unarchiveNativeSession")
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue(undefined);
+  await storage.upsert({
+    ...owner,
+    id: "independent",
+    provider: "other",
+    config: { provider: "other", cwd: owner.cwd },
+    persistence: { provider: "other", sessionId: "thread" },
+    archivedAt: "2026-04-30T12:00:00.000Z",
+  });
+  await expect(manager.unarchiveSnapshot("independent")).rejects.toThrow("offline");
+  expect((await storage.get("independent"))?.archivedAt).toBeTruthy();
+  expect(
+    await Promise.all([
+      manager.unarchiveSnapshot("independent"),
+      manager.unarchiveSnapshot("independent"),
+    ]),
+  ).toEqual([true, false]);
+  expect(restore).toHaveBeenCalledTimes(2);
+  expect((await storage.get(owner.id))?.archivedAt).toBeNull();
+});
+
+test("a pending native restore excludes a fresh import from a shared profile", async () => {
+  const { manager, storage, clients, owner, cwd } = await codexProfiles();
+  await storage.upsert({ ...owner, archivedAt: "2026-04-30T12:00:00.000Z" });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(clients.codex!, "unarchiveNativeSession").mockImplementation(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const load = vi
+    .spyOn(clients.work!, "importSession")
+    .mockRejectedValue(new Error("unexpected import"));
+  const run = () =>
+    manager.importProviderSession({
+      assertWorkspaceActive: async () => {},
+      provider: "work",
+      providerHandleId: "thread",
+      cwd,
+      workspaceId: "ws",
+    });
+  const pending = manager.unarchiveSnapshot(owner.id);
+  try {
+    await entered.promise;
+    await expect(run()).rejects.toThrow(/already being|in progress/i);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  await expect(run()).rejects.toThrow(/already imported/i);
+  expect(load).not.toHaveBeenCalled();
+  expect((await storage.get(owner.id))?.archivedAt).toBeNull();
+});
+
+test("a failed fresh import releases the handle for a subsequent restore", async () => {
+  const { manager, storage, clients, owner, cwd } = await codexProfiles();
+  await storage.upsert({ ...owner, archivedAt: "2026-04-30T12:00:00.000Z" });
+  const restore = vi.spyOn(clients.codex!, "unarchiveNativeSession").mockResolvedValue(undefined);
+  vi.spyOn(clients.work!, "importSession").mockImplementation(async () => {
+    await expect(manager.unarchiveSnapshot(owner.id)).rejects.toThrow(/already being|in progress/i);
+    expect(restore).not.toHaveBeenCalled();
+    throw new Error("fixture import interrupted");
+  });
+  await expect(
+    manager.importProviderSession({
+      assertWorkspaceActive: async () => {},
+      provider: "work",
+      providerHandleId: "thread",
+      cwd,
+      workspaceId: "ws",
+    }),
+  ).rejects.toThrow("fixture import interrupted");
+  await expect(manager.unarchiveSnapshot(owner.id)).resolves.toBe(true);
+  expect(restore).toHaveBeenCalledOnce();
+});
+test.each(["target", "peer"])(
+  "remapping the native home during restore (%s) cannot activate a conflicting owner",
+  async (direction) => {
+    const { manager, providers, storage, clients, owner, cwd } = await codexProfiles();
+    const archivedAt = "2026-04-30T12:00:00.000Z";
+    await storage.upsert({
+      ...owner,
+      id: "remapped",
+      archivedAt,
+      provider: "other",
+      config: { provider: "other", cwd },
+      persistence: { provider: "other", sessionId: "thread" },
+    });
+    const restore = vi
+      .spyOn(clients.other!, "unarchiveNativeSession")
+      .mockImplementation(async () => {
+        const next = providers.prepareMutableProviderConfig(
+          {
+            codex: { env: { CODEX_HOME: direction === "target" ? cwd : path.join(cwd, "other") } },
+            work: {
+              label: "Work",
+              extends: "codex",
+              env: { CODEX_HOME: direction === "target" ? cwd : path.join(cwd, "other") },
+            },
+            other: {
+              label: "Other",
+              extends: "codex",
+              env: { CODEX_HOME: direction === "target" ? cwd : path.join(cwd, "other") },
+            },
+          },
+          { replace: true },
+        );
+        next.commit();
+        manager.updateProviderRegistry(next.agentManagerState);
+      });
+    const result = await manager.unarchiveSnapshot("remapped").catch(() => false);
+    expect(restore).toHaveBeenCalledOnce();
+    expect(manager.getSessionStoreProviders("other")).toContain("codex");
+    expect((await storage.get("remapped"))?.archivedAt).toBe(archivedAt);
+    expect(result).toBe(false);
+    expect((await storage.get(owner.id))?.archivedAt).toBeNull();
+  },
+);
+
+test.each(["imported", "present"])(
+  "a store change during history import preserves prior data and permits retry (%s)",
+  async (expected) => {
+    let home = "original";
+    const { manager, storage, cwd, closeSession, timeline, client } =
+      await createRealWorkspaceImportEnv({ thread: { firstUserMessage: "import me" } });
+    client.nativeSessionStoreKey = () => home;
+    const run = () =>
+      manager.importProviderSession({
+        assertWorkspaceActive: async () => {},
+        provider: "codex",
+        providerHandleId: "thread",
+        cwd,
+        workspaceId: "ws",
+      });
+    const original = timeline.importHistory.bind(timeline);
+    const write = vi.spyOn(timeline, "importHistory").mockImplementationOnce(async (...args) => {
+      if (expected === "present") {
+        await original(args[0], [
+          {
+            item: { type: "user_message", text: "keep me" },
+            timestamp: "2026-12-15T00:00:00.000Z",
+          },
+        ]);
+      }
+      const result = await original(...args);
+      expect(result.kind).toBe(expected);
+      home = "changed";
+      return result;
+    });
+    await expect(run()).rejects.toThrow(/native session store changed/i);
+    const id = write.mock.calls[0]![0].agentId;
+    write.mockRestore();
+    expect(closeSession).toHaveBeenCalledOnce();
+    expect(manager.getAgent(id)).toBeFalsy();
+    expect(await manager.hasStoredHistory(id)).toBe(expected === "present");
+    if (expected === "present") {
+      expect(await manager.getTimeline(id)).toMatchObject([
+        { type: "user_message", text: "keep me" },
+      ]);
+    }
+    expect(await storage.get(id)).toBeFalsy();
+    home = "original";
+    const retry = await run();
+    expect(manager.listAgents().map((agent) => agent.id)).toEqual([retry.id]);
+    expect(await manager.getTimeline(retry.id)).toMatchObject([
+      { type: "user_message", text: "import me" },
+    ]);
+  },
+);
+
+test("a failed writer close after snapshot failure blocks another import", async () => {
+  const { manager, storage, cwd, closeSession } = await createRealWorkspaceImportEnv({
+    thread: { firstUserMessage: "hello" },
+  });
+  closeSession.mockRejectedValueOnce(new Error("fixture close failed"));
+  const fault = vi
+    .spyOn(storage, "applySnapshot")
+    .mockRejectedValueOnce(new Error("fixture write failed"));
+  const run = () =>
+    manager.importProviderSession({
+      assertWorkspaceActive: async () => {},
+      provider: "codex",
+      providerHandleId: "thread",
+      cwd,
+      workspaceId: "ws",
+    });
+  await expect(run()).rejects.toThrow("fixture write failed");
+  fault.mockRestore();
+  expect(closeSession).toHaveBeenCalledOnce();
+  expect(manager.listAgents()).toHaveLength(1);
+  await expect(run()).rejects.toThrow(/already imported|already being|in progress/i);
+  expect(manager.listAgents()).toHaveLength(1);
+});
+test("failed initial snapshot leaves no live fresh import and permits retry", async () => {
+  const { manager, storage, cwd, closeSession } = await createRealWorkspaceImportEnv({
+    thread: { firstUserMessage: "hello" },
+  });
+  const fault = vi
+    .spyOn(storage, "applySnapshot")
+    .mockRejectedValueOnce(new Error("fixture write failed"));
+  const run = () =>
+    manager.importProviderSession({
+      assertWorkspaceActive: async () => {},
+      provider: "codex",
+      providerHandleId: "thread",
+      cwd,
+      workspaceId: "ws",
+    });
+  await expect(run()).rejects.toThrow("fixture write failed");
+  const id = fault.mock.calls[0]![0].id;
+  fault.mockRestore();
+  expect(Boolean(manager.getAgent(id))).toBe(false);
+  expect(manager.getPaseoToolPolicy(id)).toBeUndefined();
+  expect(closeSession).toHaveBeenCalledOnce();
+  expect(await manager.hasStoredHistory(id)).toBe(false);
+  expect(await storage.get(id)).toBeFalsy();
+  const retry = await run();
+  expect(manager.listAgents().map((a) => a.id)).toEqual([retry.id]);
+});
+test("restore rechecks a shared profile that moved away and back during native restore", async () => {
+  const { manager, providers, storage, clients, owner, cwd } = await codexProfiles();
+  const archivedAt = "2026-04-30T12:00:00.000Z";
+  await storage.upsert({ ...owner, archivedAt });
+  await storage.upsert({
+    ...owner,
+    archivedAt,
+    id: "peer",
+    provider: "work",
+    config: { provider: "work", cwd },
+    persistence: { provider: "work", sessionId: "thread" },
+  });
+  const move = (home: string) => {
+    const next = providers.prepareMutableProviderConfig(
+      {
+        codex: { env: { CODEX_HOME: cwd } },
+        work: { label: "Work", extends: "codex", env: { CODEX_HOME: home } },
+      },
+      { replace: true },
+    );
+    next.commit();
+    manager.updateProviderRegistry(next.agentManagerState);
+    return next.agentManagerState.clients.work!;
+  };
+  vi.spyOn(clients.codex!, "unarchiveNativeSession").mockImplementation(async () => {
+    vi.spyOn(move(path.join(cwd, "away")), "unarchiveNativeSession").mockResolvedValue(undefined);
+    await manager.unarchiveSnapshot("peer");
+    move(cwd);
+  });
+  await expect(manager.unarchiveSnapshot(owner.id)).rejects.toThrow(
+    /already imported|store changed/i,
+  );
+  expect((await storage.get(owner.id))?.archivedAt).toBe(archivedAt);
+  expect((await storage.get("peer"))?.archivedAt).toBeNull();
+});
+test("readding a profile with an existing owner during restore rejects the duplicate", async () => {
+  const { manager, providers, storage, clients, owner, cwd } = await codexProfiles();
+  const archivedAt = "2026-04-30T12:00:00.000Z";
+  await storage.upsert({ ...owner, archivedAt });
+  await storage.upsert({
+    ...owner,
+    id: "existing",
+    provider: "alternate",
+    config: { provider: "alternate", cwd },
+    persistence: { provider: "alternate", sessionId: "thread" },
+  });
+  vi.spyOn(clients.codex!, "unarchiveNativeSession").mockImplementation(async () => {
+    const next = providers.prepareMutableProviderConfig(
+      {
+        codex: { env: { CODEX_HOME: cwd } },
+        work: { label: "Work", extends: "codex", env: { CODEX_HOME: cwd } },
+        alternate: { label: "Alternate", extends: "codex", env: { CODEX_HOME: cwd } },
+      },
+      { replace: true },
+    );
+    next.commit();
+    manager.updateProviderRegistry(next.agentManagerState);
+  });
+  await expect(manager.unarchiveSnapshot(owner.id)).rejects.toThrow(
+    /already imported|store changed/i,
+  );
+  expect((await storage.get(owner.id))?.archivedAt).toBe(archivedAt);
+  expect((await storage.get("existing"))?.archivedAt).toBeNull();
+});
+test("adding a profile during native restore cannot admit a second owner of the same thread", async () => {
+  const { manager, providers, storage, clients, owner, cwd } = await codexProfiles();
+  const archivedAt = "2026-04-30T12:00:00.000Z";
+  await storage.upsert({ ...owner, archivedAt });
+  await storage.upsert({
+    ...owner,
+    id: "second",
+    archivedAt,
+    provider: "work",
+    config: { provider: "work", cwd },
+    persistence: { provider: "work", sessionId: "thread" },
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(clients.codex!, "unarchiveNativeSession").mockImplementation(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const first = manager.unarchiveSnapshot(owner.id);
+  try {
+    await entered.promise;
+    const next = providers.prepareMutableProviderConfig(
+      {
+        codex: { env: { CODEX_HOME: cwd } },
+        work: { label: "Work", extends: "codex", env: { CODEX_HOME: cwd } },
+        alternate: { label: "Alternate", extends: "codex", env: { CODEX_HOME: cwd } },
+      },
+      { replace: true },
+    );
+    next.commit();
+    manager.updateProviderRegistry(next.agentManagerState);
+    expect(manager.getSessionStoreProviders("work")[0]).toBe("alternate");
+    const other = vi
+      .spyOn(next.agentManagerState.clients.work!, "unarchiveNativeSession")
+      .mockResolvedValue(undefined);
+    await expect(manager.unarchiveSnapshot("second")).rejects.toThrow(/already being restored/i);
+    expect(other).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await first;
+  }
+  expect((await storage.get("second"))?.archivedAt).toBe(archivedAt);
+  expect((await storage.get(owner.id))?.archivedAt).toBeNull();
+});
+
 test("Codex profiles filter imports only within the same home", async () => {
   const { manager, providers, storage, cwd } = await codexProfiles();
   const list = async (provider: string) => {
