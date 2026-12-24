@@ -14,6 +14,7 @@ import {
   providersSnapshotQueryKey,
   providersSnapshotQueryRoot,
   providersSnapshotRequestOptions,
+  refreshAndApplyProvidersSnapshot,
 } from "@/data/providers-snapshot";
 
 describe("providers snapshot query scope", () => {
@@ -304,6 +305,166 @@ it("keeps a replacement query when the cancelled native fetch finishes late", as
     queryClient.clear();
     replaceProviderSnapshotIcons(serverId, []);
   }
+});
+
+describe("asking a provider again", () => {
+  type Status = ProviderSnapshotEntry["status"];
+  const serverId = "refreshed-provider";
+  // A workspace scope: refreshing home also invalidates every scope, which adds fetches.
+  const cwd = "/repo";
+  const queryKey = providersSnapshotQueryKey(serverId, cwd);
+
+  // A host whose snapshot bodies are held until the test releases them, so the test decides
+  // which fetch is still running when an announcement lands.
+  async function createRefreshScenario(options: { observed: boolean } = { observed: true }) {
+    const cache = createProviderSnapshotCache(createStorage());
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const held: Array<() => void> = [];
+    let status: Status = "loading";
+    function reply(): GetProvidersSnapshotResponseMessage["payload"] {
+      return {
+        requestId: status,
+        cwd,
+        entries: [],
+        generatedAt: "2026-09-07T00:00:00.000Z",
+        snapshotHash: status,
+        compactSnapshot: compactProviderSnapshot([{ ...entries[0]!, status }]),
+      };
+    }
+    const client = {
+      getProvidersSnapshot() {
+        const current = reply();
+        return new Promise<typeof current>((resolve) => held.push(() => resolve(current)));
+      },
+      async refreshProvidersSnapshot() {
+        return { requestId: "refresh", acknowledged: true };
+      },
+    };
+    const cachedStatus = () =>
+      queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(queryKey)
+        ?.compactSnapshot?.entries[0]?.status;
+    const requests = (count: number) => expect.poll(() => held.length).toBe(count);
+
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: ({ signal }) =>
+        fetchProvidersSnapshot({ client, serverId, cwd, queryClient, cache, signal }),
+      staleTime: Infinity,
+      structuralSharing: false,
+    });
+    let unsubscribe = observer.subscribe(() => {});
+    await requests(1);
+    held[0]!();
+    await expect.poll(cachedStatus).toBe("loading");
+    if (!options.observed) unsubscribe();
+
+    return {
+      requests,
+      release: (request: number) => held[request]!(),
+      releaseAll: () => held.forEach((release) => release()),
+      /** Resolves to the status in the cache at the moment the refresh ends. */
+      refresh: () =>
+        refreshAndApplyProvidersSnapshot({
+          client,
+          queryClient,
+          serverId,
+          cwd,
+          cache,
+        }).then(cachedStatus),
+      /** By hash alone the app has to download the body, so applying it stays in flight. */
+      announce(next: Status, carries: "hash" | "body" = "hash") {
+        status = next;
+        return applyProvidersSnapshotUpdate({
+          serverId,
+          queryClient,
+          cache,
+          client,
+          message: {
+            type: "providers_snapshot_update",
+            payload:
+              carries === "body"
+                ? reply()
+                : { cwd, entries: [], snapshotHash: next, generatedAt: reply().generatedAt },
+          },
+        });
+      },
+      finishCheck(next: Status) {
+        status = next;
+      },
+      dispose() {
+        unsubscribe();
+        queryClient.clear();
+        replaceProviderSnapshotIcons(serverId, []);
+      },
+    };
+  }
+
+  it("ends with the new status when the announcement lands before the answer", async () => {
+    const host = await createRefreshScenario();
+    try {
+      const announced = host.announce("error");
+      await host.requests(2);
+      const ended = host.refresh();
+      await host.requests(3);
+      host.releaseAll();
+
+      await expect(ended).resolves.toBe("error");
+      await announced;
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("ends with the new status when the announcement lands after the answer", async () => {
+    const host = await createRefreshScenario();
+    try {
+      host.finishCheck("error");
+      const ended = host.refresh();
+      await host.requests(2);
+      const announced = host.announce("error");
+      await host.requests(3);
+      host.releaseAll();
+
+      await expect(ended).resolves.toBe("error");
+      await announced;
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("ends with the latest status when two announcements land after the answer", async () => {
+    const host = await createRefreshScenario();
+    try {
+      host.finishCheck("error");
+      const ended = host.refresh();
+      await host.requests(2);
+      const first = host.announce("unavailable");
+      await host.requests(3);
+      const second = host.announce("ready");
+      await host.requests(4);
+      host.releaseAll();
+
+      await expect(ended).resolves.toBe("ready");
+      await Promise.all([first, second]);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("ends with the new status when no screen is showing the snapshot", async () => {
+    const host = await createRefreshScenario({ observed: false });
+    try {
+      host.finishCheck("error");
+      const ended = host.refresh();
+      await host.requests(2);
+      await host.announce("error", "body");
+      host.releaseAll();
+
+      await expect(ended).resolves.toBe("error");
+    } finally {
+      host.dispose();
+    }
+  });
 });
 
 describe("provider snapshot publication identity", () => {
