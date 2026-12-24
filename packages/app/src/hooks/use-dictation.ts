@@ -1,7 +1,9 @@
+import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
+import { createRecordingWake } from "@/dictation/recording-wake";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
@@ -15,6 +17,11 @@ import {
   type UseDictationOptions,
   type UseDictationResult,
 } from "./use-dictation.shared";
+
+const acquireRecordingWake = createRecordingWake({
+  activate: async (tag) => activateKeepAwakeAsync(tag),
+  deactivate: async (tag) => deactivateKeepAwake(tag),
+});
 
 export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
@@ -486,6 +493,17 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setStatus({ kind: "idle" });
     clearStreamingState();
   }, [clearStreamingState, stopDurationTracking]);
+
+  useEffect(() => {
+    if (!isRecording) {
+      return;
+    }
+
+    const release = acquireRecordingWake();
+    return () => {
+      void release();
+    };
+  }, [isRecording]);
 
   // A transcript belongs to the conversation it was spoken to, so a target change drops the
   // recording, any upload in flight and whatever it had to say.
