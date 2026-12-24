@@ -924,6 +924,56 @@ describe("relative typed-entry configuration", () => {
     ]);
   });
 
+  it("suffix mode finds a nested path behind more files than the scan budget", async () => {
+    // A workspace of several repositories and worktrees: the file sits five folders deep, and every
+    // folder on the way has wide siblings, so a walk that counts each file and folder it lists
+    // spends the budget on the siblings before it reaches the file.
+    const deep = ["worktrees", "backend", "apps", "brevo", "services"];
+    let folder = workspaceDir;
+    for (const name of deep) {
+      for (let index = 0; index < 12; index += 1) {
+        const sibling = path.join(folder, `sibling-${index}`);
+        mkdirSync(sibling, { recursive: true });
+        for (let file = 0; file < 4; file += 1)
+          writeFileSync(path.join(sibling, `f${file}.ts`), "");
+      }
+      folder = path.join(folder, name);
+      mkdirSync(folder, { recursive: true });
+    }
+    writeFileSync(path.join(folder, "checkouts_update.py"), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: workspaceDir,
+      query: "apps/brevo/services/checkouts_update.py",
+      limit: 1,
+      includeFiles: true,
+      includeDirectories: false,
+      matchMode: "suffix",
+      maxEntriesScanned: 100,
+    });
+
+    expect(results).toEqual([
+      { path: "worktrees/backend/apps/brevo/services/checkouts_update.py", kind: "file" },
+    ]);
+  });
+
+  it("suffix mode does not find a nested path through an ignored or hidden folder", async () => {
+    for (const folder of ["node_modules", ".cache"]) {
+      const target = path.join(workspaceDir, folder, "lib", "inner.ts");
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, "");
+    }
+    const results = await searchRelativeDirectoryEntries({
+      cwd: workspaceDir,
+      query: "lib/inner.ts",
+      limit: 1,
+      includeFiles: true,
+      includeDirectories: false,
+      matchMode: "suffix",
+    });
+    expect(results).toEqual([]);
+  });
+
   it("suffix mode resolves exact workspace file paths before broad traversal", async () => {
     const targetPath = path.join(workspaceDir, "plugins", "usage-sources", "providers", "local.ts");
     mkdirSync(path.dirname(targetPath), { recursive: true });

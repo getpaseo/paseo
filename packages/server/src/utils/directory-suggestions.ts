@@ -248,6 +248,8 @@ async function searchCandidates(input: SearchInput): Promise<RankedEntry[]> {
   const browsesRoot = input.plan.isPathQuery && !input.plan.normalizedQuery;
   const browsesAbsoluteParent = input.plan.browseExactPath === true;
   if (browsesRoot || browsesAbsoluteParent) return searchChildren(input);
+  if (input.matchMode === "suffix" && input.plan.parentPart && !resolvesTypedPath(input))
+    return searchSuffixUnderDirectories(input);
   if (!resolvesTypedPath(input) || !input.plan.parentPart) return searchTree(input);
 
   // A typed parent such as `~/Developer/pas` anchors the walk under `~/Developer`. A parent that
@@ -439,6 +441,73 @@ async function searchTree(
       break;
   }
   return ranked;
+}
+
+// A suffix query with folders in it, such as `apps/x/y.py`, can only match a path that ends in
+// exactly those names, so the walk checks `<folder>/apps/x/y.py` in each folder it visits instead of
+// listing every file. The budget then counts folders, not files, so a workspace that holds several
+// repositories and their worktrees is still searched to the end. Each folder is checked through
+// its listing, so a name a folder does not hold costs nothing more.
+async function searchSuffixUnderDirectories(input: SearchInput): Promise<RankedEntry[]> {
+  const query = input.plan.normalizedQuery;
+  const ranked = input.found;
+  const directories = { ...input, includeFiles: false, includeDirectories: true };
+  const visited = new Set<string>([input.root]);
+  const check = async (folder: WalkStart) => {
+    const match = await findUnder(folder, query, input);
+    if (match) ranked.push(rank(match, input));
+  };
+  await check({ visiblePath: input.root, resolvedPath: input.root });
+  let scanned = 0;
+  for await (const entry of roundRobin(
+    walkChildren({
+      parent: { visiblePath: input.root, resolvedPath: input.root },
+      depth: 1,
+      input: directories,
+      visited,
+    }),
+  )) {
+    if (input.signal.aborted || ranked.length >= input.limit) break;
+    if (entry.kind !== "directory") continue;
+    scanned += 1;
+    if (scanned >= input.maxEntriesScanned) break;
+    await check(entry);
+  }
+  return ranked;
+}
+
+// The entry at `folder/relative`, when each name along the way is a discoverable child (not
+// ignored, not hidden unless allowed) and the last one has the kind the caller asked for.
+async function findUnder(
+  folder: WalkStart,
+  relative: string,
+  input: SearchInput,
+): Promise<TraversedEntry | null> {
+  const names = relative.split("/").filter(Boolean);
+  let current: WalkStart = folder;
+  for (const [index, name] of names.entries()) {
+    const last = index === names.length - 1;
+    let found: ChildEntry | null = null;
+    for await (const child of readChildren(current.resolvedPath, input)) {
+      if (child.name === name) {
+        found = child;
+        break;
+      }
+    }
+    if (!found || !staysInsideRoot(found, input.root)) return null;
+    if (!last) {
+      if (found.kind !== "directory" || !shouldDiscover(found, input)) return null;
+    } else if (!shouldDiscover(found, input)) return null;
+    current = {
+      visiblePath: path.join(current.visiblePath, found.name),
+      resolvedPath: found.resolvedPath,
+    };
+    if (last) {
+      const entry = { ...found, visiblePath: current.visiblePath, depth: 0 };
+      return shouldSuggest(entry, input) ? entry : null;
+    }
+  }
+  return null;
 }
 
 async function* walkBranch(
