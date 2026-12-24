@@ -1,23 +1,16 @@
-import { useMemo } from "react";
-
 import { useLocalSearchParams } from "expo-router";
-import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import { LazySettingsScreen } from "@/screens/lazy-settings-screen";
+import { buildPluginListingRoute, PluginSettingsRedirect } from "@/plugins/gallery";
 
-/** A plugin directory listing's page, by its `owner/slug` ID. */
-export default function PluginListingRoute() {
+export default function SettingsPluginListingRoute() {
   const { serverId, owner, slug } = useLocalSearchParams<{
     serverId: string;
     owner: string;
     slug: string;
   }>();
-  const view = useMemo(
-    () => ({ kind: "pluginListing" as const, serverId, listingId: `${owner}/${slug}` }),
-    [serverId, owner, slug],
-  );
   return (
-    <HostRouteBootstrapBoundary>
-      <LazySettingsScreen view={view} />
-    </HostRouteBootstrapBoundary>
+    <PluginSettingsRedirect
+      serverId={serverId}
+      href={buildPluginListingRoute(`${owner}/${slug}`)}
+    />
   );
 }

@@ -33,6 +33,10 @@ function recordingProvider(native: boolean, callbacks: TestAgentClientOptions = 
   const inner = createTestAgentClient("codex", {
     ...callbacks,
     supportsMcpServers: callbacks.supportsMcpServers ?? true,
+    supportsLaunchWrap: true,
+    onLaunch: ({ config, context }) => {
+      launches.push({ config, context });
+    },
     onStartTurn: (prompt, config) => {
       turns.push({ prompt, launchCount: launches.length });
       callbacks.onStartTurn?.(prompt, config);
@@ -49,15 +53,9 @@ function recordingProvider(native: boolean, callbacks: TestAgentClientOptions = 
   const provider: AgentClient = {
     provider: inner.provider,
     capabilities: { ...inner.capabilities, supportsNativePaseoTools: native },
-    supportsLaunchWrap: true,
-    createSession: async (config, context, options) => {
-      launches.push({ config, context });
-      return inner.createSession(config, context, options);
-    },
-    resumeSession: async (handle, config, context, options) => {
-      launches.push({ config: config as AgentSessionConfig, context });
-      return inner.resumeSession(handle, config, context, options);
-    },
+    supportsLaunchWrap: inner.supportsLaunchWrap,
+    createSession: inner.createSession.bind(inner),
+    resumeSession: inner.resumeSession.bind(inner),
     importSession: (input, context) =>
       importSessionFromPersistence({
         provider: "codex",

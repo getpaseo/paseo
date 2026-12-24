@@ -17,7 +17,7 @@ import type {
   ProviderInput,
   ProviderPermissionResponse,
 } from "./provider.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
@@ -32,7 +32,11 @@ const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
+    temporaryDirectories
+      .splice(0)
+      .map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+      ),
   );
 });
 
@@ -11988,5 +11992,555 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
     } finally {
       await connection.close();
     }
+  });
+});
+
+describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
+  async function openTurn(transformers?: AcpTransformer[], settleDelayMs?: number) {
+    const prompts: AcpRequestMessage[] = [];
+    let cancels = 0;
+    const harness = connectorHarness({
+      handleMessage(_, message) {
+        if (!("method" in message) || message.method !== "session/cancel") return false;
+        cancels++;
+        return true;
+      },
+      handleRequest(_, request) {
+        if (request.method !== "session/prompt") return false;
+        prompts.push(request);
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "pending-steer",
+      label: "Pending Steer",
+      connector: harness.connector,
+      transformers,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          steerPendingPrompt: true,
+          quietLimitMs: 10_000,
+          ...(settleDelayMs !== undefined ? { settleDelayMs } : {}),
+        },
+      },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer"] });
+    onTestFinished(() => connection.close());
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send(openInput());
+    await waitForEvent(events, (e) => e.type === "session.ready");
+    const send = (text: string, delivery: "auto" | "steer" = "steer") =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: text,
+          delivery,
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+    const received = (...steers: string[]) =>
+      expect
+        .poll(() => prompts)
+        .toMatchObject(["initial", ...steers].map((text) => ({ params: { prompt: [{ text }] } })));
+    await send("initial", "auto");
+    await received();
+    const peer = harness.instances.at(-1)!;
+    const notify = (update: SessionUpdate) =>
+      peer.notify("session/update", { sessionId: "connector-session", update });
+    const ends = () => events.filter((e) => e.type === "session.turn" && e.state !== "started");
+    return {
+      events,
+      prompts,
+      peer,
+      notify,
+      send,
+      received,
+      ends,
+      assistantMessages: () =>
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type === "assistant_message"
+            ? [{ id: e.item.id, text: e.item.text }]
+            : [],
+        ),
+      notices: () => events.flatMap((e) => (e.type === "session.notice" ? [e.notice] : [])),
+      cancels: () => cancels,
+      respond: (i: number, stopReason = "end_turn") => peer.respond(prompts[i]!, { stopReason }),
+      reject: (i: number, options?: { code?: number; data?: unknown }) =>
+        peer.reject(prompts[i]!, "model overloaded", options),
+      tool: (toolCallId: string, status: "in_progress" | "completed") =>
+        notify(
+          status === "in_progress"
+            ? { sessionUpdate: "tool_call", toolCallId, title: toolCallId, status }
+            : { sessionUpdate: "tool_call_update", toolCallId, status },
+        ),
+      tools: () =>
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type === "tool_call"
+            ? [[e.item.callId, e.item.status]]
+            : [],
+        ),
+      async reply(text: string, withId = true) {
+        notify(textChunk(text, "agent_message_chunk", withId ? text : undefined));
+        notify({ sessionUpdate: "usage_update", used: 150, size: 1000 });
+        await waitForEvent(
+          events,
+          (e) =>
+            e.type === "timeline.item" &&
+            e.item.type === "assistant_message" &&
+            e.item.text === text,
+        );
+        expect(ends()).toEqual([]);
+      },
+      async stop() {
+        await connection.send({
+          type: "session.interrupt",
+          requestId: "stop",
+          sessionId: "session-1",
+        });
+        await expect.poll(() => cancels).toBe(1);
+      },
+      async expectEnd(state: string) {
+        await expect
+          .poll(ends, { timeout: 3_000 })
+          .toMatchObject([{ turnId: "acp:initial", state }]);
+      },
+    };
+  }
+
+  it.each([1, 2])(
+    "ignores a superseded token limit with steer %i answering first",
+    async (first) => {
+      const t = await openTurn(undefined, 200);
+      t.tool("worker", "in_progress");
+      await t.send("A");
+      await t.received("A");
+      t.respond(0);
+      await t.send("B");
+      await t.received("A", "B");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        for (const i of [first, 3 - first]) t.respond(i, i === 1 ? "max_tokens" : "end_turn");
+        await vi.advanceTimersByTimeAsync(500);
+        expect(t.ends()).toEqual([]);
+        expect(t.tools()).toEqual([["worker", "running"]]);
+      } finally {
+        vi.useRealTimers();
+      }
+      t.tool("worker", "completed");
+      await t.reply("Worker result");
+      await t.expectEnd("completed");
+    },
+  );
+
+  it.each([1, 2])(
+    "keeps a token limit if the newer steer is rejected, reply %i first",
+    async (first) => {
+      const t = await openTurn();
+      t.tool("worker", "in_progress");
+      await t.send("A");
+      await t.received("A");
+      t.respond(0);
+      await t.send("B");
+      await t.received("A", "B");
+      for (const i of [first, 3 - first]) {
+        if (i === 1) t.respond(i, "max_tokens");
+        else t.reject(i);
+      }
+      await t.expectEnd("completed");
+      expect(t.notices()).toMatchObject([{ id: "acp:steer-error:B" }]);
+      expect(t.tools().at(-1)).toEqual(["worker", "completed"]);
+    },
+  );
+
+  it.each([1, 2])(
+    "drains a rejected steer without waiting for quiet, reply %i first",
+    async (first) => {
+      const t = await openTurn();
+      await t.send("A");
+      await t.received("A");
+      t.respond(0);
+      await t.send("B");
+      await t.received("A", "B");
+      for (const i of [first, 3 - first]) {
+        if (i === 1) t.respond(i);
+        else t.reject(i);
+      }
+      await t.expectEnd("completed");
+      expect(t.notices()).toMatchObject([{ id: "acp:steer-error:B" }]);
+    },
+  );
+
+  it("waits for the background reply when a later steer overlaps tool completion", async () => {
+    const t = await openTurn(undefined, 200);
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    // Drive both initial responses and drainNotifications under the same fake clock so
+    // the turn is guaranteed to be in deferred state before B is sent.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(0);
+      t.respond(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.send("B");
+    await t.received("A", "B");
+    t.tool("worker", "completed");
+    await t.reply("Steer reply", false);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(2);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.reply("Background result", false);
+    await t.expectEnd("completed");
+    const steerMessage = t.assistantMessages().find((m) => m.text === "Steer reply");
+    const backgroundMessage = t.assistantMessages().find((m) => m.text === "Background result");
+    expect(steerMessage).toBeDefined();
+    expect(backgroundMessage).toBeDefined();
+    expect(backgroundMessage?.id).not.toBe(steerMessage?.id);
+  });
+
+  it("separates an unlabelled background reply sent immediately after a steer response", async () => {
+    const t = await openTurn(undefined, 40);
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Steer reply", false);
+    // The steer's end_turn, worker completion and the first background chunk arrive back to
+    // back. Deferred mode starts from a drain timer, so run it on the fake clock: the
+    // continuation below is then sent after deferred entry, and must join the same message.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(1);
+      t.tool("worker", "completed");
+      t.notify(textChunk("Background ", "agent_message_chunk"));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(t.ends()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    t.notify(textChunk("result", "agent_message_chunk"));
+    t.notify({ sessionUpdate: "usage_update", used: 200, size: 1000 });
+    await t.expectEnd("completed");
+    const messages = t.assistantMessages();
+    const steerMessage = messages.find((m) => m.text === "Steer reply");
+    const backgroundMessage = messages.find((m) => m.text === "Background result");
+    expect(steerMessage).toBeDefined();
+    expect(backgroundMessage).toBeDefined();
+    expect(backgroundMessage?.id).not.toBe(steerMessage?.id);
+    expect(messages.some((m) => m.text.includes("Steer replyBackground"))).toBe(false);
+  });
+
+  it("reports accepted unsent steers before session.runtime_failed on unexpected transport close", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.peer.closeFromAgent();
+    await waitForEvent(t.events, (e) => e.type === "session.runtime_failed");
+    const noticeIndex = t.events.findIndex(
+      (e) => e.type === "session.notice" && e.notice.id === "acp:steer-error:B",
+    );
+    const runtimeFailedIndex = t.events.findIndex((e) => e.type === "session.runtime_failed");
+    expect(noticeIndex).toBeGreaterThanOrEqual(0);
+    expect(runtimeFailedIndex).toBeGreaterThan(noticeIndex);
+    expect(t.notices().filter((n) => n.id === "acp:steer-error:B")).toHaveLength(1);
+  });
+
+  it("keeps both workers running across an acknowledged steer and two more follow-ups", async () => {
+    const t = await openTurn();
+    t.tool("red", "in_progress");
+    t.tool("blue", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Acknowledged A");
+    expect(t.events).toContainEqual(
+      expect.objectContaining({
+        type: "session.prompt_result",
+        clientMessageId: "A",
+        result: { type: "steer", turnId: "acp:initial" },
+      }),
+    );
+    await Promise.all([t.send("B"), t.send("C")]);
+    await t.received("A", "B");
+    t.respond(1);
+    await t.received("A", "B", "C");
+    t.respond(2);
+    t.tool("blue", "completed");
+    t.tool("red", "completed");
+    await t.reply("Both workers finished.");
+    t.respond(3);
+    await t.expectEnd("completed");
+    expect(t.cancels()).toBe(0);
+    expect(t.tools()).toEqual([
+      ["red", "running"],
+      ["blue", "running"],
+      ["blue", "completed"],
+      ["red", "completed"],
+    ]);
+  });
+
+  it("finishes immediately after the last reply when no tool is open", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Short answer.");
+    t.respond(1);
+    await t.expectEnd("completed");
+  });
+
+  it("settles on the worker's final reply when it outlives both prompts", async () => {
+    const t = await openTurn();
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(0);
+    await t.reply("Still waiting for the worker.");
+    t.respond(1);
+    t.tool("worker", "completed");
+    await t.reply("Worker finished.");
+    await t.expectEnd("completed");
+  });
+
+  it("keeps the running tool on a single steer even if that steer answers first", async () => {
+    const t = await openTurn();
+    t.tool("cmd", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    t.respond(1);
+    t.tool("cmd", "completed");
+    t.respond(0);
+    await t.expectEnd("completed");
+    expect(t.tools()).toEqual([
+      ["cmd", "running"],
+      ["cmd", "completed"],
+    ]);
+    expect(t.cancels()).toBe(0);
+  });
+
+  it.each([0, 1])(
+    "closes open tools on max_tokens with prompt %i answering first",
+    async (first) => {
+      const t = await openTurn();
+      t.tool("cmd", "in_progress");
+      await t.send("A");
+      await t.received("A");
+      for (const i of [first, 1 - first]) t.respond(i, i === 1 ? "max_tokens" : "end_turn");
+      await t.expectEnd("completed");
+      expect(t.tools()).toEqual([
+        ["cmd", "running"],
+        ["cmd", "completed"],
+      ]);
+    },
+  );
+
+  it.each([
+    ["cancelled", "end_turn", "canceled"],
+    ["max_tokens", "cancelled", "canceled"],
+    ["max_tokens", "end_turn", "completed"],
+  ])("drains out-of-order steers (%s, %s)", async (second, first, state) => {
+    const t = await openTurn();
+    t.tool("cmd", "in_progress");
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.respond(0);
+    await t.received("A", "B");
+    t.respond(2, second);
+    await t.reply("Still draining A");
+    t.respond(1, first);
+    await t.expectEnd(state);
+  });
+
+  it("honors Stop while the last prompt's updates are draining", async () => {
+    const t = await openTurn();
+    t.tool("worker", "in_progress");
+    await t.send("A");
+    await t.received("A");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      t.respond(0);
+      t.respond(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await t.stop();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.expectEnd("canceled");
+    expect(t.tools()).toEqual([
+      ["worker", "running"],
+      ["worker", "canceled"],
+    ]);
+  });
+
+  it.each([false, true])(
+    "drains Stop without sending queued steers (handoff: %s)",
+    async (handoff) => {
+      const t = await openTurn();
+      for (const id of ["A", "B", "C"]) await t.send(id);
+      await t.received("A");
+      if (handoff) {
+        t.respond(0);
+        await t.received("A", "B");
+      }
+      await t.stop();
+      expect(t.notices().map((notice) => notice.id)).toEqual(
+        handoff ? ["acp:steer-error:C"] : ["acp:steer-error:B", "acp:steer-error:C"],
+      );
+      t.respond(handoff ? 2 : 0, "cancelled");
+      await t.reply("Stopping the follow-up.");
+      t.respond(1, "cancelled");
+      await t.expectEnd("canceled");
+      expect(t.prompts).toHaveLength(handoff ? 3 : 2);
+      expect(t.cancels()).toBe(1);
+    },
+  );
+
+  it.each([
+    ["error", "end_turn", "failed"],
+    ["max_tokens", "cancelled", "canceled"],
+  ])("reports an unsent steer after %s and drains the sent one", async (original, steer, state) => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    if (original === "error") t.reject(0, { code: -32001 });
+    else t.respond(0, original);
+    t.respond(1, steer);
+    await t.expectEnd(state);
+    if (original === "error") {
+      expect(t.ends()).toMatchObject([
+        {
+          state: "failed",
+          error: {
+            message: "model overloaded",
+            code: "-32001",
+          },
+        },
+      ]);
+    }
+    expect(t.prompts).toHaveLength(2);
+    expect(t.notices()).toMatchObject([{ id: "acp:steer-error:B" }]);
+  });
+
+  it("does not send queued work past a cancellation already received on the wire", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.respond(0);
+    t.respond(1, "cancelled");
+    await t.expectEnd("canceled");
+    expect(t.prompts).toHaveLength(2);
+  });
+
+  it("continues queued steers when an earlier steer hits its token limit", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.send("B");
+    await t.received("A");
+    t.respond(1, "max_tokens");
+    await t.received("A", "B");
+    t.respond(0);
+    t.respond(2);
+    await t.expectEnd("completed");
+  });
+
+  const reasons = ["end_turn", "max_tokens", "refusal", "cancelled"];
+  const pairs = reasons.flatMap((initial) => reasons.map((steer) => ({ initial, steer })));
+  describe.each(pairs)("initial $initial, steer $steer", ({ initial, steer }) => {
+    const replies = [initial, steer];
+    it.each([
+      [0, false],
+      [1, false],
+      [0, true],
+      [1, true],
+    ] as const)("merges both replies (first %i, Stop %s)", async (first, stop) => {
+      const t = await openTurn([
+        {
+          turnEnd: ({ stopReason }) =>
+            stopReason === "refusal" ? { state: "failed", error: { message: "refused" } } : null,
+        },
+      ]);
+      await t.send("A");
+      await t.send("B");
+      await t.received("A");
+      if (stop) await t.stop();
+      for (const i of [first, 1 - first]) t.respond(i, replies[i]);
+
+      const result = replies.includes("refusal") ? "failed" : "completed";
+      const expected = stop || replies.includes("cancelled") ? "canceled" : result;
+      const sendsB = expected === "completed" && initial === "end_turn";
+      if (sendsB) {
+        await t.received("A", "B");
+        t.respond(2);
+      }
+      await t.expectEnd(expected);
+      expect(t.prompts).toHaveLength(sendsB ? 3 : 2);
+      expect(t.notices()).toMatchObject(sendsB ? [] : [{ id: "acp:steer-error:B" }]);
+    });
+  });
+
+  it.each(["RPC", "transformer"])("releases the right steer after a %s error", async (source) => {
+    const t = await openTurn([
+      {
+        turnEnd({ stopReason }) {
+          if (stopReason === "refusal") throw new Error("model overloaded");
+          return null;
+        },
+      },
+    ]);
+    for (const id of ["A", "B", "C"]) await t.send(id);
+    await t.received("A");
+    t.respond(0);
+    await t.received("A", "B");
+    if (source === "RPC") t.reject(2);
+    else t.respond(2, "refusal");
+    await t.received("A", "B", "C");
+    t.respond(3);
+    t.respond(1);
+    await t.expectEnd("completed");
+    expect(t.notices()).toMatchObject([
+      { id: "acp:steer-error:B", description: expect.stringContaining("model overloaded") },
+    ]);
+  });
+
+  it("honors a steer cancellation before the original reply", async () => {
+    const t = await openTurn();
+    await t.send("A");
+    await t.received("A");
+    t.respond(1, "cancelled");
+    t.respond(0);
+    await t.expectEnd("canceled");
+  });
+
+  it("retains a transformer failure from the steer when the original finishes normally", async () => {
+    const t = await openTurn([
+      {
+        turnEnd: ({ stopReason, lastAssistantMessage }) =>
+          stopReason === "end_turn" && lastAssistantMessage === "executor error"
+            ? { state: "failed", error: { message: "executor error" } }
+            : null,
+      },
+    ]);
+    await t.send("A");
+    await t.received("A");
+    await t.reply("executor error");
+    t.respond(1, "end_turn");
+    t.respond(0, "max_tokens");
+    await t.expectEnd("failed");
+    expect(t.ends()).toMatchObject([{ error: { message: "executor error" } }]);
   });
 });

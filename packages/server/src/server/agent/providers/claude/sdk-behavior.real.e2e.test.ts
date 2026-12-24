@@ -122,7 +122,11 @@ describe("Claude SDK direct behavior", () => {
           settingSources: ["user", "project"],
         },
       },
-      { runtimeSettings: getRealProviderRuntimeSettings("claude") },
+      {
+        runtimeSettings: getRealProviderRuntimeSettings("claude"),
+        launchEnv: undefined,
+        wrap: undefined,
+      },
     );
 
     try {

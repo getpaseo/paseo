@@ -1,0 +1,109 @@
+name: Ghostty VT
+
+on:
+  pull_request:
+    paths:
+      - "packages/paseo-ghostty-terminal/**"
+      - "packages/app/gpui/package-lock.json"
+      - "packages/app/gpui/desktop/Cargo.lock"
+      - "scripts/lib/minisign.mjs"
+      - ".github/workflows/ghostty-vt.yml"
+      - "scripts/install-gpui-linux-deps.sh"
+  workflow_dispatch:
+
+concurrency:
+  group: ghostty-vt-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-test:
+    name: cargo test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/paseo-ghostty-vt
+            packages/paseo-ghostty-terminal/crates/paseo-ghostty-vt/target
+          key: ghostty-vt-v1-${{ matrix.os }}-${{ hashFiles('packages/paseo-ghostty-terminal/VERSION', 'packages/paseo-ghostty-terminal/scripts/**', 'scripts/lib/minisign.mjs', 'packages/paseo-ghostty-terminal/crates/paseo-ghostty-vt/Cargo.lock') }}
+
+      - name: Test
+        working-directory: packages/paseo-ghostty-terminal/crates/paseo-ghostty-vt
+        run: cargo test --locked
+
+  gpui-host:
+    name: GPUI host tests (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RN_GPUI_JS_ENGINE: v8
+      RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/native-deps
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/paseo-ghostty-vt
+            .artifacts/gpui/native-deps
+            packages/paseo-ghostty-terminal/desktop/target
+          key: ghostty-gpui-v1-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json', 'packages/paseo-ghostty-terminal/VERSION') }}
+          restore-keys: |
+            ghostty-gpui-v1-
+
+      - name: Clear restored CMake cache before configure
+        run: find packages/paseo-ghostty-terminal/desktop/target -name CMakeCache.txt -delete 2>/dev/null || true
+
+      - name: Install Linux GPUI build dependencies
+        run: bash scripts/install-gpui-linux-deps.sh
+
+      - name: Install JS dependencies
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Install GPUI dependencies
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run gpui:install
+
+      - name: Test the JavaScript bindings
+        run: npx vitest run packages/paseo-ghostty-terminal/src/array-buffer.test.ts
+
+      - name: Test the GPUI host
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node packages/paseo-ghostty-terminal/scripts/test-desktop.mjs

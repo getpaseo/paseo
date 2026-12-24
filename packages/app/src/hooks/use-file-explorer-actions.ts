@@ -6,6 +6,7 @@ import {
 } from "@/file-explorer/directory-listings";
 import {
   listWorkspaceExplorerDirectory,
+  reloadWorkspaceExplorerDirectoryBatch,
   revealWorkspaceExplorerDirectory,
   revealWorkspaceExplorerEntry,
   updateWorkspaceExplorerState,
@@ -158,12 +159,19 @@ export function useFileExplorerActions({
       invalidateExplorerDirectoryListings(updateExplorerState, retainedPaths),
     [updateExplorerState],
   );
+  const reloadDirectoryBatch = useCallback(
+    async (paths: readonly string[]) => {
+      await reloadWorkspaceExplorerDirectoryBatch(tree, paths);
+    },
+    [tree],
+  );
 
   return {
     revealDirectory,
     revealEntry,
     requestDirectoryListing,
     invalidateDirectoryListings,
+    reloadDirectoryBatch,
     createEntry,
     renameEntry,
     duplicateEntry,

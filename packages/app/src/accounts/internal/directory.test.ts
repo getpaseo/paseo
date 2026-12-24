@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import type { AccessAccountEntry } from "@getpaseo/protocol/access";
 import {
   createAccountDirectories,
@@ -9,6 +10,10 @@ import {
 
 function account(id: string, label = id): AccessAccountEntry {
   return { id, service: false, label, avatarRevision: null };
+}
+
+function idsOf(snapshot: AccessAccountsSnapshot): string {
+  return snapshot.accounts.map((entry) => entry.id).join();
 }
 
 /** A host that records how many streams were opened and closed, and lets the test push answers. */
@@ -88,6 +93,27 @@ describe("createAccountDirectories", () => {
     stopChat();
     expect(host.streams[0].released).toBe(true);
     expect(directories.read(key)).toBeNull();
+  });
+
+  it("hands a follower every answer in turn, starting with the one already read", () => {
+    const host = createFakeHost();
+    const directories = createAccountDirectories();
+    const key = { serverId: "host", epoch: 1 };
+    const seen: string[] = [];
+    const record = (snapshot: AccessAccountsSnapshot) => seen.push(idsOf(snapshot));
+    const stopReader = directories.subscribe(key, host.source, () => {});
+    const [stream] = host.streams;
+    stream.send([account("a")]);
+
+    const stop = directories.follow(key, host.source, record);
+    stream.send([account("b")]);
+    stream.send([account("c")]);
+    stream.fail(new Error("lost"));
+
+    expect(seen).toEqual(["a", "b", "c"]);
+    stop();
+    stopReader();
+    expect(stream.released).toBe(true);
   });
 
   it("opens a new stream when the last watcher left and another arrives", () => {
