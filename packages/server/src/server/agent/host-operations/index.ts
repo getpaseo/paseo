@@ -19,7 +19,11 @@ import {
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectedHosts } from "../../connected-hosts/index.js";
-import { resolveRequiredProviderModel } from "../mcp-shared.js";
+import {
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
+  resolveRequiredProviderModel,
+} from "../mcp-shared.js";
 import {
   selectCompatAgentMcpList,
   selectCompatWorkspaceMcpList,
@@ -282,14 +286,7 @@ const remoteCreate = z
     subscribe: z.boolean().optional(),
     background: z.boolean().optional(),
     idempotencyKey: z.string().optional(),
-    settings: z
-      .object({
-        modeId: z.string().optional(),
-        thinkingOptionId: z.string().optional(),
-        features: z.record(z.string(), z.unknown()).optional(),
-        systemPrompt: z.string().trim().optional(),
-      })
-      .optional(),
+    settings: CreateAgentSettingsInputSchema.optional(),
   })
   .strict();
 const result = (structuredContent: unknown): PaseoToolResult => ({
@@ -498,7 +495,7 @@ export function createHostResolver(input: {
                 modeId,
                 thinkingOptionId: parsed.settings?.thinkingOptionId,
                 featureValues: parsed.settings?.features,
-                systemPrompt: parsed.settings?.systemPrompt || undefined,
+                systemPrompt: normalizeSystemPrompt(parsed.settings?.systemPrompt),
               },
               workspaceId: parsed.workspaceId,
               // Older hosts reject any background with a workspaceId, so a visible create omits it.
