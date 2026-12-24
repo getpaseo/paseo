@@ -1,3 +1,4 @@
+import { VoiceSpeakHandlers } from "./session/voice/voice-speak-handlers.js";
 import { LRUCache } from "lru-cache";
 import {
   FrameTransport,
@@ -1017,7 +1018,7 @@ export class VoiceAssistantWebSocketServer {
   private dictation!: {
     finalTimeoutMs?: number;
   } | null;
-  private readonly voiceSpeakHandlers = new Map<string, VoiceSpeakHandler>();
+  private readonly voiceSpeakHandlers = new VoiceSpeakHandlers();
   private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupObservation = new WorkspaceSetupObservation();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
@@ -2577,14 +2578,10 @@ export class VoiceAssistantWebSocketServer {
         registerVoiceSpeakHandler: (agentId, handler) => {
           // The newest connection wins: after a network switch the dead socket still holds voice until its
           // lease expires, and the reconnecting client must not be refused.
-          this.voiceSpeakHandlers.set(agentId, handler);
+          this.voiceSpeakHandlers.register(agentId, handler);
         },
-        unregisterVoiceSpeakHandler: (agentId, handler) => {
-          const current = this.voiceSpeakHandlers.get(agentId);
-          if (handler && current && current !== handler) return false;
-          this.voiceSpeakHandlers.delete(agentId);
-          return true;
-        },
+        unregisterVoiceSpeakHandler: (agentId, handler) =>
+          this.voiceSpeakHandlers.unregister(agentId, handler),
         registerVoiceCallerContext: (agentId, context) => {
           this.voiceCallerContexts.set(agentId, context);
         },
@@ -4631,7 +4628,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public resolveVoiceSpeakHandler(callerAgentId: string): VoiceSpeakHandler | null {
-    return this.voiceSpeakHandlers.get(callerAgentId) ?? null;
+    return this.voiceSpeakHandlers.get(callerAgentId);
   }
 
   public resolveVoiceCallerContext(callerAgentId: string): VoiceCallerContext | null {

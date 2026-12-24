@@ -560,7 +560,7 @@ export class VoiceSession {
     }
 
     if (this.unregisterVoiceSpeakHandler?.(agentId, this.voiceSpeakHandler) === false) {
-      // A newer connection owns voice for this agent: leave its voice setup alone.
+      // Another connection still has voice mode on for this agent: leave its voice setup alone.
       this.voiceModeBaseConfig = null;
       this.voiceModeAgentId = null;
       return;
