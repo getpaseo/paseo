@@ -1,4 +1,5 @@
 import { promptMatchRanges } from "@/rich-text";
+import { textRunMatches } from "@/utils/text-run-ranges.web";
 
 const BLOCKS = [
   ...["p", "pre", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6"].flatMap((tag) => [
@@ -64,29 +65,6 @@ function renderedTextGroups(content: HTMLElement, pluginRow: boolean): Text[][] 
   return groups;
 }
 
-/** Occurrences in one run of text nodes, as ranges over them. */
-function textGroupMatches(texts: Text[], pattern: RegExp): Range[] {
-  const points = texts.map((node) => ({ node, start: 0, end: 0 }));
-  let text = "";
-  for (const point of points) {
-    point.start = text.length;
-    text += point.node.data;
-    point.end = text.length;
-  }
-  const ranges: Range[] = [];
-  for (const match of text.matchAll(pattern)) {
-    const start = points.find((point) => point.start <= match.index && point.end > match.index);
-    const endOffset = match.index + match[0].length;
-    const end = points.find((point) => point.start < endOffset && point.end >= endOffset);
-    if (!start || !end) continue;
-    const range = document.createRange();
-    range.setStart(start.node, match.index - start.start);
-    range.setEnd(end.node, endOffset - end.start);
-    ranges.push(range);
-  }
-  return ranges;
-}
-
 /** Local offsets belong to the DOM that supplied the text, never to a host parser. */
 export function findRenderedMatches(row: HTMLElement, query: string): Range[] {
   if (!query.trim()) return [];
@@ -101,6 +79,11 @@ export function findRenderedMatches(row: HTMLElement, query: string): Range[] {
     (content) =>
       // A sent prompt shortens what it names, so it is searched as written.
       promptMatchRanges(content, pattern) ??
-      renderedTextGroups(content, pluginRow).flatMap((texts) => textGroupMatches(texts, pattern)),
+      renderedTextGroups(content, pluginRow).flatMap((texts) =>
+        textRunMatches(
+          texts.map((node) => ({ node, text: node.data })),
+          pattern,
+        ),
+      ),
   );
 }

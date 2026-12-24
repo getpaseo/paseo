@@ -170,8 +170,8 @@ it("keeps a match that starts at a pill in its row when an earlier row unmounts"
   expect(selectsExactly(highlightedRanges()[0]!, pillsIn(root)[0]!)).toBe(true);
 });
 
-/** How many pixels of `element`, as painted, are close to pure magenta. */
-async function magentaPixels(element: Element): Promise<number> {
+/** The share of `element`'s painted pixels that are close to pure magenta. */
+async function magentaShare(element: Element): Promise<number> {
   const shot = await page.screenshot({ element, base64: true, save: false });
   const image = new Image();
   image.src = `data:image/png;base64,${shot}`;
@@ -186,7 +186,7 @@ async function magentaPixels(element: Element): Promise<number> {
   for (let index = 0; index < data.length; index += 4) {
     if (data[index]! > 240 && data[index + 1]! < 15 && data[index + 2]! > 240) count++;
   }
-  return count;
+  return count / (canvas.width * canvas.height);
 }
 
 it("paints the highlight on a pill found by a directory its label leaves out", async () => {
@@ -194,12 +194,11 @@ it("paints the highlight on a pill found by a directory its label leaves out", a
   style.dataset.findTest = "true";
   style.textContent = "::highlight(paseo-chat-find-test) { background-color: rgb(255, 0, 255); }";
   const root = promptTranscript('Read @"docs/release notes.md"');
-  const pill = pillsIn(root)[0]!;
-  expect(await magentaPixels(pill)).toBe(0);
+  const label = page.getByText("release notes.md", { exact: true }).element();
+  expect(await magentaShare(label)).toBe(0);
 
   await viewport(root, {}).reveal("message-1", "docs/release", 0, new AbortController().signal);
 
-  // Most of the label's box, well beyond the antialiasing a stray glyph would leave.
-  const label = pill.lastElementChild!.getBoundingClientRect();
-  expect(await magentaPixels(pill)).toBeGreaterThan(label.width * label.height * 0.5);
+  // Most of the label, well beyond the antialiasing a stray glyph would leave.
+  expect(await magentaShare(label)).toBeGreaterThan(0.5);
 });
