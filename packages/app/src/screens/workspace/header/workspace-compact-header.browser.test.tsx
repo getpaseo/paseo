@@ -1,6 +1,7 @@
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, type ReactNode } from "react";
+import { Dimensions } from "react-native";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -75,7 +76,12 @@ const root = createRoot(container);
 const initialPanel = usePanelStore.getState();
 
 // Panel presentation only hides window actions on a phone-sized window.
-beforeEach(() => page.viewport(PHONE.width, PHONE.height));
+beforeEach(() => setViewport(PHONE));
+
+async function setViewport({ width, height }: typeof PHONE) {
+  await page.viewport(width, height);
+  await expect.poll(() => Dimensions.get("window")).toMatchObject({ width, height });
+}
 
 afterEach(async () => {
   await act(async () => root.render(null));
@@ -176,7 +182,7 @@ it("updates window actions on panel changes without rendering the header", async
   expect(headerRenders).toBe(rendersBeforePanelChanges);
 
   // A wide window draws the actions whichever panel the phone layout last had open.
-  await page.viewport(WIDE.width, WIDE.height);
+  await setViewport(WIDE);
   await renderHeader({ headerVariant: "full", layout: WIDE_WINDOW });
   await expect.element(menu).toBeVisible();
   const rendersBeforeFocusChange = headerRenders;
@@ -188,7 +194,7 @@ it("updates window actions on panel changes without rendering the header", async
 
 it("keeps its tab switcher mounted and closed when rebound to another workspace", async () => {
   // A wide window opens the switcher as a popover, which needs no sheet host.
-  await page.viewport(WIDE.width, WIDE.height);
+  await setViewport(WIDE);
   await showPanel("showMobileAgent");
   await renderHeader({ paneTabs: PANE_TABS, layout: WIDE_WINDOW });
   const switcherAction = page.getByTestId("workspace-tab-switcher-new-agent");
