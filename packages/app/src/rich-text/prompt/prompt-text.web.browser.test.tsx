@@ -8,6 +8,7 @@ import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surfac
 import { lightTheme } from "@/styles/theme";
 import {
   createPromptLanguage,
+  promptMatchRanges,
   PromptText,
   selectedPromptPills,
   type PromptLanguage,
@@ -428,6 +429,128 @@ describe("selectedPromptPills", () => {
       '@"a.ts"',
       '@"b.ts"',
     ]);
+  });
+});
+
+/** Each match as the places it starts and ends at. */
+function boundaries(ranges: Range[] | null): Array<[Point, Point]> | null {
+  return (
+    ranges &&
+    ranges.map((range) => [
+      [range.startContainer, range.startOffset],
+      [range.endContainer, range.endOffset],
+    ])
+  );
+}
+
+describe("promptMatchRanges", () => {
+  const SOURCE = 'Read @"docs/release notes.md" then /review it';
+
+  function mounted(source = SOURCE) {
+    const body = mountText(source).body();
+    return { body, at: placesIn(body) };
+  }
+
+  it.each(["docs/release", "release notes", '@"docs/release notes\\.md"'])(
+    "takes in the whole pill for %s",
+    (query) => {
+      const { body, at } = mounted();
+
+      expect(boundaries(promptMatchRanges(body, new RegExp(query, "giu")))).toEqual([
+        [at.before(0), at.after(0)],
+      ]);
+    },
+  );
+
+  it("tells apart files of the same name by their directories", () => {
+    const { body, at } = mounted('@"src/a.ts" @"test/a.ts"');
+
+    expect(boundaries(promptMatchRanges(body, /test\/a\.ts/g))).toEqual([
+      [at.before(1), at.after(1)],
+    ]);
+    expect(promptMatchRanges(body, /a\.ts/g)).toHaveLength(2);
+  });
+
+  it("counts every occurrence inside one pill", () => {
+    const { body, at } = mounted('@"a/a.ts"');
+    const pill: [Point, Point] = [at.before(0), at.after(0)];
+
+    expect(boundaries(promptMatchRanges(body, /a/g))).toEqual([pill, pill]);
+  });
+
+  it("matches a quoted path as it was written, escapes and all", () => {
+    const { body } = mounted(String.raw`@"a\"b\\c.md"`);
+
+    expect(promptMatchRanges(body, /a\\"b\\\\c/g)).toHaveLength(1);
+    expect(promptMatchRanges(body, /a"b/g)).toEqual([]);
+  });
+
+  it("starts and ends in plain text, at the characters matched", () => {
+    const { body, at } = mounted();
+
+    expect(boundaries(promptMatchRanges(body, /ead/g))).toEqual([[at.text(0, 1), at.text(0, 4)]]);
+    expect(boundaries(promptMatchRanges(body, /ead @"docs/g))).toEqual([
+      [at.text(0, 1), at.after(0)],
+    ]);
+    expect(boundaries(promptMatchRanges(body, /md" then/g))).toEqual([
+      [at.before(0), at.text(1, 5)],
+    ]);
+  });
+
+  it("matches across pills, adjacent or apart", () => {
+    const adjacent = mounted('@"a.ts"@"b.ts"');
+    expect(boundaries(promptMatchRanges(adjacent.body, /ts"@"b/g))).toEqual([
+      [adjacent.at.before(0), adjacent.at.after(1)],
+    ]);
+
+    const apart = mounted();
+    expect(boundaries(promptMatchRanges(apart.body, /md" then \/rev/g))).toEqual([
+      [apart.at.before(0), apart.at.after(1)],
+    ]);
+  });
+
+  it("keeps the case and whitespace rules of the pattern, over UTF-16 offsets", () => {
+    const { body, at } = mounted('\u{1F600} Hello\n world @"a.ts"');
+
+    expect(boundaries(promptMatchRanges(body, /hello\s+world/giu))).toEqual([
+      [at.text(0, 3), at.text(0, 15)],
+    ]);
+    expect(promptMatchRanges(body, /hello\s+world/gu)).toEqual([]);
+  });
+
+  it("finds text in a prompt that holds no token", () => {
+    const { body } = mounted("plain words, plain text");
+
+    expect(promptMatchRanges(body, /plain/g)?.map((range) => range.toString())).toEqual([
+      "plain",
+      "plain",
+    ]);
+  });
+
+  it("searches the whole prompt whatever state the pattern is in, and leaves it so", () => {
+    const { body } = mounted();
+    const global = /docs/g;
+    global.lastIndex = 30;
+
+    expect(promptMatchRanges(body, global)).toHaveLength(1);
+    expect(global.lastIndex).toBe(30);
+    expect(promptMatchRanges(body, /e/)).toHaveLength(promptMatchRanges(body, /e/g)!.length);
+  });
+
+  it("makes no range of an empty match", () => {
+    const { body } = mounted();
+
+    expect(promptMatchRanges(body, /(?:)/gu)).toEqual([]);
+    expect(promptMatchRanges(body, /z*/g)).toEqual([]);
+  });
+
+  it("returns null for message text that PromptText did not draw", () => {
+    const element = document.body.appendChild(document.createElement("div"));
+    element.dataset.messageText = "true";
+    element.textContent = SOURCE;
+    onCleanup(() => element.remove());
+
+    expect(promptMatchRanges(element, /docs/g)).toBeNull();
   });
 });
 

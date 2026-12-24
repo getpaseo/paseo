@@ -12,6 +12,10 @@ import { renderSent, type Paint } from "./presentation";
 // pill that carries the run it stands for in `data-token-source`. Mapping a DOM range to source
 // offsets depends on that, so put nothing else between them.
 
+/** Marks the element whose DOM reads back that way, apart from other message text. */
+const PROMPT_TEXT_DATASET = { ...MESSAGE_TEXT_DATASET, promptText: "true" };
+export const PROMPT_TEXT_SELECTOR = '[data-prompt-text="true"]';
+
 const DOM_PAINT: Paint<ReactNode> = {
   text: (source) => source,
   pill: (pill, start) => <TokenPill key={start} surface="text" pill={pill} />,
@@ -20,7 +24,7 @@ const DOM_PAINT: Paint<ReactNode> = {
 export function PromptText({ source, prompt, style, testID }: PromptTextProps): ReactElement {
   const painted = useMemo(() => renderSent(prompt, source, DOM_PAINT), [prompt, source]);
   return (
-    <AppearanceText selectable style={style} testID={testID} dataSet={MESSAGE_TEXT_DATASET}>
+    <AppearanceText selectable style={style} testID={testID} dataSet={PROMPT_TEXT_DATASET}>
       {painted}
     </AppearanceText>
   );

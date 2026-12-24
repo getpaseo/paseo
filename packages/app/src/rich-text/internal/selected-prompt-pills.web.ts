@@ -1,4 +1,4 @@
-import { TEXT_PILL_SELECTOR } from "./pill.web";
+import { TEXT_PILL_SELECTOR, textPillSource } from "./pill.web";
 
 // A pill in read-only text shows a short label, so a selection across it does not hold the prompt.
 // This says which pills a selection reaches and what each one stands for. Whoever copies the
@@ -22,7 +22,7 @@ export function selectedPromptPills(range: Range): ReadonlyMap<Element, string> 
     if (!range.intersectsNode(pill)) continue;
     const taken = takesIn(range, pill);
     tookPill ||= taken;
-    pills.set(pill, taken ? pill.getAttribute("data-token-source")! : "");
+    pills.set(pill, taken ? textPillSource(pill) : "");
   }
   return tookPill ? pills : null;
 }
