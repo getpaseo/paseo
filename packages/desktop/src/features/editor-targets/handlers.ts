@@ -32,20 +32,21 @@ export function createEditorTargetHandlers(
     targets?: readonly EditorTarget[];
   } = {},
 ): EditorTargetHandlers {
-  const runtime = options.runtime ?? createEditorTargetRuntime();
+  // The runtime caches Windows PATH listings, so sharing one across requests would hide newly installed editors.
+  const getRuntime = () => options.runtime ?? createEditorTargetRuntime();
 
   return {
     async listTargets(payload: unknown) {
       const { workspacePath } = EditorTargetListInputSchema.parse(payload ?? {});
-      return listAvailableEditorTargets(runtime, options.targets, { workspacePath });
+      return listAvailableEditorTargets(getRuntime(), options.targets, { workspacePath });
     },
     async openTarget(payload: unknown) {
       const input = EditorTargetLaunchInputSchema.parse(payload);
-      await openEditorTarget(input, runtime, options.targets);
+      await openEditorTarget(input, getRuntime(), options.targets);
     },
     async openDefaultApp(payload: unknown) {
       const { path } = DefaultAppInputSchema.parse(payload);
-      await openInDefaultApp(path, runtime);
+      await openInDefaultApp(path, getRuntime());
     },
   };
 }
