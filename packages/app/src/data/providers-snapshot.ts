@@ -154,18 +154,33 @@ export function providersSnapshotQuery(input: {
  * cancelled fetch the data from before.
  */
 export async function replaceProvidersSnapshotFetch(input: {
+  client: SnapshotClient;
   queryClient: QueryClient;
-  queryKey: ReturnType<typeof providersSnapshotQueryKey>;
-  queryFn: (context: { signal: AbortSignal }) => Promise<Snapshot>;
-  retry?: boolean;
+  serverId: string;
+  cwd: string | null;
+  cache?: ProviderSnapshotCache;
+  /** A snapshot the host pushed, applied instead of asking for one. */
+  announcement?: Snapshot;
 }): Promise<Snapshot> {
-  const { queryClient, ...query } = input;
-  const filters = { queryKey: query.queryKey, exact: true };
+  const cwd = normalizeProvidersSnapshotCwd(input.cwd);
+  const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
+  let announcement = input.announcement;
+  function queryFn({ signal }: { signal: AbortSignal }) {
+    const snapshot = announcement;
+    announcement = undefined;
+    return fetchProvidersSnapshot({ ...input, cwd, snapshot, signal });
+  }
   // Nothing may be awaited before the next fetch starts, or the cancelled one has none to follow.
-  void queryClient.cancelQueries(filters, { silent: true, revert: false });
+  void input.queryClient.cancelQueries({ queryKey, exact: true }, { silent: true, revert: false });
   for (;;) {
     try {
-      return await queryClient.fetchQuery({ ...query, staleTime: 0, structuralSharing: false });
+      return await input.queryClient.fetchQuery({
+        queryKey,
+        queryFn,
+        staleTime: 0,
+        retry: false,
+        structuralSharing: false,
+      });
     } catch (error) {
       // TanStack Query follows one replacement. After a second, join the fetch now running.
       if (!(error instanceof CancelledError && error.silent)) throw error;
@@ -185,12 +200,7 @@ export async function refreshAndApplyProvidersSnapshot(input: {
   const result = await input.client.refreshProvidersSnapshot(
     providersSnapshotRequestOptions(input),
   );
-  const queryKey = providersSnapshotQueryKey(input.serverId, input.cwd);
-  await replaceProvidersSnapshotFetch({
-    queryClient: input.queryClient,
-    queryKey,
-    queryFn: ({ signal }) => fetchProvidersSnapshot({ ...input, signal }),
-  });
+  await replaceProvidersSnapshotFetch(input);
   void input.queryClient.invalidateQueries({
     queryKey: agentCommandsQueryRoot(input.serverId),
     exact: false,

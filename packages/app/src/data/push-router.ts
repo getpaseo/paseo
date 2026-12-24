@@ -19,7 +19,6 @@ import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
   normalizeProvidersSnapshotCwd,
-  fetchProvidersSnapshot,
   providersSnapshotQueryKey,
   providersSnapshotQueryRoot,
   replaceProvidersSnapshotFetch,
@@ -203,22 +202,7 @@ export async function applyProvidersSnapshotUpdate(input: {
     return;
   }
   const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
-  let announcement: typeof snapshot | undefined = snapshot;
-  const current = await replaceProvidersSnapshotFetch({
-    queryClient: input.queryClient,
-    queryKey,
-    retry: false,
-    queryFn: ({ signal }) => {
-      const incoming = announcement;
-      announcement = undefined;
-      return fetchProvidersSnapshot({
-        ...input,
-        cwd,
-        snapshot: incoming,
-        signal,
-      });
-    },
-  });
+  const current = await replaceProvidersSnapshotFetch({ ...input, cwd, announcement: snapshot });
   void invalidateCommandsForProviderChange({
     queryClient: input.queryClient,
     serverId: input.serverId,

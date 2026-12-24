@@ -4,6 +4,7 @@ import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { applyProvidersSnapshotUpdate } from "./push-router";
+import { replicaQueryOptions } from "@/data/query";
 import { createProviderSnapshotCache } from "./provider-snapshot-cache";
 import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { describe, expect, it } from "vitest";
@@ -11,6 +12,7 @@ import {
   fetchProvidersSnapshot,
   isProvidersSnapshotHomeScope,
   normalizeProvidersSnapshotCwd,
+  providersSnapshotQuery,
   providersSnapshotQueryKey,
   providersSnapshotQueryRoot,
   providersSnapshotRequestOptions,
@@ -320,6 +322,9 @@ describe("asking a provider again", () => {
     const cache = createProviderSnapshotCache(createStorage());
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const held: Array<() => void> = [];
+    let onHeld = () => {};
+    /** Settles when the host is next holding a download. Ask before doing what causes it. */
+    const nextDownload = () => new Promise<void>((resolve) => (onHeld = resolve));
     let status: Status = "loading";
     function reply(): GetProvidersSnapshotResponseMessage["payload"] {
       return {
@@ -334,7 +339,10 @@ describe("asking a provider again", () => {
     const client = {
       getProvidersSnapshot() {
         const current = reply();
-        return new Promise<typeof current>((resolve) => held.push(() => resolve(current)));
+        return new Promise<typeof current>((resolve) => {
+          held.push(() => resolve(current));
+          onHeld();
+        });
       },
       async refreshProvidersSnapshot() {
         return { requestId: "refresh", acknowledged: true };
@@ -343,25 +351,24 @@ describe("asking a provider again", () => {
     const cachedStatus = () =>
       queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(queryKey)
         ?.compactSnapshot?.entries[0]?.status;
-    const requests = (count: number) => expect.poll(() => held.length).toBe(count);
+    const releaseAll = () => held.forEach((release) => release());
 
-    const observer = new QueryObserver(queryClient, {
-      queryKey,
-      queryFn: ({ signal }) =>
-        fetchProvidersSnapshot({ client, serverId, cwd, queryClient, cache, signal }),
-      staleTime: Infinity,
-      structuralSharing: false,
-    });
-    let unsubscribe = observer.subscribe(() => {});
-    await requests(1);
-    held[0]!();
+    const observer = new QueryObserver(
+      queryClient,
+      replicaQueryOptions(
+        providersSnapshotQuery({ serverId, cwd, client: () => client, queryClient, cache }),
+      ),
+    );
+    const loading = nextDownload();
+    const unsubscribe = observer.subscribe(() => {});
+    await loading;
+    releaseAll();
     await expect.poll(cachedStatus).toBe("loading");
     if (!options.observed) unsubscribe();
 
     return {
-      requests,
-      release: (request: number) => held[request]!(),
-      releaseAll: () => held.forEach((release) => release()),
+      nextDownload,
+      releaseAll,
       /** Resolves to the status in the cache at the moment the refresh ends. */
       refresh: () =>
         refreshAndApplyProvidersSnapshot({
@@ -402,10 +409,12 @@ describe("asking a provider again", () => {
   it("ends with the new status when the announcement lands before the answer", async () => {
     const host = await createRefreshScenario();
     try {
+      let download = host.nextDownload();
       const announced = host.announce("error");
-      await host.requests(2);
+      await download;
+      download = host.nextDownload();
       const ended = host.refresh();
-      await host.requests(3);
+      await download;
       host.releaseAll();
 
       await expect(ended).resolves.toBe("error");
@@ -419,10 +428,12 @@ describe("asking a provider again", () => {
     const host = await createRefreshScenario();
     try {
       host.finishCheck("error");
+      let download = host.nextDownload();
       const ended = host.refresh();
-      await host.requests(2);
+      await download;
+      download = host.nextDownload();
       const announced = host.announce("error");
-      await host.requests(3);
+      await download;
       host.releaseAll();
 
       await expect(ended).resolves.toBe("error");
@@ -436,12 +447,15 @@ describe("asking a provider again", () => {
     const host = await createRefreshScenario();
     try {
       host.finishCheck("error");
+      let download = host.nextDownload();
       const ended = host.refresh();
-      await host.requests(2);
+      await download;
+      download = host.nextDownload();
       const first = host.announce("unavailable");
-      await host.requests(3);
+      await download;
+      download = host.nextDownload();
       const second = host.announce("ready");
-      await host.requests(4);
+      await download;
       host.releaseAll();
 
       await expect(ended).resolves.toBe("ready");
@@ -455,8 +469,9 @@ describe("asking a provider again", () => {
     const host = await createRefreshScenario({ observed: false });
     try {
       host.finishCheck("error");
+      const download = host.nextDownload();
       const ended = host.refresh();
-      await host.requests(2);
+      await download;
       await host.announce("error", "body");
       host.releaseAll();
 
