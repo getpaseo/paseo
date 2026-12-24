@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 
-import { renameWithWindowsRetry, writeJsonFileAtomic } from "./atomic-file.js";
+import { writeJsonFileAtomic } from "./atomic-file.js";
 import { exists, findBackups, moveToBackup } from "./file-backup.js";
 
 // Keep the marker out of both legacy array files and the *.json metadata copied to dev homes.
@@ -157,14 +157,16 @@ export async function retireLegacyWorkspaceRegistry(
   state: "pending" | "retired",
 ): Promise<void> {
   const marker = markerPath(files.filePath);
-  if (await exists(marker)) return;
 
   // Early Nightlies marked the import retired with the marker in the legacy array file.
-  if (await readWorkspaceRegistryTombstone(files.filePath)) {
-    await renameWithWindowsRetry(files.filePath, marker);
+  const tombstone = await readWorkspaceRegistryTombstone(files.filePath);
+  if (tombstone) {
+    // The old message says to copy a backup over "this file", which is now the marker.
+    await writeJsonFileAtomic(marker, { ...tombstone, message: undefined });
+    await fs.unlink(files.filePath);
     return;
   }
-  if (state === "retired") return;
+  if (state === "retired" || (await exists(marker))) return;
 
   await moveToBackup(files.filePath);
   await moveToBackup(files.legacyFilePath);

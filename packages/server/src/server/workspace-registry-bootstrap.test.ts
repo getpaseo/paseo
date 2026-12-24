@@ -785,6 +785,7 @@ describe("bootstrapWorkspaceRegistries", () => {
       lastStatus: "idle",
     });
     const { filePath, legacyFilePath } = workspaceRegistryFiles(paseoHome);
+    rmSync(`${filePath}.sqlite-migrated`);
     expect([filePath, legacyFilePath].filter((file) => existsSync(file))).toEqual([]);
     const restarted = createTestWorkspaceRegistry({
       paseoHome,

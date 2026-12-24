@@ -1636,7 +1636,7 @@ describe("workspace registry import from JSON", () => {
       database: "paseo.db",
       backupFile: "workspaces.v2.json.migrated",
       migratedAt: "2026-12-22T16:31:50.503Z",
-      message: "Workspaces are stored in paseo.db.",
+      message: "An older version starts only after the backup is copied over this file.",
     },
   ])("moves a Nightly tombstone after retirement: %j", async (marker) => {
     await open().upsert(active);
@@ -1645,7 +1645,7 @@ describe("workspace registry import from JSON", () => {
 
     expect(await open().listAll()).toEqual([active]);
     expect(existsSync(v2Path)).toBe(false);
-    expect(JSON.parse(read(markerPath))).toMatchObject(marker);
+    expect(JSON.parse(read(markerPath))).toEqual({ ...marker, message: undefined });
   });
 
   test.each([
