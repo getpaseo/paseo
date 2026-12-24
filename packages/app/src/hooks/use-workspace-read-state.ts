@@ -15,16 +15,19 @@ export interface WorkspaceReadStateController {
 export function resolveWorkspaceReadStateFlags({
   statusBucket,
   supportsMarkUnread,
+  hasReadAgent,
 }: {
   statusBucket: SidebarStateBucket;
   supportsMarkUnread: boolean;
+  hasReadAgent?: boolean;
 }): {
   hasClearableAttention: boolean;
   canMarkUnread: boolean;
 } {
   return {
     hasClearableAttention: statusBucket === "attention" || statusBucket === "failed",
-    canMarkUnread: supportsMarkUnread && statusBucket === "done",
+    // COMPAT(hasReadAgent): added after v0.22.2, remove after 2027-06-21 once all supported daemons report unread eligibility.
+    canMarkUnread: supportsMarkUnread && statusBucket === "done" && hasReadAgent !== false,
   };
 }
 
@@ -32,15 +35,18 @@ export function useWorkspaceReadState({
   serverId,
   workspaceId,
   statusBucket,
+  hasReadAgent,
 }: {
   serverId: string;
   workspaceId: string;
   statusBucket: SidebarStateBucket;
+  hasReadAgent?: boolean;
 }): WorkspaceReadStateController {
   const supportsMarkUnread = useHostFeature(serverId, "workspaceMarkUnread");
   const { hasClearableAttention, canMarkUnread } = resolveWorkspaceReadStateFlags({
     statusBucket,
     supportsMarkUnread,
+    hasReadAgent,
   });
 
   const clearAttention = useCallback(async () => {

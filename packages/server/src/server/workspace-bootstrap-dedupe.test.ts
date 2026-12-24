@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  bootstrapUpdateSnapshot,
   shouldEmitPendingBootstrapUpdate,
   type BootstrapUpdateSnapshot,
 } from "./workspace-bootstrap-dedupe.js";
@@ -11,6 +12,16 @@ const SNAPSHOT_DONE_10_30: BootstrapUpdateSnapshot = {
 };
 
 describe("shouldEmitPendingBootstrapUpdate", () => {
+  test("emits when the last read agent disappears without a status change", () => {
+    const workspace = { status: "done", statusEnteredAt: null, activityAt: null } as const;
+    expect(
+      shouldEmitPendingBootstrapUpdate({
+        snapshot: bootstrapUpdateSnapshot({ ...workspace, hasReadAgent: true }),
+        update: bootstrapUpdateSnapshot({ ...workspace, hasReadAgent: false }),
+      }),
+    ).toBe(true);
+  });
+
   test("emits when only the heartbeat count changed (a heartbeat paused during the fetch)", () => {
     expect(
       shouldEmitPendingBootstrapUpdate({

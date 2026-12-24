@@ -462,6 +462,16 @@ describe("WorkspaceDirectory", () => {
     await expect(workspace.heartbeatCount()).resolves.toBe(0);
   });
 
+  test("only a read foreground root makes an otherwise done workspace eligible for mark unread", async () => {
+    const workspace = new WorkspaceStatus();
+    expect((await workspace.workspaceDescriptor()).hasReadAgent).toBe(false);
+    workspace.hasRootAgent({ id: "parent-agent", status: "idle", background: true });
+    workspace.hasDelegatedAgent({ id: "child", status: "idle" });
+    expect((await workspace.workspaceDescriptor()).hasReadAgent).toBe(false);
+    workspace.hasRootAgent({ id: "lead", status: "idle" });
+    expect((await workspace.workspaceDescriptor()).hasReadAgent).toBe(true);
+  });
+
   test("a workspace with nothing to wait on has waitingOn 0", async () => {
     const workspace = new WorkspaceStatus();
     workspace.hasRootAgent({ id: "lead", status: "idle", waitingOn: 0 });

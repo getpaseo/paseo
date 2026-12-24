@@ -356,13 +356,14 @@ import type { ForgeService } from "../services/forge-service.js";
 import {
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
-  resolveWorkspaceRootAgent,
+  createWorkspaceUnreadCheck,
   summarizeFetchWorkspacesEntries,
   workspaceIdsOnCheckout,
   WorkspaceDirectory,
   type WorkspaceUpdatesFilter,
 } from "./workspace-directory.js";
 import {
+  bootstrapUpdateSnapshot,
   shouldEmitPendingBootstrapUpdate,
   type BootstrapUpdateSnapshot,
 } from "./workspace-bootstrap-dedupe.js";
@@ -8401,26 +8402,9 @@ export class Session {
     for (const payload of pending) {
       if (payload.kind === "upsert") {
         const snapshot = options?.snapshotByWorkspaceId?.get(payload.workspace.id);
-        const updateActivityAtMs = payload.workspace.activityAt
-          ? Date.parse(payload.workspace.activityAt)
-          : null;
         const shouldEmit = shouldEmitPendingBootstrapUpdate({
-          snapshot: snapshot
-            ? {
-                status: snapshot.status,
-                statusEnteredAt: snapshot.statusEnteredAt,
-                activityAtMs: snapshot.activityAtMs,
-                waitingOn: snapshot.waitingOn,
-                heartbeatCount: snapshot.heartbeatCount,
-              }
-            : null,
-          update: {
-            status: payload.workspace.status,
-            statusEnteredAt: payload.workspace.statusEnteredAt ?? null,
-            activityAtMs: Number.isNaN(updateActivityAtMs) ? null : updateActivityAtMs,
-            waitingOn: payload.workspace.waitingOn,
-            heartbeatCount: payload.workspace.heartbeatCount,
-          },
+          snapshot: snapshot ?? null,
+          update: bootstrapUpdateSnapshot(payload.workspace),
         });
         if (!shouldEmit) {
           continue;
@@ -9534,14 +9518,7 @@ export class Session {
   } {
     const snapshotByWorkspaceId = new Map<string, BootstrapUpdateSnapshot>();
     for (const entry of entries) {
-      const parsedActivity = entry.activityAt ? Date.parse(entry.activityAt) : null;
-      snapshotByWorkspaceId.set(entry.id, {
-        status: entry.status,
-        statusEnteredAt: entry.statusEnteredAt ?? null,
-        activityAtMs: Number.isNaN(parsedActivity) ? null : parsedActivity,
-        waitingOn: entry.waitingOn,
-        heartbeatCount: entry.heartbeatCount,
-      });
+      snapshotByWorkspaceId.set(entry.id, bootstrapUpdateSnapshot(entry));
     }
     return { snapshotByWorkspaceId };
   }
@@ -10850,17 +10827,9 @@ export class Session {
           includeAncestors: true,
         })
       ).filter((agent) => this.isProviderVisibleToClient(agent.provider));
-      const agentsById = new Map(agents.map((agent) => [agent.id, agent] as const));
+      const isUnreadCandidate = createWorkspaceUnreadCheck(agents);
       const candidates = agents
-        .filter((agent) => !agent.archivedAt && !agent.background)
-        .filter((agent) => agent.workspaceId === workspace.workspaceId)
-        .filter((agent) => resolveWorkspaceRootAgent(agent, agentsById)?.id === agent.id)
-        .filter(
-          (agent) =>
-            agent.status === "idle" || agent.status === "closed" || agent.status === "error",
-        )
-        .filter((agent) => agent.requiresAttention !== true)
-        .filter((agent) => (agent.pendingPermissions?.length ?? 0) === 0)
+        .filter((agent) => agent.workspaceId === workspace.workspaceId && isUnreadCandidate(agent))
         .sort(
           (left, right) =>
             right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id),
