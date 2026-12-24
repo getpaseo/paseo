@@ -2081,11 +2081,33 @@ export const es: TranslationResources = {
         },
       },
     },
-    title: "Bienvenido aPaseo",
+    title: "Bienvenido a Paseo",
     subtitle: "Conecte su computadora para comenzar",
     actions: {
       settings: "Ajustes",
     },
+    install: {
+      npm: {
+        install: "Instala Paseo en tu ordenador",
+        start: "Inícialo",
+        getPairingLink: "Activa el relay para obtener un enlace de emparejamiento",
+        getQrCode: "Activa el relay para obtener un código QR",
+      },
+      docker: {
+        run: "Elige tu propia contraseña y ejecuta",
+        connect: "Usa «{{label}}» con esa contraseña",
+        guide: "Guía",
+      },
+      desktop: {
+        label: "Escritorio",
+        install: "Instala la app en tu ordenador",
+        download: "Descargar",
+        openSettings: "Abre Ajustes",
+        selectHost: "Selecciona tu host",
+        pairDevice: "Elige «{{label}}»",
+      },
+    },
+    alreadyRunning: "¿Ya tienes Paseo en marcha?",
   },
   modelSelector: {
     title: "Seleccionar proveedor",
@@ -2235,6 +2257,9 @@ export const es: TranslationResources = {
       expiresDays: "Un solo uso · Caduca en {{count}} d",
       expired: "Invitación caducada",
       createNew: "Crear invitación nueva",
+      joined: "{{name}} se ha unido",
+      devicePaired: "Dispositivo vinculado",
+      noLongerActive: "La invitación ya no está activa",
       createFailed: "No se pudo crear la invitación",
       noLink: "La dirección del host cambió mientras se creaba la invitación. Inténtalo de nuevo.",
     },
@@ -2251,8 +2276,7 @@ export const es: TranslationResources = {
       sharedTitle: "Acceso compartido",
       enableLabel: "Activar el control de acceso",
       enableHint: "Solo las cuentas invitadas pueden conectarse",
-      enableHintPassword: "Las cuentas invitadas y quien tenga la contraseña pueden conectarse",
-      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      enableLockedHint: "Siempre activado mientras este host tenga una contraseña",
       relayUpgradeLabel: "Los enlaces de relay antiguos aún se conectan sin invitación.",
       relayUpgradeAction: "Exigir invitaciones por relay",
       relayLatchWarning:
@@ -2276,9 +2300,6 @@ export const es: TranslationResources = {
       disableMessage: "Cualquiera en tu red podrá conectarse sin invitación.",
       disableRelayNote: "Las conexiones por relay seguirán necesitando una invitación.",
       disableConfirm: "Desactivar",
-      disableRemovePasswordMessage:
-        "Cualquiera en tu red podrá conectarse sin invitación y se quitará la contraseña del host.",
-      disabling: "Desactivando...",
       otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
@@ -2530,6 +2551,7 @@ export const es: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Huella de la clave",
       relayLabel: "Relay",
+      addressLabel: "Dirección",
       connect: "Conectar",
       savedHostLabel: "Host guardado",
       replaceLogin: {
@@ -2551,6 +2573,9 @@ export const es: TranslationResources = {
     },
     connectionMethods: {
       title: "Agregar conexión",
+      manual: {
+        title: "Conectar manualmente",
+      },
       direct: {
         title: "Conexión directa",
         description: "Red local o VPN.",
@@ -2664,7 +2689,6 @@ export const es: TranslationResources = {
       cameraPermissionBody:
         "Permita el acceso a la cámara para escanear el códigoQRde emparejamiento de su demonio.",
       grantPermission: "Conceder permiso",
-      pairing: "Emparejamiento...",
       unableToPair: "No se puede emparejar el host",
       errorTitle: "Error",
     },
@@ -4010,6 +4034,12 @@ export const es: TranslationResources = {
           errorMessage: "No se puede eliminar el host",
           localErrorMessage: "Unable to remove localhost connection",
         },
+        leave: {
+          title: "Salir del host",
+          hint: "Revoca el acceso de este dispositivo y elimina las conexiones guardadas del host",
+          confirmMessage:
+            "¿Salir de {{name}}? Esto revocará el acceso de este dispositivo y eliminará sus conexiones guardadas.",
+        },
       },
     },
     providers: {
@@ -4048,7 +4078,16 @@ export const es: TranslationResources = {
         name: "Nombre",
         description: "Descripción",
         optional: "Opcional",
-        namePlaceholder: "p. ej. Trabajo",
+        namePlaceholder: "p. ej. {{baseLabel}} (Trabajo)",
+        defaultMode: "Predeterminada",
+        managedMode: "Gestionada",
+        customMode: "Personalizada",
+        managedHint: "Paseo gestiona esta carpeta y la elimina al quitar el proveedor.",
+        folderPath: "Ruta de la carpeta",
+        copyField: "Copiar {{label}}",
+        customHint: "Se conservan las carpetas fuera de la carpeta gestionada por Paseo.",
+        removeDirectory:
+          "Elimina el proveedor, sus claves guardadas y las carpetas que Paseo gestiona para él. Las demás se conservan.",
         signInTitle: "Iniciar sesión desde un terminal",
         command: "comando",
         copySignInCommand: "Copiar el comando de inicio de sesión",
@@ -4056,20 +4095,13 @@ export const es: TranslationResources = {
         duplicateHint: "Otra copia con sus propios ajustes e inicio de sesión",
         duplicateProvider: "Duplicar un proveedor",
         base: "Proveedor",
-        separateFolder: "Carpeta separada",
-        separateFolderHint: "Inicio de sesión y sesiones propias, si el proveedor lo admite",
         create: "Crear",
         advanced: "Avanzado",
         advancedHint: "Se lee de config.json",
-        on: "Activado",
-        off: "Desactivado",
         launchCommand: "Comando de inicio",
         defaultValue: "Predeterminado",
         environment: "Variables de entorno",
         none: "Ninguna",
-        removeHint: "Lo elimina junto con su carpeta y sus claves guardadas",
-        removeMessage:
-          "Se eliminarán el proveedor, su carpeta separada y sus claves guardadas. No se puede deshacer.",
         copyLabel: "Crear una copia",
         secretRequiredTitle: "Falta {{field}}",
         secretRequiredDescription:

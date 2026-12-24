@@ -5,6 +5,10 @@ import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 
 /** The person running a host, acting on it from that machine while the browser is someone else. */
 export interface HostOwner {
+  /** Renames the owner's own account. */
+  setOwnName(name: string): Promise<void>;
+  /** Sends a prompt as the owner and waits for the agent to finish its turn. */
+  prompt(agentId: string, text: string): Promise<void>;
   /** A direct link that adds a device to a new account with this name. */
   inviteMember(name: string): Promise<string>;
   revokeMember(name: string): Promise<void>;
@@ -37,6 +41,13 @@ export async function connectHostOwner(daemon: IsolatedHostDaemon): Promise<Host
   }
 
   return {
+    async setOwnName(name) {
+      await client.updateAccessAccount({ accountId: "owner", label: name });
+    },
+    async prompt(agentId, text) {
+      await client.sendAgentMessage(agentId, text);
+      await client.waitForFinish(agentId, 30_000);
+    },
     async inviteMember(name) {
       const { token } = await client.createAccessInvitation({
         targetKind: "new_account",

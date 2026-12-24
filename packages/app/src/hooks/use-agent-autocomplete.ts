@@ -5,8 +5,11 @@ import { useTranslation } from "react-i18next";
 import type { AutocompleteOption, AutocompleteStatus } from "@/components/ui/autocomplete";
 import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import {
+  availableCommandsOf,
   useAutocompleteCommands,
+  useCatalogPromptLanguage,
   type AgentSlashCommand,
+  type AvailableCommand,
   type DraftCommandConfig,
   type DraftCommandTarget,
 } from "@/agent-commands";
@@ -21,25 +24,14 @@ import { resolveProviderLabel } from "@/utils/provider-definitions";
 import type { ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { buildComposerTargetKey } from "@/composer/target-key";
+import { filterAndRankCommandAutocompleteEntries } from "@/utils/agent-command-autocomplete";
 import {
-  availableCommandsOf,
-  promptCommandsOf,
-  type AvailableCommand,
-} from "@/composer/available-commands";
-import {
-  filterAndRankCommandAutocompleteEntries,
-  findActiveSlashCommand,
-  type SlashCommandRange,
-} from "@/utils/agent-command-autocomplete";
-import { findActiveFileMention, type FileMentionRange } from "@/utils/file-mention-autocomplete";
-import {
-  createPromptTokenizer,
-  formatFileMention,
-  insertPickedToken,
-  NO_PROMPT_COMMANDS,
-  type PromptCommands,
-} from "@/composer/prompt-tokens";
-import type { PromptSelection, PromptTokenizer } from "@/rich-text";
+  insertPromptCompletion,
+  promptCompletion,
+  type PromptCompletion,
+  type PromptSelection,
+  type PromptLanguage,
+} from "@/rich-text";
 
 interface UseAgentAutocompleteInput {
   userInput: string;
@@ -72,11 +64,7 @@ type AgentAutocompleteOption =
       command: PluginClientSlashCommand;
     })
   | (AutocompleteOption & { type: "provider_command" })
-  | (AutocompleteOption & {
-      type: "workspace_entry";
-      entryPath: string;
-      mention: FileMentionRange;
-    });
+  | (AutocompleteOption & { type: "workspace_entry"; entryPath: string });
 
 interface AgentAutocompleteResult {
   isVisible: boolean;
@@ -90,36 +78,24 @@ interface AgentAutocompleteResult {
 
 interface AgentAutocompleteSnapshot {
   text: string;
-  slashCommand: SlashCommandRange | null;
-  fileMention: FileMentionRange | null;
+  completion: PromptCompletion | null;
 }
 
 function resolveAgentAutocompleteSnapshot(input: {
   input?: AgentAutocompleteInputSnapshot;
   userInput: string;
-  cursorIndex: number;
-  activeSlashCommand: SlashCommandRange | null;
-  activeFileMention: FileMentionRange | null;
+  completion: PromptCompletion | null;
 }): AgentAutocompleteSnapshot {
   if (!input.input) {
-    return {
-      text: input.userInput,
-      slashCommand: input.activeSlashCommand,
-      fileMention: input.activeFileMention,
-    };
+    return { text: input.userInput, completion: input.completion };
   }
 
   const text = input.input.text;
-  const cursorIndex = input.input.selection.start;
-  return {
-    text,
-    slashCommand: findActiveSlashCommand({ text, cursorIndex }),
-    fileMention: findActiveFileMention({ text, cursorIndex }),
-  };
+  return { text, completion: promptCompletion(text, input.input.selection.start) };
 }
 
-function isSameSlashCommand(a: SlashCommandRange | null, b: SlashCommandRange | null): boolean {
-  return a?.start === b?.start && a?.query === b?.query;
+function isSameCompletion(a: PromptCompletion | null, b: PromptCompletion | null): boolean {
+  return a?.kind === b?.kind && a?.start === b?.start && a?.query === b?.query;
 }
 
 interface DirectorySuggestionEntry {
@@ -230,20 +206,20 @@ function mapCommandToOption(
 type AutocompleteMode = "command" | "file" | null;
 
 interface BuildAutocompleteOptionsInput {
-  mode: AutocompleteMode;
   commands: AgentSlashCommand[];
   pluginCommands: readonly PluginClientSlashCommand[];
   pluginNames: ReadonlyMap<string, string>;
   isDraftContext: boolean;
-  commandFilterQuery: string;
-  activeSlashCommand: SlashCommandRange | null;
-  activeFileMention: FileMentionRange | null;
+  completion: PromptCompletion | null;
   fileSuggestions: DirectorySuggestionEntry[];
   t: TFunction;
 }
 
 function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAutocompleteOption[] {
-  if (input.mode === "command") {
+  const { completion } = input;
+  if (!completion) return [];
+
+  if (completion.kind === "slash") {
     const available = availableCommandsOf({
       commands: input.commands,
       pluginCommands: input.pluginCommands,
@@ -255,46 +231,28 @@ function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAu
       },
     });
     const availableCommands: AvailableCommand[] =
-      input.activeSlashCommand?.position === "inline" ? available.inline : available.atStart;
-    const matches = filterAndRankCommandAutocompleteEntries(
-      availableCommands,
-      input.commandFilterQuery,
-    );
+      completion.position === "inline" ? available.inline : available.atStart;
+    const matches = filterAndRankCommandAutocompleteEntries(availableCommands, completion.query);
     const context = {
-      query: input.commandFilterQuery,
+      query: completion.query,
       pluginNames: input.pluginNames,
       t: input.t,
     };
     return orderAutocompleteOptions(matches).map((entry) => mapCommandToOption(entry, context));
   }
 
-  const activeFileMention = input.activeFileMention;
-  if (input.mode === "file" && activeFileMention) {
-    const orderedEntries = orderAutocompleteOptions(input.fileSuggestions);
-    return orderedEntries.map((entry) => ({
-      type: "workspace_entry" as const,
-      id: `${entry.kind}:${entry.path}`,
-      label: entry.path,
-      icon: entry.kind,
-      entryPath: entry.path,
-      mention: activeFileMention,
-    }));
-  }
-
-  return [];
+  return orderAutocompleteOptions(input.fileSuggestions).map((entry) => ({
+    type: "workspace_entry" as const,
+    id: `${entry.kind}:${entry.path}`,
+    label: entry.path,
+    icon: entry.kind,
+    entryPath: entry.path,
+  }));
 }
 
-function resolveAutocompleteMode(args: {
-  showFileAutocomplete: boolean;
-  showCommandAutocomplete: boolean;
-}): AutocompleteMode {
-  if (args.showFileAutocomplete) {
-    return "file";
-  }
-  if (args.showCommandAutocomplete) {
-    return "command";
-  }
-  return null;
+function resolveAutocompleteMode(completion: PromptCompletion | null): AutocompleteMode {
+  if (!completion) return null;
+  return completion.kind === "file" ? "file" : "command";
 }
 
 function resolveAutocompleteIsVisible(args: {
@@ -527,27 +485,12 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     pluginClientSlashCommands = [],
   } = input;
 
-  const activeSlashCommand = useMemo(
-    () =>
-      findActiveSlashCommand({
-        text: userInput,
-        cursorIndex,
-      }),
+  const completion = useMemo(
+    () => promptCompletion(userInput, cursorIndex),
     [cursorIndex, userInput],
   );
-  const showCommandAutocomplete = activeSlashCommand !== null;
-  const commandFilterQuery = activeSlashCommand?.query ?? "";
-
-  const activeFileMention = useMemo(
-    () =>
-      findActiveFileMention({
-        text: userInput,
-        cursorIndex,
-      }),
-    [cursorIndex, userInput],
-  );
-  const showFileAutocomplete = activeFileMention !== null;
-  const fileFilterQuery = activeFileMention?.query ?? "";
+  const mode = resolveAutocompleteMode(completion);
+  const fileFilterQuery = mode === "file" ? (completion?.query ?? "") : "";
   // A composer can move to another agent while mounted: the delayed query and the highlighted
   // choice belong to the agent they were made for.
   const targetKey = buildComposerTargetKey(serverId, agentId);
@@ -561,7 +504,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     return () => clearTimeout(timer);
   }, [fileFilterQuery, setDebouncedFileFilterQuery]);
 
-  const mode = resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
   const { isDraftContext, queryDraftConfig, canListCommands, canLoadCommands, commandsQuery } =
     useCommandCatalog({ serverId, agentId, draft, load: mode === "command" });
 
@@ -656,15 +598,12 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     if (!isVisible) return { options: [], status: null };
     const buildOptions = () =>
       buildAutocompleteOptions({
-        activeFileMention,
-        commandFilterQuery,
+        completion,
         commands: commandsQuery.commands,
         pluginCommands: pluginClientSlashCommands,
         pluginNames,
-        activeSlashCommand,
         fileSuggestions: fileSuggestionsQuery.data ?? [],
         isDraftContext,
-        mode,
         t,
       });
     if (mode === "file") {
@@ -686,9 +625,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       t,
     });
   }, [
-    activeFileMention,
-    activeSlashCommand,
-    commandFilterQuery,
+    completion,
     commandsEmptyText,
     commandsQuery.commands,
     commandsQuery.error,
@@ -713,15 +650,14 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       const current = resolveAgentAutocompleteSnapshot({
         input: snapshot,
         userInput,
-        cursorIndex,
-        activeSlashCommand,
-        activeFileMention,
+        completion,
       });
+      const slash = current.completion?.kind === "slash" ? current.completion : null;
       const selectedIsCommand =
         selected.type === "client_command" ||
         selected.type === "plugin_command" ||
         selected.type === "provider_command";
-      if (snapshot && selectedIsCommand && !current.slashCommand) return;
+      if (snapshot && selectedIsCommand && !slash) return;
       if (
         selected.type === "client_command" &&
         selected.command.execution === "immediate" &&
@@ -733,29 +669,22 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       }
 
       if (selectedIsCommand) {
-        const command = `/${selected.id}`;
-        if (!current.slashCommand) {
-          setUserInput(`${command} `);
-          onAutocompleteApplied?.();
-          return;
-        }
-
-        const next = insertPickedToken({
+        if (!slash) return;
+        const next = insertPromptCompletion({
           text: current.text,
-          range: current.slashCommand,
-          token: command,
+          range: slash,
+          choice: { kind: "slash", name: selected.id },
         });
         setUserInput(next.text, next.selection);
         onAutocompleteApplied?.();
         return;
       }
 
-      if (!current.fileMention) return;
-      const mention = formatFileMention(selected.entryPath);
-      const next = insertPickedToken({
+      if (current.completion?.kind !== "file") return;
+      const next = insertPromptCompletion({
         text: current.text,
-        range: current.fileMention,
-        token: mention,
+        range: current.completion,
+        choice: { kind: "file", path: selected.entryPath },
       });
       setUserInput(next.text, next.selection);
       onAutocompleteApplied?.();
@@ -766,9 +695,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       onClientSlashCommand,
       setUserInput,
       userInput,
-      cursorIndex,
-      activeFileMention,
-      activeSlashCommand,
+      completion,
     ],
   );
 
@@ -779,29 +706,26 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       if (
         mode === "command" &&
         event &&
-        !isSameSlashCommand(
-          findActiveSlashCommand({
-            text: event.input.text,
-            cursorIndex: event.input.selection.start,
-          }),
-          activeSlashCommand,
+        !isSameCompletion(
+          promptCompletion(event.input.text, event.input.selection.start),
+          completion,
         )
       ) {
         return;
       }
       onSelectOption(option, event?.input);
     },
-    [activeSlashCommand, mode, onSelectOption],
+    [completion, mode, onSelectOption],
   );
 
   const { selectedIndex, onKeyPress } = useAutocomplete({
     isVisible,
     options,
-    query: mode === "command" ? commandFilterQuery : fileFilterQuery,
+    query: completion?.query ?? "",
     scope: targetKey,
     onSelectOption: selectOptionFromKeyPress,
     onEscape:
-      mode === "command" && activeSlashCommand?.position === "start"
+      completion?.kind === "slash" && completion.position === "start"
         ? () => setUserInput("")
         : undefined,
   });
@@ -816,17 +740,9 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   };
 }
 
-// `/` at the start of the text or after whitespace, with a name begun after it.
-const COMMAND_CANDIDATE = /(?:^|\s)\/[^\s/"']/;
-
 const NO_PLUGIN_COMMANDS: readonly PluginClientSlashCommand[] = [];
 
-/** Whether `text` holds something that could be a command or skill once the list is known. */
-export function hasCommandCandidate(text: string): boolean {
-  return COMMAND_CANDIDATE.test(text);
-}
-
-export interface UsePromptTokenizerInput {
+export interface UseComposerPromptLanguageInput {
   serverId: string;
   agentId: string;
   draft?: DraftCommandTarget;
@@ -835,11 +751,11 @@ export interface UsePromptTokenizerInput {
 }
 
 /**
- * The tokenizer that shows the agent's files, commands and skills as pills. It lists the agent's
- * commands only while `listCommands` is set, such as while the prompt holds a `/` that could be a
- * command, and changes identity only when the set of names changes.
+ * The prompt language that shows the agent's files, commands and skills as pills in a composer.
+ * Outside a live chat it lists the commands only while `listCommands` is set, such as while the
+ * prompt holds a `/` that could be a command.
  */
-export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokenizer {
+export function useComposerPromptLanguage(input: UseComposerPromptLanguageInput): PromptLanguage {
   const {
     serverId,
     agentId,
@@ -854,32 +770,13 @@ export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokeni
     load: listCommands,
   });
   const hasCommands = canLoadCommands && canListCommands;
-  const commands = commandsQuery.commands;
-  const promptCommands = useMemo(
-    () =>
-      hasCommands
-        ? promptCommandsOf(
-            availableCommandsOf({
-              commands,
-              pluginCommands: pluginClientSlashCommands,
-              isDraftContext,
-            }),
-          )
-        : NO_PROMPT_COMMANDS,
-    [commands, hasCommands, isDraftContext, pluginClientSlashCommands],
+  return useCatalogPromptLanguage(
+    hasCommands
+      ? {
+          commands: commandsQuery.commands,
+          pluginCommands: pluginClientSlashCommands,
+          isDraftContext,
+        }
+      : null,
   );
-  return useTokenizerFor(promptCommands);
-}
-
-/**
- * One tokenizer per distinct command list. A new list can hold the same names, so it is compared by
- * value: a new tokenizer makes the editor read its pills again.
- */
-function useTokenizerFor(commands: PromptCommands): PromptTokenizer {
-  const key = JSON.stringify(commands);
-  const [built, setBuilt] = useState(() => ({ key, tokenizer: createPromptTokenizer(commands) }));
-  if (built.key === key) return built.tokenizer;
-  const next = { key, tokenizer: createPromptTokenizer(commands) };
-  setBuilt(next);
-  return next.tokenizer;
 }

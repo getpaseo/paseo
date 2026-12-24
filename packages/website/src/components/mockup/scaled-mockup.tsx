@@ -55,7 +55,7 @@ export function ScaledMockup({
       ref={containerRef}
       role={label ? "img" : undefined}
       aria-label={label}
-      className={`relative w-full overflow-hidden ${className}`}
+      className={`relative w-full overflow-hidden font-mock [text-rendering:geometricPrecision] ${className}`}
       style={frameStyle}
     >
       <div className="absolute top-0 left-0 origin-top-left" style={surfaceStyle}>

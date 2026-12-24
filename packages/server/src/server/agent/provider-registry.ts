@@ -1019,10 +1019,9 @@ function resolveInstance(input: {
   storage: ProviderInstanceStorage | undefined;
 }): { instance: ProviderInstanceOverride; instancePort: ProviderInstancePort } | undefined {
   const { id, baseProvider, base, override, storage } = input;
-  const configured = override?.instanceDir === true || override?.instanceSettings !== undefined;
+  const configured = override?.instanceSettings !== undefined;
   if (!storage || (base && !base.createInstancePort && !configured)) return undefined;
   const instance: ProviderInstanceOverride = {
-    ...(override?.instanceDir ? { instanceDir: true } : {}),
     ...(override?.instanceSettings ? { instanceSettings: override.instanceSettings } : {}),
     ...(override?.env ? { env: override.env } : {}),
   };

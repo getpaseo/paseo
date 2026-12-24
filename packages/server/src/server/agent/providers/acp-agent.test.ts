@@ -7328,6 +7328,7 @@ rl.on("line", (line) => {
         providerHandleId: sessionId,
         cwd: dir,
         workspaceId: "wks-acp-import-title",
+        assertWorkspaceActive: async () => {},
       });
       expect((await storage.get(imported.id))?.title).toBe(expectedTitle);
     } finally {

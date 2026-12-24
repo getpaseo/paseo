@@ -1,7 +1,11 @@
 //! Finding text on the screen and in the scrollback. Ghostty keeps the query and
 //! its matches; the painter highlights [`SearchResults::viewport`].
+//!
+//! The work is split so that nobody waits on a long scrollback:
+//! [`Search::results`] reads what is on screen, and [`Search::advance`] takes the
+//! rest a step at a time.
 
-use std::ptr;
+use std::{ptr, slice};
 
 use crate::error::{check, expect, present, Error};
 use crate::ffi;
@@ -55,8 +59,7 @@ impl Drop for SearchHandle {
     }
 }
 
-/// Matching ignores the case of ASCII letters only. Results catch up with output
-/// written since the last call, which reads all new scrollback before returning.
+/// Matching ignores the case of ASCII letters only.
 pub struct Search<'a> {
     pub(crate) terminal: &'a mut Terminal,
 }
@@ -64,11 +67,27 @@ pub struct Search<'a> {
 impl Search<'_> {
     /// Searches for new text. An empty query clears the search.
     pub fn set_query(&mut self, query: &str) -> Result<(), Error> {
-        let needle = ffi::GhosttyString {
-            ptr: query.as_ptr(),
-            len: query.len(),
+        self.set_needle(query.as_bytes())
+    }
+
+    /// Searches for the same text afresh: no match is kept and none is current.
+    /// Call it once a reset or a reflow has changed what was searched, as
+    /// Ghostty's matches outlast both.
+    pub fn restart(&mut self) {
+        let mut needle = ffi::GhosttyString {
+            ptr: ptr::null(),
+            len: 0,
         };
-        self.set(SearchOption::NEEDLE, &needle)
+        if !self.read(SearchData::NEEDLE, &mut needle) {
+            return;
+        }
+        // SAFETY: the library lends the needle until the next call that
+        // changes it, so it is copied first.
+        let needle = unsafe { slice::from_raw_parts(needle.ptr, needle.len) }.to_vec();
+        // Setting the current needle again keeps its matches, so clear it first.
+        for needle in [&[][..], &needle] {
+            self.set_needle(needle).expect("a needle searched before");
+        }
     }
 
     /// Selects the next match up, wrapping around, and scrolls it into view.
@@ -83,9 +102,41 @@ impl Search<'_> {
         present(unsafe { ffi::ghostty_search_select_prev(self.handle()) });
     }
 
+    /// Does one bounded piece of the work left over from [`Search::results`],
+    /// and returns whether there is more. Matches further back are counted as
+    /// the steps reach them.
+    pub fn advance(&mut self) -> bool {
+        let mut status = ffi::GHOSTTY_SEARCH_STATUS_COMPLETE;
+        self.read(SearchData::STATUS, &mut status);
+        match status {
+            ffi::GHOSTTY_SEARCH_STATUS_RUNNING => {
+                // SAFETY: the terminal is exclusively borrowed.
+                expect(unsafe { ffi::ghostty_search_tick(self.handle(), ptr::null_mut()) });
+                true
+            }
+            ffi::GHOSTTY_SEARCH_STATUS_FEED_REQUIRED => {
+                self.feed();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Makes the match that navigation is on the terminal's selection, or
+    /// clears the selection if there is none.
+    pub fn select_text(&mut self) {
+        self.feed();
+        let mut found = ffi::GhosttySelection::default();
+        let found = self
+            .read(SearchData::SELECTED_MATCH, &mut found)
+            .then_some(found);
+        self.terminal.select(found.as_ref());
+    }
+
+    /// Catches up with the screen as it is now and reports what is known. The
+    /// cost does not grow with the scrollback.
     pub fn results(&mut self) -> SearchResults {
-        // SAFETY: the terminal is exclusively borrowed.
-        expect(unsafe { ffi::ghostty_search_run(self.handle()) });
+        self.feed();
         let mut total = 0;
         self.read(SearchData::TOTAL_MATCHES, &mut total);
         let mut index = 0;
@@ -97,6 +148,20 @@ impl Search<'_> {
             selected,
             viewport: self.viewport_spans(),
         }
+    }
+
+    fn set_needle(&mut self, needle: &[u8]) -> Result<(), Error> {
+        let needle = ffi::GhosttyString {
+            ptr: needle.as_ptr(),
+            len: needle.len(),
+        };
+        self.set(SearchOption::NEEDLE, &needle)
+    }
+
+    /// Reads the terminal, a bounded amount of it.
+    fn feed(&mut self) {
+        // SAFETY: the terminal is exclusively borrowed.
+        expect(unsafe { ffi::ghostty_search_feed(self.handle()) });
     }
 
     fn viewport_spans(&self) -> Vec<MatchSpan> {

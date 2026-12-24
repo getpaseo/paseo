@@ -2103,6 +2103,28 @@ export const fr: TranslationResources = {
     actions: {
       settings: "Paramètres",
     },
+    install: {
+      npm: {
+        install: "Installez Paseo sur votre ordinateur",
+        start: "Lancez-le",
+        getPairingLink: "Activez le relais pour obtenir un lien d’association",
+        getQrCode: "Activez le relais pour obtenir un code QR",
+      },
+      docker: {
+        run: "Choisissez votre mot de passe, puis lancez",
+        connect: "Utilisez « {{label}} » avec ce mot de passe",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Bureau",
+        install: "Installez l’application sur votre ordinateur",
+        download: "Télécharger",
+        openSettings: "Ouvrez les Paramètres",
+        selectHost: "Sélectionnez votre hôte",
+        pairDevice: "Choisissez « {{label}} »",
+      },
+    },
+    alreadyRunning: "Paseo tourne déjà ?",
   },
   modelSelector: {
     title: "Sélectionner le fournisseur",
@@ -2251,6 +2273,9 @@ export const fr: TranslationResources = {
       expiresDays: "Usage unique · Expire dans {{count}} j",
       expired: "Invitation expirée",
       createNew: "Créer une nouvelle invitation",
+      joined: "{{name}} a rejoint l’hôte",
+      devicePaired: "Appareil associé",
+      noLongerActive: "L’invitation n’est plus active",
       createFailed: "Impossible de créer l'invitation",
       noLink: "L'adresse de l'hôte a changé pendant la création de l'invitation. Réessayez.",
     },
@@ -2267,9 +2292,7 @@ export const fr: TranslationResources = {
       sharedTitle: "Accès partagé",
       enableLabel: "Activer le contrôle d'accès",
       enableHint: "Seuls les comptes invités peuvent se connecter",
-      enableHintPassword:
-        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter",
-      enableEnvHint: "Contrôlé par PASEO_PASSWORD",
+      enableLockedHint: "Toujours activé tant que cet hôte a un mot de passe",
       relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
       relayUpgradeAction: "Exiger une invitation via le relais",
       relayLatchWarning:
@@ -2293,9 +2316,6 @@ export const fr: TranslationResources = {
       disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
       disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
       disableConfirm: "Désactiver",
-      disableRemovePasswordMessage:
-        "Toute personne sur votre réseau pourra se connecter sans invitation, et le mot de passe de l'hôte sera supprimé.",
-      disabling: "Désactivation...",
       otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
@@ -2550,6 +2570,7 @@ export const fr: TranslationResources = {
       hostLabel: "Hôte",
       fingerprintLabel: "Empreinte de la clé",
       relayLabel: "Relais",
+      addressLabel: "Adresse",
       connect: "Se connecter",
       savedHostLabel: "Hôte enregistré",
       replaceLogin: {
@@ -2571,6 +2592,9 @@ export const fr: TranslationResources = {
     },
     connectionMethods: {
       title: "Ajouter une connexion",
+      manual: {
+        title: "Se connecter manuellement",
+      },
       direct: {
         title: "Connexion directe",
         description: "Réseau local ou VPN.",
@@ -2684,7 +2708,6 @@ export const fr: TranslationResources = {
       cameraPermissionBody:
         "Autorisez l’accès à la caméra pour scanner le code QR d’association affiché par votre daemon.",
       grantPermission: "Accorder l’autorisation",
-      pairing: "Association…",
       unableToPair: "Impossible d’associer l’hôte",
       errorTitle: "Erreur",
     },
@@ -4086,6 +4109,12 @@ export const fr: TranslationResources = {
           errorMessage: "Impossible de supprimer l’hôte",
           localErrorMessage: "Impossible de supprimer la connexion localhost",
         },
+        leave: {
+          title: "Quitter l’hôte",
+          hint: "Révoque l’accès de cet appareil et supprime les connexions enregistrées de l’hôte",
+          confirmMessage:
+            "Quitter {{name}} ? L’accès de cet appareil sera révoqué et les connexions enregistrées seront supprimées.",
+        },
       },
     },
     providers: {
@@ -4124,7 +4153,16 @@ export const fr: TranslationResources = {
         name: "Nom",
         description: "Description",
         optional: "Facultatif",
-        namePlaceholder: "p. ex. Travail",
+        namePlaceholder: "p. ex. {{baseLabel}} (Travail)",
+        defaultMode: "Par défaut",
+        managedMode: "Géré",
+        customMode: "Personnalisé",
+        managedHint: "Paseo gère ce dossier et le supprime avec le fournisseur.",
+        folderPath: "Chemin du dossier",
+        copyField: "Copier {{label}}",
+        customHint: "Les dossiers hors du dossier géré par Paseo sont conservés.",
+        removeDirectory:
+          "Supprime le fournisseur, ses clés enregistrées et tout dossier que Paseo gère pour lui. Les autres dossiers sont conservés.",
         signInTitle: "Se connecter depuis un terminal",
         command: "commande",
         copySignInCommand: "Copier la commande de connexion",
@@ -4132,20 +4170,13 @@ export const fr: TranslationResources = {
         duplicateHint: "Une autre copie avec ses réglages et sa connexion",
         duplicateProvider: "Dupliquer un fournisseur",
         base: "Fournisseur",
-        separateFolder: "Dossier séparé",
-        separateFolderHint: "Sa propre connexion et ses sessions, si le fournisseur le permet",
         create: "Créer",
         advanced: "Avancé",
         advancedHint: "Lu depuis config.json",
-        on: "Activé",
-        off: "Désactivé",
         launchCommand: "Commande de lancement",
         defaultValue: "Par défaut",
         environment: "Variables d'environnement",
         none: "Aucune",
-        removeHint: "Le supprime avec son dossier et ses clés enregistrées",
-        removeMessage:
-          "Le fournisseur, son dossier séparé et ses clés enregistrées seront supprimés. Cette action est irréversible.",
         copyLabel: "Créer une copie",
         secretRequiredTitle: "{{field}} requis",
         secretRequiredDescription:

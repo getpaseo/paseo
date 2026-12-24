@@ -7,7 +7,7 @@ import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import type { PromptSelection } from "@/rich-text";
+import { hasPromptCommandCandidate, type PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -127,15 +127,9 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import {
-  hasCommandCandidate,
-  useAgentAutocomplete,
-  usePromptTokenizer,
-} from "@/hooks/use-agent-autocomplete";
-import {
-  type PluginClientSlashCommand,
-  usePluginClientSlashCommands,
-} from "@/plugins/client-slash-commands";
+import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
+import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { useComposerPluginCommands } from "@/agent-commands";
 import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
@@ -568,6 +562,12 @@ function resolveMessageInputPassthroughAction(
   }
 }
 
+/** A message for the composer's error slot, with the way to clear it from whoever holds it. */
+export interface ComposerError {
+  message: string;
+  dismiss: () => void;
+}
+
 interface ComposerProps {
   agentId: string;
   serverId: string;
@@ -643,7 +643,7 @@ interface ComposerProps {
    */
   editingSession?: ComposerEditingSession;
   /** Caller-owned submission error rendered in the composer's shared error slot. */
-  error?: string | null;
+  error?: ComposerError | null;
 }
 
 const StableMessageInput = memo(MessageInput);
@@ -1027,14 +1027,14 @@ function ComposerContentImpl({
   }, [agentId, serverId, setSendError]);
 
   const handleRetryFailedStartupSettings = useCallback(() => {
-    setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "retry");
-  }, [agentId, serverId, setSendError]);
+  }, [agentId, serverId]);
 
   const handleDismissFailedStartupSettings = useCallback(() => {
-    setSendError(null);
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
-  }, [agentId, serverId, setSendError]);
+  }, [agentId, serverId]);
+
+  const dismissSendError = useCallback(() => setSendError(null), [setSendError]);
 
   const isCompactFormFactor = useIsCompactFormFactor();
   const { width: viewportWidth } = useViewportSnapshot();
@@ -1159,7 +1159,7 @@ function ComposerContentImpl({
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
   });
-  const installedPluginClientSlashCommands = usePluginClientSlashCommands({
+  const installedPluginClientSlashCommands = useComposerPluginCommands({
     serverId,
     workspaceId,
     agentId,
@@ -1173,10 +1173,10 @@ function ComposerContentImpl({
   // Re-renders only when the draft gains or loses a `/` that could be a command.
   const draftHasCommandCandidate = useSyncExternalStore(
     textSource.subscribe,
-    () => hasCommandCandidate(textSource.getSnapshot()),
-    () => hasCommandCandidate(textSource.getSnapshot()),
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
+    () => hasPromptCommandCandidate(textSource.getSnapshot()),
   );
-  const promptTokenizer = usePromptTokenizer({
+  const promptLanguage = useComposerPromptLanguage({
     serverId,
     agentId,
     draft: commandDraft,
@@ -1185,7 +1185,7 @@ function ComposerContentImpl({
     listCommands: !isNative && mode.showAutocomplete && draftHasCommandCandidate,
   });
   // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
-  const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
+  const prompt = mode.showAutocomplete ? promptLanguage : undefined;
 
   // The input shows whichever target is current. Work asked for an earlier one finds no input, so
   // a failed send putting its text back reaches that target's draft alone.
@@ -1519,16 +1519,14 @@ function ComposerContentImpl({
               );
             }
             if (stagedProviderSwitch) {
-              const settled = await settleCommittedProviderSwitch({
+              // A failure is kept as failed startup settings, which the error slot renders.
+              await settleCommittedProviderSwitch({
                 serverId,
                 agentId: targetAgentId,
                 sentDraft: stagedProviderSwitch,
                 committedProvider: agent?.provider ?? null,
                 client,
               });
-              if (!settled.applied) {
-                setSendError(settled.errorMessage);
-              }
             }
           },
           onProviderSwitchQueued: () => {
@@ -2319,12 +2317,24 @@ function ComposerContentImpl({
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
-  const displayError = externalError || sendError || failedStartupSettings?.errorMessage;
+  // The message and its buttons come from one source. A command error is shown first; dismissing
+  // it reveals any failed startup settings with their Retry and Dismiss.
+  const commandError = useMemo<ComposerError | null>(
+    () => externalError ?? (sendError ? { message: sendError, dismiss: dismissSendError } : null),
+    [dismissSendError, externalError, sendError],
+  );
+  const displayError = commandError?.message ?? failedStartupSettings?.errorMessage;
   const sendErrorNode = useMemo(
     () =>
       displayError ? (
-        <Alert variant="error" size="sm" description={displayError} testID="composer-error">
-          {failedStartupSettings ? (
+        <Alert
+          variant="error"
+          size="sm"
+          description={displayError}
+          onDismiss={commandError?.dismiss}
+          testID="composer-error"
+        >
+          {!commandError && failedStartupSettings ? (
             <>
               <Button
                 variant="secondary"
@@ -2347,6 +2357,7 @@ function ComposerContentImpl({
         </Alert>
       ) : null,
     [
+      commandError,
       displayError,
       failedStartupSettings,
       handleDismissFailedStartupSettings,
@@ -2440,7 +2451,7 @@ function ComposerContentImpl({
         readOnly={readOnly}
         textReplacement={textReplacement}
         submitLabel={submitLabel}
-        tokenize={tokenize}
+        prompt={prompt}
       />
     </RenderProfile>
   );

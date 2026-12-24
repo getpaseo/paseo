@@ -1,12 +1,18 @@
+import { readSettingValues } from "./instance-settings";
+import { useQuery, QueryClientProvider, skipToken } from "@tanstack/react-query";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { getStringAsync } from "expo-clipboard";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
   ProviderConfigField,
   ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 import { ProviderSettingsForm } from "./provider-settings-form";
-import { renderInHost } from "./render-in-host";
+import { recordingToast, renderInHost } from "./render-in-host";
+import { hostWith } from "./settings-host";
 
 const FIELDS: ProviderConfigField[] = [
   {
@@ -54,9 +60,16 @@ function recordingWriter() {
 
 function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
   const recording = recordingWriter();
-  const form = (change: Partial<ProviderInstanceSettingsSnapshot>) => (
-    <ProviderSettingsForm settings={settingsFor(change)} writer={recording.writer} />
-  );
+  const form = (change: Partial<ProviderInstanceSettingsSnapshot>) => {
+    const settings = settingsFor(change);
+    return (
+      <ProviderSettingsForm
+        settings={settings}
+        values={settings.values}
+        writer={recording.writer}
+      />
+    );
+  };
   const rerender = renderInHost(form(initial));
   return {
     ...recording,
@@ -162,5 +175,178 @@ describe("ProviderSettingsForm", () => {
 
     await expect.element(page.getByRole("alert")).toHaveTextContent("Secret store is read-only");
     await expect.element(page.getByLabelText("Token", { exact: true })).toHaveValue("sk-secret");
+  });
+});
+
+const managed = { mode: "managed" };
+const custom = { mode: "custom", path: "/old" };
+function connected(initial: Record<string, unknown> = {}) {
+  const host = hostWith(initial);
+  const settings = settingsFor({
+    fields: [
+      ...FIELDS,
+      {
+        type: "directory",
+        label: "Folder",
+        key: "dir",
+        visibleWhen: { key: "share", equals: false },
+      },
+      {
+        type: "text",
+        key: "work",
+        label: "Work only",
+        visibleWhen: { key: "dir", equals: { mode: "custom", path: "/new" } },
+      },
+      {
+        type: "text",
+        key: "extra",
+        label: "Managed only",
+        visibleWhen: { key: "dir", equals: managed },
+      },
+    ],
+    managedDirPath: "/managed",
+  });
+  function Connected({ writer }: { writer: ProviderSettingsWriter }) {
+    const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, queryFn: skipToken });
+    if (!data) return null;
+    return (
+      <ProviderSettingsForm
+        settings={settings}
+        values={readSettingValues(settings.fields, data, "claude-work")}
+        writer={writer}
+      />
+    );
+  }
+  const { api, copied } = recordingToast();
+  const tree = () => (
+    <QueryClientProvider client={host.queryClient}>
+      <ToastApiProvider api={api}>
+        <Connected writer={host.writer()} />
+      </ToastApiProvider>
+    </QueryClientProvider>
+  );
+  renderInHost(tree());
+  let index = 0;
+  return {
+    ...host,
+    copied,
+    publish: (stored: Record<string, unknown>) =>
+      host.queryClient.setQueryData(host.key, host.config(stored)),
+
+    async answer(error?: string) {
+      await expect.poll(() => host.answers.length).toBe(index + 1);
+      host.answers[index++]?.(error);
+    },
+  };
+}
+
+describe("config-backed settings", () => {
+  it("clears an invalid stored directory directly with Default", async () => {
+    const host = connected({ dir: { mode: "custom", path: "" } });
+    await button("Default").click();
+    await host.answer();
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([{}]);
+  });
+  it("previews edits to a saved Custom path before Save", async () => {
+    const host = connected({ dir: custom });
+    await textbox("Folder").fill("/new");
+    await expect.element(textbox("Work only")).toBeVisible();
+    expect(host.sent).toEqual([]);
+  });
+  it("saves a Custom path only on Save and keeps refused input", async () => {
+    const host = connected();
+    await button("Custom").click();
+    const save = button("Save Folder");
+    await expect.element(save).toBeDisabled();
+    await textbox("Folder").fill(" /new ");
+    await expect.element(textbox("Work only")).toBeVisible();
+    expect(host.sent).toEqual([]);
+    await save.click();
+    await expect.element(save).toBeDisabled();
+    await expect.element(textbox("Folder")).toHaveAttribute("readonly");
+    await expectLocked();
+    await host.answer("invalid path");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("invalid path");
+    await expect.element(textbox("Folder")).toHaveValue(" /new ");
+    await save.click();
+    await host.answer();
+    await expect.element(textbox("Folder")).toHaveValue("/new");
+    await expect.element(textbox("Work only")).toBeVisible();
+    await expect.element(save).toBeDisabled();
+  });
+  async function expectLocked() {
+    for (const name of ["Default", "Managed", "Custom"])
+      await expect.element(button(name)).toBeDisabled();
+  }
+  it("locks pending changes and previews Custom over Managed without writing", async () => {
+    const host = connected();
+    await button("Managed").click();
+    await expectLocked();
+    await host.answer();
+    const dependent = textbox("Managed only");
+    await expect.element(dependent).toBeVisible();
+    await button("Custom").click();
+    await expect.element(dependent).not.toBeInTheDocument();
+    await button("Managed").click();
+    await expect.element(dependent).toBeVisible();
+    expect(host.sent).toEqual([{ dir: managed }]);
+    await button("Default").click();
+    await host.answer("refused");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
+    await expect.element(page.getByText("/managed")).toBeVisible();
+    await button("Custom").click();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    await button("Default").click();
+    await host.answer();
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent.at(-1)).toEqual({});
+  });
+  it("follows external changes until the user edits Custom", async () => {
+    const host = connected({ dir: managed });
+    host.publish({ dir: custom });
+    await expect.element(textbox("Folder")).toHaveValue("/old");
+    await textbox("Folder").fill("/mine");
+    host.publish({ dir: managed, mode: "key" });
+    await expect.element(textbox("Base URL")).toBeVisible();
+    await expect.element(textbox("Folder")).toHaveValue("/mine");
+    await expect.element(textbox("Managed only")).not.toBeInTheDocument();
+  });
+  it("returns to idle once another client saves the draft", async () => {
+    const host = connected();
+    await button("Custom").click();
+    await textbox("Folder").fill("/mine");
+    host.publish({ dir: { mode: "custom", path: "/mine" } });
+    await expect.element(button("Save Folder")).toBeDisabled();
+    host.publish({ dir: managed });
+    await expect.element(page.getByText("/managed")).toBeVisible();
+  });
+  it("previews Custom without writing", async () => {
+    const host = connected();
+    await button("Custom").click();
+    await textbox("Folder").fill("/draft");
+    await button("Default").click();
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([]);
+  });
+  it("copies the managed path", async () => {
+    const host = connected({ dir: managed });
+    await button("Copy Folder").click();
+    await expect.poll(() => host.copied).toEqual(["Folder"]);
+    expect(await getStringAsync()).toBe("/managed");
+  });
+  it("reflects select, toggle and text saves without a provider refresh", async () => {
+    const host = connected();
+    await button("Sign-in: Account").click();
+    await page.getByText("API key", { exact: true }).click();
+    await host.answer();
+    await textbox("Base URL").fill("https://example.test");
+    await button("Save Base URL").click();
+    await host.answer();
+    const toggle = page.getByRole("switch", { name: "Share skills" });
+    await toggle.click();
+    await host.answer();
+    await expect.element(toggle).toBeChecked();
+    await expect.element(button("Save Base URL")).toBeDisabled();
   });
 });

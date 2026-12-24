@@ -230,16 +230,19 @@ test("received messages show their sender and open that agent", async ({ page })
     });
     await recipient.client.sendAgentMessage(
       recipient.agentId,
-      "I reviewed the turn-grouping changes. Heartbeats now keep their own timing footer, and the previous response stays visible.",
+      'I reviewed the turn-grouping changes in @"docs/release notes.md". Heartbeats now keep their own timing footer, and the previous response stays visible.',
       { sourceAgentId: sender.id },
     );
     await openAgentRoute(page, recipient);
     await expectComposerVisible(page);
     const attribution = page.getByRole("button", { name: "Sent by Reviewer", exact: true });
     await expect(attribution).toBeVisible();
-    await expect(page.getByTestId("user-message").filter({ has: attribution })).toContainText(
-      "I reviewed the turn-grouping changes.",
+    // Another agent's notification reads as written: a person's prompt alone gets pills.
+    const received = page.getByTestId("user-message").filter({ has: attribution });
+    await expect(received).toContainText(
+      'I reviewed the turn-grouping changes in @"docs/release notes.md".',
     );
+    await expect(received.getByTestId("prompt-token-pill")).toHaveCount(0);
     await attribution.click();
     await expect.poll(() => getActiveTabTestId(page)).toContain(sender.id);
   } finally {

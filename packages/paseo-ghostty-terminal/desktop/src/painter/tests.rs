@@ -32,9 +32,16 @@ impl<'a> Fixture<'a> {
 
     fn painted(&mut self, highlight: Highlight) -> Prepared {
         let has_selection = self.terminal.selection().is_active();
+        let matches = self.terminal.search().results().viewport;
         let mut frame = self.terminal.frame().unwrap();
         let previous = self.screen.as_ref();
-        let screen = Screen::capture(&mut frame, previous, highlight, has_selection);
+        let screen = Screen::capture(
+            &mut frame,
+            previous,
+            highlight,
+            has_selection,
+            Some(&matches),
+        );
         self.screen = Some(screen.clone());
         let painter = &mut self.painter;
         self.cx.update(|window, _| painter.prepare(&screen, window))
@@ -302,6 +309,7 @@ fn a_selection_is_painted_without_shaping_its_rows_again(cx: &mut TestAppContext
     let highlight = Highlight {
         background: 0x3300_0000,
         foreground: Some(ink),
+        ..Highlight::default()
     };
     fixture
         .terminal
@@ -336,4 +344,18 @@ fn a_selection_is_painted_without_shaping_its_rows_again(cx: &mut TestAppContext
         again.rows[0].selected.as_ref().unwrap(),
         recolored
     ));
+}
+
+#[gpui::test]
+fn matches_are_highlighted_without_shaping_their_rows_again(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let before = fixture.prepare("hay needle\r\n漢字 needle");
+
+    fixture.terminal.search().set_query("needle").unwrap();
+    let found = fixture.painted(Highlight::default());
+
+    assert_eq!(found.screen.matches.len(), 2);
+    for (line, row) in found.rows.iter().enumerate() {
+        assert!(Rc::ptr_eq(&row.layout, &before[line]), "line {line}");
+    }
 }

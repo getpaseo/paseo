@@ -24,14 +24,6 @@ export function AdvancedSection({ serverId, provider }: { serverId: string; prov
           testID="provider-advanced"
         >
           <SettingsRow
-            label={t("settings.providers.instance.separateFolder")}
-            hint={
-              configured.instanceDir
-                ? t("settings.providers.instance.on")
-                : t("settings.providers.instance.off")
-            }
-          />
-          <SettingsRow
             label={t("settings.providers.instance.launchCommand")}
             hint={command ?? t("settings.providers.instance.defaultValue")}
           />
