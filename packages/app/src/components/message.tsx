@@ -1119,6 +1119,7 @@ const speakMessageStylesheet = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.content,
     lineHeight: Math.round(theme.fontSize.content * 1.4),
     color: theme.colors.foreground,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
 }));
 
@@ -1143,7 +1144,9 @@ export const SpeakMessage = memo(function SpeakMessage({
         <ThemedMicVocal size={12} uniProps={foregroundMutedColorMapping} />
         <Text style={speakMessageStylesheet.headerLabel}>{t("message.speak.header")}</Text>
       </View>
-      <Text style={speakMessageStylesheet.text}>{message}</Text>
+      <Text selectable style={speakMessageStylesheet.text}>
+        {message}
+      </Text>
     </View>
   );
 });
