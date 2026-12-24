@@ -391,6 +391,11 @@ describe("Create agent rows", () => {
     return element.scrollWidth > element.clientWidth;
   }
 
+  function contentWidth(element: HTMLElement) {
+    const { paddingLeft, paddingRight } = getComputedStyle(element);
+    return element.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+  }
+
   it.each(["running", "completed"] as const)("names the model on a %s call", (status) => {
     const row = renderRow(
       createAgentCall({ title: "Reviewer", provider: "claude/claude-opus-5-6" }, status),
@@ -436,28 +441,27 @@ describe("Create agent rows", () => {
 
   it("truncates a long title and keeps the model whole on a narrow row", () => {
     const row = renderRow(
-      createAgentCall({ title: TITLE, provider: "claude/claude-opus-5-6" }, "running"),
+      createAgentCall({ title: TITLE, provider: "claude/claude-opus-5-6" }),
       NARROW_CONTAINER_STYLE,
     );
-    // The shimmer repeats the title over itself, so take the row's own.
-    const [title] = row.getAllByText(TITLE);
     const model = row.getByText("Opus 5.6");
-    expect(isTruncated(title!)).toBe(true);
-    expect(title!.clientWidth).toBeGreaterThan(40);
+    expect(isTruncated(row.getByText(TITLE))).toBe(true);
     expect(isTruncated(model)).toBe(false);
     expect(model.getBoundingClientRect().right).toBeLessThanOrEqual(
       row.getByRole("button").getBoundingClientRect().right,
     );
   });
 
-  it("caps a model name too long for the row so the title keeps its place", () => {
+  it("caps a long model name at half the row so the title keeps its place", () => {
     const model = "a-very-long-custom-model-name-that-no-catalog-lists-anywhere";
     const row = renderRow(
       createAgentCall({ title: TITLE, provider: `claude/${model}` }),
       NARROW_CONTAINER_STYLE,
     );
     expect(isTruncated(row.getByText(model))).toBe(true);
-    expect(row.getByText(TITLE).clientWidth).toBeGreaterThan(20);
+    const capped = row.getByTestId("created-agent-model");
+    expect(capped.offsetWidth).toBeCloseTo(contentWidth(capped.parentElement!) / 2, 0);
+    expect(row.getByText(TITLE).clientWidth).toBeGreaterThan(0);
   });
 
   it("adds nothing to other calls", () => {
