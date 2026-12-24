@@ -332,11 +332,11 @@ The instance's page has:
 - **Advanced**: its launch command and environment variable names. Read-only; edit `config.json` to change them.
 - **Remove**, which deletes the entry, any managed folder and its saved keys.
 
-| What                                  | Where on the host                                        |
-| ------------------------------------- | -------------------------------------------------------- |
-| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`                 |
-| Secret settings, such as API keys     | `$PASEO_HOME/provider-secrets.json`, never `config.json` |
-| Managed folder                        | `$PASEO_HOME/providers/<id>/`                            |
+| What                                  | Where on the host                           |
+| ------------------------------------- | ------------------------------------------- |
+| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`    |
+| Secret settings, such as API keys     | `$PASEO_HOME/paseo.db`, never `config.json` |
+| Managed folder                        | `$PASEO_HOME/providers/<id>/`               |
 
 Settings come from the provider's instance hooks, so a provider without them shows only its name and the common controls.
 

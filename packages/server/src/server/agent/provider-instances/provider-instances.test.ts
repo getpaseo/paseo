@@ -29,12 +29,15 @@ import {
   createWorkerInstancePort,
   linkStaticEntries,
   ProviderInstanceConfigurationError,
+  providerInstancesSchema,
   SymlinkUnavailableError,
   type InstanceHookAdapter,
   type ProviderInstanceRuntime,
   type ProviderInstanceStorage,
   type WorkerInstanceCall,
 } from "./index.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
   checkClientAvailability,
   type AgentCapabilityFlags,
@@ -48,14 +51,35 @@ import { createInstanceSecrets, type InstanceSecrets } from "./internal/secrets.
 
 const isPosix = process.platform !== "win32";
 let home: string;
+let database: DaemonDatabase;
 let storage: ProviderInstanceStorage;
+
+const dbFile = () => path.join(home, "paseo.db");
+const legacySecretsFile = () => path.join(home, "provider-secrets.json");
+const managedPath = (id: string) => path.join(home, "providers", id);
+
+function openDatabase(filePath = dbFile()): DaemonDatabase {
+  return openDaemonDatabase({
+    path: filePath,
+    modules: [providerInstancesSchema],
+    logger: createTestLogger(),
+  });
+}
+
+function reopenStorage(): ProviderInstanceStorage {
+  database.close();
+  database = openDatabase();
+  return createProviderInstanceStorage({ paseoHome: home, database });
+}
 
 beforeEach(() => {
   home = createTempDirSync("paseo-instances-");
-  storage = createProviderInstanceStorage({ paseoHome: home });
+  database = openDatabase();
+  storage = createProviderInstanceStorage({ paseoHome: home, database });
 });
 
 afterEach(() => {
+  database.close();
   removeTempDirSync(home);
 });
 
@@ -63,22 +87,38 @@ function mode(target: string): number {
   return statSync(target).mode & 0o777;
 }
 
-// What the daemon home holds, read from disk so tests see the files and not the storage API.
-const secretsFile = () => path.join(home, "provider-secrets.json");
-const managedPath = (id: string) => path.join(home, "providers", id);
-
-function savedFile(): { instances: Record<string, Record<string, string>>; owners: object } {
-  return existsSync(secretsFile())
-    ? JSON.parse(readFileSync(secretsFile(), "utf8"))
-    : { instances: {}, owners: {} };
-}
-
 function storedSecrets(id: string): Record<string, string> {
-  return savedFile().instances[id] ?? {};
+  const rows = database.read((sql) =>
+    sql.all<{ secret_key: string; secret_value: string }>(
+      "SELECT secret_key, secret_value FROM provider_instance_secrets WHERE instance_id = ?",
+      id,
+    ),
+  );
+  return Object.fromEntries(rows.map((row) => [row.secret_key, row.secret_value]));
 }
 
 function recordedOwner(id: string): string | undefined {
-  return (savedFile().owners as Record<string, string>)[id];
+  return (
+    database.read((sql) =>
+      sql.get<{ owner_provider: string | null }>(
+        "SELECT owner_provider FROM provider_instances WHERE instance_id = ?",
+        id,
+      ),
+    )?.owner_provider ?? undefined
+  );
+}
+
+function instanceRows(): Array<{
+  instance_id: string;
+  owner_provider: string | null;
+  owns_directory: number;
+  deletion_pending: number;
+}> {
+  return database.read((sql) =>
+    sql.all(
+      "SELECT instance_id, owner_provider, owns_directory, deletion_pending FROM provider_instances ORDER BY instance_id",
+    ),
+  );
 }
 
 /**
@@ -95,10 +135,11 @@ async function yieldUntil(happened: () => boolean): Promise<void> {
 
 describe("instance directories", () => {
   test("a failed ownership write leaves the directory available to retry", async () => {
-    const secrets = createInstanceSecrets(home);
+    const secrets = createInstanceSecrets(database);
     let fail = true;
     const state = createProviderInstanceStorage({
       paseoHome: home,
+      database,
       secrets: {
         ...secrets,
         async recordDirectory(id) {
@@ -137,15 +178,26 @@ describe("instance directories", () => {
   });
 
   test.each([
-    { owners: { work: "claude" }, managedDirectories: ["work"], removed: true },
-    { owners: {}, pendingDeletion: ["work"], managedDirectories: ["work"], removed: true },
-    { owners: { work: "claude" }, managedDirectories: [], removed: false },
-  ])("takeover respects persisted directory ownership %o", async ({ removed, ...metadata }) => {
-    mkdirSync(managedPath("work"), { recursive: true });
-    writeFileSync(secretsFile(), JSON.stringify({ version: 1, instances: {}, ...metadata }));
-    await storage.forInstance("work", "codex").readSecrets();
-    expect(existsSync(managedPath("work"))).toBe(!removed);
-  });
+    { owner: "claude", pendingDeletion: 0, ownsDirectory: 1, removed: true },
+    { owner: null, pendingDeletion: 1, ownsDirectory: 1, removed: true },
+    { owner: "claude", pendingDeletion: 0, ownsDirectory: 0, removed: false },
+  ])(
+    "takeover respects persisted directory ownership %o",
+    async ({ owner, pendingDeletion, ownsDirectory, removed }) => {
+      mkdirSync(managedPath("work"), { recursive: true });
+      database.write((sql) => {
+        sql.run(
+          "INSERT INTO provider_instances (instance_id, owner_provider, owns_directory, deletion_pending) VALUES (?, ?, ?, ?)",
+          "work",
+          owner,
+          ownsDirectory,
+          pendingDeletion,
+        );
+      });
+      await storage.forInstance("work", "codex").readSecrets();
+      expect(existsSync(managedPath("work"))).toBe(!removed);
+    },
+  );
 
   test.skipIf(!isPosix)("managed fields refuse a linked home", async () => {
     const target = path.join(home, "target");
@@ -173,12 +225,13 @@ describe("instance directories", () => {
     const decomposedHome = path.join(home, "cafe\u0301");
     const composedHome = path.join(home, "caf\u00e9");
 
-    const decomposed = await createProviderInstanceStorage({ paseoHome: decomposedHome })
+    const decomposed = await createProviderInstanceStorage({ paseoHome: decomposedHome, database })
       .forInstance("work", "claude")
       .ensureDirectory();
-    const composed = createProviderInstanceStorage({ paseoHome: composedHome }).directoryPath(
-      "work",
-    );
+    const composed = createProviderInstanceStorage({
+      paseoHome: composedHome,
+      database,
+    }).directoryPath("work");
 
     expect(decomposed).toBe(path.join(decomposedHome, "providers", "work"));
     expect(composed).toBe(path.join(composedHome, "providers", "work"));
@@ -189,7 +242,8 @@ describe("instance directories", () => {
     "rejects the instance id %j before touching anything",
     (id) => {
       expect(() => storage.forInstance(id, "claude")).toThrow(/provider id/i);
-      expect(existsSync(secretsFile())).toBe(false);
+      expect(instanceRows()).toEqual([]);
+      expect(existsSync(legacySecretsFile())).toBe(false);
     },
   );
 
@@ -208,16 +262,15 @@ describe("instance directories", () => {
 });
 
 describe("instance secrets", () => {
-  test("stores secrets in a private versioned file apart from config.json", async () => {
+  test("stores secrets in private SQLite tables apart from config.json", async () => {
     await storage.forInstance("zai", "claude").setSecrets({ apiKey: "sk-1" });
 
-    expect(JSON.parse(readFileSync(secretsFile(), "utf8"))).toEqual({
-      version: 1,
-      instances: { zai: { apiKey: "sk-1" } },
-      owners: { zai: "claude" },
-      managedDirectories: [],
-    });
-    if (isPosix) expect(mode(secretsFile())).toBe(0o600);
+    expect(instanceRows()).toEqual([
+      { instance_id: "zai", owner_provider: "claude", owns_directory: 0, deletion_pending: 0 },
+    ]);
+    expect(storedSecrets("zai")).toEqual({ apiKey: "sk-1" });
+    if (isPosix) expect(mode(dbFile())).toBe(0o600);
+    expect(existsSync(legacySecretsFile())).toBe(false);
     expect(existsSync(path.join(home, "config.json"))).toBe(false);
     expect(await storage.forInstance("zai", "claude").readSecrets()).toEqual({ apiKey: "sk-1" });
     expect(await storage.forInstance("other", "claude").readSecrets()).toEqual({});
@@ -230,7 +283,7 @@ describe("instance secrets", () => {
 
     expect(await state.readSecrets()).toEqual({ apiKey: "sk-2", region: "r-1" });
     await state.setSecrets({ apiKey: null, region: null });
-    expect(savedFile().instances).toEqual({});
+    expect(storedSecrets("zai")).toEqual({});
   });
 
   test("reports which keys are set without returning values", async () => {
@@ -276,30 +329,95 @@ describe("instance secrets", () => {
     expect(await second.readSecrets()).toEqual({ apiKey: "key" });
   });
 
-  test("loads a v1 file written before managedDirectories existed without owning directories", async () => {
-    writeFileSync(
-      secretsFile(),
-      JSON.stringify({
-        version: 1,
-        instances: {},
-        owners: { claude: "claude", codex: "codex" },
-      }),
-    );
+  test("upgrades an existing paseo.db cleanly via schema_versions", async () => {
+    const existingDbPath = path.join(home, "existing.db");
+    const prior = openDaemonDatabase({
+      path: existingDbPath,
+      modules: [
+        {
+          name: "existing_store",
+          migrations: [
+            { up: (sql) => sql.exec("CREATE TABLE existing_items (id TEXT PRIMARY KEY)") },
+          ],
+        },
+      ],
+      logger: createTestLogger(),
+    });
+    prior.write((sql) => sql.run("INSERT INTO existing_items (id) VALUES ('kept')"));
+    prior.close();
 
-    const secrets = createInstanceSecrets(home);
-    expect(await secrets.owner("claude")).toBe("claude");
-    expect(await secrets.owner("codex")).toBe("codex");
-    expect(await secrets.ownsDirectory("claude")).toBe(false);
-    expect(await secrets.ownsDirectory("codex")).toBe(false);
+    const upgraded = openDaemonDatabase({
+      path: existingDbPath,
+      modules: [
+        {
+          name: "existing_store",
+          migrations: [
+            { up: (sql) => sql.exec("CREATE TABLE existing_items (id TEXT PRIMARY KEY)") },
+          ],
+        },
+        providerInstancesSchema,
+      ],
+      logger: createTestLogger(),
+    });
+    try {
+      const version = upgraded.read((sql) =>
+        sql.get<{ version: number; min_reader_version: number }>(
+          "SELECT version, min_reader_version FROM schema_versions WHERE module = ?",
+          "provider_instances",
+        ),
+      );
+      expect(version).toEqual({ version: 1, min_reader_version: 1 });
+      expect(
+        upgraded.read((sql) => sql.get<{ id: string }>("SELECT id FROM existing_items")),
+      ).toEqual({ id: "kept" });
+      const upgradedStorage = createProviderInstanceStorage({
+        paseoHome: home,
+        database: upgraded,
+      });
+      await upgradedStorage.forInstance("zai", "claude").setSecrets({ apiKey: "sk-migrated" });
+      expect(await upgradedStorage.forInstance("zai", "claude").readSecrets()).toEqual({
+        apiKey: "sk-migrated",
+      });
+    } finally {
+      upgraded.close();
+    }
   });
 
-  test("refuses to overwrite a file it cannot read", async () => {
-    writeFileSync(secretsFile(), "{ not json");
+  test("ignores a corrupt leftover provider-secrets.json without reading or modifying it", async () => {
+    writeFileSync(legacySecretsFile(), "{ not json");
 
-    await expect(
-      storage.forInstance("zai", "claude").setSecrets({ apiKey: "sk-1" }),
-    ).rejects.toThrow(/provider-secrets/);
-    expect(readFileSync(secretsFile(), "utf8")).toBe("{ not json");
+    await storage.forInstance("zai", "claude").setSecrets({ apiKey: "sk-1" });
+
+    expect(await storage.forInstance("zai", "claude").readSecrets()).toEqual({ apiKey: "sk-1" });
+    expect(readFileSync(legacySecretsFile(), "utf8")).toBe("{ not json");
+  });
+
+  test("abandon clears secrets and owner while keeping directory ownership and pending deletion", async () => {
+    const secrets = createInstanceSecrets(database);
+    await secrets.setOwner("work", "claude");
+    await secrets.recordDirectory("work");
+    await secrets.set("work", { apiKey: "sk-1", token: "tok-1" });
+
+    await secrets.abandon("work");
+
+    expect(instanceRows()).toEqual([
+      { instance_id: "work", owner_provider: null, owns_directory: 1, deletion_pending: 1 },
+    ]);
+    expect(storedSecrets("work")).toEqual({});
+    expect(await secrets.owner("work")).toBeUndefined();
+    expect(await secrets.ownsDirectory("work")).toBe(true);
+    expect(await secrets.hasPendingDeletion("work")).toBe(true);
+
+    await secrets.deleteInstance("work");
+
+    expect(instanceRows()).toEqual([]);
+    expect(storedSecrets("work")).toEqual({});
+  });
+
+  test("clearing a missing key leaves no phantom instance row", async () => {
+    const secrets = createInstanceSecrets(database);
+    await secrets.set("missing", { apiKey: null });
+    expect(instanceRows()).toEqual([]);
   });
 });
 
@@ -912,22 +1030,6 @@ describe("instance secrets storage", () => {
 
     expect(await state.secretStatus(["apiKey"])).toEqual({ apiKey: false });
   });
-
-  test("an unreadable file is reported without echoing its content", async () => {
-    writeFileSync(secretsFile(), '{"version":1,"instances":{"a":{"apiKey":"sk-leaky"}} not json');
-
-    const error = await storage
-      .forInstance("a", "claude")
-      .readSecrets()
-      .catch((caught: Error) => caught);
-
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toMatch(/not valid/);
-    expect((error as Error).message).not.toContain("sk-leaky");
-    expect((error as Error).message).not.toContain("not json");
-    expect(JSON.stringify(error)).not.toContain("sk-leaky");
-    expect((error as Error).cause).toBeUndefined();
-  });
 });
 
 /**
@@ -969,6 +1071,7 @@ function storageRecordingChanges(): { observed: ProviderInstanceStorage; changes
     changes,
     observed: createProviderInstanceStorage({
       paseoHome: home,
+      database,
       secrets,
       directories: {
         ...directories,
@@ -985,6 +1088,7 @@ function storageRecordingChanges(): { observed: ProviderInstanceStorage; changes
 function stuckDirectoryStorage(): ProviderInstanceStorage {
   return createProviderInstanceStorage({
     paseoHome: home,
+    database,
     directories: {
       ...createInstanceDirectories(home),
       remove: async () => {
@@ -1046,6 +1150,7 @@ describe("removing an instance", () => {
     const directories = createInstanceDirectories(home);
     const flaky = createProviderInstanceStorage({
       paseoHome: home,
+      database,
       directories: {
         ...directories,
         remove: async (id) => {
@@ -1070,9 +1175,10 @@ describe("removing an instance", () => {
 
   test("keys that could not be deleted are deleted before a replacement reads them", async () => {
     let locked = false;
-    const secrets = createInstanceSecrets(home);
+    const secrets = createInstanceSecrets(database);
     const flaky = createProviderInstanceStorage({
       paseoHome: home,
+      database,
       secrets: {
         ...secrets,
         deleteInstance: async (id) => {
@@ -1107,7 +1213,7 @@ describe("removing an instance", () => {
     writeFileSync(path.join(directory, "login"), "claude-login");
 
     // The daemon restarted with `extends` changed, so nothing in memory remembers the old owner.
-    const restarted = createProviderInstanceStorage({ paseoHome: home });
+    const restarted = reopenStorage();
     const after = createInProcessInstancePort({
       ...options,
       storage: restarted,
@@ -1121,7 +1227,7 @@ describe("removing an instance", () => {
     await expect(after.setSecrets({ apiKey: "codex-key" })).resolves.toEqual({ apiKey: true });
     const same = createInProcessInstancePort({
       ...options,
-      storage: createProviderInstanceStorage({ paseoHome: home }),
+      storage: reopenStorage(),
       baseProvider: "codex",
       hooks: makeSecretHooks(),
     });
@@ -1159,7 +1265,7 @@ describe("cleaning up an instance after its owner changed", () => {
   test("a provider that took over the ID never sees the previous provider's keys or directory", async () => {
     const directory = await leaveClaudeStateBehind();
     // The daemon restarted with `extends` changed, so nothing in memory remembers the old owner.
-    const restarted = createProviderInstanceStorage({ paseoHome: home });
+    const restarted = reopenStorage();
     const { seen, hooks } = cleanupSpy();
     const codex = createInProcessInstancePort({
       id: "work",
@@ -1179,7 +1285,7 @@ describe("cleaning up an instance after its owner changed", () => {
 
   test("the owner's cleanup after a restart still receives its own keys and directory", async () => {
     const directory = await leaveClaudeStateBehind();
-    const restarted = createProviderInstanceStorage({ paseoHome: home });
+    const restarted = reopenStorage();
     const { seen, hooks } = cleanupSpy();
     const claude = createInProcessInstancePort({
       id: "work",
@@ -1337,6 +1443,7 @@ describe("removing an instance while it is in use", () => {
     const order: string[] = [];
     const observed = createProviderInstanceStorage({
       paseoHome: home,
+      database,
       directories: {
         ...createInstanceDirectories(home),
         remove: async (id) => {
@@ -1497,7 +1604,7 @@ describe("removing an instance while it is in use", () => {
     writeFileSync(path.join(directory, "login"), "stale-login");
     await expect(removed.cleanup()).rejects.toThrow(/EBUSY/);
 
-    const restarted = createProviderInstanceStorage({ paseoHome: home });
+    const restarted = reopenStorage();
     await createInProcessInstancePort({ ...options, storage: restarted }).resolveRuntime();
 
     expect(existsSync(path.join(directory, "login"))).toBe(false);
@@ -1518,9 +1625,10 @@ describe("removing an instance while it is in use", () => {
     const removing = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const removals: string[] = [];
-    const secrets = createInstanceSecrets(home);
+    const secrets = createInstanceSecrets(database);
     const restarted = createProviderInstanceStorage({
       paseoHome: home,
+      database,
       secrets: {
         ...secrets,
         deleteInstance: async (id) => {
