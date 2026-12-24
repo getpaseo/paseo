@@ -16,6 +16,8 @@ import {
   type UseDictationResult,
 } from "./use-dictation.shared";
 
+const IDLE: DictationStatus = { kind: "idle" };
+
 export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
 }
@@ -41,7 +43,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   const [error, setError] = useState<string | null>(null);
   const [startError, setStartError] = useState<AudioCaptureStartFailure | null>(null);
   const clearStartError = useCallback(() => setStartError(null), []);
-  const [status, setStatus] = useState<DictationStatus>({ kind: "idle" });
+  const [status, setStatus] = useState<DictationStatus>(IDLE);
   const latestPartialTranscriptRef = useRef("");
 
   const onTranscriptRef = useRef(onTranscript);
@@ -215,7 +217,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         return;
       }
       setDuration(0);
-      setStatus({ kind: "idle" });
+      setStatus(IDLE);
       clearTranscriptState();
       onTranscriptRef.current?.(result.text, { requestId });
     },
@@ -236,7 +238,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         setStatus({ kind: "failed" });
         onPermanentFailureRef.current?.(normalized, { requestId: failureId });
       } else {
-        setStatus({ kind: "idle" });
+        setStatus(IDLE);
       }
 
       reportError(normalized, "Failed to complete dictation");
@@ -320,7 +322,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       stopDurationTracking();
       isRecordingRef.current = false;
       setIsRecording(false);
-      setStatus({ kind: "idle" });
+      setStatus(IDLE);
       if (captureStarted) {
         reportError(err, "Failed to start dictation stream");
       } else {
@@ -370,7 +372,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       setIsRecording(false);
       setIsProcessing(false);
       isProcessingRef.current = false;
-      setStatus({ kind: "idle" });
+      setStatus(IDLE);
       clearStreamingState();
       actionGateRef.current.cancelling = false;
     }
@@ -469,7 +471,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setIsProcessing(false);
     isProcessingRef.current = false;
     setDuration(0);
-    setStatus({ kind: "idle" });
+    setStatus(IDLE);
     setError(null);
     clearStreamingState();
   }, [clearStreamingState]);
@@ -483,7 +485,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setDuration(0);
     setError(null);
     setStartError(null);
-    setStatus({ kind: "idle" });
+    setStatus(IDLE);
     clearStreamingState();
   }, [clearStreamingState, stopDurationTracking]);
 
