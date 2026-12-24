@@ -39,6 +39,7 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
@@ -399,9 +400,12 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: {
-        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+        work: { extends: harness.registration.id, label: "Work", instanceSettings: {} },
       },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const client = providers.work.createClient(logger);
     expect(client.capabilities.supportsDynamicModes).toBe(false);
@@ -449,7 +453,10 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: { work: { extends: template.id, label: "Work" } },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const { instancePort, createClient } = providers.work;
     const client = createClient(logger);

@@ -113,6 +113,19 @@ impl TerminalInput {
         tracks_mouse(terminal) && !overridden
     }
 
+    /// Whether a click held with `modifiers` opens the link under it, and if
+    /// so whether to open it beside what is shown. A program that tracks the
+    /// mouse gets the click too.
+    pub fn opens_link(&self, modifiers: Modifiers) -> Option<bool> {
+        let opens = !self.asks_for_menu(modifiers);
+        opens.then_some(modifiers.platform || modifiers.control)
+    }
+
+    /// Control and a click is how macOS asks for the context menu.
+    fn asks_for_menu(&self, modifiers: Modifiers) -> bool {
+        self.platform == Platform::Mac && modifiers.control
+    }
+
     /// Selects, or returns what to tell a program that tracks the mouse.
     pub fn mouse(&mut self, session: &TerminalSession, mouse: &Mouse) -> Vec<u8> {
         match mouse.action {
@@ -178,9 +191,7 @@ impl TerminalInput {
                 let action = MouseAction::Press(button);
                 return Pressed::Report(self.encode_mouse(terminal, mouse, action, true));
             }
-            // Control and a click is how macOS asks for the context menu.
-            let menu = self.platform == Platform::Mac && mouse.modifiers.control;
-            if button != MouseButton::Left || menu {
+            if button != MouseButton::Left || self.asks_for_menu(mouse.modifiers) {
                 return Pressed::Ignored;
             }
             self.press = Some(Press::Selection);

@@ -1539,6 +1539,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     enabled: hasAgentComposer,
     serverId,
     agentId,
+    workspace,
     editingSession: composerEditingSession,
     children: content,
   });
@@ -1609,6 +1610,7 @@ function useHistoryPresentation({
       hasDraft: draft !== null,
     });
   const onInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
+    if (visible) switchDestination?.measure?.("listReady");
     onInitialHistoryOverlayVisibilityChange(visible);
     if (!switchDestination) return;
     const nextPresentation = resolveHistoryPresentation({
@@ -1757,12 +1759,14 @@ function wrapAgentCommandProvider({
   enabled,
   serverId,
   agentId,
+  workspace,
   editingSession,
   children,
 }: {
   enabled: boolean;
   serverId: string;
   agentId: string;
+  workspace: WorkspaceRef | null;
   editingSession: ComposerEditingSession;
   children: ReactNode;
 }) {
@@ -1770,6 +1774,7 @@ function wrapAgentCommandProvider({
     <AgentCommandsProvider
       serverId={serverId}
       agentId={agentId}
+      workspaceId={workspace?.workspaceId ?? null}
       editingSession={editingSession}
       enabled={enabled}
     >

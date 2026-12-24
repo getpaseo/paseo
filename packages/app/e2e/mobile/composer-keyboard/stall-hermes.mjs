@@ -21,7 +21,12 @@ await new Promise((resolve, reject) => {
         id: 1,
         method: "Runtime.evaluate",
         params: {
-          expression: `(() => { const deadline = Date.now() + ${duration}; while (Date.now() < deadline) {} })()`,
+          returnByValue: true,
+          expression: `(() => {
+            const start = Date.now();
+            while (Date.now() - start < ${duration}) {}
+            return { start, end: Date.now() };
+          })()`,
         },
       }),
     );
@@ -32,6 +37,17 @@ await new Promise((resolve, reject) => {
     if (response.id !== 1) return;
     clearTimeout(timeout);
     socket.close();
+    const interval = response.result?.result?.value;
+    if (
+      response.error ||
+      response.result?.exceptionDetails ||
+      !Number.isFinite(interval?.start) ||
+      !Number.isFinite(interval?.end)
+    ) {
+      reject(new Error(`Hermes stall failed: ${message}`));
+      return;
+    }
+    process.stdout.write(`${JSON.stringify(interval)}\n`);
     resolve();
   });
   socket.on("error", reject);
