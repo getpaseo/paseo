@@ -85,10 +85,16 @@ export function workspaceUsesRemoteBranchRef(
     (!facts.resolvedBaseRef || branchNameFromRef(facts.resolvedBaseRef) === facts.currentBranch)
       ? `origin/${facts.currentBranch}`
       : null;
+  // A local base branch can compare against its origin branch when that is further ahead, so an
+  // origin move has to reach the workspace while the local ref is still the selected base.
+  const localBaseOriginRefs = [facts.storedBaseRef, facts.resolvedBaseRef, facts.comparisonBaseRef]
+    .filter((ref): ref is string => Boolean(ref?.startsWith("refs/heads/")))
+    .map((ref) => `refs/remotes/origin/${ref.slice("refs/heads/".length)}`);
   const refs = [
     facts.storedBaseRef,
     facts.resolvedBaseRef,
     facts.comparisonBaseRef,
+    ...localBaseOriginRefs,
     configuredUpstreamRef(facts.upstreamStatus),
     configuredRemoteRef,
     pushTargetRemoteRef,

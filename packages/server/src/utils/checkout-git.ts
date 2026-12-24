@@ -1069,6 +1069,8 @@ export interface CheckoutContext {
   onMergeBaseResolved?: (resolved: KnownMergeBase | null) => void;
   /** Notifies callers of the refreshed comparison-base OID when a ref-derived refresh re-reads it. */
   onComparisonBaseOidResolved?: (comparisonBaseOid: string | null) => void;
+  /** Notifies callers of the comparison-base ref a ref-derived refresh re-selected. */
+  onComparisonBaseRefResolved?: (comparisonBaseRef: string | null) => void;
   // `git config --get` results shared by the lookups of one snapshot, keyed by config key.
   // Several lookups read the same keys; this keeps each to one process.
   gitConfigReads?: Map<string, Promise<string | null>>;
@@ -4135,7 +4137,16 @@ function getCheckoutRefMovement(
     currentBranch && (!normalizedResolvedBase || normalizedResolvedBase === currentBranch)
       ? `origin/${currentBranch}`
       : null;
-  const baseMoved = [facts.storedBaseRef, facts.resolvedBaseRef, comparisonRef, shortstatRemoteRef]
+  const localBaseOriginRefs = [facts.storedBaseRef, facts.resolvedBaseRef, comparisonRef]
+    .filter((ref): ref is string => Boolean(ref?.startsWith("refs/heads/")))
+    .map((ref) => `origin/${ref.slice("refs/heads/".length)}`);
+  const baseMoved = [
+    facts.storedBaseRef,
+    facts.resolvedBaseRef,
+    comparisonRef,
+    shortstatRemoteRef,
+    ...localBaseOriginRefs,
+  ]
     .filter((ref): ref is string => Boolean(ref))
     .map(normalizeRemoteTrackingRef)
     .some((ref) => normalizedMoves.has(ref));
@@ -4249,15 +4260,44 @@ async function resolveDerivedUpstreamStatus(input: {
   };
 }
 
-async function refreshFactsComparisonBaseOid(
+async function resolveComparisonBaseForRefresh(
+  cwd: string,
+  facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
+  context?: CheckoutContext,
+): Promise<Extract<CheckoutSnapshotFacts, { isGit: true }>> {
+  const localBaseRef = [facts.storedBaseRef, facts.resolvedBaseRef, facts.comparisonBaseRef].find(
+    (ref): ref is string => Boolean(ref?.startsWith("refs/heads/")),
+  );
+  if (localBaseRef) {
+    const reselected = await resolveBranchComparisonBaseRef(
+      cwd,
+      localBaseRef,
+      context?.runGitCommand,
+    );
+    if (reselected.comparisonBaseRef) {
+      return {
+        ...facts,
+        comparisonBaseRef: reselected.comparisonBaseRef,
+        comparisonBaseOid: reselected.comparisonBaseOid,
+      };
+    }
+  }
+  const comparisonBaseOid = await readFreshRefOidFromFacts(facts, facts.comparisonBaseRef);
+  return { ...facts, comparisonBaseOid };
+}
+
+async function refreshFactsComparisonBase(
+  cwd: string,
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
   baseMoved: boolean,
+  context?: CheckoutContext,
 ): Promise<Extract<CheckoutSnapshotFacts, { isGit: true }>> {
   if (!baseMoved) {
     return facts;
   }
-  const comparisonBaseOid = await readFreshRefOidFromFacts(facts, facts.comparisonBaseRef);
-  return { ...facts, comparisonBaseOid };
+  const freshFacts = await resolveComparisonBaseForRefresh(cwd, facts, context);
+  context?.onComparisonBaseRefResolved?.(freshFacts.comparisonBaseRef);
+  return freshFacts;
 }
 
 export async function getCheckoutRefDerivedState(
@@ -4267,16 +4307,10 @@ export async function getCheckoutRefDerivedState(
   movedRemoteRefs: ReadonlySet<string>,
   context?: CheckoutContext,
 ): Promise<CheckoutRefDerivedState> {
-  const {
-    baseMoved,
-    comparisonRef,
-    currentBranch,
-    normalizedResolvedBase,
-    upstreamMoved,
-    upstreamRef,
-  } = getCheckoutRefMovement(facts, movedRemoteRefs);
+  const { baseMoved, currentBranch, normalizedResolvedBase, upstreamMoved, upstreamRef } =
+    getCheckoutRefMovement(facts, movedRemoteRefs);
 
-  const freshFacts = await refreshFactsComparisonBaseOid(facts, baseMoved);
+  const freshFacts = await refreshFactsComparisonBase(cwd, facts, baseMoved, context);
   const freshContext: CheckoutContext = { ...context, facts: freshFacts };
 
   const aheadBehind =
@@ -4307,7 +4341,7 @@ export async function getCheckoutRefDerivedState(
           cwd,
           currentBranch,
           upstreamRef,
-          comparisonRef,
+          comparisonRef: freshFacts.comparisonBaseRef,
           baseMoved,
           aheadBehind,
           freshFacts,
