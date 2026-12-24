@@ -127,7 +127,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import { useAgentAutocomplete, usePromptLanguage } from "@/hooks/use-agent-autocomplete";
+import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
 import {
   type PluginClientSlashCommand,
   usePluginClientSlashCommands,
@@ -1178,7 +1178,7 @@ function ComposerContentImpl({
     () => hasPromptCommandCandidate(textSource.getSnapshot()),
     () => hasPromptCommandCandidate(textSource.getSnapshot()),
   );
-  const promptLanguage = usePromptLanguage({
+  const promptLanguage = useComposerPromptLanguage({
     serverId,
     agentId,
     draft: commandDraft,
