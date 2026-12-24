@@ -17,24 +17,21 @@ export type ProviderStatus =
 export function readProviderStatus({
   entry,
   installation,
-  namesSecret,
+  missingSecret,
   checking,
   removing,
 }: {
   entry: ProviderEntry;
   installation: ProviderInstallationState;
-  /** The page can set the provider's secrets, so it may ask for a missing one by name. */
-  namesSecret: boolean;
-  /** This page's Check again is running. */
+  /** The required secret the page can ask for by name, or null. */
+  missingSecret: string | null;
+  /** A check is running, whoever asked for it. */
   checking: boolean;
   removing: boolean;
 }): ProviderStatus {
   if (removing) return { kind: "removing" };
-  if (checking || entry.status === "loading") return { kind: "checking" };
-  const blocker = readBlocker(
-    namesSecret ? entry : { ...entry, instanceSettings: undefined },
-    installation,
-  );
+  if (checking) return { kind: "checking" };
+  const blocker = readBlocker(entry, installation, missingSecret);
   if (!blocker) return { kind: "available" };
   if (blocker.kind === "failing") return { kind: "unavailable", error: blocker.message };
   return blocker;

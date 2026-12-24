@@ -9,6 +9,7 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
+import { ProviderHeaderStatus } from "./provider-header";
 import { ProviderStatusLine } from "./provider-status-line";
 import { renderInHost } from "./render-in-host";
 
@@ -16,7 +17,7 @@ const config = MutableDaemonConfigSchema.parse({ mcp: { injectIntoAgents: false 
 const stay = () => {};
 const toast: ToastApi = { copied: stay, show: () => stay, error: stay };
 
-function connectHost(queryClient: QueryClient, serverId: string) {
+function connectHost(queryClient: QueryClient, serverId: string, providerInstances = true) {
   const store = useSessionStore.getState();
   store.initializeSession(serverId, null);
   onTestFinished(() => store.clearSession(serverId));
@@ -24,7 +25,7 @@ function connectHost(queryClient: QueryClient, serverId: string) {
     serverId,
     hostname: serverId,
     version: null,
-    features: { providerInstances: true },
+    features: { providerInstances },
   });
   queryClient.setQueryData(daemonConfigQueryKey(serverId), config);
 }
@@ -173,6 +174,34 @@ it.each([
 
   await expect.element(page.getByTestId("provider-status")).toHaveTextContent(line);
   expect(page.getByTestId("settings-row-error-dot").elements()).toHaveLength(errorTone ? 1 : 0);
+});
+
+/** Claude with a required secret that is not set. */
+function tokenless(status: ProviderEntry["status"]): ProviderEntry {
+  const fields = [{ type: "secret", key: "token", label: "Token", required: true }] as const;
+  return {
+    provider: "claude",
+    status,
+    enabled: true,
+    instanceSettings: settingsFields([...fields]),
+  };
+}
+
+it.each([
+  { when: "the host started a check", status: "loading", instances: true, line: "Checking..." },
+  { when: "a secret is unset", status: "error", instances: true, line: "Needs Token" },
+  { when: "the host cannot save it", status: "error", instances: false, line: "isn't available" },
+] as const)("says $line when $when", async ({ status, instances, line }) => {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host", instances);
+  const entry = tokenless(status);
+  renderInHost(
+    <ToastApiProvider api={toast}>
+      <ProviderHeaderStatus serverId="host" detail={found(entry)} entry={entry} />
+    </ToastApiProvider>,
+  );
+
+  await expect.element(page.getByTestId("provider-status")).toHaveTextContent(line);
 });
 
 const rejectedKey = {

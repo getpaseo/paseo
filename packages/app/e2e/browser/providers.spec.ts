@@ -384,12 +384,7 @@ test.describe("Provider settings, catalog, and removal", () => {
 
       await test.step("built-in provider offers no Remove", async () => {
         await openProviderDetail(page, "Claude");
-        await expectProviderActions(page, [
-          "Check again",
-          "Duplicate",
-          "Diagnostic report",
-          "Docs",
-        ]);
+        await expectProviderActions(page, { offers: ["Duplicate", "Docs"], withholds: ["Remove"] });
         await leaveProviderDetail(page);
       });
 
@@ -401,7 +396,7 @@ test.describe("Provider settings, catalog, and removal", () => {
 
         await openProviderDetail(page, CUSTOM_PROVIDER.name);
         await expectInstallOpensGuide(page, CUSTOM_PROVIDER.installGuide);
-        await expectProviderActions(page, ["Check again", "Diagnostic report", "Remove"]);
+        await expectProviderActions(page, { offers: ["Remove"], withholds: ["Duplicate", "Docs"] });
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
         await clickRemoveProviderAndAcceptWarning(page, {
@@ -468,7 +463,7 @@ test.describe("Provider settings, catalog, and removal", () => {
         });
         await expect(pluginProviderRow).toBeVisible();
         await openProviderDetail(page, PLUGIN_PROVIDER.name);
-        await expectProviderActions(page, ["Check again", "Duplicate", "Diagnostic report"]);
+        await expectProviderActions(page, { offers: ["Duplicate"], withholds: ["Remove"] });
         await leaveProviderDetail(page);
 
         // The provider survives a removeProviders patch pointed at it: the
@@ -612,7 +607,7 @@ test("offers no provider instances on a host without the feature", async ({ page
   await expect(page.getByRole("button", { name: "Duplicate a provider" })).toHaveCount(0);
 
   await openProviderDetail(page, "Claude");
-  await expectProviderActions(page, ["Check again", "Diagnostic report", "Docs"]);
+  await expectProviderActions(page, { offers: ["Docs"], withholds: ["Duplicate"] });
   // The host still publishes Claude's settings in its snapshot.
   await expect(page.getByTestId("provider-settings-form")).toHaveCount(0);
   await expect(page.getByTestId("provider-advanced")).toHaveCount(0);

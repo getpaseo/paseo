@@ -28,7 +28,7 @@ type InstallationFacts = Pick<ProviderInstallationRead, "state" | "updates" | "a
 export function readRowSummary(entry: ProviderEntry, facts: InstallationFacts): RowSummary {
   return (
     readRunningUpdate(facts) ??
-    readBlocker(entry, facts.state) ??
+    readBlocker(entry, facts.state, readMissingSecret(entry.instanceSettings)) ??
     readFailedUpdate(facts) ??
     readSettled(entry, facts)
   );
@@ -48,6 +48,7 @@ function readRunningUpdate({ updates, action }: InstallationFacts): RowSummary |
 export function readBlocker(
   entry: ProviderEntry,
   state: ProviderInstallationState,
+  missingSecret: string | null,
 ): Extract<
   RowSummary,
   { kind: "notInstalled" | "disabled" | "secretRequired" | "failing" }
@@ -59,8 +60,7 @@ export function readBlocker(
   if (!entry.enabled) return { kind: "disabled" };
   if (entry.status === "unavailable") return { kind: "notInstalled" };
   if (entry.status === "error") {
-    const field = readMissingSecret(entry.instanceSettings);
-    if (field !== null) return { kind: "secretRequired", field };
+    if (missingSecret !== null) return { kind: "secretRequired", field: missingSecret };
     return { kind: "failing", message: entry.error?.trim() || null };
   }
   return null;

@@ -11,10 +11,18 @@ export async function chooseProviderAction(page: Page, action: string): Promise<
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
-/** The menu offers exactly these actions, in this order. */
-export async function expectProviderActions(page: Page, actions: string[]): Promise<void> {
+/** What a provider's kind decides about its menu. The order is pinned where the items are. */
+export async function expectProviderActions(
+  page: Page,
+  { offers, withholds }: { offers: string[]; withholds: string[] },
+): Promise<void> {
   await openProviderMenu(page);
-  await expect(page.getByRole("menuitem")).toHaveText(actions);
+  for (const name of offers) {
+    await expect(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
+  }
+  for (const name of withholds) {
+    await expect(page.getByRole("menuitem", { name, exact: true })).toHaveCount(0);
+  }
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menuitem")).toHaveCount(0);
 }

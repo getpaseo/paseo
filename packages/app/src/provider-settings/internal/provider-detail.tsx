@@ -117,11 +117,13 @@ export function readProviderView({
   /** The host can set a provider's settings and secrets. */
   instances: boolean;
 }) {
+  // Only a host that can save the provider's secrets has a field to send the user to.
+  const missingSecret = instances ? readMissingSecret(entry.instanceSettings) : null;
   const installation = readShownInstallation({
     entry,
     installation: detail.installation.state,
     installGuide: readAcpProviderInstallGuide(detail.provider),
-    secretMissing: instances && readMissingSecret(entry.instanceSettings) !== null,
+    secretMissing: missingSecret !== null,
   });
   const refresh: ProviderRefresh = {
     checkedAt: entry.fetchedAt,
@@ -131,6 +133,7 @@ export function readProviderView({
   };
   const models = readShownModels(entry, installation);
   return {
+    missingSecret,
     installation,
     models,
     refresh,

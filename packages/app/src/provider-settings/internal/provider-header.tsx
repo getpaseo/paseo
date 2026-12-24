@@ -28,7 +28,7 @@ export function ProviderHeaderStatus({
   const status = readProviderStatus({
     entry,
     installation: view.installation,
-    namesSecret: instances,
+    missingSecret: view.missingSecret,
     checking: view.refresh.busy,
     removing: detail.removing,
   });

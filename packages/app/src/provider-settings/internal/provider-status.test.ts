@@ -12,11 +12,6 @@ const notInstalled: ProviderInstallationState = {
   status: "ready",
   installation: { inspection: { status: "not_installed" }, canUpdate: false },
 };
-const missingToken: ProviderSnapshotEntry["instanceSettings"] = {
-  fields: [{ type: "secret", key: "token", label: "OAuth token", required: true }],
-  values: {},
-  secretStatus: {},
-};
 
 function read(
   overrides: Partial<Parameters<typeof readProviderStatus>[0]> = {},
@@ -24,7 +19,7 @@ function read(
   return readProviderStatus({
     entry: entry(),
     installation: unsupported,
-    namesSecret: true,
+    missingSecret: null,
     checking: false,
     removing: false,
     ...overrides,
@@ -36,8 +31,7 @@ describe("provider status line", () => {
     expect(read()).toEqual({ kind: "available" });
   });
 
-  it("says a check is running, whether the host or this page started it", () => {
-    expect(read({ entry: entry({ status: "loading" }) })).toEqual({ kind: "checking" });
+  it("says a check is running", () => {
     expect(read({ checking: true })).toEqual({ kind: "checking" });
   });
 
@@ -66,12 +60,10 @@ describe("provider status line", () => {
   });
 
   it("names the required secret in place of the host's error", () => {
-    const failing = entry({ status: "error", error: "missing", instanceSettings: missingToken });
-    expect(read({ entry: failing })).toEqual({ kind: "secretRequired", field: "OAuth token" });
-    // A host whose settings the page cannot set gets its own words.
-    expect(read({ entry: failing, namesSecret: false })).toEqual({
-      kind: "unavailable",
-      error: "missing",
+    const failing = entry({ status: "error", error: "missing" });
+    expect(read({ entry: failing, missingSecret: "OAuth token" })).toEqual({
+      kind: "secretRequired",
+      field: "OAuth token",
     });
   });
 
