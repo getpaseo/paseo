@@ -1001,16 +1001,20 @@ export class MockLoadTestAgentSession implements AgentSession {
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
-      } else if (promptToText(prompt) === "Speak a short reply.") {
+      } else if (
+        this.assistantResponse !== null &&
+        promptToText(prompt) === "Speak a short reply."
+      ) {
         this.emitTurnStarted(turn);
-        this.emitTimeline(turn.turnId, {
-          type: "tool_call",
-          callId: `${turn.turnId}:speak`,
-          name: "speak",
-          status: "completed",
-          error: null,
-          detail: { type: "unknown", input: "Please review the changes.", output: null },
-        });
+        this.emitTimeline(
+          turn.turnId,
+          createToolCall({
+            callId: `${turn.turnId}:speak`,
+            name: "speak",
+            status: "completed",
+            detail: { type: "unknown", input: this.assistantResponse, output: null },
+          }),
+        );
         this.emitSettledAssistantTurn(turn, "Done.");
       } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
         this.emitTurnStarted(turn);

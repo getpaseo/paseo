@@ -1,3 +1,4 @@
+import { textDragBounds } from "../support/helpers/text-selection";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
@@ -401,27 +402,21 @@ test.describe("Composer focus, paging, and paste", () => {
   });
 
   test("selecting a spoken reply stays out of the composer", async ({ page }) => {
+    const sentence = "Please review the changes.";
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "spoken-selection-",
       title: "Spoken selection",
       initialPrompt: "Speak a short reply.",
+      featureValues: { mockAssistantResponse: sentence },
     });
     try {
       await agent.client.waitForFinish(agent.agentId, 15_000);
       await openAgentRoute(page, agent);
       await composerLocator(page).fill("Keep this draft");
 
-      const sentence = "Please review the changes.";
       const reply = page.getByText(sentence, { exact: true });
       await reply.hover();
-      const word = await reply.evaluate((element) => {
-        const text = element.firstChild!;
-        const range = document.createRange();
-        range.setStart(text, "Please ".length);
-        range.setEnd(text, "Please review".length);
-        const { left, right, top, height } = range.getBoundingClientRect();
-        return { left, right, y: top + height / 2 };
-      });
+      const word = await textDragBounds(reply, "review");
       await page.mouse.move(word.left, word.y);
       await page.mouse.down();
       await page.mouse.move(word.right, word.y, { steps: 10 });
