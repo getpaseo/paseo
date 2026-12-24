@@ -2057,6 +2057,28 @@ export const ja: TranslationResources = {
     actions: {
       settings: "設定",
     },
+    install: {
+      npm: {
+        install: "コンピューターに Paseo をインストール",
+        start: "起動する",
+        getPairingLink: "リレーを有効にしてペアリングリンクを取得",
+        getQrCode: "リレーを有効にして QR コードを取得",
+      },
+      docker: {
+        run: "パスワードを自分で設定して実行",
+        connect: "そのパスワードで「{{label}}」を使用",
+        guide: "ガイド",
+      },
+      desktop: {
+        label: "デスクトップ",
+        install: "コンピューターにアプリをインストール",
+        download: "ダウンロード",
+        openSettings: "設定を開く",
+        selectHost: "ホストを選択",
+        pairDevice: "「{{label}}」を選択",
+      },
+    },
+    alreadyRunning: "すでに Paseo を実行中ですか？",
   },
   modelSelector: {
     title: "プロバイダーを選択",
@@ -2202,6 +2224,9 @@ export const ja: TranslationResources = {
       expiresDays: "1回限り · {{count}}日後に期限切れ",
       expired: "招待の有効期限が切れました",
       createNew: "新しい招待を作成",
+      joined: "{{name}}が参加しました",
+      devicePaired: "デバイスをペアリングしました",
+      noLongerActive: "招待は無効になりました",
       createFailed: "招待を作成できませんでした",
       noLink: "招待の作成中にホストのアドレスが変わりました。もう一度お試しください。",
     },
@@ -2218,8 +2243,7 @@ export const ja: TranslationResources = {
       sharedTitle: "共有アクセス",
       enableLabel: "アクセス制御を有効にする",
       enableHint: "招待されたアカウントだけが接続できます",
-      enableHintPassword: "招待されたアカウントとパスワードを知っている人が接続できます",
-      enableEnvHint: "PASEO_PASSWORD で管理されています",
+      enableLockedHint: "このホストにパスワードが設定されている間は常にオンです",
       relayUpgradeLabel: "古いリレーリンクは今も招待なしで接続できます。",
       relayUpgradeAction: "リレー経由は招待を必須にする",
       relayLatchWarning:
@@ -2243,9 +2267,6 @@ export const ja: TranslationResources = {
       disableMessage: "ネットワーク上の誰でも招待なしで接続できるようになります。",
       disableRelayNote: "リレー経由の接続には引き続き招待が必要です。",
       disableConfirm: "無効にする",
-      disableRemovePasswordMessage:
-        "ネットワーク上の誰でも招待なしで接続できるようになり、ホストのパスワードは削除されます。",
-      disabling: "無効にしています...",
       otherConnectionsTitle: "その他の接続",
       revokeDeviceTitle: "{{name}} を取り消しますか？",
       revokeDeviceMessage: "このデバイスは切断され、アクセスが失われます。",
@@ -2497,6 +2518,7 @@ export const ja: TranslationResources = {
       hostLabel: "ホスト",
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
+      addressLabel: "アドレス",
       connect: "接続",
       savedHostLabel: "保存済みのホスト",
       replaceLogin: {
@@ -2518,6 +2540,9 @@ export const ja: TranslationResources = {
     },
     connectionMethods: {
       title: "接続を追加",
+      manual: {
+        title: "手動で接続",
+      },
       direct: {
         title: "直接接続",
         description: "ローカルネットワークまたはVPN。",
@@ -2630,7 +2655,6 @@ export const ja: TranslationResources = {
       cameraPermissionBody:
         "デーモンからのペアリングQRコードをスキャンするためにカメラへのアクセスを許可してください。",
       grantPermission: "権限を許可",
-      pairing: "ペアリング中...",
       unableToPair: "ホストをペアリングできません",
       errorTitle: "エラー",
     },
@@ -4008,7 +4032,16 @@ export const ja: TranslationResources = {
         name: "名前",
         description: "説明",
         optional: "任意",
-        namePlaceholder: "例: 仕事用",
+        namePlaceholder: "例: {{baseLabel}} (仕事用)",
+        defaultMode: "既定",
+        managedMode: "管理対象",
+        customMode: "カスタム",
+        managedHint: "Paseo がこのフォルダーを管理し、プロバイダーの削除時に削除します。",
+        folderPath: "フォルダーのパス",
+        copyField: "{{label}}をコピー",
+        customHint: "Paseo の管理フォルダーの外にあるフォルダーは残ります。",
+        removeDirectory:
+          "プロバイダー、保存済みのキー、Paseo がこのプロバイダー用に管理するフォルダーを削除します。他のフォルダーは残ります。",
         signInTitle: "ターミナルからサインイン",
         command: "コマンド",
         copySignInCommand: "サインインコマンドをコピー",
@@ -4016,20 +4049,13 @@ export const ja: TranslationResources = {
         duplicateHint: "独自の設定とサインインを持つもう 1 つのコピー",
         duplicateProvider: "プロバイダーを複製",
         base: "プロバイダー",
-        separateFolder: "専用フォルダー",
-        separateFolderHint:
-          "プロバイダーが対応していれば、サインインとセッションを分けて保持します",
         create: "作成",
         advanced: "詳細設定",
         advancedHint: "config.json の値",
-        on: "オン",
-        off: "オフ",
         launchCommand: "起動コマンド",
         defaultValue: "デフォルト",
         environment: "環境変数",
         none: "なし",
-        removeHint: "フォルダーと保存済みキーも削除します",
-        removeMessage: "プロバイダー、専用フォルダー、保存済みキーを削除します。元に戻せません。",
         copyLabel: "コピーを作成",
         secretRequiredTitle: "{{field}}が必要です",
         secretRequiredDescription: "下の設定で{{field}}を入力すると、セットアップが完了します。",

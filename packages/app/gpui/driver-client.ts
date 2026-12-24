@@ -112,7 +112,8 @@ export type ImeStep = { mark: string } | { commit: string };
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
-  query(by: "testID" | "text", value: string): Promise<QueryMatch[]>;
+  /** Views whose `testID` or text contains `value`, or equals it with `exact`, in no fixed order. */
+  query(by: "testID" | "text", value: string, options?: { exact?: boolean }): Promise<QueryMatch[]>;
   nodeWithId(testID: string, requireLayout?: boolean): Promise<DriverNode>;
   /**
    * Screenshots one element and decodes it. A node can have layout before the renderer has a frame
@@ -122,6 +123,8 @@ export interface GpuiDriver {
   /** Screenshots the entire active window (including modal overlays) and decodes it. */
   captureWindow(): Promise<ElementCapture>;
   click(tag: number): Promise<void>;
+  /** Presses and releases at a window point, where the renderer's own hit testing resolves it. */
+  clickAt(point: { x: number; y: number }): Promise<void>;
   hover(tag: number): Promise<void>;
   pressKey(key: string): Promise<void>;
   typeText(tag: number, text: string): Promise<void>;
@@ -175,8 +178,12 @@ export async function connectGpuiDriver(options: {
     return (await client.tree()).children.flatMap(flatten);
   }
 
-  async function query(by: "testID" | "text", value: string): Promise<QueryMatch[]> {
-    const matches = await client.query(by, value);
+  async function query(
+    by: "testID" | "text",
+    value: string,
+    match?: { exact?: boolean },
+  ): Promise<QueryMatch[]> {
+    const matches = await client.query(by, value, match);
     return matches.filter((node) => node.visible !== false);
   }
 
@@ -193,6 +200,12 @@ export async function connectGpuiDriver(options: {
 
   async function click(tag: number): Promise<void> {
     await client.click(tag);
+  }
+
+  async function clickAt({ x, y }: { x: number; y: number }): Promise<void> {
+    await request("mouseMove", { x, y });
+    await request("mouseDown", { x, y });
+    await request("mouseUp", { x, y });
   }
 
   async function hover(tag: number): Promise<void> {
@@ -371,6 +384,7 @@ export async function connectGpuiDriver(options: {
     captureElement,
     captureWindow,
     click,
+    clickAt,
     hover,
     pressKey,
     typeText,

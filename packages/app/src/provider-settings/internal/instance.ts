@@ -23,7 +23,12 @@ function slugify(text: string): string {
 /** `<base>-<name>`, numbered until no provider holds it. */
 export function createInstanceId(baseId: string, name: string, taken: ReadonlySet<string>): string {
   // Plugin provider ids may hold characters a configured provider id may not.
-  const slug = [slugify(baseId), slugify(name)].filter(Boolean).join("-");
+  const base = slugify(baseId);
+  const label = slugify(name);
+  const slug =
+    label === base || label.startsWith(`${base}-`)
+      ? label
+      : [base, label].filter(Boolean).join("-");
   const stem = /^[a-z]/.test(slug) ? slug : `provider-${slug}`;
   let id = stem;
   for (let suffix = 2; taken.has(id); suffix += 1) {
@@ -35,37 +40,33 @@ export function createInstanceId(baseId: string, name: string, taken: ReadonlySe
 export interface NewInstance {
   baseId: string;
   name: string;
-  instanceDir: boolean;
 }
 
 /** The config entry that adds an instance of `baseId`. */
-export function newInstanceConfig({ baseId, name, instanceDir }: NewInstance): {
+export function newInstanceConfig({ baseId, name }: NewInstance): {
   extends: string;
   label: string;
-  instanceDir?: true;
 } {
   return {
     extends: baseId,
     label: name.trim(),
-    ...(instanceDir ? { instanceDir: true as const } : {}),
   };
 }
 
 /** What removing a provider deletes, as the words shown beside Remove and in its confirmation. */
-export function readRemovalCopy(
-  entry: { extends?: string },
-  configured: { instanceDir?: boolean } | undefined,
-) {
+export function readRemovalCopy(entry: {
+  extends?: string;
+  instanceSettings?: { fields: readonly { type: string }[] };
+}) {
+  if (entry.instanceSettings?.fields.some((field) => field.type === "directory"))
+    return {
+      hint: "settings.providers.instance.removeDirectory",
+      message: "settings.providers.instance.removeDirectory",
+    } as const;
   if (!entry.extends) {
     return {
       hint: "settings.providers.detail.removeHint",
       message: "settings.providers.remove.confirmMessage",
-    } as const;
-  }
-  if (configured?.instanceDir) {
-    return {
-      hint: "settings.providers.instance.removeHint",
-      message: "settings.providers.instance.removeMessage",
     } as const;
   }
   return {

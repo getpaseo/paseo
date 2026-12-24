@@ -20,7 +20,6 @@ export interface InstanceFormSeed extends InstanceFormHost {
 export interface InstanceFormState {
   baseId: string | null;
   name: string;
-  instanceDir: boolean;
   creating: boolean;
   canCreate: boolean;
 }
@@ -36,7 +35,6 @@ export interface InstanceFormModel {
   applyHost(host: InstanceFormHost): void;
   setBase(baseId: string): void;
   setName(name: string): void;
-  setInstanceDir(instanceDir: boolean): void;
   /**
    * Creates the instance. Resolves with the ID to open, or null when there is none: nothing was
    * ready to create, the creation failed, or the form closed before it finished.
@@ -48,7 +46,6 @@ export interface InstanceFormModel {
 interface Inputs extends InstanceFormHost {
   pickedBaseId: string | null;
   name: string;
-  instanceDir: boolean;
 }
 
 export function openInstanceForm(seed: InstanceFormSeed): InstanceFormModel {
@@ -59,15 +56,14 @@ export function openInstanceForm(seed: InstanceFormSeed): InstanceFormModel {
     creating: seed.creating,
     pickedBaseId: null,
     name: "",
-    instanceDir: true,
   };
 
   function derive(): InstanceFormState {
-    const { bases, creating, pickedBaseId, name, instanceDir } = inputs;
+    const { bases, creating, pickedBaseId, name } = inputs;
     const baseId = pickedBaseId ?? seed.initialBaseId ?? bases[0] ?? null;
     const registered = baseId !== null && bases.includes(baseId);
     const canCreate = registered && name.trim() !== "" && !creating;
-    return { baseId, name, instanceDir, creating, canCreate };
+    return { baseId, name, creating, canCreate };
   }
 
   let state = derive();
@@ -91,11 +87,10 @@ export function openInstanceForm(seed: InstanceFormSeed): InstanceFormModel {
     },
     setBase: (pickedBaseId) => publish({ pickedBaseId }),
     setName: (name) => publish({ name }),
-    setInstanceDir: (instanceDir) => publish({ instanceDir }),
     async submit(addInstance) {
-      const { baseId, name, instanceDir, canCreate } = state;
+      const { baseId, name, canCreate } = state;
       if (!canCreate || baseId === null) return null;
-      const { providerId, added } = addInstance({ baseId, name, instanceDir });
+      const { providerId, added } = addInstance({ baseId, name });
       return (await added) && !closed ? providerId : null;
     },
     close() {

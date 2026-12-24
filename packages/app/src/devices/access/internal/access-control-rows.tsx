@@ -4,24 +4,15 @@ import { SettingsAction, SettingsSwitch } from "@/components/settings";
 
 // Each row is its own component, not one fragment, so the card around them can divide them.
 
-/** The change is confirmed by a surface the caller owns, so this only asks to open it. */
-function enableHintKey(input: { managedByEnv: boolean; passwordConfigured: boolean }) {
-  if (input.managedByEnv) return "devices.access.enableEnvHint";
-  return input.passwordConfigured
-    ? "devices.access.enableHintPassword"
-    : "devices.access.enableHint";
-}
-
+/** A change is confirmed by a surface the caller owns, so this only asks to open it. */
 export function AccessControlSwitchRow({
   enabled,
-  managedByEnv,
   passwordConfigured,
   onRequestEnable,
   onRequestDisable,
 }: {
   enabled: boolean;
-  /** `PASEO_PASSWORD` holds access control on. */
-  managedByEnv: boolean;
+  /** The host refuses to turn access control off while it has a password. */
   passwordConfigured: boolean;
   onRequestEnable: () => void;
   onRequestDisable: () => void;
@@ -37,10 +28,11 @@ export function AccessControlSwitchRow({
   return (
     <SettingsSwitch
       label={t("devices.access.enableLabel")}
-      hint={t(enableHintKey({ managedByEnv, passwordConfigured }))}
-      value={enabled}
+      hint={t(passwordConfigured ? "devices.access.enableLockedHint" : "devices.access.enableHint")}
+      // A new password reaches the app before the policy it turned on does.
+      value={passwordConfigured || enabled}
       onValueChange={handleToggle}
-      disabled={managedByEnv}
+      disabled={passwordConfigured}
       testID="devices-access-control-row"
     />
   );

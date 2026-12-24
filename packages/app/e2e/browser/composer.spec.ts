@@ -1,3 +1,4 @@
+import { textDragBounds } from "../support/helpers/text-selection";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
@@ -206,7 +207,7 @@ function autocompletePopover(page: Page) {
 }
 
 function composerPill(page: Page, label: string) {
-  return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
+  return composerLocator(page).getByTestId("prompt-token-pill").filter({ hasText: label });
 }
 
 async function pickSuggestion(page: Page, typed: string, name: string): Promise<void> {
@@ -394,6 +395,37 @@ test.describe("Composer focus, paging, and paste", () => {
       await expect(feed.getByText(/stress-update-1/)).toHaveCount(1);
       await waitForTimelineGeometryToSettle(page);
       await expectTimelinePromptPositionPreserved(page, readingPosition);
+      await expectComposerText(page, "Keep this draft");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("selecting a spoken reply stays out of the composer", async ({ page }) => {
+    const sentence = "Please review the changes.";
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "spoken-selection-",
+      title: "Spoken selection",
+      initialPrompt: "Speak a short reply.",
+      featureValues: { mockAssistantResponse: sentence },
+    });
+    try {
+      await agent.client.waitForFinish(agent.agentId, 15_000);
+      await openAgentRoute(page, agent);
+      await composerLocator(page).fill("Keep this draft");
+
+      await expect(page.getByText("Spoke", { exact: true })).toBeVisible();
+      const reply = page.getByText(sentence, { exact: true });
+      await reply.hover();
+      const word = await textDragBounds(reply, "review");
+      await page.mouse.move(word.left, word.y);
+      await page.mouse.down();
+      await page.mouse.move(word.right, word.y, { steps: 10 });
+      await page.mouse.up();
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("review");
+
+      await reply.click({ clickCount: 3 });
+      expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(sentence);
       await expectComposerText(page, "Keep this draft");
     } finally {
       await agent.cleanup();
@@ -1359,7 +1391,7 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
         await expectComposerText(page, 'Read @"docs/release notes.md"');
         await page.keyboard.press("Backspace");
         await expectComposerText(page, "Read ");
-        await expect(composerLocator(page).getByTestId("composer-token-pill")).toHaveCount(0);
+        await expect(composerLocator(page).getByTestId("prompt-token-pill")).toHaveCount(0);
 
         await pickSuggestion(page, "@release", "docs/release notes.md");
         await expectComposerText(page, 'Read @"docs/release notes.md" ');

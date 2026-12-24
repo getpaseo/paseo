@@ -12,6 +12,7 @@ import {
   decodeWorkspaceIdFromPathSegment,
 } from "@/utils/host-routes";
 import { expect, metroTest, test, type Page } from "../support/fixtures";
+import { blockDeveloperDaemon } from "../support/helpers/developer-daemon";
 import { gotoAppShell, openSettings, selectModel } from "../support/helpers/app";
 import {
   createMockIdleAgent,
@@ -675,10 +676,7 @@ async function connectRestartDaemonClient(port: number): Promise<RestartDaemonCl
 }
 
 async function seedBrowserForDaemon(page: Page, input: { serverId: string; port: number }) {
-  await page.route(/:(6767)\b/, (route) => route.abort());
-  await page.routeWebSocket(/:(6767)\b/, async (ws) => {
-    await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
-  });
+  await blockDeveloperDaemon(page);
   await page.route(
     "**/*",
     async (route) => {

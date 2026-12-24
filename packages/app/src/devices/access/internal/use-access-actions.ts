@@ -3,14 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { AccountView, DeviceView, InvitationView } from "./model";
-import {
-  createChangeLock,
-  removePasswordAndDisable,
-  runConfirmed,
-  runFromSheet,
-  type SheetOutcome,
-} from "./change-lock";
-import type { DisableAccessControl } from "@/devices/daemon-password-form-model";
+import { createChangeLock, runConfirmed, runFromSheet, type SheetOutcome } from "./change-lock";
 import { messageOf } from "@/utils/message-of";
 import type { DaemonAccess } from "./use-daemon-access";
 
@@ -20,7 +13,6 @@ export interface AccessActions {
   /** One-way: the host keeps requiring invites over the relay from then on. */
   requireRelayInvites(): Promise<SheetOutcome>;
   disableAccessControl(effect: { relayRequiresAuth: boolean }): Promise<void>;
-  disableAccessControlRemovingPassword: DisableAccessControl;
   revokeDevice(device: DeviceView): Promise<void>;
   revokeAccount(account: AccountView): Promise<void>;
   revokeInvitation(invitation: InvitationView, name: string): Promise<void>;
@@ -91,8 +83,6 @@ export function useAccessActions(
             ),
           () => attempt(t("devices.access.changeError"), () => setPolicy({ mode: "open" })),
         ),
-      disableAccessControlRemovingPassword: (password) =>
-        removePasswordAndDisable(lock, password, () => setPolicy({ mode: "open" })),
       revokeDevice: (device) =>
         revokeWithConfirmation(
           t("devices.access.revokeDeviceTitle", { name: device.label }),

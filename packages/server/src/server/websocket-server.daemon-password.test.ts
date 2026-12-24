@@ -516,59 +516,67 @@ describe("live daemon password management and session eviction", () => {
     await remoteClient.close();
   }, 20_000);
 
-  test("rejects an in-flight header-auth socket when the password rotates during verification", async () => {
-    let releaseCompare!: () => void;
-    let compareStarted!: () => void;
-    const compareStartedPromise = new Promise<void>((resolve) => {
-      compareStarted = resolve;
-    });
-    const compareGate = new Promise<void>((resolve) => {
-      releaseCompare = resolve;
-    });
+  test.each([
+    { change: "rotates", nextPassword: "new-pass-456" },
+    { change: "is removed", nextPassword: null },
+  ])(
+    "rejects an in-flight header-auth socket when the password $change during verification",
+    async ({ nextPassword }) => {
+      let releaseCompare!: () => void;
+      let compareStarted!: () => void;
+      const compareStartedPromise = new Promise<void>((resolve) => {
+        compareStarted = resolve;
+      });
+      const compareGate = new Promise<void>((resolve) => {
+        releaseCompare = resolve;
+      });
 
-    const initialHash = hashDaemonPassword("old-pass-123");
-    const passwordStore = new DaemonPasswordStore({
-      initialHash,
-      comparePassword: async (candidate, hash) => {
-        if (candidate === "old-pass-123" && hash === initialHash) {
-          compareStarted();
-          await compareGate;
-          return true;
-        }
-        return false;
-      },
-    });
+      const initialHash = hashDaemonPassword("old-pass-123");
+      const passwordStore = new DaemonPasswordStore({
+        initialHash,
+        comparePassword: async (candidate, hash) => {
+          if (candidate === "old-pass-123" && hash === initialHash) {
+            compareStarted();
+            await compareGate;
+            return true;
+          }
+          return false;
+        },
+      });
 
-    const testDaemon = await createTestPaseoDaemon({
-      relayEnabled: false,
-      lazyTerminalWorker: true,
-      auth: {
-        password: initialHash,
-        passwordStore,
-        getPasswordHash: () => passwordStore.getPasswordHash(),
-        verifyPassword: (candidate) => passwordStore.verify(candidate),
-      },
-    });
-    daemons.push(testDaemon);
-    const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
+      const testDaemon = await createTestPaseoDaemon({
+        relayEnabled: false,
+        lazyTerminalWorker: true,
+        auth: {
+          password: initialHash,
+          passwordStore,
+          getPasswordHash: () => passwordStore.getPasswordHash(),
+          verifyPassword: (candidate) => passwordStore.verify(candidate),
+        },
+      });
+      daemons.push(testDaemon);
+      const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
 
-    // Start header-auth WebSocket using old password; pauses inside async compare.
-    const headerWs = new WebSocket(wsUrl, {
-      headers: { Authorization: "Bearer old-pass-123" },
-    });
-    const headerClose = waitForClose(headerWs);
-    await compareStartedPromise;
+      // Start header-auth WebSocket using old password; pauses inside async compare.
+      const headerWs = new WebSocket(wsUrl, {
+        headers: { Authorization: "Bearer old-pass-123" },
+      });
+      const headerClose = waitForClose(headerWs);
+      await compareStartedPromise;
 
-    // Rotate the password while header-auth compare is still awaiting.
-    await passwordStore.setPassword({
-      password: "new-pass-456",
-      isLocalCredential: true,
-    });
+      // Change the password while header-auth compare is still awaiting.
+      await passwordStore.setPassword({
+        password: nextPassword,
+        isLocalCredential: true,
+        canSignInWithoutPassword: () => true,
+      });
 
-    // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
-    releaseCompare();
-    expect(await headerClose).toEqual({ code: 4401, reason: "Incorrect password" });
-  }, 20_000);
+      // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
+      releaseCompare();
+      expect(await headerClose).toEqual({ code: 4401, reason: "Incorrect password" });
+    },
+    20_000,
+  );
 
   test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
     let releaseFirst!: () => void;

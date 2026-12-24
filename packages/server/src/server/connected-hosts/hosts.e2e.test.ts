@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { randomBytes } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
@@ -12,6 +13,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
+import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
 import {
   agentSubscriptionsSchema,
   createSqliteAgentSubscriptionStore,
@@ -181,6 +183,65 @@ test("SDK saves unreachable hosts, rejects syntax and preserves source identity 
   ).rejects.toMatchObject({ code: "source_conflict" });
   await paseo.hosts.remove(saved.registrationId);
   expect((await paseo.hosts.list()).hosts).toEqual([]);
+});
+
+async function openCliSocket(host: TestPaseoDaemon, clientId: string) {
+  const socket = new WebSocket(`ws://127.0.0.1:${host.port}/ws`);
+  cleanup.push(async () => socket.terminate());
+  await once(socket, "open");
+  const info = once(socket, "message");
+  socket.send(
+    JSON.stringify({
+      type: "hello",
+      clientId,
+      clientType: "cli",
+      protocolVersion: 1,
+      capabilities: { owned_subscriptions: true },
+    }),
+  );
+  const [welcome] = await info;
+  expect(JSON.parse(welcome.toString())).toMatchObject({
+    type: "session",
+    message: { type: "status", payload: { status: "server_info" } },
+  });
+  return socket;
+}
+
+test("a stalled client cannot disconnect another client's connected-host route", async () => {
+  const b = await daemon();
+  const wire = await hostWire(b);
+  const a = await daemon();
+  const { paseo } = await api(a);
+  await paseo.hosts.add({ connection: wire.connection, label: "B" });
+  const directory = await online(paseo);
+  const routed = await paseo.hosts.client(directory.hosts[0]!.serverId!);
+  cleanup.push(() => routed.dispose());
+
+  const accepted = Promise.withResolvers<Socket>();
+  const onConnection = (event: unknown) => {
+    const { socket } = event as { socket: Socket };
+    if (socket.localPort === a.port) accepted.resolve(socket);
+  };
+  const connections = diagnosticsChannel("net.server.socket");
+  connections.subscribe(onConnection);
+  cleanup.push(async () => {
+    connections.unsubscribe(onConnection);
+  });
+  const slow = await openCliSocket(a, "slow");
+  // Keep the echoed request ID queued regardless of how much TCP buffers on this OS.
+  const socket = await accepted.promise;
+  socket.cork();
+  cleanup.push(async () => socket.uncork());
+  slow.send(
+    JSON.stringify({
+      type: "session",
+      message: { type: "hosts.list.request", requestId: "x".repeat(40 * 1024 * 1024) },
+    }),
+  );
+  await expect
+    .poll(() => socket.writableLength, { timeout: 10000 })
+    .toBeGreaterThan(32 * 1024 * 1024);
+  expect((await routed.workspaces.list()).entries).toEqual([]);
 });
 
 test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origin disposal", async () => {
@@ -1660,20 +1721,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
 
 test("malformed routing headers terminate their physical source and leave the daemon usable", async () => {
   const b = await daemon();
-  const socket = new WebSocket(`ws://127.0.0.1:${b.port}/ws`);
-  cleanup.push(async () => socket.terminate());
-  await once(socket, "open");
-  const info = once(socket, "message");
-  socket.send(
-    JSON.stringify({
-      type: "hello",
-      clientId: "malformed-route",
-      clientType: "cli",
-      protocolVersion: 1,
-      capabilities: { owned_subscriptions: true },
-    }),
-  );
-  await info;
+  const socket = await openCliSocket(b, "malformed-route");
   const opened = once(socket, "message");
   socket.send(
     JSON.stringify({
@@ -2390,6 +2438,74 @@ test(
   },
 );
 
+async function connectedMcpParent(
+  parentSettings: { systemPrompt?: string; modeId?: string },
+  agentClients = createTestAgentClients(),
+) {
+  const a = await daemon({ mcpEnabled: true });
+  const b = await daemon({ agentClients });
+  const origin = await api(a);
+  const destination = await api(b);
+  await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+  const serverId = (await online(origin.paseo)).hosts[0]?.serverId;
+  if (!serverId) throw new Error("Connected host has no server ID");
+  const workspace = await origin.paseo.workspaces.create({
+    source: { kind: "directory", path: a.workDir },
+  });
+  const remoteWorkspace = await destination.paseo.workspaces.create({
+    source: { kind: "directory", path: b.workDir },
+  });
+  const parent = await workspace.agents.create({
+    config: { provider: "claude/claude-test", ...parentSettings },
+    title: "MCP parent",
+  });
+  const mcp = new Client({ name: "connected-parent", version: "1" });
+  cleanup.push(() => mcp.close());
+  await mcp.connect(mcpTransport(a, parent.id));
+
+  return { a, b, destination, mcp, serverId, workspace, remoteWorkspace };
+}
+
+test(
+  "MCP creation preserves explicit system prompts on connected hosts",
+  { timeout: 30000 },
+  async () => {
+    const { a, b, mcp, serverId, workspace, remoteWorkspace } = await connectedMcpParent({
+      systemPrompt: "Parent instructions",
+    });
+    for (const scenario of [
+      { home: a.paseoHome, workspaceId: workspace.id, prompt: "  Child instructions  " },
+      {
+        home: b.paseoHome,
+        workspaceId: remoteWorkspace.id,
+        serverId,
+        prompt: "  Child instructions  ",
+      },
+      { home: b.paseoHome, workspaceId: remoteWorkspace.id, serverId, prompt: "   " },
+      { home: b.paseoHome, workspaceId: remoteWorkspace.id, serverId, prompt: undefined },
+    ]) {
+      const response = await mcp.callTool({
+        name: "create_agent",
+        arguments: {
+          serverId: scenario.serverId,
+          workspaceId: scenario.workspaceId,
+          provider: "claude/claude-test",
+          title: "Prompt child",
+          initialPrompt: "Report your instructions",
+          settings: scenario.prompt === undefined ? undefined : { systemPrompt: scenario.prompt },
+        },
+      });
+      expect(response.isError, JSON.stringify(response)).not.toBe(true);
+      const { agentId } = z.object({ agentId: z.string() }).parse(response.structuredContent);
+      const record = await withHomeAgentStorage(scenario.home, (storage) => storage.get(agentId));
+      expect(record).not.toBeNull();
+      expect(record?.config?.systemPrompt, scenario.serverId ? "remote child" : "local child").toBe(
+        scenario.prompt?.trim() || undefined,
+      );
+    }
+  },
+);
+
 test(
   "a constrained caller leaves remote agent modes to its harness and the destination host",
   { timeout: 30000 },
@@ -2401,26 +2517,10 @@ test(
       const listed = await catalog(options);
       return { ...listed, modes: [...listed.modes, { id: "careful", label: "Careful" }] };
     };
-    const a = await daemon({ mcpEnabled: true });
-    const b = await daemon({ agentClients: clients });
-    const origin = await api(a);
-    const destination = await api(b);
-    await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
-    const serverId = (await online(origin.paseo)).hosts[0]!.serverId!;
-    const workspace = await origin.paseo.workspaces.create({
-      source: { kind: "directory", path: a.workDir },
-    });
-    const remoteWorkspace = await destination.paseo.workspaces.create({
-      source: { kind: "directory", path: b.workDir },
-    });
-    const parent = await workspace.agents.create({
-      config: { provider: "claude/claude-test", modeId: "default" },
-      title: "Constrained parent",
-    });
-    const mcp = new Client({ name: "constrained-parent", version: "1" });
-    cleanup.push(() => mcp.close());
-    await mcp.connect(mcpTransport(a, parent.id));
-
+    const { destination, mcp, serverId, remoteWorkspace } = await connectedMcpParent(
+      { modeId: "default" },
+      clients,
+    );
     const created = await mcp.callTool({
       name: "create_agent",
       arguments: {
