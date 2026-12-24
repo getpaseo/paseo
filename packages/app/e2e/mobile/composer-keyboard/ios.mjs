@@ -5,6 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { resolveAutocompletePlacement } from "./autocomplete-placement.mjs";
@@ -625,12 +626,28 @@ async function sendWhileBusy() {
     { stdio: ["ignore", "pipe", "inherit"] },
   );
   const finished = new Promise((resolve) => stall.once("exit", resolve));
-  for await (const chunk of stall.stdout) {
-    if (String(chunk).includes("sent")) {
+  let tap;
+  let stallInterval;
+  for await (const line of createInterface({ input: stall.stdout })) {
+    if (line === "sent") {
+      // Allow the debugger request to reach Hermes. The simulator and the test
+      // share the Mac's clock, so we can check the entire press below.
+      await sleep(150);
+      const start = Date.now();
       ad("press", 'label="Send message"');
+      tap = { start, end: Date.now() };
+    } else {
+      stallInterval = JSON.parse(line);
     }
   }
-  if ((await finished) !== 0) throw new Error("Could not stall Hermes during Send");
+  if ((await finished) !== 0 || !stallInterval || !tap)
+    throw new Error("Could not stall Hermes during Send");
+  if (tap.start < stallInterval.start || tap.end > stallInterval.end) {
+    throw new Error(`Send missed the Hermes stall: ${JSON.stringify({ tap, stallInterval })}`);
+  }
+  process.stdout.write(
+    `Send at ${tap.start - stallInterval.start}–${tap.end - stallInterval.start} ms of ${stallInterval.end - stallInterval.start} ms stall\n`,
+  );
 }
 
 if (scenario === "send") {
