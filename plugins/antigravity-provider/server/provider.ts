@@ -221,6 +221,18 @@ export function antigravityLoadReplayEndsAtResponse(
   return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
 }
 
+export function antigravitySupportsTurnForkRewind(
+  agentInfo: { name: string; version: string } | null | undefined,
+): boolean {
+  if (agentInfo?.name !== "Antigravity ACP Server") return false;
+  const version = parseSemverTriplet(agentInfo.version);
+  if (!version) return false;
+  // agy 1.5.28 added per-turn `session/fork` through `_meta.jetbrains.air.fork`; 1.6.0 fixed
+  // those forks failing on conversations with a pre-turn configuration step, which Paseo
+  // creates by applying the session's mode and model on open.
+  return isVersionAtLeast(version, [1, 6, 0]);
+}
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -235,6 +247,10 @@ export function createAntigravityProvider(): ProviderRegistration {
       // COMPAT(antigravityLateLoadReplay): added in v0.18.0, remove once agy >=1.5.15 is required.
       loadReplayQuietPeriodMs: 200,
       loadReplayEndsAtResponse: antigravityLoadReplayEndsAtResponse,
+      conversationRewind: {
+        forkMetaKey: "jetbrains.air.fork",
+        supports: antigravitySupportsTurnForkRewind,
+      },
       includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {

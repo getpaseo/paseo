@@ -80,6 +80,17 @@ export interface AcpOptions {
   /** Select agents that finish replay before returning the session/load response. */
   loadReplayEndsAtResponse?: (agentInfo: InitializeResponse["agentInfo"]) => boolean;
   /**
+   * Advertise conversation rewind for agents that can fork a session after an earlier agent
+   * step. ACP has no standard rewind method: the adapter sends `session/fork` with
+   * `_meta.<forkMetaKey> = { messageId }` and rebinds the session to the fork it returns.
+   */
+  conversationRewind?: {
+    /** `_meta` key in `session/fork`; its value is `{ messageId }` of an agent step. */
+    forkMetaKey: string;
+    /** Only advertise when the agent honors per-turn forking, checked after initialize. */
+    supports?: (agentInfo: InitializeResponse["agentInfo"]) => boolean;
+  };
+  /**
    * Predicate deciding whether a tool call belongs in the session's timeline, asked once per call
    * on its first update. An excluded call still backs permission requests, but adds no timeline
    * row, does not end the streamed message, does not clear `lastAssistantMessage`, and does not

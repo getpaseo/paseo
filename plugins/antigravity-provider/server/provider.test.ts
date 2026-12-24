@@ -6,7 +6,11 @@ import { pathToFileURL } from "node:url";
 import { type AcpSessionObserverEvent, runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
+import {
+  antigravityLoadReplayEndsAtResponse,
+  antigravitySupportsTurnForkRewind,
+  createAntigravityProvider,
+} from "./provider.js";
 import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
 import {
   invokeSubagentRecords,
@@ -6701,6 +6705,22 @@ it("matches the live Antigravity ACP Server agentInfo for >=1.5.15 and rejects o
     false,
   );
   expect(antigravityLoadReplayEndsAtResponse(undefined)).toBe(false);
+});
+
+it("advertises rewind only for Antigravity ACP Server >=1.6.0", () => {
+  expect(
+    antigravitySupportsTurnForkRewind({ name: "Antigravity ACP Server", version: "1.6.0" }),
+  ).toBe(true);
+  expect(
+    antigravitySupportsTurnForkRewind({ name: "Antigravity ACP Server", version: "1.6.3" }),
+  ).toBe(true);
+  expect(
+    antigravitySupportsTurnForkRewind({ name: "Antigravity ACP Server", version: "1.5.28" }),
+  ).toBe(false);
+  expect(antigravitySupportsTurnForkRewind({ name: "Other ACP Server", version: "1.6.0" })).toBe(
+    false,
+  );
+  expect(antigravitySupportsTurnForkRewind(undefined)).toBe(false);
 });
 
 it("delivers post-load updates as live rows when initialize reports Antigravity ACP Server 1.5.30", async () => {

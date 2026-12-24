@@ -17,6 +17,8 @@ import {
   type ContentBlock,
   type CreateElicitationRequest,
   type CreateElicitationResponse,
+  type InitializeResponse,
+  type McpServer,
   type NewSessionResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
@@ -122,6 +124,19 @@ interface AcpBoundarySession {
   mutationLane: Promise<void>;
 }
 
+function supportsConversationRewind(
+  options: RunAcpProviderOptions,
+  probe: Pick<AcpRuntime, "agentCapabilities" | "agentInfo">,
+): boolean {
+  const rewind = options.acpOptions?.conversationRewind;
+  return (
+    rewind !== undefined &&
+    probe.agentCapabilities.loadSession === true &&
+    probe.agentCapabilities.sessionCapabilities?.fork !== undefined &&
+    (rewind.supports?.(probe.agentInfo) ?? true)
+  );
+}
+
 export async function createAcpProviderConnection(
   options: RunAcpProviderOptions,
   request: ProviderConnectRequest,
@@ -149,6 +164,9 @@ export async function createAcpProviderConnection(
   }
   if (probe.agentCapabilities.loadSession) {
     supportedCapabilities.push("session.persistence");
+  }
+  if (supportsConversationRewind(options, probe)) {
+    supportedCapabilities.push("session.revert.conversation");
   }
   if (options.acpOptions?.deferTurnOnRunningTools) {
     supportedCapabilities.push("prompt.steer");
@@ -395,9 +413,22 @@ async function dispatch(
       state.emit({ type: "request.completed", requestId: input.requestId });
       return;
     }
+    case "session.revert": {
+      const session = requireSession(state, input.sessionId);
+      if (input.scope !== "conversation") {
+        state.emit({
+          type: "request.failed",
+          requestId: input.requestId,
+          error: { message: `${input.type} is not supported by this ACP provider` },
+        });
+        return;
+      }
+      await mutateSession(session, () => session.runtime.revertConversation(input.token));
+      state.emit({ type: "request.completed", requestId: input.requestId });
+      return;
+    }
     case "session.archive":
     case "session.unarchive":
-    case "session.revert":
       state.emit({
         type: "request.failed",
         requestId: input.requestId,
@@ -618,8 +649,15 @@ interface DeferredTurnState {
 
 type DeferredReplyState = "idle" | "open" | "settled_with_open_tools" | "settled";
 
+interface PromptRewindAnchor {
+  messageId: string | null;
+  isFirstUserMessage: boolean;
+}
+
 interface ActivePrompt {
   turnId: string;
+  /** Fork point before this turn started; steered prompts rewind to it too. */
+  rewindAnchor: PromptRewindAnchor;
   settled: Promise<void>;
   cancelling: boolean;
   retired: boolean;
@@ -680,6 +718,7 @@ function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
 class AcpRuntime {
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
+  agentInfo: InitializeResponse["agentInfo"] = null;
   nativeSessionId = "";
   private readonly child: ChildProcessWithoutNullStreams | null;
   private emit: (event: ProviderEvent) => void;
@@ -698,6 +737,18 @@ class AcpRuntime {
   private readonly transformers: readonly AcpTransformer[];
   private configOptions: SessionConfigOption[] = [];
   private modes: NewSessionResponse["modes"] = null;
+  /** Latest agent step messageId since the last user message; the fork point before the next. */
+  private lastAgentStepMessageId: string | null = null;
+  private emittedUserMessage = false;
+  private replayUserMessage: {
+    id: string;
+    revertToken: ProviderTimelineItem["revertToken"] | undefined;
+  } | null = null;
+  private rewindContext: {
+    cwd: string;
+    mcpServers: McpServer[];
+    meta?: Record<string, unknown>;
+  } | null = null;
   private commandWaiter: (() => void) | null = null;
   private receivedInitialCommands = false;
   private messageSequence = 0;
@@ -829,9 +880,7 @@ class AcpRuntime {
         ? await Promise.race([initialize, spawnFailure])
         : await initialize;
       options.signal?.throwIfAborted();
-      runtime.agentCapabilities = initialized.agentCapabilities ?? {};
-      runtime.loadReplayEndsAtResponse =
-        options.options.acpOptions?.loadReplayEndsAtResponse?.(initialized.agentInfo) ?? false;
+      runtime.applyInitializeResult(initialized);
       return runtime;
     } catch (error) {
       await runtime.close();
@@ -929,6 +978,13 @@ class AcpRuntime {
     });
   }
 
+  applyInitializeResult(initialized: InitializeResponse): void {
+    this.agentCapabilities = initialized.agentCapabilities ?? {};
+    this.agentInfo = initialized.agentInfo ?? null;
+    this.loadReplayEndsAtResponse =
+      this.options.options.acpOptions?.loadReplayEndsAtResponse?.(initialized.agentInfo) ?? false;
+  }
+
   isUsable(): boolean {
     if (this.closing || this.processFailed) return false;
     if (this.child && (this.child.exitCode !== null || this.child.signalCode !== null))
@@ -963,6 +1019,10 @@ class AcpRuntime {
       Object.assign(metadata, prepared?.metadata);
     }
     const meta = Object.keys(metadata).length > 0 ? metadata : undefined;
+    this.rewindContext = { cwd: input.config.cwd, mcpServers, ...(meta ? { meta } : {}) };
+    this.lastAgentStepMessageId = null;
+    this.emittedUserMessage = false;
+    this.replayUserMessage = null;
     const isLoadedReplay = nativeSessionId !== null && input.history === "replay";
     const response = nativeSessionId
       ? await this.loadExistingSession(nativeSessionId, input, mcpServers, meta)
@@ -1173,7 +1233,11 @@ class AcpRuntime {
       }
     }
     const turnId = `acp:${input.prompt.clientMessageId}`;
-    const prompt = this.acceptPrompt(input.prompt, turnId);
+    const rewindAnchor: PromptRewindAnchor = {
+      messageId: this.lastAgentStepMessageId,
+      isFirstUserMessage: !this.emittedUserMessage,
+    };
+    const prompt = this.acceptPrompt(input.prompt, turnId, rewindAnchor);
     this.emit({
       type: "session.turn",
       sessionId: this.options.boundarySessionId,
@@ -1182,6 +1246,7 @@ class AcpRuntime {
     });
     const activePrompt: ActivePrompt = {
       turnId,
+      rewindAnchor,
       settled: Promise.resolve(),
       cancelling: false,
       retired: false,
@@ -2016,6 +2081,9 @@ class AcpRuntime {
         this.fallbackChunkIds.clear();
         return;
       }
+      if (update.messageId && this.conversationRewindOption) {
+        this.lastAgentStepMessageId = update.messageId;
+      }
       // A chunk of one kind ends every other kind's open item, whatever its
       // content or id: reasoning, then text, then reasoning again are three items.
       this.fallbackChunkIds.delete(
@@ -2075,6 +2143,16 @@ class AcpRuntime {
     const id = this.resolveChunkId("user_message_chunk", update.messageId);
     const text = `${this.messages.get(id) ?? ""}${update.content.text}`;
     this.messages.set(id, text);
+    if (this.replayUserMessage?.id !== id) {
+      const revertToken = this.userMessageRevertToken({
+        messageId: this.lastAgentStepMessageId,
+        isFirstUserMessage: !this.emittedUserMessage,
+      });
+      this.replayUserMessage = { id, revertToken };
+      this.lastAgentStepMessageId = null;
+      this.emittedUserMessage = true;
+    }
+    const revertToken = this.replayUserMessage.revertToken;
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
@@ -2083,6 +2161,7 @@ class AcpRuntime {
         id,
         text,
         ...(update.messageId ? { messageId: update.messageId } : {}),
+        ...(revertToken !== undefined ? { revertToken } : {}),
       },
     });
   }
@@ -2663,11 +2742,21 @@ class AcpRuntime {
     });
   }
 
-  private acceptPrompt(input: ProviderPrompt, turnId: string): ContentBlock[] {
+  private acceptPrompt(
+    input: ProviderPrompt,
+    turnId: string,
+    rewindAnchor: PromptRewindAnchor,
+  ): ContentBlock[] {
     const prompt = toAcpPrompt(input);
     const { clientMessageId } = input;
     this.replayWindow = null;
     this.fallbackChunkIds.clear();
+    const revertToken = this.userMessageRevertToken(rewindAnchor);
+    if (input.delivery !== "steer") {
+      this.lastAgentStepMessageId = null;
+      this.replayUserMessage = null;
+    }
+    this.emittedUserMessage = true;
     this.emit({
       type: "timeline.item",
       sessionId: this.options.boundarySessionId,
@@ -2679,6 +2768,7 @@ class AcpRuntime {
           .map((part) => part.text)
           .join("\n"),
         clientMessageId,
+        ...(revertToken !== undefined ? { revertToken } : {}),
       },
     });
     this.emit({
@@ -2688,6 +2778,69 @@ class AcpRuntime {
       result: { type: input.delivery === "steer" ? "steer" : "turn", turnId },
     });
     return prompt;
+  }
+
+  private get conversationRewindOption(): AcpOptions["conversationRewind"] {
+    return this.options.options.acpOptions?.conversationRewind;
+  }
+
+  private userMessageRevertToken(
+    anchor: PromptRewindAnchor,
+  ): ProviderTimelineItem["revertToken"] | undefined {
+    if (!this.conversationRewindOption) return undefined;
+    if (anchor.messageId) return { forkAfterMessageId: anchor.messageId };
+    return anchor.isFirstUserMessage ? { fresh: true } : undefined;
+  }
+
+  async revertConversation(token: JsonValue): Promise<void> {
+    const rewind = this.conversationRewindOption;
+    const context = this.rewindContext;
+    if (!rewind || !context) {
+      throw new Error("Conversation rewind is not enabled for this ACP provider");
+    }
+    const parsed = parseConversationRewindToken(token);
+    if (!parsed) {
+      throw new Error("Invalid conversation rewind token");
+    }
+    let next: {
+      sessionId: string;
+      modes?: NewSessionResponse["modes"];
+      configOptions?: SessionConfigOption[] | null;
+    };
+    if (parsed.kind === "fresh") {
+      next = await this.call(
+        this.connection.newSession({
+          cwd: context.cwd,
+          mcpServers: context.mcpServers,
+          ...(context.meta ? { _meta: context.meta } : {}),
+        }),
+      );
+    } else {
+      next = await this.call(
+        this.connection.unstable_forkSession({
+          sessionId: this.nativeSessionId,
+          cwd: context.cwd,
+          mcpServers: context.mcpServers,
+          _meta: { [rewind.forkMetaKey]: { messageId: parsed.messageId } },
+        }),
+      );
+    }
+    if (!next.sessionId) {
+      throw new Error("ACP conversation rewind returned no session id");
+    }
+    this.nativeSessionId = next.sessionId;
+    this.modes = next.modes ?? this.modes;
+    this.configOptions = next.configOptions ?? this.configOptions;
+    this.messages.clear();
+    this.fallbackChunkIds.clear();
+    this.lastAgentStepMessageId = null;
+    this.emittedUserMessage = false;
+    this.replayUserMessage = null;
+    this.emit({
+      type: "session.persistence",
+      sessionId: this.options.boundarySessionId,
+      persistence: nativePersistence(next.sessionId),
+    });
   }
 
   private get steerPendingPrompt(): boolean {
@@ -2718,7 +2871,7 @@ class AcpRuntime {
       return;
     }
     if (input.clearPendingPermissions) this.finishTurnPermissions(active.turnId);
-    const prompt = this.acceptPrompt(input, active.turnId);
+    const prompt = this.acceptPrompt(input, active.turnId, active.rewindAnchor);
     active.waitingSteers.push({ prompt, clientMessageId: input.clientMessageId });
     this.dispatchSteers(active);
   }
@@ -3355,6 +3508,16 @@ function toAcpPrompt(prompt: ProviderPrompt): ContentBlock[] {
     if (content.type === "text") return { type: "text", text: content.text };
     return { type: "text", text: renderPromptAttachmentAsText(content) };
   });
+}
+
+type ConversationRewindToken = { kind: "fresh" } | { kind: "fork"; messageId: string };
+
+function parseConversationRewindToken(token: JsonValue): ConversationRewindToken | null {
+  if (typeof token !== "object" || token === null || Array.isArray(token)) return null;
+  if (token.fresh === true) return { kind: "fresh" };
+  return typeof token.forkAfterMessageId === "string" && token.forkAfterMessageId.length > 0
+    ? { kind: "fork", messageId: token.forkAfterMessageId }
+    : null;
 }
 
 function nativePersistence(sessionId: string): ProviderPersistence {

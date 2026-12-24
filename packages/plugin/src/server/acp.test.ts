@@ -146,6 +146,7 @@ interface ConnectorResponse {
 
 interface ConnectorHarnessOptions {
   capabilities?: Record<string, unknown>;
+  agentInfo?: unknown;
   configOptions?: unknown[];
   /** Session updates the agent streams for a prompt (keyed by its text) before ending the turn. */
   promptUpdates?(promptText: string): unknown[];
@@ -171,18 +172,26 @@ function receiveConnectorMessage(
   respondToConnectorRequest(instance, request, options);
 }
 
+function connectorInitializeResult(
+  request: AcpRequestMessage,
+  options?: ConnectorHarnessOptions,
+): Record<string, unknown> {
+  return {
+    protocolVersion: request.params
+      ? (request.params as { protocolVersion: number }).protocolVersion
+      : PROTOCOL_VERSION,
+    agentCapabilities: options?.capabilities ?? {},
+    ...(options?.agentInfo ? { agentInfo: options.agentInfo } : {}),
+  };
+}
+
 function respondToConnectorRequest(
   instance: ConnectorInstance,
   request: AcpRequestMessage,
   options?: ConnectorHarnessOptions,
 ): void {
   if (request.method === "initialize") {
-    instance.respond(request, {
-      protocolVersion: request.params
-        ? (request.params as { protocolVersion: number }).protocolVersion
-        : PROTOCOL_VERSION,
-      agentCapabilities: options?.capabilities ?? {},
-    });
+    instance.respond(request, connectorInitializeResult(request, options));
   } else if (request.method === "session/new" || request.method === "session/load") {
     instance.respond(request, {
       sessionId: "connector-session",
@@ -12542,5 +12551,394 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     t.respond(0, "max_tokens");
     await t.expectEnd("failed");
     expect(t.ends()).toMatchObject([{ error: { message: "executor error" } }]);
+  });
+});
+
+describe("ACP conversation rewind through session/fork", () => {
+  const rewindCapability = "session.revert.conversation";
+  const forkCapabilities = { loadSession: true, sessionCapabilities: { fork: {} } };
+  const antigravityInfo = { name: "Antigravity ACP Server", version: "1.6.0" };
+  const rewindOptions = {
+    conversationRewind: { forkMetaKey: "jetbrains.air.fork" },
+  };
+
+  it("advertises conversation rewind only when the agent supports forking and supports accepts it", async () => {
+    const connectWithRewind = async (options: {
+      capabilities: Record<string, unknown>;
+      agentInfo?: unknown;
+      accepts: boolean;
+    }) => {
+      const { connector } = connectorHarness(options);
+      return runAcpProvider({
+        id: "rewind",
+        label: "Rewind",
+        connector,
+        acpOptions: {
+          conversationRewind: {
+            forkMetaKey: "jetbrains.air.fork",
+            supports: (agentInfo) => options.accepts && agentInfo?.version === "1.6.0",
+          },
+        },
+      }).connect({
+        versions: [1],
+        capabilities: ["prompt.message", "session.persistence", rewindCapability],
+      });
+    };
+
+    const advertised = await connectWithRewind({
+      capabilities: forkCapabilities,
+      agentInfo: antigravityInfo,
+      accepts: true,
+    });
+    expect(advertised.capabilities).toContain(rewindCapability);
+    await advertised.close();
+
+    const noFork = await connectWithRewind({
+      capabilities: { loadSession: true },
+      agentInfo: antigravityInfo,
+      accepts: true,
+    });
+    expect(noFork.capabilities).not.toContain(rewindCapability);
+    await noFork.close();
+
+    const noReplay = await connectWithRewind({
+      capabilities: { sessionCapabilities: { fork: {} } },
+      agentInfo: antigravityInfo,
+      accepts: true,
+    });
+    expect(noReplay.capabilities).not.toContain(rewindCapability);
+    await noReplay.close();
+
+    const rejected = await connectWithRewind({
+      capabilities: forkCapabilities,
+      agentInfo: antigravityInfo,
+      accepts: false,
+    });
+    expect(rejected.capabilities).not.toContain(rewindCapability);
+    await rejected.close();
+  });
+
+  it("tokens live prompts with the previous agent step and forks the session there", async () => {
+    const { connector, instances } = connectorHarness({
+      capabilities: forkCapabilities,
+      agentInfo: antigravityInfo,
+      promptUpdates(text) {
+        return text === "first prompt"
+          ? [
+              {
+                sessionUpdate: "agent_thought_chunk",
+                messageId: "step-1-thought",
+                content: { type: "text", text: "thinking" },
+              },
+              {
+                sessionUpdate: "agent_message_chunk",
+                messageId: "step-1",
+                content: { type: "text", text: "first answer" },
+              },
+            ]
+          : [
+              {
+                sessionUpdate: "agent_message_chunk",
+                messageId: "step-2",
+                content: { type: "text", text: "second answer" },
+              },
+            ];
+      },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/fork") return false;
+        runtime.respond(request, { sessionId: "connector-session-forked" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "rewind",
+      label: "Rewind",
+      connector,
+      acpOptions: rewindOptions,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", rewindCapability],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = (clientMessageId: string, text: string) =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+    const userMessages = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "user_message" ? [event.item] : [],
+      );
+    const completedTurn = (turnId: string) => (event: ProviderEvent) =>
+      event.type === "session.turn" && event.turnId === turnId && event.state === "completed";
+
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await prompt("client-1", "first prompt");
+      await waitForEvent(events, completedTurn("acp:client-1"));
+      await prompt("client-2", "second prompt");
+      await waitForEvent(events, completedTurn("acp:client-2"));
+
+      expect(userMessages().find((item) => item.id === "client-1")).toMatchObject({
+        revertToken: { fresh: true },
+      });
+      expect(userMessages().find((item) => item.id === "client-2")).toMatchObject({
+        revertToken: { forkAfterMessageId: "step-1" },
+      });
+
+      await connection.send({
+        type: "session.revert",
+        requestId: "revert-1",
+        sessionId: "session-1",
+        token: { forkAfterMessageId: "step-1" },
+        scope: "conversation",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "revert-1",
+      );
+
+      const forkRequests = instances
+        .at(-1)!
+        .requests.filter((request) => request.method === "session/fork");
+      expect(forkRequests).toHaveLength(1);
+      expect(forkRequests[0]!.params).toEqual({
+        sessionId: "connector-session",
+        cwd: process.cwd(),
+        mcpServers: [],
+        _meta: { "jetbrains.air.fork": { messageId: "step-1" } },
+      });
+      expect(events).toContainEqual({
+        type: "session.persistence",
+        sessionId: "session-1",
+        persistence: { version: 1, data: { sessionId: "connector-session-forked" } },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("rewinds the first prompt by starting a fresh session", async () => {
+    const newSessionParams: unknown[] = [];
+    const { connector } = connectorHarness({
+      capabilities: forkCapabilities,
+      agentInfo: antigravityInfo,
+      handleRequest(runtime, request) {
+        if (request.method !== "session/new") return false;
+        newSessionParams.push(request.params);
+        runtime.respond(request, {
+          sessionId: newSessionParams.length === 1 ? "connector-session" : "fresh-session",
+          modes: null,
+          configOptions: [],
+        });
+        return true;
+      },
+      promptUpdates() {
+        return [
+          {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "step-1",
+            content: { type: "text", text: "first answer" },
+          },
+        ];
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "rewind",
+      label: "Rewind",
+      connector,
+      acpOptions: rewindOptions,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", rewindCapability],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const userMessages = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "user_message" ? [event.item] : [],
+      );
+
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "client-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "first prompt" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(userMessages().find((item) => item.id === "client-1")).toMatchObject({
+        revertToken: { fresh: true },
+      });
+
+      await connection.send({
+        type: "session.revert",
+        requestId: "revert-1",
+        sessionId: "session-1",
+        token: { fresh: true },
+        scope: "conversation",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.completed" && event.requestId === "revert-1",
+      );
+
+      expect(newSessionParams).toHaveLength(2);
+      expect(newSessionParams[1]).toEqual({ cwd: process.cwd(), mcpServers: [] });
+      expect(events).toContainEqual({
+        type: "session.persistence",
+        sessionId: "session-1",
+        persistence: { version: 1, data: { sessionId: "fresh-session" } },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("omits the rewind token when the previous turn had no agent step message id", async () => {
+    const { connector } = connectorHarness({
+      capabilities: forkCapabilities,
+      agentInfo: antigravityInfo,
+    });
+    const connection = await runAcpProvider({
+      id: "rewind",
+      label: "Rewind",
+      connector,
+      acpOptions: rewindOptions,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", rewindCapability],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = (clientMessageId: string) =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: clientMessageId }] },
+        },
+      });
+    const userMessages = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "user_message" ? [event.item] : [],
+      );
+
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await prompt("client-1");
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:client-1" &&
+          event.state === "completed",
+      );
+      await prompt("client-2");
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:client-2" &&
+          event.state === "completed",
+      );
+
+      expect(userMessages().find((item) => item.id === "client-1")).toMatchObject({
+        revertToken: { fresh: true },
+      });
+      expect(userMessages().find((item) => item.id === "client-2")?.revertToken).toBeUndefined();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps rewind tokens on user messages replayed by session/load", async () => {
+    const sessionId = "connector-session";
+    const { connector } = connectorHarness({
+      capabilities: forkCapabilities,
+      agentInfo: antigravityInfo,
+      handleRequest(runtime, request) {
+        if (request.method !== "session/load") return false;
+        const notify = (update: unknown) => runtime.notify("session/update", { sessionId, update });
+        notify({
+          sessionUpdate: "user_message_chunk",
+          messageId: "user-1",
+          content: { type: "text", text: "first" },
+        });
+        notify({
+          sessionUpdate: "agent_message_chunk",
+          messageId: "step-1",
+          content: { type: "text", text: "first answer" },
+        });
+        notify({
+          sessionUpdate: "user_message_chunk",
+          messageId: "user-2",
+          content: { type: "text", text: "sec" },
+        });
+        notify({
+          sessionUpdate: "user_message_chunk",
+          messageId: "user-2",
+          content: { type: "text", text: "ond" },
+        });
+        notify({
+          sessionUpdate: "agent_thought_chunk",
+          messageId: "step-2",
+          content: { type: "text", text: "thinking" },
+        });
+        runtime.respond(request, { configOptions: [] });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "rewind",
+      label: "Rewind",
+      connector,
+      acpOptions: rewindOptions,
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", rewindCapability],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send({
+        ...openInput(),
+        history: "replay",
+        persistence: { version: 1, data: { sessionId } },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      const userItems = events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "user_message" ? [event.item] : [],
+      );
+      expect(userItems.find((item) => item.text === "first")).toMatchObject({
+        revertToken: { fresh: true },
+      });
+      expect(userItems.find((item) => item.text === "second")).toMatchObject({
+        revertToken: { forkAfterMessageId: "step-1" },
+      });
+    } finally {
+      await connection.close();
+    }
   });
 });
