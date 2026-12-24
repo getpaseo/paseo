@@ -89,6 +89,9 @@ describe("containsUnsafeMermaidSource", () => {
   });
 
   it("rejects other tags around, inside, or disguised as annotations", () => {
+    expect(containsUnsafeMermaidSource("flowchart TD\nclassDiagram\n  A[<<interface>>]")).toBe(
+      true,
+    );
     expect(containsUnsafeMermaidSource("flowchart TD\n  A[<<interface>>]")).toBe(true);
     expect(containsUnsafeMermaidSource("classDiagram\n  <<choice>> A")).toBe(true);
     expect(containsUnsafeMermaidSource("classDiagram\n  <<img>> A")).toBe(true);

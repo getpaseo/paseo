@@ -16,18 +16,23 @@ const UNSAFE_MERMAID_SOURCE =
 // Only Mermaid's own names are exempt, and only in the diagram type that defines them.
 const DIAGRAM_ANNOTATIONS = [
   {
-    diagram: /^\s*classDiagram(?:-v2)?\b/m,
+    diagram: /^\s*classDiagram(?:-v2)?(?=\s|$)/,
     annotation: /(?<!<)<<(?:interface|abstract|enumeration|service)>>(?!>)/gi,
   },
   {
-    diagram: /^\s*stateDiagram(?:-v2)?\b/m,
+    diagram: /^\s*stateDiagram(?:-v2)?(?=\s|$)/,
     annotation: /(?<!<)<<(?:choice|fork|join)>>(?!>)/gi,
   },
 ];
 
 // Replaced with a space so the text on either side cannot join into a new construct.
 function removeDiagramAnnotations(code: string): string {
-  const type = DIAGRAM_ANNOTATIONS.find(({ diagram }) => diagram.test(code));
+  if (!code.includes("<<")) return code;
+  const header = code.trimStart().replace(/^---[ \t]*\r?\n[\s\S]*?\n---[ \t]*(?=\r?\n|$)/, "");
+  const declaration = header
+    .split("\n")
+    .find((line) => line.trim() && !line.trimStart().startsWith("%%"));
+  const type = DIAGRAM_ANNOTATIONS.find(({ diagram }) => diagram.test(declaration ?? ""));
   return type ? code.replace(type.annotation, " ") : code;
 }
 
