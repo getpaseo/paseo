@@ -5,7 +5,6 @@ import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import { seedClipboard } from "@/assistant-selection-copy/clipboard.browser-support";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
-import { lightTheme } from "@/styles/theme";
 import {
   createPromptLanguage,
   promptMatchRanges,
@@ -13,6 +12,7 @@ import {
   selectedPromptPills,
   type PromptLanguage,
 } from "@/rich-text";
+import { computed, expectedTokenColors } from "../internal/fixtures/prompt-colors";
 import { CORPUS_COMMANDS, PROMPT_CORPUS } from "../internal/fixtures/prompt-corpus";
 import type { PromptToken } from "../internal/grammar";
 import {
@@ -69,15 +69,6 @@ function pillTitles(element: HTMLElement): string[] {
   return pillsIn(element).map((pill) => pill.title);
 }
 
-/** `color` as the browser reports a computed color. */
-function computed(color: string): string {
-  const probe = document.body.appendChild(document.createElement("span"));
-  probe.style.color = color;
-  const result = getComputedStyle(probe).color;
-  probe.remove();
-  return result;
-}
-
 /** What a user sees and can reach of each pill. */
 function shownPills(element: HTMLElement) {
   return pillsIn(element).map((pill) => {
@@ -103,8 +94,7 @@ function expectedPills(source: string, tokens: readonly PromptToken[]) {
     title: token.title,
     source: source.slice(token.start, token.end),
     icon: token.kind === "file",
-    color: computed(token.kind === "file" ? "#111111" : lightTheme.colors.accentBright),
-    fill: computed("#f4f4f5"),
+    ...expectedTokenColors(token.kind),
     // 1 px of air above and below, inside the line.
     height: expect.closeTo(LINE_HEIGHT - 2, 1),
     outline: "none",

@@ -147,7 +147,7 @@ export type PromptTextProps = Pick<TextProps, "style" | "testID"> & {
   source: string;
   /**
    * What the text means: the files, commands and skills shown as pills. The end of `source`
-   * completes a command name. Native platforms ignore it and show `source` as written.
+   * completes a command name. Native platforms show `source` as written.
    */
   prompt: PromptLanguage;
 };
