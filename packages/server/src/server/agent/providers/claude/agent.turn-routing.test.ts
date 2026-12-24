@@ -3,13 +3,13 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import {
   AgentTurnStartCanceledError,
-  isTurnTerminalEvent,
   type AgentSession,
   type AgentStreamEvent,
 } from "../../agent-sdk-types.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { FakeClaude } from "./test-utils/fake-claude.js";
 import { createAbortedResult } from "./test-utils/query-factory.js";
+import { recordedTurns } from "./test-utils/recorded-turns.js";
 
 const SESSION_ID = "turn-routing-session";
 
@@ -44,22 +44,8 @@ function says(text: string) {
   return { type: "assistant", message: { content: text }, session_id: SESSION_ID };
 }
 
-/** The turns subscribers saw, each with what Claude said in it and how it ended. */
-function turns(events: AgentStreamEvent[]) {
-  const seen = new Map<string | undefined, { text: string; end?: string }>();
-  for (const event of events) {
-    const turnId = "turnId" in event ? event.turnId : undefined;
-    const turn = seen.get(turnId) ?? { text: "" };
-    if (event.type === "timeline" && event.item.type === "assistant_message") {
-      turn.text += event.item.text;
-    } else if (isTurnTerminalEvent(event)) {
-      turn.end = event.type;
-    } else if (event.type !== "turn_started") {
-      continue;
-    }
-    seen.set(turnId, turn);
-  }
-  return seen;
+function completed(text: string) {
+  return expect.objectContaining({ text, ends: ["turn_completed"] });
 }
 
 function permissionRequest(events: AgentStreamEvent[]) {
@@ -139,8 +125,8 @@ describe("a send that races Claude waking up on its own", () => {
       idle,
     );
     await claude.drained();
-    expect(turns(events).get(turnId)).toEqual({ text: "ANSWER", end: "turn_completed" });
-    expect([...turns(events).values()]).toContainEqual({ text: "WAKE", end: "turn_completed" });
+    expect(recordedTurns(events).get(turnId)).toEqual(completed("ANSWER"));
+    expect([...recordedTurns(events).values()]).toContainEqual(completed("WAKE"));
   });
 
   test("lets the wake-up ask for permission while the prompt waits behind it", async () => {
@@ -152,7 +138,7 @@ describe("a send that races Claude waking up on its own", () => {
     await claude.drained();
     const decision = claude.askPermission("Bash", { toolUseID: "toolu_deploy" });
     const asked = permissionRequest(events);
-    const [wakeUpId] = [...turns(events)].find(([, turn]) => turn.text === "WAKE") ?? [];
+    const [wakeUpId] = [...recordedTurns(events)].find(([, turn]) => turn.text === "WAKE") ?? [];
     expect(wakeUpId).toBeDefined();
     expect(asked.turnId).toBe(wakeUpId);
     await session.respondToPermission(asked.request.id, { behavior: "allow" });
@@ -160,7 +146,7 @@ describe("a send that races Claude waking up on its own", () => {
 
     claude.emit(success, claude.lifecycle("BETA", "started"), init, says("ANSWER"), success);
     await claude.drained();
-    expect(turns(events).get(turnId)).toEqual({ text: "ANSWER", end: "turn_completed" });
+    expect(recordedTurns(events).get(turnId)).toEqual(completed("ANSWER"));
   });
 
   test("gives the prompt's turn everything after Claude reads it mid-wake-up", async () => {
@@ -180,8 +166,8 @@ describe("a send that races Claude waking up on its own", () => {
       idle,
     );
     await claude.drained();
-    expect(turns(events).get(turnId)).toEqual({ text: "ANSWER", end: "turn_completed" });
-    expect([...turns(events).values()]).toContainEqual({ text: "WAKE", end: "turn_completed" });
+    expect(recordedTurns(events).get(turnId)).toEqual(completed("ANSWER"));
+    expect([...recordedTurns(events).values()]).toContainEqual(completed("WAKE"));
   });
 });
 
@@ -197,7 +183,7 @@ test("a prompt an older Claude Code merges into a wake-up still ends", async () 
   await claude.received("BETA");
   claude.emit(says("ANSWER"), success, idle);
   await claude.drained();
-  expect(turns(events).get(turnId)).toEqual({ text: "ANSWER", end: "turn_completed" });
+  expect(recordedTurns(events).get(turnId)).toEqual(completed("ANSWER"));
 });
 
 test("a steer an older Claude Code has read no longer counts as pending", async () => {
@@ -256,7 +242,7 @@ describe("Stop", () => {
       success,
     );
     await claude.drained();
-    expect([...turns(events)]).toEqual([[turnId, { text: "ANSWER", end: "turn_completed" }]]);
+    expect([...recordedTurns(events)]).toEqual([[turnId, completed("ANSWER")]]);
   });
 
   test("refuses what the stopped turn still asks for, and keeps a live helper's request", async () => {
@@ -299,9 +285,9 @@ describe("Stop", () => {
       success,
     );
     await claude.drained();
-    expect([...turns(events)]).toEqual([
-      [alpha.turnId, { text: "", end: "turn_canceled" }],
-      [beta.turnId, { text: "ANSWER", end: "turn_completed" }],
+    expect([...recordedTurns(events)]).toEqual([
+      [alpha.turnId, expect.objectContaining({ text: "", ends: ["turn_canceled"] })],
+      [beta.turnId, completed("ANSWER")],
     ]);
   });
 
@@ -319,7 +305,7 @@ describe("Stop", () => {
     await claude.received("BETA");
     claude.emit(init, says("ANSWER"), success, idle);
     await claude.drained();
-    expect(turns(events).get(turnId)).toEqual({ text: "ANSWER", end: "turn_completed" });
+    expect(recordedTurns(events).get(turnId)).toEqual(completed("ANSWER"));
   });
 });
 
@@ -365,5 +351,5 @@ test("a queued prompt Claude cancels ends its turn", async () => {
   await claude.received("BETA");
   claude.emit(claude.lifecycle("BETA", "queued"), claude.lifecycle("BETA", "cancelled"));
   await claude.drained();
-  expect(turns(events).get(turnId)?.end).toBe("turn_canceled");
+  expect(recordedTurns(events).get(turnId)?.ends).toEqual(["turn_canceled"]);
 });

@@ -2,10 +2,9 @@ import { setImmediate } from "node:timers/promises";
 import { readFileStamp } from "../../../../utils/file-stamp.js";
 import {
   ClaudeMainSessionRuns,
-  isClaudeTurnInit,
   isTurnOutput,
-  readClaudeCommandLifecycle,
   type MainSessionOwner,
+  type MainSessionStep,
 } from "./main-session-runs.js";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
@@ -4710,7 +4709,7 @@ class ClaudeAgentSession implements AgentSession {
       overlays: [
         this.launchEnv,
         // Makes the CLI announce session_state_changed, whose "idle" is the safety net that closes
-        // an autonomous turn (see consumeSessionStateChange).
+        // an autonomous turn (see ClaudeMainSessionRuns).
         { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
       ],
     });
@@ -5466,33 +5465,14 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   /**
-   * Claude's account of whether anything in the session is working, which is not the same as the
-   * main session working: Claude Code 2.1.280 stays "running" for as long as any background
-   * subagent is alive. So "running" never opens a turn.
-   *
-   * "idle" means nothing at all is running, so it closes an autonomous turn whatever opened it.
-   * It never closes a foreground turn: an idle can trail the previous turn and land just after a
-   * new send, and it must not end that send.
-   *
-   * Returns true when the frame was a state change, which is bookkeeping and never reaches the
-   * timeline.
-   */
-  private consumeSessionStateChange(message: SDKMessage): boolean {
-    if (message.type !== "system" || message.subtype !== "session_state_changed") {
-      return false;
-    }
-    if (message.state === "idle") {
-      this.completeAutonomousTurn();
-    }
-    return true;
-  }
-
-  /**
    * Tracks notificationTurnId from the starts Claude announces between turns. A task a subagent
    * started reports to that subagent, so its notification starts no main-session turn.
    */
-  private observeNotificationTurn(message: SDKMessage, owner: MainSessionOwner): void {
-    if (owner.kind === "prompt" || readClaudeCommandLifecycle(message)?.state === "started") {
+  private observeNotificationTurn(
+    message: SDKMessage,
+    { owner, startsMessage }: MainSessionStep,
+  ): void {
+    if (startsMessage) {
       this.notificationTurnId = null;
       return;
     }
@@ -5553,22 +5533,14 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async routeSdkMessage(message: SDKMessage): Promise<void> {
-    const owner = this.runs.observe(message);
-    if (this.consumeSessionStateChange(message)) {
-      return;
-    }
-    this.observeNotificationTurn(message, owner);
-    if (owner.kind === "prompt") {
-      // Claude can read a prompt in the middle of a turn of its own, which is then over.
-      this.completeAutonomousTurn();
-    } else if (owner.kind === "autonomous" && isClaudeTurnInit(message)) {
-      // Only the main session's own turn start opens an autonomous turn. Everything a background
-      // subagent emits (its task frames, its own background jobs' notifications, rate limit
-      // events) arrives outside one, and no result would ever close a turn it opened.
-      this.startAutonomousTurn();
-    } else if (owner.kind === "dropped") {
-      this.cancelDroppedPrompt(owner.promptId);
-    }
+    const step = this.runs.observe(message);
+    const { owner } = step;
+    this.observeNotificationTurn(message, step);
+    if (step.autonomousTurn === "starts") this.startAutonomousTurn();
+    if (step.autonomousTurn === "ends") this.completeAutonomousTurn();
+    if (owner.kind === "dropped") this.cancelDroppedPrompt(owner.promptId);
+    // Bookkeeping that never reaches the timeline.
+    if (message.type === "system" && message.subtype === "session_state_changed") return;
 
     const turnId = this.turnIdFor(owner);
     const identifiers = readEventIdentifiers(message);

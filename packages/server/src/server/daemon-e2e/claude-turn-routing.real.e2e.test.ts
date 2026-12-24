@@ -5,7 +5,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest
 
 import { findExecutable } from "../../executable-resolution/executable-resolution.js";
 import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
+import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { ClaudeAgentClient } from "../agent/providers/claude/agent.js";
+import {
+  recordedTurns,
+  type RecordedTurn,
+} from "../agent/providers/claude/test-utils/recorded-turns.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { getRealProviderConfig } from "./real-provider-test-config.js";
@@ -13,14 +18,6 @@ import { getRealProviderConfig } from "./real-provider-test-config.js";
 type TimelineItem = Awaited<
   ReturnType<DaemonClient["fetchAgentTimeline"]>
 >["entries"][number]["item"];
-
-interface Turn {
-  prompt?: string;
-  text: string;
-  askedPermission: boolean;
-  started: boolean;
-  end?: "turn_completed" | "turn_failed" | "turn_canceled";
-}
 
 const NOT_DELIVERED = /run was canceled before its turn started; its prompt was not delivered/i;
 
@@ -71,7 +68,7 @@ function installClaude(dir: string, claudePath: string) {
 }
 
 class Chat {
-  private readonly turnsById = new Map<string, Turn>();
+  private events: AgentStreamEvent[] = [];
 
   constructor(
     readonly client: DaemonClient,
@@ -82,7 +79,7 @@ class Chat {
   ) {
     this.manager.subscribe(
       (event) => {
-        if (event.type === "agent_stream") this.record(event.event);
+        if (event.type === "agent_stream") this.events.push(event.event);
       },
       { agentId },
     );
@@ -92,8 +89,13 @@ class Chat {
     return this.daemon.daemon.agentManager;
   }
 
-  get turns(): Turn[] {
-    return [...this.turnsById.values()];
+  get turns(): RecordedTurn[] {
+    return [...recordedTurns(this.events).values()];
+  }
+
+  /** Forgets the turns so far, which must all be over. */
+  forgetTurns(): void {
+    this.events = [];
   }
 
   send(text: string, options?: Parameters<DaemonClient["sendAgentMessage"]>[2]): Promise<void> {
@@ -110,6 +112,10 @@ class Chat {
 
   async promptBeingChecked(): Promise<void> {
     await until("the prompt check", () => existsSync(path.join(this.cwd, "checking")));
+  }
+
+  releasePromptCheck(): void {
+    rmSync(path.join(this.cwd, "checking"), { force: true });
   }
 
   allowEverything(): void {
@@ -134,7 +140,7 @@ class Chat {
     await Promise.race([changed, until("Claude's background task", () => seen, 60_000)]);
   }
 
-  turnAnswering(prompt: string): Turn | undefined {
+  turnAnswering(prompt: string): RecordedTurn | undefined {
     return this.turns.find((turn) => turn.prompt === prompt);
   }
 
@@ -174,34 +180,9 @@ class Chat {
     expect(finish.status, finish.error).toBe("idle");
     expect((await this.items()).filter((item) => item.type === "error")).toEqual([]);
     // A finished background task's row can name a turn Claude never opened. That is no open turn.
-    const unfinished = this.turns.filter((turn) => !turn.end && (turn.started || turn.text));
-    expect(unfinished).toEqual([]);
-    expect(this.turns.filter((turn) => turn.end === "turn_failed")).toEqual([]);
-  }
-
-  private record(event: { type: string; turnId?: string; item?: TimelineItem }): void {
-    if (!event.turnId) return;
-    const turn = this.turnsById.get(event.turnId) ?? {
-      text: "",
-      askedPermission: false,
-      started: false,
-    };
-    if (event.type === "turn_started") turn.started = true;
-    if (event.type === "permission_requested") turn.askedPermission = true;
-    if (event.type === "timeline" && event.item?.type === "user_message") {
-      turn.prompt = event.item.text;
-    }
-    if (event.type === "timeline" && event.item?.type === "assistant_message") {
-      turn.text += event.item.text;
-    }
-    if (
-      event.type === "turn_completed" ||
-      event.type === "turn_failed" ||
-      event.type === "turn_canceled"
-    ) {
-      turn.end = event.type;
-    }
-    this.turnsById.set(event.turnId, turn);
+    const opened = this.turns.filter((turn) => turn.started || turn.text || turn.ends.length > 0);
+    expect(opened.filter((turn) => turn.ends.length !== 1)).toEqual([]);
+    expect(opened.filter((turn) => turn.ends.includes("turn_failed"))).toEqual([]);
   }
 }
 
@@ -252,7 +233,9 @@ describe("daemon E2E (real claude) - every message gets its own answer", () => {
       ...getRealProviderConfig("claude"),
       ...(options.modeId ? { modeId: options.modeId } : {}),
     });
-    return new Chat(client, daemon, claude, cwd, agent.id);
+    const chat = new Chat(client, daemon, claude, cwd, agent.id);
+    cleanups.push(() => chat.releasePromptCheck());
+    return chat;
   }
 
   /** The next message starts a new Claude process, which stays held until the test releases it. */
@@ -334,7 +317,8 @@ describe("daemon E2E (real claude) - every message gets its own answer", () => {
     }, 240_000);
   });
 
-  describe("sent just as Claude wakes up on its own", () => {
+  // agent.turn-routing.test.ts fixes the order these race for. Here a real Claude decides it.
+  describe("sent as a background task ends", () => {
     const SUM = "What is 1200 + 34? Reply with only the number.";
 
     async function startBackgroundTask(chat: Chat, whenDone: string): Promise<void> {
@@ -349,9 +333,9 @@ describe("daemon E2E (real claude) - every message gets its own answer", () => {
       );
       await started;
       await chat.settledCleanly();
+      chat.forgetTurns();
     }
 
-    /** Claude starts its own turn within milliseconds of the task ending. */
     async function finishTaskAndSend(chat: Chat, text: string): Promise<void> {
       const taskEnded = chat.backgroundWork((items) => items.length === 0);
       writeFileSync(path.join(chat.cwd, "finish"), "");
@@ -367,9 +351,9 @@ describe("daemon E2E (real claude) - every message gets its own answer", () => {
 
       await chat.answered("1234");
       await chat.settledCleanly();
-      expect(chat.turnAnswering(SUM)).toMatchObject({ text: "1234", end: "turn_completed" });
+      expect(chat.turnAnswering(SUM)).toMatchObject({ text: "1234" });
       expect(chat.turns).toContainEqual(
-        expect.objectContaining({ text: "WOKE", end: "turn_completed" }),
+        expect.objectContaining({ text: "WOKE", ends: ["turn_completed"] }),
       );
     }, 240_000);
 
@@ -386,47 +370,54 @@ describe("daemon E2E (real claude) - every message gets its own answer", () => {
       await chat.settledCleanly();
       expect(chat.turnAnswering(SUM)).toMatchObject({
         text: expect.stringContaining("1234"),
-        askedPermission: false,
-        end: "turn_completed",
+        permissions: [],
       });
       // Claude can read the message right after the tool call, and then answers only that.
+      const command = expect.objectContaining({ command: "touch woke" });
       expect(chat.turns).toContainEqual(
-        expect.objectContaining({ askedPermission: true, end: "turn_completed" }),
+        expect.objectContaining({
+          ends: ["turn_completed"],
+          permissions: [expect.objectContaining({ input: command })],
+        }),
       );
     }, 240_000);
   });
 
   describe("sent right after Stop", () => {
-    // With a slow hook, Stop arrives while Claude is still checking the prompt. Claude then
-    // announces the stopped turn late, and reports it as failed.
-    const slowPromptCheck = {
-      hooks: {
-        UserPromptSubmit: [{ hooks: [{ type: "command", command: "touch checking; sleep 2" }] }],
-      },
-    };
+    async function expectOnlyBetaAnswered(chat: Chat): Promise<void> {
+      await chat.send("Reply with exactly: BETA");
+      await chat.answered("BETA");
+      await chat.settledCleanly();
+      expect(chat.turns).toEqual([
+        expect.objectContaining({ ends: ["turn_canceled"] }),
+        expect.objectContaining({ ends: ["turn_completed"] }),
+      ]);
+      expect(await chat.answers()).not.toContain("ALPHA");
+    }
 
-    test.each([
-      { when: "as soon as it was sent", settings: undefined },
-      { when: "while Claude was checking it", settings: slowPromptCheck },
-    ])(
-      "a message is answered when the last one was stopped $when",
-      async ({ settings }) => {
-        const chat = await openChat({ settings });
-        await chat.send("Reply with exactly: ALPHA");
-        if (settings) await chat.promptBeingChecked();
-        await chat.client.cancelAgent(chat.agentId);
-        await chat.send("Reply with exactly: BETA");
+    test("a message is answered when the last one was stopped as soon as it was sent", async () => {
+      const chat = await openChat();
+      await chat.send("Reply with exactly: ALPHA");
+      await chat.client.cancelAgent(chat.agentId);
+      await expectOnlyBetaAnswered(chat);
+    }, 180_000);
 
-        await chat.answered("BETA");
-        await chat.settledCleanly();
-        expect(chat.turns).toEqual([
-          expect.objectContaining({ end: "turn_canceled" }),
-          expect.objectContaining({ end: "turn_completed" }),
-        ]);
-        expect(await chat.answers()).not.toContain("ALPHA");
-      },
-      180_000,
-    );
+    // Claude then announces the stopped turn late, and reports it as failed.
+    test("a message is answered when the last one was stopped while Claude was checking it", async () => {
+      // Holds the first prompt until releasePromptCheck, and lets later prompts through.
+      const holdFirst =
+        "[ -e checked ] || { touch checked checking; while [ -e checking ]; do sleep 0.05; done; }";
+      const chat = await openChat({
+        settings: {
+          hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: holdFirst }] }] },
+        },
+      });
+      await chat.send("Reply with exactly: ALPHA");
+      await chat.promptBeingChecked();
+      await chat.client.cancelAgent(chat.agentId);
+      chat.releasePromptCheck();
+      await expectOnlyBetaAnswered(chat);
+    }, 180_000);
   });
 
   test("a steer joins the running turn", async () => {

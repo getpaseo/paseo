@@ -13,7 +13,16 @@ export type MainSessionOwner =
   /** Claude dropped this prompt, and no result will follow. */
   | { kind: "dropped"; promptId: string };
 
-export interface ClaudeCommandLifecycle {
+/** What one frame says about the work in Claude's main session. */
+export interface MainSessionStep {
+  owner: MainSessionOwner;
+  /** What the frame does to a turn Claude takes on its own. That turn's own result ends it too. */
+  autonomousTurn: "starts" | "ends" | "unchanged";
+  /** Claude started a message, so its next run is no answer to a background notification. */
+  startsMessage: boolean;
+}
+
+interface ClaudeCommandLifecycle {
   messageId: string;
   /** "cancelled" is terminal too: API errors, interrupts and "now" pre-emption end a message. */
   state: "queued" | "started" | "completed" | "cancelled";
@@ -118,21 +127,27 @@ export class ClaudeMainSessionRuns {
     return { kind: "autonomous" };
   }
 
-  /** Follows the stream by one frame and tells whose it is. */
-  observe(message: SDKMessage): MainSessionOwner {
+  /** Follows the stream by one frame. */
+  observe(message: SDKMessage): MainSessionStep {
     const lifecycle = readClaudeCommandLifecycle(message);
     if (lifecycle) {
       this.announcesMessages = true;
-      return this.observeLifecycle(lifecycle);
+      const owner = this.observeLifecycle(lifecycle);
+      const startsMessage = lifecycle.state === "started";
+      // Claude can read a prompt in the middle of a turn of its own, which is then over.
+      const endsTurn = startsMessage && owner.kind === "prompt";
+      return { owner, startsMessage, autonomousTurn: endsTurn ? "ends" : "unchanged" };
     }
     if (isIdleState(message)) {
       this.observeIdle();
-      return this.owner;
+      return { owner: this.owner, startsMessage: false, autonomousTurn: "ends" };
     }
-    this.openRun(message);
-    const owner = this.owner;
-    if (message.type === "result") this.closeRun();
-    return owner;
+    if (!this.announcesMessages && this.claimForNewestPrompt(message)) {
+      const owner = this.owner;
+      if (message.type === "result") this.closeRun();
+      return { owner, startsMessage: true, autonomousTurn: "ends" };
+    }
+    return this.observeRun(message);
   }
 
   /**
@@ -196,11 +211,16 @@ export class ClaudeMainSessionRuns {
     this.notifyIfSettled();
   }
 
-  private openRun(message: SDKMessage): void {
-    if (!this.announcesMessages && this.claimForNewestPrompt(message)) return;
-    if (isClaudeTurnInit(message) && !this.run) {
-      this.run = { openedBy: null, promptId: null, stopped: false };
-    }
+  private observeRun(message: SDKMessage): MainSessionStep {
+    const isInit = isClaudeTurnInit(message);
+    if (isInit) this.run ??= { openedBy: null, promptId: null, stopped: false };
+    const owner = this.owner;
+    if (message.type === "result") this.closeRun();
+    // Only the main session's own init opens a turn. Everything a background subagent emits (its
+    // task frames, its own background jobs' notifications, rate limit events) arrives outside one,
+    // and no result would ever close a turn it opened.
+    const startsTurn = isInit && owner.kind === "autonomous";
+    return { owner, startsMessage: false, autonomousTurn: startsTurn ? "starts" : "unchanged" };
   }
 
   private claimForNewestPrompt(message: SDKMessage): boolean {
@@ -221,8 +241,9 @@ export class ClaudeMainSessionRuns {
   }
 
   /**
-   * Idle can trail the previous turn and land just after a new prompt, so it never ends a prompt's
-   * run. Without lifecycle frames it is the only sign that a stopped prompt is over, or that Claude
+   * Idle means nothing at all is running, but it can trail the previous turn and land just after a
+   * new prompt, so it never ends a prompt's run. "running" says nothing about the main session:
+   * Claude Code 2.1.280 stays "running" for as long as any background subagent is alive. Without lifecycle frames it is the only sign that a stopped prompt is over, or that Claude
    * has read a steer.
    */
   private observeIdle(): void {
@@ -252,7 +273,7 @@ export class ClaudeMainSessionRuns {
 }
 
 /** Runtime-only Claude frames are validated here because the SDK's public union omits them. */
-export function readClaudeCommandLifecycle(message: unknown): ClaudeCommandLifecycle | null {
+function readClaudeCommandLifecycle(message: unknown): ClaudeCommandLifecycle | null {
   const frame = message as { type?: unknown; command_uuid?: unknown; state?: unknown };
   if (frame.type !== "command_lifecycle" || typeof frame.command_uuid !== "string") return null;
   switch (frame.state) {
@@ -271,7 +292,7 @@ export function readClaudeCommandLifecycle(message: unknown): ClaudeCommandLifec
  * a prompt, a wake-up after background work, a slash command, an API error. Background subagents
  * never emit either on the main stream.
  */
-export function isClaudeTurnInit(message: SDKMessage): boolean {
+function isClaudeTurnInit(message: SDKMessage): boolean {
   return message.type === "system" && message.subtype === "init";
 }
 
