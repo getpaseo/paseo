@@ -29,6 +29,7 @@ test.describe("Prompt authors on a shared host", () => {
         await gate.drop();
         await gate.waitForBlockedConnection();
         await host.owner.prompt(host.agent.agentId, "Second from Ana");
+        await host.owner.setOwnName("Ana Reed");
         await expectPromptAuthors(page, [{ text: "First from Ana", author: "Ana" }]);
       });
 
@@ -36,14 +37,19 @@ test.describe("Prompt authors on a shared host", () => {
         const accountList = holdAccountList(gate);
         gate.restore();
         await accountList.waitForHeldRequest();
-        const prompts = [
+        await expectPromptAuthors(page, [
           { text: "First from Ana", author: "Ana" },
           { text: "Second from Ana", author: "Ana" },
-        ];
-        await expectPromptAuthors(page, prompts);
+        ]);
         accountList.remove();
         accountList.release();
-        await expectPromptAuthors(page, prompts);
+      });
+
+      await test.step("the list arrives with the name she took meanwhile", async () => {
+        await expectPromptAuthors(page, [
+          { text: "First from Ana", author: "Ana Reed" },
+          { text: "Second from Ana", author: "Ana Reed" },
+        ]);
       });
     } finally {
       await host.close();

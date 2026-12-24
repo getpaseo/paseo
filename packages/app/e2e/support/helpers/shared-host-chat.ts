@@ -8,6 +8,7 @@ import { startIsolatedHostDaemon, type IsolatedHostDaemon } from "./isolated-hos
 import { openAgentChat, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { readReplicaCache } from "./replica-cache-storage";
 import { openClientHostSettings } from "./settings";
+import { runCleanups } from "./sidebar-views";
 
 /** A host with an agent on it, and the person who runs it. Teammates join through the browser. */
 export interface SharedHost {
@@ -19,26 +20,21 @@ export interface SharedHost {
 
 export async function startSharedHost(serverId: string, ownerName: string): Promise<SharedHost> {
   const daemon = await startIsolatedHostDaemon(serverId);
+  // Newest first, so whatever was started is released whether setup finishes or stops halfway.
+  const cleanups = [() => daemon.close()];
   try {
     const agent = await seedMockAgentWorkspace({
       repoPrefix: `${serverId}-`,
       title: "Shared chat",
       port: daemon.port,
     });
+    cleanups.unshift(() => agent.cleanup());
     const owner = await connectHostOwner(daemon);
+    cleanups.unshift(() => owner.close());
     await owner.setOwnName(ownerName);
-    return {
-      daemon,
-      owner,
-      agent,
-      close: async () => {
-        await owner.close();
-        await agent.cleanup();
-        await daemon.close();
-      },
-    };
+    return { daemon, owner, agent, close: () => runCleanups(cleanups) };
   } catch (error) {
-    await daemon.close();
+    await runCleanups(cleanups, { error });
     throw error;
   }
 }
