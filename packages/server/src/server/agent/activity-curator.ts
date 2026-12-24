@@ -252,7 +252,7 @@ export function summarizeAgentActivity(timeline: AgentTimelineItem[], limit?: nu
       : `Showing all ${totalProjected} ${noun}`;
   return {
     updateCount: timeline.length,
-    content: `${countHeader}\n\n${curateAgentActivity(selection.items)}`,
+    activity: `${countHeader}\n\n${curateAgentActivity(selection.items)}`,
   };
 }
 

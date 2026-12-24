@@ -9477,7 +9477,7 @@ describe("agent snapshot MCP serialization", () => {
     const tool = registeredTool(server, "get_agent_activity");
     const response = await tool.handler({ agentId: "live-activity-agent", limit: 1 });
 
-    const content = String(response.structuredContent.content);
+    const content = String(response.structuredContent.activity);
     expect(content).toContain("Hello world. How are you?");
   });
 
@@ -9506,12 +9506,58 @@ describe("agent snapshot MCP serialization", () => {
     const tool = registeredTool(server, "get_agent_activity");
     const response = await tool.handler({ agentId: "live-activity-agent-2", limit: 2 });
 
-    const content = String(response.structuredContent.content);
+    const content = String(response.structuredContent.activity);
     expect(content).toContain("[User] u3");
     expect(content).toContain("third answer");
     expect(content).not.toContain("[User] u2");
     expect(content).not.toContain("second answer");
     expect(content).not.toContain("first answer");
+  });
+
+  it("get_agent_activity exposes the summary as activity, not a top-level content field", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const snapshot = createManagedAgent({
+      id: "activity-contract-agent",
+      currentModeId: "default",
+    });
+    spies.agentManager.getAgent.mockReturnValue(snapshot);
+    spies.agentManager.getTimeline.mockReturnValue([
+      { type: "user_message", text: "Status?" },
+      { type: "assistant_message", text: "All good." },
+    ]);
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger,
+      providerSnapshotManager: createClaudeOnlyManager(),
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const result = await client.callTool({
+        name: "get_agent_activity",
+        arguments: { agentId: "activity-contract-agent" },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        agentId: "activity-contract-agent",
+        updateCount: 2,
+        currentModeId: "default",
+        activity: expect.stringContaining("Showing all 2 activities"),
+      });
+      expect(result.structuredContent).not.toHaveProperty("content");
+
+      const payload: Record<string, unknown> = JSON.parse(expectSingleTextContent(result));
+      expect(payload).toMatchObject({
+        agentId: "activity-contract-agent",
+        activity: expect.stringContaining("All good."),
+      });
+      expect(payload).not.toHaveProperty("content");
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });
 

@@ -1904,7 +1904,7 @@ test(
       serverId,
       agentId: remote.agentId,
       currentModeId: "full-access",
-      content: expect.stringContaining("REMOTE_FOLLOWUP_MARKER"),
+      activity: expect.stringContaining("REMOTE_FOLLOWUP_MARKER"),
     });
     expect(await call("list_agents", { serverId })).toMatchObject({
       serverId,
@@ -1960,7 +1960,7 @@ test(
         await call("get_agent_activity", { ...selector, agentId: self.agentId }),
       ).toMatchObject({
         serverId: directory.self.serverId,
-        content: expect.stringContaining("SELF_FOLLOWUP_MARKER"),
+        activity: expect.stringContaining("SELF_FOLLOWUP_MARKER"),
       });
       expect(await call("list_agents", selector)).toMatchObject({
         serverId: directory.self.serverId,
@@ -3396,7 +3396,7 @@ test(
     expect(activity.structuredContent).toMatchObject({
       serverId,
       agentId: child.id,
-      content: expect.stringContaining("REMOTE_SHORTID_MARKER"),
+      activity: expect.stringContaining("REMOTE_SHORTID_MARKER"),
     });
 
     await expect
