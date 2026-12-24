@@ -300,6 +300,8 @@ export default defineConfig({
       // Dynamically imported by the excluded react-native-enriched-markdown package;
       // pre-optimizing avoids mid-suite Vite re-optimization invalidating browser imports.
       "katex",
+      // Loaded by the native draggable list test, which the dependency scan reaches too late.
+      "react-native-draggable-flatlist",
     ],
     exclude: [
       // Native only, and faked by the one test that loads the native text input. Bundling it fails

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Keyboard,
@@ -26,7 +26,6 @@ import {
   type ToolbarGlyphs,
 } from "@/components/ui/control-geometry";
 import { getAgentControlHintKey, shortModelLabel } from "./utils";
-import { createWidthMemory, useRememberedWidths } from "@/hooks/use-remembered-widths";
 import { useShortcutKeys } from "@/keyboard";
 import { useKeyboardToggle } from "@/hooks/use-keyboard-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -67,9 +66,6 @@ interface CompactModelSheetProps {
   pluginItems: ReactNode;
 }
 
-// The folded control's full-label widths, and the frame width each set of labels was drawn in.
-const measuredModelTriggers = createWidthMemory<number>();
-
 /**
  * Measures the folded model control and decides which labels it shows; see
  * `resolveModelTriggerLabels`. The full width is keyed by what was measured, so a new label is
@@ -82,24 +78,27 @@ function useModelTriggerLabels(input: {
 }) {
   const { modelLabel, thinkingLabel, glyphSize } = input;
   const measuredKey = `${glyphSize}\n${modelLabel}\n${thinkingLabel ?? ""}`;
-  const {
-    box: availableWidth,
-    content: fullWidth,
-    onBoxLayout: onFrameLayout,
-    setContent: setFullWidth,
-  } = useRememberedWidths(measuredModelTriggers, measuredKey);
+  const [availableWidth, setAvailableWidth] = useState<number | undefined>(undefined);
+  const [fullWidth, setFullWidth] = useState<{ key: string; width: number } | null>(null);
 
+  const onFrameLayout = useCallback((event: LayoutChangeEvent) => {
+    const width = readMeasuredWidth(event);
+    if (width !== null) setAvailableWidth(width);
+  }, []);
   const onFullLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const width = readMeasuredWidth(event);
-      if (width !== null) setFullWidth(() => width);
+      if (width !== null) setFullWidth({ key: measuredKey, width });
     },
-    [setFullWidth],
+    [measuredKey],
   );
 
   const labels = resolveModelTriggerLabels({
     hasThinking: thinkingLabel !== null,
-    measurements: { availableWidth, fullWidth },
+    measurements: {
+      availableWidth,
+      fullWidth: fullWidth?.key === measuredKey ? fullWidth.width : undefined,
+    },
   });
   return { labels, measuredKey, onFrameLayout, onFullLayout };
 }
