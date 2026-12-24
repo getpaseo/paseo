@@ -776,6 +776,7 @@ export const es: TranslationResources = {
         reservedName: "Este nombre está reservado. Elige otro nombre.",
         invalidName: "Introduce un nombre de hasta 80 caracteres.",
         notFound: "Este perfil ya no existe.",
+        loadFailed: "No se pudieron cargar los perfiles del navegador.",
         saveFailed: "No se pudo guardar el perfil. Inténtalo de nuevo.",
         attachFailed: "No se pudo abrir esta pestaña en su perfil del navegador.",
       },

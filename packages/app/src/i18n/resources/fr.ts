@@ -777,6 +777,7 @@ export const fr: TranslationResources = {
         reservedName: "Ce nom est réservé. Choisissez-en un autre.",
         invalidName: "Saisissez un nom de 80 caractères maximum.",
         notFound: "Ce profil n'existe plus.",
+        loadFailed: "Impossible de charger les profils de navigateur.",
         saveFailed: "Impossible d'enregistrer le profil. Réessayez.",
         attachFailed: "Impossible d'ouvrir cet onglet dans son profil de navigateur.",
       },

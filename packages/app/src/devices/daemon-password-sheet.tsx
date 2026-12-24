@@ -269,7 +269,7 @@ export function DaemonPasswordFormContent({
         });
         onCompleted();
       } catch (error) {
-        model.finishSubmitError(extractRpcError(error, t("errors.unableToSave")));
+        model.finishSubmitError(extractRpcError(error, t("common.errors.unableToSave")));
       }
     },
     [client, host?.connections, model, onCompleted, serverId, setHostPassword, t, toast],

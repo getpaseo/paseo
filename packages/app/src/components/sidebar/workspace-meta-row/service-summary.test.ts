@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { i18n } from "@/i18n/i18next";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { selectWorkspaceServiceSummary, workspaceServiceLabelKey } from "./service-summary";
 
@@ -69,14 +70,12 @@ describe("selectWorkspaceServiceSummary", () => {
 
 describe("workspaceServiceLabelKey", () => {
   it("names an unhealthy service differently from a running one", () => {
-    expect(workspaceServiceLabelKey({ name: "web", health: "unhealthy" })).toBe(
-      "workspace.status.serviceUnhealthy",
-    );
+    const key = workspaceServiceLabelKey({ name: "web", health: "unhealthy" });
+    expect(i18n.t(key, { name: "web" })).toBe("Service web unhealthy");
   });
 
   it.each([["healthy"], [null]] as const)("treats %s as simply running", (health) => {
-    expect(workspaceServiceLabelKey({ name: "web", health })).toBe(
-      "workspace.status.serviceRunning",
-    );
+    const key = workspaceServiceLabelKey({ name: "web", health });
+    expect(i18n.t(key, { name: "web" })).toBe("Service web running");
   });
 });
