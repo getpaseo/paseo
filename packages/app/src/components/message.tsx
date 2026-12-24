@@ -27,7 +27,6 @@ import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
 import { PromptText } from "@/rich-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
-import { buildToolCallPresentation } from "@/tool-calls/presentation";
 import type {
   ResolvedAuthor,
   TaskActivity,
@@ -39,9 +38,8 @@ import { isRenderProfileEnabled } from "@/utils/render-profiler";
 import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
 import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
 import { formatDuration, formatMessageTimestamp } from "@/utils/time";
-import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import { useToolCallExpanded } from "@/tool-calls/expansion-context";
-import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
+import { useToolCallPresentation } from "@/tool-calls/use-tool-call-presentation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
@@ -67,7 +65,7 @@ import Plus from "lucide-react-native/icons/plus";
 import Scissors from "lucide-react-native/icons/scissors";
 import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
 import XCircle from "lucide-react-native/icons/circle-x";
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType, ReactElement, ReactNode } from "react";
 import * as React from "react";
 import {
   createContext,
@@ -953,6 +951,13 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
     overflow: "hidden",
   },
+  // The secondary label gives up its width first. The cap leaves it room beside a very long
+  // qualifier.
+  qualifier: {
+    flexShrink: 0,
+    maxWidth: "50%",
+    paddingLeft: theme.spacing[2],
+  },
   iconBadge: {
     width: 22,
     height: 22,
@@ -1604,6 +1609,8 @@ export const TodoListCard = memo(function TodoListCard({
 interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
+  /** Sits between the labels and keeps its width while the secondary label truncates. Memoize it. */
+  qualifier?: ReactElement;
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1644,6 +1651,7 @@ interface ExpandableBadgeLabelRowProps {
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
+  qualifier?: ReactElement;
   isLoading: boolean;
 }
 
@@ -1652,6 +1660,7 @@ function ExpandableBadgeLabelRow({
   labelStyle,
   secondaryLabel,
   secondaryLabelStyle,
+  qualifier,
   isLoading,
 }: ExpandableBadgeLabelRowProps) {
   const measuring = useLabelMeasurements(isLoading);
@@ -1660,6 +1669,7 @@ function ExpandableBadgeLabelRow({
       <Text style={labelStyle} numberOfLines={1} onLayout={measuring.onLabelLayout}>
         {label}
       </Text>
+      {qualifier ? <View style={expandableBadgeStylesheet.qualifier}>{qualifier}</View> : null}
       <ExpandableBadgeSecondaryLabel
         secondaryLabel={secondaryLabel}
         secondaryLabelStyle={secondaryLabelStyle}
@@ -1671,6 +1681,8 @@ function ExpandableBadgeLabelRow({
           secondaryLabel={secondaryLabel}
           labelStyle={expandableBadgeStylesheet.label}
           secondaryLabelStyle={expandableBadgeStylesheet.secondaryLabel}
+          qualifier={qualifier}
+          qualifierStyle={expandableBadgeStylesheet.qualifier}
           measurements={measuring.measurements}
         />
       ) : null}
@@ -1780,6 +1792,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
+  qualifier,
   icon,
   isExpanded,
   onToggle,
@@ -1921,6 +1934,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
             secondaryLabelStyle={secondaryLabelStyle}
+            qualifier={qualifier}
             isLoading={isLoading}
           />
         </Pressable>
@@ -1954,6 +1968,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
   if (previous.secondaryLabel !== next.secondaryLabel) return false;
+  if (previous.qualifier !== next.qualifier) return false;
   if (previous.icon !== next.icon) return false;
   if (previous.isExpanded !== next.isExpanded) return false;
   if (previous.style !== next.style) return false;
@@ -2038,27 +2053,16 @@ export const ToolCall = memo(function ToolCall({
     return undefined;
   }, [detail, args, result]);
 
-  const targetAgentTitle = useTargetAgentTitle({
+  const presentation = useToolCallPresentation({
     serverId,
     toolName,
     mcp,
+    status,
+    error: error ?? null,
     detail: effectiveDetail,
+    metadata,
+    cwd,
   });
-  const presentation = useMemo(
-    () =>
-      buildToolCallPresentation({
-        toolName,
-        mcp,
-        status,
-        error: error ?? null,
-        detail: effectiveDetail,
-        metadata,
-        cwd,
-        targetAgentTitle,
-        resolveIcon: resolveToolCallIcon,
-      }),
-    [toolName, mcp, status, error, effectiveDetail, metadata, cwd, targetAgentTitle],
-  );
   const handleOpenFile = useMemo(() => {
     const openFilePath = presentation.openFilePath;
     if (!openFilePath || !onOpenFilePath) {
@@ -2157,6 +2161,7 @@ export const ToolCall = memo(function ToolCall({
       testID="tool-call-badge"
       label={presentation.displayName}
       secondaryLabel={presentation.summary}
+      qualifier={presentation.qualifier}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}

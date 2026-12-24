@@ -10,6 +10,7 @@ import { type LabelShimmerProps, getRowSweep, getShimmerCycle } from "./sweep";
 export { useLabelMeasurements } from "./measurements";
 
 const MASK_TEXT = { color: "#000000", opacity: 1 };
+const UNSEEN = { opacity: 0 };
 
 // Plain React Native styles: the band is an `Animated.View` the native animation driver writes to,
 // and a theme-tracked style on the same node gives it two writers. See docs/unistyles.md.
@@ -58,6 +59,8 @@ export const LabelShimmer = memo(function LabelShimmer({
   secondaryLabel,
   labelStyle,
   secondaryLabelStyle,
+  qualifier,
+  qualifierStyle,
   measurements,
 }: LabelShimmerProps) {
   const { rowSize } = measurements;
@@ -102,6 +105,7 @@ export const LabelShimmer = memo(function LabelShimmer({
         <Text style={[labelStyle, MASK_TEXT]} numberOfLines={1}>
           {label}
         </Text>
+        {qualifier ? <View style={[qualifierStyle, UNSEEN]}>{qualifier}</View> : null}
         {secondaryLabel ? (
           <Text style={[secondaryLabelStyle, MASK_TEXT]} numberOfLines={1}>
             {secondaryLabel}
@@ -111,7 +115,16 @@ export const LabelShimmer = memo(function LabelShimmer({
         )}
       </View>
     ),
-    [height, label, labelStyle, secondaryLabel, secondaryLabelStyle, width],
+    [
+      height,
+      label,
+      labelStyle,
+      qualifier,
+      qualifierStyle,
+      secondaryLabel,
+      secondaryLabelStyle,
+      width,
+    ],
   );
 
   if (!sweeping) {
