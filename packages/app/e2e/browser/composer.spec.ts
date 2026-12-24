@@ -414,6 +414,7 @@ test.describe("Composer focus, paging, and paste", () => {
       await openAgentRoute(page, agent);
       await composerLocator(page).fill("Keep this draft");
 
+      await expect(page.getByText("Spoke", { exact: true })).toBeVisible();
       const reply = page.getByText(sentence, { exact: true });
       await reply.hover();
       const word = await textDragBounds(reply, "review");
