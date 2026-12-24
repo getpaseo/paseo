@@ -1432,6 +1432,8 @@ export const en = {
     },
     display: {
       showBackground: "Show background",
+      collapseAllProjects: "Collapse all projects",
+      expandAllProjects: "Expand all projects",
       trigger: "Display preferences",
       heading: "Display",
       sort: {

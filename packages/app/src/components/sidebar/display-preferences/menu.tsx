@@ -48,6 +48,7 @@ import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarDisplayModel } from "@/components/sidebar/workspaces/model";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
@@ -223,10 +224,33 @@ export function SidebarDisplayPreferencesMenu({
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
   const { allProjects, resolvedProjectFilters, resolvedLabelFilter, workspaceSortSupported } =
     useSidebarDisplayModel();
+  const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedProjectKeys,
+  );
+  const setProjectsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.setProjectsCollapsed,
+  );
   const { labels } = useWorkspaceLabelProjection();
   const [managerOpen, setManagerOpen] = useState(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
   const closeManager = useCallback(() => setManagerOpen(false), []);
+
+  const visibleProjectKeys = useMemo(() => {
+    if (resolvedProjectFilters.length === 0) {
+      return allProjects.map((project) => project.viewKey);
+    }
+    const allowed = new Set(resolvedProjectFilters);
+    return allProjects
+      .filter((project) => allowed.has(project.viewKey))
+      .map((project) => project.viewKey);
+  }, [allProjects, resolvedProjectFilters]);
+  const showCollapseAllProjects =
+    preferences.grouping === "project" && visibleProjectKeys.length > 0;
+  const allProjectsCollapsed =
+    showCollapseAllProjects && visibleProjectKeys.every((key) => collapsedProjectKeys.has(key));
+  const handleToggleCollapseAllProjects = useCallback(() => {
+    setProjectsCollapsed(visibleProjectKeys, !allProjectsCollapsed);
+  }, [allProjectsCollapsed, setProjectsCollapsed, visibleProjectKeys]);
 
   const sortChoice = resolveSidebarSort(preferences.grouping, preferences.workspaceSort);
   const showHostFilter = hosts.length > 1;
@@ -460,6 +484,18 @@ export function SidebarDisplayPreferencesMenu({
             </>
           ) : null}
           <MenuSeparator />
+          {showCollapseAllProjects ? (
+            <MenuItem
+              onSelect={handleToggleCollapseAllProjects}
+              testID="sidebar-display-toggle-collapse-all-projects"
+            >
+              {t(
+                allProjectsCollapsed
+                  ? "sidebar.display.expandAllProjects"
+                  : "sidebar.display.collapseAllProjects",
+              )}
+            </MenuItem>
+          ) : null}
           <MenuItem
             selected={preferences.showBackground}
             closeOnSelect={false}

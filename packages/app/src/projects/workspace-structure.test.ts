@@ -220,6 +220,51 @@ test("sorts by creation or human prompt without changing picker name order", () 
   ]);
 });
 
+test("orders project sections by newest workspace time under created and lastPrompt sorts", () => {
+  const alphaOld = {
+    ...workspace("alpha-old", "alpha", "/alpha"),
+    name: "Alpha",
+    createdAt: new Date("2026-01-01"),
+    lastUserMessageAt: new Date("2026-03-01"),
+  };
+  const betaNew = {
+    ...workspace("beta-new", "beta", "/beta"),
+    name: "Beta",
+    createdAt: new Date("2026-02-01"),
+    lastUserMessageAt: new Date("2026-02-10"),
+  };
+  const gammaEmpty = project({ id: "gamma", key: "gamma", root: "/gamma", name: "gamma" });
+  const sessions = [
+    {
+      serverId: "host",
+      projects: [
+        gammaEmpty,
+        project({ id: "beta", key: "beta", root: "/beta", name: "beta" }),
+        project({ id: "alpha", key: "alpha", root: "/alpha", name: "alpha" }),
+      ],
+      workspaces: [alphaOld, betaNew],
+    },
+  ];
+
+  expect(
+    buildWorkspaceStructureProjects({ sessions, workspaceSort: "created" }).map(
+      (item) => item.projectName,
+    ),
+  ).toEqual(["beta", "alpha", "gamma"]);
+
+  expect(
+    buildWorkspaceStructureProjects({ sessions, workspaceSort: "lastPrompt" }).map(
+      (item) => item.projectName,
+    ),
+  ).toEqual(["alpha", "beta", "gamma"]);
+
+  expect(
+    buildWorkspaceStructureProjects({ sessions, workspaceSort: "manual" }).map(
+      (item) => item.projectName,
+    ),
+  ).toEqual(["alpha", "beta", "gamma"]);
+});
+
 test("time ties use workspace identity so renaming cannot move Created rows", () => {
   const a = { ...workspace("a", "p", "/p"), name: "Z", createdAt: new Date("2026-01-01") };
   const b = { ...workspace("b", "p", "/p"), name: "A", createdAt: a.createdAt };

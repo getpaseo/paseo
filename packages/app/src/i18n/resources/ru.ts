@@ -1446,6 +1446,8 @@ export const ru: TranslationResources = {
     },
     display: {
       showBackground: "Показать фоновые пространства",
+      collapseAllProjects: "Свернуть все проекты",
+      expandAllProjects: "Развернуть все проекты",
       trigger: "Настройки отображения",
       heading: "Отображение",
       sort: {

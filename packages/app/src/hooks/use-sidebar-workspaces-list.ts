@@ -149,13 +149,14 @@ export function useSidebarWorkspacesList(options?: {
 
   useEffect(() => {
     const orderStore = useSidebarOrderStore.getState();
+    const isManualOrder = sort === undefined || sort === "manual";
     const updates = computeSidebarOrderUpdates({
       projects,
       persistedProjectOrder,
       getWorkspaceOrder: sort === "manual" ? orderStore.getWorkspaceOrder : undefined,
     });
 
-    if (updates.projectOrder) {
+    if (isManualOrder && updates.projectOrder) {
       orderStore.setProjectOrder(updates.projectOrder);
     }
     for (const update of updates.workspaceOrders) {

@@ -90,6 +90,29 @@ export function setProjectCollapsed(
   return { ...state, collapsedProjectKeys: next };
 }
 
+export function setProjectsCollapsed(
+  state: CollapsedProjectsState,
+  projectKeys: readonly string[],
+  collapsed: boolean,
+): CollapsedProjectsState {
+  if (projectKeys.length === 0) {
+    return state;
+  }
+  let changed = false;
+  const next = new Set(state.collapsedProjectKeys);
+  for (const projectKey of projectKeys) {
+    if (collapsed) {
+      if (!next.has(projectKey)) {
+        next.add(projectKey);
+        changed = true;
+      }
+    } else if (next.delete(projectKey)) {
+      changed = true;
+    }
+  }
+  return changed ? { ...state, collapsedProjectKeys: next } : state;
+}
+
 export function serializeCollapsedProjects(state: CollapsedProjectsState): {
   collapsedProjectKeys: string[];
   collapsedWorkspaceGroupKeys: string[];

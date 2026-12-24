@@ -1428,6 +1428,8 @@ export const ko: TranslationResources = {
     },
     display: {
       showBackground: "백그라운드 표시",
+      collapseAllProjects: "모든 프로젝트 접기",
+      expandAllProjects: "모든 프로젝트 펼치기",
       trigger: "표시 설정",
       heading: "표시",
       sort: {

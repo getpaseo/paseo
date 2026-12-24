@@ -103,6 +103,8 @@ export function useWorkspaceDirectory(
   );
 }
 
+const EMPTY_PROJECT_ORDER: string[] = [];
+
 export function useWorkspaceStructure(
   serverIds: string[],
   workspaceSort?: WorkspaceSort,
@@ -116,9 +118,10 @@ export function useWorkspaceStructure(
     selectStructure,
     workspaceEqualityFns.deep,
   );
+  const useManualProjectOrder = workspaceSort === undefined || workspaceSort === "manual";
   const projectOrder = useStoreWithEqualityFn(
     useSidebarOrderStore,
-    (state) => selectProjectOrder(state),
+    (state) => (useManualProjectOrder ? selectProjectOrder(state) : EMPTY_PROJECT_ORDER),
     workspaceEqualityFns.deep,
   );
   const workspaceOrderByProject = useSidebarOrderStore((state) =>

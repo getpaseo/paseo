@@ -634,6 +634,31 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         testID: "sidebar-project-list",
       });
 
+      const autoSorted = buildSidebarProjection(
+        baseInput({
+          projects: [makeProject([main.placement])],
+          unownedWorkspaces: [scratch.placement],
+          pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+          workspaceEntriesByKey: new Map([
+            [main.entry.workspaceKey, main.entry],
+            [scratch.entry.workspaceKey, scratch.entry],
+          ]),
+          workspaceSort: "lastPrompt",
+          allServerIds: ["srv-1", "srv-2"],
+          connected: new Set(["srv-1", "srv-2"]),
+          capabilities: new Map([
+            ["srv-1", { workspaceMultiplicity: true, projectlessWorkspaces: false }],
+            ["srv-2", { workspaceMultiplicity: true, projectlessWorkspaces: true }],
+          ]),
+        }),
+      );
+      const autoWorkspaces = findSection(autoSorted.sections, "section:workspaces")!;
+      expect(autoWorkspaces.body[1]).toMatchObject({
+        kind: "sections",
+        order: null,
+        testID: "sidebar-project-list",
+      });
+
       const noProject = findSection(projection.sections, "group:no-project")!;
       expect(noProject.header?.mark).toEqual({ kind: "folder" });
       expect(noProject.header?.create).toEqual({

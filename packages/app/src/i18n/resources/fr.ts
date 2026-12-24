@@ -1452,6 +1452,8 @@ export const fr: TranslationResources = {
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
+      collapseAllProjects: "Tout réduire",
+      expandAllProjects: "Tout développer",
       trigger: "Préférences d’affichage",
       heading: "Affichage",
       sort: {

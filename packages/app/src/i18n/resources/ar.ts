@@ -1437,6 +1437,8 @@ export const ar: TranslationResources = {
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
+      collapseAllProjects: "طي جميع المشاريع",
+      expandAllProjects: "توسيع جميع المشاريع",
       trigger: "تفضيلات العرض",
       heading: "العرض",
       sort: {

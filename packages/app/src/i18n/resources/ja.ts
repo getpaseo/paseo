@@ -1435,6 +1435,8 @@ export const ja: TranslationResources = {
     },
     display: {
       showBackground: "バックグラウンドを表示",
+      collapseAllProjects: "すべてのプロジェクトを折りたたむ",
+      expandAllProjects: "すべてのプロジェクトを展開",
       trigger: "表示設定",
       heading: "表示",
       sort: {

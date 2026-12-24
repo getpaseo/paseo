@@ -1410,6 +1410,8 @@ export const zhCN: TranslationResources = {
     },
     display: {
       showBackground: "显示后台工作区",
+      collapseAllProjects: "折叠所有项目",
+      expandAllProjects: "展开所有项目",
       trigger: "显示偏好",
       heading: "显示",
       sort: {

@@ -1176,7 +1176,7 @@ function buildProjectModeBody(args: {
   blocks.push({
     kind: "sections",
     items: projectSections.length > 0 ? projectSections : EMPTY_SECTIONS,
-    order: { kind: "projects" },
+    order: manualSort ? { kind: "projects" } : null,
     testID: "sidebar-project-list",
   });
 

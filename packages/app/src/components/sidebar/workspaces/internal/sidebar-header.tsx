@@ -7,6 +7,8 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleX from "lucide-react-native/icons/circle-x";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import ListChevronsDownUp from "lucide-react-native/icons/list-chevrons-down-up";
+import ListChevronsUpDown from "lucide-react-native/icons/list-chevrons-up-down";
 import Settings from "lucide-react-native/icons/settings";
 import Trash2 from "lucide-react-native/icons/trash";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -54,11 +56,15 @@ import { buildNewWorkspaceRoute, buildProjectSettingsRoute } from "@/utils/host-
 import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
-import { useSidebarModelStores } from "./model-provider";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useSidebarDisplayModel, useSidebarModelStores } from "./model-provider";
 import { resolveNoProjectCreateServerId } from "./projection";
 import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
 
 const ThemedExternalLink = withUnistyles(ExternalLink);
+const ThemedListChevronsDownUp = withUnistyles(ListChevronsDownUp);
+const ThemedListChevronsUpDown = withUnistyles(ListChevronsUpDown);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
@@ -97,19 +103,85 @@ const openInNewWindowLeadingIcon = (
   <ThemedExternalLink size={14} uniProps={foregroundMutedColorMapping} />
 );
 
-function DisplayMenuAction() {
+function CollapseAllProjectsAction() {
   const { t } = useTranslation();
+  const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const { allProjects, resolvedProjectFilters } = useSidebarDisplayModel();
+  const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedProjectKeys,
+  );
+  const setProjectsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.setProjectsCollapsed,
+  );
+
+  const visibleProjectKeys = useMemo(() => {
+    if (resolvedProjectFilters.length === 0) {
+      return allProjects.map((project) => project.viewKey);
+    }
+    const allowed = new Set(resolvedProjectFilters);
+    return allProjects
+      .filter((project) => allowed.has(project.viewKey))
+      .map((project) => project.viewKey);
+  }, [allProjects, resolvedProjectFilters]);
+
+  const allCollapsed =
+    visibleProjectKeys.length > 0 &&
+    visibleProjectKeys.every((key) => collapsedProjectKeys.has(key));
+
+  const handlePress = useCallback(() => {
+    setProjectsCollapsed(visibleProjectKeys, !allCollapsed);
+  }, [allCollapsed, setProjectsCollapsed, visibleProjectKeys]);
+
+  if (groupMode !== "project" || visibleProjectKeys.length === 0) {
+    return null;
+  }
+
+  const label = t(
+    allCollapsed
+      ? "sidebar.display.expandAllProjects"
+      : "sidebar.display.collapseAllProjects",
+  );
+
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
-        <View style={styles.displayMenuRailSlot}>
-          <SidebarDisplayPreferencesMenu />
-        </View>
+        <PressHighlight
+          onPress={handlePress}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          testID="sidebar-header-toggle-collapse-all-projects"
+          style={styles.headerIconButton}
+        >
+          {allCollapsed ? (
+            <ThemedListChevronsUpDown size={14} uniProps={foregroundMutedColorMapping} />
+          ) : (
+            <ThemedListChevronsDownUp size={14} uniProps={foregroundMutedColorMapping} />
+          )}
+        </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="bottom" align="center" offset={8}>
-        <Text style={styles.tooltipText}>{t("sidebar.display.trigger")}</Text>
+        <Text style={styles.tooltipText}>{label}</Text>
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+function DisplayMenuAction() {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.headerActionsRow}>
+      <CollapseAllProjectsAction />
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <View style={styles.displayMenuRailSlot}>
+            <SidebarDisplayPreferencesMenu />
+          </View>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="center" offset={8}>
+          <Text style={styles.tooltipText}>{t("sidebar.display.trigger")}</Text>
+        </TooltipContent>
+      </Tooltip>
+    </View>
   );
 }
 
@@ -694,6 +766,18 @@ function ProjectMenuItems({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  headerActionsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  headerIconButton: {
+    width: 28,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.md,
+  },
   displayMenuRailSlot: sectionActionSlot(SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE),
   tooltipText: {
     fontSize: theme.fontSize.base,

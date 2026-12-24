@@ -1458,6 +1458,8 @@ export const es: TranslationResources = {
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",
+      collapseAllProjects: "Contraer todos los proyectos",
+      expandAllProjects: "Expandir todos los proyectos",
       trigger: "Preferencias de visualización",
       heading: "Visualización",
       sort: {

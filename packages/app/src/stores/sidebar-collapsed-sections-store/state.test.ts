@@ -7,6 +7,7 @@ import {
   PersistedCollapsedProjectsSchema,
   serializeCollapsedProjects,
   setProjectCollapsed,
+  setProjectsCollapsed,
   toggleArchivedExpanded,
   togglePinnedCollapsed,
   toggleProjectCollapsed,
@@ -36,6 +37,19 @@ describe("sidebar collapsed projects transitions", () => {
 
     expect(Array.from(state.collapsedProjectKeys)).toEqual(["project-b"]);
     expect(Array.from(state.collapsedWorkspaceGroupKeys)).toEqual(["running"]);
+  });
+
+  it("collapses and expands multiple projects at once and preserves identity on no-ops", () => {
+    const initial = emptyState();
+    expect(setProjectsCollapsed(initial, [], true)).toBe(initial);
+
+    const collapsed = setProjectsCollapsed(initial, ["project-a", "project-b"], true);
+    expect(Array.from(collapsed.collapsedProjectKeys)).toEqual(["project-a", "project-b"]);
+    expect(setProjectsCollapsed(collapsed, ["project-a", "project-b"], true)).toBe(collapsed);
+
+    const expanded = setProjectsCollapsed(collapsed, ["project-a", "project-b"], false);
+    expect(Array.from(expanded.collapsedProjectKeys)).toEqual([]);
+    expect(setProjectsCollapsed(expanded, ["project-a", "project-b"], false)).toBe(expanded);
   });
 
   it("serializes collapsed project keys for preference storage", () => {

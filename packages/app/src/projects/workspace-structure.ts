@@ -114,24 +114,35 @@ export function buildWorkspaceStructure(input: {
   const compareWorkspaces = input.workspaceSort
     ? compareWorkspaceTimes
     : compareWorkspaceStructureItems;
+  const sortProjectsByTime =
+    input.workspaceSort === "created" || input.workspaceSort === "lastPrompt";
 
   const projects = Array.from(byProject.values())
-    .map((draft) => ({
-      viewKey: draft.viewKey,
-      projectKey: draft.projectKey,
-      projectName: draft.projectName,
-      projectKind: draft.projectKind,
-      iconWorkingDir: draft.iconWorkingDir,
-      hosts: Array.from(draft.hosts.values()),
-      workspaceKeys: draft.workspaces
-        .sort(compareWorkspaces)
-        .map((workspace) => workspace.workspaceKey),
-    }))
-    .sort(
-      (left, right) =>
-        compareNames(left.projectName, right.projectName) ||
-        compareText(left.viewKey, right.viewKey),
-    );
+    .map((draft) => {
+      const sortedWorkspaces = draft.workspaces.sort(compareWorkspaces);
+      return {
+        latestSortTime: sortedWorkspaces[0]?.sortTime ?? 0,
+        project: {
+          viewKey: draft.viewKey,
+          projectKey: draft.projectKey,
+          projectName: draft.projectName,
+          projectKind: draft.projectKind,
+          iconWorkingDir: draft.iconWorkingDir,
+          hosts: Array.from(draft.hosts.values()),
+          workspaceKeys: sortedWorkspaces.map((workspace) => workspace.workspaceKey),
+        },
+      };
+    })
+    .sort((left, right) => {
+      if (sortProjectsByTime && right.latestSortTime !== left.latestSortTime) {
+        return right.latestSortTime - left.latestSortTime;
+      }
+      return (
+        compareNames(left.project.projectName, right.project.projectName) ||
+        compareText(left.project.viewKey, right.project.viewKey)
+      );
+    })
+    .map(({ project }) => project);
   return {
     projects,
     unownedWorkspaceKeys: unownedWorkspaces
