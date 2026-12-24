@@ -1,7 +1,10 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text } from "react-native";
-import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+// The module the gesture detector attaches handlers through. It has no public export.
+// @ts-expect-error The library ships no type declaration beside its built module.
+import GestureModule from "react-native-gesture-handler/lib/module/RNGestureHandlerModule";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DraggableList } from "./draggable-list.native";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
@@ -36,7 +39,7 @@ const renderRow = ({ item }: DraggableRenderItemInfo<string>) => {
   return <Text>{item}</Text>;
 };
 
-it("tells only the gesture detector when its retained host is hidden", async () => {
+it("reattaches its gestures, without redrawing rows, as its retained host hides and shows", async () => {
   const list = (
     <GestureHandlerRootView>
       <DraggableList
@@ -48,19 +51,24 @@ it("tells only the gesture detector when its retained host is hidden", async () 
       />
     </GestureHandlerRootView>
   );
+  // The detector attaches in a microtask, which an awaited `act` runs.
   const render = (active: boolean) =>
-    act(() => root.render(<RetainedPanelActivity active={active}>{list}</RetainedPanelActivity>));
-  render(true);
+    act(async () =>
+      root.render(<RetainedPanelActivity active={active}>{list}</RetainedPanelActivity>),
+    );
+  await render(true);
   await act(() => layoutDelivery(host));
   expect(host.textContent).toBe("firstsecondthird");
   drawn.length = 0;
-  // While hidden, the patched detector adds a disabled gesture so that the handlers reattach.
-  const hiddenGesture = vi.spyOn(Gesture, "Manual");
+  const attach = vi.spyOn(GestureModule, "attachGestureHandler");
 
-  // The new activity reaches its readers before `act` returns.
-  render(false);
-  expect(hiddenGesture).toHaveBeenCalled();
-  render(true);
+  // Native handlers only reattach when their number changes. While hidden, the patched detector
+  // adds a disabled gesture to the drag.
+  await render(false);
+  expect(attach).toHaveBeenCalledTimes(2);
+  attach.mockClear();
+  await render(true);
+  expect(attach).toHaveBeenCalledTimes(1);
 
   expect(drawn).toEqual([]);
 });
