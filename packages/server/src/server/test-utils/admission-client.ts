@@ -33,9 +33,9 @@ export interface Credentials {
   password?: string;
   /**
    * The password sent as the socket opens, when it differs from the one in `hello`, as from a proxy
-   * that adds the header. The relay has no such place.
+   * that adds the header, or `null` to send none there. The relay has no such place.
    */
-  upgradePassword?: string;
+  upgradePassword?: string | null;
   /** A sign-in plugin's own credential, in place of a password. */
   pluginAuth?: Record<string, unknown>;
   key?: DeviceKey;
@@ -157,7 +157,7 @@ export async function connectClient(
   wire =
     route === "relay"
       ? await openRelayWire(daemon, listener)
-      : await openSocketWire(daemon, route, upgradePassword, listener);
+      : await openSocketWire(daemon, route, upgradePassword ?? undefined, listener);
   wire.send({
     type: "hello",
     clientId: `cid_admission_${connectionCounter}`,

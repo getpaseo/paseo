@@ -609,7 +609,7 @@ export class AccessService {
     if (signIn?.kind === "admitted") return signIn;
 
     if (this.hasHostPassword() && sentPassword) {
-      const password = asked.password ?? (await this.judgeHostPassword(hello, passwordOnOpen));
+      const password = asked.password ?? (await this.judgeHostPassword(evidence));
       if (password.kind !== "correct") return refusePassword(password);
       return this.admitWithPassword(password.sentIn, provenDevice);
     }
@@ -641,12 +641,13 @@ export class AccessService {
    * an answer from them, `password` is the host password's verdict if it had to be checked.
    */
   private async askSignInPlugins<Admission>(
-    { hello, passwordOnOpen, signInPlugins }: AccessHelloEvidence<Admission>,
+    evidence: AccessHelloEvidence<Admission>,
     sentPassword: boolean,
   ): Promise<{
     answer?: AccessHelloAnswer<Admission | AccessAdmission>;
     password?: HostPasswordVerdict;
   }> {
+    const { hello, signInPlugins } = evidence;
     const ownCredential = hello.auth?.kind === "plugin";
     if (!signInPlugins || (hello.invite !== undefined && !ownCredential)) return {};
 
@@ -655,7 +656,7 @@ export class AccessService {
 
     let password: HostPasswordVerdict | undefined;
     if (sentPassword && this.hasHostPassword()) {
-      password = await this.judgeHostPassword(hello, passwordOnOpen);
+      password = await this.judgeHostPassword(evidence);
       if (password.kind === "correct") return { password };
       // It might have been right, and then the plugins have no say.
       if (password.kind === "throttled") return { answer: refusePassword(password) };
@@ -667,20 +668,23 @@ export class AccessService {
     return answer.kind === "abstain" ? { password } : { answer };
   }
 
-  /** A correct password counts wherever it was sent; the hello's is tried first. */
-  private async judgeHostPassword(
-    hello: WSHelloMessage,
-    passwordOnOpen: string | undefined,
-  ): Promise<HostPasswordVerdict> {
-    const inHello = hello.auth?.kind === "password" ? hello.auth.password : undefined;
-    const sent = [
-      { sentIn: "hello" as const, password: inHello },
-      // The app sends the same one in both places, which is one attempt.
-      {
-        sentIn: "upgrade" as const,
-        password: passwordOnOpen === inHello ? undefined : passwordOnOpen,
-      },
-    ];
+  /**
+   * A correct password counts wherever it was sent, and plugin hooks are told where. The one sent
+   * on open is tried first, except for a device that proved a key: only the hello's enrolls it.
+   */
+  private async judgeHostPassword({
+    hello,
+    passwordOnOpen,
+    proof,
+  }: AccessHelloEvidence<unknown>): Promise<HostPasswordVerdict> {
+    const onOpen = { sentIn: "upgrade" as const, password: passwordOnOpen };
+    const inHello = {
+      sentIn: "hello" as const,
+      password: hello.auth?.kind === "password" ? hello.auth.password : undefined,
+    };
+    const [first, second] = proof ? [inHello, onOpen] : [onOpen, inHello];
+    // Clients send the same one in both places, which is one attempt.
+    const sent = first.password === second.password ? [first] : [first, second];
     for (const { sentIn, password } of sent) {
       if (password === undefined) continue;
       // The store accepts anything once it holds no password, which can happen between two checks.

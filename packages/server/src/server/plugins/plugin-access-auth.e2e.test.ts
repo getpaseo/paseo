@@ -533,16 +533,21 @@ export default function contribute(server: PluginServerContext) {
   }
 }, 60_000);
 
-/** An authenticator that answers as it was last told to, and notes what it was shown. */
+/**
+ * An authenticator that answers as it was last told to, and notes what it was shown. The plugin
+ * also notes the sign-in method its admission hook is told.
+ */
 const SWITCHABLE_AUTHENTICATOR = `import { defineRpc } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 
-const answer = defineRpc({ name: "answer", permissions: ["daemon.manage"], input: z.object({ verdict: z.string() }), output: z.object({ asked: z.array(z.string()) }) });
+const answer = defineRpc({ name: "answer", permissions: ["daemon.manage"], input: z.object({ verdict: z.string() }), output: z.object({ asked: z.array(z.string()), methods: z.array(z.string()) }) });
 
 export default function contribute(server: PluginServerContext) {
   let verdict = "abstain";
   let asked: string[] = [];
+  let methods: string[] = [];
+  server.addHook("access.admit.before", async ({ request }) => { methods.push(request.authMethod); });
   server.registerAccessAuthenticator({
     id: "gate",
     async authenticate(conn) {
@@ -556,12 +561,13 @@ export default function contribute(server: PluginServerContext) {
       return { type: "abstain" };
     },
   });
-  // Sets the next answer and returns what was asked since the last call.
+  // Sets the next answer and returns what the plugin saw since the last call.
   server.handle(answer, async (input) => {
-    const seen = asked;
+    const seen = { asked, methods };
     asked = [];
+    methods = [];
     verdict = input.verdict;
-    return { asked: seen };
+    return seen;
   });
   return () => {};
 }`;
@@ -603,11 +609,11 @@ async function startGatedHost(
   const enrolment = await host.connect("direct", { key, invite: await invite("Teammate") });
   enrolment.close();
 
-  async function answer(verdict: string): Promise<string[]> {
-    const result = (await owner.invokePluginRpc("gate", "answer", { verdict })) as {
+  async function answer(verdict: string) {
+    return (await owner.invokePluginRpc("gate", "answer", { verdict })) as {
       asked: string[];
+      methods: string[];
     };
-    return result.asked;
   }
 
   return {
@@ -631,11 +637,14 @@ async function startGatedHost(
       await answer(verdict);
       counted.comparisons = 0;
       const outcome = await host.admissionOutcome(route, { key, ...brings });
-      return {
-        outcome,
-        asked: await answer("abstain"),
-        checks: counted.comparisons,
-      };
+      const { asked } = await answer("abstain");
+      return { outcome, asked, checks: counted.comparisons };
+    },
+    /** The sign-in method the admission hook is told for a connection that brings this. */
+    async methodsTold(route: Route, brings: Credentials) {
+      await answer("abstain");
+      await host.admissionOutcome(route, brings);
+      return (await answer("abstain")).methods;
     },
   };
 }
@@ -705,6 +714,34 @@ test("the authenticator is not asked about a device that sent the host password"
   expect(await host.signIn("reject", "direct", { upgradePassword: right, password: JUNK })).toEqual(
     { ...notAsked, checks: 2 },
   );
+}, 60_000);
+
+test("an admission hook is told where the host password was sent", async () => {
+  const host = await startGatedHost("password");
+  const onOpen = { upgradePassword: HOST_PASSWORD };
+  const inHello = { password: HOST_PASSWORD, upgradePassword: null };
+  const inBoth = { password: HOST_PASSWORD };
+  const newDevice = () => ({ key: createDeviceKey() });
+
+  expect({
+    "on open": await host.methodsTold("direct", onOpen),
+    "in hello": await host.methodsTold("direct", inHello),
+    "in hello over the relay": await host.methodsTold("relay", inHello),
+    "in both": await host.methodsTold("direct", inBoth),
+    "on open, new device": await host.methodsTold("direct", { ...onOpen, ...newDevice() }),
+    "in hello, new device": await host.methodsTold("direct", { ...inHello, ...newDevice() }),
+    "in both, new device": await host.methodsTold("direct", { ...inBoth, ...newDevice() }),
+  }).toEqual({
+    "on open": ["header_bearer"],
+    "in hello": ["password"],
+    "in hello over the relay": ["password"],
+    // Released clients without a device key send it in both places.
+    "in both": ["header_bearer"],
+    "on open, new device": ["header_bearer"],
+    "in hello, new device": ["password"],
+    // Only the password in hello saves a sign-in for the device.
+    "in both, new device": ["password"],
+  });
 }, 60_000);
 
 test("a plugin credential beside a junk password is answered by the authenticator", async () => {
