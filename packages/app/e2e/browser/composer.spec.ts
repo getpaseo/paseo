@@ -79,7 +79,11 @@ import {
   type ComposerSelection,
 } from "../support/helpers/composer";
 import { editQueuedMessage } from "../support/helpers/composer-queue";
-import { installDaemonWebSocketGate, type DaemonWebSocketGate, type ClientRequest } from "../support/helpers/daemon-websocket-gate";
+import {
+  installDaemonWebSocketGate,
+  type DaemonWebSocketGate,
+  type ClientRequest,
+} from "../support/helpers/daemon-websocket-gate";
 import {
   chatFindQuery,
   chatFindStatus,
@@ -133,6 +137,7 @@ import {
   waitForSidebarHydration,
   workspaceDeckEntryLocator,
 } from "../support/helpers/workspace-ui";
+import { rewindConversationAt } from "../support/helpers/rewind-flow";
 
 const MINIMAL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -259,29 +264,33 @@ async function copyWithButton(page: Page, message: Locator): Promise<string> {
   return page.evaluate(() => navigator.clipboard.readText());
 }
 
-async function rewindToMessage(page: Page, message: Locator): Promise<void> {
-  await sentPills(message).first().hover();
-  await message.getByRole("button", { name: "Rewind to this message", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Rewind conversation", exact: true }).click();
-}
-
-/** Every distinct set of pills the first sent prompt paints from now on, one entry per change. */
+/**
+ * The pills of the first sent prompt in every frame that shows it, one entry per change. Start it
+ * before sending. Calling the result stops it.
+ */
 async function recordSentPillFrames(page: Page): Promise<() => Promise<string[]>> {
-  const frames = await page.evaluateHandle(() => {
+  const recorder = await page.evaluateHandle(() => {
     const seen: string[] = [];
+    let frame = 0;
     const sample = () => {
       const message = document.querySelector('[data-testid="user-message"]');
-      const pills = message?.querySelectorAll('[data-testid="prompt-token-pill"]') ?? [];
-      const painted = Array.from(pills, (pill) => pill.textContent).join(" | ");
-      if (seen.at(-1) !== painted) seen.push(painted);
-      requestAnimationFrame(sample);
+      if (message) {
+        const pills = message.querySelectorAll('[data-testid="prompt-token-pill"]');
+        const painted = Array.from(pills, (pill) => pill.textContent).join(" | ");
+        if (seen.at(-1) !== painted) seen.push(painted);
+      }
+      frame = requestAnimationFrame(sample);
     };
     sample();
-    return seen;
+    return {
+      stop: () => {
+        cancelAnimationFrame(frame);
+        return seen;
+      },
+    };
   });
-  return () => frames.jsonValue();
+  return () => recorder.evaluate((handle) => handle.stop());
 }
-
 async function selectReadmeMention(page: Page): Promise<void> {
   await fillComposerDraft(page, "@README");
   await expect(autocompletePopover(page).getByText("README.md", { exact: true })).toBeVisible();
@@ -1530,7 +1539,7 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
         await composerLocator(page).press("ArrowDown");
         await expectComposerText(page, "");
 
-        await rewindToMessage(page, message);
+        await rewindConversationAt(message, sentPills(message).first());
         await expect(page.getByTestId("user-message")).toHaveCount(0, { timeout: 30_000 });
         await expectComposerText(page, prompt);
         await expect(composerPill(page, "release notes.md")).toBeVisible();
@@ -1674,11 +1683,11 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
       });
       await page.keyboard.press("Tab");
       await expect(autocompletePopover(page)).toBeHidden();
+      const paintedPills = await recordSentPillFrames(page);
       await page.keyboard.press("Enter");
 
       await expect(message).toBeVisible({ timeout: 30_000 });
       await expectSentPills(message, ["release notes.md", "/review"]);
-      const paintedPills = await recordSentPillFrames(page);
       await agentCommands.waitForHeldRequest();
       await expect(message).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
       await expectSentPills(message, ["release notes.md", "/review"]);
