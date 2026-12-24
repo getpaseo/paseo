@@ -16,12 +16,17 @@ export interface AudioInterruptionEvent {
   data: string;
 }
 
+export interface VoiceCallActionEvent {
+  data: "hangUp" | "toggleMute";
+}
+
 export interface ExpoTwoWayAudioEventMap {
   onMicrophoneData: MicrophoneDataEvent;
   onInputVolumeLevelData: VolumeLevelEvent;
   onOutputVolumeLevelData: VolumeLevelEvent;
   onRecordingChange: RecordingChangeEvent;
   onAudioInterruption: AudioInterruptionEvent;
+  onVoiceCallAction: VoiceCallActionEvent;
 }
 
 // These are useful for defining `useCallback` types inline

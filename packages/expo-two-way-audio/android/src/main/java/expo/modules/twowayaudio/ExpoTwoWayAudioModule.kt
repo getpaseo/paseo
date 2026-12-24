@@ -19,6 +19,7 @@ class ExpoTwoWayAudioModule : Module() {
         private const val ON_OUTPUT_VOLUME_LEVEL_EVENT = "onOutputVolumeLevelData"
         private const val ON_RECORDING_CHANGE_EVENT = "onRecordingChange"
         private const val ON_AUDIO_INTERRUPTION_EVENT = "onAudioInterruption"
+        private const val ON_VOICE_CALL_ACTION_EVENT = "onVoiceCallAction"
         var audioEngine: AudioEngine? = null
     }
 
@@ -62,6 +63,10 @@ class ExpoTwoWayAudioModule : Module() {
         }
 
          Function("startVoiceCall") {
+             VoiceCallService.onAction = { action ->
+                 val name = if (action == VoiceCallService.ACTION_HANG_UP) "hangUp" else "toggleMute"
+                 sendEvent(ON_VOICE_CALL_ACTION_EVENT, bundleOf("data" to name))
+             }
              appContext.reactContext?.let {
                  VoiceCallService.start(it)
                  keepTimersRunning(it as? ReactContext)
@@ -75,6 +80,15 @@ class ExpoTwoWayAudioModule : Module() {
                  VoiceCallService.stop(it)
              }
              null
+         }
+
+         Function("confirmVoiceCall") {
+             appContext.reactContext?.let { VoiceCallService.confirm(it) }
+             null
+         }
+
+         Function("setVoiceCallMuted") { muted: Boolean ->
+             VoiceCallService.setMuted(muted)
          }
 
          Function("releaseAudioSession") {
@@ -167,7 +181,8 @@ class ExpoTwoWayAudioModule : Module() {
             ON_INPUT_VOLUME_LEVEL_EVENT,
             ON_OUTPUT_VOLUME_LEVEL_EVENT,
             ON_RECORDING_CHANGE_EVENT,
-            ON_AUDIO_INTERRUPTION_EVENT
+            ON_AUDIO_INTERRUPTION_EVENT,
+            ON_VOICE_CALL_ACTION_EVENT
         )
     }
 
