@@ -2551,6 +2551,7 @@ export class AgentManager {
       availability = await this.getProviderAvailability(provider, { forceRefresh: true });
     }
     if (!availability.available) {
+      await this.clients.get(provider)?.requireConfigured?.();
       throw new Error(
         `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
       );
@@ -10615,6 +10616,7 @@ export class AgentManager {
     if (availability.available) {
       return client;
     }
+    await client.requireConfigured?.();
     const unavailableReason = availability.error;
 
     const availableProviders = (await this.listProviderAvailability())

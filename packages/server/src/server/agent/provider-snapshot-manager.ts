@@ -1464,6 +1464,7 @@ export class ProviderSnapshotManager {
       openCodeBridge: this.openCodeBridge,
       instanceStorage: this.instanceStorage,
       builtinInstanceHooks: this.builtinInstanceHooks,
+      providerLabel: (id) => this.generation?.definitions[id]?.label,
       isDev: this.isDev,
     });
 

@@ -556,7 +556,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
       // The key is setup left to do, said once and by its field's name.
       await expectProviderStatus(page, "Needs API key");
-      await expect(page.getByText(/missing required/)).toHaveCount(0);
+      await expect(page.getByText(/is missing its API key/)).toHaveCount(0);
       await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);

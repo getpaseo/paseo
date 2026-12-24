@@ -12,6 +12,10 @@ import {
   withHomeAgentStorage,
 } from "../test-utils/agent-storage.js";
 import { AgentTimeline } from "./timeline/index.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { buildProviderRegistry } from "./provider-registry.js";
+import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -154,6 +158,64 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
     expect(manager.getAgent(agentId)?.updatedAt.toISOString()).toBe(markedUnread);
   } finally {
     await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an instance that lost its key says so when an agent is reopened or started on it", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-missing-key-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000402";
+  const refusal = "Claude Work is missing its API key. Add it in the provider's settings.";
+
+  // The agent ran while the provider still had what it needed.
+  const before = new AgentManager({
+    clients: { "claude-work": createTestAgentClient("claude-work") },
+    registry: storage,
+    logger,
+  });
+  const agent = await before.createAgent({ provider: "claude-work", cwd: root }, agentId, {
+    workspaceId: "workspace-a",
+  });
+  await before.closeAgent(agent.id);
+  await before.flush();
+  await storage.flush();
+
+  // The daemon restarts with "API key" chosen and none saved.
+  const providers = buildProviderRegistry(logger, {
+    builtinInstanceHooks: { claude: createClaudeInstanceHooks() },
+    instanceStorage: createProviderInstanceStorage({
+      paseoHome: root,
+      database: openProviderInstanceTestDatabase(),
+    }),
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude Work",
+        instanceSettings: { credentialSource: "api_key" },
+      },
+    },
+  });
+  const manager = new AgentManager({
+    clients: { "claude-work": providers["claude-work"]!.createClient(logger) },
+    registry: storage,
+    logger,
+  });
+
+  try {
+    const deps = { agentManager: manager, agentStorage: storage, logger };
+    await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+    // Nothing is remembered about the first attempt, so a second one answers the same.
+    await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+    await expect(
+      manager.createAgent({ provider: "claude-work", cwd: root, model: "haiku" }, undefined, {
+        workspaceId: "workspace-a",
+      }),
+    ).rejects.toThrow(new RegExp(`^${refusal}$`));
+  } finally {
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
     await rm(root, { recursive: true, force: true });

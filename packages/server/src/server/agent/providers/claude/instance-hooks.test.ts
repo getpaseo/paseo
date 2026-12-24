@@ -121,12 +121,12 @@ describe("Claude instance hooks", () => {
   });
 
   test.each([
-    ["api_key", "apiKey"],
-    ["oauth_token", "oauthToken"],
-  ])("%s without its secret does not launch", async (credentialSource, secret) => {
+    ["api_key", "API key"],
+    ["oauth_token", "OAuth token"],
+  ])("%s without its secret does not launch", async (credentialSource, label) => {
     const port = instance({ instanceSettings: { credentialSource } });
 
-    await expect(port.resolveRuntime()).rejects.toThrow(secret);
+    await expect(port.resolveRuntime()).rejects.toThrow(`missing its ${label}.`);
   });
 
   async function writeUserConfig(): Promise<void> {
