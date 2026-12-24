@@ -1,4 +1,5 @@
 import { isNightlyVersion } from "@getpaseo/protocol/release-track";
+import { FETCH_TIMEOUT_MS } from "./github-cache";
 
 const GITHUB_RELEASES_BASE = "https://github.com/getpaseo/paseo/releases";
 
@@ -191,6 +192,7 @@ export async function fetchNightlyRecordForVersion(
   const url = `${GITHUB_RELEASES_BASE}/download/v${version}/nightly.json`;
   const response = await fetch(url, {
     headers: { "User-Agent": "paseo-website" },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     cf: { cacheEverything: true, cacheTtl: 60, cacheKey: `github-nightly-record:v${version}` },
   } as RequestInit);
   if (response.status === 404) return null;
