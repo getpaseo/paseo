@@ -13,6 +13,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQueryFactory } from "./query.js";
+import { FakeClaude } from "./test-utils/fake-claude.js";
 import {
   createInitMessage,
   createQueryFactoryForTurns,
@@ -2254,33 +2255,22 @@ describe("ClaudeAgentSession features", () => {
   });
 
   test("a human steer supersedes blocking permissions until Claude reads it", async () => {
-    const { queryFactory } = createQueryMock();
-    const client = new ClaudeAgentClient({
+    const claude = new FakeClaude();
+    const session = await new ClaudeAgentClient({
       logger,
-      queryFactory,
+      queryFactory: claude.queryFactory,
       resolveBinary: async () => "/test/claude/bin",
-    });
-    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
-    const internal = session as unknown as {
-      handlePermissionRequest(
-        name: string,
-        input: Record<string, unknown>,
-        options: Record<string, unknown>,
-      ): Promise<PermissionResult>;
-      translateMessageToEvents(message: SDKMessage): Promise<AgentStreamEvent[]>;
-    };
+    }).createSession({ provider: "claude", cwd: process.cwd() });
+    const ask = (toolName: string, toolUseID: string) =>
+      claude.canUseTool!(toolName, {}, {
+        signal: new AbortController().signal,
+        toolUseID,
+      } as never);
 
     try {
       const { turnId } = await session.startTurn("first turn");
-      const input = queryFactory.mock.calls[0]?.[0].prompt as AsyncIterable<SDKUserMessage>;
-      const iterator = input[Symbol.asyncIterator]();
-      await iterator.next();
-
-      const firstPermission = internal.handlePermissionRequest(
-        "ExitPlanMode",
-        { plan: "First plan" },
-        { toolUseID: "tool-1" },
-      );
+      await claude.received("first turn");
+      const firstPermission = ask("ExitPlanMode", "tool-1");
       expect(session.getPendingPermissions()).toHaveLength(1);
 
       await expect(
@@ -2294,29 +2284,15 @@ describe("ClaudeAgentSession features", () => {
         interrupt: undefined,
         message: expect.stringContaining("message instead of approving"),
       });
+      await expect(ask("Write", "tool-2")).resolves.toMatchObject({
+        behavior: "deny",
+        interrupt: undefined,
+      });
 
-      const steer = await iterator.next();
-      const steerUuid = steer.value?.uuid;
-      expect(steerUuid).toEqual(expect.any(String));
-
-      await expect(
-        internal.handlePermissionRequest(
-          "Write",
-          { file_path: "SECOND.md" },
-          { toolUseID: "tool-2" },
-        ),
-      ).resolves.toMatchObject({ behavior: "deny", interrupt: undefined });
-
-      await internal.translateMessageToEvents({
-        type: "command_lifecycle",
-        command_uuid: steerUuid,
-        state: "started",
-      } as unknown as SDKMessage);
-      const laterPermission = internal.handlePermissionRequest(
-        "Write",
-        { file_path: "LATER.md" },
-        { toolUseID: "tool-3" },
-      );
+      await claude.received("review this instead");
+      claude.emit(claude.lifecycle("review this instead", "started"));
+      await claude.drained();
+      const laterPermission = ask("Write", "tool-3");
       expect(session.getPendingPermissions()).toHaveLength(1);
       const requestId = session.getPendingPermissions()[0]!.id;
       await session.respondToPermission(requestId, { behavior: "deny", message: "test cleanup" });
