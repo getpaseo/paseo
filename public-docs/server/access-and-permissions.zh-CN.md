@@ -54,7 +54,7 @@ paseo access status
 
 `enable` 同时会要求中继连接提供邀请，因此之后执行 `disable` 只会开放直接连接。
 
-执行 `disable` 后 daemon 密码仍然有效：网络客户端需要密码、已配对设备密钥或邀请。在应用中关闭访问控制会同时移除密码，且设置了 `PASEO_PASSWORD` 时该开关会锁定。如需保留密码，请使用 `paseo access disable`。
+执行 `disable` 后 daemon 密码仍然有效：网络客户端需要密码、已配对设备密钥或邀请。在应用中关闭访问控制同样会保留密码，包括通过 `PASEO_PASSWORD` 设置的密码。
 
 开启任一要求都会断开不满足该要求的现有会话。如果 daemon 已停止，`paseo access` 会直接读写 `paseo.db`，更改在下次启动时生效。
 

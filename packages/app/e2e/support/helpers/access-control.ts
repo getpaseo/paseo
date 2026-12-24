@@ -40,18 +40,18 @@ export async function setHostPassword(page: Page, password: string): Promise<voi
   await expect(page.getByTestId("devices-password-row")).toContainText("Set");
 }
 
-/** With a password set, the app turns access control off by removing the password first. */
-export async function disableAccessControlRemovingPassword(
-  page: Page,
-  currentPassword: string,
-): Promise<void> {
+/** Turns access control off and nothing else: the password stays, and the question says so. */
+export async function disableAccessControlKeepingPassword(page: Page): Promise<void> {
+  const question = new Promise<string>((resolve) => {
+    page.once("dialog", async (dialog) => {
+      resolve(dialog.message());
+      await dialog.accept();
+    });
+  });
   await accessControlSwitch(page).click();
-  const sheet = page.getByTestId("daemon-password-sheet");
-  await expect(sheet).toContainText("the host password will be removed");
-  await page.getByTestId("daemon-password-current-input").fill(currentPassword);
-  await sheet.getByRole("button", { name: "Disable", exact: true }).click();
-  await expect(sheet).toHaveCount(0);
-  await expect(page.getByTestId("devices-password-row")).toContainText("Not set");
+  expect(await question).toBe("Host password required\n\nAnyone with the password can connect");
+  await expectAccessControl(page, "off");
+  await expect(page.getByTestId("devices-password-row")).toContainText("Set");
 }
 
 export async function enableAccessControl(page: Page): Promise<void> {

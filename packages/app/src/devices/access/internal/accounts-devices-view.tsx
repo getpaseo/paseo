@@ -22,7 +22,7 @@ import {
   YourAccountSection,
 } from "./accounts-sections";
 import type { InviteTargetAccount } from "./invite-form-model";
-import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
+import { buildDevicesScreenModel, planAccessSwitch, type DevicesScreenModel } from "./model";
 import { PairOrInviteModal } from "./pair-or-invite-modal";
 import { AccessControlSwitchRow, RelayUpgradeRow } from "./access-control-rows";
 import { AccessImpactSheet } from "./access-impact-sheet";
@@ -33,6 +33,7 @@ function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
   const { state, deviceKey } = access;
   return buildDevicesScreenModel({
     daemonAccounts: data.daemonAccounts,
+    passwordConfigured: data.serverInfo?.passwordConfigured === true,
     serverPermissions: data.serverInfo?.permissions,
     access:
       state.status === "ready"
@@ -101,13 +102,19 @@ function useAccessControl(input: {
   const requestEnable = useCallback(() => setConfirming("enable"), []);
   const requestRelayInvites = useCallback(() => setConfirming("relayInvites"), []);
   const passwordConfigured = serverInfo?.passwordConfigured === true;
-  const relayRequiresAuth = model?.mode === "owner_protected" && model.relayRequiresAuth;
+  const accessControlOffWithPassword = serverInfo?.features?.accessControlOffWithPassword === true;
+  const accessSwitch = planAccessSwitch({
+    accessControlOffWithPassword,
+    passwordConfigured,
+    passwordManagedByEnv: serverInfo?.passwordManagedByEnv === true,
+    relayRequiresAuth: model?.mode === "owner_protected" && model.relayRequiresAuth,
+  });
   const { disableAccessControl } = actions;
   const requestDisable = useCallback(() => {
-    // Disabling takes the password with it, which may need the current one.
-    if (passwordConfigured) setConfirming("disable");
-    else void disableAccessControl({ relayRequiresAuth });
-  }, [disableAccessControl, passwordConfigured, relayRequiresAuth]);
+    // Removing the password may need the current one, so it has its own sheet.
+    if (accessSwitch.disable.kind === "removePassword") setConfirming("disable");
+    else void disableAccessControl(accessSwitch.disable);
+  }, [accessSwitch.disable, disableAccessControl]);
 
   const { disableAccessControlRemovingPassword } = actions;
   const disableWithPassword = useMemo<DaemonPasswordOperation>(
@@ -123,7 +130,7 @@ function useAccessControl(input: {
     <AccessControlSwitchRow
       key="access-control"
       enabled={owner.mode === "owner_protected"}
-      managedByEnv={serverInfo?.passwordManagedByEnv === true}
+      managedByEnv={accessSwitch.lockedByEnv}
       passwordConfigured={passwordConfigured}
       onRequestEnable={requestEnable}
       onRequestDisable={requestDisable}
@@ -139,7 +146,9 @@ function useAccessControl(input: {
     <>
       {openModel ? (
         <AccessImpactSheet
-          change="enable"
+          change={
+            accessControlOffWithPassword && passwordConfigured ? "enableKeepingPassword" : "enable"
+          }
           visible={confirming === "enable"}
           hostName={hostName}
           impact={openModel.enableImpact}

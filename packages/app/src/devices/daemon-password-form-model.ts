@@ -59,7 +59,7 @@ export function passwordStepCopy(input: {
     );
   }
   if (!policy) return null;
-  const after = `devices.password.removeAfter.${accessStateAfterRemoval(policy)}`;
+  const after = `devices.accessAfter.${accessStateAfterRemoval(policy)}`;
   return {
     titleKey: `${after}.title`,
     messageKey: `${after}.body`,

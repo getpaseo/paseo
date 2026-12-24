@@ -2299,6 +2299,24 @@ export const ja: TranslationResources = {
       clientsUnavailable:
         "接続中の端末を確認できませんでした。一部の接続が切断される可能性があります。",
     },
+    accessAfter: {
+      hostPassword: {
+        title: "ホストのパスワードが必要です",
+        body: "パスワードを知っている人は誰でも接続できます",
+      },
+      noSignIn: {
+        title: "サインインは不要です",
+        body: "このホストに到達できる人は誰でも接続できます",
+      },
+      relayOnly: {
+        title: "直接接続ではサインインは不要です",
+        body: "リレー経由では招待が必要です",
+      },
+      inviteRequired: {
+        title: "招待が必要です",
+        body: "招待した人だけが接続できます",
+      },
+    },
     password: {
       setTitle: "パスワードを設定",
       changeTitle: "パスワードを変更",
@@ -2325,20 +2343,6 @@ export const ja: TranslationResources = {
         "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
       removeWarningKeepsAccessControl:
         "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
-      removeAfter: {
-        noSignIn: {
-          title: "サインインは不要です",
-          body: "このホストに到達できる人は誰でも接続できます",
-        },
-        relayOnly: {
-          title: "直接接続ではサインインは不要です",
-          body: "リレー経由では招待が必要です",
-        },
-        inviteRequired: {
-          title: "招待が必要です",
-          body: "招待した人だけが接続できます",
-        },
-      },
       fields: {
         current: "現在のパスワード",
         new: "新しいパスワード",

@@ -2304,6 +2304,24 @@ export const en = {
       clientsLoading: "Checking who is connected...",
       clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
+    accessAfter: {
+      hostPassword: {
+        title: "Host password required",
+        body: "Anyone with the password can connect",
+      },
+      noSignIn: {
+        title: "No sign-in required",
+        body: "Anyone who can reach this host can connect",
+      },
+      relayOnly: {
+        title: "No sign-in required on direct connections",
+        body: "Invite required over the relay",
+      },
+      inviteRequired: {
+        title: "Invite required",
+        body: "Only people you invite can connect",
+      },
+    },
     password: {
       setTitle: "Set password",
       changeTitle: "Change password",
@@ -2329,20 +2347,6 @@ export const en = {
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
       removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
-      removeAfter: {
-        noSignIn: {
-          title: "No sign-in required",
-          body: "Anyone who can reach this host can connect",
-        },
-        relayOnly: {
-          title: "No sign-in required on direct connections",
-          body: "Invite required over the relay",
-        },
-        inviteRequired: {
-          title: "Invite required",
-          body: "Only people you invite can connect",
-        },
-      },
       fields: {
         current: "Current password",
         new: "New password",

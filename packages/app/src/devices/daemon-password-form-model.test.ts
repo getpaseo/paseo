@@ -291,8 +291,8 @@ describe("password sheet copy", () => {
     { policy: everywhere, state: "inviteRequired" },
   ])("removing the password states who can connect afterwards: $state", ({ policy, state }) => {
     expect(passwordStepCopy({ step: "remove", features: independent, policy })).toEqual({
-      titleKey: `devices.password.removeAfter.${state}.title`,
-      messageKey: `devices.password.removeAfter.${state}.body`,
+      titleKey: `devices.accessAfter.${state}.title`,
+      messageKey: `devices.accessAfter.${state}.body`,
       showsRelayLatchWarning: false,
     });
   });

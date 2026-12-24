@@ -2316,6 +2316,24 @@ export const ptBR: TranslationResources = {
       clientsUnavailable:
         "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
     },
+    accessAfter: {
+      hostPassword: {
+        title: "Senha do host obrigatória",
+        body: "Qualquer pessoa com a senha pode se conectar",
+      },
+      noSignIn: {
+        title: "Nenhum login necessário",
+        body: "Qualquer pessoa que alcance este host pode se conectar",
+      },
+      relayOnly: {
+        title: "Nenhum login necessário em conexões diretas",
+        body: "Convite necessário pelo relay",
+      },
+      inviteRequired: {
+        title: "Convite necessário",
+        body: "Somente as pessoas que você convidar podem se conectar",
+      },
+    },
     password: {
       setTitle: "Definir senha",
       changeTitle: "Alterar senha",
@@ -2342,20 +2360,6 @@ export const ptBR: TranslationResources = {
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
       removeWarningKeepsAccessControl:
         "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
-      removeAfter: {
-        noSignIn: {
-          title: "Nenhum login necessário",
-          body: "Qualquer pessoa que alcance este host pode se conectar",
-        },
-        relayOnly: {
-          title: "Nenhum login necessário em conexões diretas",
-          body: "Convite necessário pelo relay",
-        },
-        inviteRequired: {
-          title: "Convite necessário",
-          body: "Somente as pessoas que você convidar podem se conectar",
-        },
-      },
       fields: {
         current: "Senha atual",
         new: "Nova senha",

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import type { AccountView, DeviceView, InvitationView } from "./model";
+import type { AccountView, DeviceView, DisableAccessPlan, InvitationView } from "./model";
 import {
   createChangeLock,
   removePasswordAndDisable,
@@ -19,7 +19,10 @@ export interface AccessActions {
   enableAccessControl(): Promise<SheetOutcome>;
   /** One-way: the host keeps requiring invites over the relay from then on. */
   requireRelayInvites(): Promise<SheetOutcome>;
-  disableAccessControl(effect: { relayRequiresAuth: boolean }): Promise<void>;
+  /** Turns access control off and nothing else, once the owner has read what stays. */
+  disableAccessControl(
+    confirmation: Extract<DisableAccessPlan, { kind: "confirm" }>,
+  ): Promise<void>;
   disableAccessControlRemovingPassword: DisableAccessControl;
   revokeDevice(device: DeviceView): Promise<void>;
   revokeAccount(account: AccountView): Promise<void>;
@@ -78,15 +81,13 @@ export function useAccessActions(
     return {
       enableAccessControl: () => runFromSheet(lock, () => setPolicy({ mode: "protected" })),
       requireRelayInvites: () => runFromSheet(lock, () => setPolicy({ relayRequiresAuth: true })),
-      disableAccessControl: ({ relayRequiresAuth }) =>
+      disableAccessControl: ({ titleKey, messageKeys }) =>
         runConfirmed(
           lock,
           () =>
             confirmed(
-              t("devices.access.disableTitle"),
-              relayRequiresAuth
-                ? `${t("devices.access.disableMessage")} ${t("devices.access.disableRelayNote")}`
-                : t("devices.access.disableMessage"),
+              t(titleKey),
+              messageKeys.map((key) => t(key)).join(" "),
               t("devices.access.disableConfirm"),
             ),
           () => attempt(t("devices.access.changeError"), () => setPolicy({ mode: "open" })),

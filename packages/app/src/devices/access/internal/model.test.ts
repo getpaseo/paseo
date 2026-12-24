@@ -10,6 +10,7 @@ import {
   buildDevicesScreenModel,
   describeInviteExpiry,
   describeSignedInAccount,
+  planAccessSwitch,
   type AccessSnapshot,
   type DevicesScreenInput,
   type DevicesScreenModel,
@@ -79,6 +80,7 @@ function snapshot(overrides: Partial<AccessSnapshot> = {}): AccessSnapshot {
 function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel {
   const model = buildDevicesScreenModel({
     daemonAccounts: true,
+    passwordConfigured: false,
     serverPermissions: OWNER_PERMISSIONS,
     access: snapshot(),
     clients: { status: "ready", sessions: [] },
@@ -114,6 +116,7 @@ describe("screen mode", () => {
     expect(
       buildDevicesScreenModel({
         daemonAccounts: true,
+        passwordConfigured: false,
         serverPermissions: OWNER_PERMISSIONS,
         access: null,
         clients: { status: "loading" },
@@ -611,8 +614,9 @@ describe("describeInviteExpiry", () => {
 });
 
 describe("requiring invites over the relay", () => {
-  const openWith = (relayRequiresAuth: boolean) =>
+  const openWith = (relayRequiresAuth: boolean, passwordConfigured = false) =>
     openModel({
+      passwordConfigured,
       access: snapshot({ policy: { mode: "open", relayRequiresAuth } }),
       clients: ready(
         session("this", { authMethod: "unprotected", transport: "relay", isCurrentSession: true }),
@@ -631,6 +635,69 @@ describe("requiring invites over the relay", () => {
 
   it("offers nothing once the host already requires them", () => {
     expect(openWith(true)).toBeNull();
+  });
+
+  it("offers nothing while a host password already turns those connections away", () => {
+    expect(openWith(false, true)).toBeNull();
+  });
+});
+
+describe("the access control switch", () => {
+  const host = {
+    accessControlOffWithPassword: true,
+    passwordConfigured: false,
+    passwordManagedByEnv: false,
+    relayRequiresAuth: false,
+  };
+
+  it.each([
+    ["a host password", { passwordConfigured: true }, "hostPassword"],
+    [
+      "a host password set by PASEO_PASSWORD",
+      { passwordConfigured: true, passwordManagedByEnv: true },
+      "hostPassword",
+    ],
+    [
+      "a host password and relay invites",
+      { passwordConfigured: true, relayRequiresAuth: true },
+      "hostPassword",
+    ],
+    ["no password", {}, "noSignIn"],
+    ["no password and relay invites", { relayRequiresAuth: true }, "relayOnly"],
+  ])("only turns access control off with %s, and says what stays", (_name, facts, state) => {
+    expect(planAccessSwitch({ ...host, ...facts })).toEqual({
+      lockedByEnv: false,
+      disable: {
+        kind: "confirm",
+        titleKey: `devices.accessAfter.${state}.title`,
+        messageKeys: [`devices.accessAfter.${state}.body`],
+      },
+    });
+  });
+
+  const coupled = { ...host, accessControlOffWithPassword: false };
+
+  it("is held on by PASEO_PASSWORD on a host whose password keeps access control on", () => {
+    const plan = planAccessSwitch({
+      ...coupled,
+      passwordConfigured: true,
+      passwordManagedByEnv: true,
+    });
+    expect(plan.lockedByEnv).toBe(true);
+  });
+
+  it("removes the password with access control on such a host", () => {
+    expect(planAccessSwitch({ ...coupled, passwordConfigured: true }).disable).toEqual({
+      kind: "removePassword",
+    });
+  });
+
+  it("keeps the confirmation such a host had when it has no password", () => {
+    expect(planAccessSwitch({ ...coupled, relayRequiresAuth: true }).disable).toEqual({
+      kind: "confirm",
+      titleKey: "devices.access.disableTitle",
+      messageKeys: ["devices.access.disableMessage", "devices.access.disableRelayNote"],
+    });
   });
 });
 

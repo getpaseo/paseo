@@ -28,6 +28,14 @@ const CHANGES = {
     confirming: "devices.accessImpact.enabling",
     testID: "enable-access-control",
   },
+  /** A host password keeps admitting, so turning access control on leaves it as a way in. */
+  enableKeepingPassword: {
+    title: "devices.accessImpact.enableTitle",
+    intro: "devices.access.enableHintPassword",
+    confirm: "devices.accessImpact.enableConfirm",
+    confirming: "devices.accessImpact.enabling",
+    testID: "enable-access-control",
+  },
   relayInvites: {
     title: "devices.accessImpact.relayTitle",
     intro: "devices.accessImpact.relayIntro",

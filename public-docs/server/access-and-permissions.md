@@ -56,7 +56,7 @@ paseo access status
 
 `enable` also requires invitations over the relay, so a later `disable` opens direct connections only.
 
-A daemon password still applies after `disable`: a network client then needs the password, a paired device key, or an invitation. In the app, turning access control off also removes the password, and the switch is locked while `PASEO_PASSWORD` is set. Use `paseo access disable` to keep the password.
+A daemon password still applies after `disable`: a network client then needs the password, a paired device key, or an invitation. Turning access control off in the app keeps the password too, including one set by `PASEO_PASSWORD`.
 
 Turning either requirement on disconnects open sessions that do not meet it. If the daemon is stopped, `paseo access` reads and updates `paseo.db` directly, and the change applies on the next start.
 

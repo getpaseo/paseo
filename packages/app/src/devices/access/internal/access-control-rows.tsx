@@ -20,7 +20,7 @@ export function AccessControlSwitchRow({
   onRequestDisable,
 }: {
   enabled: boolean;
-  /** `PASEO_PASSWORD` holds access control on. */
+  /** `PASEO_PASSWORD` holds access control on, which only hosts from before the two parted do. */
   managedByEnv: boolean;
   passwordConfigured: boolean;
   onRequestEnable: () => void;

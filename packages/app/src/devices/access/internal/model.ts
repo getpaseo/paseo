@@ -42,6 +42,8 @@ export type DeviceKeyState =
 export interface DevicesScreenInput {
   /** `server_info.features.daemonAccounts`. */
   daemonAccounts: boolean;
+  /** `server_info.passwordConfigured`. */
+  passwordConfigured: boolean;
   /** `server_info.permissions`. Omitted by hosts that predate session permissions. */
   serverPermissions: readonly DaemonPermission[] | undefined;
   /** Null until the host has answered. */
@@ -187,7 +189,12 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
       sharedAccounts,
       sharedInvitations: invitations.shared,
       enableImpact: impact,
-      relayUpgradeImpact: policy.relayRequiresAuth ? null : overRelay(impact),
+      relayUpgradeImpact: admitsUncredentialedRelay({
+        policy,
+        passwordConfigured: input.passwordConfigured,
+      })
+        ? overRelay(impact)
+        : null,
     };
   }
   return {
@@ -197,6 +204,60 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     sharedAccounts,
     sharedInvitations: invitations.shared,
     otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
+  };
+}
+
+/**
+ * Whether the host lets in a relay connection that carries no credential, which is what keeps old
+ * relay links working. A host password turns those away whatever the policy says.
+ */
+export function admitsUncredentialedRelay(input: {
+  policy: AccessSnapshot["policy"];
+  passwordConfigured: boolean;
+}): boolean {
+  const { policy, passwordConfigured } = input;
+  return !passwordConfigured && policy.mode !== "protected" && !policy.relayRequiresAuth;
+}
+
+/** How the switch turns access control off, and what it says before doing it. */
+export type DisableAccessPlan =
+  | { kind: "removePassword" }
+  | { kind: "confirm"; titleKey: string; messageKeys: string[] };
+
+export interface AccessSwitchPlan {
+  /** `PASEO_PASSWORD` holds access control on, so the switch cannot move. */
+  lockedByEnv: boolean;
+  disable: DisableAccessPlan;
+}
+
+export function planAccessSwitch(input: {
+  /** `server_info.features.accessControlOffWithPassword`. */
+  accessControlOffWithPassword: boolean;
+  passwordConfigured: boolean;
+  passwordManagedByEnv: boolean;
+  relayRequiresAuth: boolean;
+}): AccessSwitchPlan {
+  const { passwordConfigured, relayRequiresAuth } = input;
+  // COMPAT(accessControlOffWithPassword): added in v0.23.0, remove gate after 2027-06-24. Without
+  // it, a password holds access control on, so turning that off takes the password away first.
+  if (!input.accessControlOffWithPassword) {
+    const relayNote = relayRequiresAuth ? ["devices.access.disableRelayNote"] : [];
+    return {
+      lockedByEnv: input.passwordManagedByEnv,
+      disable: passwordConfigured
+        ? { kind: "removePassword" }
+        : {
+            kind: "confirm",
+            titleKey: "devices.access.disableTitle",
+            messageKeys: ["devices.access.disableMessage", ...relayNote],
+          },
+    };
+  }
+  const withoutPassword = relayRequiresAuth ? "relayOnly" : "noSignIn";
+  const after = `devices.accessAfter.${passwordConfigured ? "hostPassword" : withoutPassword}`;
+  return {
+    lockedByEnv: false,
+    disable: { kind: "confirm", titleKey: `${after}.title`, messageKeys: [`${after}.body`] },
   };
 }
 

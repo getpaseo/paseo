@@ -2350,6 +2350,24 @@ export const fr: TranslationResources = {
       clientsUnavailable:
         "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
     },
+    accessAfter: {
+      hostPassword: {
+        title: "Mot de passe de l'hôte requis",
+        body: "Toute personne ayant le mot de passe peut se connecter",
+      },
+      noSignIn: {
+        title: "Aucune connexion au compte requise",
+        body: "Toute personne pouvant atteindre cet hôte peut se connecter",
+      },
+      relayOnly: {
+        title: "Aucune connexion au compte requise en direct",
+        body: "Invitation requise via le relais",
+      },
+      inviteRequired: {
+        title: "Invitation requise",
+        body: "Seules les personnes que vous invitez peuvent se connecter",
+      },
+    },
     password: {
       setTitle: "Définir le mot de passe",
       changeTitle: "Modifier le mot de passe",
@@ -2376,20 +2394,6 @@ export const fr: TranslationResources = {
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
       removeWarningKeepsAccessControl:
         "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
-      removeAfter: {
-        noSignIn: {
-          title: "Aucune connexion au compte requise",
-          body: "Toute personne pouvant atteindre cet hôte peut se connecter",
-        },
-        relayOnly: {
-          title: "Aucune connexion au compte requise en direct",
-          body: "Invitation requise via le relais",
-        },
-        inviteRequired: {
-          title: "Invitation requise",
-          body: "Seules les personnes que vous invitez peuvent se connecter",
-        },
-      },
       fields: {
         current: "Mot de passe actuel",
         new: "Nouveau mot de passe",

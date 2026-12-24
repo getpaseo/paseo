@@ -2301,6 +2301,24 @@ export const ko: TranslationResources = {
       clientsLoading: "연결된 기기를 확인하는 중...",
       clientsUnavailable: "연결된 기기를 확인할 수 없습니다. 일부 연결이 끊어질 수 있습니다.",
     },
+    accessAfter: {
+      hostPassword: {
+        title: "호스트 비밀번호 필요",
+        body: "비밀번호를 아는 사람은 누구나 연결할 수 있습니다",
+      },
+      noSignIn: {
+        title: "로그인이 필요 없음",
+        body: "이 호스트에 접근할 수 있는 누구나 연결할 수 있습니다",
+      },
+      relayOnly: {
+        title: "직접 연결에는 로그인이 필요 없음",
+        body: "릴레이 연결에는 초대가 필요합니다",
+      },
+      inviteRequired: {
+        title: "초대 필요",
+        body: "초대한 사람만 연결할 수 있습니다",
+      },
+    },
     password: {
       setTitle: "비밀번호 설정",
       changeTitle: "비밀번호 변경",
@@ -2327,20 +2345,6 @@ export const ko: TranslationResources = {
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
       removeWarningKeepsAccessControl:
         "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
-      removeAfter: {
-        noSignIn: {
-          title: "로그인이 필요 없음",
-          body: "이 호스트에 접근할 수 있는 누구나 연결할 수 있습니다",
-        },
-        relayOnly: {
-          title: "직접 연결에는 로그인이 필요 없음",
-          body: "릴레이 연결에는 초대가 필요합니다",
-        },
-        inviteRequired: {
-          title: "초대 필요",
-          body: "초대한 사람만 연결할 수 있습니다",
-        },
-      },
       fields: {
         current: "현재 비밀번호",
         new: "새 비밀번호",

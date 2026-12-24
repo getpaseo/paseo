@@ -44,7 +44,7 @@ import {
   preparePairingHost,
 } from "../support/helpers/pair-device";
 import {
-  disableAccessControlRemovingPassword,
+  disableAccessControlKeepingPassword,
   enableAccessControl,
   expectAccessControl,
   expectPasswordNamedAsWayIn,
@@ -138,7 +138,7 @@ test("lists a My device invite under Your account on an open host, and revokes i
   }
 });
 
-test("requires relay invites once, and disabling access control removes the password", async ({
+test("requires relay invites once, and disabling access control keeps the password", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-access-control", {
@@ -158,8 +158,7 @@ test("requires relay invites once, and disabling access control removes the pass
     await expectPasswordNamedAsWayIn(page);
     await expectThisDeviceListedOnce(page);
 
-    await disableAccessControlRemovingPassword(page, "correct-horse-battery");
-    await expectAccessControl(page, "off");
+    await disableAccessControlKeepingPassword(page);
     await expect(page.getByTestId("devices-relay-upgrade-row")).toHaveCount(0);
 
     await enableAccessControl(page);

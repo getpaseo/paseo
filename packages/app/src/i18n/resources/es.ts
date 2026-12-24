@@ -2332,6 +2332,24 @@ export const es: TranslationResources = {
       clientsUnavailable:
         "No se pudo comprobar quién está conectado. Algunas conexiones podrían desconectarse.",
     },
+    accessAfter: {
+      hostPassword: {
+        title: "Se requiere la contraseña del host",
+        body: "Cualquiera que tenga la contraseña puede conectarse",
+      },
+      noSignIn: {
+        title: "No se requiere iniciar sesión",
+        body: "Cualquiera que pueda llegar a este host puede conectarse",
+      },
+      relayOnly: {
+        title: "No se requiere iniciar sesión en las conexiones directas",
+        body: "Se requiere una invitación por relay",
+      },
+      inviteRequired: {
+        title: "Se requiere una invitación",
+        body: "Solo pueden conectarse las personas que invites",
+      },
+    },
     password: {
       setTitle: "Establecer contraseña",
       changeTitle: "Cambiar contraseña",
@@ -2358,20 +2376,6 @@ export const es: TranslationResources = {
         "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
       removeWarningKeepsAccessControl:
         "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
-      removeAfter: {
-        noSignIn: {
-          title: "No se requiere iniciar sesión",
-          body: "Cualquiera que pueda llegar a este host puede conectarse",
-        },
-        relayOnly: {
-          title: "No se requiere iniciar sesión en las conexiones directas",
-          body: "Se requiere una invitación por relay",
-        },
-        inviteRequired: {
-          title: "Se requiere una invitación",
-          body: "Solo pueden conectarse las personas que invites",
-        },
-      },
       fields: {
         current: "Contraseña actual",
         new: "Nueva contraseña",
