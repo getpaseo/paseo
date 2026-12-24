@@ -871,12 +871,12 @@ export class AccessService {
   // COMPAT(passwordPolicyAdoption): added in v0.23.0, remove after 2027-06-24.
   /**
    * For a daemon to call as it starts. Builds before v0.23.0 kept access control on for as long as
-   * a daemon password existed, so a host with invited people may store "off" while they were held
+   * a daemon password existed, so a host may store "off" while the people invited to it were held
    * to "on". Stores "on" for such a host, and never looks again after the first call.
    */
   adoptPasswordPolicy(): void {
     if (this.store.isPasswordPolicyAdopted()) return;
-    if (this.passwordStore?.getPasswordHash() && this.store.hasInvitedPeople()) {
+    if (this.passwordStore?.getPasswordHash() && this.store.hasInvitedAccess()) {
       this.applyPolicy(undefined, { mode: "protected" });
       return;
     }

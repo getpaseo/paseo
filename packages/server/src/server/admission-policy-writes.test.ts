@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "vitest";
-import type { AccessPolicy } from "@getpaseo/protocol/access";
+import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol/access";
 import { openOfflineAccess } from "./access/offline.js";
 import { createDeviceKey } from "./test-utils/admission-client.js";
 import {
@@ -12,6 +12,7 @@ import {
   type RunningHost,
   type StoredAccess,
 } from "./test-utils/admission-host.js";
+import type { DaemonClient } from "./test-utils/daemon-client.js";
 
 /**
  * A password and the stored access setting do not write each other. The one exception is the single
@@ -19,6 +20,15 @@ import {
  */
 
 const hosts = createAdmissionHosts();
+
+type AccessInvitationTarget = Parameters<DaemonClient["createAccessInvitation"]>[0];
+
+const COLLABORATOR = [...ACCESS_PERMISSION_PRESETS.collaborator];
+const LATE_INVITE: AccessInvitationTarget = {
+  targetKind: "new_account",
+  targetLabel: "Late",
+  targetPermissions: COLLABORATOR,
+};
 
 afterEach(() => hosts.stopAll());
 afterAll(() => hosts.dispose());
@@ -162,9 +172,49 @@ describe("the one-time adoption of the setting a password used to enforce", () =
     expect(await reportedAccess(host)).toBe("off");
   });
 
+  test.each<AccessInvitationTarget>([
+    LATE_INVITE,
+    { targetKind: "existing_account", targetAccountId: "owner" },
+  ])("stores access on while an invite to a $targetKind is still unused", async (invitation) => {
+    const fresh = await hosts.startFresh("none");
+    await (await fresh.operator()).createAccessInvitation(invitation);
+
+    const host = await hosts.upgrade(fresh, "PASEO_PASSWORD");
+
+    expect(await reportedAccess(host)).toBe("everywhere");
+  });
+
+  test.each([
+    {
+      invite: "expired",
+      spoil: async (host: RunningHost) => {
+        await (await host.operator()).createAccessInvitation({ ...LATE_INVITE, expiresInMs: 1 });
+      },
+    },
+    {
+      invite: "revoked",
+      spoil: async (host: RunningHost) => {
+        const operator = await host.operator();
+        const { invitation } = await operator.createAccessInvitation(LATE_INVITE);
+        await operator.revokeAccessInvitation(invitation.id);
+      },
+    },
+  ])("leaves a password host off when its only invite is $invite", async ({ spoil }) => {
+    const fresh = await hosts.startFresh("none");
+    await spoil(fresh);
+
+    const host = await hosts.upgrade(fresh, "PASEO_PASSWORD");
+
+    expect(await reportedAccess(host)).toBe("off");
+  });
+
   test("leaves a password host off once every invited person was revoked", async () => {
     const seeded = await hosts.start("off", "none");
-    await (await seeded.operator()).revokeAccessAccount(seeded.seed.teammate.accountId);
+    const operator = await seeded.operator();
+    await operator.revokeAccessAccount(seeded.seed.teammate.accountId);
+    for (const { id } of (await operator.listAccessInvitations()).invitations) {
+      await operator.revokeAccessInvitation(id);
+    }
 
     const host = await hosts.upgrade(seeded, "PASEO_PASSWORD");
 

@@ -289,7 +289,8 @@ protected, and whether relay connections require authentication). The relay requ
 one-way latch. The daemon password lives in `config.json`, and neither it nor this row changes the
 other. `password_policy_adopted` records that the daemon has taken its single look at a row written
 by a build where a password held access control on: the first start stores protected when a
-password is set and someone besides the owner has a signed-in device.
+password is set and either someone besides the owner has a signed-in device or an invite is unused
+and unexpired.
 `accounts` holds the owner and
 invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
 Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.

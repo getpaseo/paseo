@@ -345,14 +345,21 @@ export class AccessStore {
     });
   }
 
-  /** Whether anyone besides the owner has a device signed in. */
-  hasInvitedPeople(): boolean {
+  /**
+   * Whether someone invited here could lose their way in: an account besides the built-in owner has
+   * a signed-in device, or an invite is still waiting to be used.
+   */
+  hasInvitedAccess(): boolean {
+    const nowIso = this.now().toISOString();
     return this.database.read((sql) => {
       const row = sql.get(
         "SELECT 1 FROM device_credentials AS credential " +
           "JOIN accounts AS account ON account.id = credential.account_id " +
           "WHERE account.id <> 'owner' AND account.revoked_at IS NULL " +
-          "AND credential.revoked_at IS NULL LIMIT 1",
+          "AND credential.revoked_at IS NULL " +
+          "UNION ALL SELECT 1 FROM pairing_invitations " +
+          "WHERE consumed_at IS NULL AND expires_at > ? LIMIT 1",
+        nowIso,
       );
       return row !== undefined;
     });
