@@ -2,7 +2,7 @@ import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { ProviderProfileModel } from "@getpaseo/protocol/provider-config";
@@ -43,6 +43,19 @@ function rankModels<T>(items: T[], query: string, fields: (item: T) => string[])
     );
   scored.sort((a, b) => compareMatchScores(a.score, b.score));
   return scored.map((entry) => entry.item);
+}
+
+/**
+ * Keeps the model list at its browsing height while it is searched. A list that shrinks to its
+ * matches can leave the page shorter than its scroll position, which slides the search box out
+ * from under the cursor.
+ */
+function useHeightHeldWhileSearching(searching: boolean) {
+  const [height, setHeight] = useState(0);
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    setHeight(event.nativeEvent.layout.height);
+  }, []);
+  return { style: searching ? { minHeight: height } : null, onLayout };
 }
 
 /**
@@ -87,6 +100,7 @@ export function ProviderModels({
   discoveredCacheRef.current = cache;
 
   const q = query.trim();
+  const heldList = useHeightHeldWhileSearching(q !== "");
 
   // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
   const curationSupported = useHostFeature(serverId, "providerShownModels");
@@ -231,7 +245,12 @@ export function ProviderModels({
               <ScrollView
                 // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
                 nestedScrollEnabled
-                style={[styles.discoveredList, curating && settingsStyles.rowBorder]}
+                style={[
+                  styles.discoveredList,
+                  curating && settingsStyles.rowBorder,
+                  heldList.style,
+                ]}
+                onLayout={heldList.onLayout}
                 testID="provider-discovered-models"
               >
                 {discoveredBody}
