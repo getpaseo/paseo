@@ -2941,6 +2941,64 @@ const x = 1;
     });
   });
 
+  it("merges a configured upstream with a renamed tracking ref instead of origin", async () => {
+    const remoteDir = join(tempDir, "remote.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
+    execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
+    const otherClone = join(tempDir, "other-clone");
+    execFileSync("git", ["clone", remoteDir, otherClone]);
+    execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: otherClone });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: otherClone });
+    writeFileSync(join(otherClone, "origin-only.txt"), "origin\n");
+    execFileSync("git", ["add", "origin-only.txt"], { cwd: otherClone });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "origin only"], {
+      cwd: otherClone,
+    });
+    execFileSync("git", ["push"], { cwd: otherClone });
+    execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
+
+    const upstreamDir = join(tempDir, "upstream.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", upstreamDir]);
+    execFileSync("git", ["remote", "add", "upstream", upstreamDir], { cwd: repoDir });
+    execFileSync(
+      "git",
+      ["config", "remote.upstream.fetch", "+refs/heads/main:refs/remotes/upstream/default"],
+      { cwd: repoDir },
+    );
+    execFileSync("git", ["push", "upstream", "main:refs/heads/main"], { cwd: repoDir });
+    const upstreamClone = join(tempDir, "upstream-clone");
+    execFileSync("git", ["clone", upstreamDir, upstreamClone]);
+    execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: upstreamClone });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: upstreamClone });
+    writeFileSync(join(upstreamClone, "upstream-only.txt"), "upstream\n");
+    execFileSync("git", ["add", "upstream-only.txt"], { cwd: upstreamClone });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "upstream only"], {
+      cwd: upstreamClone,
+    });
+    execFileSync("git", ["push"], { cwd: upstreamClone });
+    execFileSync("git", ["fetch", "upstream"], { cwd: repoDir });
+    execFileSync("git", ["config", "branch.main.remote", "upstream"], { cwd: repoDir });
+    execFileSync("git", ["config", "branch.main.merge", "refs/heads/main"], { cwd: repoDir });
+    expect(() =>
+      execFileSync("git", ["rev-parse", "--verify", "refs/remotes/upstream/main"], {
+        cwd: repoDir,
+      }),
+    ).toThrow();
+
+    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "feature.txt"), "feature\n");
+    execFileSync("git", ["add", "feature.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature commit"], {
+      cwd: repoDir,
+    });
+
+    await mergeFromBase(repoDir, { baseRef: "refs/heads/main", requireCleanTarget: true });
+
+    expect(existsSync(join(repoDir, "upstream-only.txt"))).toBe(true);
+    expect(existsSync(join(repoDir, "origin-only.txt"))).toBe(false);
+  });
+
   it("aborts merge-from-base on conflicts and leaves no merge in progress", async () => {
     writeFileSync(join(repoDir, "conflict.txt"), "base\n");
     execFileSync("git", ["add", "conflict.txt"], { cwd: repoDir });

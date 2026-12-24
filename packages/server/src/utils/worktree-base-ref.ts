@@ -380,10 +380,10 @@ async function resolveMostAheadComparisonRef(
   const branch = localRef.slice("refs/heads/".length);
   const originRef = `refs/remotes/origin/${branch}`;
   const upstream = s.upstreams.get(localRef);
+  // `upstreams` only records same-named remote branches, so a tracking ref renamed by a custom
+  // fetch refspec is still the branch's upstream.
   const trackedRef =
-    upstream?.startsWith("refs/remotes/") && upstream.endsWith(`/${branch}`) && s.refs.has(upstream)
-      ? upstream
-      : null;
+    upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : null;
   if (trackedRef && trackedRef !== originRef) return trackedRef;
   if (!s.refs.has(originRef) || !s.refs.has(localRef)) return null;
   try {

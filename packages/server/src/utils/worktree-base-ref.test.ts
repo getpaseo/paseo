@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   refreshRemoteBaseRef,
   resolveBaseRefInput,
+  resolveBranchComparisonBaseRef,
   resolveRepositoryDefaultBaseRef,
 } from "./worktree-base-ref.js";
 
@@ -296,4 +297,37 @@ describe("worktree base refs", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 25000);
+
+  it("prefers a verified upstream with a tracking ref renamed by a custom fetch refspec", async () => {
+    const remote = join(dir, "remote.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "fetch", "origin");
+    const baseOid = git(repo, "rev-parse", "refs/heads/main");
+    const forkAhead = git(
+      repo,
+      "commit-tree",
+      `${baseOid}^{tree}`,
+      "-p",
+      baseOid,
+      "-m",
+      "fork commit",
+    );
+    git(repo, "update-ref", "refs/remotes/origin/main", forkAhead);
+
+    const upstream = join(dir, "upstream.git");
+    git(dir, "clone", "--bare", repo, upstream);
+    git(repo, "remote", "add", "upstream", upstream);
+    git(repo, "config", "remote.upstream.fetch", "+refs/heads/main:refs/remotes/upstream/default");
+    git(repo, "fetch", "upstream");
+    git(repo, "config", "branch.main.remote", "upstream");
+    git(repo, "config", "branch.main.merge", "refs/heads/main");
+    expect(git(repo, "rev-parse", "refs/remotes/upstream/default")).toBe(baseOid);
+    expect(() => git(repo, "rev-parse", "--verify", "refs/remotes/upstream/main")).toThrow();
+
+    expect(await resolveBranchComparisonBaseRef(repo, "refs/heads/main")).toMatchObject({
+      comparisonBaseRef: "refs/remotes/upstream/default",
+      comparisonBaseOid: baseOid,
+    });
+  });
 });
