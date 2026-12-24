@@ -104,6 +104,10 @@ const testTheme = {
     ...lightTheme.fontSize,
     ...pinnedTheme.fontSize,
   },
+  iconSize: {
+    ...lightTheme.iconSize,
+    ...pinnedTheme.iconSize,
+  },
 };
 
 let activeTheme = testTheme;

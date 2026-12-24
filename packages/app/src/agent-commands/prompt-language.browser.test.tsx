@@ -315,7 +315,7 @@ function element(name: string): HTMLElement {
 /** Each pill of a prompt as its kind and label. */
 function pills(name: string): string[] {
   return Array.from(
-    element(name).querySelectorAll<HTMLElement>('[data-testid="composer-token-pill"]'),
+    element(name).querySelectorAll<HTMLElement>('[data-testid="prompt-token-pill"]'),
     (pill) => `${pill.dataset.tokenKind}:${pill.textContent}`,
   );
 }

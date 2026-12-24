@@ -21,10 +21,14 @@ interface PillAppearance {
   radius: number;
 }
 
-interface TokenPillProps {
-  pill: Pill;
-  selected: boolean;
-}
+/**
+ * In the editor a pill is one character: the editor selects it whole and `selected` outlines it. In
+ * read-only text the browser selects its label along with the text around it.
+ */
+type TokenPillProps = { pill: Pill } & (
+  | { surface: "editor"; selected: boolean }
+  | { surface: "text" }
+);
 
 type PillViewProps = TokenPillProps & { appearance: PillAppearance };
 
@@ -42,15 +46,7 @@ function pillAppearance(theme: Theme): { appearance: PillAppearance } {
   };
 }
 
-interface PillStyleInput {
-  appearance: PillAppearance;
-  pill: Pill;
-  selected: boolean;
-}
-
-function pillStyle({ appearance, pill, selected }: PillStyleInput): CSSProperties {
-  let outline = "none";
-  if (selected) outline = `1px solid ${appearance.selectedOutline}`;
+function pillStyle(appearance: PillAppearance, pill: Pill): CSSProperties {
   return {
     display: "inline-flex",
     alignItems: "center",
@@ -62,11 +58,6 @@ function pillStyle({ appearance, pill, selected }: PillStyleInput): CSSPropertie
     borderRadius: appearance.radius,
     backgroundColor: appearance.fills[pill.fill],
     color: appearance.inks[pill.ink],
-    // An outline draws over the pill without changing its size.
-    outline,
-    outlineOffset: -1,
-    // A pill reads as one piece of the prompt, so its label is never selected on its own.
-    userSelect: "none",
     cursor: "default",
     whiteSpace: "pre",
   };
@@ -90,14 +81,42 @@ function iconStyle(appearance: PillAppearance): CSSProperties {
   };
 }
 
-function PillView({ pill, selected, appearance }: PillViewProps): ReactElement {
+function editorPillStyle(appearance: PillAppearance, pill: Pill, selected: boolean): CSSProperties {
+  let outline = "none";
+  if (selected) outline = `1px solid ${appearance.selectedOutline}`;
+  return {
+    ...pillStyle(appearance, pill),
+    // An outline draws over the pill without changing its size.
+    outline,
+    outlineOffset: -1,
+    // A pill reads as one piece of the prompt, so its label is never selected on its own.
+    userSelect: "none",
+  };
+}
+
+/** What a pill in read-only text says beyond what it shows. */
+function textPillAttributes(pill: Pill) {
+  const attributes = { "data-token-source": pill.source };
+  if (pill.label === pill.title) return attributes;
+  // A title only describes a span. A role that takes a name lets the full value be read instead of
+  // the shortened label.
+  return { ...attributes, role: "img", "aria-label": pill.title };
+}
+
+function PillView(props: PillViewProps): ReactElement {
+  const { pill, appearance } = props;
   const showsFileIcon = pill.icon === "materialFile";
+  const style =
+    props.surface === "editor"
+      ? editorPillStyle(appearance, pill, props.selected)
+      : pillStyle(appearance, pill);
   return (
     <span
-      data-testid="composer-token-pill"
+      data-testid="prompt-token-pill"
       data-token-kind={pill.kind}
       title={pill.title}
-      style={pillStyle({ appearance, pill, selected })}
+      style={style}
+      {...(props.surface === "text" ? textPillAttributes(pill) : null)}
     >
       {showsFileIcon && (
         <span aria-hidden style={iconStyle(appearance)}>
@@ -111,6 +130,6 @@ function PillView({ pill, selected, appearance }: PillViewProps): ReactElement {
 
 const ThemedPillView = withUnistyles(PillView);
 
-export function TokenPill({ pill, selected }: TokenPillProps): ReactElement {
-  return <ThemedPillView pill={pill} selected={selected} uniProps={pillAppearance} />;
+export function TokenPill(props: TokenPillProps): ReactElement {
+  return <ThemedPillView {...props} uniProps={pillAppearance} />;
 }

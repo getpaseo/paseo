@@ -2,10 +2,9 @@ import { act } from "react";
 import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import { lightTheme } from "@/styles/theme";
-import { createPromptLanguage, formatFileMention } from "../internal/prompt-text";
+import { createPromptLanguage, formatFileMention } from "../internal/grammar";
 import {
   APPEARANCE,
-  LINE_HEIGHT,
   cleanUpMountedEditors,
   commitComposition,
   cancelComposition,
@@ -34,7 +33,7 @@ const PROMPT = createPromptLanguage({
 });
 const FILES_ONLY = createPromptLanguage({ atStart: [], inline: [] });
 
-const PILL = '[data-testid="composer-token-pill"]';
+const PILL = '[data-testid="prompt-token-pill"]';
 
 function mountWithPills(initialText = "", prompt = PROMPT): MountedEditor {
   return mountEditor({ initialText, prompt, onPaste: (paste) => paste.text });
@@ -474,36 +473,8 @@ function computed(color: string): string {
   return result;
 }
 
+// What a pill looks like at rest is held to the shared corpus in the PromptText tests.
 describe("PromptEditor pill appearance", () => {
-  // 1 px of air above and below, inside the line.
-  const height = LINE_HEIGHT - 2;
-
-  it("draws a file with its icon, and a command or skill in the accent color without one", async () => {
-    const mounted = mountWithPills('/compact @"docs/a.ts" /review ');
-    await expectPills(mounted, ["command:/compact", "file:a.ts", "skill:/review"]);
-
-    const appearance = pillElements(mounted).map((pill) => {
-      const style = getComputedStyle(pill);
-      return {
-        title: pill.title,
-        icon: pill.querySelector("svg") !== null,
-        color: style.color,
-        fill: style.backgroundColor,
-        height: pill.getBoundingClientRect().height,
-        outline: style.outlineStyle,
-      };
-    });
-
-    const fill = computed("#f4f4f5");
-    const accent = computed(lightTheme.colors.accentBright);
-    const rest = { fill, height: expect.closeTo(height, 1), outline: "none" };
-    expect(appearance).toEqual([
-      { ...rest, title: "/compact", icon: false, color: accent },
-      { ...rest, title: "docs/a.ts", icon: true, color: computed("#111111") },
-      { ...rest, title: "/review", icon: false, color: accent },
-    ]);
-  });
-
   it("fits a pill inside the caller's line height, however small", async () => {
     const appearance = { ...APPEARANCE, fontSize: 10, lineHeight: 14 };
     const plain = mountEditor({ initialText: "a\nb\nc", prompt: PROMPT, appearance });
