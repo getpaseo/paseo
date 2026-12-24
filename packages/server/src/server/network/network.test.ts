@@ -9,7 +9,7 @@ import { connect } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
+import { initializeDaemonProxy, initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
 import { ConnectedHosts } from "../connected-hosts/index.js";
 const original = getGlobalDispatcher();
 const servers: Server[] = [];
@@ -77,6 +77,134 @@ test("fetch and WebSockets send non-loopback traffic through CONNECT", async () 
     recorder.tunnels.filter((host) => host === "vendor.invalid:443").length,
   ).toBeGreaterThanOrEqual(2);
 });
+test("Desktop on macOS uses the system HTTPS proxy for fetch and WebSockets", async () => {
+  const recorder = await proxy();
+  const port = new URL(recorder.url).port;
+  await initializeDaemonProxy({
+    env: {},
+    platform: "darwin",
+    desktopManaged: true,
+    readSystemProxy: () => `<dictionary> {
+  HTTPSEnable : 1
+  HTTPSPort : ${port}
+  HTTPSProxy : 127.0.0.1
+}`,
+  });
+  await expect(
+    fetch("https://vendor.invalid/", { signal: AbortSignal.timeout(1000) }),
+  ).rejects.toThrow();
+  expect(recorder.tunnels).toContain("vendor.invalid:443");
+  const socket = new WebSocket("wss://socket.invalid", {
+    agent: webSocketProxyAgent("wss://socket.invalid"),
+  });
+  await once(socket, "error");
+  expect(recorder.tunnels).toContain("socket.invalid:443");
+  expect(webSocketProxyAgent("ws://socket.invalid")).toBeUndefined();
+});
+
+test("macOS HTTP-only settings respect local, system and NO_PROXY exclusions", async () => {
+  const recorder = await proxy();
+  const port = new URL(recorder.url).port;
+  await initializeDaemonProxy({
+    env: { NO_PROXY: "internal.invalid" },
+    platform: "darwin",
+    desktopManaged: true,
+    readSystemProxy: () => `<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.corp.invalid
+    1 : 169.254/16
+    2 : 10.0.0.0/8
+  }
+  ExcludeSimpleHostnames : 1
+  HTTPEnable : 1
+  HTTPPort : ${port}
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 0
+  __SCOPED__ : <dictionary> {
+    en0 : <dictionary> {
+      HTTPSEnable : 1
+      HTTPSProxy : 127.0.0.1
+      HTTPSPort : ${port}
+    }
+  }
+}`,
+  });
+  for (const host of [
+    "localhost",
+    "127.0.0.2",
+    "[::1]",
+    "printer",
+    "169.254.0.1",
+    "10.1.2.3",
+    "a.corp.invalid",
+    "internal.invalid",
+  ]) {
+    expect(webSocketProxyAgent(`ws://${host}`)).toBeUndefined();
+  }
+  expect(webSocketProxyAgent("wss://vendor.invalid")).toBeUndefined();
+  expect(webSocketProxyAgent("ws://vendor.invalid")).toBeDefined();
+  for (const url of [
+    "https://vendor.invalid",
+    "http://a.corp.invalid",
+    "http://internal.invalid",
+  ]) {
+    await expect(fetch(url, { signal: AbortSignal.timeout(500) })).rejects.toThrow();
+  }
+  expect(recorder.tunnels).toEqual([]);
+  await expect(
+    fetch("http://vendor.invalid", { signal: AbortSignal.timeout(1000) }),
+  ).rejects.toThrow();
+  expect(recorder.tunnels).toContain("vendor.invalid:80");
+});
+
+test.each([
+  ["linux", true, {}],
+  ["win32", true, {}],
+  ["darwin", false, {}],
+  ["darwin", true, { http_proxy: "http://localhost:1234" }],
+  ["darwin", true, { HTTPS_PROXY: "http://localhost:2345" }],
+  ["darwin", true, { HTTPS_PROXY: "not a proxy" }],
+] as const)(
+  "only macOS Desktop without explicit proxies reads scutil (%s, %s, %j)",
+  async (platform, desktopManaged, env) => {
+    let reads = 0;
+    await initializeDaemonProxy({
+      env,
+      platform,
+      desktopManaged,
+      readSystemProxy() {
+        reads++;
+        return "";
+      },
+    });
+    expect(reads).toBe(0);
+  },
+);
+
+test.each([
+  "  HTTPSEnable : 0",
+  "  HTTPSEnable : 1\n  ProxyAutoConfigEnable : 1",
+  "  HTTPSEnable : 1\n  ProxyAutoDiscoveryEnable : 1",
+  "  HTTPSEnable : 1\n  HTTPSPort : 65536",
+  "  HTTPSEnable : 1\n  HTTPSProxy : user@other.invalid",
+  null,
+])("unavailable or invalid macOS settings keep requests direct (%s)", async (setting) => {
+  await initializeDaemonProxy({
+    env: {},
+    platform: "darwin",
+    desktopManaged: true,
+    readSystemProxy() {
+      if (setting === null) throw new Error("scutil timed out");
+      return `<dictionary> {
+  HTTPSProxy : 127.0.0.1
+  HTTPSPort : 7890
+${setting}
+}`;
+    },
+  });
+  expect(webSocketProxyAgent("wss://vendor.invalid")).toBeUndefined();
+});
+
 test("NO_PROXY and absent variables keep matching WebSockets direct", async () => {
   const recorder = await proxy();
   initializeEnvironmentProxy({
