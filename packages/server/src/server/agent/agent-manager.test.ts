@@ -4305,39 +4305,6 @@ test("a canceled foreground turn asks for no attention, and the next completed t
   }
 });
 
-test("a canceled autonomous turn asks for no attention", async () => {
-  const fixture = await createControlledInterruptFixture({
-    name: "autonomous-cancel-attention",
-    agentId: "00000000-0000-4000-8000-000000000311",
-    turnId: "unused-foreground-turn",
-    interrupt: async () => {},
-  });
-
-  try {
-    const running = waitForAgentLifecycle(fixture.manager, fixture.agentId, "running");
-    fixture.session.pushEvent({
-      type: "turn_started",
-      provider: "codex",
-      turnId: "canceled-autonomous-turn",
-    });
-    await running;
-    const settled = waitForAgentLifecycle(fixture.manager, fixture.agentId, "idle");
-    fixture.session.pushEvent({
-      type: "turn_canceled",
-      provider: "codex",
-      reason: "interrupted",
-      turnId: "canceled-autonomous-turn",
-    });
-    await settled;
-
-    expect(fixture.manager.getAgent(fixture.agentId)?.attention).toEqual({
-      requiresAttention: false,
-    });
-  } finally {
-    await fixture.cleanup();
-  }
-});
-
 test("listProviderAvailability uses registered client keys, including custom providers", async () => {
   const customClient: AgentClient = {
     provider: "zai",
@@ -11863,30 +11830,31 @@ test("turns an agent starts on its own keep its finish unread until it is read",
     workspaceId: undefined,
   });
 
-  async function runAutonomousTurn(turnId: string): Promise<void> {
+  async function runAutonomousTurn(
+    turnId: string,
+    outcome: "turn_completed" | "turn_canceled" = "turn_completed",
+  ): Promise<void> {
     const running = waitForAgentLifecycle(manager, agent.id, "running");
     client.session.pushEvent({ type: "turn_started", provider: "codex", turnId });
     await running;
     const idle = waitForAgentLifecycle(manager, agent.id, "idle");
-    client.session.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+    client.session.pushEvent(
+      outcome === "turn_canceled"
+        ? { type: outcome, provider: "codex", turnId, reason: "interrupted" }
+        : { type: outcome, provider: "codex", turnId },
+    );
     await idle;
   }
+
+  await runAutonomousTurn("clean-stop", "turn_canceled");
+  expect(manager.getAgent(agent.id)?.attention).toEqual({ requiresAttention: false });
+  expect(attention).toHaveLength(0);
 
   // A background task's output wakes the agent three times while nobody reads it.
   await runAutonomousTurn("wake-1");
   await runAutonomousTurn("wake-2");
   await runAutonomousTurn("wake-3");
-  const running = waitForAgentLifecycle(manager, agent.id, "running");
-  client.session.pushEvent({ type: "turn_started", provider: "codex", turnId: "stopped" });
-  await running;
-  const idle = waitForAgentLifecycle(manager, agent.id, "idle");
-  client.session.pushEvent({
-    type: "turn_canceled",
-    provider: "codex",
-    turnId: "stopped",
-    reason: "interrupted",
-  });
-  await idle;
+  await runAutonomousTurn("unread-stop", "turn_canceled");
   expect(manager.getAgent(agent.id)?.attention.attentionTimestamp).toEqual(
     attention[0]?.attentionTimestamp,
   );

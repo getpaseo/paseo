@@ -112,16 +112,6 @@ describe("client activity tracking", () => {
     return client.waitForAgentUpsert(agentId, (snapshot) => snapshot.status === "running");
   }
 
-  async function waitForPushCount(count: number, timeout = 60000): Promise<void> {
-    const deadline = Date.now() + timeout;
-    while (pushNotifications.sent.length < count) {
-      if (Date.now() > deadline) {
-        throw new Error(`Timeout waiting for ${count} push notification(s) (${timeout}ms)`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  }
-
   function waitForAssistantTimeline(
     client: DaemonClient,
     agentId: string,
@@ -296,8 +286,9 @@ describe("client activity tracking", () => {
       expect(pushNotifications.sent).toHaveLength(0);
 
       // A turn that runs to its end afterwards still pushes, and its push is the only one.
+      const attention = waitForAttentionRequired(client1, agent.id);
       await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
-      await waitForPushCount(1);
+      expect((await attention).reason).toBe("finished");
       expect(pushNotifications.sent).toHaveLength(1);
       expect((await client1.fetchAgent(agent.id))?.agent.attentionReason).toBe("finished");
     }, 120000);
