@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { ModelBrowserRow, ModelRow } from "@/components/model-browser";
 import { i18n } from "@/i18n/i18next";
 import type { ProviderSelectionModelRow } from "@/provider-selection/provider-selection";
@@ -209,5 +210,23 @@ describe("ModelRow truncation", () => {
     expect(shown[0]).toContain("Haiku");
     expect(shown[1]).toContain("Opus");
     expect(shown[0]).not.toBe(shown[1]);
+  });
+});
+
+describe("ModelRow accessible name", () => {
+  it("keeps the full model name for assistive technology when the label truncates", async () => {
+    const row = FUSION_ROWS[0]!;
+    mountModelRow(row);
+    await expect
+      .poll(() => {
+        const item = document.querySelector<HTMLElement>(
+          `[data-testid="model-row-${row.provider}-${row.modelId}"]`,
+        );
+        return item ? (findVisibleModelLabel(item)?.textContent ?? "") : "";
+      })
+      .toContain("…");
+    expect(page.getByRole("button", { name: row.modelLabel, exact: true }).elements()).toHaveLength(
+      1,
+    );
   });
 });

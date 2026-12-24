@@ -897,6 +897,7 @@ export function ModelRow({
   );
 
   const description = showProviderLabel ? buildProviderQualifiedDescription(row) : row.description;
+  const accessibilityLabel = [row.modelLabel, tag, description].filter(Boolean).join(", ");
   const primary = profiledRows[profiledRows.length - 1];
 
   const handleCreateProfile = useCallback(() => {
@@ -1013,6 +1014,7 @@ export function ModelRow({
         onPress={onPress}
         onFocus={onFocus}
         style={pressableStyle}
+        accessibilityLabel={accessibilityLabel}
         accessibilitySelected={isSelected}
         navRow
         active={isActive}
