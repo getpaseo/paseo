@@ -4,7 +4,12 @@ import type { TextStyle } from "react-native";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import { lightTheme } from "@/styles/theme";
-import { createPromptLanguage, PromptText, type PromptLanguage } from "@/rich-text";
+import {
+  createPromptLanguage,
+  PromptText,
+  selectedPromptSource,
+  type PromptLanguage,
+} from "@/rich-text";
 import { CORPUS_COMMANDS, PROMPT_CORPUS } from "../internal/fixtures/prompt-corpus";
 import type { PromptToken } from "../internal/grammar";
 import {
@@ -301,5 +306,150 @@ describe("PromptText", () => {
     // Each pill is its own span, a label and at most an icon and its drawing.
     const elements = body.querySelectorAll("*:not(svg *)").length;
     expect(elements).toBeLessThanOrEqual(lines * 2 * 4);
+  });
+});
+
+/** A place in a mounted body, as a selection boundary names it. */
+type Point = [node: Node, offset: number];
+
+/**
+ * The places in a body, by name: `text(i, n)` is `n` characters into its `i`th run of plain text,
+ * `label(i, n)` the same in the label of its `i`th pill, and `before` and `after` are the two sides
+ * of that pill among the body's children.
+ */
+function placesIn(body: HTMLElement) {
+  const textRuns = () => Array.from(body.childNodes).filter((node) => node instanceof Text);
+  const pill = (index: number) => pillsIn(body)[index];
+  const childIndex = (node: Node) => Array.from(body.childNodes).indexOf(node as ChildNode);
+  return {
+    pill,
+    text: (index: number, offset: number): Point => [textRuns()[index], offset],
+    label: (index: number, offset: number): Point => [
+      pill(index).lastElementChild!.firstChild!,
+      offset,
+    ],
+    icon: (index: number) => pill(index).firstElementChild!,
+    before: (index: number): Point => [body, childIndex(pill(index))],
+    after: (index: number): Point => [body, childIndex(pill(index)) + 1],
+  };
+}
+
+type Places = ReturnType<typeof placesIn>;
+
+function rangeBetween(start: Point, end: Point): Range {
+  const range = document.createRange();
+  range.setStart(...start);
+  range.setEnd(...end);
+  return range;
+}
+
+describe("selectedPromptSource", () => {
+  const SOURCE = 'Read @"docs/release notes.md" then /review it';
+  const FILE = '@"docs/release notes.md"';
+
+  function mounted(source = SOURCE) {
+    return placesIn(mountText(source).body());
+  }
+
+  it("expands a selection of a pill's icon alone to its source", () => {
+    const at = mounted();
+    const range = document.createRange();
+    range.selectNode(at.icon(0));
+
+    expect(selectedPromptSource(range)).toBe(FILE);
+  });
+
+  it("expands a selection inside a label to the whole source", () => {
+    const at = mounted();
+
+    expect(selectedPromptSource(rangeBetween(at.label(0, 2), at.label(0, 5)))).toBe(FILE);
+    expect(selectedPromptSource(rangeBetween(at.label(1, 1), at.label(1, 2)))).toBe("/review");
+  });
+
+  it("returns the source of a whole pill", () => {
+    const at = mounted();
+
+    expect(selectedPromptSource(rangeBetween(at.before(0), at.after(0)))).toBe(FILE);
+  });
+
+  it("keeps the exact offsets of the text on either side", () => {
+    const at = mounted();
+
+    expect(selectedPromptSource(rangeBetween(at.text(0, 2), at.label(0, 3)))).toBe(`ad ${FILE}`);
+    expect(selectedPromptSource(rangeBetween(at.label(0, 3), at.text(1, 5)))).toBe(`${FILE} then`);
+    expect(selectedPromptSource(rangeBetween(at.text(0, 0), at.text(2, 3)))).toBe(SOURCE);
+  });
+
+  it("takes a file pill whose icon the selection covers, up to the start of its label", () => {
+    const at = mounted();
+
+    expect(selectedPromptSource(rangeBetween(at.text(0, 0), at.label(0, 0)))).toBe(`Read ${FILE}`);
+  });
+
+  it.each([
+    ["ends in the text before it", (at: Places) => [at.text(0, 0), at.text(0, 5)]],
+    ["ends just before it", (at: Places) => [at.text(0, 0), at.before(0)]],
+    ["ends at its own start", (at: Places) => [at.text(0, 0), [at.pill(0), 0] as Point]],
+    ["starts just after it", (at: Places) => [at.after(0), at.text(1, 5)]],
+    ["starts in the text after it", (at: Places) => [at.text(1, 0), at.text(1, 5)]],
+    ["starts at the end of its label", (at: Places) => [at.label(0, 16), at.text(1, 5)]],
+    ["ends at the start of an iconless label", (at: Places) => [at.text(1, 0), at.label(1, 0)]],
+  ])("leaves the browser to copy a selection that %s", (_, ends) => {
+    const [start, end] = ends(mounted());
+
+    expect(selectedPromptSource(rangeBetween(start, end))).toBeNull();
+  });
+
+  it("leaves out a pill the selection only touches while taking another", () => {
+    const at = mounted();
+
+    expect(selectedPromptSource(rangeBetween(at.label(0, 1), at.label(1, 0)))).toBe(
+      `${FILE} then `,
+    );
+    expect(selectedPromptSource(rangeBetween(at.label(0, 16), at.label(1, 1)))).toBe(
+      " then /review",
+    );
+  });
+
+  it("returns null for a collapsed range and for text without pills", () => {
+    const at = mounted();
+    const plain = mountText("no pills here").body();
+
+    expect(selectedPromptSource(rangeBetween(at.label(0, 3), at.label(0, 3)))).toBeNull();
+    expect(
+      selectedPromptSource(rangeBetween([plain.firstChild!, 0], [plain.firstChild!, 4])),
+    ).toBeNull();
+  });
+
+  it("tells adjacent pills apart", () => {
+    const at = mounted('@"a.ts"@"b.ts"');
+
+    expect(selectedPromptSource(rangeBetween(at.label(0, 0), at.label(0, 4)))).toBe('@"a.ts"');
+    expect(selectedPromptSource(rangeBetween(at.label(0, 4), at.label(1, 1)))).toBe('@"b.ts"');
+    expect(selectedPromptSource(rangeBetween(at.label(0, 3), at.label(1, 1)))).toBe(
+      '@"a.ts"@"b.ts"',
+    );
+  });
+
+  it("keeps escapes, newlines and offsets past a surrogate pair", () => {
+    const source = '😀 open @"a\\"b\\\\c.md"\n\n  /review last';
+    const body = mountText(source).body();
+    const range = document.createRange();
+    range.selectNodeContents(body);
+
+    expect(selectedPromptSource(range)).toBe(source);
+
+    const at = placesIn(body);
+    expect(selectedPromptSource(rangeBetween(at.text(0, 3), at.text(1, 3)))).toBe(
+      'open @"a\\"b\\\\c.md"\n\n ',
+    );
+  });
+
+  it("reads nothing from a pill that is not displayed", () => {
+    const at = mounted();
+    const body = at.pill(0).parentElement!;
+    body.style.display = "none";
+
+    expect(selectedPromptSource(rangeBetween(at.before(0), at.after(0)))).toBeNull();
   });
 });
