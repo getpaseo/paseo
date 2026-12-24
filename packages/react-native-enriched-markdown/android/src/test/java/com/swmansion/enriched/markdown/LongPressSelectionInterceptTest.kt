@@ -23,14 +23,11 @@ import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.uimanager.DisplayMetricsHolder
 import com.facebook.react.uimanager.RootView
-import com.swmansion.enriched.markdown.accessibility.AccessibilityLabels
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
 import com.swmansion.enriched.markdown.renderer.BlockStyle
 import com.swmansion.enriched.markdown.renderer.SpanStyleCache
-import com.swmansion.enriched.markdown.segments.DynamicBlockProps
 import com.swmansion.enriched.markdown.segments.RenderedSegment
-import com.swmansion.enriched.markdown.segments.SegmentViewConfig
 import com.swmansion.enriched.markdown.segments.SegmentViewCreators
 import com.swmansion.enriched.markdown.segments.TableContainerView
 import com.swmansion.enriched.markdown.spans.LinkSpan
@@ -266,37 +263,31 @@ class LongPressSelectionInterceptTest {
     }
   }
 
-  /** A one-cell table reading "Example link prose", created through the same path as the app's tables. */
-  private fun createLinkTable(
-    onLinkPress: (String, String) -> Unit,
-    onLinkLongPress: (String) -> Unit = {},
-  ): TableContainerView {
-    val link =
-      MarkdownASTNode(NodeType.Link, attributes = mapOf("url" to "https://example.com"), children = listOf(text("Example link")))
-    val cell = MarkdownASTNode(NodeType.TableCell, children = listOf(link, text(" prose")))
-    val row = MarkdownASTNode(NodeType.TableRow, children = listOf(cell))
-    val body = MarkdownASTNode(NodeType.TableBody, children = listOf(row))
-    return SegmentViewCreators.createTableView(
-      RenderedSegment.Table(MarkdownASTNode(NodeType.Table, children = listOf(body)), signature = 0L),
-      SegmentViewConfig(
-        context = context,
-        style = createStyleConfig(),
-        allowFontScaling = false,
-        maxFontSizeMultiplier = 1f,
-        accessibilityLabels = AccessibilityLabels(),
-        selectionMenuConfig = SelectionMenuConfig(),
-        textBreakStrategy = "",
-        selectable = true,
-        selectionColor = null,
-        selectionHandleColor = null,
-        contextMenuItemTexts = emptyList(),
-        dynamicProps = DynamicBlockProps(),
-        onLinkPress = onLinkPress,
-        onLinkLongPress = onLinkLongPress,
-        onTaskListItemPress = null,
-        onContextMenuItemPress = null,
-      ),
-    )
+  private inner class LinkTable {
+    val pressedUrls = mutableListOf<String>()
+    val longPressedUrls = mutableListOf<String>()
+    val root: ViewGroup
+    val cell: TextView
+    val proseOffset get() = cell.text.indexOf("prose") + 2
+
+    init {
+      val link =
+        MarkdownASTNode(NodeType.Link, attributes = mapOf("url" to "https://example.com"), children = listOf(text("Example link")))
+      val cellNode = MarkdownASTNode(NodeType.TableCell, children = listOf(link, text(" prose")))
+      val row = MarkdownASTNode(NodeType.TableRow, children = listOf(cellNode))
+      val body = MarkdownASTNode(NodeType.TableBody, children = listOf(row))
+      val table =
+        SegmentViewCreators.createTableView(
+          RenderedSegment.Table(MarkdownASTNode(NodeType.Table, children = listOf(body)), signature = 0L),
+          testSegmentViewConfig(context, createStyleConfig()).copy(
+            textBreakStrategy = "",
+            onLinkPress = { url, _ -> pressedUrls.add(url) },
+            onLinkLongPress = { url -> longPressedUrls.add(url) },
+          ),
+        )
+      root = showInWindow(table)
+      cell = findFirstViewOfType(table, TextView::class.java)
+    }
   }
 
   @Test
@@ -399,14 +390,10 @@ class LongPressSelectionInterceptTest {
   }
 
   @Test
-  fun tableCellLinkTapFiresLinkPressOnce() {
-    val pressedUrls = mutableListOf<String>()
-    val table = createLinkTable(onLinkPress = { url, _ -> pressedUrls.add(url) })
-    val root = showInWindow(table)
-    val cell = findFirstViewOfType(table, TextView::class.java)
+  fun tableCellLinkTapFiresLinkPressOnce() = with(LinkTable()) {
     assertTrue("Table cell text must be selectable", cell.isTextSelectable)
 
-    tapChar(root, cell, "Example link prose".indexOf("prose") + 2)
+    tapChar(root, cell, proseOffset)
     assertEquals("A tap beside the link must not open it", emptyList<String>(), pressedUrls)
 
     tapChar(root, cell, 2)
@@ -414,13 +401,7 @@ class LongPressSelectionInterceptTest {
   }
 
   @Test
-  fun tableCellLinkLongPressFiresLinkLongPressWithoutSelectingOrTapping() {
-    val pressedUrls = mutableListOf<String>()
-    val longPressedUrls = mutableListOf<String>()
-    val table =
-      createLinkTable(onLinkPress = { url, _ -> pressedUrls.add(url) }, onLinkLongPress = { url -> longPressedUrls.add(url) })
-    val root = showInWindow(table)
-    val cell = findFirstViewOfType(table, TextView::class.java)
+  fun tableCellLinkLongPressFiresLinkLongPressWithoutSelectingOrTapping() = with(LinkTable()) {
 
     longPressChar(root, cell, 2)
     assertEquals("Link long press must fire once", listOf("https://example.com"), longPressedUrls)
@@ -429,15 +410,9 @@ class LongPressSelectionInterceptTest {
   }
 
   @Test
-  fun tableCellProseLongPressStillSelectsText() {
-    val pressedUrls = mutableListOf<String>()
-    val longPressedUrls = mutableListOf<String>()
-    val table =
-      createLinkTable(onLinkPress = { url, _ -> pressedUrls.add(url) }, onLinkLongPress = { url -> longPressedUrls.add(url) })
-    val root = showInWindow(table)
-    val cell = findFirstViewOfType(table, TextView::class.java)
+  fun tableCellProseLongPressStillSelectsText() = with(LinkTable()) {
 
-    longPressChar(root, cell, "Example link prose".indexOf("prose") + 2)
+    longPressChar(root, cell, proseOffset)
     assertTrue("Prose long press must start selection", cell.hasSelection())
     assertEquals("prose", cell.text.substring(cell.selectionStart, cell.selectionEnd))
     assertEquals("Prose long press must not reach the link", emptyList<String>(), pressedUrls + longPressedUrls)
