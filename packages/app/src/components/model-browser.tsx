@@ -57,6 +57,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui/scroll-reveal";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { TailEllipsisText } from "@/components/ui/tail-ellipsis-text";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProviderIcon } from "@/components/provider-icons";
 import { isNative } from "@/constants/platform";
@@ -1027,9 +1028,12 @@ export function ModelRow({
         >
           <View style={styles.browserRowLeading}>{leadingSlot}</View>
           <View style={[styles.browserRowText, description && styles.browserRowTextInline]}>
-            <Text numberOfLines={1} style={styles.browserRowLabel}>
-              {row.modelLabel}
-            </Text>
+            <TailEllipsisText
+              text={row.modelLabel}
+              style={styles.browserRowLabel}
+              truncate="middle"
+              testID={`model-row-label-${row.provider}-${row.modelId}`}
+            />
             {tag ? (
               <View style={styles.browserRowTag}>
                 <Text numberOfLines={1} style={styles.browserRowTagText}>

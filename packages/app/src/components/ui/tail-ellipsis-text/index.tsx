@@ -3,7 +3,7 @@ import { Text, View, type LayoutChangeEvent, type StyleProp, type TextStyle } fr
 import { StyleSheet } from "react-native-unistyles";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
 import { createWidthMemory, useRememberedWidths } from "@/hooks/use-remembered-widths";
-import { resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
+import { middleEllipsisCandidates, resolveTailEllipsis, tailEllipsisCandidates } from "./resolve";
 
 interface TextWidths {
   full?: number;
@@ -16,27 +16,36 @@ const UNMEASURED: TextWidths = { candidates: [] };
 const measuredTexts = createWidthMemory<TextWidths>();
 
 /**
- * One line of text that shrinks with its row and, when it does not fit, ends on a whole word
- * and an ellipsis ("Ten second…"), never on a space. It measures itself, so text it has not
- * measured before stays invisible until its widths are known.
+ * One line of text that shrinks with its row and, when it does not fit, loses whole words at the
+ * end ("Ten second…", the default) or in the middle while keeping the trailing words
+ * ("Fusion…Claude Haiku 5.5 Medium)"). It measures itself, so text it has not measured before
+ * stays invisible until its widths are known.
  */
 export function TailEllipsisText({
   text,
   style,
   testID,
+  truncate = "tail",
 }: {
   text: string;
   /** Text styles; the component owns its layout. */
   style: StyleProp<TextStyle>;
   testID?: string;
+  /** `middle` keeps the end of the text readable, for labels whose trailing words distinguish them. */
+  truncate?: "tail" | "middle";
 }) {
-  const candidates = useMemo(() => tailEllipsisCandidates(text), [text]);
+  const memoryKey = `${truncate}
+${text}`;
+  const candidates = useMemo(
+    () => (truncate === "middle" ? middleEllipsisCandidates(text) : tailEllipsisCandidates(text)),
+    [text, truncate],
+  );
   const {
     box: boxWidth,
     content: widths = UNMEASURED,
     onBoxLayout,
     setContent: setWidths,
-  } = useRememberedWidths(measuredTexts, text);
+  } = useRememberedWidths(measuredTexts, memoryKey);
 
   const measure = useCallback(
     (slot: "full" | number) => (event: LayoutChangeEvent) => {
@@ -68,6 +77,7 @@ export function TailEllipsisText({
         numberOfLines={1}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
+        aria-hidden
       >
         {text}
       </Text>
@@ -84,11 +94,12 @@ export function TailEllipsisText({
       {/* Keyed by the text, so new text remounts the measurer and every width is measured again.
           A retained node whose size does not change emits no new layout event. */}
       <View
-        key={text}
+        key={memoryKey}
         style={styles.measurer}
         pointerEvents="none"
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
+        aria-hidden
       >
         <Text style={[style, styles.measured]} numberOfLines={1} onLayout={measure("full")}>
           {text}

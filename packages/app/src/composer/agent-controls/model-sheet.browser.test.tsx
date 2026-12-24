@@ -113,10 +113,9 @@ function OuterProviders({ client, children }: { client: QueryClient; children: R
   );
 }
 
-function mount(node: ReactNode) {
+function mount(node: ReactNode, width = 360) {
   container = document.createElement("div");
-  container.style.cssText =
-    "width:360px;height:100px;display:flex;flex-direction:column;position:relative;";
+  container.style.cssText = `width:${width}px;height:100px;display:flex;flex-direction:column;position:relative;`;
   document.body.appendChild(container);
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   root = createRoot(container);
@@ -456,11 +455,11 @@ function isDrawn(testID: string): boolean {
   return true;
 }
 
-function mountTrigger(modelLabel: string) {
+function mountTrigger(modelLabel: string, width = 360) {
   act(() => root?.unmount());
   container?.remove();
   queryClient?.clear();
-  mount(<FoldedHarness providers={labelledProviders(modelLabel)} />);
+  mount(<FoldedHarness providers={labelledProviders(modelLabel)} />, width);
 }
 
 async function waitForLabels() {
@@ -482,5 +481,31 @@ describe("folded model trigger widths", () => {
     expect(queryTestId("combined-model-selector-thinking-label")).not.toBeNull();
     await settleLayout();
     expect(isDrawn("combined-model-selector-model-label")).toBe(true);
+  });
+
+  const FUSION_PAIRINGS = [
+    { label: "Fusion (GPT-6.2 Astra High Thinking + Claude Haiku 5.5 Medium)", sidekick: "Haiku" },
+    { label: "Fusion (GPT-6.2 Astra High Thinking + Claude Opus 5.5 Medium)", sidekick: "Opus" },
+  ] as const;
+
+  async function shownTriggerLabel(modelLabel: string): Promise<string> {
+    mountTrigger(modelLabel, 260);
+    await waitForLabels();
+    await settleLayout();
+    await waitForLabels();
+    return requireTestId("combined-model-selector-model-label").textContent ?? "";
+  }
+
+  it("keeps the sidekick readable when a long paired model name truncates", async () => {
+    const shown: string[] = [];
+    for (const pairing of FUSION_PAIRINGS) {
+      shown.push(await shownTriggerLabel(pairing.label));
+    }
+    expect(shown[0]).toContain(FUSION_PAIRINGS[0].sidekick);
+    expect(shown[1]).toContain(FUSION_PAIRINGS[1].sidekick);
+    expect(shown[0]).not.toBe(shown[1]);
+    expect(shown[0]).not.toContain("High Thinking…");
+    const label = requireTestId("combined-model-selector-model-label");
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth + 1);
   });
 });
