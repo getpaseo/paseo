@@ -650,9 +650,7 @@ export class WorkspaceDirectory {
         this.deps.isProviderVisibleToClient(agent.provider),
     );
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
-    const roots = new Map<string, AgentSnapshotPayload | null>();
-    const resolveRoot = (agent: AgentSnapshotPayload) =>
-      resolveWorkspaceRootAgent(agent, activeAgentsById, roots);
+    const resolveRoot = createWorkspaceRootResolver((id) => activeAgentsById.get(id));
     const statusHolders = new Map<string, WorkspaceStatusHolder>(
       input.records.map((workspace) => [
         workspace.workspaceId,
@@ -1725,6 +1723,21 @@ export function projectWorkspaceDescriptorRecord(input: {
 export function resolveWorkspaceRootAgent(
   agent: AgentSnapshotPayload,
   activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>,
+): AgentSnapshotPayload | null {
+  return walkWorkspaceParents(agent, (id) => activeAgentsById.get(id));
+}
+
+type LookupAgent = (id: string) => AgentSnapshotPayload | undefined;
+
+// Each resolver belongs to one active-agent snapshot.
+export function createWorkspaceRootResolver(lookup: LookupAgent) {
+  const roots = new Map<string, AgentSnapshotPayload | null>();
+  return (agent: AgentSnapshotPayload) => walkWorkspaceParents(agent, lookup, roots);
+}
+
+function walkWorkspaceParents(
+  agent: AgentSnapshotPayload,
+  lookup: LookupAgent,
   roots?: Map<string, AgentSnapshotPayload | null>,
 ): AgentSnapshotPayload | null {
   let seen: Set<string> | undefined;
@@ -1746,7 +1759,7 @@ export function resolveWorkspaceRootAgent(
       root = null;
       break;
     }
-    const parent = activeAgentsById.get(parentAgentId);
+    const parent = lookup(parentAgentId);
     // A parent this daemon does not have, such as one on another host, leaves `current` as the root.
     if (!parent || parent.workspaceId !== current.workspaceId) {
       root = current;
