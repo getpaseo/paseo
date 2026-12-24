@@ -391,16 +391,14 @@ describe("Create agent rows", () => {
     return element.scrollWidth > element.clientWidth;
   }
 
-  function contentWidth(element: HTMLElement) {
-    const { paddingLeft, paddingRight } = getComputedStyle(element);
-    return element.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
-  }
-
   it.each(["running", "completed"] as const)("names the model on a %s call", (status) => {
     const row = renderRow(
       createAgentCall({ title: "Reviewer", provider: "claude/claude-opus-5-6" }, status),
     );
-    expect(row.getByLabelText("Claude · Opus 5.6").textContent).toBe("Opus 5.6");
+    const shown = row
+      .getAllByLabelText("Claude · Opus 5.6")
+      .filter((model) => getComputedStyle(model).visibility === "visible");
+    expect(shown.map((model) => model.textContent)).toEqual(["Opus 5.6"]);
   });
 
   it("falls back to the short model ID the catalog does not list", () => {
@@ -424,6 +422,15 @@ describe("Create agent rows", () => {
     expect(row.getByLabelText("Claude").textContent).toBe("Claude");
   });
 
+  it("sits between the label and the title", () => {
+    const row = renderRow(createAgentCall({ title: TITLE, provider: "claude/claude-opus-5-6" }));
+    const label = row.getByText("Create agent").getBoundingClientRect();
+    const model = row.getByLabelText("Claude · Opus 5.6").getBoundingClientRect();
+    const title = row.getByText(TITLE).getBoundingClientRect();
+    expect(model.left - label.right).toBeCloseTo(8, 0);
+    expect(title.left - model.right).toBeCloseTo(8, 0);
+  });
+
   it("follows the label directly when the call has no title", () => {
     const row = renderRow(createAgentCall({ provider: "claude/claude-opus-5-6" }));
     const label = row.getByText("Create agent").getBoundingClientRect();
@@ -431,12 +438,12 @@ describe("Create agent rows", () => {
     expect(model.left - label.right).toBeCloseTo(8, 0);
   });
 
-  it("sits right after a title that fits", () => {
-    const row = renderRow(createAgentCall({ title: TITLE, provider: "claude/claude-opus-5-6" }));
-    const title = row.getByText(TITLE);
-    expect(isTruncated(title)).toBe(false);
-    const model = row.getByLabelText("Claude · Opus 5.6").getBoundingClientRect();
-    expect(model.left - title.getBoundingClientRect().right).toBeCloseTo(8, 0);
+  it("leaves no gap before the title when the call has no provider", () => {
+    const row = renderRow(createAgentCall({ title: TITLE }));
+    const label = row.getByText("Create agent").getBoundingClientRect();
+    const title = row.getByText(TITLE).getBoundingClientRect();
+    expect(row.queryByTestId("created-agent-model")).toBeNull();
+    expect(title.left - label.right).toBeCloseTo(8, 0);
   });
 
   it("truncates a long title and keeps the model whole on a narrow row", () => {
@@ -444,10 +451,10 @@ describe("Create agent rows", () => {
       createAgentCall({ title: TITLE, provider: "claude/claude-opus-5-6" }),
       NARROW_CONTAINER_STYLE,
     );
-    const model = row.getByText("Opus 5.6");
-    expect(isTruncated(row.getByText(TITLE))).toBe(true);
-    expect(isTruncated(model)).toBe(false);
-    expect(model.getBoundingClientRect().right).toBeLessThanOrEqual(
+    const title = row.getByText(TITLE);
+    expect(isTruncated(row.getByText("Opus 5.6"))).toBe(false);
+    expect(isTruncated(title)).toBe(true);
+    expect(title.getBoundingClientRect().right).toBeLessThanOrEqual(
       row.getByRole("button").getBoundingClientRect().right,
     );
   });
@@ -458,10 +465,29 @@ describe("Create agent rows", () => {
       createAgentCall({ title: TITLE, provider: `claude/${model}` }),
       NARROW_CONTAINER_STYLE,
     );
+    const label = row.getByText("Create agent");
+    const capped = row.getByTestId("created-agent-model").getBoundingClientRect();
     expect(isTruncated(row.getByText(model))).toBe(true);
-    const capped = row.getByTestId("created-agent-model");
-    expect(capped.offsetWidth).toBeCloseTo(contentWidth(capped.parentElement!) / 2, 0);
+    // The cap includes the gap after the label.
+    expect(capped.right - label.getBoundingClientRect().right).toBeCloseTo(
+      label.parentElement!.clientWidth / 2,
+      0,
+    );
     expect(row.getByText(TITLE).clientWidth).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["a title that fits", CONTAINER_STYLE],
+    ["a truncated title", NARROW_CONTAINER_STYLE],
+  ])("lays the running highlight over %s", (_name, containerStyle) => {
+    const row = renderRow(
+      createAgentCall({ title: TITLE, provider: "claude/claude-opus-5-6" }, "running"),
+      containerStyle,
+    );
+    const highlight = within(row.getByTestId("label-shimmer")).getByText(TITLE);
+    const title = row.getAllByText(TITLE).find((element) => element !== highlight)!;
+    expect(highlight.offsetLeft).toBe(title.offsetLeft);
+    expect(highlight.offsetWidth).toBe(title.offsetWidth);
   });
 
   it("adds nothing to other calls", () => {

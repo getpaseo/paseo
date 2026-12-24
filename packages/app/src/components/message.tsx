@@ -940,11 +940,12 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
     overflow: "hidden",
   },
-  // Only as wide as its text, so the trailing content follows it.
-  labelRowBeforeTrailing: {
-    flexGrow: 0,
-    flexShrink: 1,
-    flexBasis: "auto",
+  // The secondary label gives up its width first. The cap leaves it room beside a very long
+  // qualifier.
+  qualifier: {
+    flexShrink: 0,
+    maxWidth: "50%",
+    paddingLeft: theme.spacing[2],
   },
   iconBadge: {
     width: 22,
@@ -1594,8 +1595,8 @@ export const TodoListCard = memo(function TodoListCard({
 interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
-  /** Follows the labels and keeps its width while they truncate. Memoize it. */
-  trailing?: ReactElement;
+  /** Sits between the labels and keeps its width while the secondary label truncates. Memoize it. */
+  qualifier?: ReactElement;
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1636,7 +1637,7 @@ interface ExpandableBadgeLabelRowProps {
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
-  hasTrailing: boolean;
+  qualifier?: ReactElement;
   isLoading: boolean;
 }
 
@@ -1645,22 +1646,16 @@ function ExpandableBadgeLabelRow({
   labelStyle,
   secondaryLabel,
   secondaryLabelStyle,
-  hasTrailing,
+  qualifier,
   isLoading,
 }: ExpandableBadgeLabelRowProps) {
   const measuring = useLabelMeasurements(isLoading);
-  const rowStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.labelRow,
-      hasTrailing && expandableBadgeStylesheet.labelRowBeforeTrailing,
-    ],
-    [hasTrailing],
-  );
   return (
-    <View style={rowStyle} onLayout={measuring.onRowLayout}>
+    <View style={expandableBadgeStylesheet.labelRow} onLayout={measuring.onRowLayout}>
       <Text style={labelStyle} numberOfLines={1} onLayout={measuring.onLabelLayout}>
         {label}
       </Text>
+      {qualifier ? <View style={expandableBadgeStylesheet.qualifier}>{qualifier}</View> : null}
       <ExpandableBadgeSecondaryLabel
         secondaryLabel={secondaryLabel}
         secondaryLabelStyle={secondaryLabelStyle}
@@ -1672,6 +1667,8 @@ function ExpandableBadgeLabelRow({
           secondaryLabel={secondaryLabel}
           labelStyle={expandableBadgeStylesheet.label}
           secondaryLabelStyle={expandableBadgeStylesheet.secondaryLabel}
+          qualifier={qualifier}
+          qualifierStyle={expandableBadgeStylesheet.qualifier}
           measurements={measuring.measurements}
         />
       ) : null}
@@ -1781,7 +1778,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
-  trailing,
+  qualifier,
   icon,
   isExpanded,
   onToggle,
@@ -1923,10 +1920,9 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
             secondaryLabelStyle={secondaryLabelStyle}
-            hasTrailing={trailing !== undefined}
+            qualifier={qualifier}
             isLoading={isLoading}
           />
-          {trailing}
         </Pressable>
         {onOpenFile && isHovered ? (
           <Pressable
@@ -1958,7 +1954,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
   if (previous.secondaryLabel !== next.secondaryLabel) return false;
-  if (previous.trailing !== next.trailing) return false;
+  if (previous.qualifier !== next.qualifier) return false;
   if (previous.icon !== next.icon) return false;
   if (previous.isExpanded !== next.isExpanded) return false;
   if (previous.style !== next.style) return false;
@@ -2151,7 +2147,7 @@ export const ToolCall = memo(function ToolCall({
       testID="tool-call-badge"
       label={presentation.displayName}
       secondaryLabel={presentation.summary}
-      trailing={presentation.trailing}
+      qualifier={presentation.qualifier}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}

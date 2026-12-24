@@ -14,8 +14,9 @@ import {
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 /**
- * The provider mark and model of the agent a tool call creates, for the end of its row. Undefined
- * for every other call, so only a row that names a model subscribes to the provider catalog.
+ * The provider mark and model of the agent a tool call creates, for its row to show before the
+ * title. Undefined for every other call, so only a row that names a model subscribes to the
+ * provider catalog.
  */
 export function useCreatedAgentModel(input: {
   serverId: string | undefined;
@@ -92,14 +93,10 @@ const ThemedProviderIcon = withUnistyles(ProviderIcon);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const styles = StyleSheet.create((theme) => ({
-  // The row's title gives up its width first. The cap leaves it room beside a very long model name.
   container: {
-    flexShrink: 0,
-    maxWidth: "50%",
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    marginLeft: theme.spacing[2],
   },
   // On web an SVG laid out directly in the row shrinks beside a capped label.
   icon: {

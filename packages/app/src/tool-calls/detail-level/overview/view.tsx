@@ -85,7 +85,7 @@ function resolveBadgeDisplay(input: {
       testID: "tool-call-group",
       label: input.aggregateSummary,
       secondaryLabel: undefined,
-      trailing: undefined,
+      qualifier: undefined,
       icon: Wrench,
       isLoading: input.group.isLoading,
       isError: false,
@@ -96,7 +96,7 @@ function resolveBadgeDisplay(input: {
     testID: "tool-call-badge",
     label: input.lonePresentation.displayName,
     secondaryLabel: input.lonePresentation.summary,
-    trailing: input.lonePresentation.trailing,
+    qualifier: input.lonePresentation.qualifier,
     icon: input.lonePresentation.icon,
     isLoading:
       input.loneDescriptor.status === "running" || input.loneDescriptor.status === "executing",
@@ -298,7 +298,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
         testID={badge.testID}
         label={badge.label}
         secondaryLabel={badge.secondaryLabel}
-        trailing={badge.trailing}
+        qualifier={badge.qualifier}
         icon={badge.icon}
         isLoading={badge.isLoading}
         isError={badge.isError}
