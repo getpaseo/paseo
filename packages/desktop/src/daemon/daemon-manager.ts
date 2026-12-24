@@ -29,6 +29,7 @@ import {
   uninstallCli,
 } from "../integrations/cli-install/index.js";
 import { windowTransport } from "./local-transport.js";
+import { readOwnerDaemonStatus } from "./owner-status.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import {
   ExternalCliCommandError,
@@ -219,16 +220,49 @@ function resolveDesktopAppVersion(): string {
 // Daemon lifecycle
 // ---------------------------------------------------------------------------
 
+async function probeOwnedDaemon(
+  home: string,
+  instance: DaemonInstance,
+  ownerEndpoint: string,
+): Promise<Record<string, unknown>> {
+  const live = await readOwnerDaemonStatus(ownerEndpoint).catch((error: unknown) => {
+    logDesktopDaemonLifecycle("owner status request failed", {
+      pid: instance.pid,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  });
+  // The daemon can exit, restart its worker, or be replaced while it answers.
+  const current = await readDaemonInstance(home);
+  if (!current) return { localDaemon: "stopped" };
+  if (!isSameDaemonInstance(instance, current)) {
+    throw new Error("Daemon was replaced while reading its status.");
+  }
+  if (!current.listen) return { ...current, localDaemon: "not_ready" };
+  return {
+    ...current,
+    localDaemon: "running",
+    serverId: live?.serverId ?? current.serverId,
+    daemonVersion: live?.version,
+  };
+}
+
 export async function resolveDesktopDaemonStatus(): Promise<DesktopDaemonStatus> {
   const home = getPaseoHome();
 
   try {
-    // The app polls this while no local daemon runs. Answer that case in-process,
-    // since launching the CLI once per poll keeps spawning processes while idle.
-    if (!(await readDaemonInstance(home))) {
-      return statusFromDaemonProbe({ localDaemon: "stopped" }, home);
+    const instance = await readDaemonInstance(home);
+    if (!instance) return statusFromDaemonProbe({ localDaemon: "stopped" }, home);
+    if (!instance.listen) {
+      return statusFromDaemonProbe({ ...instance, localDaemon: "not_ready" }, home);
+    }
+    if (instance.ownerEndpoint) {
+      const payload = await probeOwnedDaemon(home, instance, instance.ownerEndpoint);
+      return statusFromDaemonProbe(payload, home);
     }
 
+    // Without owner IPC the daemon is reachable only through its network listener. The CLI owns
+    // password, device key, and COMPAT(ownerIpc) authentication for that listener.
     const payload = (await runExternalCliJsonCommand([
       "daemon",
       "status",
