@@ -94,6 +94,9 @@ export function CenterSlot({ children, testID }: CenterSlotProps) {
   const alreadyPinned = useContext(CenterSlotActiveContext);
   const trailing = useTrailingRegionLayout();
   const isLeadingResizing = useIsLeadingResizeActive();
+  // The pin is window width minus side insets. Where those insets disagree with the room
+  // Android really gave the screen (camera cutout in landscape), `maxWidth` keeps the
+  // right edge visible.
   const pinnedWidth = resolveCenterSlotPinnedWidth({
     alreadyPinned,
     nativePlatform: isNative,
@@ -101,7 +104,10 @@ export function CenterSlot({ children, testID }: CenterSlotProps) {
     containerWidth: trailing.containerWidth,
   });
   const slotStyle = useMemo(
-    () => (pinnedWidth !== null ? [styles.center, { width: pinnedWidth }] : styles.center),
+    () =>
+      pinnedWidth !== null
+        ? [styles.center, { width: pinnedWidth, maxWidth: "100%" as const }]
+        : styles.center,
     [pinnedWidth],
   );
   return (
