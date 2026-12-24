@@ -87,7 +87,7 @@ function createFakeHost(): FakeVoiceHost {
   };
 }
 
-function createVoiceSession(tts: TextToSpeechProvider | null = null) {
+function createVoiceSession(tts: TextToSpeechProvider | null = null, restoreDelayMs = 0) {
   let speakHandler: VoiceSpeakHandler | undefined;
   const detector = new FakeVoiceTurnDetectionSession();
   const sttSession = new FakeVoiceSttSession();
@@ -113,6 +113,7 @@ function createVoiceSession(tts: TextToSpeechProvider | null = null) {
     },
     stt,
     voice: { turnDetection },
+    restoreDelayMs,
   });
   return {
     voiceSession,
@@ -519,6 +520,27 @@ describe("VoiceSession streaming transcription", () => {
     await voiceSession.cleanup();
   });
 
+  test("switching voice off and on again quickly does not reload the agent", async () => {
+    const agentId = "22222222-2222-4222-8222-222222222222";
+    const { voiceSession, host } = createVoiceSession(null, 60_000);
+    let config: Record<string, unknown> = {};
+    let reloads = 0;
+    host.loadAgent = async (id: string) =>
+      ({ id, provider: "quick-switch", config }) as unknown as ManagedAgent;
+    host.reloadAgentSession = async (id, overrides) => {
+      reloads += 1;
+      config = { ...config, ...overrides };
+      return { id } as unknown as ManagedAgent;
+    };
+
+    await voiceSession.handleSetVoiceMode(true, agentId);
+    await voiceSession.handleSetVoiceMode(false, agentId);
+    await voiceSession.handleSetVoiceMode(true, agentId);
+
+    expect(reloads).toBe(1);
+    await voiceSession.cleanup();
+  });
+
   test("rejects set_voice_mode and cleans up voice bridge when speak capability check fails", async () => {
     const events: string[] = [];
     const host = createFakeHost();
@@ -605,6 +627,7 @@ describe("VoiceSession streaming transcription", () => {
     order.length = 0;
 
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
+    await new Promise((resolve) => setTimeout(resolve, 5));
 
     expect(order).toEqual(["unregister-speak", "unregister-ctx", `reload:${VOICE_AGENT_ID}`]);
   });
@@ -657,6 +680,7 @@ describe("VoiceSession streaming transcription", () => {
     ).toMatchObject({ behavior: "deny" });
 
     await voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "req-off");
+    await new Promise((resolve) => setTimeout(resolve, 5));
 
     expect(reloads[1]?.toolPolicy).toEqual(ownPolicy);
   });

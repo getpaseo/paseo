@@ -144,6 +144,8 @@ export interface VoiceSessionHost {
 }
 
 export interface VoiceSessionOptions {
+  /** How long voice must stay off before the agent's configuration is restored. */
+  restoreDelayMs?: number;
   host: VoiceSessionHost;
   logger: pino.Logger;
   sessionId: string;
@@ -177,6 +179,14 @@ export interface VoiceSessionOptions {
  */
 /** Providers whose agents have set voice mode up successfully, so a later start need not wait. */
 const providersWithVoice = new Set<string>();
+/** Agents this daemon has itself launched with voice: only those can skip the reload. */
+const agentsSetUpForVoice = new Set<string>();
+/**
+ * Reloading an agent cancels its running turn and can take minutes. Switching voice off gives the
+ * agent its old configuration back only after voice has stayed off this long.
+ */
+const RESTORE_DELAY_MS = 60_000;
+const pendingRestores = new Map<string, ReturnType<typeof setTimeout>>();
 
 export class VoiceSession {
   private readonly host: VoiceSessionHost;
@@ -229,8 +239,10 @@ export class VoiceSession {
   private voiceModeBaseConfig: VoiceModeBaseConfig | null = null;
   /** Settles once the agent has been reloaded with its voice setup; spoken input waits for it. */
   private voiceAgentReady: Promise<void> | null = null;
+  private readonly restoreDelayMs: number;
 
   constructor(options: VoiceSessionOptions) {
+    this.restoreDelayMs = options.restoreDelayMs ?? RESTORE_DELAY_MS;
     const { host, logger, sessionId, sttLanguage, tts, stt, voice, voiceBridge, dictation } =
       options;
     this.host = host;
@@ -541,6 +553,18 @@ export class VoiceSession {
       toolPolicy: buildVoiceModeToolPolicy(baseConfig.toolPolicy),
     };
 
+    clearTimeout(pendingRestores.get(agentId));
+    pendingRestores.delete(agentId);
+    // The stored configuration alone is not enough: after a daemon restart the session comes up
+    // without the speak tool, so only an agent launched by this daemon skips the reload.
+    if (
+      agentsSetUpForVoice.has(agentId) &&
+      existing.config.systemPrompt === refreshOverrides.systemPrompt &&
+      JSON.stringify(existing.config.toolPolicy) === JSON.stringify(refreshOverrides.toolPolicy)
+    ) {
+      return agentId;
+    }
+
     this.sessionLogger.info(
       { agentId, elapsedMs: Date.now() - startedAt },
       "enableVoiceModeForAgent.reloadAgentSession.start",
@@ -552,6 +576,7 @@ export class VoiceSession {
           { agentId, refreshedAgentId: refreshed.id, elapsedMs: Date.now() - startedAt },
           "enableVoiceModeForAgent.reloadAgentSession.done",
         );
+        agentsSetUpForVoice.add(agentId);
         if (existing.provider) providersWithVoice.add(existing.provider);
         return refreshed.id;
       });
@@ -608,22 +633,16 @@ export class VoiceSession {
       });
   }
 
-  private async disableVoiceModeForActiveAgent(restoreAgentConfig: boolean): Promise<void> {
-    await this.stopVoiceTurnController();
-    // Never restore the agent's configuration underneath a reload that is still running.
-    if (this.voiceAgentReady) await this.voiceAgentReady;
-
-    const agentId = this.voiceModeAgentId;
-    if (!agentId) {
-      this.voiceModeBaseConfig = null;
-      return;
-    }
-
-    this.unregisterVoiceSpeakHandler?.(agentId);
-    this.unregisterVoiceCallerContext?.(agentId);
-
-    if (restoreAgentConfig && this.voiceModeBaseConfig) {
-      const baseConfig = this.voiceModeBaseConfig;
+  private restoreAgentLater(
+    agentId: string,
+    baseConfig: VoiceModeBaseConfig,
+    running: Promise<void> | null,
+  ): void {
+    const restore = async () => {
+      pendingRestores.delete(agentId);
+      agentsSetUpForVoice.delete(agentId);
+      // Never restore the agent's configuration underneath a reload that is still running.
+      await running;
       const restoredConfig = {
         systemPrompt: buildVoiceModeSystemPrompt(baseConfig.systemPrompt, false),
         toolPolicy: baseConfig.toolPolicy,
@@ -644,8 +663,28 @@ export class VoiceSession {
           );
         }
       }
+    };
+    clearTimeout(pendingRestores.get(agentId));
+    const timer = setTimeout(() => void restore(), this.restoreDelayMs);
+    timer.unref?.();
+    pendingRestores.set(agentId, timer);
+  }
+
+  private async disableVoiceModeForActiveAgent(restoreAgentConfig: boolean): Promise<void> {
+    await this.stopVoiceTurnController();
+
+    const agentId = this.voiceModeAgentId;
+    if (!agentId) {
+      this.voiceModeBaseConfig = null;
+      return;
     }
 
+    this.unregisterVoiceSpeakHandler?.(agentId);
+    this.unregisterVoiceCallerContext?.(agentId);
+
+    if (restoreAgentConfig && this.voiceModeBaseConfig) {
+      this.restoreAgentLater(agentId, this.voiceModeBaseConfig, this.voiceAgentReady);
+    }
     this.voiceModeBaseConfig = null;
     this.voiceModeAgentId = null;
   }
