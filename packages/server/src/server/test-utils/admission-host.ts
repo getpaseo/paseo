@@ -1,4 +1,4 @@
-import { cp } from "node:fs/promises";
+import { cp, mkdir } from "node:fs/promises";
 import { request } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import type { DaemonAuthConfig } from "../auth.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
+import { loadPersistedConfig, savePersistedConfig } from "../persisted-config.js";
 import {
   connectClient,
   createDeviceKey,
@@ -40,53 +41,182 @@ export function describePolicy(policy: AccessPolicy): StoredAccess {
   return policy.relayRequiresAuth ? "relay only" : "off";
 }
 
-export function passwordAuth(source: PasswordSource): DaemonAuthConfig | undefined {
+function passwordAuth(source: PasswordSource): DaemonAuthConfig | undefined {
   if (source === "none") return undefined;
   return { password: PASSWORD_HASH, managedByEnv: source === "PASEO_PASSWORD" };
 }
 
 export interface RunningHost extends DaemonAddress {
-  daemon: TestPaseoDaemon;
+  homeRoot: string;
+  paseoHome: string;
   /** A client on the local socket, which is always the Owner, to change the host with. */
   operator(): Promise<DaemonClient>;
   connect(route: Route, credentials?: Credentials): Promise<Connection>;
   /** GET /api/status, returning the HTTP status. */
   httpStatus(route: "socket" | "direct", bearer?: string): Promise<number>;
+  /** Put a password hash in config.json and have the daemon reload it. */
+  reloadConfigPassword(hash: string): Promise<void>;
   stop(): Promise<void>;
 }
 
-export async function startHost(
+/** A host over a copy of a seeded home, with the devices and invitations that home holds. */
+export interface SeededHost extends RunningHost {
+  seed: SeededHome;
+}
+
+/** Devices signed in by invitation on a passwordless host with a stored access setting. */
+export interface SeededHome {
+  homeRoot: string;
+  devices: {
+    owner: DeviceKey;
+    /** A device of a second account, "Teammate", with collaborator permissions. */
+    teammate: DeviceKey;
+    /** Revoked Teammate devices. Signing one in again restores it, so no two tests share one. */
+    revoked: Record<Route, DeviceKey>;
+    revokedForPasswordSignIn: Record<Route, DeviceKey>;
+  };
+  teammate: SignedIn;
+  /** One unused collaborator invitation per route, because redeeming consumes it. */
+  invitations: Record<Route, string>;
+}
+
+export interface SignedIn {
+  accountId: string;
+  credentialId: string;
+}
+
+/** The account and device a connection signed in as. Throws if the daemon did not sign it in. */
+export function signedIn(connection: Connection): SignedIn {
+  const { accountId, credentialId, outcome } = connection;
+  if (!accountId || !credentialId) {
+    throw new Error(`Expected a signed-in device, got: ${outcome}`);
+  }
+  return { accountId, credentialId };
+}
+
+/** Write a password hash into config.json, as an edit of the file by hand would. */
+export function writeConfigPassword(paseoHome: string, hash: string): void {
+  const config = loadPersistedConfig(paseoHome);
+  savePersistedConfig(paseoHome, {
+    ...config,
+    // A reload applies the whole file, so it must keep the relay on as `startHost` has it.
+    daemon: { ...config.daemon, auth: { password: hash }, relay: { enabled: true } },
+  });
+}
+
+type Password = PasswordSource | ((paseoHome: string) => DaemonAuthConfig | undefined);
+
+/** Owns every home and daemon a suite creates. Call `dispose` when the suite is done. */
+export function createAdmissionHosts() {
+  const homes: string[] = [];
+  const seeds = new Map<StoredAccess, Promise<SeededHome>>();
+  const running = new Set<RunningHost>();
+
+  async function createHome(): Promise<string> {
+    const homeRoot = await createTempDir("paseo-admission-", { cleanup: "manual" });
+    homes.push(homeRoot);
+    return homeRoot;
+  }
+
+  async function boot(homeRoot: string, auth: DaemonAuthConfig | undefined): Promise<RunningHost> {
+    const host = await startHost(homeRoot, auth);
+    running.add(host);
+    return host;
+  }
+
+  async function stop(host: RunningHost): Promise<void> {
+    if (running.delete(host)) await host.stop();
+  }
+
+  async function stopAll(): Promise<void> {
+    await Promise.all([...running].map(stop));
+  }
+
+  function seed(stored: StoredAccess): Promise<SeededHome> {
+    let seeded = seeds.get(stored);
+    if (!seeded) {
+      seeded = (async () => {
+        const host = await boot(await createHome(), undefined);
+        const home = await seedDevices(host, stored);
+        await stop(host);
+        return home;
+      })();
+      seeds.set(stored, seeded);
+    }
+    return seeded;
+  }
+
+  return {
+    /** A host over a fresh copy of the home seeded with `stored`. */
+    async start(stored: StoredAccess, password: Password): Promise<SeededHost> {
+      const home = await seed(stored);
+      const homeRoot = await createHome();
+      await cp(path.join(home.homeRoot, ".paseo"), path.join(homeRoot, ".paseo"), {
+        recursive: true,
+      });
+      const auth =
+        typeof password === "function"
+          ? password(path.join(homeRoot, ".paseo"))
+          : passwordAuth(password);
+      const host = await boot(homeRoot, auth);
+      return Object.assign(host, { seed: home });
+    },
+    /** Stop the host, then start it again over what it left on disk. */
+    async restart(host: RunningHost, password: PasswordSource): Promise<RunningHost> {
+      await stop(host);
+      return boot(host.homeRoot, passwordAuth(password));
+    },
+    stopAll,
+    async dispose(): Promise<void> {
+      await stopAll();
+      await Promise.all(homes.splice(0).map((homeRoot) => removeTempDir(homeRoot)));
+    },
+  };
+}
+
+async function startHost(
   homeRoot: string,
   auth: DaemonAuthConfig | undefined,
 ): Promise<RunningHost> {
   const relay = await startLocalRelayBridge();
-  const daemon = await createTestPaseoDaemon({
-    paseoHomeRoot: homeRoot,
-    cleanup: false,
-    auth,
-    relayEnabled: true,
-    relayEndpoint: `127.0.0.1:${relay.port}`,
-    relayUseTls: false,
-  });
-  await relay.waitForServerControl();
-  const socketPath = daemon.ownerEndpoint!;
-  const keyPair = await loadOrCreateDaemonKeyPair(daemon.paseoHome);
+  let daemon: TestPaseoDaemon | undefined;
   const clients: Array<{ close(): unknown }> = [];
-  const address: DaemonAddress = {
-    serverId: daemon.daemon.getServerId(),
-    port: daemon.port,
-    socketPath,
-    relay: { port: relay.port, daemonPublicKeyB64: keyPair.publicKeyB64 },
-  };
-  let operator: Promise<DaemonClient> | undefined;
 
-  return {
-    ...address,
-    daemon,
-    operator() {
+  async function stop(): Promise<void> {
+    await Promise.all(clients.map((client) => client.close()));
+    await daemon?.close();
+    await relay.close();
+  }
+
+  try {
+    const workDir = path.join(homeRoot, "work");
+    await mkdir(workDir, { recursive: true });
+    daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: homeRoot,
+      workDir,
+      // The home outlives the daemon so it can be restarted; `dispose` removes it.
+      cleanup: false,
+      auth,
+      relayEnabled: true,
+      relayEndpoint: `127.0.0.1:${relay.port}`,
+      relayUseTls: false,
+    });
+    await relay.waitForServerControl();
+    const { port, paseoHome } = daemon;
+    const socketPath = daemon.ownerEndpoint!;
+    const keyPair = await loadOrCreateDaemonKeyPair(paseoHome);
+    const address: DaemonAddress = {
+      serverId: daemon.daemon.getServerId(),
+      port,
+      socketPath,
+      relay: { port: relay.port, daemonPublicKeyB64: keyPair.publicKeyB64 },
+    };
+    let operator: Promise<DaemonClient> | undefined;
+
+    const connectOperator = () => {
       operator ??= (async () => {
         const client = new DaemonClient({
-          url: `ws://127.0.0.1:${daemon.port}/ws`,
+          url: `ws://127.0.0.1:${port}/ws`,
           socketPath,
           reconnect: { enabled: false },
         });
@@ -95,135 +225,106 @@ export async function startHost(
         return client;
       })();
       return operator;
-    },
-    async connect(route, credentials = {}) {
-      const connection = await connectClient(address, route, credentials);
-      clients.push(connection);
-      return connection;
-    },
-    httpStatus(route, bearer) {
-      return new Promise((resolve, reject) => {
-        const req = request(
-          {
-            path: "/api/status",
-            headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
-            ...(route === "socket"
-              ? { createConnection: () => connect(socketPath) }
-              : { host: "127.0.0.1", port: daemon.port }),
-          },
-          (res) => {
-            res.resume();
-            res.once("end", () => resolve(res.statusCode ?? 0));
-          },
-        );
-        req.once("error", reject);
-        req.end();
-      });
-    },
-    async stop() {
-      await Promise.all(clients.map((client) => client.close()));
-      await daemon.close();
-      await relay.close();
-    },
-  };
-}
-
-/** A passwordless host's home with a stored access setting and devices signed in by invitation. */
-export interface SeededHome {
-  homeRoot: string;
-  devices: {
-    owner: DeviceKey;
-    /** A device of a second account, "Teammate", with collaborator permissions. */
-    teammate: DeviceKey;
-    /** One revoked Teammate device per route, because signing one in again restores it. */
-    revoked: Record<Route, DeviceKey>;
-  };
-  /** One unused collaborator invitation per route, because redeeming consumes it. */
-  invitations: Record<Route, string>;
-}
-
-export async function seedHome(stored: StoredAccess): Promise<SeededHome> {
-  const homeRoot = await createTempDir("paseo-admission-seed-", { cleanup: "manual" });
-  const host = await startHost(homeRoot, undefined);
-  try {
-    const operator = await host.operator();
-
-    const signInByInvitation = async (target: { accountId?: string; label: string }) => {
-      const invitation = await operator.createAccessInvitation({
-        targetKind: target.accountId ? "existing_account" : "new_account",
-        targetAccountId: target.accountId,
-        targetLabel: target.label,
-        targetPermissions: target.accountId
-          ? undefined
-          : [...ACCESS_PERMISSION_PRESETS.collaborator],
-      });
-      const key = createDeviceKey();
-      const connection = await host.connect("direct", { key, invite: invitation.token });
-      return { key, connection };
-    };
-    const invite = async () => {
-      const invitation = await operator.createAccessInvitation({
-        targetKind: "new_account",
-        targetLabel: "Invitee",
-        targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
-      });
-      return invitation.token;
     };
 
-    const owner = await signInByInvitation({ accountId: "owner", label: "Owner" });
-    const teammate = await signInByInvitation({ label: "Teammate" });
-    const revokedDevice = async () => {
-      const device = await signInByInvitation({
-        accountId: teammate.connection.accountId!,
-        label: "Teammate",
-      });
-      await operator.revokeAccessCredential(device.connection.credentialId!);
+    return {
+      ...address,
+      homeRoot,
+      paseoHome,
+      operator: connectOperator,
+      async connect(route, credentials = {}) {
+        const connection = await connectClient(address, route, credentials);
+        clients.push(connection);
+        return connection;
+      },
+      httpStatus(route, bearer) {
+        return new Promise((resolve, reject) => {
+          const req = request(
+            {
+              path: "/api/status",
+              headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+              ...(route === "socket"
+                ? { createConnection: () => connect(socketPath) }
+                : { host: "127.0.0.1", port }),
+            },
+            (res) => {
+              res.resume();
+              res.once("end", () => resolve(res.statusCode ?? 0));
+            },
+          );
+          req.once("error", reject);
+          req.end();
+        });
+      },
+      async reloadConfigPassword(hash) {
+        writeConfigPassword(paseoHome, hash);
+        await (await connectOperator()).reloadDaemonConfig();
+      },
+      stop,
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<SeededHome> {
+  const operator = await host.operator();
+  const permissions = [...ACCESS_PERMISSION_PRESETS.collaborator];
+
+  async function signInByInvitation(
+    target: { existingAccount: string } | { newAccount: string },
+  ): Promise<SignedIn & { key: DeviceKey }> {
+    const invitation = await operator.createAccessInvitation(
+      "existingAccount" in target
+        ? { targetKind: "existing_account", targetAccountId: target.existingAccount }
+        : {
+            targetKind: "new_account",
+            targetLabel: target.newAccount,
+            targetPermissions: permissions,
+          },
+    );
+    const key = createDeviceKey();
+    const connection = await host.connect("direct", { key, invite: invitation.token });
+    return { key, ...signedIn(connection) };
+  }
+
+  const owner = await signInByInvitation({ existingAccount: "owner" });
+  const teammate = await signInByInvitation({ newAccount: "Teammate" });
+
+  async function revokedDevices(): Promise<Record<Route, DeviceKey>> {
+    const revoked = async () => {
+      const device = await signInByInvitation({ existingAccount: teammate.accountId });
+      await operator.revokeAccessCredential(device.credentialId);
       return device.key;
     };
-    const revoked = {
-      socket: await revokedDevice(),
-      direct: await revokedDevice(),
-      relay: await revokedDevice(),
-    };
-    const invitations = { socket: await invite(), direct: await invite(), relay: await invite() };
-
-    if (stored !== "off") {
-      await operator.setAccessPolicy(STORED_ACCESS_PATCH[stored]);
-    }
-    return {
-      homeRoot,
-      devices: { owner: owner.key, teammate: teammate.key, revoked },
-      invitations,
-    };
-  } finally {
-    await host.stop();
+    return { socket: await revoked(), direct: await revoked(), relay: await revoked() };
   }
-}
 
-/** Copy a seeded home, so that what one test's daemon writes is not seen by the next. */
-export async function copyHome(seed: SeededHome): Promise<string> {
-  const homeRoot = await createTempDir("paseo-admission-home-", { cleanup: "manual" });
-  await cp(path.join(seed.homeRoot, ".paseo"), path.join(homeRoot, ".paseo"), {
-    recursive: true,
-  });
-  return homeRoot;
-}
-
-export async function removeHome(homeRoot: string): Promise<void> {
-  await removeTempDir(homeRoot);
-}
-
-/**
- * What the host has stored, read back by restarting it without its password: a configured password
- * overrides the reported setting, so the stored one only shows once the password is gone.
- */
-export async function readStoredAccess(homeRoot: string): Promise<StoredAccess> {
-  const host = await startHost(homeRoot, undefined);
-  try {
-    const operator = await host.operator();
-    const { policy } = await operator.getAccessStatus();
-    return describePolicy(policy);
-  } finally {
-    await host.stop();
+  async function unusedInvitation(): Promise<string> {
+    const created = await operator.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Invitee",
+      targetPermissions: permissions,
+    });
+    return created.token;
   }
+
+  const revoked = await revokedDevices();
+  const revokedForPasswordSignIn = await revokedDevices();
+  const invitations = {
+    socket: await unusedInvitation(),
+    direct: await unusedInvitation(),
+    relay: await unusedInvitation(),
+  };
+
+  if (stored !== "off") {
+    await operator.setAccessPolicy(STORED_ACCESS_PATCH[stored]);
+  }
+  return {
+    homeRoot: host.homeRoot,
+    devices: { owner: owner.key, teammate: teammate.key, revoked, revokedForPasswordSignIn },
+    teammate: { accountId: teammate.accountId, credentialId: teammate.credentialId },
+    invitations,
+  };
 }

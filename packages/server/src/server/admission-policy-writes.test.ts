@@ -1,19 +1,11 @@
-import path from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { loadPersistedConfig, savePersistedConfig } from "./persisted-config.js";
+import { afterAll, afterEach, describe, expect, test } from "vitest";
 import {
-  copyHome,
+  createAdmissionHosts,
   describePolicy,
   PASSWORD,
   PASSWORD_HASH,
-  passwordAuth,
-  readStoredAccess,
-  removeHome,
-  seedHome,
-  startHost,
   type PasswordSource,
   type RunningHost,
-  type SeededHome,
   type StoredAccess,
 } from "./test-utils/admission-host.js";
 
@@ -24,39 +16,27 @@ import {
  * restarting the host without its password.
  */
 
-const STORED: readonly StoredAccess[] = ["off", "relay only", "everywhere"];
-const seeds = new Map<StoredAccess, SeededHome>();
+const hosts = createAdmissionHosts();
 
-beforeAll(async () => {
-  for (const stored of STORED) {
-    seeds.set(stored, await seedHome(stored));
-  }
-});
+afterEach(() => hosts.stopAll());
+afterAll(() => hosts.dispose());
 
-afterAll(async () => {
-  for (const seed of seeds.values()) {
-    await removeHome(seed.homeRoot);
-  }
-});
+/** The stored setting, read by restarting the host without a password. */
+async function storedAccess(host: RunningHost): Promise<StoredAccess> {
+  const restarted = await hosts.restart(host, "none");
+  const { policy } = await (await restarted.operator()).getAccessStatus();
+  return describePolicy(policy);
+}
 
 /** Run a host over a copy of the seeded home, then report what it left stored. */
 async function storedAfter(
   stored: StoredAccess,
   password: PasswordSource,
-  during?: (host: RunningHost, paseoHome: string) => Promise<void>,
+  during?: (host: RunningHost) => Promise<void>,
 ): Promise<StoredAccess> {
-  const homeRoot = await copyHome(seeds.get(stored)!);
-  try {
-    const host = await startHost(homeRoot, passwordAuth(password));
-    try {
-      await during?.(host, path.join(homeRoot, ".paseo"));
-    } finally {
-      await host.stop();
-    }
-    return await readStoredAccess(homeRoot);
-  } finally {
-    await removeHome(homeRoot);
-  }
+  const host = await hosts.start(stored, password);
+  await during?.(host);
+  return storedAccess(host);
 }
 
 async function storedAfterForEach(
@@ -98,35 +78,20 @@ describe("stored access after a password touches the host", () => {
   });
 
   test("a config reload that brings a password turns access on everywhere [T2]", async () => {
-    const stored = await storedAfter("off", "none", async (host, paseoHome) => {
-      const config = loadPersistedConfig(paseoHome);
-      savePersistedConfig(paseoHome, {
-        ...config,
-        daemon: { ...config.daemon, auth: { password: PASSWORD_HASH } },
-      });
-      await (await host.operator()).reloadDaemonConfig();
-    });
+    const stored = await storedAfter("off", "none", (host) =>
+      host.reloadConfigPassword(PASSWORD_HASH),
+    );
 
     expect(stored).toBe("everywhere");
   });
 
   test("the write latches the relay requirement, which outlives the password [T2] [T5b]", async () => {
-    const homeRoot = await copyHome(seeds.get("off")!);
-    try {
-      const booted = await startHost(homeRoot, passwordAuth("config.json"));
-      await booted.stop();
+    const booted = await hosts.start("off", "config.json");
+    const host = await hosts.restart(booted, "none");
+    const operator = await host.operator();
 
-      const host = await startHost(homeRoot, undefined);
-      try {
-        const operator = await host.operator();
-        const { policy } = await operator.setAccessPolicy({ mode: "open" });
+    const { policy } = await operator.setAccessPolicy({ mode: "open" });
 
-        expect(describePolicy(policy)).toBe("relay only");
-      } finally {
-        await host.stop();
-      }
-    } finally {
-      await removeHome(homeRoot);
-    }
+    expect(describePolicy(policy)).toBe("relay only");
   });
 });

@@ -1,5 +1,3 @@
-import path from "node:path";
-import { writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { loadConfig } from "./config.js";
 import {
@@ -9,16 +7,13 @@ import {
   type Route,
 } from "./test-utils/admission-client.js";
 import {
-  copyHome,
+  createAdmissionHosts,
   PASSWORD,
   PASSWORD_HASH,
-  passwordAuth,
-  removeHome,
-  seedHome,
-  startHost,
+  writeConfigPassword,
   type PasswordSource,
-  type RunningHost,
   type SeededHome,
+  type SeededHost,
   type StoredAccess,
 } from "./test-utils/admission-host.js";
 
@@ -27,6 +22,9 @@ import {
  *
  * These tables pin current behavior, including behavior the access-decouple tasks call wrong. A row
  * marked `T2` to `T5b` is one that task changes on purpose; change the expectation in that task's PR.
+ *
+ * `T5` makes the daemon ignore device keys while access control is off: the connection is then judged
+ * as if it carried none.
  */
 
 const OWNER = "owner";
@@ -69,10 +67,9 @@ const CLIENTS = {
   "Key only: unknown device": () => ({ key: createDeviceKey() }),
   "Key only: revoked device": (seed, route) => ({ key: seed.devices.revoked[route] }),
   "Right password, Teammate key": (seed) => ({ password: PASSWORD, key: seed.devices.teammate }),
-  // Runs after the row above it, because on a password host it restores the revoked device.
   "Right password, revoked key": (seed, route) => ({
     password: PASSWORD,
-    key: seed.devices.revoked[route],
+    key: seed.devices.revokedForPasswordSignIn[route],
   }),
   "Invitation: new device": (seed, route) => ({
     key: createDeviceKey(),
@@ -98,17 +95,18 @@ const PASSWORD_HOST: Profile = {
     INCORRECT_PASSWORD_ON_UPGRADE,
     INCORRECT_PASSWORD_ON_HELLO,
   ],
-  // T5: with stored access off (after T2), invited devices are refused.
+  // T5: with stored access off (after T2), this key is ignored and the password is asked for.
   "Key only: Owner device": OWNER_DEVICE,
   // T5: same.
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": PASSWORD_REQUIRED,
+  // T5: with stored access off (after T2), the key is ignored, so this asks for the password.
   "Key only: revoked device": DEVICE_REVOKED_ON_PASSWORD_HOST,
-  // T5: with stored access off (after T2), the Teammate key stops counting.
+  // T5: with stored access off (after T2), the key is ignored and the password alone makes an Owner.
   "Right password, Teammate key": TEAMMATE_DEVICE,
   // T3: the password restores a revoked Teammate device, as the Owner.
   "Right password, revoked key": OWNER_DEVICE,
-  // T5: with stored access off (after T2), invitations stop being redeemable.
+  // T5: with stored access off (after T2), an invitation is no longer redeemed.
   "Invitation: new device": INVITEE_DEVICE,
 };
 
@@ -119,17 +117,19 @@ const OPEN_HOST: Profile = {
   // No credential: a Nightly since #14501 reads this as an open host and reconnects without the
   // password, which is the "unknown device" row.
   "Nightly first sign-in: right password, new key": OWNER,
-  // T5: with access off, invited devices are refused. Applies to the four key rows marked here.
+  // T5: the host is open with access off, so every key below is ignored and connects as the Owner.
   "Nightly before #14501: saved password, its key": OWNER_DEVICE,
   "Nightly before #14501: stale password, its key": OWNER_DEVICE,
   "Key only: Owner device": OWNER_DEVICE,
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": OWNER,
+  // T5: a revoked key is ignored too, instead of refused.
   "Key only: revoked device": DEVICE_REVOKED,
-  // T5: the Teammate key is refused.
+  // T5: the Teammate key is ignored.
   "Right password, Teammate key": TEAMMATE_DEVICE,
+  // T5: ignored, not refused.
   "Right password, revoked key": DEVICE_REVOKED,
-  // T5: invitations stop being redeemable with access off.
+  // T5: an invitation is no longer redeemed with access off.
   "Invitation: new device": INVITEE_DEVICE,
 };
 
@@ -183,33 +183,23 @@ const STORED: readonly StoredAccess[] = ["off", "relay only", "everywhere"];
 const SOURCES: readonly PasswordSource[] = ["none", "config.json", "PASEO_PASSWORD"];
 const HOSTS = SOURCES.flatMap((password) => STORED.map((stored) => ({ password, stored })));
 
-const seeds = new Map<StoredAccess, SeededHome>();
+const hosts = createAdmissionHosts();
 
-beforeAll(async () => {
-  for (const stored of STORED) {
-    seeds.set(stored, await seedHome(stored));
-  }
-});
+afterAll(() => hosts.dispose());
 
-afterAll(async () => {
-  for (const seed of seeds.values()) {
-    await removeHome(seed.homeRoot);
-  }
-});
-
-async function admit(host: RunningHost, route: Route, credentials: Credentials): Promise<string> {
+async function admit(host: SeededHost, route: Route, credentials: Credentials): Promise<string> {
   const connection = await host.connect(route, credentials);
   connection.close();
   return connection.outcome;
 }
 
-async function observeAdmissions(host: RunningHost, seed: SeededHome) {
+async function observeAdmissions(host: SeededHost) {
   const network: Record<string, NetworkOutcome> = {};
   const socket: Record<string, string> = {};
   for (const [name, client] of Object.entries(CLIENTS)) {
     const outcomes = {} as Record<Route, string>;
     for (const route of ROUTES) {
-      outcomes[route] = await admit(host, route, client(seed, route));
+      outcomes[route] = await admit(host, route, client(host.seed, route));
     }
     socket[name] = outcomes.socket;
     network[name] =
@@ -223,21 +213,16 @@ describe.each(HOSTS)("password from $password, stored access $stored", ({ passwo
     password === "none"
       ? PASSWORDLESS[stored]
       : { websocket: PASSWORD_HOST, http: PASSWORD_HOST_HTTP };
-  let homeRoot: string;
-  let host: RunningHost;
+  let host: SeededHost;
 
   beforeAll(async () => {
-    homeRoot = await copyHome(seeds.get(stored)!);
-    host = await startHost(homeRoot, passwordAuth(password));
+    host = await hosts.start(stored, password);
   });
 
-  afterAll(async () => {
-    await host.stop();
-    await removeHome(homeRoot);
-  });
+  afterAll(() => hosts.stopAll());
 
   test("admits each client generation", async () => {
-    const observed = await observeAdmissions(host, seeds.get(stored)!);
+    const observed = await observeAdmissions(host);
 
     expect(observed.network).toEqual(expected.websocket);
     // The local socket is the Owner whatever the client sends: desktop built-in daemon, local CLI.
@@ -258,28 +243,22 @@ describe.each(HOSTS)("password from $password, stored access $stored", ({ passwo
 
 describe("PASEO_PASSWORD beside a config.json password (Docker)", () => {
   test("only the environment password signs in, and it is reported as env-managed", async () => {
-    const homeRoot = await copyHome(seeds.get("off")!);
-    const paseoHome = path.join(homeRoot, ".paseo");
-    await writeFile(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({ daemon: { auth: { password: PASSWORD_HASH } } }),
-    );
-    const env = { PASEO_PASSWORD: "environment-password" };
-    const { auth } = loadConfig(paseoHome, { env });
-    const host = await startHost(homeRoot, auth);
-    try {
-      expect({
-        managedByEnv: auth?.managedByEnv,
-        environment: await admit(host, "direct", { password: "environment-password" }),
-        file: await admit(host, "direct", { password: PASSWORD }),
-      }).toEqual({
-        managedByEnv: true,
-        environment: OWNER,
-        file: INCORRECT_PASSWORD_ON_UPGRADE,
-      });
-    } finally {
-      await host.stop();
-      await removeHome(homeRoot);
-    }
+    let managedByEnv: boolean | undefined;
+    const host = await hosts.start("off", (paseoHome) => {
+      writeConfigPassword(paseoHome, PASSWORD_HASH);
+      const { auth } = loadConfig(paseoHome, { env: { PASEO_PASSWORD: "environment-password" } });
+      managedByEnv = auth?.managedByEnv;
+      return auth;
+    });
+
+    expect({
+      managedByEnv,
+      environment: await admit(host, "direct", { password: "environment-password" }),
+      file: await admit(host, "direct", { password: PASSWORD }),
+    }).toEqual({
+      managedByEnv: true,
+      environment: OWNER,
+      file: INCORRECT_PASSWORD_ON_UPGRADE,
+    });
   });
 });

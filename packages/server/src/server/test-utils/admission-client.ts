@@ -51,7 +51,7 @@ export interface Connection {
   outcome: string;
   accountId: string | null;
   credentialId: string | null;
-  /** Sends a session RPC from this remote client and returns the response message. */
+  /** Sends a session RPC and returns the response. Rejects if the daemon disconnects first. */
   request(message: Record<string, unknown>): Promise<SessionMessage>;
   /** `open` while the daemon still serves this session, otherwise how it was closed. */
   status(): Promise<string>;
@@ -61,6 +61,11 @@ export interface Connection {
 export interface SessionMessage {
   type: string;
   payload?: Record<string, unknown>;
+}
+
+interface PendingRequest {
+  resolve(message: SessionMessage): void;
+  reject(error: Error): void;
 }
 
 interface Wire {
@@ -93,7 +98,8 @@ export async function connectClient(
   let onPong: (() => void) | null = null;
   let settle: (() => void) | null = null;
   let wire: Wire;
-  const pending = new Map<string, (message: SessionMessage) => void>();
+  const pending = new Map<string, PendingRequest>();
+  let requestCounter = 0;
 
   const listener: WireListener = {
     frame(frame) {
@@ -114,7 +120,9 @@ export async function connectClient(
         });
       } else if (frame.type === "session") {
         const message = frame.message as SessionMessage;
-        pending.get(String(message.payload?.requestId))?.(message);
+        const requestId = String(message.payload?.requestId);
+        pending.get(requestId)?.resolve(message);
+        pending.delete(requestId);
         if (message.type === "status" && message.payload?.status === "server_info") {
           serverInfo = message.payload;
           settle?.();
@@ -122,7 +130,11 @@ export async function connectClient(
       }
     },
     closed(description) {
-      closedAs = `closed ${description}`;
+      closedAs ??= `closed ${description}`;
+      for (const request of pending.values()) {
+        request.reject(new Error(`The daemon disconnected before answering: ${closedAs}`));
+      }
+      pending.clear();
       onPong?.();
       settle?.();
     },
@@ -164,9 +176,11 @@ export async function connectClient(
     accountId,
     credentialId,
     request(message) {
-      const requestId = `${connectionCounter}_${pending.size}`;
-      const response = new Promise<SessionMessage>((resolve) => {
-        pending.set(requestId, resolve);
+      if (closedAs) return Promise.reject(new Error(`Already ${closedAs}`));
+      requestCounter += 1;
+      const requestId = `admission_${requestCounter}`;
+      const response = new Promise<SessionMessage>((resolve, reject) => {
+        pending.set(requestId, { resolve, reject });
       });
       wire.send({ type: "session", message: { ...message, requestId } });
       return response;
@@ -216,10 +230,7 @@ async function openSocketWire(
   );
   ws.on("message", (data) => listener.frame(JSON.parse(data.toString())));
   ws.on("close", (code, reason) => listener.closed(`${code} ${reason.toString()}`));
-  await new Promise<void>((resolve, reject) => {
-    ws.once("open", resolve);
-    ws.once("error", reject);
-  });
+  await opened(ws);
   return {
     send: (frame) => ws.send(JSON.stringify(frame)),
     close: () => ws.close(),
@@ -235,10 +246,7 @@ async function openRelayWire(daemon: DaemonAddress, listener: WireListener): Pro
       role: "client",
     }),
   );
-  await new Promise<void>((resolve, reject) => {
-    ws.once("open", resolve);
-    ws.once("error", reject);
-  });
+  await opened(ws);
   const transport: Transport = {
     send: (data) => ws.send(data),
     close: (code, reason) => ws.close(code, reason),
@@ -252,18 +260,28 @@ async function openRelayWire(daemon: DaemonAddress, listener: WireListener): Pro
       isBinary,
     });
   });
-  // The channel decrypts asynchronously; let frames received before the close be delivered first.
-  ws.on("close", (code, reason) =>
-    setImmediate(() => listener.closed(`${code} ${reason.toString()}`)),
-  );
+  ws.on("close", (code, reason) => transport.onclose?.(code, reason.toString()));
+  ws.on("error", (error) => transport.onerror?.(error));
   const channel = await openClientSecureChannel(transport, {
     daemonPublicKeyB64: daemon.relay.daemonPublicKeyB64,
     events: {
       onmessage: (data) => listener.frame(JSON.parse(data as string)),
+      onclose: (code, reason) => listener.closed(`${code} ${reason}`),
     },
   });
   return {
-    send: (frame) => void channel.send(JSON.stringify(frame)),
+    send: (frame) =>
+      void channel
+        .send(JSON.stringify(frame))
+        .catch((error: Error) => listener.closed(`before a send: ${error.message}`)),
     close: () => ws.close(),
   };
+}
+
+/** Resolves once open. The listener stays, so a later socket error surfaces as its close. */
+function opened(ws: WebSocket): Promise<void> {
+  return new Promise((resolve, reject) => {
+    ws.once("open", resolve);
+    ws.on("error", reject);
+  });
 }
