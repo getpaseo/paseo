@@ -2373,11 +2373,9 @@ export class DaemonClientCore {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
-          const bytes = asUint8Array(data);
+          const frame = typeof data === "string" ? data : asUint8Array(data);
           try {
-            if (typeof data === "string" || bytes) {
-              return this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
-            }
+            if (frame !== null) return this.frameTransport!.receive(frame);
             this.handleTransportMessage(data);
           } catch (error) {
             if (!(error instanceof FrameTransportProtocolError)) throw error;
@@ -9660,8 +9658,11 @@ export class DaemonClientCore {
       describeInboundTransportFrame(rawData),
     );
     try {
-      // Record arrival before conversion: encoding a large text frame is JS work too.
-      const rawBytes = asUint8Array(rawData);
+      // UTF-8 encoding a multi-megabyte message costs seconds on a JS fallback encoder. A JSON
+      // message starts with "{", which no binary opcode uses, so it needs no bytes. Other text can
+      // still be a binary frame: legacy relay peers deliver UTF-8-valid frames as strings.
+      const isJsonText = typeof rawData === "string" && rawData.startsWith("{");
+      const rawBytes = isJsonText ? null : asUint8Array(rawData);
       if (rawBytes && this.tryHandleBinaryFrame(rawBytes)) {
         return;
       }
