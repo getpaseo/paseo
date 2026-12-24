@@ -113,6 +113,5 @@ export function createRecorder(native: NativeRecorder, build: DiagnosticBuild, n
       summary.maxMs = Math.max(summary.maxMs, sample.actualDuration);
       renders.set(key, summary);
     },
-    flushRenders,
   };
 }

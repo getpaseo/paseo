@@ -9,16 +9,19 @@ import { createRecorder } from "./recorder";
 function fixture({ reactProfiling = true, nativeCallMs = [] as number[] } = {}) {
   const events: { name: string; fields: Record<string, string> }[] = [];
   const sessions: Record<string, string>[] = [];
+  let heartbeats = 0;
   let now = 0;
   const delays = [...nativeCallMs];
   const recorder = createRecorder(
     {
       startRecorder: (metadata) => {
         sessions.push(metadata);
-        return 1000;
+        return 250;
       },
       record: (name, fields) => events.push({ name, fields }),
-      heartbeat: () => {},
+      heartbeat: () => {
+        heartbeats++;
+      },
       // The native clock runs 100 ms ahead of the JS clock and each read can stall the caller.
       elapsedMs: () => {
         now += delays.shift() ?? 0;
@@ -32,6 +35,7 @@ function fixture({ reactProfiling = true, nativeCallMs = [] as number[] } = {}) 
     recorder,
     events,
     sessions,
+    heartbeats: () => heartbeats,
     advance: (ms: number) => {
       now += ms;
     },
@@ -60,6 +64,20 @@ test.each([true, false])("the session records whether React profiling is %s", (r
       reactProfiling: String(reactProfiling),
     },
   ]);
+});
+
+test("a started recorder beats at the native interval and summarizes renders every second", () => {
+  vi.useFakeTimers();
+  const { recorder, events, heartbeats } = fixture();
+  recorder.start();
+  recorder.start();
+  recorder.render({ id: "Stream", phase: "mount", actualDuration: 1, startTime: 0, commitTime: 1 });
+  vi.advanceTimersByTime(999);
+  expect(heartbeats()).toBe(3);
+  expect(events).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(heartbeats()).toBe(4);
+  expect(events.map((event) => event.name)).toEqual(["react.render.summary"]);
 });
 
 test("interleaved hosts keep independent parent spans and durations", () => {
@@ -93,7 +111,9 @@ test("interleaved hosts keep independent parent spans and durations", () => {
 });
 
 test("slow renders preserve commit identity while fast renders are summarized", () => {
+  vi.useFakeTimers();
   const { recorder, events } = fixture();
+  recorder.start();
   for (const actualDuration of [1, 2, 30])
     recorder.render({
       id: "Stream",
@@ -102,8 +122,7 @@ test("slow renders preserve commit identity while fast renders are summarized", 
       startTime: 4,
       commitTime: 40,
     });
-  recorder.flushRenders();
-  recorder.flushRenders();
+  vi.advanceTimersByTime(2000);
   expect(events).toEqual([
     {
       name: "react.render.slow",
@@ -124,7 +143,9 @@ test("slow renders preserve commit identity while fast renders are summarized", 
 });
 
 test("dynamic regions are bounded and summaries reset each interval", () => {
+  vi.useFakeTimers();
   const { recorder, events } = fixture();
+  recorder.start();
   for (let i = 0; i < 10000; i++)
     recorder.render({
       id: String(i),
@@ -133,7 +154,7 @@ test("dynamic regions are bounded and summaries reset each interval", () => {
       startTime: 0,
       commitTime: 1,
     });
-  recorder.flushRenders();
+  vi.advanceTimersByTime(1000);
   expect(events.length).toBe(129);
   expect(events.at(-1)?.fields).toEqual({
     region: "other",
@@ -143,7 +164,7 @@ test("dynamic regions are bounded and summaries reset each interval", () => {
     jsMonoMs: "0",
   });
   recorder.render({ id: "new", phase: "mount", actualDuration: 1, startTime: 0, commitTime: 1 });
-  recorder.flushRenders();
+  vi.advanceTimersByTime(1000);
   expect(events.at(-1)?.fields.region).toBe("new");
 });
 

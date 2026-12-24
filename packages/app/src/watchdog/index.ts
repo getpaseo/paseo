@@ -14,7 +14,8 @@ export const watchdog = native
         version: resolveAppVersion() ?? "unknown",
         revision: String(Constants.expoConfig?.extra?.diagnosticRevision ?? "unknown"),
         builtAt: String(Constants.expoConfig?.extra?.diagnosticBuildTime ?? "unknown"),
-        reactProfiling: Constants.expoConfig?.extra?.reactProfiling === true,
+        // The native recorder exists on Android only, so this is the renderer it runs beside.
+        reactProfiling: Constants.expoConfig?.extra?.androidReactProfiling === true,
       },
       () => performance.now(),
     )

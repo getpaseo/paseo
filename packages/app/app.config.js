@@ -14,7 +14,7 @@ const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
 const withAndroidDisplayMetrics = require("./modules/paseo-display-metrics/app.plugin");
 const withAndroidSavedState = require("./modules/paseo-saved-state/app.plugin");
 const { getAppConfigVersion } = require("./native-release-version");
-const { allowsReactProfiling } = require("./react-profiling");
+const { shipsAndroidReactProfiling } = require("./react-profiling");
 
 function readTrimmedEnv(key) {
   const value = process.env[key];
@@ -256,7 +256,7 @@ module.exports = ({ config } = {}) => {
       fdroidBuild: isFdroidBuild,
       profileBuild: isProfileBuild,
       watchdogBuild: isWatchdogBuild,
-      reactProfiling: allowsReactProfiling(process.env),
+      androidReactProfiling: shipsAndroidReactProfiling(process.env),
       ...(appConfigVersion.nightlyVersion
         ? { nightlyVersion: appConfigVersion.nightlyVersion }
         : {}),
