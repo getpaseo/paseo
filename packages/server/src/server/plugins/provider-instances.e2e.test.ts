@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -268,9 +269,10 @@ test("a plugin provider's instance fails closed without its secret, then launche
   });
   expect(launched?.env).not.toHaveProperty("FIXTURE_AMBIENT");
 
-  // The secret lives in its own private file, never in config.json.
-  const secretsPath = path.join(daemon.paseoHome, "provider-secrets.json");
-  if (isPosix) expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
+  // The secret lives in the private SQLite database, never in config.json or provider-secrets.json.
+  const dbPath = path.join(daemon.paseoHome, "paseo.db");
+  if (isPosix) expect((await stat(dbPath)).mode & 0o777).toBe(0o600);
+  expect(existsSync(path.join(daemon.paseoHome, "provider-secrets.json"))).toBe(false);
   expect(await readFile(path.join(daemon.paseoHome, "config.json"), "utf8")).not.toContain(
     "sk-test-secret",
   );

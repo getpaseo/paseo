@@ -2250,8 +2250,7 @@ export const en = {
       sharedTitle: "Shared access",
       enableLabel: "Enable access control",
       enableHint: "Only invited accounts can connect",
-      enableHintPassword: "Invited accounts and anyone with the password can connect",
-      enableEnvHint: "Controlled by PASEO_PASSWORD",
+      enableLockedHint: "Always on while this host has a password",
       relayUpgradeLabel: "Old relay links still connect without an invite.",
       relayUpgradeAction: "Require invites over relay",
       relayLatchWarning:
@@ -2275,9 +2274,6 @@ export const en = {
       disableMessage: "Anyone on your network will be able to connect without an invite.",
       disableRelayNote: "Relay connections still need an invite.",
       disableConfirm: "Disable",
-      disableRemovePasswordMessage:
-        "Anyone on your network will be able to connect without an invite, and the host password will be removed.",
-      disabling: "Disabling...",
       otherConnectionsTitle: "Other connections",
       revokeDeviceTitle: "Revoke {{name}}?",
       revokeDeviceMessage: "This device disconnects and loses its access.",

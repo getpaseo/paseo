@@ -96,7 +96,7 @@ paseo daemon restart --kill-terminals
 paseo daemon reload
 ```
 
-daemon 支持对运行时安全配置项（例如 `daemon.auth.password`、`daemon.tools` 和 `agents.metadataGeneration`）在线生效。大多数在线变更会保持现有连接不断开；设置或更换 `daemon.auth.password` 后重载会断开其他活动远程会话，而移除密码则不会断开已有会话。完整列表见配置参考中的[可重载与需重启配置项](/docs/reference/configuration#reloadable-settings)。
+daemon 支持对运行时安全配置项（例如 `daemon.auth.password`、`daemon.tools` 和 `agents.metadataGeneration`）在线生效。大多数在线变更会保持现有连接不断开；设置、更换或移除 `daemon.auth.password` 后重载会断开其他活动远程会话，持有自己设备密钥的设备除外。完整列表见配置参考中的[可重载与需重启配置项](/docs/reference/configuration#reloadable-settings)。
 
 如果某个已修改的配置项需要重启（例如 `daemon.listen`），或受 `paseo daemon run` 的启动环境变量覆盖控制，该命令会列出受影响的路径并打印重启命令。
 

@@ -97,12 +97,11 @@ import {
   type PromptEditorAppearance,
   type PromptEditorHandle,
   type PromptKeyEvent,
+  type PromptLanguage,
   type PromptPaste,
   type PromptReplaceOptions,
   type PromptSelection,
-  type PromptTokenizer,
 } from "@/rich-text";
-import { renderPromptToken } from "@/composer/token-pill";
 import { composerLineHeight } from "@/composer/line-height";
 import {
   resolveSendTooltipLabel,
@@ -230,8 +229,8 @@ export interface MessageInputProps {
   textReplacement: TextReplacement;
   /** Replaces the submit icon with this label, still inside the composer's own toolbar row. */
   submitLabel?: string;
-  /** Reads the files, commands and skills shown as pills. Omit to show the prompt as plain text. */
-  tokenize?: PromptTokenizer;
+  /** What shows as file, command and skill pills. Omit to show the prompt as plain text. */
+  prompt?: PromptLanguage;
 }
 
 export interface MessageInputRef {
@@ -727,7 +726,7 @@ interface ComposerTextSurfaceProps {
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
-  tokenize: PromptTokenizer | undefined;
+  prompt: PromptLanguage | undefined;
 }
 
 /**
@@ -791,8 +790,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onFocus={props.onFocus}
         onBlur={props.onBlur}
         onRenderedLinesChange={props.compact ? props.onRenderedLinesChange : undefined}
-        tokenize={props.tokenize}
-        renderToken={props.tokenize ? renderPromptToken : undefined}
+        prompt={props.prompt}
       />
       {shouldShowFocusHint ? (
         <Text
@@ -1185,7 +1183,7 @@ interface ResolvedMessageInputProps {
   readOnly: boolean;
   textReplacement: TextReplacement;
   submitLabel: string | undefined;
-  tokenize: PromptTokenizer | undefined;
+  prompt: PromptLanguage | undefined;
 }
 
 function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInputProps {
@@ -1235,7 +1233,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     readOnly: props.readOnly ?? false,
     textReplacement: props.textReplacement,
     submitLabel: props.submitLabel,
-    tokenize: props.tokenize,
+    prompt: props.prompt,
   };
 }
 
@@ -1319,7 +1317,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       readOnly,
       textReplacement,
       submitLabel,
-      tokenize,
+      prompt,
     } = resolveMessageInputProps(props);
     const { isPaneFocused } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
@@ -2195,7 +2193,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             fullscreen={isFullscreen}
             compact={isCompact}
             onRenderedLinesChange={setRenderedLines}
-            tokenize={tokenize}
+            prompt={prompt}
             focusHintVisible={
               !isFullscreen &&
               supportsConfigurableComposerSendKeys &&
@@ -2237,7 +2235,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         hasLiveText,
         value,
         focusInputKeys,
-        tokenize,
+        prompt,
         setRenderedLines,
       ],
     );

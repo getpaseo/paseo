@@ -65,7 +65,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { pluginErrorText } from "./error-text";
 import { InstallPluginSheet } from "./install-sheet";
 import type { PluginChange, PluginOperationKind } from "./operations";
-import { readyHosts } from "./plugin-hosts";
+import { manageableHosts, readyHosts } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 const SUBMIT_PLUGIN_URL =
@@ -163,7 +163,9 @@ export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
   const { t } = useTranslation();
   const toast = useToast();
   const { scope, shown } = gallery;
-  const sourceInstallSupported = readyHosts(shown).some((host) => host.installs.sources);
+  const sourceInstallSupported = manageableHosts(readyHosts(shown)).some(
+    (host) => host.installs.sources,
+  );
   // Turning every plugin off is a decision about one host.
   const host = scope.kind === "host" ? scope.host : null;
   const { config, patchConfig } = useDaemonConfig(host?.serverId ?? null);
@@ -196,7 +198,7 @@ export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
               {t("settings.plugins.gallery.actions.installFromSource")}
             </DropdownMenuItem>
           ) : null}
-          {host ? (
+          {host?.canManage ? (
             <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={!config}>
               {pluginsOn
                 ? t("settings.plugins.gallery.actions.turnOff")
@@ -286,6 +288,7 @@ function ListingMenuItems({
 
 function InstalledMenuHeader({
   plugin,
+  canManage,
   logsSupported,
   requiredSupported,
   clientDecision,
@@ -297,6 +300,7 @@ function InstalledMenuHeader({
   onToggleClientExecution,
 }: {
   plugin: PluginListItem;
+  canManage: boolean;
   logsSupported: boolean;
   requiredSupported: boolean;
   clientDecision: PluginExecutionDecision | null;
@@ -311,16 +315,18 @@ function InstalledMenuHeader({
   const isRequired = plugin.required === true;
   return (
     <>
-      <DropdownMenuItem
-        leading={reloadIcon}
-        onSelect={onReload}
-        disabled={!plugin.enabled || pendingAction !== undefined}
-        status={pendingAction === "reload" ? "pending" : "idle"}
-        pendingLabel={t("settings.plugins.actions.reloading")}
-      >
-        {t("settings.plugins.actions.reload")}
-      </DropdownMenuItem>
-      {requiredSupported ? (
+      {canManage ? (
+        <DropdownMenuItem
+          leading={reloadIcon}
+          onSelect={onReload}
+          disabled={!plugin.enabled || pendingAction !== undefined}
+          status={pendingAction === "reload" ? "pending" : "idle"}
+          pendingLabel={t("settings.plugins.actions.reloading")}
+        >
+          {t("settings.plugins.actions.reload")}
+        </DropdownMenuItem>
+      ) : null}
+      {canManage && requiredSupported ? (
         <DropdownMenuCheckboxItem
           leading={requiredIcon}
           checked={isRequired}
@@ -335,7 +341,7 @@ function InstalledMenuHeader({
           {t("settings.plugins.required.label")}
         </DropdownMenuCheckboxItem>
       ) : null}
-      {logsSupported ? (
+      {canManage && logsSupported ? (
         <DropdownMenuItem leading={logsIcon} onSelect={onOpenLogs}>
           {t("settings.plugins.logs.action")}
         </DropdownMenuItem>
@@ -356,13 +362,16 @@ function InstalledMenuHeader({
 }
 
 function InstalledMenuRemove({
+  canManage,
   pendingAction,
   onRemove,
 }: {
+  canManage: boolean;
   pendingAction?: PluginOperationKind;
   onRemove(): void;
 }) {
   const { t } = useTranslation();
+  if (!canManage) return null;
   return (
     <>
       <DropdownMenuSeparator />
@@ -378,6 +387,15 @@ function InstalledMenuRemove({
       </DropdownMenuItem>
     </>
   );
+}
+
+/** Without the right to manage, only this app's choice to run the plugin's code is left. */
+function hasInstalledItems(
+  plugin: PluginListItem | undefined,
+  canManage: boolean,
+  clientDecision: PluginExecutionDecision | null,
+): boolean {
+  return plugin !== undefined && (canManage || clientDecision !== null);
 }
 
 function listingNpmUrl(listing?: PluginListing): string | undefined {
@@ -408,6 +426,7 @@ function usePluginClientExecutionToggle(serverId: string, plugin?: PluginListIte
 export function PluginActionsMenu({
   serverId,
   plugin,
+  canManage,
   listing,
   displayName,
   repositoryUrl,
@@ -417,6 +436,8 @@ export function PluginActionsMenu({
 }: {
   serverId: string;
   plugin?: PluginListItem;
+  /** Whether this account can reload, require, read the logs of or remove the installed plugin. */
+  canManage: boolean;
   listing?: PluginListing;
   displayName?: string;
   repositoryUrl?: string;
@@ -445,7 +466,7 @@ export function PluginActionsMenu({
   const npmHref = listingNpmUrl(listing);
   const customLinks = useMemo(() => collectSafeLinks(listing), [listing]);
   const hasListingLinks = Boolean(repoHref || bugHref || npmHref || customLinks.length > 0);
-  if (!plugin && !hasListingLinks) return null;
+  if (!hasInstalledItems(plugin, canManage, clientDecision) && !hasListingLinks) return null;
 
   const fallbackName = plugin ? pluginDisplayName(plugin) : (listing?.name ?? "");
   const label = t("settings.plugins.actions.menu", { name: displayName ?? fallbackName });
@@ -461,6 +482,7 @@ export function PluginActionsMenu({
           {plugin ? (
             <InstalledMenuHeader
               plugin={plugin}
+              canManage={canManage}
               logsSupported={logsSupported}
               requiredSupported={requiredSupported}
               clientDecision={clientDecision}
@@ -478,7 +500,13 @@ export function PluginActionsMenu({
             npmHref={npmHref}
             customLinks={customLinks}
           />
-          {plugin ? <InstalledMenuRemove pendingAction={pendingAction} onRemove={remove} /> : null}
+          {plugin ? (
+            <InstalledMenuRemove
+              canManage={canManage}
+              pendingAction={pendingAction}
+              onRemove={remove}
+            />
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       {plugin && logsOpen ? (

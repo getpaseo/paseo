@@ -34,7 +34,7 @@ import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
-import { CHANGE_PASSWORD, SET_PASSWORD } from "./daemon-password-form-model";
+import type { DaemonPasswordMode } from "./daemon-password-form-model";
 
 const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -477,7 +477,7 @@ export function DevicesAccessSection({
   accessControl?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const [passwordSheetMode, setPasswordSheetMode] = useState<"set" | "change" | null>(null);
+  const [passwordSheetMode, setPasswordSheetMode] = useState<DaemonPasswordMode | null>(null);
   const passwordConfigured = serverInfo?.passwordConfigured === true;
   const passwordManagedByEnv = serverInfo?.passwordManagedByEnv === true;
   const handleOpenPasswordSheet = useCallback(() => {
@@ -534,7 +534,7 @@ export function DevicesAccessSection({
         <DaemonPasswordSheet
           serverId={serverId}
           visible={passwordSheetMode !== null}
-          operation={passwordSheetMode === "change" ? CHANGE_PASSWORD : SET_PASSWORD}
+          mode={passwordSheetMode ?? "set"}
           onClose={handleClosePasswordSheet}
         />
       ) : null}

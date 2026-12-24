@@ -13,6 +13,25 @@ import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { serializeAgentSnapshot } from "../messages.js";
 import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 
+export const CreateAgentSettingsInputSchema = z
+  .object({
+    modeId: z.string().optional().describe("Session mode to configure before the first run."),
+    thinkingOptionId: z.string().optional().describe("Thinking option ID."),
+    features: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
+    systemPrompt: z
+      .string()
+      .optional()
+      .describe("Optional system prompt applied to the new agent."),
+  })
+  .strict();
+
+export function normalizeSystemPrompt(prompt?: string): string | undefined {
+  return prompt?.trim() || undefined;
+}
+
 export const AgentProviderEnum = z.string();
 
 export const AgentStatusEnum = z.enum(["initializing", "idle", "running", "error", "closed"]);

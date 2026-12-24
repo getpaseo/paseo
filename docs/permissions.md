@@ -30,7 +30,7 @@ The app keeps one device key per daemon, so hosts cannot correlate a device by i
 - Storage is the source of truth. Memory holds only keys not yet written, so a key removed in another browser tab is not used again. Each new key is written once, so signing in cannot bring a removed key back.
 - A host without a key gets a new one. Never fall back to `@paseo:device-keypair-v1`, the single key older builds shared: it is copied once onto the hosts saved at upgrade, and a fallback would sign a removed and re-added host back in. If a copy fails, the next launch retries only the hosts still listed from the first attempt, and removing a host takes it off that list.
 
-A password change closes the sessions the old password admitted and keeps every session signed in with a device key.
+A password change or removal closes the sessions that stand on the password alone and keeps every session signed in with a device key. A remote session cannot remove the password if its own connection would then have no way to sign in. The local socket and the config file are not restricted, so the host machine can always remove it. Access control stays on afterwards, so a removal there still locks out a client that has no device key. The refusal therefore tells the person to update the app and reconnect first, and does not send them to the host.
 
 ## Device keys in the CLI and SDK
 
@@ -44,8 +44,8 @@ Given a `paseoHome`, the Node file store keeps one key per daemon under `client-
 
 | Permission          | Authority                                                                  |
 | ------------------- | -------------------------------------------------------------------------- |
-| `daemon.read`       | Daemon status, diagnostics, configuration, and provider information        |
-| `daemon.manage`     | Restart, update, configuration changes, providers, skills, and plugins     |
+| `daemon.read`       | Daemon status, diagnostics, configuration, provider and plugin information |
+| `daemon.manage`     | Restart, update, configuration changes, providers, skills, plugin changes  |
 | `tunnel.manage`     | Relay, Hub, service tunnel, and public endpoint relationships              |
 | `access.manage`     | Pairing invitations, principals, credentials, grants, and revocation       |
 | `workspace.read`    | Projects, workspaces, agents, timelines, files, diffs, and terminal output |

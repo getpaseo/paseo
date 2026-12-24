@@ -2276,8 +2276,7 @@ export const es: TranslationResources = {
       sharedTitle: "Acceso compartido",
       enableLabel: "Activar el control de acceso",
       enableHint: "Solo las cuentas invitadas pueden conectarse",
-      enableHintPassword: "Las cuentas invitadas y quien tenga la contraseña pueden conectarse",
-      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      enableLockedHint: "Siempre activado mientras este host tenga una contraseña",
       relayUpgradeLabel: "Los enlaces de relay antiguos aún se conectan sin invitación.",
       relayUpgradeAction: "Exigir invitaciones por relay",
       relayLatchWarning:
@@ -2301,9 +2300,6 @@ export const es: TranslationResources = {
       disableMessage: "Cualquiera en tu red podrá conectarse sin invitación.",
       disableRelayNote: "Las conexiones por relay seguirán necesitando una invitación.",
       disableConfirm: "Desactivar",
-      disableRemovePasswordMessage:
-        "Cualquiera en tu red podrá conectarse sin invitación y se quitará la contraseña del host.",
-      disabling: "Desactivando...",
       otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
