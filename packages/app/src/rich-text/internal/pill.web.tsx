@@ -2,15 +2,16 @@ import type { CSSProperties, ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import type { Theme } from "@/styles/theme";
-import { promptLineHeight } from "./line-height";
 import type { Pill } from "./presentation";
 
 // A file, command or skill drawn inline in a prompt. The pill is a DOM span: it lives inside the
 // prompt's text, where a React Native view would break the line into blocks.
 
+// 2 px short of the line it sits in, so a line with a pill is as tall as a line without. `lh` is the
+// line height the pill inherits from the surrounding text.
+const HEIGHT = "calc(1lh - 2px)";
+
 interface PillAppearance {
-  /** Prompt line height minus 2 px, so a line with a pill is as tall as a line without. */
-  height: number;
   fills: Record<Pill["fill"], string>;
   inks: Record<Pill["ink"], string>;
   selectedOutline: string;
@@ -30,7 +31,6 @@ type PillViewProps = TokenPillProps & { appearance: PillAppearance };
 function pillAppearance(theme: Theme): { appearance: PillAppearance } {
   return {
     appearance: {
-      height: promptLineHeight(theme) - 2,
       fills: { surface2: theme.colors.surface2 },
       inks: { foreground: theme.colors.foreground, accentBright: theme.colors.accentBright },
       selectedOutline: theme.colors.borderFocus,
@@ -57,7 +57,7 @@ function pillStyle({ appearance, pill, selected }: PillStyleInput): CSSPropertie
     gap: appearance.iconGap,
     maxWidth: "100%",
     boxSizing: "border-box",
-    height: appearance.height,
+    height: HEIGHT,
     paddingInline: appearance.paddingX,
     borderRadius: appearance.radius,
     backgroundColor: appearance.fills[pill.fill],
@@ -72,16 +72,14 @@ function pillStyle({ appearance, pill, selected }: PillStyleInput): CSSPropertie
   };
 }
 
-function labelStyle(appearance: PillAppearance): CSSProperties {
-  return {
-    // The label gives the pill its baseline, so it sits on the text baseline of its line.
-    alignSelf: "baseline",
-    lineHeight: `${appearance.height}px`,
-    minWidth: 0,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-  };
-}
+const LABEL_STYLE: CSSProperties = {
+  // The label gives the pill its baseline, so it sits on the text baseline of its line.
+  alignSelf: "baseline",
+  lineHeight: HEIGHT,
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+};
 
 function iconStyle(appearance: PillAppearance): CSSProperties {
   return {
@@ -106,7 +104,7 @@ function PillView({ pill, selected, appearance }: PillViewProps): ReactElement {
           <MaterialFileIcon fileName={pill.label} size={appearance.iconSize} />
         </span>
       )}
-      <span style={labelStyle(appearance)}>{pill.label}</span>
+      <span style={LABEL_STYLE}>{pill.label}</span>
     </span>
   );
 }

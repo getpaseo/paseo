@@ -97,12 +97,12 @@ import {
   type PromptEditorAppearance,
   type PromptEditorHandle,
   type PromptKeyEvent,
-  promptLineHeight,
   type PromptLanguage,
   type PromptPaste,
   type PromptReplaceOptions,
   type PromptSelection,
 } from "@/rich-text";
+import { composerLineHeight } from "@/composer/line-height";
 import {
   resolveSendTooltipLabel,
   resolveSubmitAccessibilityHint,
@@ -692,7 +692,7 @@ function promptAppearance(theme: Theme, fontFamily: string): PromptEditorAppeara
   return {
     fontFamily,
     fontSize: theme.fontSize.content,
-    lineHeight: promptLineHeight(theme),
+    lineHeight: composerLineHeight(theme),
     textColor: theme.colors.foreground,
     placeholderColor: theme.colors.foregroundExtraMuted,
     caretColor: theme.colors.foreground,
@@ -2499,7 +2499,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     fontSize: theme.fontSize.content,
     fontWeight: theme.fontWeight.normal,
     // Native leaves the font's own line box, as the editor does.
-    lineHeight: isWeb ? promptLineHeight(theme) : undefined,
+    lineHeight: isWeb ? composerLineHeight(theme) : undefined,
   },
   readOnlyTextMonospace: {
     fontFamily: theme.fontFamily.mono,

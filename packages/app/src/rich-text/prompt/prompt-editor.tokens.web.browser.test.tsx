@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { lightTheme } from "@/styles/theme";
 import { createPromptLanguage, formatFileMention } from "../internal/prompt-text";
 import {
+  APPEARANCE,
+  LINE_HEIGHT,
   cleanUpMountedEditors,
   commitComposition,
   cancelComposition,
@@ -473,7 +475,8 @@ function computed(color: string): string {
 }
 
 describe("PromptEditor pill appearance", () => {
-  const height = lightTheme.fontSize.content * 1.4 - 2;
+  // 1 px of air above and below, inside the line.
+  const height = LINE_HEIGHT - 2;
 
   it("draws a file with its icon, and a command or skill in the accent color without one", async () => {
     const mounted = mountWithPills('/compact @"docs/a.ts" /review ');
@@ -483,7 +486,7 @@ describe("PromptEditor pill appearance", () => {
       const style = getComputedStyle(pill);
       return {
         title: pill.title,
-        icon: pill.querySelector("[aria-hidden]") !== null,
+        icon: pill.querySelector("svg") !== null,
         color: style.color,
         fill: style.backgroundColor,
         height: pill.getBoundingClientRect().height,
@@ -499,6 +502,22 @@ describe("PromptEditor pill appearance", () => {
       { ...rest, title: "docs/a.ts", icon: true, color: computed("#111111") },
       { ...rest, title: "/review", icon: false, color: accent },
     ]);
+  });
+
+  it("fits a pill inside the caller's line height, however small", async () => {
+    const appearance = { ...APPEARANCE, fontSize: 10, lineHeight: 14 };
+    const plain = mountEditor({ initialText: "a\nb\nc", prompt: PROMPT, appearance });
+    const mounted = mountEditor({
+      initialText: '@"docs/a.ts" \nb\nc',
+      prompt: PROMPT,
+      appearance,
+    });
+    await expectPills(mounted, ["file:a.ts"]);
+
+    expect(pillElements(mounted)[0].getBoundingClientRect().height).toBe(12);
+    expect(mounted.editor().getBoundingClientRect().height).toBe(
+      plain.editor().getBoundingClientRect().height,
+    );
   });
 
   it("outlines a selected pill without changing its size", async () => {

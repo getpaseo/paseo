@@ -11,7 +11,6 @@ export {
   type PromptCompletion,
   type PromptLanguage,
 } from "./internal/prompt-text";
-export { promptLineHeight } from "./internal/line-height";
 export { PromptEditor } from "./prompt/prompt-editor";
 export type {
   PromptEditorAppearance,
