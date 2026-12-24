@@ -12,7 +12,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from 
 import type { ReactElement } from "react";
 import { TokenPill } from "../internal/pill.web";
 import { present } from "../internal/presentation";
-import type { PromptToken } from "../internal/prompt-text";
+import type { PromptToken } from "../internal/grammar";
 import { markEdit } from "./edit-grouping.web";
 import {
   isTokenNode,
@@ -136,7 +136,11 @@ function TokenView({ node, decorations }: ReactNodeViewProps): ReactElement {
   const attributes = tokenAttributesOf(node);
   return (
     <NodeViewWrapper as="span">
-      <TokenPill pill={present(attributes, attributes.source)} selected={isSelected(decorations)} />
+      <TokenPill
+        surface="editor"
+        pill={present(attributes, attributes.source)}
+        selected={isSelected(decorations)}
+      />
     </NodeViewWrapper>
   );
 }

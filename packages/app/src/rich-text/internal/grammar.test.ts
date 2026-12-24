@@ -9,7 +9,7 @@ import {
   readPromptTokens,
   type PromptPhase,
   type PromptToken,
-} from "./prompt-text";
+} from "./grammar";
 
 const PHASES: readonly PromptPhase[] = ["editing", "sent"];
 const language = createPromptLanguage(CORPUS_COMMANDS);

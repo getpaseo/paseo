@@ -2,7 +2,7 @@ import { act } from "react";
 import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import { lightTheme } from "@/styles/theme";
-import { createPromptLanguage, formatFileMention } from "../internal/prompt-text";
+import { createPromptLanguage, formatFileMention } from "../internal/grammar";
 import {
   APPEARANCE,
   LINE_HEIGHT,
@@ -34,7 +34,7 @@ const PROMPT = createPromptLanguage({
 });
 const FILES_ONLY = createPromptLanguage({ atStart: [], inline: [] });
 
-const PILL = '[data-testid="composer-token-pill"]';
+const PILL = '[data-testid="prompt-token-pill"]';
 
 function mountWithPills(initialText = "", prompt = PROMPT): MountedEditor {
   return mountEditor({ initialText, prompt, onPaste: (paste) => paste.text });

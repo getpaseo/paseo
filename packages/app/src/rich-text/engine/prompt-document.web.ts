@@ -3,7 +3,7 @@ import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import type { TextChange } from "../prompt/text-change";
 import { isPromptTokenKind, type Atom } from "../internal/presentation";
-import type { PromptToken } from "../internal/prompt-text";
+import type { PromptToken } from "../internal/grammar";
 import type { PromptSelection } from "../prompt/types";
 
 // The prompt document: one paragraph per line, holding text and token nodes. A token node is one

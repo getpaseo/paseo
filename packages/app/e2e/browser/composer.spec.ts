@@ -206,7 +206,7 @@ function autocompletePopover(page: Page) {
 }
 
 function composerPill(page: Page, label: string) {
-  return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
+  return composerLocator(page).getByTestId("prompt-token-pill").filter({ hasText: label });
 }
 
 async function pickSuggestion(page: Page, typed: string, name: string): Promise<void> {
@@ -1359,7 +1359,7 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
         await expectComposerText(page, 'Read @"docs/release notes.md"');
         await page.keyboard.press("Backspace");
         await expectComposerText(page, "Read ");
-        await expect(composerLocator(page).getByTestId("composer-token-pill")).toHaveCount(0);
+        await expect(composerLocator(page).getByTestId("prompt-token-pill")).toHaveCount(0);
 
         await pickSuggestion(page, "@release", "docs/release notes.md");
         await expectComposerText(page, 'Read @"docs/release notes.md" ');
