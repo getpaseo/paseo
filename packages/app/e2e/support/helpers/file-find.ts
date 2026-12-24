@@ -1,8 +1,8 @@
 import { expect, type Page } from "../fixtures";
-import { openFileExplorer, openFileFromExplorer } from "./file-explorer";
+import { openFileExplorer, openFileFromExplorer, visibleFileEditor } from "./file-explorer";
 
 export function fileSource(page: Page) {
-  return page.getByTestId("file-source-editor").filter({ visible: true }).locator(".cm-content");
+  return visibleFileEditor(page);
 }
 
 export function findQuery(page: Page) {

@@ -3,6 +3,7 @@ import { test as base, expect, type Page, type TestInfo } from "@playwright/test
 import { hideDeveloperToasts } from "./developer-ui.mjs";
 import { DEV_METRO_SETUP_TIMEOUT_MS, startMetroServer } from "./global-setup";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
+import { blockDeveloperDaemon } from "./helpers/developer-daemon";
 import { startE2EWorker } from "./helpers/e2e-worker";
 import { getE2EDaemonPort } from "./helpers/daemon-port";
 import { buildCreateAgentPreferences, buildSeededHost } from "./helpers/daemon-registry";
@@ -129,10 +130,7 @@ async function installPaseoBrowserSetup(
 
   // Hard guardrail: never allow tests to hit the developer's default daemon.
   // This blocks both HTTP and WS attempts to :6767 (before any navigation).
-  await page.route(/:(6767)\b/, (route) => route.abort());
-  await page.routeWebSocket(/:(6767)\b/, async (ws) => {
-    await ws.close({ code: 1008, reason: "Blocked connection to localhost:6767 during e2e." });
-  });
+  await blockDeveloperDaemon(page);
 
   await hideDeveloperToasts(page);
 

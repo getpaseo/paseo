@@ -933,6 +933,10 @@ export function NewWorkspaceScreen({
     worktreeSlug: createNameId(),
   }));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const composerError = useMemo(
+    () => (errorMessage ? { message: errorMessage, dismiss: () => setErrorMessage(null) } : null),
+    [errorMessage],
+  );
   const [creationResult, setCreationResult] = useState<
     WorkspaceCreationResult | { workspace: null }
   >({ workspace: null });
@@ -996,7 +1000,12 @@ export function NewWorkspaceScreen({
     [terminalComposerValue],
   );
   const terminalTextReplacement = useMemo(
-    () => ({ kind: "replace" as const, key: launchFocusKey, text: terminalComposerValue }),
+    () => ({
+      kind: "replace" as const,
+      key: launchFocusKey,
+      documentKey: "terminal-prompt",
+      text: terminalComposerValue,
+    }),
     [launchFocusKey, terminalComposerValue],
   );
 
@@ -1721,7 +1730,7 @@ export function NewWorkspaceScreen({
       autoFocus={terminalTakesPrompt}
       autoFocusKey={launchFocusKey}
       onFocusInput={handleComposerFocusInput}
-      error={errorMessage}
+      error={composerError}
     />
   ) : (
     <Composer
@@ -1758,7 +1767,7 @@ export function NewWorkspaceScreen({
       onFocusInput={handleComposerFocusInput}
       commandDraft={composerState?.commandDraft}
       agentControls={agentControlsWithDisabled}
-      error={errorMessage}
+      error={composerError}
     />
   );
   return (

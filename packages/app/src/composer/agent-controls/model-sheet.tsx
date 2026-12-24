@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Keyboard,
@@ -19,12 +19,14 @@ import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { resolveModelTriggerLabels } from "@/composer/agent-controls/layout";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import {
   toolbarContentSlot,
   toolbarSlot,
   type ToolbarGlyphs,
 } from "@/components/ui/control-geometry";
 import { getAgentControlHintKey, shortModelLabel } from "./utils";
+import { createWidthMemory, useRememberedWidths } from "@/hooks/use-remembered-widths";
 import { useShortcutKeys } from "@/keyboard";
 import { useKeyboardToggle } from "@/hooks/use-keyboard-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -34,6 +36,8 @@ import { AgentSettingsDrawer } from "./agent-settings-drawer";
 import type { AgentSheetControls } from "./sheet-home";
 
 interface CompactModelSheetProps {
+  /** The agent or draft being configured. The sheet and its pages belong to it. */
+  targetKey: string;
   providers: ProviderSelectorProvider[];
   selectedProvider: string;
   selectedModel: string;
@@ -63,6 +67,9 @@ interface CompactModelSheetProps {
   pluginItems: ReactNode;
 }
 
+// The folded control's full-label widths, and the frame width each set of labels was drawn in.
+const measuredModelTriggers = createWidthMemory<number>();
+
 /**
  * Measures the folded model control and decides which labels it shows; see
  * `resolveModelTriggerLabels`. The full width is keyed by what was measured, so a new label is
@@ -75,32 +82,30 @@ function useModelTriggerLabels(input: {
 }) {
   const { modelLabel, thinkingLabel, glyphSize } = input;
   const measuredKey = `${glyphSize}\n${modelLabel}\n${thinkingLabel ?? ""}`;
-  const [availableWidth, setAvailableWidth] = useState<number | undefined>(undefined);
-  const [fullWidth, setFullWidth] = useState<{ key: string; width: number } | null>(null);
+  const {
+    box: availableWidth,
+    content: fullWidth,
+    onBoxLayout: onFrameLayout,
+    setContent: setFullWidth,
+  } = useRememberedWidths(measuredModelTriggers, measuredKey);
 
-  const onFrameLayout = useCallback((event: LayoutChangeEvent) => {
-    const width = readMeasuredWidth(event);
-    if (width !== null) setAvailableWidth(width);
-  }, []);
   const onFullLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const width = readMeasuredWidth(event);
-      if (width !== null) setFullWidth({ key: measuredKey, width });
+      if (width !== null) setFullWidth(() => width);
     },
-    [measuredKey],
+    [setFullWidth],
   );
 
   const labels = resolveModelTriggerLabels({
     hasThinking: thinkingLabel !== null,
-    measurements: {
-      availableWidth,
-      fullWidth: fullWidth?.key === measuredKey ? fullWidth.width : undefined,
-    },
+    measurements: { availableWidth, fullWidth },
   });
   return { labels, measuredKey, onFrameLayout, onFullLayout };
 }
 
 export function CompactModelSheet({
+  targetKey,
   providers,
   selectedProvider,
   selectedModel,
@@ -128,7 +133,7 @@ export function CompactModelSheet({
 }: CompactModelSheetProps) {
   const { t } = useTranslation();
   const toggleActionId = useModelPickerShortcut(disabled).action?.id;
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useKeyedState(targetKey, false);
   const availableProviders = useMemo(() => {
     if (canSwitchProvider) return providers;
     const fixedProvider =
@@ -148,12 +153,12 @@ export function CompactModelSheet({
     Keyboard.dismiss();
     setIsOpen(true);
     onOpen?.();
-  }, [onOpen]);
+  }, [onOpen, setIsOpen]);
 
   const close = useCallback(() => {
     setIsOpen(false);
     onClose?.();
-  }, [onClose]);
+  }, [onClose, setIsOpen]);
 
   const toggle = useCallback(() => {
     if (isOpen) {
@@ -181,6 +186,7 @@ export function CompactModelSheet({
       />
 
       <AgentSettingsDrawer
+        key={targetKey}
         visible={isOpen}
         onClose={close}
         toggleActionId={toggleActionId}

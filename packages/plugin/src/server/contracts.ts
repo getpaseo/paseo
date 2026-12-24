@@ -8,7 +8,7 @@ import type {
   SettingsDefinition,
 } from "../settings.js";
 import type { PluginCleanup } from "../contracts.js";
-import type { PluginAccount, PluginCallOrigin } from "./access.js";
+import type { AccessAuthenticatorRegistration, PluginAccount, PluginCallOrigin } from "./access.js";
 import type { ProviderRegistration } from "./provider.js";
 import type { UsageSourceRegistration } from "./usage.js";
 import type { PluginLifecycleRegistration } from "./lifecycle.js";
@@ -85,7 +85,24 @@ export interface PluginPresence {
   readonly clients: readonly PluginClientPresence[];
 }
 
+/** The daemon a server plugin runs in. */
+export interface PluginServerHost {
+  /** The daemon's server ID, the same value client code reads as `host.id`. */
+  readonly id: string;
+  /**
+   * The daemon's host name, as `paseo.hosts.list()` reports it. Each app can rename its saved
+   * hosts, so a client's `host.label` may differ.
+   */
+  readonly label: string;
+}
+
 export interface PluginServerContext extends PluginLifecycleRegistration {
+  readonly host: PluginServerHost;
+  /**
+   * This plugin's writable directory on this daemon, `<PASEO_HOME>/plugin-data/<pluginId>`. It
+   * exists before the server entry runs. Paseo keeps it across reload, disable and remove.
+   */
+  readonly dataDir: string;
   /**
    * The plugin's own `plugin:<id>` service-account client. Use for background timers, webhooks,
    * or explicitly privileged actions; inside RPC and subscription handlers prefer `context.paseo`
@@ -134,8 +151,15 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
   registerUsageSource(source: UsageSourceRegistration): void;
   registerWorktreeManager(manager: WorktreeManagerRegistration): () => void;
   registerTunnelProvider(provider: TunnelProviderRegistration): () => void;
+  registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void;
   notifications: PluginNotifications;
   addForgeServerProvider(contribution: PluginForgeServerProviderContribution): void;
 }
 
-export type PluginServerContribution = (server: PluginServerContext) => PluginCleanup;
+/**
+ * The server entry. Paseo waits for a returned promise before the plugin is ready, within its
+ * startup timeout.
+ */
+export type PluginServerContribution = (
+  server: PluginServerContext,
+) => PluginCleanup | Promise<PluginCleanup>;

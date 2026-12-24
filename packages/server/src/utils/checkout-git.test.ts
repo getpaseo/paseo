@@ -194,6 +194,7 @@ function createGitHubServiceForStatus(
       headRepositorySshUrl: null,
       headRepositoryUrl: null,
       isCrossRepository: false,
+      headTrust: { trusted: true },
     }),
     getCurrentPullRequestStatus: async () => {
       options?.onStatus?.();
@@ -3360,6 +3361,45 @@ const x = 1;
     });
   });
 
+  it.each([
+    "bad branch",
+    "-f",
+    "--orphan",
+    "a..b",
+    "a@{1}",
+    "a~1",
+    "a^",
+    "a:b",
+    "a?",
+    "a*",
+    "a[b",
+    "a\\b",
+    "a\nb",
+    "a/",
+    "/a",
+    "a//b",
+    ".a",
+    "a/.b",
+    "a.lock",
+    "a.lock/b",
+    "a.",
+    "@",
+    "",
+  ])("rejects invalid checkout target %j", async (name) => {
+    await expect(resolveBranchCheckout(repoDir, name)).rejects.toThrow(/Invalid branch/);
+  });
+
+  it("rejects previous-checkout shorthand even when Git expands it", async () => {
+    execFileSync("git", ["checkout", "-b", "next"], { cwd: repoDir });
+    expect(
+      execFileSync("git", ["check-ref-format", "--branch", "@{-1}"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("main");
+    await expect(resolveBranchCheckout(repoDir, "@{-1}")).rejects.toThrow(/Invalid branch/);
+  });
+
   it("resolves branch checkout targets with local precedence and origin normalization", async () => {
     const remoteDir = join(tempDir, "remote.git");
     execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
@@ -3390,6 +3430,8 @@ const x = 1;
     execFileSync("git", ["push", "-u", "origin", "feature/remote-only"], { cwd: otherClone });
     execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
 
+    execFileSync("git", ["update-ref", "refs/remotes/origin/-f", "HEAD"], { cwd: repoDir });
+    await expect(resolveBranchCheckout(repoDir, "origin/-f")).rejects.toThrow("Invalid branch: -f");
     await expect(resolveBranchCheckout(repoDir, "feature/local")).resolves.toEqual({
       kind: "local",
       name: "feature/local",

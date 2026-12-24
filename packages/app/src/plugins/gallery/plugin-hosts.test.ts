@@ -1,0 +1,242 @@
+import { describe, expect, it } from "vitest";
+import {
+  defaultInstallHosts,
+  describeHostFailures,
+  directoryHost,
+  findCopy,
+  hostsHaveSettled,
+  installHostState,
+  pluginExceptions,
+  pluginHostActions,
+  pluginsAcrossHosts,
+  pluginsOnOtherHosts,
+  resolvePluginScope,
+  type PluginHost,
+} from "./plugin-hosts";
+import { copyOf, listedPlugin, localPlugin, pluginHost, updateFor } from "./plugin-hosts.fixtures";
+
+const names = (hosts: readonly { serverId: string }[]) => hosts.map((host) => host.serverId);
+const copyNames = (copies: readonly { host: PluginHost }[]) =>
+  copies.map((copy) => copy.host.serverId);
+
+const laptop = pluginHost("laptop", [
+  copyOf(listedPlugin("acme/notes")),
+  copyOf(listedPlugin("acme/timer"), { update: updateFor("acme/timer") }),
+]);
+const desk = pluginHost("desk", [
+  copyOf(listedPlugin("acme/notes", { enabled: false })),
+  copyOf(listedPlugin("acme/timer"), { error: "Cannot find module" }),
+]);
+const box = pluginHost("box", [copyOf(localPlugin("scratch"))]);
+const away = pluginHost("away", [], { state: "offline" });
+const hosts = [laptop, desk, box, away];
+
+function plugin(id: string, from: readonly PluginHost[] = hosts) {
+  return pluginsAcrossHosts(from).find((entry) => entry.id === id)!;
+}
+
+describe("resolvePluginScope", () => {
+  it("shows every host until one is chosen", () => {
+    expect(resolvePluginScope(hosts, null)).toEqual({ kind: "all" });
+  });
+
+  it("shows the chosen host", () => {
+    expect(resolvePluginScope(hosts, "desk")).toEqual({ kind: "host", host: desk });
+  });
+
+  it("falls back to every host once the chosen one is removed", () => {
+    expect(resolvePluginScope(hosts, "sold")).toEqual({ kind: "all" });
+  });
+
+  it("keeps showing a chosen host while it is offline", () => {
+    expect(resolvePluginScope(hosts, "away")).toEqual({ kind: "host", host: away });
+  });
+
+  it("shows the only configured host on its own, whatever was chosen", () => {
+    expect(resolvePluginScope([laptop], "sold")).toEqual({ kind: "host", host: laptop });
+  });
+});
+
+describe("hostsHaveSettled", () => {
+  const loading = pluginHost("slow", [], { state: "loading" });
+  const connecting = pluginHost("new", [], { state: "connecting" });
+
+  it("waits for a connected host's plugins", () => {
+    expect(hostsHaveSettled([laptop, loading])).toBe(false);
+  });
+
+  it("does not wait for a host that is still connecting once another has answered", () => {
+    expect(hostsHaveSettled([laptop, connecting])).toBe(true);
+    expect(hostsHaveSettled([away, connecting])).toBe(false);
+  });
+
+  it("settles when no host can answer", () => {
+    expect(hostsHaveSettled([away])).toBe(true);
+  });
+});
+
+describe("pluginsAcrossHosts", () => {
+  it("lists each plugin once with every connected host that has it", () => {
+    const plugins = pluginsAcrossHosts(hosts);
+    expect(plugins.map((entry) => [entry.id, copyNames(entry.copies)])).toEqual([
+      ["acme/notes", ["laptop", "desk"]],
+      ["scratch", ["box"]],
+      ["acme/timer", ["laptop", "desk"]],
+    ]);
+  });
+
+  it("leaves out hosts that are not ready", () => {
+    const stale = pluginHost("away", [copyOf(listedPlugin("acme/old"))], { state: "offline" });
+    expect(pluginsAcrossHosts([laptop, stale]).map((entry) => entry.id)).toEqual([
+      "acme/notes",
+      "acme/timer",
+    ]);
+  });
+
+  it("can install a listed plugin elsewhere, and a local folder nowhere", () => {
+    expect(plugin("acme/notes").source).toBe("acme/notes");
+    expect(plugin("scratch").source).toBeUndefined();
+  });
+
+  it("uses the listed copy's source when another host runs the plugin from a folder", () => {
+    const dev = pluginHost("dev", [copyOf(localPlugin("acme/notes"))]);
+    expect(plugin("acme/notes", [dev, laptop])).toMatchObject({
+      listingId: "acme/notes",
+      source: "acme/notes",
+    });
+  });
+});
+
+describe("pluginExceptions", () => {
+  it("names the hosts where a plugin is off or failed", () => {
+    expect(names(pluginExceptions(plugin("acme/notes")).off)).toEqual(["desk"]);
+    expect(names(pluginExceptions(plugin("acme/timer")).failed)).toEqual(["desk"]);
+    expect(pluginExceptions(plugin("acme/notes")).offEverywhere).toBe(false);
+  });
+
+  it("counts a plugin that failed while off as failed only", () => {
+    const broken = pluginHost("broken", [
+      copyOf(listedPlugin("acme/notes", { enabled: false }), { error: "Boom" }),
+    ]);
+    const exceptions = pluginExceptions(plugin("acme/notes", [broken]));
+    expect(names(exceptions.failed)).toEqual(["broken"]);
+    expect(exceptions.off).toEqual([]);
+  });
+});
+
+describe("where a plugin can be installed", () => {
+  const noRegistry = pluginHost("old", [], { installs: { listings: false, sources: true } });
+  const outdated = pluginHost("ancient", [], { state: "unsupported" });
+  const listing = { listingId: "acme/notes", source: "acme/notes" };
+
+  it("tells installed, available, offline and outdated hosts apart", () => {
+    const entry = plugin("acme/notes");
+    const states = [laptop, box, away, outdated].map((host) =>
+      installHostState(host, listing, entry),
+    );
+    expect(states).toEqual(["installed", "available", "offline", "unsupported"]);
+  });
+
+  it("does not offer a listing to a host that cannot read the directory", () => {
+    expect(installHostState(noRegistry, listing, undefined)).toBe("unsupported");
+    expect(installHostState(noRegistry, { source: "npm:notes" }, undefined)).toBe("available");
+  });
+
+  it("starts with every connected host that lacks the plugin", () => {
+    const installable = listing;
+    const entry = plugin("acme/notes");
+    const all = { kind: "all" } as const;
+    expect(defaultInstallHosts({ hosts, scope: all, installable, entry })).toEqual(["box"]);
+    expect(defaultInstallHosts({ hosts, scope: all, installable, entry: undefined })).toEqual([
+      "laptop",
+      "desk",
+      "box",
+    ]);
+  });
+
+  it("starts with only the shown host", () => {
+    const scope = { kind: "host", host: desk } as const;
+    expect(defaultInstallHosts({ hosts, scope, installable: listing, entry: undefined })).toEqual([
+      "desk",
+    ]);
+  });
+
+  it("retries only the hosts that failed, unless another host is shown", () => {
+    const input = { hosts, installable: listing, entry: undefined, failedOn: ["box"] };
+    expect(defaultInstallHosts({ ...input, scope: { kind: "all" } })).toEqual(["box"]);
+    expect(defaultInstallHosts({ ...input, scope: { kind: "host", host: desk } })).toEqual([
+      "desk",
+    ]);
+  });
+
+  it("retries hosts the filter hides, and none when the failed ones are offline", () => {
+    const input = { hosts, installable: listing, entry: undefined };
+    const scope = { kind: "host", host: desk } as const;
+    expect(defaultInstallHosts({ ...input, scope, failedOn: ["desk", "box"] })).toEqual([
+      "desk",
+      "box",
+    ]);
+    expect(defaultInstallHosts({ ...input, scope: { kind: "all" }, failedOn: ["away"] })).toEqual(
+      [],
+    );
+  });
+
+  it("lists what the shown host is missing, without local folders", () => {
+    const plugins = pluginsAcrossHosts(hosts);
+    expect(pluginsOnOtherHosts(plugins, box).map((entry) => entry.id)).toEqual([
+      "acme/notes",
+      "acme/timer",
+    ]);
+    expect(pluginsOnOtherHosts(plugins, away)).toEqual([]);
+  });
+});
+
+describe("pluginHostActions", () => {
+  it("splits the hosts by what each change would do there", () => {
+    const actions = pluginHostActions(plugin("acme/notes"), hosts);
+    expect(names(actions.install)).toEqual(["box"]);
+    expect(copyNames(actions.turnOn)).toEqual(["desk"]);
+    expect(copyNames(actions.turnOff)).toEqual(["laptop"]);
+    expect(copyNames(actions.remove)).toEqual(["laptop", "desk"]);
+    expect(actions.update).toEqual([]);
+  });
+
+  it("updates only the hosts with a newer version", () => {
+    expect(copyNames(pluginHostActions(plugin("acme/timer"), hosts).update)).toEqual(["laptop"]);
+  });
+});
+
+describe("directoryHost", () => {
+  it("reads through the shown host, or the first connected one that can", () => {
+    const old = pluginHost("old", [], { installs: { listings: false, sources: true } });
+    expect(directoryHost([away, old, laptop], { kind: "all" })?.serverId).toBe("laptop");
+    expect(directoryHost([laptop, desk], { kind: "host", host: desk })?.serverId).toBe("desk");
+    expect(directoryHost([away, desk], { kind: "host", host: away })?.serverId).toBe("desk");
+    expect(directoryHost([away], { kind: "all" })).toBeUndefined();
+  });
+});
+
+describe("findCopy", () => {
+  it("names the host the copy is on", () => {
+    expect(findCopy(desk, (item) => item.id === "acme/notes")?.host.serverId).toBe("desk");
+    expect(findCopy(box, (item) => item.id === "acme/notes")).toBeUndefined();
+  });
+});
+
+describe("describeHostFailures", () => {
+  const failures = [
+    { serverId: "laptop", error: "Out of disk space" },
+    { serverId: "desk", error: "Network unreachable" },
+    { serverId: "box", error: "Out of disk space" },
+  ];
+
+  it("names every host that failed, once per reason", () => {
+    expect(describeHostFailures(failures, [laptop, desk, box])).toBe(
+      `${laptop.label}, ${box.label}: Out of disk space\n${desk.label}: Network unreachable`,
+    );
+  });
+
+  it("leaves the host out when it is the only one shown", () => {
+    expect(describeHostFailures(failures.slice(0, 1), [laptop])).toBe("Out of disk space");
+  });
+});

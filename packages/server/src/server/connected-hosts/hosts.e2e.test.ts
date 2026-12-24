@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { randomBytes } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
@@ -183,6 +184,65 @@ test("SDK saves unreachable hosts, rejects syntax and preserves source identity 
   expect((await paseo.hosts.list()).hosts).toEqual([]);
 });
 
+async function openCliSocket(host: TestPaseoDaemon, clientId: string) {
+  const socket = new WebSocket(`ws://127.0.0.1:${host.port}/ws`);
+  cleanup.push(async () => socket.terminate());
+  await once(socket, "open");
+  const info = once(socket, "message");
+  socket.send(
+    JSON.stringify({
+      type: "hello",
+      clientId,
+      clientType: "cli",
+      protocolVersion: 1,
+      capabilities: { owned_subscriptions: true },
+    }),
+  );
+  const [welcome] = await info;
+  expect(JSON.parse(welcome.toString())).toMatchObject({
+    type: "session",
+    message: { type: "status", payload: { status: "server_info" } },
+  });
+  return socket;
+}
+
+test("a stalled client cannot disconnect another client's connected-host route", async () => {
+  const b = await daemon();
+  const wire = await hostWire(b);
+  const a = await daemon();
+  const { paseo } = await api(a);
+  await paseo.hosts.add({ connection: wire.connection, label: "B" });
+  const directory = await online(paseo);
+  const routed = await paseo.hosts.client(directory.hosts[0]!.serverId!);
+  cleanup.push(() => routed.dispose());
+
+  const accepted = Promise.withResolvers<Socket>();
+  const onConnection = (event: unknown) => {
+    const { socket } = event as { socket: Socket };
+    if (socket.localPort === a.port) accepted.resolve(socket);
+  };
+  const connections = diagnosticsChannel("net.server.socket");
+  connections.subscribe(onConnection);
+  cleanup.push(async () => {
+    connections.unsubscribe(onConnection);
+  });
+  const slow = await openCliSocket(a, "slow");
+  // Keep the echoed request ID queued regardless of how much TCP buffers on this OS.
+  const socket = await accepted.promise;
+  socket.cork();
+  cleanup.push(async () => socket.uncork());
+  slow.send(
+    JSON.stringify({
+      type: "session",
+      message: { type: "hosts.list.request", requestId: "x".repeat(40 * 1024 * 1024) },
+    }),
+  );
+  await expect
+    .poll(() => socket.writableLength, { timeout: 10000 })
+    .toBeGreaterThan(32 * 1024 * 1024);
+  expect((await routed.workspaces.list()).entries).toEqual([]);
+});
+
 test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origin disposal", async () => {
   const b = await daemon();
   const wire = await hostWire(b);
@@ -231,6 +291,32 @@ test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origi
 
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient as LocalDaemonClient } from "../test-utils/daemon-client.js";
+
+test("a routed API reports why its origin client closed", async () => {
+  const b = await daemon();
+  const wire = await hostWire(b);
+  const a = await daemon();
+  const origin = createHostClient(`127.0.0.1:${a.port}`, {
+    clientId: crypto.randomUUID(),
+    reconnect: { enabled: false },
+    closedMessage: "The call that owned this client has ended.",
+  });
+  cleanup.push(() => origin.close());
+  await origin.connect();
+  const paseo = createPaseoApi(origin);
+  await paseo.hosts.add({ connection: wire.connection, label: "B" });
+  const remote = await paseo.hosts.client((await online(paseo)).hosts[0]!.serverId!);
+
+  await paseo.dispose();
+  await origin.close();
+
+  await expect(async () => remote.config.get()).rejects.toThrow(
+    "The call that owned this client has ended.",
+  );
+  await expect(async () => remote.hosts.list()).rejects.toThrow(
+    "The call that owned this client has ended.",
+  );
+});
 
 test("routed APIs receive archive warnings, so a non-forced archive keeps a non-empty directory", async () => {
   const b = await daemon();
@@ -558,7 +644,7 @@ class RoutePeer {
   }
 }
 
-import { mkdir, writeFile, readFile, chmod, stat, readdir } from "node:fs/promises";
+import { mkdir, writeFile, readFile, chmod, stat } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
 import { userInfo } from "node:os";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -1151,10 +1237,10 @@ test("losing a sent mutation result retains ordinary errors, identifies the dest
     source: { kind: "directory" as const, path: "/tmp" },
     workspaceId: "offline-never-created",
   };
-  const creationFailure = (await direct.paseo.workspaces
-    .create(creation)
-    .catch((error: unknown) => error)) as Error;
-  await expect(remote.workspaces.create(creation)).rejects.toThrow(creationFailure.message);
+  // Lost, not closed: with no server info the creation gate still answers for the host.
+  await expect(remote.workspaces.create(creation)).rejects.toThrow(
+    "Update the host to use caller-selected creation IDs.",
+  );
   await remote.dispose();
 });
 
@@ -1634,20 +1720,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
 
 test("malformed routing headers terminate their physical source and leave the daemon usable", async () => {
   const b = await daemon();
-  const socket = new WebSocket(`ws://127.0.0.1:${b.port}/ws`);
-  cleanup.push(async () => socket.terminate());
-  await once(socket, "open");
-  const info = once(socket, "message");
-  socket.send(
-    JSON.stringify({
-      type: "hello",
-      clientId: "malformed-route",
-      clientType: "cli",
-      protocolVersion: 1,
-      capabilities: { owned_subscriptions: true },
-    }),
-  );
-  await info;
+  const socket = await openCliSocket(b, "malformed-route");
   const opened = once(socket, "message");
   socket.send(
     JSON.stringify({
@@ -1880,7 +1953,7 @@ test(
       ).toMatchObject({
         success: true,
         serverId: directory.self.serverId,
-        deliveryStatus: "queued",
+        disposition: "turn_started",
       });
       await aClient.waitForFinish(String(self.agentId), 10000);
       expect(
@@ -2044,12 +2117,13 @@ test(
     expect(task.content).toEqual([
       expect.objectContaining({
         type: "text",
-        text: expect.stringContaining('"deliveryStatus":"queued"'),
+        text: expect.stringContaining('"disposition":"turn_started"'),
       }),
     ]);
     expect(task.structuredContent).toMatchObject({
       success: true,
-      deliveryStatus: "queued",
+      disposition: "turn_started",
+      status: "running",
       serverId: bId,
     });
     // An idle recipient must not report old idle as completion of its queued task.
@@ -2064,11 +2138,16 @@ test(
       },
     });
     expect(report.isError).not.toBe(true);
-    expect(report.structuredContent).toMatchObject({ deliveryStatus: "queued", serverId: aId });
+    expect(report.structuredContent).toMatchObject({
+      disposition: "turn_started",
+      serverId: aId,
+    });
     // A CLI process can take longer than the two-second quiet window to start.
     // Exercise each delivery across windows; delivery.test.ts owns batching with a clock.
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toMatch(/^REMOTE_REPORT <ready>\n\n<paseo-message /);
+    // A send to a running recipient is queued; this one is expected to start a turn.
+    expect((await origin.client.waitForFinish(parent.id, 10000)).status).toBe("idle");
 
     const cli = await runCli(
       [
@@ -2085,23 +2164,12 @@ test(
         timeout: 20000,
       },
     );
-    expect(JSON.parse(cli.stdout)).toMatchObject({ status: "queued" });
+    expect(JSON.parse(cli.stdout)).toMatchObject({
+      status: "sent",
+      disposition: "turn_started",
+    });
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain("LOCAL_CLI_REPORT");
-    const receiptStates = async () => {
-      const directory = join(a.paseoHome, "agent-requests");
-      const receipts = await Promise.all(
-        (await readdir(directory))
-          .filter((file) => file.endsWith(".json"))
-          .map(async (file) => JSON.parse(await readFile(join(directory, file), "utf8"))),
-      );
-      return receipts
-        .filter(
-          (receipt) => receipt.agentId === parent.id && typeof receipt.fingerprint === "string",
-        )
-        .map((receipt) => receipt.state)
-        .sort();
-    };
     finishChild.resolve();
     // The child already reported to the parent during turn 1, so finishing that turn does not
     // queue a duplicate `finished` notice.
@@ -2110,12 +2178,15 @@ test(
         timeout: 10000,
       })
       .toBe("idle");
+    const agentMessages = async () =>
+      (await origin.client.fetchAgentTimeline(parent.id)).entries.flatMap((row) =>
+        row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:")
+          ? [row.item]
+          : [],
+      );
     await expect
-      .poll(receiptStates, {
-        timeout: 10000,
-        message: "Parent accepted the batch; waiting for durable receipt commits",
-      })
-      .toEqual(["completed", "completed"]);
+      .poll(agentMessages, { timeout: 10000, message: "Parent accepted both reports" })
+      .toHaveLength(2);
     expect(parentPrompts).toHaveLength(2);
 
     // A follow-up turn that finishes without calling send_agent_prompt still sends automatic completion.
@@ -2127,12 +2198,7 @@ test(
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(3);
     expect(parentPrompts[2]).toContain('event="finished"');
     expect(parentPrompts[2]).toContain(`source-agent-id="${child.id}"`);
-    const timeline = await origin.client.fetchAgentTimeline(parent.id);
-    const delivered = timeline.entries.flatMap((row) =>
-      row.item.type === "tool_call" && row.item.callId.startsWith("paseo-agent-message:")
-        ? [row.item]
-        : [],
-    );
+    const delivered = await agentMessages();
     expect(
       delivered.map(({ name, agentMessage, detail }) => [
         name,
@@ -2146,6 +2212,7 @@ test(
       ["agent_finished", undefined, undefined, "Batch child"],
     ]);
     expect(delivered[0]!.agentMessage!.text).toBe("REMOTE_REPORT <ready>");
+    const timeline = await origin.client.fetchAgentTimeline(parent.id);
     expect(timeline.entries.filter((row) => row.item.type === "user_message")).toEqual([]);
 
     const human = await aWorkspace.agents.create({
@@ -3035,8 +3102,8 @@ test.each([false, true])(
     });
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
-      deliveryStatus: "queued",
-      status: "closed",
+      disposition: "turn_started",
+      status: "running",
       subscribed: false,
     });
     await started.promise;

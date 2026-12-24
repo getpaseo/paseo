@@ -20,7 +20,7 @@ import type {
 } from "@getpaseo/plugin";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import type {
-  PluginAccount,
+  AccessAuthenticatorRegistration,
   PluginHandlerContext,
   PluginNotificationSendInput,
   PluginNotificationSendResult,
@@ -42,8 +42,9 @@ import {
   OPTIONAL_FORGE_SERVICE_METHODS,
   PLUGIN_FORGE_SERVICE_METHODS,
 } from "@getpaseo/plugin/internal/forge";
-import { EMPTY_PLUGIN_ORIGIN, SYSTEM_PLUGIN_ACCOUNT } from "./access-audit.js";
+import { toDaemonCaller } from "../authorization/index.js";
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
   PluginSubscriptionHandlers,
@@ -93,6 +94,9 @@ function isHttpUrl(value: string): boolean {
     return false;
   }
 }
+
+const CALL_SCOPE_ENDED_MESSAGE =
+  "Caller-scoped context.paseo cannot be used after its handler returned; use the current handler's context.paseo or server.paseo.";
 
 /**
  * The operation the daemon calls for each instance hook. Validation and registration both read
@@ -285,6 +289,8 @@ export function createPluginWorker(options: {
   >();
   let worktreeManager: WorktreeManagerRegistration | null = null;
   const worktreeRequests = new Map<string, AbortController>();
+  const accessAuthenticators = new Map<string, AccessAuthenticatorRegistration>();
+  const accessAuthRequests = new Map<string, AbortController>();
   let readySent = false;
   const providerConnections = new Map<
     string,
@@ -467,6 +473,30 @@ export function createPluginWorker(options: {
       if (worktreeManager !== manager) return;
       worktreeManager = null;
       send({ type: "worktree_manager.changed", worktreeManager: null });
+    };
+  }
+
+  function accessAuthenticatorIds(): string[] {
+    return [...accessAuthenticators.keys()].sort();
+  }
+
+  function registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void {
+    const id = typeof authenticator?.id === "string" ? authenticator.id.trim() : "";
+    if (!id || typeof authenticator.authenticate !== "function") {
+      throw new Error("Access authenticator must define an id and authenticate()");
+    }
+    if (accessAuthenticators.has(id)) {
+      throw new Error(`Duplicate access authenticator: ${id}`);
+    }
+    accessAuthenticators.set(id, authenticator);
+    if (readySent) {
+      send({ type: "access_authenticators.changed", ids: accessAuthenticatorIds() });
+    }
+    return () => {
+      if (!accessAuthenticators.delete(id)) return;
+      if (readySent) {
+        send({ type: "access_authenticators.changed", ids: accessAuthenticatorIds() });
+      }
     };
   }
 
@@ -800,6 +830,7 @@ export function createPluginWorker(options: {
     appVersion: string;
     reconnect: boolean;
     transportFactory: typeof transportFactory;
+    closedMessage?: string;
   }): DaemonClient {
     return new DaemonClient({
       url: clientOptions.url,
@@ -808,6 +839,7 @@ export function createPluginWorker(options: {
       appVersion: clientOptions.appVersion,
       reconnect: { enabled: clientOptions.reconnect },
       transportFactory: clientOptions.transportFactory,
+      closedMessage: clientOptions.closedMessage,
       // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
       capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
@@ -826,6 +858,7 @@ export function createPluginWorker(options: {
       clientId: `${createPluginClientId(initializedPluginId)}:scope:${callScopeId}`,
       appVersion: initializedAppVersion,
       reconnect: false,
+      closedMessage: CALL_SCOPE_ENDED_MESSAGE,
       transportFactory: createPluginDaemonTransportFactory(
         {
           send(message) {
@@ -891,8 +924,10 @@ export function createPluginWorker(options: {
     secretStore = message.settingsDirectory
       ? new PluginSecretStore(message.settingsDirectory)
       : null;
-    if (!paseo) throw new Error("Plugin Paseo API is unavailable");
-    const contributedCleanup = contribute({
+    await mkdir(message.dataDir, { recursive: true });
+    const contributedCleanup = await contribute({
+      host: message.host,
+      dataDir: message.dataDir,
       paseo,
       handle,
       secrets,
@@ -901,6 +936,7 @@ export function createPluginWorker(options: {
       registerUsageSource,
       registerWorktreeManager,
       registerTunnelProvider,
+      registerAccessAuthenticator,
       registerAuthenticationSource: auth.register,
       authentication: auth.authentication,
       registerSettings,
@@ -939,6 +975,7 @@ export function createPluginWorker(options: {
       hooks: hooks.catalog(),
       worktreeManager: worktreeManagerCapabilities(),
       tunnelProviders: tunnelProviderCatalog(),
+      accessAuthenticators: accessAuthenticatorIds(),
       providers: [...providers.values()]
         .sort((left, right) => left.id.localeCompare(right.id))
         .map(providerMetadata),
@@ -989,6 +1026,11 @@ export function createPluginWorker(options: {
       pending.reject(new Error("Plugin is stopping"));
     notificationRequests.clear();
     worktreeManager = null;
+    for (const controller of accessAuthRequests.values()) {
+      controller.abort(new Error("Plugin is stopping"));
+    }
+    accessAuthRequests.clear();
+    accessAuthenticators.clear();
     const currentCleanup = cleanup;
     cleanup = null;
     try {
@@ -1346,6 +1388,38 @@ export function createPluginWorker(options: {
     return true;
   }
 
+  function dispatchActiveMessage(message: PluginProcessRequest): void {
+    if (handleToolMessage(message)) return;
+    if (handleProviderQueryMessage(message)) return;
+    if (message.type === "usage.fetch" || message.type === "usage.discover") {
+      handleUsageRequest(message);
+      return;
+    }
+    if (handleProviderConnectOrSend(message)) return;
+    if (message.type === "paseo_frame" || message.type === "paseo_close") return;
+    if (isHookMessage(message)) {
+      handleHookMessage(message);
+      return;
+    }
+    if (isWorktreeMessage(message)) {
+      handleWorktreeMessage(message);
+      return;
+    }
+    if (isTunnelMessage(message)) {
+      handleTunnelMessage(message);
+      return;
+    }
+    if (message.type === "access.authenticate" || message.type === "access.authenticate.cancel") {
+      handleAccessAuthMessage(message);
+      return;
+    }
+    if (message.type === "invoke") invoke(message);
+    else if (message.type === "invoke_forge") handleForgeInvocation(message);
+    else if (message.type === "subscribe" || message.type === "unsubscribe") {
+      handleSubscriptionMessage(message);
+    }
+  }
+
   function handleMessage(rawMessage: unknown): void {
     const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
     if (!parsed.success) {
@@ -1375,29 +1449,7 @@ export function createPluginWorker(options: {
       rejectWhileStopping(message);
       return;
     }
-    if (handleToolMessage(message)) return;
-    if (handleProviderQueryMessage(message)) return;
-    if (message.type === "usage.fetch" || message.type === "usage.discover") {
-      handleUsageRequest(message);
-      return;
-    }
-    if (handleProviderConnectOrSend(message)) return;
-    if (message.type === "paseo_frame" || message.type === "paseo_close") return;
-    if (isHookMessage(message)) {
-      handleHookMessage(message);
-      return;
-    }
-    if (isWorktreeMessage(message)) {
-      handleWorktreeMessage(message);
-      return;
-    }
-    if (isTunnelMessage(message)) {
-      handleTunnelMessage(message);
-      return;
-    }
-    if (message.type === "invoke") invoke(message);
-    else if (message.type === "invoke_forge") handleForgeInvocation(message);
-    else handleSubscriptionMessage(message);
+    dispatchActiveMessage(message);
   }
 
   function invoke(message: Extract<PluginProcessRequest, { type: "invoke" }>): void {
@@ -1410,8 +1462,7 @@ export function createPluginWorker(options: {
       });
       return;
     }
-    const account: PluginAccount = message.account ?? SYSTEM_PLUGIN_ACCOUNT;
-    const origin = message.origin ?? EMPTY_PLUGIN_ORIGIN;
+    const { account, origin } = toDaemonCaller(message);
     void registered.contract.input
       .parseAsync(message.input)
       .then(async (input) => {
@@ -1527,8 +1578,7 @@ export function createPluginWorker(options: {
     const context = {
       paseo,
       signal: controller.signal,
-      account: SYSTEM_PLUGIN_ACCOUNT,
-      origin: EMPTY_PLUGIN_ORIGIN,
+      ...toDaemonCaller(message),
     };
     void (async () => {
       if (message.type === "worktree.create") {
@@ -1566,6 +1616,50 @@ export function createPluginWorker(options: {
           send({ type: "error", requestId: message.requestId, error: describeError(error) }),
       )
       .finally(() => worktreeRequests.delete(message.requestId));
+  }
+
+  function handleAccessAuthMessage(
+    message: Extract<
+      PluginProcessRequest,
+      { type: "access.authenticate" | "access.authenticate.cancel" }
+    >,
+  ): void {
+    if (message.type === "access.authenticate.cancel") {
+      accessAuthRequests.get(message.requestId)?.abort(new Error("Access authentication canceled"));
+      return;
+    }
+    if (!paseo) {
+      send({
+        type: "error",
+        requestId: message.requestId,
+        error: "Plugin Paseo API is unavailable",
+      });
+      return;
+    }
+    const authenticator = accessAuthenticators.get(message.authenticatorId);
+    if (!authenticator) {
+      send({
+        type: "error",
+        requestId: message.requestId,
+        error: `Unknown access authenticator: ${message.authenticatorId}`,
+      });
+      return;
+    }
+    const controller = new AbortController();
+    accessAuthRequests.set(message.requestId, controller);
+    Promise.resolve()
+      .then(() =>
+        authenticator.authenticate(structuredClone(message.connection), {
+          paseo: paseo!,
+          signal: controller.signal,
+        }),
+      )
+      .then(
+        (output) => send({ type: "result", requestId: message.requestId, output }),
+        (error) =>
+          send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+      )
+      .finally(() => accessAuthRequests.delete(message.requestId));
   }
 
   function isTunnelMessage(

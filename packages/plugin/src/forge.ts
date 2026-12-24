@@ -152,6 +152,10 @@ const PullRequestCheckoutRefSchema = z.object({
   remoteUrl: OptStr,
   remoteRef: Str,
 });
+const ChangeRequestHeadTrustSchema = z.discriminatedUnion("trusted", [
+  z.object({ trusted: z.literal(true) }),
+  z.object({ trusted: z.literal(false), headRepository: Str }),
+]);
 const PullRequestCheckoutTargetSchema = z.object({
   number: PosInt,
   baseRefName: Str,
@@ -163,6 +167,7 @@ const PullRequestCheckoutTargetSchema = z.object({
   headRepositoryUrl: NullStr,
   isCrossRepository: Bool,
   headRefKind: z.enum(["branch", "pull-ref"]).optional(),
+  headTrust: ChangeRequestHeadTrustSchema.optional(),
 });
 const PullRequestCheckSchema = z.object({
   name: Str,
@@ -334,6 +339,7 @@ const SuccessResultSchema = z.object({ success: z.literal(true) });
 
 export type IssueSummary = z.infer<typeof IssueSummarySchema>;
 export type PullRequestSummary = z.infer<typeof PullRequestSummarySchema>;
+export type ChangeRequestHeadTrust = z.infer<typeof ChangeRequestHeadTrustSchema>;
 export type PullRequestCheckoutRef = z.infer<typeof PullRequestCheckoutRefSchema>;
 export type PullRequestCheckoutTarget = z.infer<typeof PullRequestCheckoutTargetSchema>;
 export type PullRequestCheck = z.infer<typeof PullRequestCheckSchema>;

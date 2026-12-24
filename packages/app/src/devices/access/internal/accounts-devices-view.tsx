@@ -45,6 +45,7 @@ function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
         : null,
     clients: data.clients,
     deviceKey,
+    currentCredentialId: data.serverInfo?.currentCredentialId,
     nowMs,
   });
 }
@@ -234,7 +235,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
       <SharedAccessSection
         serverId={serverId}
         accounts={model.sharedAccounts}
-        invitations={model.pendingInvitations}
+        invitations={model.sharedInvitations}
         nowMs={nowMs}
         actions={actions}
         onAddDeviceForAccount={setInviteFor}

@@ -70,3 +70,9 @@ export {
   type PluginForgeSvgPathIcon,
   type PluginForgeUrlGrammar,
 } from "./forge.js";
+export type { SessionScope } from "@getpaseo/protocol/session-scope";
+
+export {
+  DirectoryFieldValueSchema,
+  type DirectoryFieldValue,
+} from "@getpaseo/protocol/provider-config";

@@ -7,7 +7,7 @@ import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { getE2EDaemonPort, wsRoutePatternForPort } from "./daemon-port";
+import { getE2EDaemonPort } from "./daemon-port";
 import { getServerId } from "./server-id";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
@@ -194,33 +194,6 @@ export async function fetchMcpTools(
     status: res.status,
     tools: (parsed.result?.tools ?? []).map((tool) => tool.name),
   };
-}
-
-/** Strips `features.mcpServer` from a daemon's `server_info` frame to simulate an older host. */
-export async function stripMcpServerFeature(page: Page, endpoint: string): Promise<void> {
-  const port = endpoint.split(":").pop();
-  if (!port) {
-    throw new Error(`Unexpected daemon endpoint: ${endpoint}`);
-  }
-  await page.routeWebSocket(wsRoutePatternForPort(port), (browser) => {
-    const server = browser.connectToServer();
-    browser.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      if (typeof message !== "string") {
-        browser.send(message);
-        return;
-      }
-      const envelope = JSON.parse(message);
-      if (
-        envelope.message?.type === "status" &&
-        envelope.message.payload?.status === "server_info" &&
-        envelope.message.payload.features
-      ) {
-        delete envelope.message.payload.features.mcpServer;
-      }
-      browser.send(JSON.stringify(envelope));
-    });
-  });
 }
 
 export const FAKE_TUNNEL_LABEL = "E2E Tunnel";

@@ -4,9 +4,11 @@ import {
   PLUGIN_FORGE_SERVICE_METHODS,
   type PluginForgeServerProviderDescriptor,
   type PluginForgeServiceMethod,
+  type PullRequestCheckoutTarget,
 } from "@getpaseo/plugin/internal/forge";
 import { normalizeHost } from "@getpaseo/protocol/git-remote";
 import { z } from "zod";
+import { describeHeadRepository } from "../../utils/change-request-checkout.js";
 
 const RequiredTextSchema = z.string().trim().min(1);
 const RequiredForgeServiceMethods = PLUGIN_FORGE_SERVICE_METHODS.filter(
@@ -82,6 +84,17 @@ export function parsePluginForgeResult(
   value: unknown,
 ): unknown {
   const parsed = FORGE_RESULT_SCHEMAS[method].safeParse(value);
-  if (parsed.success) return parsed.data;
-  throw new Error(`Plugin forge ${method} returned invalid output: ${parsed.error.message}`);
+  if (!parsed.success) {
+    throw new Error(`Plugin forge ${method} returned invalid output: ${parsed.error.message}`);
+  }
+  if (method === "getPullRequestCheckoutTarget") {
+    const target = parsed.data as PullRequestCheckoutTarget;
+    const headTrust =
+      target.headTrust ??
+      (!target.isCrossRepository && target.headRefKind !== "pull-ref"
+        ? { trusted: true as const }
+        : { trusted: false as const, headRepository: describeHeadRepository(target) });
+    return { ...target, headTrust };
+  }
+  return parsed.data;
 }

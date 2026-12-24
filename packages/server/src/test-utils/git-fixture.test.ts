@@ -27,6 +27,15 @@ describe("git-fixture", () => {
     expect(await fixture.git(["config", "--global", "--list"])).toBe("");
   });
 
+  test("keeps an empty initial tree separate from the default template", async () => {
+    const dir = await createTempDir("empty-fixture-");
+    const fixture = await createGitFixture({ dir, initialCommit: "empty" });
+    expect(await fixture.git(["ls-tree", "--name-only", "HEAD"])).toBe("");
+    expect(await (await createGitFixture()).git(["ls-tree", "--name-only", "HEAD"])).toBe(
+      "README.md",
+    );
+  });
+
   test("supports custom initial branch names", async () => {
     const fixture = await createGitFixture({ branch: "develop" });
 

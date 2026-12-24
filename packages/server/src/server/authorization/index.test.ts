@@ -260,6 +260,9 @@ describe("SessionAuthorization", () => {
       collaborator.allowsInbound(inboundMessage("access.account.upsert_external.request")),
     ).toBe(false);
     expect(collaborator.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(false);
+    expect(collaborator.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      false,
+    );
 
     const accessManager = new SessionAuthorization(["access.manage"]);
     expect(
@@ -270,6 +273,12 @@ describe("SessionAuthorization", () => {
     ).toBe(true);
     expect(accessManager.allowsInbound(inboundMessage("access.session.evict.request"))).toBe(true);
     expect(accessManager.allowsOutbound(outboundMessage("access.session.evict.response"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsInbound(inboundMessage("access.session.set_scope.request"))).toBe(
+      true,
+    );
+    expect(accessManager.allowsOutbound(outboundMessage("access.session.set_scope.response"))).toBe(
       true,
     );
   });

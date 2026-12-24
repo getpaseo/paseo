@@ -903,6 +903,28 @@ describe("ForgeService", () => {
     ).rejects.toThrow();
   });
 
+  it.each([
+    ["a same-repository head", { isCrossRepository: false }, { trusted: true }],
+    [
+      "a deleted fork",
+      { isCrossRepository: true, headRepositoryOwner: null, headRepository: null },
+      { trusted: false, headRepository: "unknown repository" },
+    ],
+  ])("declares head trust for %s", async (_name, pullRequest, headTrust) => {
+    const response = JSON.parse(pullRequestCheckoutTargetJson());
+    Object.assign(response.data.repository.pullRequest, pullRequest);
+    const runner = createRunner([repoViewJson(), JSON.stringify(response)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 526 });
+
+    expect(target.headTrust).toEqual(headTrust);
+  });
+
   it("loads pull request checkout target details through GraphQL", async () => {
     const runner = createRunner([repoViewJson(), pullRequestCheckoutTargetJson()]);
     const service = createGitHubService({
@@ -926,6 +948,7 @@ describe("ForgeService", () => {
       headRepositoryUrl: "https://github.com/therainisme/paseo",
       isCrossRepository: true,
       headRefKind: "branch",
+      headTrust: { trusted: false, headRepository: "therainisme/paseo" },
     });
 
     expect(runner.calls).toHaveLength(2);

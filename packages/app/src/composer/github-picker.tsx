@@ -7,6 +7,7 @@ import { withUnistyles } from "react-native-unistyles";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type { ComposerAttachment } from "@/attachments/types";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
+import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { findForgeItemByOption, isAttachmentSelectedForForgeItem } from "@/composer/actions";
 import { getForgePresentation, type ForgePresentation } from "@/git/forge";
 import type { ClientForgeHostSnapshot } from "@/git/client-forge-registry";
@@ -69,7 +70,15 @@ export interface ComposerGithubPickerProps {
   onToggleItem: (item: ForgeSearchItem) => void;
 }
 
-export function ComposerGithubPicker({
+export function ComposerGithubPicker(props: ComposerGithubPickerProps) {
+  return (
+    <AfterWorkspaceSwitch needed={props.open}>
+      <GithubCombobox {...props} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function GithubCombobox({
   items,
   clientForgeHost,
   searchQuery,

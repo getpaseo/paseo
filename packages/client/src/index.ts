@@ -68,6 +68,7 @@ import type {
   AccessInvitationSummary,
   AccessMode,
   AccessPolicy,
+  SessionScope,
 } from "@getpaseo/protocol/access";
 import {
   attachAccessAccountsListener,
@@ -90,6 +91,7 @@ export {
   type AccessSessionEvictTarget,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type PerDaemonDeviceKeys,
 } from "./daemon-client.js";
 export type {
   AccessAccountAvatarGetResponse,
@@ -114,7 +116,9 @@ export type {
   AccessPolicy,
   AccessPolicySetResponse,
   AccessSessionEvictResponse,
+  AccessSessionSetScopeResponse,
   AccessStatusGetResponse,
+  SessionScope,
 } from "@getpaseo/protocol/access";
 export {
   AgentQueueCollection,
@@ -799,6 +803,10 @@ export interface PaseoAccessActions {
   sessions: {
     list(options?: { includeInternal?: boolean }): Promise<DaemonSessionSummary[]>;
     evict(target: AccessSessionEvictTarget): Promise<{ evicted: number }>;
+    setScope(
+      sessionId: string,
+      scope: SessionScope | null,
+    ): Promise<{ sessionId: string; updated: boolean; scope: SessionScope | null }>;
   };
 }
 
@@ -892,8 +900,14 @@ export function createPaseoApi(
   const agentListeners = new Set<PaseoAgentUpdateHandler>();
   const workspaceListeners = new Set<PaseoWorkspaceUpdateHandler>();
   const lifetime = new AbortController();
+  const assertActive = () => {
+    if (!lifetime.signal.aborted) return;
+    // A closed client says why, which explains more than this API's own state.
+    daemonClient.assertOpen();
+    throw new Error("Paseo API is disposed");
+  };
   const own = <T extends { release(): Promise<void> }>(create: () => T): T => {
-    if (lifetime.signal.aborted) throw new Error("Paseo API is disposed");
+    assertActive();
     const handle = create();
     handles.add(handle);
     const release = handle.release.bind(handle);
@@ -904,14 +918,14 @@ export function createPaseoApi(
     return handle;
   };
   const listenAgents = (handler: PaseoAgentUpdateHandler) => {
-    if (lifetime.signal.aborted) throw new Error("Paseo API is disposed");
+    assertActive();
     agentListeners.add(handler);
     return () => {
       agentListeners.delete(handler);
     };
   };
   const listenWorkspaces = (handler: PaseoWorkspaceUpdateHandler) => {
-    if (lifetime.signal.aborted) throw new Error("Paseo API is disposed");
+    assertActive();
     workspaceListeners.add(handler);
     return () => {
       workspaceListeners.delete(handler);
@@ -1043,7 +1057,12 @@ export function createPaseoApi(
 
   return {
     dispose,
-    hosts: createHostActions(daemonClient, { own, signal: lifetime.signal, api: createPaseoApi }),
+    hosts: createHostActions(daemonClient, {
+      own,
+      assertActive,
+      signal: lifetime.signal,
+      api: createPaseoApi,
+    }),
     observeEvents,
     terminals,
     projects: {
@@ -1197,6 +1216,10 @@ export function createPaseoApi(
         evict: async (target) => ({
           evicted: (await daemonClient.evictAccessSessions(target)).evicted,
         }),
+        setScope: async (sessionId, scope) => {
+          const result = await daemonClient.setAccessSessionScope(sessionId, scope);
+          return { sessionId: result.sessionId, updated: result.updated, scope: result.scope };
+        },
       },
     },
   };

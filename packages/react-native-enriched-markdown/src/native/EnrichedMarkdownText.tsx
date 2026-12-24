@@ -1,6 +1,9 @@
 import { useMemo, useCallback, useRef, useEffect } from 'react';
 import EnrichedMarkdownTextNativeComponent from '../EnrichedMarkdownTextNativeComponent';
-import type { MarkdownStyleInternal } from '../EnrichedMarkdownTextNativeComponent';
+import type {
+  LinkContextMenuEvent as NativeLinkContextMenuEvent,
+  MarkdownStyleInternal,
+} from '../EnrichedMarkdownTextNativeComponent';
 import EnrichedMarkdownNativeComponent from '../EnrichedMarkdownNativeComponent';
 import {
   isLinkRecognitionEqual,
@@ -35,6 +38,7 @@ import type {
 import type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
@@ -55,6 +59,7 @@ export type {
 export type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
@@ -140,6 +145,7 @@ export const EnrichedMarkdownText = ({
   containerStyle,
   onLinkPress,
   onLinkLongPress,
+  onLinkContextMenu,
   onImagePress,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
@@ -317,6 +323,19 @@ export const EnrichedMarkdownText = ({
     [onLinkLongPress]
   );
 
+  const handleLinkContextMenu = useCallback(
+    (e: NativeSyntheticEvent<NativeLinkContextMenuEvent>) => {
+      const { url, sourceType, pageX, pageY } = e.nativeEvent;
+      onLinkContextMenu?.({
+        url,
+        sourceType: sourceType as LinkContextMenuEvent['sourceType'],
+        pageX,
+        pageY,
+      });
+    },
+    [onLinkContextMenu]
+  );
+
   const handleImagePress = useCallback(
     (e: NativeSyntheticEvent<ImagePressEvent>) => {
       const { url, altText } = e.nativeEvent;
@@ -421,6 +440,7 @@ export const EnrichedMarkdownText = ({
     markdownStyle: normalizedStyle,
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
+    onLinkContextMenu: handleLinkContextMenu,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
     onTaskListItemPress: handleTaskListItemPress,
