@@ -11,7 +11,7 @@ export function gate() {
     /** Waits for the point to be reached, failing with `operation`'s result if it ends first. */
     async enteredDuring(operation: Promise<unknown>): Promise<void> {
       const endedFirst = operation.then((result) => {
-        throw new Error(`Ended before reaching the gate: ${String(result)}`);
+        throw new Error(`Ended before reaching the gate: ${JSON.stringify(result)}`);
       });
       await Promise.race([entered.promise, endedFirst]);
     },

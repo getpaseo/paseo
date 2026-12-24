@@ -210,12 +210,7 @@ import {
 } from "@getpaseo/protocol/agent-attention-notification";
 import { createGitHubService } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
-import {
-  extractHttpBearerToken,
-  extractWsBearerProtocol,
-  extractWsBearerToken,
-  type DaemonAuthConfig,
-} from "./auth.js";
+import { extractWsBearerToken, separateUpgradePassword, type DaemonAuthConfig } from "./auth.js";
 import {
   DaemonPasswordStore,
   type DaemonPasswordChangeEvent,
@@ -1594,10 +1589,8 @@ export class VoiceAssistantWebSocketServer {
     ws.pause();
     try {
       // COMPAT(headerAuth): added in v0.9.1, remove after 2027-03-24.
-      const protocol = extractWsBearerProtocol(request.headers["sec-websocket-protocol"]);
-      const token =
-        extractHttpBearerToken(request.headers.authorization) ?? extractWsBearerToken(protocol);
-      const opened = await this.admitOnOpen(ws, request, token);
+      const { password } = separateUpgradePassword(request.headers);
+      const opened = await this.admitOnOpen(ws, request, password);
       if (opened === "rejected") {
         return;
       }
@@ -3063,11 +3056,11 @@ export class VoiceAssistantWebSocketServer {
   private buildPluginAccessConnection(
     message: WSHelloMessage,
     identity: WebSocketConnectionIdentity,
-    withheldPassword: string | undefined,
+    withholdPasswordOnOpen: boolean,
   ): PluginAccessConnection {
     const headers =
-      identity.headers && withheldPassword !== undefined
-        ? withoutUpgradePassword(identity.headers)
+      identity.headers && withholdPasswordOnOpen
+        ? separateUpgradePassword(identity.headers).otherHeaders
         : identity.headers;
     return {
       transport: this.classifyAccessTransport(identity),
@@ -3116,7 +3109,7 @@ export class VoiceAssistantWebSocketServer {
             connection: this.buildPluginAccessConnection(
               message,
               pending.identity,
-              withholdPasswordOnOpen ? pending.passwordOnOpen : undefined,
+              withholdPasswordOnOpen,
             ),
             authenticate: authenticators.authenticate,
             resolveIdentity: (identity) =>
@@ -5892,16 +5885,6 @@ function isLoopbackAddress(address: string): boolean {
   if (normalized === "::1" || normalized === "0:0:0:0:0:0:0:1") return true;
   const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
   return ipv4.startsWith("127.");
-}
-
-/** The upgrade headers without the places `extractWsBearerToken` and its HTTP twin read. */
-function withoutUpgradePassword(headers: Record<string, string>): Record<string, string> {
-  const rest = { ...headers };
-  if (extractHttpBearerToken(rest.authorization) !== null) delete rest.authorization;
-  if (extractWsBearerProtocol(rest["sec-websocket-protocol"]) !== null) {
-    delete rest["sec-websocket-protocol"];
-  }
-  return rest;
 }
 
 function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {

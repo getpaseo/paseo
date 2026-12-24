@@ -1455,7 +1455,7 @@ describe("AccessService", () => {
         return service.resolveHello({ ...evidence, proof: first.proof });
       };
       const resolving = signIn();
-      await comparison.entered;
+      await comparison.enteredDuring(resolving);
 
       passwordStore.reloadFromPersisted(undefined);
       comparison.release();
