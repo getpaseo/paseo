@@ -143,6 +143,30 @@ test("auto-name applies the generated title to the first agent still showing the
   expect(harness.stored().title).toBe("Generated login fix");
 });
 
+test("auto-name preserves an explicit first-agent title equal to the prompt title", async () => {
+  const settled = deferred();
+  const harness = createAutoNameHarness({
+    workspaceTitle: "Fix login bug",
+    agentTitle: "Fix login bug",
+    prompt: "Fix login bug",
+    generatedTitle: "Generated login fix",
+    onEmitted: () => settled.resolve(),
+  });
+
+  harness.autoName.scheduleForDirectory(
+    {
+      workspaceId: harness.workspace.workspaceId,
+      cwd: harness.workspace.cwd,
+      firstAgentContext: { prompt: "Fix login bug" },
+    },
+    { firstAgentTitleIsExplicit: true },
+  );
+
+  await settled.promise;
+  expect(harness.stored().title).toBe("Generated login fix");
+  expect(harness.setTitle).not.toHaveBeenCalled();
+});
+
 test("auto-name keeps a manually renamed agent title", async () => {
   const settled = deferred();
   const harness = createAutoNameHarness({

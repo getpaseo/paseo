@@ -6152,6 +6152,7 @@ export class Session {
               resolvedIntent.config.cwd,
               this.getAgentSelectionFromSnapshot(liveSnapshot.config, liveSnapshot.runtimeInfo),
             ),
+            firstAgentTitleIsExplicit: explicitTitle !== null,
           },
         );
       }
@@ -9280,6 +9281,7 @@ export class Session {
             workspace.cwd,
             request.agent?.config,
           ),
+          firstAgentTitleIsExplicit: explicitTitle !== null,
         },
       );
     }
@@ -9349,6 +9351,7 @@ export class Session {
             workspace.cwd,
             request.agent?.config,
           ),
+          firstAgentTitleIsExplicit: explicitTitle !== null,
         },
       );
     }
