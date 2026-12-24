@@ -18,9 +18,11 @@ import {
   expectPairingSheetFor,
   startSilentRelay,
 } from "../support/helpers/opened-link";
+import { renameHostFromSettings } from "../support/helpers/hosts";
 import { expectInviteRefused } from "../support/helpers/paste-invite";
 import { inviteLinkFor, pairingLinkFor, startRelayHost } from "../support/helpers/relay-host";
 import { expectAppRoute } from "../support/helpers/route-assertions";
+import { openClientHostSettings } from "../support/helpers/settings";
 
 test("an opened link asks a protected host's password, and says when its invite is spent", async ({
   page,
@@ -29,6 +31,7 @@ test("an opened link asks a protected host's password, and says when its invite 
   const host = await startRelayHost("opened-link-protected", { password });
   const { serverId } = host.daemon;
   const home = buildNewWorkspaceRoute({ serverId });
+  const savedLabel = "Studio Mac";
 
   try {
     await test.step("a link without a login asks for the host's password", async () => {
@@ -42,18 +45,24 @@ test("an opened link asks a protected host's password, and says when its invite 
       await expectPairingSheetClosed(page);
     });
 
+    await test.step("the saved host is renamed", async () => {
+      await openSettings(page);
+      await openClientHostSettings(page, serverId);
+      await renameHostFromSettings(page, savedLabel);
+    });
+
     const inviteLink = await inviteLinkFor(host.daemon, "demo");
 
     await test.step("an invite link signs in once confirmed", async () => {
       await reopenPairingLinkWithSavedHosts(page, inviteLink);
-      await expectReplaceLoginQuestion(page, host.daemon);
+      await expectReplaceLoginQuestion(page, savedLabel);
       await replaceLogin(page);
       await expectAppRoute(page, home, { timeout: 30_000 });
     });
 
     await test.step("the same link again is refused in the sheet", async () => {
       await reopenPairingLinkWithSavedHosts(page, inviteLink);
-      await expectReplaceLoginQuestion(page, host.daemon);
+      await expectReplaceLoginQuestion(page, savedLabel);
       await replaceLogin(page);
       await expectInviteRefused(page, "Invite already used");
       await expectPairingSheetFor(page, inviteLink);

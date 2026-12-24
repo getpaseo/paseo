@@ -1,4 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import type { LinkPairing } from "@/runtime/host-runtime";
 import { openPairLink, type PairLink } from "./pair-link-model";
 
@@ -48,6 +49,11 @@ export interface AddHostSession {
   menu: AddHostMenu;
   step: StoreApi<AddHostStep>;
   choose(method: AddHostMethod | null): void;
+  /**
+   * Takes what the camera read. A pairing link moves a scanning session to the pairing sheet;
+   * any other code, or a later frame of the same one, does nothing.
+   */
+  scan(data: string): void;
   /** Leaves a method for the list. An opened link came from no list, so this closes. */
   back(): void;
   close(): void;
@@ -74,6 +80,12 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
       choose(method: AddHostMethod | null) {
         step.setState(stepFor(method), true);
       },
+      scan(data) {
+        if (step.getState().method !== "scan") return;
+        const link = data.trim();
+        if (!isImportableConnectionLink(link)) return;
+        step.setState(pairingSheet(link), true);
+      },
       back() {
         if (openedLink !== undefined) session.close();
         else session.choose(null);
@@ -95,13 +107,13 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
         return run(running.signal);
       },
     };
-    function pairingSheet(link?: string): AddHostStep {
+    function pairingSheet(externalLink?: string): AddHostStep {
       const pairLink = openPairLink({
         pairing: deps.beginLinkPairing(),
         attempt: session.attempt,
-        openedLink: link,
+        externalLink,
         onConnected: (serverId) => session.complete({ serverId }),
-        onDeclined: session.close,
+        onDeclined: session.back,
       });
       return { method: "link", pairLink };
     }

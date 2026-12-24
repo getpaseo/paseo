@@ -41,27 +41,27 @@ function apiKeyProvider(baseUrl: string): Record<string, unknown> {
 
 describe("Codex instance hooks", () => {
   let fixture: Awaited<ReturnType<typeof createInstanceFixture>>;
-  let instanceDir: string;
+  let managedPath: string;
   let userHome: string;
 
   beforeEach(async () => {
     fixture = await createInstanceFixture("codex");
-    ({ instanceDir, userHome } = fixture);
+    ({ managedPath, userHome } = fixture);
   });
 
   function instance(override: Parameters<typeof fixture.port>[0] = {}) {
     return fixture.port(override, createCodexInstanceHooks({ env: { CODEX_HOME: userHome } }));
   }
 
-  const config = () => readFile(path.join(instanceDir, "config.toml"), "utf8");
+  const config = () => readFile(path.join(managedPath, "config.toml"), "utf8");
 
   async function writeConfig(content: string): Promise<void> {
-    await mkdir(instanceDir, { recursive: true });
-    await writeFile(path.join(instanceDir, "config.toml"), content);
+    await fixture.prepareHome();
+    await writeFile(path.join(managedPath, "config.toml"), content);
   }
 
   test("its login is kept in a file inside the directory", async () => {
-    await instance({ instanceDir: true }).resolveRuntime();
+    await instance({ instanceSettings: { codexHome: { mode: "managed" } } }).resolveRuntime();
 
     await expect(config()).resolves.toBe(FILE_STORE);
   });
@@ -70,8 +70,8 @@ describe("Codex instance hooks", () => {
     const written = '# mine\nmodel = "gpt-5"\n\n[projects."/work"]\ntrust_level = "trusted"\n';
     await writeConfig(`\uFEFF${written}`);
 
-    await instance({ instanceDir: true }).resolveRuntime();
-    await instance({ instanceDir: true }).resolveRuntime();
+    await instance({ instanceSettings: { codexHome: { mode: "managed" } } }).resolveRuntime();
+    await instance({ instanceSettings: { codexHome: { mode: "managed" } } }).resolveRuntime();
 
     await expect(config()).resolves.toBe(FILE_STORE + written);
   });
@@ -80,13 +80,13 @@ describe("Codex instance hooks", () => {
     const chosen = 'model = "gpt-5"\ncli_auth_credentials_store = "keyring"\n';
     await writeConfig(chosen);
 
-    await instance({ instanceDir: true }).resolveRuntime();
+    await instance({ instanceSettings: { codexHome: { mode: "managed" } } }).resolveRuntime();
 
     await expect(config()).resolves.toBe(chosen);
   });
 
   test("an API key instance points Codex at the key, so it needs no ChatGPT login", async () => {
-    const port = instance({ instanceSettings: { authMode: "api_key" } });
+    const port = instance({ instanceSettings: { credentialSource: "api_key" } });
     await port.setSecrets({ apiKey: "sk-openai" });
 
     const runtime = await launch(port);
@@ -99,15 +99,18 @@ describe("Codex instance hooks", () => {
 
   test("an API key instance with a gateway sends its key there", async () => {
     const port = instance({
-      instanceDir: true,
-      instanceSettings: { authMode: "api_key", baseUrl: "https://gateway.test/" },
+      instanceSettings: {
+        codexHome: { mode: "managed" },
+        credentialSource: "api_key",
+        baseUrl: "https://gateway.test/",
+      },
     });
     await port.setSecrets({ apiKey: "sk-gateway" });
 
     const runtime = await launch(port);
 
     expect(runtime.env).toEqual({
-      CODEX_HOME: instanceDir,
+      CODEX_HOME: managedPath,
       OPENAI_API_KEY: "sk-gateway",
       OPENAI_BASE_URL: "https://gateway.test/",
     });
@@ -118,7 +121,7 @@ describe("Codex instance hooks", () => {
 
   test("the gateway in the instance's own env wins over the setting", async () => {
     const port = instance({
-      instanceSettings: { authMode: "api_key", baseUrl: "https://setting.test/v1" },
+      instanceSettings: { credentialSource: "api_key", baseUrl: "https://setting.test/v1" },
       env: { OPENAI_BASE_URL: "https://env.test/v1" },
     });
     await port.setSecrets({ apiKey: "sk" });
@@ -129,7 +132,7 @@ describe("Codex instance hooks", () => {
   });
 
   test("an API key instance without its key does not launch", async () => {
-    const port = instance({ instanceSettings: { authMode: "api_key" } });
+    const port = instance({ instanceSettings: { credentialSource: "api_key" } });
 
     await expect(port.resolveRuntime()).rejects.toThrow("apiKey");
   });
@@ -155,14 +158,13 @@ describe("Codex instance hooks", () => {
       await writeUserHome();
 
       await instance({
-        instanceDir: true,
-        instanceSettings: { shareStaticConfig: true },
+        instanceSettings: { codexHome: { mode: "managed" }, shareStaticConfig: true },
       }).resolveRuntime();
 
-      const entries = (await readdir(instanceDir)).sort();
+      const entries = (await readdir(managedPath)).sort();
       expect(entries).toEqual(["AGENTS.md", "config.toml", "rules", "skills"]);
       const linked = await Promise.all(
-        entries.map(async (entry) => (await lstat(path.join(instanceDir, entry))).isSymbolicLink()),
+        entries.map(async (entry) => (await lstat(path.join(managedPath, entry))).isSymbolicLink()),
       );
       expect(linked).toEqual([true, false, true, true]);
       await expect(config()).resolves.toBe(FILE_STORE);
@@ -172,8 +174,8 @@ describe("Codex instance hooks", () => {
   test("nothing is shared until the user asks", async () => {
     await writeUserHome();
 
-    await instance({ instanceDir: true }).resolveRuntime();
+    await instance({ instanceSettings: { codexHome: { mode: "managed" } } }).resolveRuntime();
 
-    await expect(readdir(instanceDir)).resolves.toEqual(["config.toml"]);
+    await expect(readdir(managedPath)).resolves.toEqual(["config.toml"]);
   });
 });

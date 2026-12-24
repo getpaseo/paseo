@@ -14,6 +14,7 @@ import {
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
+import { AccessAccountSummarySchema, type AccessAccountSummary } from "@getpaseo/protocol/access";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
 import type { PluginTimelineData } from "@getpaseo/plugin";
 import {
@@ -44,6 +45,7 @@ import {
   type ReplicaRowSize,
   type ReplicaRowStore,
 } from "./row-store";
+import { isDirectoryRow, REPLICA_DIRECTORY_ROW_KINDS } from "./row-store-schema";
 
 export type DirectoryReplicaMutation =
   | { kind: "agent"; type: "upsert"; id: string; value: Agent }
@@ -425,6 +427,8 @@ const StoredTimelineSchema = z.strictObject({
     .optional(),
 });
 
+const StoredAccountsSchema = z.object({ accounts: z.array(AccessAccountSummarySchema) });
+
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
 type StoredTimeline = z.infer<typeof StoredTimelineSchema>;
 type StoredTimelineItem = z.infer<typeof StoredTimelineItemSchema>;
@@ -442,6 +446,7 @@ type StructuredReplicaUpsert =
   | { serverId: string; kind: "workspace"; id: string; value: WorkspaceDescriptor }
   | { serverId: string; kind: "project"; id: string; value: ProjectDescriptor }
   | { serverId: string; kind: "timeline"; id: string; value: CachedTimeline }
+  | { serverId: string; kind: "accounts"; id: string; value: readonly AccessAccountSummary[] }
   | { serverId: string; kind: "checkpoint"; id: string; value: DirectoryCheckpoint };
 
 const DirectoryCursorSchema = z.strictObject({
@@ -1049,6 +1054,10 @@ function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | nu
   return deserializeTimeline(stored);
 }
 
+function parseAccountsRow(row: ReplicaRow): readonly AccessAccountSummary[] {
+  return parseStoredPayload(StoredAccountsSchema, row.payload).accounts;
+}
+
 interface DirectoryReadAccumulator {
   agents: Map<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
@@ -1081,7 +1090,7 @@ function dropBatchHost(batch: PendingReplicaBatch, serverId: string): void {
 }
 
 function hasBatchChangesForRead(batch: PendingReplicaBatch, read: ReplicaRead): boolean {
-  if (batch.baselines.has(read.serverId) && read.kinds.some((kind) => kind !== "timeline")) {
+  if (batch.baselines.has(read.serverId) && read.kinds.some((kind) => isDirectoryRow({ kind }))) {
     return true;
   }
   for (const row of batch.upserts.values()) {
@@ -1239,7 +1248,7 @@ export class ReplicaCache {
   }
 
   async readDirectory(serverId: string): Promise<CachedDirectory> {
-    const rows = await this.readRows(serverId, ["agent", "workspace", "project", "checkpoint"]);
+    const rows = await this.readRows(serverId, REPLICA_DIRECTORY_ROW_KINDS);
     const result: DirectoryReadAccumulator = {
       agents: new Map(),
       workspaces: new Map(),
@@ -1287,47 +1296,62 @@ export class ReplicaCache {
    *   `readTimeline()`.
    */
   readTimelineSync(serverId: string, agentId: string): CachedTimeline | null | undefined {
-    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") return undefined;
-    if (!this.activeServerIds.has(serverId)) return null;
+    return this.readRowSync(
+      { serverId, kind: "timeline", id: agentId },
+      (row) => (row.kind === "timeline" ? this.parsePendingTimeline(row.value) : undefined),
+      (row) => parseTimelineRow(row, agentId) ?? undefined,
+    );
+  }
 
-    const key = pendingRowKey({ serverId, kind: "timeline", id: agentId });
-    const pendingMatch = this.readTimelineFromBatch(this.pending, key);
-    if (pendingMatch.found) return pendingMatch.value;
-
-    if (this.hostMutations.has(serverId)) return undefined;
-
-    if (this.inFlightBatch) {
-      const inFlightMatch = this.readTimelineFromBatch(this.inFlightBatch, key);
-      if (inFlightMatch.found) return inFlightMatch.value;
-    }
-
-    let rows: ReplicaRow[] | undefined;
+  /** The accounts last saved for a host, undefined when none were or they are unreadable. */
+  async readAccounts(serverId: string): Promise<readonly AccessAccountSummary[] | undefined> {
+    const [row] = await this.readRows(serverId, ["accounts"], [REPLICA_SINGLETON_ROW_ID]);
+    if (!row) return undefined;
     try {
-      rows = this.rowStore.readSync(serverId, ["timeline"], [agentId]);
+      return parseAccountsRow(row);
     } catch {
-      return undefined;
-    }
-    if (rows === undefined) return undefined;
-    const row = rows[0];
-    if (!row) return null;
-    try {
-      return parseTimelineRow(row, agentId) ?? undefined;
-    } catch {
-      // Leave invalid-row deletion to the async read path.
+      await this.deleteInvalidRow(row);
       return undefined;
     }
   }
 
-  private readTimelineFromBatch(
-    batch: PendingReplicaBatch,
-    key: string,
-  ): { found: true; value: CachedTimeline | null | undefined } | { found: false } {
-    if (batch.deletes.has(key)) return { found: true, value: null };
-    const upsert = batch.upserts.get(key);
-    if (upsert?.kind === "timeline") {
-      return { found: true, value: this.parsePendingTimeline(upsert.value) };
+  /** Reads saved accounts synchronously, with the same three answers as `readTimelineSync()`. */
+  readAccountsSync(serverId: string): readonly AccessAccountSummary[] | null | undefined {
+    return this.readRowSync(
+      { serverId, kind: "accounts", id: REPLICA_SINGLETON_ROW_ID },
+      (row) => (row.kind === "accounts" ? row.value : undefined),
+      parseAccountsRow,
+    );
+  }
+
+  private readRowSync<Value>(
+    key: ReplicaRowKey,
+    readPending: (row: StructuredReplicaUpsert) => Value | null | undefined,
+    parseStored: (row: ReplicaRow) => Value | undefined,
+  ): Value | null | undefined {
+    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") return undefined;
+    if (!this.activeServerIds.has(key.serverId)) return null;
+
+    const pendingKey = pendingRowKey(key);
+    if (this.pending.deletes.has(pendingKey)) return null;
+    const pending = this.pending.upserts.get(pendingKey);
+    if (pending) return readPending(pending);
+
+    if (this.hostMutations.has(key.serverId)) return undefined;
+
+    if (this.inFlightBatch?.deletes.has(pendingKey)) return null;
+    const inFlight = this.inFlightBatch?.upserts.get(pendingKey);
+    if (inFlight) return readPending(inFlight);
+
+    try {
+      const rows = this.rowStore.readSync(key.serverId, [key.kind], [key.id]);
+      if (rows === undefined) return undefined;
+      const row = rows[0];
+      return row ? parseStored(row) : null;
+    } catch {
+      // Leave invalid-row deletion to the async read path.
+      return undefined;
     }
-    return { found: false };
   }
 
   private parsePendingTimeline(timeline: CachedTimeline): CachedTimeline | null | undefined {
@@ -1489,13 +1513,13 @@ export class ReplicaCache {
 
   replaceDirectoryBaseline(serverId: string, directory: CachedDirectory): void {
     if (!this.activeServerIds.has(serverId)) return;
-    this.invalidateHostReads(serverId, ["agent", "workspace", "project", "checkpoint"]);
-    // Replacing the directory must not discard independently accepted timeline changes.
+    this.invalidateHostReads(serverId, REPLICA_DIRECTORY_ROW_KINDS);
+    // Replacing the directory must not discard changes accepted for rows outside it.
     for (const [key, row] of this.pending.upserts) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pending.upserts.delete(key);
+      if (row.serverId === serverId && isDirectoryRow(row)) this.pending.upserts.delete(key);
     }
     for (const [key, row] of this.pending.deletes) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pending.deletes.delete(key);
+      if (row.serverId === serverId && isDirectoryRow(row)) this.pending.deletes.delete(key);
     }
     this.pending.baselines.add(serverId);
     for (const [id, value] of directory.agents) {
@@ -1522,6 +1546,17 @@ export class ReplicaCache {
     if (!this.activeServerIds.has(serverId)) return;
     if (timeline.agentId !== agentId) throw new Error("Timeline cache key does not match payload");
     this.queueUpsert({ serverId, kind: "timeline", id: agentId, value: timeline });
+    this.schedulePersist();
+  }
+
+  commitAccounts(serverId: string, accounts: readonly AccessAccountSummary[]): void {
+    if (!this.activeServerIds.has(serverId)) return;
+    this.queueUpsert({
+      serverId,
+      kind: "accounts",
+      id: REPLICA_SINGLETON_ROW_ID,
+      value: accounts,
+    });
     this.schedulePersist();
   }
 
@@ -1687,7 +1722,7 @@ export class ReplicaCache {
     // Decided here, inside the serialized write, because eviction happens there too. A mutation
     // queued before its host was evicted would otherwise store a checkpoint without its directory.
     const isStorable = (row: ReplicaRowKey): boolean =>
-      row.kind === "timeline" ||
+      !isDirectoryRow(row) ||
       !this.invalidatedHosts.has(row.serverId) ||
       batch.baselines.has(row.serverId);
     const deletes = new Map<string, ReplicaRowKey>();
@@ -1703,10 +1738,10 @@ export class ReplicaCache {
     }
     for (const serverId of batch.baselines) {
       const replacementKeys = new Set(
-        upserts.filter((row) => row.serverId === serverId && row.kind !== "timeline").map(rowKey),
+        upserts.filter((row) => row.serverId === serverId && isDirectoryRow(row)).map(rowKey),
       );
       for (const row of this.storedRows.get(serverId)?.values() ?? []) {
-        if (row.kind !== "timeline" && !replacementKeys.has(rowKey(row))) {
+        if (isDirectoryRow(row) && !replacementKeys.has(rowKey(row))) {
           deletes.set(pendingRowKey(row), row);
         }
       }
@@ -1729,6 +1764,9 @@ export class ReplicaCache {
       case "timeline":
         value = serializeTimeline(upsert.value);
         if (!value) return null;
+        break;
+      case "accounts":
+        value = { accounts: upsert.value };
         break;
       case "checkpoint":
         value = serializeDirectoryCheckpoint(upsert.value);

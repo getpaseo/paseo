@@ -104,6 +104,8 @@ import {
   AgentModelSchema,
   AgentProviderEnum,
   AgentStatusEnum,
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
   ProviderModeSchema,
   ProviderSummarySchema,
   parseDurationString,
@@ -1125,7 +1127,7 @@ function createToolCatalog(
     rawSystemPrompt?: string,
   ): Partial<AgentSessionConfig> | undefined => {
     const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
-    const systemPrompt = rawSystemPrompt?.trim();
+    const systemPrompt = normalizeSystemPrompt(rawSystemPrompt);
     if (!inheritedConfig && !systemPrompt) {
       return undefined;
     }
@@ -1366,20 +1368,6 @@ function createToolCatalog(
       },
       { message: "provider must be a provider ID or use the <provider>/<model> format" },
     );
-  const CreateAgentSettingsInputSchema = z
-    .object({
-      modeId: z.string().optional().describe("Session mode to configure before the first run."),
-      thinkingOptionId: z.string().optional().describe("Thinking option ID."),
-      features: z
-        .record(z.string(), z.unknown())
-        .optional()
-        .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
-      systemPrompt: z
-        .string()
-        .optional()
-        .describe("Optional system prompt applied to the new agent."),
-    })
-    .strict();
   const UpdateAgentSettingsInputSchema = z
     .object({
       modeId: z.string().optional().describe("Session mode ID."),
@@ -1494,7 +1482,9 @@ function createToolCatalog(
       .min(1)
       .optional()
       .describe(
-        "Existing workspace id. Agent-scoped calls default to the caller workspace; top-level calls create a new local workspace when omitted.",
+        scope === "agent"
+          ? "Existing workspace id. Defaults to your workspace."
+          : "Existing workspace id. Creates a new local workspace when omitted.",
       ),
   };
   const agentToAgentInputSchema = {
@@ -2130,7 +2120,10 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false). Top-level creation without workspaceId creates a new local workspace. Requires a <provider>/<model> pair and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        (scope === "agent"
+          ? "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false)."
+          : "Create an agent. Top-level creation without workspaceId creates a new local workspace.") +
+        " Requires a <provider>/<model> pair and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),

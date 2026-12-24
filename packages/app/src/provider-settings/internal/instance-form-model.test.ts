@@ -22,11 +22,10 @@ function openForm(initialBaseId?: string): InstanceFormModel {
 }
 
 describe("duplicate provider form", () => {
-  it("copies the first provider into its own folder unless told otherwise", () => {
+  it("selects the first provider unless a base is specified", () => {
     expect(openForm().getState()).toEqual({
       baseId: "claude",
       name: "",
-      instanceDir: true,
       creating: false,
       canCreate: false,
     });
@@ -38,13 +37,12 @@ describe("duplicate provider form", () => {
     const form = openForm();
     form.setBase("codex");
     form.setName("Work");
-    form.setInstanceDir(false);
 
     const created = form.submit(host.addInstance);
     host.settle(true);
 
     expect(await created).toBe("codex-1");
-    expect(host.requests).toEqual([{ baseId: "codex", name: "Work", instanceDir: false }]);
+    expect(host.requests).toEqual([{ baseId: "codex", name: "Work" }]);
   });
 
   it("waits for a name, a registered provider and the creation under way", async () => {

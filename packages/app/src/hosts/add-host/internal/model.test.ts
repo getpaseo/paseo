@@ -14,6 +14,8 @@ type AddHostFlow = ReturnType<typeof createFlow>;
 interface Attempt {
   link: string;
   password: string | undefined;
+  /** Whether the link was opened or scanned, so the runtime guards the saved login. */
+  external: boolean;
   signal: AbortSignal | undefined;
   settle: (outcome: PairingOutcome) => void;
 }
@@ -21,11 +23,12 @@ interface Attempt {
 /** A runtime whose attempts stay under way until the test settles them. */
 function createAddHostFlow() {
   const attempts: Attempt[] = [];
-  const attempt = (link: string, password?: string, signal?: AbortSignal) =>
-    new Promise<PairingOutcome>((settle) => attempts.push({ link, password, signal, settle }));
+  const attempt = (made: Omit<Attempt, "settle">) =>
+    new Promise<PairingOutcome>((settle) => attempts.push({ ...made, settle }));
   const beginLinkPairing = (): LinkPairing => ({
-    submit: attempt,
-    submitExternal: (link, signal) => attempt(link, undefined, signal),
+    submit: (link, password, signal) => attempt({ link, password, signal, external: false }),
+    submitExternal: (link, signal) =>
+      attempt({ link, password: undefined, signal, external: true }),
     submitDirect: () => Promise.reject(new Error("The flow only pairs links")),
   });
   return {
@@ -47,14 +50,27 @@ function reached<T>(store: StoreApi<T>, holds: (state: T) => boolean): Promise<v
   });
 }
 
-/** An opened link's session, with its attempt still under way. */
-function openLink(options: Omit<AddHostOptions, "openedLink"> = {}) {
-  const flow = createAddHostFlow();
-  flow.open({ ...options, openedLink: "relay://opened" });
-  const session = flow.store.getState().session!;
+/** The sheet a session on its pairing step shows. */
+function pairingSheetOf(session: AddHostSession) {
   const step = session.step.getState();
-  if (step.method !== "link") throw new Error("An opened link starts on the pairing sheet");
-  const sheet = step.pairLink;
+  if (step.method !== "link") throw new Error(`The session is on ${step.method}, not pairing`);
+  return step.pairLink;
+}
+
+/** A session pairing a link from outside the app, with its attempt still under way. */
+function pairExternalLink(
+  origin: "opened" | "scanned",
+  options: Pick<AddHostOptions, "onAdded" | "onDismiss"> = {},
+) {
+  const flow = createAddHostFlow();
+  flow.open(
+    origin === "opened"
+      ? { ...options, openedLink: "relay://outside" }
+      : { ...options, method: "scan" },
+  );
+  const session = flow.store.getState().session!;
+  if (origin === "scanned") session.scan("relay://outside");
+  const sheet = pairingSheetOf(session);
   const settle = (outcome: PairingOutcome) => flow.attempts.at(-1)!.settle(outcome);
   const ended = () => reached(flow.store, (state) => state.session === null);
   const answered = () => reached(sheet.state, (state) => !state.isPairing);
@@ -155,31 +171,121 @@ describe("add host flow", () => {
     expect(late.aborted).toBe(true);
   });
 
-  it("starts an opened link's request on the pairing sheet, already pairing it", () => {
-    const { flow, sheet } = openLink();
+  describe.each(["opened", "scanned"] as const)("pairing an %s link", (origin) => {
+    it("starts on the pairing sheet, already pairing it as a link from outside", () => {
+      const { flow, sheet } = pairExternalLink(origin);
 
-    expect(sheet.initialLink).toBe("relay://opened");
-    expect(sheet.state.getState()).toEqual({
-      isPairing: true,
-      needsPassword: false,
-      problem: null,
+      expect(sheet.externalLink).toBe("relay://outside");
+      expect(sheet.state.getState()).toEqual({
+        isPairing: true,
+        needsPassword: false,
+        problem: null,
+      });
+      expect(flow.attempts).toMatchObject([{ link: "relay://outside", external: true }]);
+      expect(flow.pairedLinks()).toEqual([["relay://outside", false]]);
     });
-    expect(flow.pairedLinks()).toEqual([["relay://opened", false]]);
+
+    it("completes the request once its host connects", async () => {
+      const added: string[] = [];
+      const { settle, ended } = pairExternalLink(origin, {
+        onAdded: (serverId) => added.push(serverId),
+      });
+
+      settle(connected);
+      await ended();
+
+      expect(added).toEqual(["host-1"]);
+    });
+
+    it("asks the host's password and pairs again with it", async () => {
+      const added: string[] = [];
+      const rejection = { reason: "password_required" as const, accepts: [] };
+      const { flow, sheet, settle, answered } = pairExternalLink(origin, {
+        onAdded: (serverId) => added.push(serverId),
+      });
+
+      settle({ status: "password_required", rejection });
+      await answered();
+      expect(sheet.state.getState()).toEqual({
+        isPairing: false,
+        needsPassword: true,
+        problem: { kind: "rejected", link: "relay://outside", rejection },
+      });
+
+      const retry = sheet.submit("relay://outside", "secret");
+      expect(flow.attempts.at(-1)).toMatchObject({ link: "relay://outside", password: "secret" });
+      settle(connected);
+      await retry;
+      expect(added).toEqual(["host-1"]);
+    });
+
+    it.each<[string, PairingOutcome, object]>([
+      [
+        "refused",
+        { status: "refused", rejection: { reason: "invalid_invite", accepts: [] } },
+        {
+          kind: "rejected",
+          link: "relay://outside",
+          rejection: { reason: "invalid_invite", accepts: [] },
+        },
+      ],
+      ["unreachable", { status: "failed", error: "offline" }, { kind: "failed", error: "offline" }],
+    ])(
+      "explains on the sheet, asking no password, when the host is %s",
+      async (_case, outcome, problem) => {
+        const { flow, session, sheet, settle, answered } = pairExternalLink(origin);
+
+        settle(outcome);
+        await answered();
+
+        expect(flow.store.getState().session).toBe(session);
+        expect(sheet.state.getState()).toEqual({ isPairing: false, needsPassword: false, problem });
+      },
+    );
+
+    it("cancels its attempt when the session closes", () => {
+      const { flow, session } = pairExternalLink(origin);
+
+      session.close();
+
+      expect(flow.pairedLinks()).toEqual([["relay://outside", true]]);
+    });
   });
 
-  it("completes an opened link's request once its host connects", async () => {
-    const added: string[] = [];
-    const { settle, ended } = openLink({ onAdded: (serverId) => added.push(serverId) });
+  it.each([
+    "https://app.paseo.sh/#offer=abc",
+    "https://app.paseo.sh/#connect=abc",
+    "relay://relay.example:443/srv_scan?key=AAAA",
+    "tcp://100.87.114.102:33367?invite=paseo_inv_test",
+  ])("pairs a scanned %s once, however many frames show it", (link) => {
+    const flow = createAddHostFlow();
+    flow.open({ method: "scan" });
+    const session = flow.store.getState().session!;
 
-    settle(connected);
-    await ended();
+    session.scan(` ${link}\n`);
+    session.scan(link);
 
-    expect(added).toEqual(["host-1"]);
+    expect(pairingSheetOf(session).externalLink).toBe(link);
+    expect(flow.pairedLinks()).toEqual([[link, false]]);
   });
+
+  it.each(["", "https://example.com/not-a-pairing-link", "tcp://100.87.114.102:33367"])(
+    "keeps scanning past a code that is not a pairing link: %j",
+    (data) => {
+      const flow = createAddHostFlow();
+      flow.open({ method: "scan" });
+      const session = flow.store.getState().session!;
+
+      session.scan(data);
+
+      expect(session.step.getState()).toEqual({ method: "scan" });
+      expect(flow.attempts).toEqual([]);
+    },
+  );
 
   it("closes an opened link's request when its host is declined", async () => {
     let dismissed = 0;
-    const { settle, ended } = openLink({ onDismiss: () => dismissed++ });
+    const { settle, ended } = pairExternalLink("opened", { onDismiss: () => dismissed++ });
 
     settle({ status: "cancelled" });
     await ended();
@@ -187,47 +293,17 @@ describe("add host flow", () => {
     expect(dismissed).toBe(1);
   });
 
-  it("asks an opened link's host password and pairs again with it", async () => {
-    const added: string[] = [];
-    const rejection = { reason: "password_required" as const, accepts: [] };
-    const { flow, sheet, settle, answered } = openLink({
-      onAdded: (serverId) => added.push(serverId),
+  it("returns a scanned link's request to the method list when its host is declined", async () => {
+    let dismissed = 0;
+    const { flow, session, settle } = pairExternalLink("scanned", {
+      onDismiss: () => dismissed++,
     });
 
-    settle({ status: "password_required", rejection });
-    await answered();
-    expect(sheet.state.getState()).toEqual({
-      isPairing: false,
-      needsPassword: true,
-      problem: { kind: "rejected", link: "relay://opened", rejection },
-    });
-
-    const retry = sheet.submit("relay://opened", "secret");
-    expect(flow.attempts.at(-1)).toMatchObject({ link: "relay://opened", password: "secret" });
-    settle(connected);
-    await retry;
-    expect(added).toEqual(["host-1"]);
-  });
-
-  it.each<[string, PairingOutcome, object]>([
-    [
-      "refused",
-      { status: "refused", rejection: { reason: "invalid_invite", accepts: [] } },
-      {
-        kind: "rejected",
-        link: "relay://opened",
-        rejection: { reason: "invalid_invite", accepts: [] },
-      },
-    ],
-    ["unreachable", { status: "failed", error: "offline" }, { kind: "failed", error: "offline" }],
-  ])("keeps the sheet open when an opened link's host is %s", async (_case, outcome, problem) => {
-    const { flow, session, sheet, settle, answered } = openLink();
-
-    settle(outcome);
-    await answered();
+    settle({ status: "cancelled" });
+    await reached(session.step, (step) => step.method === null);
 
     expect(flow.store.getState().session).toBe(session);
-    expect(sheet.state.getState()).toEqual({ isPairing: false, needsPassword: false, problem });
+    expect(dismissed).toBe(0);
   });
 
   it("goes back to the method list from a chosen method, but closes an opened link", () => {
@@ -239,9 +315,17 @@ describe("add host flow", () => {
     expect(chosen.store.getState().session).toBe(session);
     expect(session.step.getState()).toEqual({ method: null });
 
-    const opened = openLink();
+    const opened = pairExternalLink("opened");
     opened.session.back();
     expect(opened.flow.store.getState().session).toBeNull();
+
+    // The camera stays off until the user picks it again, so the same code cannot reopen the sheet.
+    const scanned = pairExternalLink("scanned");
+    scanned.session.back();
+    expect(scanned.session.step.getState()).toEqual({ method: null });
+    scanned.session.choose("scan");
+    scanned.session.scan("relay://outside");
+    expect(pairingSheetOf(scanned.session).externalLink).toBe("relay://outside");
   });
 
   it("cancels an opened link's attempt when another link is opened or the sheet closes", () => {

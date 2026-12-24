@@ -92,7 +92,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
       if (removingRef.current) return false;
       removingRef.current = entry.provider;
       try {
-        const copy = readRemovalCopy(entry, config?.providers?.[entry.provider]);
+        const copy = readRemovalCopy(entry);
         const confirmed = await confirmDialog({
           title: t("settings.providers.remove.confirmTitle", { name: providerLabel }),
           message: t(copy.message),
@@ -115,7 +115,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [config, patchConfig, t],
+    [patchConfig, t],
   );
 
   // A sheet outlives each opening, so a finished removal ends here rather than with the sheet.

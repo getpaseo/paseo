@@ -1,54 +1,25 @@
-import {
-  MutableDaemonConfigSchema,
-  type MutableDaemonConfig,
-  type MutableDaemonConfigPatch,
-} from "@getpaseo/protocol/messages";
-import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { daemonConfigQueryKey } from "@/data/daemon-config";
-import { createProviderSettingsWriter, readMissingSecret } from "./instance-settings";
+import { readMissingSecret, readSettingValues } from "./instance-settings";
+import { hostWith } from "./settings-host";
 
-type Stored = Record<string, string | boolean>;
-
-/** A host that answers each config patch only when told to. */
-function hostWith(stored: Stored) {
-  const queryClient = new QueryClient();
-  const key = daemonConfigQueryKey("host");
-  const config = (instanceSettings: Record<string, unknown> | undefined) =>
-    MutableDaemonConfigSchema.parse({
-      mcp: { injectIntoAgents: false },
-      providers: { "claude-work": { instanceSettings } },
-    });
-  queryClient.setQueryData(key, config(stored));
-  const sent: unknown[] = [];
-  const answers: (() => void)[] = [];
-  const secrets: unknown[] = [];
-  const client = {
-    patchDaemonConfig: (patch: MutableDaemonConfigPatch) =>
-      new Promise<{ requestId: string; config: MutableDaemonConfig }>((resolve) => {
-        const next = patch.providers?.["claude-work"]?.instanceSettings;
-        sent.push(next);
-        answers.push(() => resolve({ requestId: "patch", config: config(next) }));
-      }),
-    setProviderInstanceSecrets: async (provider: string, updates: unknown) => {
-      secrets.push([provider, updates]);
-      return { requestId: "secrets", provider, secretStatus: {}, error: null };
-    },
-  };
-  const writer = () =>
-    createProviderSettingsWriter({
-      serverId: "host",
-      providerId: "claude-work",
-      queryClient,
-      client,
-      unavailableMessage: "Host disconnected",
-    });
-  return { queryClient, key, sent, answers, secrets, writer };
-}
+it("reads only declared non-secret values from accepted config", () => {
+  expect(
+    readSettingValues(
+      [
+        { type: "secret", key: "token", label: "Token" },
+        { type: "text", key: "token", label: "Duplicate declaration" },
+        { type: "toggle", key: "enabled", label: "Enabled" },
+        { type: "text", key: "url", label: "URL" },
+      ],
+      hostWith({}).config({ token: "hidden", enabled: false, other: "undeclared" }),
+      "claude-work",
+    ),
+  ).toStrictEqual({ enabled: false });
+});
 
 describe("createProviderSettingsWriter", () => {
   it("keeps the other stored values when a write follows one a closed form still has pending", async () => {
-    const host = hostWith({ authMode: "api_key" });
+    const host = hostWith({ credentialSource: "api_key" });
 
     const first = host.writer().saveValue("baseUrl", "https://llm.example.test");
     const second = host.writer().saveValue("share", true);
@@ -60,25 +31,25 @@ describe("createProviderSettingsWriter", () => {
     await second;
 
     expect(host.sent[1]).toEqual({
-      authMode: "api_key",
+      credentialSource: "api_key",
       baseUrl: "https://llm.example.test",
       share: true,
     });
   });
 
   it("unsets a value", async () => {
-    const host = hostWith({ authMode: "api_key", baseUrl: "https://llm.example.test" });
+    const host = hostWith({ credentialSource: "api_key", baseUrl: "https://llm.example.test" });
 
     const write = host.writer().saveValue("baseUrl", undefined);
     await expect.poll(() => host.sent.length).toBe(1);
     host.answers[0]?.();
     await write;
 
-    expect(host.sent).toEqual([{ authMode: "api_key" }]);
+    expect(host.sent).toEqual([{ credentialSource: "api_key" }]);
   });
 
   it("writes nothing while the host's config has not loaded", async () => {
-    const host = hostWith({ authMode: "api_key" });
+    const host = hostWith({ credentialSource: "api_key" });
     host.queryClient.removeQueries({ queryKey: host.key });
 
     await expect(host.writer().saveValue("share", true)).rejects.toThrow("Host disconnected");

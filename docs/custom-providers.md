@@ -322,23 +322,23 @@ Each entry that extends a provider is a **provider instance**, with its own row,
 
 ### In Settings
 
-Open a host's **Providers** page and choose **Duplicate a provider**, or **Duplicate** on a provider's page. Pick the provider and name it. **Separate folder** (on by default) gives the instance its own provider state, so it can sign in as another account. The host has to support provider instances; on an older one these controls are hidden.
+Open a host's **Providers** page and choose **Duplicate a provider**, or **Duplicate** on a provider's page. Pick the provider and name it. The host has to support provider instances; on an older one these controls are hidden.
 
 The instance's page has:
 
 - **Name** and description. Renaming keeps its models and running agents.
-- The settings the provider declares, such as sign-in method, endpoint and keys.
+- For Claude and Codex, choose **Config folder**, **Credential source** and **Base URL** independently. **Default** uses the CLI folder. **Managed** creates a private folder and can link instructions and skills. **Custom** points the CLI at a folder you manage. Choose **CLI login** with Managed or Custom to copy the login command.
 - **Sign in from a terminal**, when the instance needs its own login: a command to copy and run on the host. Paseo has no in-app sign-in for built-in providers.
-- **Advanced**: whether it has a separate folder, its launch command and environment variable names. Read-only; edit `config.json` to change them.
-- **Remove**, which deletes the entry, its folder and its saved keys.
+- **Advanced**: its launch command and environment variable names. Read-only; edit `config.json` to change them.
+- **Remove**, which deletes the entry, any managed folder and its saved keys.
 
-| What                                  | Where on the host                                        |
-| ------------------------------------- | -------------------------------------------------------- |
-| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`                 |
-| Secret settings, such as API keys     | `$PASEO_HOME/provider-secrets.json`, never `config.json` |
-| The separate folder (`instanceDir`)   | `$PASEO_HOME/providers/<id>/`                            |
+| What                                  | Where on the host                           |
+| ------------------------------------- | ------------------------------------------- |
+| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`    |
+| Secret settings, such as API keys     | `$PASEO_HOME/paseo.db`, never `config.json` |
+| Managed folder                        | `$PASEO_HOME/providers/<id>/`               |
 
-Settings come from the provider's instance hooks, so a provider without them (and without `instanceDir` support) shows only its name and the common controls.
+Settings come from the provider's instance hooks, so a provider without them shows only its name and the common controls.
 
 ### In config.json
 
@@ -779,7 +779,6 @@ Every entry under `agents.providers` accepts these fields:
 | `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
 | `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
 | `order`            | `number`                  | No                | Sort order in the provider list                                    |
-| `instanceDir`      | `true`                    | No                | Give this instance its own provider state folder                   |
 | `instanceSettings` | `Record<string, JSON>`    | No                | Values for the settings the provider declares. No secrets.         |
 
 ### Model definition

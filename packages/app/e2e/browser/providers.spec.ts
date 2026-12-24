@@ -49,8 +49,10 @@ import {
 } from "../support/helpers/provider-authentication";
 import {
   chooseProviderSetting,
+  chooseProviderToCopy,
   copySignInCommand,
-  duplicateProvider,
+  createDuplicate,
+  openDuplicateSheet,
   readConfiguredProvider,
   readHomeFile,
   saveProviderText,
@@ -466,26 +468,40 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     await openSettingsHost(page, getServerId());
     await openSettingsHostSection(page, getServerId(), "providers");
 
-    await test.step("duplicates Claude into its own folder and lands on it", async () => {
-      await duplicateProvider(page, { base: "Claude", name: "Work" });
+    await test.step("duplicates Claude with default settings and lands on it", async () => {
+      await openDuplicateSheet(page);
+      await chooseProviderToCopy(page, "Codex");
+      await chooseProviderToCopy(page, "Claude");
+      await createDuplicate(page, { name: "Work" });
       expect(await readConfiguredProvider(INSTANCE_ID)).toEqual({
         extends: "claude",
         label: "Work",
-        instanceDir: true,
       });
       await expect(page.getByTestId("provider-settings-form")).toBeVisible();
     });
 
     await test.step("copies the terminal sign-in command", async () => {
+      const mode = (name: string) => page.getByRole("button", { name, exact: true });
+      await expect(mode("Default")).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      await mode("Custom").click();
+      await saveProviderText(page, { field: "Config folder", value: "/tmp/paseo-custom-login" });
+      await expect(page.getByTestId("provider-sign-in-command")).toContainText(
+        "/tmp/paseo-custom-login",
+      );
+      await mode("Managed").click();
+      await expect(page.getByTestId("provider-sign-in-command")).toContainText(INSTANCE_ID);
       await expect(page.getByTestId("provider-sign-in-command")).toContainText("claude auth login");
       expect(await copySignInCommand(page)).toContain("claude auth login");
+      await mode("Default").click();
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
     });
 
     await test.step("saves a Base URL and a name without losing the key typed beside them", async () => {
       await chooseProviderSetting(page, {
-        field: "Sign-in method",
-        current: "Claude subscription",
-        next: "API key / custom endpoint",
+        field: "Credential source",
+        current: "CLI login",
+        next: "API key",
       });
       await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
       // The key is setup left to do, said once and by its field's name.
@@ -496,7 +512,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);
-      await saveProviderText(page, { field: "Base URL", value: "https://llm.example.test" });
+      await saveProviderText(page, { field: "Base URL", value: "https://api.z.ai/api/anthropic" });
       // The new name shows only after everything the Base URL save published has arrived.
       await saveProviderText(page, { field: "Name", value: "Work account" });
       await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
@@ -512,23 +528,37 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         .poll(() => readConfiguredProvider(INSTANCE_ID))
         .toMatchObject({
           label: "Work account",
-          instanceSettings: { authMode: "api_key", baseUrl: "https://llm.example.test" },
+          instanceSettings: {
+            credentialSource: "api_key",
+            baseUrl: "https://api.z.ai/api/anthropic",
+          },
         });
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
-      expect(await readHomeFile("provider-secrets.json")).toContain(INSTANCE_SECRET);
+      expect(await readHomeFile("provider-secrets.json")).toBe("");
+      await page.getByRole("button", { name: "Managed", exact: true }).click();
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toMatchObject({
+          instanceSettings: {
+            configDir: { mode: "managed" },
+            credentialSource: "api_key",
+            baseUrl: "https://api.z.ai/api/anthropic",
+          },
+        });
+      expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
     });
 
     await test.step("deletes it with its saved key", async () => {
       await clickRemoveProviderAndAcceptWarning(page, {
         name: "Work account",
-        consequence: "its separate folder and its saved keys",
+        consequence: "any folder Paseo manages",
       });
       await expect(page.getByTestId("provider-list")).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Work account provider details", exact: true }),
       ).toHaveCount(0);
       expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
-      await expect.poll(() => readHomeFile("provider-secrets.json")).not.toContain(INSTANCE_SECRET);
+      expect(await readHomeFile("provider-secrets.json")).toBe("");
     });
   } finally {
     await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] }).catch(() => undefined);
