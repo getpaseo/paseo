@@ -153,7 +153,13 @@ export function AgentCommandsProvider({
     <QueryContext.Provider value={enabled ? query : null}>
       <PluginCommandsContext.Provider value={enabled ? pluginCommands : null}>
         <HintsContext.Provider value={enabled ? hints : null}>
-          <ChatPromptLanguageProvider catalog={liveCatalog}>{children}</ChatPromptLanguageProvider>
+          <ChatPromptLanguageProvider
+            agentId={agentId}
+            catalog={liveCatalog}
+            awaitsCommands={enabled && (query.isLoading || query.isError)}
+          >
+            {children}
+          </ChatPromptLanguageProvider>
         </HintsContext.Provider>
       </PluginCommandsContext.Provider>
     </QueryContext.Provider>

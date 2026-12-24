@@ -11,7 +11,7 @@ import type { Pill } from "./presentation";
 // line height the pill inherits from the surrounding text.
 const HEIGHT = "calc(1lh - 2px)";
 
-interface PillAppearance {
+export interface PillAppearance {
   fills: Record<Pill["fill"], string>;
   inks: Record<Pill["ink"], string>;
   selectedOutline: string;
@@ -25,14 +25,12 @@ interface PillAppearance {
  * In the editor a pill is one character: the editor selects it whole and `selected` outlines it. In
  * read-only text the browser selects its label along with the text around it.
  */
-type TokenPillProps = { pill: Pill } & (
+type PillViewProps = { pill: Pill; appearance: PillAppearance } & (
   | { surface: "editor"; selected: boolean }
   | { surface: "text" }
 );
 
-type PillViewProps = TokenPillProps & { appearance: PillAppearance };
-
-function pillAppearance(theme: Theme): { appearance: PillAppearance } {
+export function pillAppearance(theme: Theme): { appearance: PillAppearance } {
   return {
     appearance: {
       fills: { surface2: theme.colors.surface2 },
@@ -111,7 +109,7 @@ function textPillAttributes(pill: Pill) {
   return { ...attributes, role: "img", "aria-label": pill.title };
 }
 
-function PillView(props: PillViewProps): ReactElement {
+export function PillView(props: PillViewProps): ReactElement {
   const { pill, appearance } = props;
   const showsFileIcon = pill.icon === "materialFile";
   const style =
@@ -136,8 +134,16 @@ function PillView(props: PillViewProps): ReactElement {
   );
 }
 
-const ThemedPillView = withUnistyles(PillView);
+function EditorPillView(props: { pill: Pill; selected: boolean; appearance: PillAppearance }) {
+  return <PillView surface="editor" {...props} />;
+}
 
-export function TokenPill(props: TokenPillProps): ReactElement {
-  return <ThemedPillView {...props} uniProps={pillAppearance} />;
+const ThemedEditorPill = withUnistyles(EditorPillView);
+
+/**
+ * A pill that follows the theme by itself, for the editor. `withUnistyles` wraps it in an element,
+ * so read-only text themes its pills from outside the text instead.
+ */
+export function EditorPill(props: { pill: Pill; selected: boolean }): ReactElement {
+  return <ThemedEditorPill {...props} uniProps={pillAppearance} />;
 }

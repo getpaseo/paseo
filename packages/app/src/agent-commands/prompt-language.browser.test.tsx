@@ -577,7 +577,7 @@ describe("the chat's prompt language", () => {
     expect(languagesOf("agent-2", "composer")).not.toContain(previous);
   });
 
-  it("shows a draft's language to its pending row, and drops it when the agent takes over", async () => {
+  it("keeps a draft's language on its pending row until the new agent lists its commands", async () => {
     const scene = await createScene();
     scene.host.answer("draft", [skill("deploy")]);
     const draftChat = (
@@ -592,16 +592,46 @@ describe("the chat's prompt language", () => {
     // A draft has no agent for Paseo's own commands to run on.
     await expectPills("row", ["skill:/deploy", "file:a.ts"]);
     expect(languageOf("row")).toBe(languageOf("composer"));
+    const drafted = languageOf("row");
 
-    view.rerender(
+    const agentChat = (
       <App scene={scene}>
         <Chat agentId="agent-2">
           <Row text={`/clear ${SENT}`} />
         </Chat>
-      </App>,
+      </App>
     );
-    await expectPills("row", ["command:/clear", "file:a.ts"]);
+    rendered = [];
+    view.rerender(agentChat);
     await expect.poll(() => scene.host.requests).toEqual(["draft", "agent-2"]);
+    expect(languagesOf("row")).toEqual([drafted]);
+    await expectPills("row", ["skill:/deploy", "file:a.ts"]);
+
+    scene.host.answer("agent-2", [skill("deploy")]);
+    await expectPills("row", ["command:/clear", "skill:/deploy", "file:a.ts"]);
+  });
+
+  it("never gives a draft's names to a later agent in the same chat", async () => {
+    const scene = await createScene();
+    scene.host.answer("draft", [skill("deploy")]);
+    const app = (agentId: string, draft?: DraftCommandTarget) => (
+      <App scene={scene}>
+        <Chat agentId={agentId} enabled={!draft}>
+          <Row text={SENT} />
+          {draft ? <ComposerPrompt agentId={agentId} draft={draft} /> : null}
+        </Chat>
+      </App>
+    );
+    const view = render(app("tab-1", DRAFT));
+    await expectPills("row", ["skill:/deploy", "file:a.ts"]);
+    view.rerender(app("agent-2"));
+    await expectPills("row", ["skill:/deploy", "file:a.ts"]);
+
+    view.rerender(app("agent-3"));
+    await expectPills("row", ["file:a.ts"]);
+    // Coming back before the first agent listed does not revive the draft's names either.
+    view.rerender(app("agent-2"));
+    await expectPills("row", ["file:a.ts"]);
   });
 
   it("reads files only for a draft that cannot list commands yet", async () => {
