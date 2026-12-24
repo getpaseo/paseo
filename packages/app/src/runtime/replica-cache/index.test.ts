@@ -25,6 +25,10 @@ import type {
 import { createDeferred as deferred } from "@/test-utils/deferred";
 
 const SERVER_ID = "cached-host";
+const ACCOUNTS = [
+  { id: "owner", service: false, label: "Mo", avatarRevision: null },
+  { id: "ci", service: true, label: "CI", avatarRevision: "custom:ci-1" },
+];
 
 class MemoryStorage implements ReplicaRowStore {
   readonly rows = new Map<string, ReplicaRow>();
@@ -595,6 +599,37 @@ describe("ReplicaCache", () => {
     expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(
       timeline("Latest visible reply"),
     );
+  });
+
+  it("keeps accounts across directory baseline replacement, whether saved or still pending", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitAccounts(SERVER_ID, ACCOUNTS);
+    writer.replaceDirectoryBaseline(SERVER_ID, directory());
+    await writer.flush();
+    writer.replaceDirectoryBaseline(SERVER_ID, directory());
+    await writer.flush();
+
+    expect(await createCache(storage).readAccounts(SERVER_ID)).toEqual(ACCOUNTS);
+  });
+
+  it("loads a cache saved without accounts, and one whose accounts are unreadable", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    commitDirectory(writer, SERVER_ID, directory());
+    await writer.flush();
+
+    const reader = createCache(storage);
+    expect(await reader.readAccounts(SERVER_ID)).toBeUndefined();
+    expect((await reader.readDirectory(SERVER_ID)).agents.has("agent-1")).toBe(true);
+
+    const key = `${SERVER_ID}:accounts:singleton`;
+    const unreadable = { serverId: SERVER_ID, kind: "accounts", id: "singleton" } as const;
+    storage.rows.set(key, { ...unreadable, payload: '{"accounts":[{"id":1}]}' });
+    const nextLaunch = createCache(storage);
+    expect(await nextLaunch.readAccounts(SERVER_ID)).toBeUndefined();
+    expect(storage.rows.has(key)).toBe(false);
+    expect((await nextLaunch.readDirectory(SERVER_ID)).checkpoint).toEqual(directory().checkpoint);
   });
 
   it("preserves clearing a timeline across directory baseline replacement", async () => {
