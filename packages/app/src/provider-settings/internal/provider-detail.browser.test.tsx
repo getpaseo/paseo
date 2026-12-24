@@ -79,7 +79,8 @@ const SECTIONS = [
   "provider-sign-in-command",
   "provider-installation",
   "provider-advanced",
-  "provider-models",
+  "provider-custom-models",
+  "provider-model-list",
 ];
 
 function shownSections(): string[] {
@@ -122,7 +123,12 @@ it.each([
     kind: "a provider from the registry",
     entry: { provider: "goose", status: "ready", enabled: true },
     configured: { extends: "acp" },
-    sections: ["provider-installation", "provider-advanced", "provider-models"],
+    sections: [
+      "provider-installation",
+      "provider-advanced",
+      "provider-custom-models",
+      "provider-model-list",
+    ],
   },
 ] as const)("orders the sections of $kind", async ({ entry, configured, sections }) => {
   const queryClient = new QueryClient();

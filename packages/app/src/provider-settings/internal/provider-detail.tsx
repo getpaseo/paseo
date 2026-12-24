@@ -141,10 +141,11 @@ export function readProviderView({
 
 /**
  * Everything about one provider under its header: an instance's name, its settings and sign-in, its
- * installation, what it launches, then its models. The page and the sheet frame the same body.
+ * installation, what it launches, then its custom models and the models it reports. The page and
+ * the sheet frame the same body.
  *
- * The models come last: the list is long and comes and goes with the provider's status, so nothing
- * sits under it.
+ * The reported models come last: the list comes and goes with the provider's status and its length
+ * changes, so nothing sits under it.
  */
 export function ProviderDetail(props: ProviderDetailProps) {
   // Keyed so that nothing typed for one account, a secret above all, reaches another.

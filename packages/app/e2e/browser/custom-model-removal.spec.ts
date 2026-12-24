@@ -8,7 +8,6 @@ import {
   expectCustomModelRetained,
   openCustomModels,
   removeCustomModel,
-  removeListedCustomModel,
 } from "../support/helpers/custom-models";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { getServerId } from "../support/helpers/server-id";
@@ -94,7 +93,7 @@ test("adds and removes a custom model while the provider fails", async ({ page }
     });
     await rm(discoveryGate);
     await expectProviderStatus(page, `${FAILING_PROVIDER.name} isn't available`);
-    await removeListedCustomModel(page, shortModelId);
+    await removeCustomModel(page, shortModelId);
   } finally {
     await rm(discoveryGate, { force: true });
     await client

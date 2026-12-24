@@ -1,3 +1,4 @@
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Dialog, Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
@@ -114,7 +115,15 @@ interface ProviderRemovalDaemonClient {
   close(): Promise<void>;
   getDaemonConfig(): Promise<{ config: { pluginsEnabled?: boolean } }>;
   patchDaemonConfig(config: {
-    providers?: Record<string, { extends: string; label: string; command: string[] }>;
+    providers?: Record<
+      string,
+      {
+        extends: string;
+        label: string;
+        command: string[];
+        additionalModels?: { id: string; label: string }[];
+      }
+    >;
     removeProviders?: string[];
     pluginsEnabled?: boolean;
   }): Promise<unknown>;
@@ -123,6 +132,24 @@ interface ProviderRemovalDaemonClient {
   getProvidersSnapshot(): Promise<{
     entries: Array<{ provider: string; source?: "builtin" | "custom" }>;
   }>;
+}
+
+async function openCheckedProvider(page: Page): Promise<void> {
+  await gotoAppShell(page);
+  await openSettings(page);
+  await openSettingsHost(page, getServerId());
+  await openSettingsHostSection(page, getServerId(), "providers");
+  await openProviderDetail(page, CHECKED_PROVIDER.name);
+  await expectProviderStatus(page, "Available");
+}
+
+/** How far down the provider's detail this sits, which scrolling the page does not change. */
+async function offsetInProviderDetail(page: Page, target: Locator): Promise<number> {
+  await expect(target).toBeVisible();
+  const detail = await page.getByTestId("provider-detail").boundingBox();
+  const box = await target.boundingBox();
+  if (!detail || !box) throw new Error("The provider detail is not on screen");
+  return box.y - detail.y;
 }
 
 async function expectCatalogArtwork(
@@ -627,6 +654,95 @@ test("reads a long provider error to its end on a short phone", async ({ page })
     await client.patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] }).catch(() => undefined);
     await client.close().catch(() => undefined);
   }
+});
+
+// An ACP provider that runs until a test tells its command to fail, with two custom models.
+const CHECKED_PROVIDER = { id: "checked-acp", name: "Checked ACP" } as const;
+const REFRESH_RESPONSE = "refresh_providers_snapshot_response";
+
+test.describe("a provider's model sections", () => {
+  let client: ProviderRemovalDaemonClient;
+  let failFlag: string;
+
+  test.beforeEach(async ({ page: _page }, testInfo) => {
+    failFlag = testInfo.outputPath("fail-checked-provider");
+    client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+      clientIdPrefix: "provider-model-sections-e2e",
+    });
+    await client.patchDaemonConfig({
+      providers: {
+        [CHECKED_PROVIDER.id]: {
+          extends: "acp",
+          label: CHECKED_PROVIDER.name,
+          command: [
+            process.execPath,
+            path.resolve(__dirname, "../support/fixtures/catalog-acp.cjs"),
+            "1",
+            failFlag,
+          ],
+          additionalModels: [
+            { id: "team-alpha", label: "Team Alpha" },
+            { id: "team-beta", label: "Team Beta" },
+          ],
+        },
+      },
+    });
+  });
+
+  test.afterEach(async () => {
+    await rm(failFlag, { force: true });
+    await client
+      .patchDaemonConfig({ removeProviders: [CHECKED_PROVIDER.id] })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+  });
+
+  test("keeps Custom models in place through a failed check and its recovery", async ({ page }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    await openCheckedProvider(page);
+    const heading = page
+      .getByTestId("provider-custom-models")
+      .getByText("Custom models", { exact: true });
+    const ready = await offsetInProviderDetail(page, heading);
+
+    /** Checks again, holding the host's answer back long enough to look at the page. */
+    async function checkAgain(outcome: string) {
+      gate.holdNextServerMessage(REFRESH_RESPONSE);
+      await chooseProviderAction(page, "Check again");
+      await gate.waitForHeldServerMessage(REFRESH_RESPONSE);
+      await expectProviderStatus(page, "Checking...");
+      expect(await offsetInProviderDetail(page, heading)).toBe(ready);
+      gate.releaseHeldServerMessage(REFRESH_RESPONSE);
+      await expectProviderStatus(page, outcome);
+      expect(await offsetInProviderDetail(page, heading)).toBe(ready);
+    }
+
+    await writeFile(failFlag, "");
+    await checkAgain(`${CHECKED_PROVIDER.name} isn't available`);
+    await expect(page.getByTestId("provider-model-list")).toHaveCount(0);
+
+    await rm(failFlag);
+    await checkAgain("Available");
+    await expect(page.getByTestId("provider-model-list")).toBeVisible();
+  });
+
+  test("searching the models leaves Custom models and the search box alone", async ({ page }) => {
+    await openCheckedProvider(page);
+    const search = page.getByRole("textbox", { name: "Search models" });
+    const customRows = page
+      .getByTestId("provider-custom-models")
+      .getByRole("button", { name: /^Remove team-/ });
+    await expect(customRows).toHaveCount(2);
+    const before = await offsetInProviderDetail(page, search);
+
+    await search.fill("alpha");
+
+    const models = page.getByTestId("provider-discovered-models");
+    await expect(models).not.toContainText("Team Beta");
+    await expect(models).toContainText("Team Alpha");
+    await expect(customRows).toHaveCount(2);
+    expect(await offsetInProviderDetail(page, search)).toBe(before);
+  });
 });
 
 // ---------------------------------------------------------------------------

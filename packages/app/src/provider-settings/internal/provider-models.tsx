@@ -86,8 +86,7 @@ export function ProviderModels({
   });
   discoveredCacheRef.current = cache;
 
-  // Search shows only beside the provider's own models; a query typed then must not hide custom ones.
-  const q = discovered ? query.trim() : "";
+  const q = query.trim();
 
   // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
   const curationSupported = useHostFeature(serverId, "providerShownModels");
@@ -110,11 +109,6 @@ export function ProviderModels({
         : rankModels(discoveredModels, q, (m) => [m.label, m.id, m.description ?? ""]),
     [arrangement.shownModels, curating, discoveredModels, q],
   );
-  const filteredCustom = useMemo(
-    () => rankModels(additionalModels, q, (m) => [m.label, m.id]),
-    [additionalModels, q],
-  );
-
   const handleOpenAddSheet = useCallback(() => setAddSheetOpen(true), []);
   const handleCloseAddSheet = useCallback(() => setAddSheetOpen(false), []);
   const handleDeleteCustom = useCallback(
@@ -187,10 +181,8 @@ export function ProviderModels({
   let customBody: React.ReactNode;
   if (additionalModels.length === 0) {
     customBody = <MutedRow>{t("settings.providers.models.noCustom")}</MutedRow>;
-  } else if (filteredCustom.length === 0) {
-    customBody = <MutedRow>{t("settings.providers.models.noSearchMatches")}</MutedRow>;
   } else {
-    customBody = filteredCustom.map((model, index) => (
+    customBody = additionalModels.map((model, index) => (
       <CustomModelRow
         key={model.id}
         model={model}
@@ -202,12 +194,20 @@ export function ProviderModels({
   }
 
   return (
-    <View testID="provider-models">
+    <View>
+      <SettingsSection
+        title={t("settings.providers.models.custom")}
+        trailing={customTrailing}
+        testID="provider-custom-models"
+      >
+        <View style={settingsStyles.card}>{customBody}</View>
+      </SettingsSection>
       {discovered ? (
         <SettingsSection
           title={t("settings.providers.models.title")}
           trailing={discoveredTrailing}
           info={curating ? t("settings.providers.models.shownInfo") : undefined}
+          testID="provider-model-list"
         >
           <View style={styles.searchRow}>
             <SearchField
@@ -240,9 +240,6 @@ export function ProviderModels({
           </View>
         </SettingsSection>
       ) : null}
-      <SettingsSection title={t("settings.providers.models.custom")} trailing={customTrailing}>
-        <View style={settingsStyles.card}>{customBody}</View>
-      </SettingsSection>
       <AddCustomModelSheet
         serverId={serverId}
         provider={provider}
