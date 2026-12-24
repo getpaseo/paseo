@@ -181,12 +181,12 @@ function fileCompletion(head: string): PromptCompletion | null {
     at >= 0;
     at = at === 0 ? -1 : head.lastIndexOf("@", at - 1)
   ) {
+    // Asked first, so the text after an `@` inside a word is never read.
+    if (!canStartFileMention(head, at)) continue;
+    // The last `@` that can start one decides: an earlier query would hold all of this one.
     const query = head.slice(at + 1);
-    // An earlier `@` has this query inside its own, so none of those can be typed either.
     if (INVALID_FILE_QUERY.test(query)) return null;
-    if (canStartFileMention(head, at)) {
-      return { kind: "file", start: at, end: head.length, query };
-    }
+    return { kind: "file", start: at, end: head.length, query };
   }
   return null;
 }

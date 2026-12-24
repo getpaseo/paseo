@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { PromptToken } from "../prompt/types";
 import { CORPUS_COMMANDS, EMPTY_COMMANDS, PROMPT_CORPUS } from "./fixtures/prompt-corpus";
 import {
   createPromptLanguage,
@@ -28,7 +29,7 @@ describe("prompt corpus", () => {
   }
 });
 
-// A small deterministic generator, so a failing text can be read again from its seed.
+// A small deterministic generator, so every run reads the same texts.
 function random(seed: number): () => number {
   let state = seed;
   return () => {
@@ -64,8 +65,25 @@ function randomPrompt(next: () => number): string {
   return Array.from({ length }, () => FRAGMENTS[Math.floor(next() * FRAGMENTS.length)]).join("");
 }
 
+function hasFileAndName(tokens: readonly PromptToken[]): boolean {
+  const files = tokens.filter((token) => token.kind === "file").length;
+  return files > 0 && files < tokens.length;
+}
+
 describe("prompt tokens over generated text", () => {
-  const prompts = Array.from({ length: 4000 }, (_, seed) => randomPrompt(random(seed + 1)));
+  const next = random(1);
+  const prompts = Array.from({ length: 4000 }, () => randomPrompt(next));
+
+  it("include files beside names, and names that end the text", () => {
+    const reads = prompts.map((source) => ({
+      editing: readPromptTokens(language, source, "editing"),
+      sent: readPromptTokens(language, source, "sent"),
+    }));
+    const mixed = reads.filter(({ editing }) => hasFileAndName(editing));
+    const completedBySending = reads.filter(({ editing, sent }) => sent.length > editing.length);
+    expect(mixed.length).toBeGreaterThan(20);
+    expect(completedBySending.length).toBeGreaterThan(20);
+  });
 
   for (const phase of PHASES) {
     it(`are sorted, disjoint, non-empty spans that rebuild the source while ${phase}`, () => {
@@ -110,15 +128,14 @@ describe("prompt tokens over generated text", () => {
 });
 
 describe("dense text", () => {
-  it("reads many alternating files and names in one pass", () => {
+  it("reads many alternating files and names in order", () => {
+    // Large enough that comparing every name with every file would overrun the test timeout.
     const pairs = 100_000;
-    const source = '@"a.ts" /review '.repeat(pairs);
-    const started = performance.now();
-    const tokens = readPromptTokens(language, source, "sent");
-    const elapsed = performance.now() - started;
+    const tokens = readPromptTokens(language, '@"a.ts" /review '.repeat(pairs), "sent");
     expect(tokens).toHaveLength(pairs * 2);
-    // Comparing every name with every file takes many seconds here; one pass takes milliseconds.
-    expect(elapsed).toBeLessThan(2000);
+    expect(tokens.every((token, index) => token.kind === (index % 2 ? "skill" : "file"))).toBe(
+      true,
+    );
   });
 });
 
@@ -215,6 +232,14 @@ describe("promptCompletion: files", () => {
     ]) {
       expect(completionAt(text), text).toBeNull();
     }
+  });
+});
+
+describe("promptCompletion: dense text", () => {
+  it("passes over many at signs that are part of words", () => {
+    // Reading the text after each of them would overrun the test timeout.
+    const text = "a@".repeat(200_000);
+    expect(promptCompletion(text, text.length)).toBeNull();
   });
 });
 

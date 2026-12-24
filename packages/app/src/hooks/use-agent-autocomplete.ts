@@ -674,12 +674,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       }
 
       if (selectedIsCommand) {
-        if (!slash) {
-          setUserInput(`/${selected.id} `);
-          onAutocompleteApplied?.();
-          return;
-        }
-
+        if (!slash) return;
         const next = insertPromptCompletion({
           text: current.text,
           range: slash,
