@@ -4,6 +4,7 @@ import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import {
   SidebarListScroll,
+  SidebarRowRevealContext,
   useSidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
@@ -11,6 +12,7 @@ import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-
 import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
 import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
 import { useSidebarModelStores, useSidebarVisualSnapshot } from "./model-provider";
+import { useSidebarWorkspaceReveal } from "./sidebar-reveal";
 import { collectVisibleKeys } from "./projection";
 import { SidebarSectionView, type SidebarSectionCallbacks } from "./sidebar-section";
 import { SidebarWorkspaceSwitchProvider } from "./sidebar-workspace-switch-context";
@@ -40,6 +42,7 @@ export function SidebarWorkspaceList({
 }: SidebarWorkspaceListProps) {
   const stores = useSidebarModelStores();
   const { projection, scrollResetVersion } = useSidebarVisualSnapshot();
+  const revealStore = useSidebarWorkspaceReveal(projection, stores.visualStore.getSnapshot);
   const { toasts: toastsEnd } = useSidebarListBottomInsets();
   const toastAreaStyle = useMemo(() => [styles.toastArea, { bottom: toastsEnd }], [toastsEnd]);
   const onToggleWorkspacePin = useSidebarWorkspacePinController();
@@ -102,15 +105,17 @@ export function SidebarWorkspaceList({
     <SidebarWorkspaceSwitchProvider>
       <View style={styles.container}>
         <View style={styles.listArea}>
-          <SidebarListScroll
-            leading={leading}
-            testID={projection.scrollTestID}
-            scrollResetKey={scrollResetVersion}
-          >
-            {projection.sections.map((section) => (
-              <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
-            ))}
-          </SidebarListScroll>
+          <SidebarRowRevealContext.Provider value={revealStore}>
+            <SidebarListScroll
+              leading={leading}
+              testID={projection.scrollTestID}
+              scrollResetKey={scrollResetVersion}
+            >
+              {projection.sections.map((section) => (
+                <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
+              ))}
+            </SidebarListScroll>
+          </SidebarRowRevealContext.Provider>
         </View>
         <View style={toastAreaStyle} pointerEvents="box-none">
           <SidebarToastStage />

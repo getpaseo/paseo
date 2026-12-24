@@ -43,6 +43,7 @@ export interface CommandCenterSectionsInput {
   sublist?: CommandCenterSublist | null;
   query: string;
   rankWorkspaces: WorkspaceRanker;
+  projects?: readonly CommandCenterContribution[];
   /** The workspaces this device visited, most recent first. Orders Recent and Workspaces. */
   visitOrder: WorkspaceVisitOrder;
   workspaces: readonly CommandCenterWorkspaceResult[];
@@ -237,7 +238,8 @@ export function buildCommandCenterSections(
     case "all": {
       const actions = buildContributionSections(input.contributions, input.query);
       if (input.query.trim()) {
-        return [...actions, workspacesSection(input), ...archivedSections(input)];
+        const projects = buildContributionSections(input.projects ?? [], input.query);
+        return [...actions, ...projects, workspacesSection(input), ...archivedSections(input)];
       }
       const archivedPreview = archivedPreviewSection({
         workspaces: input.archivedPreview,
@@ -261,6 +263,11 @@ export function buildCommandCenterSections(
       });
       return [workspacesSection(input), ...present(archivedPreview)];
     }
+    case "projects":
+      return buildContributionSections(input.projects ?? [], input.query, {
+        includeQueryOnly: true,
+        hideSectionTitle: true,
+      });
     case "archived":
       return archivedSections(input);
     case "actions":

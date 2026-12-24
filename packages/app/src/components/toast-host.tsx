@@ -427,9 +427,7 @@ export function ToastViewport({
   const handleSidebarLayout = useCallback(
     (event: LayoutChangeEvent) => {
       const height = event.nativeEvent.layout.height;
-      if (height > 0) {
-        onBottomCoverageChange?.(height + SIDEBAR_TOAST_INSET);
-      }
+      onBottomCoverageChange?.(height > 0 ? height + SIDEBAR_TOAST_INSET : 0);
     },
     [onBottomCoverageChange],
   );

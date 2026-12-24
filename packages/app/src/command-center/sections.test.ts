@@ -12,6 +12,8 @@ import { getCommandCenterListMetrics } from "./list-metrics";
 import { projectCommandCenterRows } from "./results";
 import { buildCommandCenterSections } from "./sections";
 import type { CommandCenterTab } from "./tabs";
+import { projectSearchContributions } from "./project-results";
+import type { ProjectHostEntry, ProjectSummary } from "@/utils/projects";
 import { createWorkspaceRanker } from "./workspace-search";
 
 const metrics = getCommandCenterListMetrics(14, false);
@@ -133,6 +135,7 @@ function listed(
   options: {
     showBackground?: boolean;
     sublist?: CommandCenterSublist | null;
+    projects?: readonly CommandCenterContribution[];
     extraContributions?: readonly CommandCenterContribution[];
     extraWorkspaces?: readonly CommandCenterWorkspaceResult[];
     /** What the archive search placed. By default, Billing cleanup once something is typed. */
@@ -146,6 +149,7 @@ function listed(
 ) {
   const sections = buildCommandCenterSections({
     tab,
+    projects: options.projects,
     sublist: options.sublist ?? null,
     query,
     rankWorkspaces: createWorkspaceRanker(),
@@ -169,6 +173,63 @@ function listed(
 }
 
 describe("command center tabs", () => {
+  it("finds empty and linked project views by name or placement path", () => {
+    const host = (serverId: string, repoRoot: string): ProjectHostEntry => ({
+      serverId,
+      serverName: serverId,
+      projectId: "id",
+      projectName: "Payments",
+      projectCustomName: null,
+      isOnline: true,
+      repoRoot,
+      workspaceCount: 0,
+      workspaces: [],
+    });
+    const summary = (viewKey: string, hosts: ProjectHostEntry[]): ProjectSummary => ({
+      viewKey,
+      projectName: "Payments",
+      hosts,
+      hostCount: hosts.length,
+      onlineHostCount: hosts.length,
+      totalWorkspaceCount: 0,
+    });
+    const linked = summary("linked", [
+      host("desktop", "/src/billing"),
+      { ...host("laptop", "/dev/checkout"), projectName: "Cashier" },
+    ]);
+    const other = summary("other", [host("desktop", "/src/ledger")]);
+    const revealed: ProjectHostEntry[][] = [];
+    const reveal = ({ hosts }: Pick<ProjectSummary, "hosts">) => {
+      revealed.push(hosts);
+    };
+    const projects = projectSearchContributions([linked, other], "Projects", reveal);
+    expect(listed("projects", "", { projects })).toEqual(["project:linked", "project:other"]);
+    expect(projects[0].presentation).toMatchObject({
+      title: "Payments",
+      subtitle: "desktop · laptop",
+    });
+    projects[0].run?.();
+    const scoped = projectSearchContributions([linked, other], "Projects", reveal, "laptop");
+    expect(listed("projects", "", { projects: scoped })).toEqual(["project:linked"]);
+    expect(scoped[0].presentation).toMatchObject({
+      title: "Cashier",
+      subtitle: "laptop · /dev/checkout",
+    });
+    scoped[0].run?.();
+    expect(revealed).toEqual([linked.hosts, [linked.hosts[1]]]);
+    expect(listed("projects", "/src/billing", { projects: scoped })).toEqual([]);
+    const rows = listed("all", "Payments", { projects });
+    expect(rows.slice(rows.indexOf("# Projects"), rows.indexOf("# Workspaces"))).toEqual([
+      "# Projects",
+      "project:linked",
+      "project:other",
+    ]);
+    for (const query of ["/dev/checkout", "/src/billing", "Cashier", "laptop"]) {
+      expect(listed("projects", query, { projects })).toEqual(["project:linked"]);
+    }
+    expect(listed("all", "", { projects })).not.toContain("# Projects");
+  });
+
   it("All leads with the three most recent workspaces, then actions, before a query", () => {
     expect(listed("all", "")).toEqual([
       "# Recent workspaces",

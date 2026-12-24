@@ -21,6 +21,27 @@ export function toggleSidebarFold(fold: Fold): void {
   }
 }
 
+export function expandSidebarFold(fold: Fold): boolean {
+  const sections = useSidebarCollapsedSectionsStore.getState();
+  let collapsed: boolean;
+  switch (fold.kind) {
+    case "pinned":
+      collapsed = sections.collapsedPinned;
+      break;
+    case "workspaces":
+      collapsed = sections.collapsedWorkspaces;
+      break;
+    case "project":
+      collapsed = sections.collapsedProjectKeys.has(fold.viewKey);
+      break;
+    case "group":
+      collapsed = sections.collapsedWorkspaceGroupKeys.has(fold.key);
+      break;
+  }
+  if (collapsed) toggleSidebarFold(fold);
+  return collapsed;
+}
+
 export function persistRowReorder(order: RowOrder, reorderedVisibleKeys: string[]): boolean {
   const orderStore = useSidebarOrderStore.getState();
   if (order.kind === "pins") {

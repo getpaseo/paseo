@@ -1070,7 +1070,13 @@ async function runArchivedTabLifecycleJourney(page: Page): Promise<void> {
 
         const panel = await openArchivedTabFromSidebarFooter(page);
         await expectCommandCenterTab(panel, "Archived");
-        await expectCommandCenterTabs(panel, ["All", "Workspaces", "Archived", "Actions"]);
+        await expectCommandCenterTabs(panel, [
+          "All",
+          "Workspaces",
+          "Projects",
+          "Archived",
+          "Actions",
+        ]);
         await expect(panel.getByTestId("command-center-empty")).toHaveText(
           "No archived workspaces",
           { timeout: 30_000 },
@@ -1353,7 +1359,13 @@ async function runPhoneArchivedJourney(page: Page): Promise<void> {
       await test.step("More opens Command Center directly on the Archived tab, latest first", async () => {
         const panel = await openArchivedFromPhoneMore(page);
         await expectCommandCenterTab(panel, "Archived");
-        await expectCommandCenterTabs(panel, ["All", "Workspaces", "Archived", "Actions"]);
+        await expectCommandCenterTabs(panel, [
+          "All",
+          "Workspaces",
+          "Projects",
+          "Archived",
+          "Actions",
+        ]);
         await expectArchivedList(panel, ["Receipt export", "Billing cleanup"]);
       });
 

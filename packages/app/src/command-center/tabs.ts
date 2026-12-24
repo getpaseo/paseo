@@ -1,15 +1,12 @@
-/**
- * The command center's root tabs, in the order Tab walks them. All shows every kind of top-level
- * result; Workspaces, Archived, and Actions focus on one kind. Scoped lists like Search files and
- * Switch model open as sub-lists rather than tabs.
- */
-const COMMAND_CENTER_TABS = ["all", "workspaces", "archived", "actions"] as const;
+/** The root tabs, in the order Tab walks them. Scoped lists such as Search files open separately. */
+const COMMAND_CENTER_TABS = ["all", "workspaces", "projects", "archived", "actions"] as const;
 
 export type CommandCenterTab = (typeof COMMAND_CENTER_TABS)[number];
 
-/** The tabs on offer, in the order Tab walks them. */
-export function availableCommandCenterTabs(): readonly CommandCenterTab[] {
-  return COMMAND_CENTER_TABS;
+const TABS_WITHOUT_PROJECTS = COMMAND_CENTER_TABS.filter((tab) => tab !== "projects");
+
+export function availableCommandCenterTabs(canRevealProjects = true): readonly CommandCenterTab[] {
+  return canRevealProjects ? COMMAND_CENTER_TABS : TABS_WITHOUT_PROJECTS;
 }
 
 /** The tab to show for a requested one: itself when on offer, otherwise All. */

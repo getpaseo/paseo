@@ -164,6 +164,9 @@ export const ptBR: TranslationResources = {
       modelPlaceholder: "Pesquisar modelos...",
       profilePlaceholder: "Pesquisar perfis...",
       themePlaceholder: "Pesquisar temas...",
+      projectPlaceholder: "Buscar projetos...",
+      hostScope: "Host",
+      allHosts: "Todos os hosts",
       workspacePlaceholder: "Pesquisar espaços de trabalho...",
       actionPlaceholder: "Pesquisar ações...",
       searchingFiles: "Pesquisando arquivos...",
@@ -186,6 +189,7 @@ export const ptBR: TranslationResources = {
       tabs: {
         all: "Tudo",
         workspaces: "Espaços de trabalho",
+        projects: "Projetos",
         archived: "Arquivados",
         actions: "Ações",
       },
