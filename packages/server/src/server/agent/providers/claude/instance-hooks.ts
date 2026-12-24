@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
@@ -86,6 +87,9 @@ const AMBIENT_AUTH_ENV = [
 /** The entries of a Claude config directory that hold no login and no state. */
 const STATIC_ENTRIES = ["CLAUDE.md", "skills", "commands", "agents", "rules"];
 
+/** A login store inside the config folder that nothing signs in to, so Claude finds no login. */
+const EMPTY_LOGIN_STORE = "paseo-no-login";
+
 /** The exit status of `security` when the Keychain has no such item. */
 const KEYCHAIN_ITEM_NOT_FOUND = 44;
 
@@ -157,6 +161,17 @@ export function createClaudeInstanceHooks(
       }
       if (credentialSource === "oauth_token" && secrets.oauthToken) {
         env.CLAUDE_CODE_OAUTH_TOKEN = secrets.oauthToken;
+      }
+      // With no key or token entered, Claude falls back to the login on disk. An endpoint the user
+      // named must never receive that login, so such a launch looks for it where there is none.
+      const wouldSendStoredLoginToBaseUrl =
+        credentialSource !== "cli_login" &&
+        !env.ANTHROPIC_API_KEY &&
+        !env.CLAUDE_CODE_OAUTH_TOKEN &&
+        Boolean(context.env.ANTHROPIC_BASE_URL ?? baseUrl);
+      if (wouldSendStoredLoginToBaseUrl) {
+        const configHome = directories?.home.path ?? claudeConfigDir(userEnv);
+        env.CLAUDE_SECURESTORAGE_CONFIG_DIR = path.join(configHome, EMPTY_LOGIN_STORE);
       }
       const usesAmbientLogin = !directories && credentialSource === "cli_login";
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV };

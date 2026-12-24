@@ -134,6 +134,57 @@ describe("Claude instance hooks", () => {
     },
   );
 
+  /** The login Claude would use: the one in the store it is pointed at, or in its config folder. */
+  function launchedLogin(env: Record<string, string>): string {
+    const store = env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR ?? userConfigDir;
+    return path.join(store, ".credentials.json");
+  }
+
+  describe.each(["api_key", "oauth_token"])(
+    "%s with nothing entered and a Base URL",
+    (credentialSource) => {
+      const baseUrl = "https://gateway.test";
+
+      beforeEach(async () => {
+        await mkdir(userConfigDir, { recursive: true });
+        await writeFile(path.join(userConfigDir, ".credentials.json"), "main login");
+      });
+
+      test.each([
+        ["the setting", { instanceSettings: { credentialSource, baseUrl } }],
+        [
+          "the instance's env",
+          { instanceSettings: { credentialSource }, env: { ANTHROPIC_BASE_URL: baseUrl } },
+        ],
+      ])("launches with no stored login to a Base URL from %s", async (_, override) => {
+        const { env } = await launch(instance(override));
+
+        expect(env.ANTHROPIC_BASE_URL).toBe(baseUrl);
+        expect(existsSync(launchedLogin(env))).toBe(false);
+      });
+
+      test("keeps a login signed in to its own folder away from the Base URL too", async () => {
+        await mkdir(managedPath, { recursive: true });
+        const chosen = path.join(fixture.home, "chosen-claude");
+        await mkdir(chosen);
+        await writeFile(path.join(chosen, ".credentials.json"), "other login");
+
+        const { env } = await launch(
+          instance({
+            instanceSettings: {
+              configDir: { mode: "custom", path: chosen },
+              credentialSource,
+              baseUrl,
+            },
+          }),
+        );
+
+        expect(env.CLAUDE_CONFIG_DIR).toBe(chosen);
+        expect(existsSync(launchedLogin(env))).toBe(false);
+      });
+    },
+  );
+
   async function writeUserConfig(): Promise<void> {
     for (const directory of ["skills", "commands", "agents", "rules", "projects"]) {
       await mkdir(path.join(userConfigDir, directory), { recursive: true });

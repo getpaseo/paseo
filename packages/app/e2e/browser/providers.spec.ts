@@ -11,10 +11,7 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
-import {
-  copyPluginExample,
-  withInstalledDirectoryPlugins,
-} from "../support/helpers/plugin-fixture";
+import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import {
   answer,
   assertReceiptRetired,
@@ -61,6 +58,10 @@ import {
   saveProviderText,
 } from "../support/helpers/provider-instances";
 import {
+  REQUIRED_SECRET_PROVIDER,
+  withRequiredSecretProvider,
+} from "../support/helpers/provider-required-secret";
+import {
   backToProviderList,
   expectNoUpdateFailure,
   expectRowReadsVersionAndModels,
@@ -97,53 +98,6 @@ const PLUGIN_PROVIDER = {
   id: "direct-example",
   name: "Direct provider example",
   pluginId: "provider-direct-example",
-} as const;
-
-const REQUIRED_SECRET_PROVIDER = "Required secret fixture";
-
-/** A provider that cannot start without its key. */
-const REQUIRED_SECRET_PLUGIN = {
-  id: "provider-required-secret",
-  entryFile: "index.server.ts",
-  source: `import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { z } from "zod";
-
-export default function contribute(server: PluginServerContext) {
-  server.registerProvider({
-    id: "required-secret",
-    label: ${JSON.stringify(REQUIRED_SECRET_PROVIDER)},
-    command: [process.execPath],
-    instance: {
-      instanceSettings: {
-        schema: z.object({}),
-        fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
-      },
-    },
-    async connect() {
-      let listener = (_event: unknown) => {};
-      return {
-        version: 1,
-        capabilities: ["prompt.message"],
-        async send(input) {
-          if (input.type === "catalog") {
-            const catalog = { models: [], modes: [], thinkingOptions: [] };
-            listener({ type: "catalog", requestId: input.requestId, catalog });
-          }
-          if ("requestId" in input) {
-            listener({ type: "request.completed", requestId: input.requestId });
-          }
-        },
-        onEvent(next) {
-          listener = next;
-          return () => {};
-        },
-        async close() {},
-      };
-    },
-  });
-  return () => undefined;
-}
-`,
 } as const;
 
 const INSTANCE_ID = "claude-work";
@@ -617,7 +571,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
 
 test("names the secret a plugin provider requires until it is saved", async ({ page }) => {
   test.setTimeout(120_000);
-  await withInstalledDirectoryPlugins([REQUIRED_SECRET_PLUGIN], async () => {
+  await withRequiredSecretProvider(async () => {
     await gotoAppShell(page);
     await openSettings(page);
     await openSettingsHost(page, getServerId());
