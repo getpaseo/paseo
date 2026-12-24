@@ -99,6 +99,8 @@ function useUnavailableReason() {
         return t("settings.plugins.gallery.hosts.offline");
       case "unsupported":
         return t("settings.plugins.gallery.hosts.updateHost");
+      case "unavailable":
+        return t("settings.plugins.gallery.hosts.notInstalled");
       case "differs":
         return t("settings.plugins.gallery.hosts.listingDiffers");
       case "missing":

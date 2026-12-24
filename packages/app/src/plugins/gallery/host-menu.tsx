@@ -135,9 +135,7 @@ function MissingHostRow({
   let action = t("settings.plugins.gallery.hosts.offline");
   if (retry) action = t("settings.plugins.gallery.actions.retry");
   else if (available) action = t("settings.plugins.gallery.actions.install");
-  // A local folder is on its host's disk only, so no host can install it.
-  else if (host.state === "ready" && (!entry.source || !host.canManage))
-    action = t("settings.plugins.gallery.hosts.notInstalled");
+  else if (state === "unavailable") action = t("settings.plugins.gallery.hosts.notInstalled");
   else if (state === "unsupported") action = t("settings.plugins.gallery.hosts.updateHost");
   const install = useCallback(() => onInstall([host]), [host, onInstall]);
   const trailing = useMemo(

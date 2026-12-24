@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/shallow";
-import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
+import type { PluginListItem } from "@getpaseo/protocol/messages";
 import { useFetchQueries } from "@/data/query";
 import { useDaemonConfigs } from "@/hooks/use-daemon-config";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -17,16 +17,15 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { orderHostsLocalFirst } from "@/types/host-connection";
 import { pluginErrorText } from "./error-text";
-import type { PluginCopy, PluginHost, PluginHostState } from "./plugin-hosts";
+import {
+  pluginCopy,
+  type PluginClientState,
+  type PluginHost,
+  type PluginHostState,
+} from "./plugin-hosts";
 import { pluginUpdatesQueryInput } from "./queries";
 
-/** How a plugin runs in this app: its evaluation error, and whether its code is declined. */
-interface ClientState {
-  error?: string;
-  declined: boolean;
-}
-
-function readClientState(serverId: string, pluginId: string): ClientState {
+function readClientState(serverId: string, pluginId: string): PluginClientState {
   return {
     error: pluginRegistry.getEvaluationError(serverId, pluginId),
     declined: pluginExecutionApprovals.getEffectiveDecision(serverId, pluginId) === "declined",
@@ -34,7 +33,7 @@ function readClientState(serverId: string, pluginId: string): ClientState {
 }
 
 /** Each host's plugins in this app, by server ID and then plugin ID. */
-type ClientStates = Partial<Record<string, Partial<Record<string, ClientState>>>>;
+type ClientStates = Partial<Record<string, Partial<Record<string, PluginClientState>>>>;
 
 function useClientStates(
   hosts: readonly { serverId: string; plugins: readonly PluginListItem[] }[],
@@ -59,23 +58,6 @@ function useClientStates(
   }, []);
   const states = useSyncExternalStore(subscribe, read, read);
   return useMemo(() => JSON.parse(states), [states]);
-}
-
-function pluginCopy(
-  plugin: PluginListItem,
-  updates: readonly PluginUpdatePreview[],
-  client: ClientState | undefined,
-): PluginCopy {
-  const error = client?.error ?? plugin.error ?? (plugin.status === "failed" ? "" : undefined);
-  const update = updates.find(
-    (preview) => preview.id === plugin.id && preview.outcome === "update",
-  );
-  return {
-    plugin,
-    update,
-    error,
-    blocked: error === undefined && plugin.enabled && client?.declined === true,
-  };
 }
 
 /** Whether this account can change each host's plugins, in the order given. */
@@ -136,7 +118,12 @@ export function usePluginHosts(): PluginHost[] {
     else if (available && list.data) state = "ready";
     else if (available && list.isError) state = "failed";
     const copies = (list.data ?? []).map((plugin) =>
-      pluginCopy(plugin, updates[index]!.data ?? [], clientStates[serverId]?.[plugin.id]),
+      pluginCopy(
+        plugin,
+        updates[index]!.data ?? [],
+        clientStates[serverId]?.[plugin.id],
+        canManage[index]!,
+      ),
     );
     return {
       serverId,

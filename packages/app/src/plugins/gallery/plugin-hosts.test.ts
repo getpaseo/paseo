@@ -6,6 +6,7 @@ import {
   findCopy,
   hostsHaveSettled,
   installHostState,
+  pluginCopy,
   pluginExceptions,
   pluginHostActions,
   pluginsAcrossHosts,
@@ -242,11 +243,10 @@ describe("describeHostFailures", () => {
 });
 
 describe("a host whose plugins this account cannot change", () => {
-  const theirs = pluginHost(
-    "theirs",
-    [copyOf(listedPlugin("acme/notes"), { update: updateFor("acme/notes") })],
-    { canManage: false },
-  );
+  /** Its copy of a plugin that has a newer version, as this account reads it. */
+  const outdatedNotes = (canManage: boolean) =>
+    pluginCopy(listedPlugin("acme/notes"), [updateFor("acme/notes")], undefined, canManage);
+  const theirs = pluginHost("theirs", [outdatedNotes(false)], { canManage: false });
   const mine = pluginHost("mine", [copyOf(listedPlugin("acme/timer"))]);
 
   it("still lists its plugins, with no update to apply", () => {
@@ -263,6 +263,21 @@ describe("a host whose plugins this account cannot change", () => {
       remove: [],
     });
     expect(pluginsOnOtherHosts(pluginsAcrossHosts([theirs, mine]), theirs)).toEqual([]);
+  });
+
+  it("says an install is unavailable rather than asking for a host update", () => {
+    expect(installHostState(theirs, { source: "npm:timer" }, undefined)).toBe("unavailable");
+    expect(installHostState(mine, {}, undefined)).toBe("unavailable");
+  });
+
+  it("changes only the manageable copy of a plugin both hosts have", () => {
+    const both = [theirs, pluginHost("mine", [outdatedNotes(true)])];
+
+    const actions = pluginHostActions(plugin("acme/notes", both), both);
+
+    expect(copyNames(actions.update)).toEqual(["mine"]);
+    expect(copyNames(actions.turnOff)).toEqual(["mine"]);
+    expect(copyNames(actions.remove)).toEqual(["mine"]);
   });
 
   it("reads the directory through a host this account can manage, or through none", () => {

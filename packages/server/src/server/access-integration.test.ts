@@ -1090,7 +1090,13 @@ describe("daemon accounts & admission integration", () => {
       };
 
       const collaborator = await signIn("Collaborator", ACCESS_PERMISSION_PRESETS.collaborator);
-      expect(await collaborator.listPlugins()).toEqual(await owner.listPlugins());
+      const installed = await owner.listPlugins();
+      expect(await collaborator.listPlugins()).toEqual(installed);
+      // Either permission alone is enough to list.
+      const reader = await signIn("Reader", ["daemon.read"]);
+      expect(await reader.listPlugins()).toEqual(installed);
+      const manager = await signIn("Manager", ["daemon.manage"]);
+      expect(await manager.listPlugins()).toEqual(installed);
 
       const changes: Record<string, () => Promise<unknown>> = {
         installDirectory: () => collaborator.installDirectoryPlugin(pluginDir),

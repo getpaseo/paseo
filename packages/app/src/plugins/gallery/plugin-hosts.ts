@@ -17,12 +17,40 @@ export type PluginHostState =
 /** A plugin as one host has it. */
 export interface PluginCopy {
   plugin: PluginListItem;
-  /** The newer reviewed version, when there is one. */
+  /** The newer reviewed version, when there is one this account can apply. */
   update?: PluginUpdatePreview;
   /** Why it is not running, on the host or in this app. Empty when the host gave no reason. */
   error?: string;
   /** Its app code is declined on this device. */
   blocked: boolean;
+}
+
+/** How a plugin runs in this app: its evaluation error, and whether its code is declined. */
+export interface PluginClientState {
+  error?: string;
+  declined: boolean;
+}
+
+/**
+ * A host's plugin as this account can act on it. Previews can outlive the right to apply them, so
+ * without `canManage` there is no update.
+ */
+export function pluginCopy(
+  plugin: PluginListItem,
+  previews: readonly PluginUpdatePreview[],
+  client: PluginClientState | undefined,
+  canManage: boolean,
+): PluginCopy {
+  const error = client?.error ?? plugin.error ?? (plugin.status === "failed" ? "" : undefined);
+  const update = canManage
+    ? previews.find((preview) => preview.id === plugin.id && preview.outcome === "update")
+    : undefined;
+  return {
+    plugin,
+    update,
+    error,
+    blocked: error === undefined && plugin.enabled && client?.declined === true,
+  };
 }
 
 export interface PluginHost {
@@ -54,10 +82,7 @@ export interface PluginAcrossHosts {
   /** What to install to get it on another host. Absent for a local folder. */
   source?: string;
   copies: readonly HostCopy[];
-  /**
-   * The copies with a newer reviewed version that this account can apply. Everything that counts or
-   * applies updates reads this.
-   */
+  /** The copies with a newer reviewed version. Everything that counts or applies updates reads this. */
   outdated: readonly HostCopy[];
 }
 
@@ -155,7 +180,7 @@ export function pluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHo
         listingId: listed && installedListingId(listed.plugin),
         source: installable && pluginSource(installable.plugin),
         copies,
-        outdated: copies.filter((copy) => copy.update && copy.host.canManage),
+        outdated: copies.filter((copy) => copy.update),
       };
     })
     .sort((left, right) => sortName(left).localeCompare(sortName(right)));
@@ -180,7 +205,13 @@ export function canInstallPlugin(host: PluginHost, { listingId, source }: Instal
   return listingId ? host.installs.listings : host.installs.sources;
 }
 
-export type InstallHostState = "installed" | "available" | "offline" | "unsupported";
+/** `unsupported` asks for a host update. `unavailable` is a connected host no update would help. */
+export type InstallHostState =
+  | "installed"
+  | "available"
+  | "offline"
+  | "unsupported"
+  | "unavailable";
 
 /** Where a plugin stands on one host, before installing it there. */
 export function installHostState(
@@ -190,6 +221,8 @@ export function installHostState(
 ): InstallHostState {
   if (entry?.copies.some((copy) => copy.host.serverId === host.serverId)) return "installed";
   if (canInstallPlugin(host, installable)) return "available";
+  // A local folder is on its host's disk only, so no other host can install it.
+  if (host.state === "ready" && (!installable.source || !host.canManage)) return "unavailable";
   if (host.state === "ready" || host.state === "unsupported") return "unsupported";
   return "offline";
 }
