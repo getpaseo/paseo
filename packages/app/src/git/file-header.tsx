@@ -488,7 +488,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,
-    flexShrink: 1,
+    flex: 1,
     minWidth: 0,
     userSelect: "none",
   },

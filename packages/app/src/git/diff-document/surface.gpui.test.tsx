@@ -95,6 +95,20 @@ describe("GPUI DiffSurface", () => {
     expect(markup).toContain("lib ← src/old-name.ts");
   });
 
+  it("lets the rename old-path label take only the remaining row width", () => {
+    const renamed: ParsedDiffFile = {
+      ...GREETING_FILE,
+      path: "src/new-name.ts",
+      oldPath: "src/old-name.ts",
+    };
+    const markup = renderSurface({ files: [renamed] });
+    const oldPathTag = markup.match(/<[^>]*data-testid="diff-file-0-old-path"[^>]*>/)?.[0] ?? "";
+
+    expect(oldPathTag, `old-path element style was: ${oldPathTag}`).toMatch(
+      /(?:flex|flex-grow):1[; "]/,
+    );
+  });
+
   it("renders every file in the document", () => {
     const other: ParsedDiffFile = {
       ...GREETING_FILE,
