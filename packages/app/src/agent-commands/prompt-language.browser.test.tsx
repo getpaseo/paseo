@@ -7,7 +7,6 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { useComposerEditingSession } from "@/composer/editing-session";
 import { useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
-import { usePluginClientSlashCommands } from "@/plugins/client-slash-commands";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { PromptEditor, type PromptEditorProps, type PromptLanguage } from "@/rich-text";
@@ -18,9 +17,12 @@ import {
   createConnectedHostClient,
   createHostConnection,
 } from "@/test/connected-host";
+import { createTestIdleAgent } from "@/test/agent";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import {
   AgentCommandsProvider,
+  useAutocompleteCommands,
+  useComposerPluginCommands,
   usePromptLanguage,
   type AgentCommandsClient,
   type DraftCommandTarget,
@@ -112,10 +114,15 @@ interface Scene {
 const runtimes: HostRuntimeStore[] = [];
 /** Each language a probe rendered with, by the probe's name. */
 let rendered: Array<{ by: string; language: PromptLanguage }> = [];
+/** The plugin commands the composer last offered in its menu. */
+let offered: string[] = [];
+let listed: { names: string; language: PromptLanguage } | null = null;
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
   rendered = [];
+  offered = [];
+  listed = null;
 });
 
 afterEach(() => {
@@ -135,7 +142,7 @@ async function createScene(): Promise<Scene> {
   return { host, runtime, queryClient };
 }
 
-/** A plugin that adds `/notes`, `/clear` and `/review` to every workspace of the host. */
+/** A plugin that adds `/notes`, `/clear` and `/review` to every workspace, and `/assign` to agents. */
 function installPlugin(client: DaemonClient) {
   const workspace: WorkspaceDescriptor = {
     createdAt: null,
@@ -155,11 +162,16 @@ function installPlugin(client: DaemonClient) {
     archivingAt: null,
   };
   seedSessionWorkspaces(SERVER_ID, new Map([[WORKSPACE_ID, workspace]]));
-  const contributions = ["notes", "clear", "review"]
+  const contributions = [
+    ["notes", "workspace"],
+    ["clear", "workspace"],
+    ["review", "workspace"],
+    ["assign", "agent"],
+  ]
     .map(
-      (name) =>
+      ([name, context]) =>
         `client.addSlashCommand({ name: "${name}", description: "Notes", argumentHint: "",` +
-        ` context: "workspace", onSubmit() {} });`,
+        ` context: "${context}", onSubmit() {} });`,
     )
     .join("\n");
   pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "approved");
@@ -254,6 +266,20 @@ function Row({ name = "row", text }: { name?: string; text: string }) {
   return <Prompt name={name} text={text} prompt={usePromptLanguage()} />;
 }
 
+/** The command names and the language that one render of the chat sees. */
+function Listing() {
+  const { commands } = useAutocompleteCommands({
+    serverId: SERVER_ID,
+    agentId: "agent-1",
+    enabled: false,
+  });
+  listed = {
+    names: commands.map((command) => command.name).join(" "),
+    language: usePromptLanguage(),
+  };
+  return null;
+}
+
 /** The language a composer gives its editor. */
 function ComposerPrompt({
   agentId = "agent-1",
@@ -264,7 +290,7 @@ function ComposerPrompt({
   draft?: DraftCommandTarget;
   text?: string;
 }) {
-  const pluginClientSlashCommands = usePluginClientSlashCommands({
+  const pluginClientSlashCommands = useComposerPluginCommands({
     serverId: SERVER_ID,
     workspaceId: WORKSPACE_ID,
     agentId,
@@ -276,6 +302,7 @@ function ComposerPrompt({
     pluginClientSlashCommands,
     listCommands: true,
   });
+  offered = pluginClientSlashCommands.map((command) => command.name);
   return <Prompt name="composer" text={text} prompt={prompt} />;
 }
 
@@ -447,6 +474,7 @@ describe("the chat's prompt language", () => {
       <App scene={scene}>
         <Chat>
           <Row text={SENT} />
+          <Listing />
         </Chat>
       </App>,
     );
@@ -455,8 +483,8 @@ describe("the chat's prompt language", () => {
 
     scene.host.answer("agent-1", [skill("ship"), skill("deploy", "Ships it")]);
     await scene.queryClient.invalidateQueries();
-    await expect.poll(() => scene.host.requests).toHaveLength(2);
-    expect(languageOf("row")).toBe(loaded);
+    await expect.poll(() => listed?.names).toBe("ship deploy");
+    expect(listed?.language).toBe(loaded);
 
     scene.host.answer("agent-1", [skill("ship")]);
     await scene.queryClient.invalidateQueries();
@@ -498,6 +526,34 @@ describe("the chat's prompt language", () => {
 
     view.rerender(app(WORKSPACE_ID));
     await expectPills("row", ["command:/notes"]);
+  });
+
+  it("gives a composer that mounts later the plugin commands its pills name", async () => {
+    const scene = await createScene();
+    installPlugin(scene.host.client);
+    const app = (composing: boolean) => (
+      <App scene={scene}>
+        <Chat>
+          <Row text="/notes now" />
+          {composing ? <ComposerPrompt text="/assign now" /> : null}
+        </Chat>
+      </App>
+    );
+    const view = render(app(false));
+    await expectPills("row", ["command:/notes"]);
+
+    // `/assign` needs an agent, which the session learns about after the chat mounted.
+    const agent = createTestIdleAgent({
+      serverId: SERVER_ID,
+      id: "agent-1",
+      workspaceId: WORKSPACE_ID,
+      title: "Agent",
+    });
+    useSessionStore.getState().setAgents(SERVER_ID, new Map([[agent.id, agent]]));
+    view.rerender(app(true));
+
+    // Whatever the menu offers, the prompt shows as a pill.
+    await expectPills("composer", offered.includes("assign") ? ["command:/assign"] : []);
   });
 
   it("never reads one agent's names into another's chat", async () => {

@@ -1,7 +1,10 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ComposerEditingSession } from "@/composer/editing-session";
-import { usePluginClientSlashCommands } from "@/plugins/client-slash-commands";
+import {
+  usePluginClientSlashCommands,
+  type PluginClientSlashCommand,
+} from "@/plugins/client-slash-commands";
 import type { PromptLanguage } from "@/rich-text";
 import { agentCommandsQueryKey } from "./cache";
 import {
@@ -29,6 +32,7 @@ export { usePromptLanguage } from "./prompt-language";
 
 type CommandQuery = ReturnType<typeof useAgentCommandsQuery>;
 const QueryContext = createContext<CommandQuery | null>(null);
+const PluginCommandsContext = createContext<readonly PluginClientSlashCommand[] | null>(null);
 export interface CommandHints {
   names: ReadonlySet<string>;
   insert(command: string): void;
@@ -52,6 +56,24 @@ export function useAutocompleteCommands(input: {
     draftConfig: input.draftConfig,
   });
   return live ?? fallback;
+}
+
+/**
+ * The plugin commands a composer offers, runs and shows as pills. A live chat has one list for all
+ * of that, so its menu and its pills cannot differ. Elsewhere the composer looks up its own.
+ */
+export function useComposerPluginCommands(input: {
+  serverId: string;
+  workspaceId: string | null | undefined;
+  agentId: string;
+}): readonly PluginClientSlashCommand[] {
+  const chatCommands = useContext(PluginCommandsContext);
+  const ownCommands = usePluginClientSlashCommands({
+    serverId: input.serverId,
+    workspaceId: chatCommands ? null : input.workspaceId,
+    agentId: input.agentId,
+  });
+  return chatCommands ?? ownCommands;
 }
 
 /**
@@ -129,9 +151,11 @@ export function AgentCommandsProvider({
   );
   return (
     <QueryContext.Provider value={enabled ? query : null}>
-      <HintsContext.Provider value={enabled ? hints : null}>
-        <ChatPromptLanguageProvider catalog={liveCatalog}>{children}</ChatPromptLanguageProvider>
-      </HintsContext.Provider>
+      <PluginCommandsContext.Provider value={enabled ? pluginCommands : null}>
+        <HintsContext.Provider value={enabled ? hints : null}>
+          <ChatPromptLanguageProvider catalog={liveCatalog}>{children}</ChatPromptLanguageProvider>
+        </HintsContext.Provider>
+      </PluginCommandsContext.Provider>
     </QueryContext.Provider>
   );
 }

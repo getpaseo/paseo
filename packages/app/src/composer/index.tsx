@@ -128,10 +128,8 @@ import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete, useComposerPromptLanguage } from "@/hooks/use-agent-autocomplete";
-import {
-  type PluginClientSlashCommand,
-  usePluginClientSlashCommands,
-} from "@/plugins/client-slash-commands";
+import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { useComposerPluginCommands } from "@/agent-commands";
 import {
   executePluginClientSlashCommand,
   resolvePluginClientSlashCommand,
@@ -1161,7 +1159,7 @@ function ComposerContentImpl({
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
   });
-  const installedPluginClientSlashCommands = usePluginClientSlashCommands({
+  const installedPluginClientSlashCommands = useComposerPluginCommands({
     serverId,
     workspaceId,
     agentId,
