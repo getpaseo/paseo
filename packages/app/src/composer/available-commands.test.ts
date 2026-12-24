@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSlashCommand } from "@/agent-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
+import { createPromptLanguage, promptTokenizerOf } from "@/rich-text";
 import { availableCommandsOf, promptCommandsOf, type AvailableCommand } from "./available-commands";
-import { createPromptTokenizer } from "./prompt-tokens";
 
 function pluginCommand(name: string): PluginClientSlashCommand {
   return { pluginId: "acme", name, description: "", argumentHint: "", run: async () => {} };
@@ -28,7 +28,7 @@ describe("availableCommandsOf", () => {
     expect(names(available.inline)).toEqual(["provider:review"]);
 
     // The pill follows what the menu picked at each place.
-    const tokenize = createPromptTokenizer(promptCommandsOf(available));
+    const tokenize = promptTokenizerOf(createPromptLanguage(promptCommandsOf(available)));
     expect(tokenize("/review now")[0]).toMatchObject({ kind: "command" });
     expect(tokenize("please /review now")[0]).toMatchObject({ kind: "skill" });
   });
@@ -41,7 +41,7 @@ describe("availableCommandsOf", () => {
     });
     expect(names(available.atStart)).toEqual(["provider:deploy"]);
 
-    const tokenize = createPromptTokenizer(promptCommandsOf(available));
+    const tokenize = promptTokenizerOf(createPromptLanguage(promptCommandsOf(available)));
     expect(tokenize("/clear now")).toEqual([]);
     expect(tokenize("/deploy now")[0]).toMatchObject({ kind: "command" });
   });
