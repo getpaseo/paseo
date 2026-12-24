@@ -3,24 +3,64 @@ import {
   createWorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { createRecorder } from "./recorder";
 
-function fixture() {
+function fixture({ reactProfiling = true, nativeCallMs = [] as number[] } = {}) {
   const events: { name: string; fields: Record<string, string> }[] = [];
+  const sessions: Record<string, string>[] = [];
   let now = 0;
+  const delays = [...nativeCallMs];
   const recorder = createRecorder(
-    (name, fields) => events.push({ name, fields }),
+    {
+      startRecorder: (metadata) => {
+        sessions.push(metadata);
+        return 1000;
+      },
+      record: (name, fields) => events.push({ name, fields }),
+      heartbeat: () => {},
+      // The native clock runs 100 ms ahead of the JS clock and each read can stall the caller.
+      elapsedMs: () => {
+        now += delays.shift() ?? 0;
+        return 100 + now;
+      },
+    },
+    { version: "1.2.3", revision: "abc123", builtAt: "2026-01-01", reactProfiling },
     () => now,
   );
   return {
     recorder,
     events,
+    sessions,
     advance: (ms: number) => {
       now += ms;
     },
   };
 }
+
+/** The pressed event's clock pairing for a native clock that costs nothing to read. */
+function pairedAt(jsMs: number) {
+  return { clockMonoMs: String(100 + jsMs), clockJsMonoMs: String(jsMs), clockErrorMs: "0" };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test.each([true, false])("the session records whether React profiling is %s", (reactProfiling) => {
+  vi.useFakeTimers();
+  const { recorder, sessions } = fixture({ reactProfiling });
+  recorder.start();
+  recorder.start();
+  expect(sessions).toEqual([
+    {
+      version: "1.2.3",
+      build: "abc123",
+      builtAt: "2026-01-01",
+      reactProfiling: String(reactProfiling),
+    },
+  ]);
+});
 
 test("interleaved hosts keep independent parent spans and durations", () => {
   const { recorder, events, advance } = fixture();
@@ -156,7 +196,11 @@ test("sidebar switch records the destination commit, readiness and root renders 
   afterPaint.run();
   render(1);
   expect(events.filter((e) => e.name.startsWith("workspace.switch."))).toEqual([
-    { name: "workspace.switch.press", fields: { switchId: "1", jsMonoMs: "0" } },
+    {
+      name: "workspace.switch.press",
+      // The press keeps its input time; the clocks are paired after the keyboard is dismissed.
+      fields: { switchId: "1", jsMonoMs: "0", ...pairedAt(1) },
+    },
     { name: "workspace.switch.cover_on", fields: { switchId: "1", jsMonoMs: "3" } },
     {
       name: "workspace.switch.first_commit_rows",
@@ -222,6 +266,34 @@ test("the loading commit closes the row sample before cached history mounts", as
     {
       name: "workspace.switch.first_commit_rows",
       fields: { switchId: "1", jsMonoMs: "0", count: "0" },
+    },
+  ]);
+});
+
+test("without React profiling a finished switch reports no commit totals", () => {
+  const { recorder, events } = fixture({ reactProfiling: false });
+  recorder.workspaceSwitch.begin(1);
+  recorder.workspaceSwitch.finish();
+  expect(events.at(-1)).toEqual({
+    name: "workspace.switch.finished",
+    fields: { switchId: "1", jsMonoMs: "0" },
+  });
+});
+
+test("switch press keeps the input time and pairs clocks on the shortest native read", () => {
+  const { recorder, events, advance } = fixture({ nativeCallMs: [4, 0.5, 2] });
+  advance(10);
+  recorder.workspaceSwitch.begin(1, 5);
+  expect(events).toEqual([
+    {
+      name: "workspace.switch.press",
+      fields: {
+        switchId: "1",
+        jsMonoMs: "5",
+        clockMonoMs: "114.5",
+        clockJsMonoMs: "14.25",
+        clockErrorMs: "0.25",
+      },
     },
   ]);
 });

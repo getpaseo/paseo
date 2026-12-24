@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Load the copies the Expo CLI uses for prebuild, not older hoisted ones.
 const requireFromExpo = createRequire(require.resolve("expo/package.json"));
@@ -142,6 +142,23 @@ it("allows all orientations on iPhone and iPad", async () => {
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it.each([
+  [undefined, true],
+  ["0", false],
+])(
+  "tells the app which React renderer it shipped when PASEO_REACT_PROFILING is %s",
+  async (flag, reactProfiling) => {
+    vi.stubEnv("PASEO_REACT_PROFILING", flag);
+    try {
+      const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["android"] });
+      expect(exp.extra.reactProfiling).toBe(reactProfiling);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+  30_000,
+);
 
 // Scene startup is the integration boundary for the iOS keyboard window.
 describe("hardware keyboard scene integration", () => {
