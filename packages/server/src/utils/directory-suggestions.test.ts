@@ -891,6 +891,74 @@ describe("relative typed-entry configuration", () => {
     ]);
   });
 
+  it("matches a mixed-script query only when every script appears", async () => {
+    mkdirSync(path.join(workspaceDir, "docs", "reference"), { recursive: true });
+    mkdirSync(path.join(workspaceDir, "data", "prices"), { recursive: true });
+    mkdirSync(path.join(workspaceDir, "scripts"), { recursive: true });
+    writeFileSync(path.join(workspaceDir, "docs", "reference", "ai模型价格-Claude.md"), "");
+    writeFileSync(path.join(workspaceDir, "data", "prices", "claude.json"), "");
+    writeFileSync(path.join(workspaceDir, "scripts", "cleanup_codex_cua_orphans.sh"), "");
+    writeFileSync(path.join(workspaceDir, "src", "chronicle.ts"), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: workspaceDir,
+      query: "claude价格",
+      limit: 20,
+      includeFiles: true,
+      includeDirectories: false,
+    });
+
+    expect(results).toEqual([{ path: "docs/reference/ai模型价格-Claude.md", kind: "file" }]);
+  });
+
+  it("matches a mixed-script query when the scripts are written in the other order", async () => {
+    mkdirSync(path.join(workspaceDir, "docs", "reference"), { recursive: true });
+    writeFileSync(path.join(workspaceDir, "docs", "reference", "价格-Claude.md"), "");
+    writeFileSync(path.join(workspaceDir, "docs", "reference", "claude.json"), "");
+
+    const results = await searchRelativeDirectoryEntries({
+      cwd: workspaceDir,
+      query: "claude价格",
+      limit: 20,
+      includeFiles: true,
+      includeDirectories: false,
+    });
+
+    expect(results).toEqual([{ path: "docs/reference/价格-Claude.md", kind: "file" }]);
+  });
+
+  it("keeps Cyrillic, Korean, punctuation-only, and long-path searches working", async () => {
+    mkdirSync(path.join(workspaceDir, "docs"), { recursive: true });
+    writeFileSync(path.join(workspaceDir, "docs", "привет.md"), "");
+    writeFileSync(path.join(workspaceDir, "docs", "설정.md"), "");
+    writeFileSync(path.join(workspaceDir, "docs", "---.md"), "");
+    const deepDirectory = path.join(workspaceDir, "needle", "a".repeat(80), "b".repeat(80));
+    mkdirSync(deepDirectory, { recursive: true });
+    writeFileSync(path.join(deepDirectory, "file.txt"), "");
+
+    for (const query of ["привет", "설정", "---"]) {
+      const results = await searchRelativeDirectoryEntries({
+        cwd: workspaceDir,
+        query,
+        limit: 20,
+        includeFiles: true,
+        includeDirectories: false,
+      });
+      expect(results.map((entry) => entry.path)).toContain(`docs/${query}.md`);
+    }
+
+    const longPathResults = await searchRelativeDirectoryEntries({
+      cwd: workspaceDir,
+      query: "needle",
+      limit: 20,
+      includeFiles: true,
+      includeDirectories: false,
+    });
+    expect(longPathResults.map((entry) => entry.path)).toContain(
+      `needle/${"a".repeat(80)}/${"b".repeat(80)}/file.txt`,
+    );
+  });
+
   it("suffix mode matches whole path segment suffixes without fuzzy matches", async () => {
     mkdirSync(path.join(workspaceDir, "packages", "app", "src"), { recursive: true });
     writeFileSync(path.join(workspaceDir, "src", "file.ts"), "");
