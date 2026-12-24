@@ -190,13 +190,23 @@ export function daemonPasswordChange(input: {
   // Saving reconnects the host and retires `client`, so it comes last.
   async function saveOnThisDevice(): Promise<void> {
     const serverInfo = client.getLastServerInfoMessage();
-    // A copy saved by an earlier build is stale now, and another connection would still send it.
-    if (!keepsSavedPassword(serverInfo)) return saveHostPassword("");
     const sync = shouldSyncHostProfilePassword({
       localCredentialAuth: serverInfo?.localCredentialAuth === true,
       connections,
     });
-    if (sync) await saveHostPassword(payload.password ?? "");
+    if (keepsSavedPassword(serverInfo)) {
+      if (sync) await saveHostPassword(payload.password ?? "");
+      return;
+    }
+    // COMPAT(accessControlOffWithPassword): added in v0.23.0, remove gate after 2027-06-24. Such a
+    // host does not store this device's key when the password is set, so a device it holds no key
+    // for signs in with the password once, and the saved copy is dropped when the key is stored.
+    const needsPasswordToReturn =
+      sync &&
+      serverInfo?.features?.accessControlOffWithPassword === true &&
+      !serverInfo.currentCredentialId;
+    // Otherwise a copy saved by an earlier build is stale now, and another connection would send it.
+    await saveHostPassword(needsPasswordToReturn ? (payload.password ?? "") : "");
   }
 
   async function apply() {

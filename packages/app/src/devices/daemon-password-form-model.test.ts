@@ -201,7 +201,11 @@ describe("daemon password form model", () => {
   });
 
   /** What the sheet's submit saves on this device, over a relay connection. */
-  async function savedByChange(input: { daemonAccounts: boolean; password: string | null }) {
+  async function savedByChange(input: {
+    features: { daemonAccounts?: boolean; accessControlOffWithPassword?: boolean };
+    password: string | null;
+    currentCredentialId?: string;
+  }) {
     const saved: string[] = [];
     await daemonPasswordChange({
       client: {
@@ -215,7 +219,8 @@ describe("daemon password form model", () => {
           serverId: "srv_password",
           hostname: "test",
           version: "0.9.0",
-          features: input.daemonAccounts ? { daemonAccounts: true } : {},
+          features: input.features,
+          currentCredentialId: input.currentCredentialId,
         }),
       },
       payload: { password: input.password },
@@ -234,18 +239,40 @@ describe("daemon password form model", () => {
     return saved;
   }
 
+  const coupledHost = { daemonAccounts: true };
+  const independentHost = { daemonAccounts: true, accessControlOffWithPassword: true };
+
   test.each([
     ["changing", "new-password"],
     ["removing", null],
   ])(
     "%s the password of a host with accounts drops any copy saved on this device",
     async (_name, password) => {
-      expect(await savedByChange({ daemonAccounts: true, password })).toEqual([""]);
+      expect(await savedByChange({ features: coupledHost, password })).toEqual([""]);
+    },
+  );
+
+  test("setting a password saves it while the host holds no key for this device", async () => {
+    expect(await savedByChange({ features: independentHost, password: "new-password" })).toEqual([
+      "new-password",
+    ]);
+  });
+
+  test.each([
+    ["changing", "new-password", "cred_this_device"],
+    ["removing", null, "cred_this_device"],
+    ["removing", null, undefined],
+  ])(
+    "%s the password saves nothing when this device can return without it",
+    async (_name, password, currentCredentialId) => {
+      expect(
+        await savedByChange({ features: independentHost, password, currentCredentialId }),
+      ).toEqual([""]);
     },
   );
 
   test("changing the password of a host from before accounts saves the new one", async () => {
-    expect(await savedByChange({ daemonAccounts: false, password: "new-password" })).toEqual([
+    expect(await savedByChange({ features: {}, password: "new-password" })).toEqual([
       "new-password",
     ]);
   });

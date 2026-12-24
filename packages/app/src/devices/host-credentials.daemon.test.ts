@@ -610,6 +610,27 @@ describe("the daemon password as an Owner login", () => {
   );
 
   it(
+    "signs the device that set the password back in on its next launch without asking for it",
+    async () => {
+      const daemon = await bootDaemon();
+      const app = await launchApp();
+      await app.probeAndUpsertDirectConnection({ endpoint: daemon.endpoint });
+
+      await changePasswordFromSheet(app, daemon.serverId, { password: "first" });
+      // Any saved copy of the password is dropped once the host holds this device's key.
+      await vi.waitFor(
+        async () => expect(await persistedPassword(daemon.serverId)).toBeUndefined(),
+        { timeout: 20_000 },
+      );
+      quit(app);
+
+      const relaunched = await launchApp();
+      expect(currentAccountId(await onlineClient(relaunched, daemon.serverId))).toBe("owner");
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
     "keeps an enrolled device's key when it adds the host again while the host is open",
     async () => {
       const { daemon, admin } = await bootAdministeredPasswordDaemon("first");
