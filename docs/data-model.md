@@ -67,7 +67,7 @@ $PASEO_HOME/
 │   └── {scheduleId}.json                # One file per schedule
 ├── projects/
 │   ├── projects.json                    # Project registry
-│   ├── workspaces.v2.json               # Placeholder; workspaces live in paseo.db
+│   ├── workspaces.v2.json.sqlite-migrated # Workspaces live in paseo.db
 │   ├── workspaces*.json.migrated        # Workspace JSON as it was when it moved into paseo.db
 │   ├── workspace-labels.json            # Shared host-local label catalog
 │   ├── workspace-labels.transaction.json # Recoverable catalog/assignment compound commit
@@ -648,22 +648,20 @@ The first start with this table imports `workspaces.v2.json`, or `workspaces.jso
 no v2 file. The rows and an import marker in `workspace_registry_meta` commit together, so a crash
 either leaves the files authoritative or the database authoritative. After the commit the daemon
 renames what it found to `*.migrated` (`*.migrated-2` and up when that name is taken) and writes a
-placeholder object to `workspaces.v2.json`. A fresh home gets the placeholder too. The daemon
-finishes an interrupted rename on the next start and never reads the files again.
+marker at `workspaces.v2.json.sqlite-migrated`, even on a fresh home. The daemon finishes an
+interrupted rename on the next start. It also moves markers left in `workspaces.v2.json` by early
+Nightlies to the separate path.
 
-A file the daemon cannot parse stops startup with an error that names the file. The daemon never
-starts from an empty registry in its place.
+A file the daemon cannot parse stops the import with an error that names the file. If the marker
+exists but the database has no import record, restore the matching `paseo.db`. To recover only the
+pre-migration snapshot, copy the backup named in the marker to `workspaces.v2.json` and remove the
+separate marker before restarting.
 
-The placeholder exists for downgrades. A daemon from before the move expects a list and refuses to
-start, instead of showing an empty host or writing a second registry beside the database. It starts
-again once the backup the placeholder names is copied over `workspaces.v2.json`, with the workspaces
-as they were at the move. Updating again returns to `paseo.db` and ignores what the older daemon
-changed. A home whose `paseo.db` is missing also refuses to start, because the placeholder says the
-records are somewhere the daemon cannot find. The placeholder is only read when the database has no
-import marker, so it does not catch a `paseo.db` copied in from another home.
+Older daemons expect arrays at both legacy paths. With both files absent they start with an empty
+workspace list. Updating again returns to `paseo.db` and ignores changes made during the downgrade.
 
 Anything that copies a home's metadata has to take the workspaces from `paseo.db`
-(`scripts/copy-stored-workspaces.mjs`); copying the JSON files alone copies the placeholder.
+(`scripts/copy-stored-workspaces.mjs`) and leave the migration marker behind.
 
 > **Opaque-ID invariant:** `workspaceId` is opaque identity, never a filesystem path. Filesystem and git operations take `cwd`/`workspaceDirectory` only — never the id. A compatibility-only first-materialization bootstrap still groups pre-registry agent records by path and Git remote so existing installs retain their legacy records. That grouping never runs against a live registry, and its keys are not runtime project or workspace identity.
 

@@ -10,14 +10,19 @@ use gpui::{
 use paseo_ghostty_vt::{CursorStyle, Underline};
 
 use super::metrics::Metrics;
-use super::row::{color, Content, Decoration, DecorationKind, RowLayout, RowShaper};
+use super::row::{
+    cell_colors, color, push_decoration, Content, Decoration, DecorationKind, RowLayout, RowShaper,
+};
 use super::sprites::{Corner, Rect, Shape, Sprite};
 use super::{cursor_column, CursorMark, Prepared};
 
 impl Prepared {
+    /// `link` holds the cells of the link under the pointer, as `(line,
+    /// columns)`.
     pub fn paint(
         &self,
         bounds: Bounds<Pixels>,
+        link: &[(usize, Range<u16>)],
         cursor: Option<CursorMark>,
         window: &mut Window,
         cx: &mut App,
@@ -71,10 +76,31 @@ impl Prepared {
                     _ => grid.paint_row(&row.layout, line, window, cx),
                 }
             }
+            // Over the text, so that no row is laid out again for it.
+            for (line, underline) in self.link_underlines(link) {
+                grid.paint_decoration(&underline, line, window);
+            }
             if let Some(mark) = cursor {
                 self.paint_cursor(&grid, mark, window, cx);
             }
         });
+    }
+
+    /// An underline in the text's color under each run of a link's cells.
+    fn link_underlines(&self, link: &[(usize, Range<u16>)]) -> Vec<(usize, Decoration)> {
+        let mut underlines = Vec::new();
+        for (line, row) in self.rows.iter().enumerate() {
+            let mut decorations = Vec::new();
+            for (_, columns) in link.iter().filter(|(of, _)| *of == line) {
+                if let Some(cell) = row.row.cell(columns.start) {
+                    let (text, _) = cell_colors(&cell, self.screen.background);
+                    let kind = DecorationKind::Underline(Underline::Single);
+                    push_decoration(&mut decorations, columns.clone(), kind, text);
+                }
+            }
+            underlines.extend(decorations.into_iter().map(|found| (line, found)));
+        }
+        underlines
     }
 
     /// The columns painted as selected, and on which line.

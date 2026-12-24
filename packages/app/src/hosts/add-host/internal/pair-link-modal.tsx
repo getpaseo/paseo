@@ -37,18 +37,18 @@ export interface PairLinkModalProps {
   /** The pairing this sheet shows. Whoever opened it decides what a saved host leads to. */
   pairLink: PairLink;
   onClose: () => void;
-  onCancel?: () => void;
+  onCancel: () => void;
 }
 
 export function PairLinkModal({ pairLink, onClose, onCancel }: PairLinkModalProps) {
   const { t } = useTranslation();
   const daemons = useHosts();
   const { isPairing, needsPassword, problem } = useStore(pairLink.state);
-  const { initialLink } = pairLink;
+  const { externalLink } = pairLink;
   const isMobile = useIsCompactFormFactor();
 
-  const offerUrlRef = useRef(initialLink ?? "");
-  const targetTracker = useRef(new PairingTargetTracker(initialLink));
+  const offerUrlRef = useRef(externalLink ?? "");
+  const targetTracker = useRef(new PairingTargetTracker(externalLink));
   const inputRef = useRef<EditingTextInputHandle>(null);
   const [password, setPassword] = useState("");
   const [passwordResetKey, resetPasswordInput] = useReducer((key: number) => key + 1, 0);
@@ -73,8 +73,8 @@ export function PairLinkModal({ pairLink, onClose, onCancel }: PairLinkModalProp
   const handleCancel = useCallback(() => {
     if (isPairing) return;
     clearInput();
-    (onCancel ?? onClose)();
-  }, [isPairing, clearInput, onCancel, onClose]);
+    onCancel();
+  }, [isPairing, clearInput, onCancel]);
 
   const hostName = useCallback(
     (link: string) => resolveFriendlyHostName(link, daemons) ?? t("pairing.unknownHost"),
@@ -124,14 +124,14 @@ export function PairLinkModal({ pairLink, onClose, onCancel }: PairLinkModalProp
       <Field label={t("pairing.link.label")} error={errorMessage} testID="pair-link-field">
         <FormTextInput
           ref={inputRef}
-          initialValue={initialLink}
+          initialValue={externalLink}
           testID="pair-link-input"
           nativeID="pair-link-input"
           accessibilityLabel={t("pairing.link.label")}
           onChangeText={handleChangeOfferUrl}
           placeholder="https://app.paseo.sh/#offer=..."
-          // The keyboard would cover what an opened link brings up: its confirmation or refusal.
-          autoFocus={!pairLink.opened}
+          // The keyboard would cover what an external link brings up: its confirmation or refusal.
+          autoFocus={externalLink === undefined}
           // What comes back is about this link, so it stays as sent until then.
           editable={!isPairing}
           autoCapitalize="none"

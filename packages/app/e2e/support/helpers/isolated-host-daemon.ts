@@ -45,7 +45,7 @@ export interface IsolatedHostDaemon {
 /** Who can get into this host, as `paseo access ls` reports it. */
 export async function readAccessList(daemon: IsolatedHostDaemon): Promise<{
   accounts: { label: string; devices: { id: string }[] }[];
-  invitations: { target: string }[];
+  invitations: { id: string; target: string }[];
 }> {
   return JSON.parse(await runBuiltCli(["access", "ls", "--home", daemon.paseoHome, "--json"]));
 }

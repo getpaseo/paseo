@@ -671,7 +671,7 @@ export class ProviderSnapshotManager {
     definition: ProviderDefinition,
     settings: ProviderRuntimeSettings | undefined,
   ): HostUsageProvider | null {
-    if (definition.instancePort?.directory) return null;
+    if (definition.instancePort?.hasConfiguredDirectory) return null;
     if (settings?.command || Object.keys(settings?.env ?? {}).length > 0) return null;
     return {
       id: provider,
@@ -722,10 +722,10 @@ export class ProviderSnapshotManager {
     } else if (!client.resolveUsageLaunch) {
       launch = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
     }
-    const instanceDir = definition.instancePort?.directory;
+    const managedDirPath = definition.instancePort?.selectedManagedDirPath;
     return {
       id: provider,
-      ...(instanceDir ? { instanceDir } : {}),
+      ...(managedDirPath ? { managedDirPath } : {}),
       provider: baseProvider,
       label: definition.label,
       env,
