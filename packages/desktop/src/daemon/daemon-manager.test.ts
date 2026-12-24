@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { createServer, type RequestListener, type Server } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,6 +127,25 @@ vi.mock("./cli/external.js", async (importOriginal) => ({
   runExternalCliTextCommand: mocks.runExternalCliTextCommand,
 }));
 
+const ownerServers: Server[] = [];
+
+async function serveOwnerEndpoint(directory: string, onRequest: RequestListener): Promise<string> {
+  const endpoint =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\paseo-daemon-manager-${randomUUID()}`
+      : path.join(directory, "owner.sock");
+  const server = createServer(onRequest);
+  await new Promise<void>((resolve) => server.listen(endpoint, resolve));
+  ownerServers.push(server);
+  return endpoint;
+}
+
+afterEach(async () => {
+  await Promise.all(
+    ownerServers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+  );
+});
+
 describe("daemon-manager commands", () => {
   let fixtureRoot: string;
   let originalPaseoHome: string | undefined;
@@ -152,6 +173,7 @@ describe("daemon-manager commands", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalPaseoHome === undefined) {
       delete process.env.PASEO_HOME;
     } else {
@@ -213,34 +235,144 @@ describe("daemon-manager commands", () => {
     expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
   });
 
-  it("selects owner IPC for a running local daemon even with a wildcard bind", async () => {
-    mkdirSync(mocks.paseoHome);
-    const instance = {
+  function writeDaemonLock(patch: Record<string, unknown> = {}) {
+    mkdirSync(mocks.paseoHome, { recursive: true });
+    const lock = {
       pid: process.pid,
       startedAt: new Date().toISOString(),
       hostname: hostname(),
       uid: process.getuid?.() ?? 0,
+      serverId: "srv_local",
+      desktopManaged: true,
       listen: "0.0.0.0:6799",
-      ownerEndpoint: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+      ...patch,
     };
-    writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(instance));
-    mocks.runExternalCliJsonCommand.mockResolvedValue({ ...instance, localDaemon: "running" });
+    writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(lock));
+    return lock;
+  }
+
+  it("reads a running daemon over owner IPC without the CLI or any credential", async () => {
+    const requests: Array<{ url?: string; authorization?: string }> = [];
+    const ownerEndpoint = await serveOwnerEndpoint(fixtureRoot, (req, res) => {
+      requests.push({ url: req.url, authorization: req.headers.authorization });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ status: "server_info", serverId: "srv_local", version: "1.2.2" }));
+    });
+    const lock = writeDaemonLock({ ownerEndpoint });
+    writeFileSync(path.join(mocks.paseoHome, "local-credential"), "a".repeat(43));
+    vi.stubEnv("PASEO_PASSWORD", "secret");
+
     const status = await createDaemonCommandHandlers({
       outputMute: noopOutputMute,
     }).desktop_daemon_status();
-    expect(status.listen).toBe(instance.listen);
-    expect(status.ownerEndpoint).toBe(instance.ownerEndpoint);
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
-      ...instance,
-      ownerEndpoint: undefined,
-      localDaemon: "running",
+
+    expect(status).toEqual({
+      serverId: "srv_local",
+      status: "running",
+      listen: "0.0.0.0:6799",
+      ownerEndpoint,
+      hostname: lock.hostname,
+      pid: lock.pid,
+      home: mocks.paseoHome,
+      version: "1.2.2",
+      desktopManaged: true,
+      ownedByDesktop: false,
+      startedAt: lock.startedAt,
+      error: null,
     });
-    const older = await createDaemonCommandHandlers({
+    expect(requests).toEqual([{ url: "/api/status", authorization: undefined }]);
+    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      name: "refuses the connection",
+      serve: async () =>
+        process.platform === "win32"
+          ? `\\\\.\\pipe\\paseo-daemon-manager-${randomUUID()}`
+          : path.join(fixtureRoot, "missing.sock"),
+    },
+    {
+      name: "answers with an error",
+      serve: () =>
+        serveOwnerEndpoint(fixtureRoot, (_req, res) => {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ serverId: "srv_other", version: "9.9.9" }));
+        }),
+    },
+    {
+      name: "answers with something else",
+      serve: () => serveOwnerEndpoint(fixtureRoot, (_req, res) => res.end("<html></html>")),
+    },
+  ])(
+    "keeps a daemon running with an unknown version when its owner IPC $name",
+    async ({ serve }) => {
+      const ownerEndpoint = await serve();
+      writeDaemonLock({ ownerEndpoint });
+
+      const status = await createDaemonCommandHandlers({
+        outputMute: noopOutputMute,
+      }).desktop_daemon_status();
+      expect(status).toMatchObject({
+        status: "running",
+        serverId: "srv_local",
+        ownerEndpoint,
+        version: null,
+        error: null,
+      });
+      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { name: "exits", next: null, expected: { status: "stopped", pid: null } },
+    {
+      name: "restarts its worker",
+      next: { listen: null, serverId: null, ownerEndpoint: undefined },
+      expected: { status: "starting", listen: null, version: null },
+    },
+    {
+      name: "is replaced",
+      next: { startedAt: new Date(Date.now() + 60_000).toISOString() },
+      expected: { status: "errored", error: expect.stringContaining("replaced") },
+    },
+  ])("does not report stale details when the daemon $name mid-read", async ({ next, expected }) => {
+    const ownerEndpoint = await serveOwnerEndpoint(fixtureRoot, (_req, res) => {
+      if (next) writeDaemonLock({ ...lock, ...next });
+      else rmSync(path.join(mocks.paseoHome, "paseo.pid"));
+      res.end(JSON.stringify({ status: "server_info", serverId: "srv_local", version: "1.2.2" }));
+    });
+    const lock = writeDaemonLock({ ownerEndpoint });
+
+    const status = await createDaemonCommandHandlers({
       outputMute: noopOutputMute,
     }).desktop_daemon_status();
-    expect(older.ownerEndpoint).toBeUndefined();
-    expect(older.listen).toBe(instance.listen);
+    expect(status).toMatchObject(expected);
   });
+
+  it("leaves a daemon without owner IPC to the CLI, which owns network authentication", async () => {
+    const lock = writeDaemonLock();
+    mocks.runExternalCliJsonCommand.mockResolvedValue({
+      ...lock,
+      localDaemon: "running",
+      daemonVersion: "1.0.0",
+    });
+
+    const status = await createDaemonCommandHandlers({
+      outputMute: noopOutputMute,
+    }).desktop_daemon_status();
+
+    expect(status).toMatchObject({ status: "running", listen: lock.listen, version: "1.0.0" });
+    expect(status).toHaveProperty("ownerEndpoint", undefined);
+    expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledWith([
+      "daemon",
+      "status",
+      "--home",
+      mocks.paseoHome,
+      "--json",
+    ]);
+  });
+
   it("reports an errored daemon when the local daemon state cannot be read", async () => {
     mkdirSync(mocks.paseoHome);
     writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), "garbage");
@@ -459,7 +591,12 @@ describe("starting the built-in daemon", () => {
   // file the launcher is reading. A held one waits for releaseSupervisor() first, a failing one
   // exits instead of publishing, and a booting one never gets a listen address.
   function useFakeSupervisor(
-    input: { lockPid?: number; held?: boolean; fails?: boolean; booting?: boolean } = {},
+    input: {
+      otherSupervisor?: { pid: number; desktopManaged: boolean; ownerEndpoint: string };
+      held?: boolean;
+      fails?: boolean;
+      booting?: boolean;
+    } = {},
   ): void {
     const script = `
       const { appendFileSync, existsSync, rmSync, writeFileSync } = require("node:fs");
@@ -471,9 +608,10 @@ describe("starting the built-in daemon", () => {
         rmSync(join(home, "paseo.pid"), { force: true });
         writeFileSync(join(home, "paseo.pid"), JSON.stringify({
           ...${JSON.stringify(input.booting ? { ...publishedLock, listen: null } : publishedLock)},
-          pid: ${input.lockPid ?? "process.pid"},
+          pid: process.pid,
           startedAt: new Date().toISOString(),
           desktopManaged: process.env.PASEO_DESKTOP_MANAGED === "1",
+          ...${JSON.stringify(input.otherSupervisor ?? {})},
         }), { flag: "wx" });
       }
       function publishWhenReleased() {
@@ -560,19 +698,20 @@ describe("starting the built-in daemon", () => {
   });
 
   it("asks a running daemon for its version and replaces an older one", async () => {
+    const requests: Array<string | undefined> = [];
+    const ownerEndpoint = await serveOwnerEndpoint(fixtureRoot, (req, res) => {
+      requests.push(req.url);
+      res.end(JSON.stringify({ serverId: "srv_older", version: "1.2.2" }));
+    });
     const older = {
       ...publishedLock,
+      ownerEndpoint,
       pid: process.pid,
       startedAt: new Date().toISOString(),
       serverId: "srv_older",
       desktopManaged: true,
     };
     writeFileSync(path.join(home, "paseo.pid"), JSON.stringify(older));
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
-      ...older,
-      localDaemon: "running",
-      daemonVersion: "1.2.2",
-    });
     mocks.stopDaemonInstance.mockImplementation(async () => {
       rmSync(path.join(home, "paseo.pid"));
       return { action: "stopped", pid: older.pid, forced: false, usedLifecycleRpc: true };
@@ -582,26 +721,26 @@ describe("starting the built-in daemon", () => {
     const status = await startDesktopDaemon();
 
     expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
-    expect(mocks.runExternalCliJsonCommand.mock.calls).toEqual([
-      [["daemon", "status", "--home", home, "--json"]],
-    ]);
+    expect(requests).toEqual(["/api/status"]);
+    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
     expect(status).toEqual(statusOfStartedDaemon());
   });
 
   it("asks the daemon for its status when another supervisor takes the home first", async () => {
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
-      ...publishedLock,
-      pid: process.pid,
-      localDaemon: "running",
-      daemonVersion: "1.2.2",
-      desktopManaged: false,
+    const requests: Array<string | undefined> = [];
+    const ownerEndpoint = await serveOwnerEndpoint(fixtureRoot, (req, res) => {
+      requests.push(req.url);
+      res.end(JSON.stringify({ serverId: "srv_started", version: "1.2.2" }));
     });
-    useFakeSupervisor({ lockPid: process.pid });
+    useFakeSupervisor({
+      otherSupervisor: { pid: process.pid, desktopManaged: false, ownerEndpoint },
+    });
 
     const status = await startDesktopDaemon();
 
     expect(status).toMatchObject({ version: "1.2.2", desktopManaged: false });
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual(["/api/status"]);
+    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
   });
 
   it("joins the renderer to the start the main process already began", async () => {
