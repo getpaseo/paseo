@@ -85,7 +85,7 @@ import { getShortcutOs } from "@/utils/shortcut-platform";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { composerMinInputHeight } from "@/constants/presentation";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { useIsCompactFormFactor, VOICE_COLUMN_WIDTH, VOICE_ROW_HEIGHT } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { ComposerInputPresentation } from "./presentation";
@@ -929,7 +929,10 @@ function resolvePrimaryActionKind(input: {
   isAgentRunning: boolean;
   isSubmitLoading: boolean;
   offersVoiceMode: boolean;
+  isVoiceModeOn: boolean;
 }): PrimaryActionKind {
+  // Beside the voice controls the text field has its own job: it always offers Send, never a Stop.
+  if (input.isVoiceModeOn) return "send";
   if (input.hasSendableContent || input.allowEmptySubmit) return "send";
   if (input.isAgentRunning) return "active";
   if (input.isSubmitLoading) return "send";
@@ -1120,6 +1123,8 @@ interface SendButtonStateInput {
   onSubmitLoadingPress: (() => void) | undefined;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   isAgentRunning: boolean;
+  isVoiceModeOn: boolean;
+  isEmpty: boolean;
 }
 
 interface SendButtonStateOutput {
@@ -1129,10 +1134,15 @@ interface SendButtonStateOutput {
 }
 
 function computeSendButtonState(input: SendButtonStateInput): SendButtonStateOutput {
+  // In voice mode the button stays a send button: it never stops the agent, and has nothing to do when empty.
   const canPressLoadingButton =
-    input.isSubmitLoading && typeof input.onSubmitLoadingPress === "function";
+    !input.isVoiceModeOn &&
+    input.isSubmitLoading &&
+    typeof input.onSubmitLoadingPress === "function";
   const isSendButtonDisabled =
-    input.disabled || (!canPressLoadingButton && (input.isSubmitDisabled || input.isSubmitLoading));
+    input.disabled ||
+    (input.isVoiceModeOn && input.isEmpty) ||
+    (!canPressLoadingButton && (input.isSubmitDisabled || input.isSubmitLoading));
   const defaultActionQueues = input.defaultSendBehavior === "queue" && input.isAgentRunning;
   return { canPressLoadingButton, isSendButtonDisabled, defaultActionQueues };
 }
@@ -1919,16 +1929,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
     );
 
+    const hasSendableContent = hasSendableComposerContent({
+      hasText: hasLiveText,
+      attachments,
+      hasExternalContent,
+    });
     const primaryActionKind = resolvePrimaryActionKind({
-      hasSendableContent: hasSendableComposerContent({
-        hasText: hasLiveText,
-        attachments,
-        hasExternalContent,
-      }),
+      hasSendableContent,
       allowEmptySubmit,
       isAgentRunning,
       isSubmitLoading,
       offersVoiceMode: voiceModeContent != null,
+      isVoiceModeOn: isRealtimeVoiceForCurrentAgent,
     });
     const { canPressLoadingButton, isSendButtonDisabled, defaultActionQueues } =
       computeSendButtonState({
@@ -1938,6 +1950,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onSubmitLoadingPress,
         defaultSendBehavior,
         isAgentRunning,
+        isVoiceModeOn: isRealtimeVoiceForCurrentAgent,
+        isEmpty: !hasSendableContent && !allowEmptySubmit,
       });
     useIosHardwareKeyboardSubmit({
       isEnabled: isInputFocused && !isSendButtonDisabled,
@@ -2614,14 +2628,20 @@ const styles = StyleSheet.create((theme: Theme) => ({
     right: 0,
     bottom: 0,
   },
+  // Voice mode: a row of its own above the text field on narrow screens, a column on the left on wide ones,
+  // wide enough for the meter and three buttons (a quarter of a landscape phone is not).
   inputWrapperSplit: {
-    width: { xs: "50%", md: "75%" },
-    alignSelf: "flex-end",
+    width: { xs: "100%", md: "auto" },
+    alignSelf: { xs: "flex-end", md: "stretch" },
+    marginLeft: { xs: 0, md: VOICE_COLUMN_WIDTH },
+    marginTop: { xs: VOICE_ROW_HEIGHT + theme.spacing[2], md: 0 },
   },
   overlayContainerSplit: {
-    right: "auto",
-    width: { xs: "50%", md: "25%" },
-    paddingRight: theme.spacing[2],
+    right: { xs: 0, md: "auto" },
+    bottom: { xs: "auto", md: 0 },
+    width: { xs: "100%", md: VOICE_COLUMN_WIDTH },
+    height: { xs: VOICE_ROW_HEIGHT, md: "100%" },
+    paddingRight: { xs: 0, md: theme.spacing[2] },
   },
 })) as unknown as Record<string, object>;
 
