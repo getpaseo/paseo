@@ -127,6 +127,8 @@ class FakeTab implements TabContents {
   public dialogsToCapture: BrowserAutomationDialogEvent[] = [];
   public paintDelayMs = 0;
   public paintNeverResolves = false;
+  public fullPagePaintHangsAt = 0;
+  private paintWaitCount = 0;
   public captureNeverPaints = false;
   public captureThrows = false;
   public captureErrorMessage = "capture failed";
@@ -222,7 +224,11 @@ class FakeTab implements TabContents {
   public async executeJavaScript(code: string): Promise<unknown> {
     this.scripts.push(code);
     if (code.includes("requestAnimationFrame")) {
+      this.paintWaitCount += 1;
       if (this.paintNeverResolves) return new Promise<never>(() => {});
+      if (this.fullPagePaintHangsAt === this.paintWaitCount) {
+        return new Promise<never>(() => {});
+      }
       if (this.paintDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, this.paintDelayMs));
       }
@@ -2379,6 +2385,53 @@ describe("executeAutomationCommand", () => {
           retryable: true,
         },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("screenshot with fullPage restores the guest before releasing the queue when a tile paint hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.pageContentHeight = 160;
+      browser.tab.pageViewport = { width: 100, height: 80 };
+      browser.tab.pageScrollY = 12;
+      // Paint waits: the initial waitForPaint, captureFullPage's own wait, tile 1, then tile 2.
+      browser.tab.fullPagePaintHangsAt = 4;
+
+      const first = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A, fullPage: true },
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await expect(first).resolves.toEqual({
+        requestId: "req-screenshot",
+        ok: false,
+        error: {
+          code: "browser_timeout",
+          message: "Full-page screenshot exceeded the 30-second capture budget.",
+          retryable: true,
+        },
+      });
+      const endIndex = browser.tab.scripts.findIndex((code) =>
+        code.includes("state.style.remove()"),
+      );
+      expect(endIndex).toBeGreaterThan(-1);
+      expect(browser.tab.pageScrollY).toBe(12);
+
+      browser.tab.fullPagePaintHangsAt = 0;
+      const second = browser.execute({
+        command: "screenshot",
+        args: { browserId: BROWSER_A, fullPage: true },
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(second).resolves.toMatchObject({ ok: true });
+      const nextBeginIndex = browser.tab.scripts.findIndex(
+        (code, index) => index > endIndex && code.includes("scroll-snap-type: none"),
+      );
+      expect(nextBeginIndex).toBeGreaterThan(endIndex);
     } finally {
       vi.useRealTimers();
     }

@@ -98,6 +98,7 @@ const DEFAULT_WAIT_TIMEOUT_MS = 5_000;
 const WAIT_POLL_INTERVAL_MS = 25;
 const PIXEL_CAPTURE_TIMEOUT_MS = 5_000;
 const FULL_PAGE_CAPTURE_TIMEOUT_MS = 30_000;
+const FULL_PAGE_RESTORE_TIMEOUT_MS = 2_000;
 const PIXEL_CAPTURE_RETRY_INTERVAL_MS = 200;
 const SCREENSHOT_NO_FRAME_MESSAGE = "The tab has not painted yet. Retry the screenshot.";
 const ALLOWED_PAGE_URL_PROTOCOLS = new Set(["http:", "https:"]);
@@ -252,16 +253,57 @@ async function waitForPaint(
 
 async function runPaintedPixelCapture<T>(
   contents: TabContents,
-  capture: () => Promise<T>,
+  capture: (cancellation: {
+    signal: AbortSignal;
+    registerRestore: (restore: () => Promise<void>) => void;
+  }) => Promise<T>,
   options?: { timeoutMs?: number; createTimeoutError?: () => Error },
 ): Promise<T> {
   return runSerializedPixelCapture(() =>
     contents.withFrameProduction(async () => {
       const deadline = Date.now() + (options?.timeoutMs ?? PIXEL_CAPTURE_TIMEOUT_MS);
-      await waitForPaint(contents, deadline, options?.createTimeoutError);
-      return capturePixelFrameWithRetry(contents, capture, deadline, options?.createTimeoutError);
+      const controller = new AbortController();
+      let restore: (() => Promise<void>) | null = null;
+      const cancellation = {
+        signal: controller.signal,
+        registerRestore: (nextRestore: () => Promise<void>) => {
+          restore = nextRestore;
+        },
+      };
+      try {
+        await waitForPaint(contents, deadline, options?.createTimeoutError);
+        return await capturePixelFrameWithRetry(
+          contents,
+          () => capture(cancellation),
+          deadline,
+          options?.createTimeoutError,
+        );
+      } catch (error) {
+        controller.abort();
+        await restoreWithTimeout(restore);
+        throw error;
+      }
     }),
   );
+}
+
+async function restoreWithTimeout(restore: (() => Promise<void>) | null): Promise<void> {
+  if (!restore) {
+    return;
+  }
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      restore().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, FULL_PAGE_RESTORE_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+  }
 }
 
 async function capturePaintedViewport(contents: TabContents): Promise<TabImage> {
@@ -1411,16 +1453,22 @@ async function executeFullPageScreenshot(
     try {
       image = await runPaintedPixelCapture(
         target.contents,
-        () =>
-          captureFullPage({
-            executeJavaScript: (code) => target.contents.executeJavaScript(code),
-            invalidate: () => target.contents.invalidate(),
-            sendDebugCommand,
-            createImageFromPng: (dataBase64) =>
-              target.contents.decodePng(Buffer.from(dataBase64, "base64")),
-            createImageFromBitmap: (bitmap, size) =>
-              target.contents.createImageFromBitmap(bitmap, size),
-          }),
+        (cancellation) =>
+          captureFullPage(
+            {
+              executeJavaScript: (code) => target.contents.executeJavaScript(code),
+              invalidate: () => target.contents.invalidate(),
+              sendDebugCommand,
+              createImageFromPng: (dataBase64) =>
+                target.contents.decodePng(Buffer.from(dataBase64, "base64")),
+              createImageFromBitmap: (bitmap, size) =>
+                target.contents.createImageFromBitmap(bitmap, size),
+            },
+            {
+              signal: cancellation.signal,
+              onRestoreReady: cancellation.registerRestore,
+            },
+          ),
         {
           timeoutMs: FULL_PAGE_CAPTURE_TIMEOUT_MS,
           createTimeoutError: () => new FullPageCaptureTimeoutError(),

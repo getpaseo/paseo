@@ -27,6 +27,26 @@ export class FullPageCaptureUnsupportedError extends Error {
   }
 }
 
+export class FullPageCaptureAbortedError extends Error {
+  public constructor() {
+    super("Full-page screenshot was aborted.");
+    this.name = "FullPageCaptureAbortedError";
+  }
+}
+
+export interface FullPageCaptureOptions {
+  signal?: AbortSignal;
+  // Lets the caller restore the guest page without waiting for the capture promise,
+  // which can stay pending on an animation-frame or CDP call that never settles.
+  onRestoreReady?: (restore: () => Promise<void>) => void;
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new FullPageCaptureAbortedError();
+  }
+}
+
 interface Size {
   width: number;
   height: number;
@@ -216,13 +236,19 @@ async function captureTile(input: {
   position: Point;
   viewport: Size;
   content: Size;
+  signal?: AbortSignal;
 }): Promise<{ image: FullPageCaptureImage; actual: Point }> {
   for (let attempt = 0; attempt < MAX_TILE_ATTEMPTS; attempt += 1) {
+    throwIfAborted(input.signal);
     const firstTile = input.position.x === 0 && input.position.y === 0;
     await input.target.executeJavaScript(fixedVisibilityScript(input.token, firstTile));
+    throwIfAborted(input.signal);
     await input.target.executeJavaScript(scrollToScript(input.position));
+    throwIfAborted(input.signal);
     await input.target.executeJavaScript(WAIT_FOR_PAINT_SCRIPT);
+    throwIfAborted(input.signal);
     const actual = readScroll(await input.target.executeJavaScript(readScrollScript()));
+    throwIfAborted(input.signal);
     if (
       !scrollCoversTile({
         actual,
@@ -238,10 +264,12 @@ async function captureTile(input: {
       format: "png",
       captureBeyondViewport: false,
     })) as { data?: unknown };
+    throwIfAborted(input.signal);
     if (typeof result?.data !== "string" || result.data.length === 0) {
       throw new Error("Page.captureScreenshot returned no painted frame");
     }
     const after = readScroll(await input.target.executeJavaScript(readScrollScript()));
+    throwIfAborted(input.signal);
     if (
       Math.abs(after.x - actual.x) > SCROLL_EPSILON ||
       Math.abs(after.y - actual.y) > SCROLL_EPSILON
@@ -266,13 +294,19 @@ interface CaptureGeometry {
   rows: number;
 }
 
-async function openCapture(target: FullPageCaptureTarget, token: string): Promise<CaptureGeometry> {
+async function openCapture(
+  target: FullPageCaptureTarget,
+  token: string,
+  signal?: AbortSignal,
+): Promise<CaptureGeometry> {
+  throwIfAborted(signal);
   const page = (await target.executeJavaScript(beginScript(token))) as {
     width?: unknown;
     height?: unknown;
     x?: unknown;
     y?: unknown;
   };
+  throwIfAborted(signal);
   const viewport: Size = {
     width: Math.ceil(readFiniteNumber(page?.width, "Page viewport")),
     height: Math.ceil(readFiniteNumber(page?.height, "Page viewport")),
@@ -285,6 +319,7 @@ async function openCapture(target: FullPageCaptureTarget, token: string): Promis
     cssContentSize?: Partial<Size>;
     contentSize?: Partial<Size>;
   };
+  throwIfAborted(signal);
   const contentSize = metrics.cssContentSize ?? metrics.contentSize ?? {};
   const content: Size = {
     width: Math.ceil(readFiniteNumber(contentSize.width, "Page.getLayoutMetrics")),
@@ -332,12 +367,14 @@ async function captureTiles(
   target: FullPageCaptureTarget,
   token: string,
   geometry: CaptureGeometry,
+  signal?: AbortSignal,
 ): Promise<FullPageCaptureImage> {
   let output: Uint8Array | null = null;
   let outputSize: Size = { width: 0, height: 0 };
   let scale: Point | null = null;
   for (let row = 0; row < geometry.rows; row += 1) {
     for (let column = 0; column < geometry.columns; column += 1) {
+      throwIfAborted(signal);
       const position = {
         x: column * geometry.viewport.width,
         y: row * geometry.viewport.height,
@@ -348,6 +385,7 @@ async function captureTiles(
         position,
         viewport: geometry.viewport,
         content: geometry.content,
+        signal,
       });
       const tileSize = tile.image.getSize();
       const tileScale = {
@@ -386,23 +424,38 @@ async function captureTiles(
       });
     }
   }
+  throwIfAborted(signal);
   if (!output) throw new FullPageCaptureUnsupportedError("Full-page screenshot produced no tiles.");
   return target.createImageFromBitmap(output, outputSize);
 }
 
 export async function captureFullPage(
   target: FullPageCaptureTarget,
+  options?: FullPageCaptureOptions,
 ): Promise<FullPageCaptureImage> {
   const token = `__paseoFullPageCapture_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+  let restorePromise: Promise<void> | null = null;
+  const restore = (): Promise<void> => {
+    restorePromise ??= (async () => {
+      try {
+        await target.executeJavaScript(endScript(token));
+      } catch {
+        // Navigation can drop the capture state with the old document.
+      }
+    })();
+    return restorePromise;
+  };
+  options?.onRestoreReady?.(restore);
   try {
-    const geometry = await openCapture(target, token);
+    throwIfAborted(options?.signal);
+    const geometry = await openCapture(target, token, options?.signal);
+    throwIfAborted(options?.signal);
     await target.executeJavaScript(WAIT_FOR_PAINT_SCRIPT);
-    return await captureTiles(target, token, geometry);
+    throwIfAborted(options?.signal);
+    const image = await captureTiles(target, token, geometry, options?.signal);
+    throwIfAborted(options?.signal);
+    return image;
   } finally {
-    try {
-      await target.executeJavaScript(endScript(token));
-    } catch {
-      // Navigation can drop the capture state with the old document.
-    }
+    await restore();
   }
 }

@@ -16,6 +16,7 @@ function fakePage(input: {
   let scroll = { x: 0, y: input.scrollY ?? 0 };
   let restored = { ...scroll };
   const fixedVisibility: boolean[] = [];
+  const scripts: string[] = [];
   let tiles = 0;
   const image = (bitmap: Uint8Array, size: { width: number; height: number }) => ({
     getSize: () => size,
@@ -24,6 +25,7 @@ function fakePage(input: {
   });
   const target: FullPageCaptureTarget = {
     async executeJavaScript(code: string): Promise<unknown> {
+      scripts.push(code);
       if (code.includes("scroll-snap-type: none")) {
         restored = { ...scroll };
         return { width: viewport.width, height: viewport.height, x: scroll.x, y: scroll.y };
@@ -77,7 +79,7 @@ function fakePage(input: {
       return image(bitmap, size);
     },
   };
-  return { target, fixedVisibility, tiles: () => tiles, scroll: () => scroll };
+  return { target, fixedVisibility, tiles: () => tiles, scroll: () => scroll, scripts };
 }
 
 function pixelAt(bitmap: Uint8Array, width: number, x: number, y: number) {
@@ -133,5 +135,28 @@ describe("captureFullPage", () => {
     expect(page.scroll()).toEqual({ x: 0, y: 32 });
     const restore = await page.target.executeJavaScript("state.style.remove()");
     expect(restore).toBe(true);
+  });
+
+  test("stops capturing and restores the page when the signal is aborted", async () => {
+    const page = fakePage({
+      viewport: { width: 100, height: 80 },
+      content: { width: 100, height: 160 },
+      scrollY: 24,
+    });
+    const controller = new AbortController();
+    const executeJavaScript = page.target.executeJavaScript.bind(page.target);
+    page.target.executeJavaScript = async (code: string) => {
+      if (code.includes("scrollTop = 80")) {
+        controller.abort();
+      }
+      return executeJavaScript(code);
+    };
+
+    await expect(captureFullPage(page.target, { signal: controller.signal })).rejects.toThrow(
+      "Full-page screenshot was aborted.",
+    );
+    expect(page.tiles()).toBe(1);
+    expect(page.scroll()).toEqual({ x: 0, y: 24 });
+    expect(page.scripts.some((code) => code.includes("state.style.remove()"))).toBe(true);
   });
 });
