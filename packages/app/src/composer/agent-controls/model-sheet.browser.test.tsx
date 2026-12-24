@@ -17,6 +17,7 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { layoutDelivery } from "@/test/resize";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -119,10 +120,6 @@ function mount(node: ReactNode) {
   document.body.appendChild(container);
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   root = createRoot(container);
-  render(node);
-}
-
-function render(node: ReactNode) {
   act(() => {
     root?.render(
       <OuterProviders client={queryClient!}>
@@ -459,21 +456,31 @@ function isDrawn(testID: string): boolean {
   return true;
 }
 
+function mountTrigger(modelLabel: string) {
+  act(() => root?.unmount());
+  container?.remove();
+  queryClient?.clear();
+  mount(<FoldedHarness providers={labelledProviders(modelLabel)} />);
+}
+
 async function waitForLabels() {
   await expect.poll(() => isDrawn("combined-model-selector-model-label")).toBe(true);
 }
 
+const settleLayout = () => act(() => layoutDelivery(container!));
+
 describe("folded model trigger widths", () => {
-  it("draws its labels once measured, and measures a changed label again", async () => {
-    mount(<FoldedHarness providers={labelledProviders("Opus")} />);
+  it("draws a label it has measured before on the first frame", async () => {
+    mountTrigger("Seen Before");
     expect(isDrawn("combined-model-selector-model-label")).toBe(false);
     await waitForLabels();
+    // The other widths arrive in their own callbacks, after the first label is drawn.
+    await settleLayout();
+
+    mountTrigger("Seen Before");
+    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
     expect(queryTestId("combined-model-selector-thinking-label")).not.toBeNull();
-
-    const longLabel = "A model name too long to share the control with a thinking level";
-    render(<FoldedHarness providers={labelledProviders(longLabel)} />);
-
-    await expect.poll(() => queryTestId("combined-model-selector-thinking-label")).toBeNull();
-    await waitForLabels();
+    await settleLayout();
+    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
   });
 });

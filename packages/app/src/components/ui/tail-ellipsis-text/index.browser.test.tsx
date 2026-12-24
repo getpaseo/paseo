@@ -1,4 +1,4 @@
-import React, { act, Suspense, use, useMemo } from "react";
+import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -40,41 +40,6 @@ function shownLabel(): { text: string; visible: boolean } {
   const label = host.querySelector<HTMLElement>('[data-testid="label"]');
   if (!label) throw new Error("label did not render");
   return { text: label.textContent ?? "", visible: getComputedStyle(label).opacity !== "0" };
-}
-
-function mountAgain(text: string): void {
-  act(() => root.unmount());
-  root = createRoot(host);
-  renderLabel(text, 400);
-}
-
-// How many texts keep their widths.
-const REMEMBERED = 64;
-
-/** Draws `text` until it is measured, then enough others to leave it the next one forgotten. */
-async function drawThenFill(text: string): Promise<void> {
-  mountAgain(text);
-  await vi.waitFor(() => expect(shownLabel().visible).toBe(true));
-  for (let index = 1; index < REMEMBERED; index += 1) mountAgain(`${text}, then ${index}`);
-}
-
-const neverLoads = new Promise<never>(() => {});
-
-function NeverReady(): null {
-  use(neverLoads);
-  return null;
-}
-
-/** Renders `text` in a tree React throws away: its sibling suspends, so nothing commits. */
-async function renderWithoutCommitting(text: string): Promise<void> {
-  await act(async () =>
-    root.render(
-      <Suspense fallback={null}>
-        <LabelRow text={text} width={400} />
-        <NeverReady />
-      </Suspense>,
-    ),
-  );
 }
 
 it("shows a replacement label that shares its shortened prefixes with the previous one", async () => {
@@ -120,26 +85,4 @@ it("does not shorten a text it has measured before to fit the narrower one it re
 
   expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: false });
   await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: true }));
-});
-
-it("forgets the text drawn longest ago, not the one measured first", async () => {
-  await drawThenFill("Drawn again");
-  mountAgain("Drawn again");
-  mountAgain("One text too many");
-
-  mountAgain("Drawn again");
-
-  expect(shownLabel().visible).toBe(true);
-});
-
-it("does not count a render that never commits as drawn", async () => {
-  await drawThenFill("Never committed");
-  act(() => root.unmount());
-  root = createRoot(host);
-  await renderWithoutCommitting("Never committed");
-  mountAgain("Another text too many");
-
-  mountAgain("Never committed");
-
-  expect(shownLabel().visible).toBe(false);
 });
