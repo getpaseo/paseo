@@ -771,8 +771,12 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["[status 0] $"]);
       session.send({ type: "input", data: "(exit 3)\r" });
 
-      await waitForLines(session, ["[status 0] $ (exit 3)", "[status 3] $"]);
+      await waitForOutputLine(session, "[status 3] $");
       expect(commandCompletions).toEqual([3]);
+
+      session.send({ type: "input", script: true, data: "true\nsleep 0.1; (exit 4)\r" });
+      await waitForOutputLine(session, "[status 4] $");
+      expect(commandCompletions).toEqual([3, 4]);
 
       unsubscribeCommandFinished();
     });

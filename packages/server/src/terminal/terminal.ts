@@ -76,7 +76,7 @@ export class TerminalCommandNotFoundError extends Error {
 }
 
 export type ClientMessage =
-  | { type: "input"; data: string }
+  | { type: "input"; data: string; script?: boolean }
   | { type: "resize"; rows: number; cols: number }
   | { type: "mouse"; row: number; col: number; button: number; action: "down" | "up" | "move" }
   | { type: "palette"; defaultColors: TerminalDefaultColors };
@@ -1039,7 +1039,13 @@ export async function createTerminal(
         if (isTerminalActivityInterruptInput(msg.data)) {
           activityTracker.interrupt();
         }
-        pendingInput += msg.data;
+        // Bash prompts after each complete line. A brace group keeps the script in
+        // the current shell and reports just its final status.
+        if (msg.script && basename(spawnCommand) === "bash" && msg.data.includes("\n")) {
+          pendingInput += `{\n${msg.data.trimEnd()}\n}\r`;
+        } else {
+          pendingInput += msg.data;
+        }
         scheduleInputFlush();
         break;
       }
