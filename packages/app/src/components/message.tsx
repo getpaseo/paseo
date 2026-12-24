@@ -1900,24 +1900,26 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isActive, isLoading],
   );
 
-  const secondaryLabelStyle = useMemo(
+  // The title and the qualifier share this; the title only adds its margin.
+  const secondaryTextStyle = useMemo(
     () => [
       expandableBadgeStylesheet.secondaryText,
-      expandableBadgeStylesheet.secondaryLabel,
       isActive && expandableBadgeStylesheet.secondaryTextActive,
     ],
     [isActive],
   );
 
+  const secondaryLabelStyle = useMemo(
+    () => [...secondaryTextStyle, expandableBadgeStylesheet.secondaryLabel],
+    [secondaryTextStyle],
+  );
+
   const qualifierPaint = useMemo<QualifierPaint>(
     () => ({
-      textStyle: [
-        expandableBadgeStylesheet.secondaryText,
-        isActive && expandableBadgeStylesheet.secondaryTextActive,
-      ],
+      textStyle: secondaryTextStyle,
       iconColorMapping: isActive ? foregroundColorMapping : foregroundMutedColorMapping,
     }),
-    [isActive],
+    [isActive, secondaryTextStyle],
   );
 
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
