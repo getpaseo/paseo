@@ -211,22 +211,27 @@ function RowTrailing({
  * does not move when its value arrives or its work starts. A long error is cut to the line; the
  * row's detail says it in full.
  */
-function RowHintLine({
+export function RowHintLine({
   hint,
   status,
   hintStyle,
+  flush = false,
 }: {
   hint: string | undefined;
-  status: SettingsRowHintStatus;
+  /** Absent for a line with no mark. */
+  status: SettingsRowHintStatus | undefined;
   hintStyle: SettingsRowLayout["hint"];
+  /** Drops the space above the line, for a container that spaces its own lines. */
+  flush?: boolean;
 }) {
   const textStyle = useMemo(
     () => [hintStyle, styles.hintText, status === "error" && styles.hintError],
     [hintStyle, status],
   );
+  const lineStyle = useMemo(() => [styles.hintLine, flush && styles.hintLineFlush], [flush]);
   if (status === "pending") {
     return (
-      <View style={styles.hintLine}>
+      <View style={lineStyle}>
         {/* A blank line of hint text holds the height; the placeholder sits over it. */}
         <Text style={textStyle}> </Text>
         <HintPlaceholder />
@@ -234,12 +239,11 @@ function RowHintLine({
     );
   }
   return (
-    <View style={styles.hintLine}>
+    <View style={lineStyle}>
       {status === "busy" ? (
         <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
-      ) : (
-        <View style={styles.errorDot} testID="settings-row-error-dot" />
-      )}
+      ) : null}
+      {status === "error" ? <View style={styles.errorDot} testID="settings-row-error-dot" /> : null}
       <Text style={textStyle} numberOfLines={1}>
         {hint}
       </Text>
@@ -254,11 +258,13 @@ function HintPlaceholder() {
 
 const styles = StyleSheet.create((theme) => ({
   leading: {
+    flexShrink: 0,
     marginRight: theme.spacing[3],
     alignItems: "center",
     justifyContent: "center",
   },
   control: {
+    flexShrink: 0,
     marginRight: theme.spacing[3],
   },
   trailingAccessory: {
@@ -268,14 +274,17 @@ const styles = StyleSheet.create((theme) => ({
   pressTarget: {
     outlineOffset: -2,
   },
-  // The label keeps its one-line width and takes the free space; the summary truncates in what is
-  // left. Any shrink, even a fraction of a pixel, would wrap the label, so it does not shrink. The
-  // cap lets a long label wrap before it pushes the chevron off the row. Past the cap, the auto
-  // margin takes the rest of the row, so the control, summary and chevron stay together at the end.
+  // The label keeps its one-line width and the summary truncates in what is left. Any shrink,
+  // even a fraction of a pixel, would wrap the label, so it does not shrink. The cap lets a long
+  // label wrap before it pushes the chevron off the row. The auto right margin takes the rest of
+  // the row, so the control, summary and chevron stay together at the end. Keep `flexGrow` off
+  // both `labelContent` and `labelColumn`: under React Native's `YGErrataAll`
+  // (`Errata::StretchFlexBasis`), a growing child inside an auto-basis `flexDirection: "row"`
+  // container stretches the container's computed flex-basis to `maxWidth: "75%"` and crushes the
+  // trailing summary into the remaining 25%.
   labelContent: {
     flexDirection: "row",
     alignItems: "center",
-    flexGrow: 1,
     flexShrink: 0,
     maxWidth: "75%",
     paddingRight: theme.spacing[3],
@@ -291,7 +300,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Wraps inside the content's cap; the leading icon keeps its size.
   labelColumn: {
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
   },
@@ -324,10 +332,14 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1.5],
     marginTop: theme.spacing[1],
   },
+  hintLineFlush: {
+    marginTop: 0,
+  },
   // The line carries the hint's top margin, so the mark and the words share one baseline box.
   hintText: {
     marginTop: 0,
     flexShrink: 1,
+    minWidth: 0,
   },
   hintError: {
     color: theme.colors.statusDanger,
@@ -335,6 +347,7 @@ const styles = StyleSheet.create((theme) => ({
   errorDot: {
     width: 8,
     height: 8,
+    flexShrink: 0,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.statusDanger,
   },
@@ -348,12 +361,14 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   summaryLeading: {
+    flexShrink: 0,
     marginRight: theme.spacing[1.5],
     alignItems: "center",
     justifyContent: "center",
   },
   summary: {
     flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foregroundMuted,
     marginRight: theme.spacing[2],
   },
@@ -365,7 +380,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Optical: the chevron's ink sits about 4px inside its box whether it points right or down; this
   // puts the ink on the card's trailing rail, where the switch and the reports' refresh buttons end.
-  chevron: { marginRight: -theme.spacing[1] },
+  chevron: { flexShrink: 0, marginRight: -theme.spacing[1] },
   chevronExpanded: {
     transform: [{ rotate: "90deg" }],
   },

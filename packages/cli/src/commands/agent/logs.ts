@@ -1,3 +1,4 @@
+import { parseSafeInteger } from "../../utils/integer.js";
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
 import {
@@ -6,6 +7,7 @@ import {
   rethrowCommandOrDisconnectError,
 } from "../../utils/wait-for-stop.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
+import { createJsonLineWriter, usesJsonOutput } from "../../output/json-lines.js";
 import {
   fetchLiveTimelineHistory,
   fetchProjectedTimelineItems,
@@ -153,10 +155,10 @@ export function formatAgentActivityTranscript(
   if (tailCount === 0) {
     return "";
   }
-  return curateAgentActivity(
-    timelineItems,
-    tailCount !== undefined ? { maxItems: tailCount } : undefined,
-  );
+  return curateAgentActivity(timelineItems, {
+    maxItems: tailCount,
+    includeErrorNotifications: true,
+  });
 }
 
 /**
@@ -182,10 +184,6 @@ function formatAgentLogsJson(
   tailCount?: number,
 ): string {
   return JSON.stringify({ agentId, items: selectTailItems(timelineItems, tailCount) }, null, 2);
-}
-
-function usesJsonOutput(options: AgentLogsOptions): boolean {
-  return options.json === true || options.format?.trim().toLowerCase() === "json";
 }
 
 type StreamingTextType = "assistant_message" | "reasoning";
@@ -239,7 +237,9 @@ export function createFollowTranscriptWriter(
     const projected = projectAgentActivityItems(history.items);
     historyItems = selectTailItems(projected, history.tailCount);
   }
-  const historyTranscript = curateProjectedActivityEntries(historyItems)
+  const historyTranscript = curateProjectedActivityEntries(historyItems, {
+    includeErrorNotifications: true,
+  })
     .map((entry) => entry.text)
     .join("\n");
   if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
@@ -351,11 +351,10 @@ export function createFollowJsonWriter(
   filter?: string,
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
 ): FollowTranscriptWriter {
+  const lines = createJsonLineWriter(write);
   return {
     push(item) {
-      if (matchesFilter(item, filter)) {
-        write(`${JSON.stringify(item)}\n`);
-      }
+      if (matchesFilter(item, filter)) lines.push(item);
     },
     end() {},
   };
@@ -363,11 +362,7 @@ export function createFollowJsonWriter(
 
 function parseTailCount(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  if (Number.isNaN(parsed) || parsed < 0) {
-    return undefined;
-  }
-  return parsed;
+  return parseSafeInteger(raw);
 }
 
 function parseSinceTimestamp(raw: string | undefined): number | undefined {

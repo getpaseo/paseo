@@ -14,14 +14,24 @@ import type {
   ArchiveHeadMeta,
   SessionInboundMessage,
 } from "../../messages.js";
-import { AgentStorage, type StoredAgentRecord } from "../../agent/agent-storage.js";
+import {
+  AgentStorage,
+  agentStorageSchema,
+  type StoredAgentRecord,
+} from "../../agent/agent-storage.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
+  type ArchivedWorkspaceQuery,
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
+import {
+  workspaceRegistrySchema,
+  type SqliteWorkspaceRegistry,
+} from "../../sqlite-workspace-registry.js";
+import { createTestWorkspaceRegistry } from "../../test-utils/workspace-registry.js";
 import type { SyncBackend } from "../../sync/index.js";
 import {
   createSyncTestHost,
@@ -73,7 +83,10 @@ export interface ArchiveTestClient {
 export interface ArchiveHost {
   /** Archives `count` new workspaces, oldest first: `workspace-001` is the oldest. */
   archived(count: number, kind?: Kind): Promise<void>;
-  archive(name: string, options?: { background?: boolean; agents?: string[] }): Promise<void>;
+  archive(
+    name: string,
+    options?: { background?: boolean; agents?: string[]; projectless?: boolean },
+  ): Promise<void>;
   unarchive(name: string): Promise<void>;
   rename(name: string, to: string): Promise<void>;
   remove(name: string): Promise<void>;
@@ -96,7 +109,8 @@ export interface ArchiveHost {
 }
 
 interface HostState {
-  workspaces: FileBackedWorkspaceRegistry;
+  database: DaemonDatabase;
+  workspaces: SqliteWorkspaceRegistry;
   projects: FileBackedProjectRegistry;
   agents: AgentStorage;
   heads: ArchiveHeads;
@@ -113,7 +127,11 @@ function currentBackend<TArgs, TSnapshot, TDelta, TLive, TPage>(
 }
 
 export async function archiveHost(
-  options: { features?: Record<string, boolean> } = {},
+  options: {
+    features?: Record<string, boolean>;
+    /** False serves the head for a client that cannot show a workspace without a project. */
+    clientsShowProjectless?: boolean;
+  } = {},
 ): Promise<ArchiveHost> {
   const home = await mkdtemp(path.join(tmpdir(), "archive-host-"));
   const logger = createTestLogger();
@@ -125,11 +143,11 @@ export async function archiveHost(
 
   const now = () => new Date((clock += 1_000)).toISOString();
 
-  const counted = (state: Omit<HostState, "heads">) => ({
+  const counted = (state: Pick<HostState, "workspaces" | "projects" | "agents">) => ({
     workspaceRegistry: {
-      listAll: () => {
+      listArchived: (query: ArchivedWorkspaceQuery) => {
         reads += 1;
-        return state.workspaces.listAll();
+        return state.workspaces.listArchived(query);
       },
       get: (id: string) => state.workspaces.get(id),
       subscribeToMutations: state.workspaces.subscribeToMutations.bind(state.workspaces),
@@ -143,17 +161,26 @@ export async function archiveHost(
         reads += 1;
         return state.agents.listByWorkspaces(ids, filter);
       },
+      listHeadsByWorkspaces: (ids: Iterable<string>) => {
+        reads += 1;
+        return state.agents.listHeadsByWorkspaces(ids);
+      },
       onRecordChange: state.agents.onRecordChange.bind(state.agents),
     },
   });
 
   async function open(): Promise<HostState> {
-    const workspaces = new FileBackedWorkspaceRegistry(path.join(home, "workspaces.json"), logger);
+    const database = openDaemonDatabase({
+      path: path.join(home, "paseo.db"),
+      modules: [workspaceRegistrySchema, agentStorageSchema],
+      logger,
+    });
+    const workspaces = createTestWorkspaceRegistry({ paseoHome: home, logger, database });
     const projects = new FileBackedProjectRegistry(path.join(home, "projects.json"), logger);
-    const agents = new AgentStorage(path.join(home, "agents"), logger);
+    const agents = new AgentStorage(path.join(home, "agents"), logger, { database });
     await Promise.all([workspaces.initialize(), projects.initialize(), agents.initialize()]);
     const heads = createArchiveHeads(counted({ workspaces, projects, agents }));
-    return { workspaces, projects, agents, heads };
+    return { database, workspaces, projects, agents, heads };
   }
 
   let state = await open();
@@ -178,7 +205,7 @@ export async function archiveHost(
       >;
       const listed = await listArchivedWorkspaces({
         dependencies: {
-          listWorkspaces: () => state.workspaces.listAll(),
+          workspaceRegistry: state.workspaces,
           listProjects: () => state.projects.list(),
           agentStorage: state.agents,
         },
@@ -194,7 +221,11 @@ export async function archiveHost(
     routes: [
       syncRoute({
         resource: ArchivedWorkspaceHead,
-        backend: currentBackend(() => state.heads.workspaces),
+        backend: currentBackend(() =>
+          options.clientsShowProjectless === false
+            ? state.heads.workspacesWithProject
+            : state.heads.workspaces,
+        ),
       }),
       syncRoute({
         resource: ArchivedAgentHead,
@@ -228,13 +259,17 @@ export async function archiveHost(
     return record;
   }
 
-  function newWorkspace(name: string, background: boolean): PersistedWorkspaceRecord {
+  function newWorkspace(
+    name: string,
+    background: boolean,
+    projectless = false,
+  ): PersistedWorkspaceRecord {
     const id = `ws-${++nextId}`;
     workspaceIds.set(name, id);
     const created = now();
     return createPersistedWorkspaceRecord({
       workspaceId: id,
-      projectId: PROJECT_ID,
+      projectId: projectless ? null : PROJECT_ID,
       cwd: path.join(home, id),
       kind: "directory",
       displayName: name,
@@ -272,9 +307,11 @@ export async function archiveHost(
 
   async function archive(
     name: string,
-    archiveOptions: { background?: boolean; agents?: string[] } = {},
+    archiveOptions: { background?: boolean; agents?: string[]; projectless?: boolean } = {},
   ): Promise<void> {
-    await state.workspaces.upsert(newWorkspace(name, archiveOptions.background ?? false));
+    await state.workspaces.upsert(
+      newWorkspace(name, archiveOptions.background ?? false, archiveOptions.projectless),
+    );
     for (const title of archiveOptions.agents ?? []) {
       await state.agents.upsert(newAgent(name, title));
     }
@@ -351,10 +388,9 @@ export async function archiveHost(
         const agents = Array.from({ length: shape.agentsPerWorkspace }, (_, agent) =>
           newAgent(name, `${name} chat ${agent + 1}`),
         );
-        await Promise.all(agents.map((record) => state.agents.upsert(record)));
-        if (index <= shape.archived) {
-          const archivedAt = now();
-          await Promise.all(agents.map((record) => state.agents.upsert({ ...record, archivedAt })));
+        const archivedAt = index <= shape.archived ? now() : null;
+        await Promise.all(agents.map((record) => state.agents.upsert({ ...record, archivedAt })));
+        if (archivedAt) {
           await state.workspaces.archive(workspaceId(name), archivedAt);
         }
       }
@@ -374,6 +410,7 @@ export async function archiveHost(
     async restart() {
       state.heads.close();
       await state.agents.flush();
+      state.database.close();
       state = await open();
     },
 
@@ -383,6 +420,7 @@ export async function archiveHost(
       await syncHost.close();
       state.heads.close();
       await state.agents.flush();
+      state.database.close();
       await rm(home, { recursive: true, force: true });
     },
   };

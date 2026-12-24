@@ -1,22 +1,11 @@
-import { useMemo } from "react";
+import { Redirect, useLocalSearchParams } from "expo-router";
+import { buildPluginSettingsRoute } from "@/plugins/settings/routes";
 
-import { useLocalSearchParams } from "expo-router";
-import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import SettingsScreen from "@/screens/settings-screen";
-
-export default function PluginSettingsRoute() {
+export default function SettingsPluginScreenRoute() {
   const { serverId, pluginId, screenId } = useLocalSearchParams<{
     serverId: string;
     pluginId: string;
     screenId: string;
   }>();
-  const view = useMemo(
-    () => ({ kind: "plugin" as const, serverId, pluginId, screenId }),
-    [serverId, pluginId, screenId],
-  );
-  return (
-    <HostRouteBootstrapBoundary>
-      <SettingsScreen view={view} />
-    </HostRouteBootstrapBoundary>
-  );
+  return <Redirect href={buildPluginSettingsRoute(serverId, pluginId, screenId)} />;
 }

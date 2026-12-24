@@ -49,7 +49,7 @@ export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDevi
         <DaemonPasswordFormContent
           key={`${serverId}:modal-password`}
           serverId={serverId}
-          initialMode="set"
+          mode="set"
           onCancel={handleBackToRelay}
           onCompleted={handleBackToRelay}
         />

@@ -1,0 +1,181 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { ToastProvider } from "@/contexts/toast-context";
+import { ensurePanelsRegistered } from "@/panels/register-panels";
+import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
+import {
+  collectAllPanes,
+  collectAllTabs,
+  FOCUSED_PANE_PLACEMENT,
+  useWorkspaceLayoutStore,
+} from "@/stores/workspace-layout-store";
+import { createSwitchDriver } from "@/test/workspace-switch";
+import { WorkspaceActions, type WorkspaceActionsProps } from "@/workspace/actions";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const WORKSPACE = workspaceRef("srv-actions", "ws-actions");
+const SPLIT_RIGHT = "paseo/workspace.pane.split.right";
+const SHOW_SETUP = "paseo/workspace.setup.show";
+const NEXT_TAB = "paseo/workspace.tab.next";
+
+const opened: string[] = [];
+const openSetupTab = () => {
+  opened.push("setup");
+};
+const queryClient = new QueryClient();
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+function readFocusedPane() {
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE.key];
+  if (!layout) throw new Error("layout is not seeded");
+  return deriveWorkspacePaneState({
+    layout,
+    tabs: collectAllTabs(layout.root),
+    paneId: layout.focusedPaneId,
+  });
+}
+
+function paneCount(): number {
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE.key];
+  return layout ? collectAllPanes(layout.root).length : 0;
+}
+
+type MountProps = Partial<WorkspaceActionsProps> & { mounted?: boolean };
+
+function mount(core: CoreRegistries, props: MountProps = {}) {
+  const model = createTestWorkspaceScreenModel(WORKSPACE);
+  const driver = createSwitchDriver(WORKSPACE);
+  function Tree({ mounted = true, ...actionProps }: MountProps) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <CoreRegistriesProvider registries={core}>
+            <WorkspaceProvider workspace={WORKSPACE}>
+              <WorkspaceScreenModelProvider model={model}>
+                <driver.Provider>
+                  {mounted ? (
+                    <WorkspaceActions
+                      enabled
+                      focusedPane={readFocusedPane()}
+                      isGitCheckout
+                      showWorkspaceSetup={false}
+                      openSetupTab={openSetupTab}
+                      {...actionProps}
+                    />
+                  ) : null}
+                </driver.Provider>
+              </WorkspaceScreenModelProvider>
+            </WorkspaceProvider>
+          </CoreRegistriesProvider>
+        </ToastProvider>
+      </QueryClientProvider>
+    );
+  }
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  act(() => root?.render(<Tree {...props} />));
+  return {
+    model,
+    rerender: (next: MountProps) => act(() => root?.render(<Tree {...next} />)),
+    switching: driver,
+  };
+}
+
+beforeEach(() => {
+  opened.length = 0;
+  ensurePanelsRegistered();
+  useWorkspaceLayoutStore.setState({
+    layoutByWorkspace: {},
+    sheetsByWorkspace: {},
+    explorerSidebarPaneIdByWorkspace: {},
+    focusRestorationByWorkspace: {},
+  });
+  for (const path of ["a.ts", "b.ts"]) {
+    useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey: WORKSPACE.key,
+      target: { kind: "file", path },
+      intent: "new",
+      placement: FOCUSED_PANE_PLACEMENT,
+    });
+  }
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+});
+
+describe("WorkspaceActions", () => {
+  it("runs an action's command while enabled, and leaves it unhandled once disabled", () => {
+    const core = createCoreRegistries();
+    const registry = core.actions;
+    const view = mount(core);
+    expect(registry.canDispatch(SPLIT_RIGHT)).toBe(true);
+    expect(paneCount()).toBe(1);
+
+    act(() => {
+      registry.dispatch(SPLIT_RIGHT);
+    });
+    expect(paneCount()).toBe(2);
+
+    view.rerender({ enabled: false });
+    expect(registry.canDispatch(SPLIT_RIGHT)).toBe(false);
+    expect(registry.dispatch(SPLIT_RIGHT)).toBe(false);
+    expect(paneCount()).toBe(2);
+  });
+
+  it("offers Show setup only while the workspace has a setup to show", () => {
+    const core = createCoreRegistries();
+    const registry = core.actions;
+    const view = mount(core);
+    expect(registry.canDispatch(SHOW_SETUP)).toBe(false);
+
+    view.rerender({ showWorkspaceSetup: true });
+    expect(registry.canDispatch(SHOW_SETUP)).toBe(true);
+    act(() => {
+      registry.dispatch(SHOW_SETUP);
+    });
+    expect(opened).toEqual(["setup"]);
+  });
+
+  it("dispatches against the focused pane of the latest render", () => {
+    const core = createCoreRegistries();
+    const view = mount(core);
+    const [first, second] = readFocusedPane().tabs.map((tab) => tab.descriptor.tabId);
+    expect(readFocusedPane().activeTabId).toBe(second);
+
+    act(() => view.model.commands.tabs.reveal(first));
+    view.rerender({ focusedPane: readFocusedPane() });
+    act(() => {
+      core.actions.dispatch(NEXT_TAB);
+    });
+
+    // Next from the first tab is the second. A handler holding the render-one pane (second active)
+    // would wrap to the first.
+    expect(readFocusedPane().activeTabId).toBe(second);
+  });
+
+  it("binds after the reveal when mounted behind a switch cover", async () => {
+    const core = createCoreRegistries();
+    const view = mount(core, { mounted: false });
+    await view.switching.begin();
+
+    view.rerender({});
+    expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(false);
+
+    await view.switching.reveal();
+    expect(core.actions.canDispatch(SPLIT_RIGHT)).toBe(true);
+  });
+});

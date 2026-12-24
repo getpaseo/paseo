@@ -37,7 +37,8 @@ import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section
 import { ConnectedDevicesView } from "@/devices";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { describeActiveConnection, type HostConnectionDisplay } from "@/hosts/connection-display";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -53,7 +54,7 @@ import { HostUsageSection } from "@/usage";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
-import type { HostConnection, HostProfile } from "@/types/host-connection";
+import type { HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
@@ -106,33 +107,41 @@ const removeProfileIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiv
 const addProfileIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 
 function formatActiveConnectionBadge(
-  activeConnection: { type: HostConnection["type"]; display: string } | null,
+  display: HostConnectionDisplay | null,
   theme: ReturnType<typeof useUnistyles>["theme"],
   t: TFunction,
 ): { icon: React.ReactNode; text: string } | null {
-  if (!activeConnection) return null;
-  if (activeConnection.type === "relay") {
-    return {
-      icon: <Globe size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.relay"),
-    };
+  if (!display) return null;
+  const { compact } = display;
+  const color = theme.colors.foregroundMuted;
+  switch (compact.kind) {
+    case "relay":
+      return {
+        icon: <Globe size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.relay"),
+      };
+    case "ssh":
+      return {
+        icon: <Globe size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.remoteSsh"),
+      };
+    case "local":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.local"),
+      };
+    case "tailscale":
+    case "direct":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: compact.endpoint,
+      };
+    case "routed":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.routedVia", { origin: compact.endpoint }),
+      };
   }
-  if (activeConnection.type === "directSocket" || activeConnection.type === "directPipe") {
-    return {
-      icon: <Monitor size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.local"),
-    };
-  }
-  if (activeConnection.type === "remoteSsh") {
-    return {
-      icon: <Globe size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.remoteSsh"),
-    };
-  }
-  return {
-    icon: <Monitor size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-    text: activeConnection.display,
-  };
 }
 
 function formatDaemonVersionBadge(version: string | null): string | null {
@@ -161,6 +170,8 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);
+  const hosts = useHosts();
+  const localServerId = useLocalDaemonServerId();
   const daemonVersion = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.version ?? null,
   );
@@ -181,7 +192,15 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
     statusVariant = "error";
     statusDotColor = theme.colors.statusDotDanger;
   }
-  const connectionBadge = formatActiveConnectionBadge(activeConnection, theme, t);
+  const connectionBadge = formatActiveConnectionBadge(
+    activeConnection &&
+      describeActiveConnection(activeConnection, {
+        isLocalHost: serverId === localServerId,
+        hosts,
+      }),
+    theme,
+    t,
+  );
   const versionBadgeText = formatDaemonVersionBadge(daemonVersion);
   const statusDotStyle = useMemo(
     () => [styles.statusDot, { backgroundColor: statusDotColor }],
@@ -775,7 +794,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
 }
 
 function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
-  const { t } = useTranslation("workspaceSettings");
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -783,7 +802,10 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
     (next: boolean) => {
       void patchConfig({ autoArchiveAfterMerge: next }).catch((error) => {
         console.error("[HostPage] Failed to update auto-archive after merge", error);
-        Alert.alert(t("updateError"), error instanceof Error ? error.message : String(error));
+        Alert.alert(
+          t("workspaceSettings:updateError"),
+          error instanceof Error ? error.message : String(error),
+        );
       });
     },
     [patchConfig, t],
@@ -793,11 +815,14 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
 
   return (
     <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
-      <SettingsRow label={t("title")} hint={t("description")}>
+      <SettingsRow
+        label={t("settings.host.workspaces.archiveAfterMerge.label")}
+        hint={t("settings.host.workspaces.archiveAfterMerge.description")}
+      >
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
-          accessibilityLabel={t("title")}
+          accessibilityLabel={t("settings.host.workspaces.archiveAfterMerge.label")}
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
       </SettingsRow>
@@ -806,7 +831,7 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
 }
 
 function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
-  const { t } = useTranslation("terminalSettings");
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -814,7 +839,10 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
     (next: boolean) => {
       void patchConfig({ enableTerminalAgentHooks: next }).catch((error) => {
         console.error("[HostPage] Failed to update terminal agent hooks", error);
-        Alert.alert(t("updateError"), error instanceof Error ? error.message : String(error));
+        Alert.alert(
+          t("terminalSettings:updateError"),
+          error instanceof Error ? error.message : String(error),
+        );
       });
     },
     [patchConfig, t],
@@ -824,11 +852,14 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
 
   return (
     <SettingsCard testID="host-page-terminal-agent-hooks-card">
-      <SettingsRow label={t("title")} hint={t("description")}>
+      <SettingsRow
+        label={t("settings.host.terminalAgents.hooks.label")}
+        hint={t("settings.host.terminalAgents.hooks.description")}
+      >
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
-          accessibilityLabel={t("title")}
+          accessibilityLabel={t("settings.host.terminalAgents.hooks.label")}
           testID="host-page-terminal-agent-hooks-switch"
         />
       </SettingsRow>
@@ -1281,7 +1312,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
-  const { t } = useTranslation("terminalSettings");
+  const { t } = useTranslation();
   const host = useHostProfile(serverId);
 
   if (!host) {
@@ -1290,7 +1321,7 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <SettingsSection title={t("sectionTitle")}>
+      <SettingsSection title={t("settings.host.terminalAgents.title")}>
         <EnableTerminalAgentHooksCard serverId={serverId} />
       </SettingsSection>
       <TerminalProfilesSection serverId={serverId} />

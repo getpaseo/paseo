@@ -13,6 +13,7 @@ import com.facebook.react.uimanager.annotations.ReactProp
 import com.facebook.react.viewmanagers.EnrichedMarkdownManagerDelegate
 import com.facebook.react.viewmanagers.EnrichedMarkdownManagerInterface
 import com.facebook.yoga.YogaMeasureMode
+import com.swmansion.enriched.markdown.parser.Parser
 import com.swmansion.enriched.markdown.spoiler.SpoilerOverlay
 import com.swmansion.enriched.markdown.utils.common.CodeBlockStreamingMode
 import com.swmansion.enriched.markdown.utils.common.TableStreamingMode
@@ -32,20 +33,30 @@ import com.swmansion.enriched.markdown.utils.common.parseLinkPillContent
 import com.swmansion.enriched.markdown.utils.common.parseLinkRecognition
 import com.swmansion.enriched.markdown.utils.common.parseMd4cFlags
 import com.swmansion.enriched.markdown.utils.common.parseSelectionMenuConfig
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import com.swmansion.enriched.markdown.utils.text.interaction.TaskListToggleUtils
 
 @ReactModule(name = EnrichedMarkdownManager.NAME)
-class EnrichedMarkdownManager :
-  SimpleViewManager<EnrichedMarkdown>(),
+class EnrichedMarkdownManager internal constructor(
+  private val parser: Parser,
+  private val preparedStore: PreparedSegmentStore,
+  private val localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
+) : SimpleViewManager<EnrichedMarkdown>(),
   EnrichedMarkdownManagerInterface<EnrichedMarkdown> {
+  constructor() : this(Parser.shared, PreparedSegmentStore.shared, LocalImageLoader.defaultAsyncLoader)
+
   private val mDelegate: ViewManagerDelegate<EnrichedMarkdown> = EnrichedMarkdownManagerDelegate(this)
 
   override fun getDelegate(): ViewManagerDelegate<EnrichedMarkdown>? = mDelegate
 
   override fun getName(): String = NAME
 
+  internal fun createViewForTest(context: Context): EnrichedMarkdown =
+    EnrichedMarkdown(context, parser, preparedStore, localImageLoader)
+
   override fun createViewInstance(reactContext: ThemedReactContext): EnrichedMarkdown {
-    val view = EnrichedMarkdown(reactContext)
+    val view = EnrichedMarkdown(reactContext, parser, preparedStore, localImageLoader)
     view.onContextMenuItemPressCallback = { itemText, selectedText, selectionStart, selectionEnd ->
       emitContextMenuItemPress(view, itemText, selectedText, selectionStart, selectionEnd)
     }
@@ -107,7 +118,7 @@ class EnrichedMarkdownManager :
   override fun onDropViewInstance(view: EnrichedMarkdown) {
     super.onDropViewInstance(view)
     view.cleanup()
-    MeasurementStore.release(view.id)
+    MeasurementStore.release(view.id, preparedStore)
     MeasurementStore.clearStreamingTableMode(view.id)
     MeasurementStore.clearStreamingCodeBlockMode(view.id)
     MeasurementStore.clearBreakStrategy(view.id)
@@ -395,7 +406,19 @@ class EnrichedMarkdownManager :
     attachmentsPositions: FloatArray?,
   ): Long {
     val id = localData?.getInt("viewTag")
-    return MeasurementStore.getMeasureById(context, id, width, widthMode, height, heightMode, props, splitTableSegments = true)
+    return MeasurementStore.getMeasureById(
+      context,
+      id,
+      width,
+      widthMode,
+      height,
+      heightMode,
+      props,
+      splitTableSegments = true,
+      parser = parser,
+      preparedStore = preparedStore,
+      localImageLoader = localImageLoader,
+    )
   }
 
   companion object {

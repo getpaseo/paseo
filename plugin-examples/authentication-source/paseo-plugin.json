@@ -1,0 +1,1 @@
+{ "id": "authentication-source", "requirements": { "paseo": ">=0.11.1" } }

@@ -35,14 +35,17 @@ export function SettingsBackLink({
 
 /**
  * The top of a settings detail page: the icon and name of the thing the page is about, with an
- * optional action after the name. On wide layouts it is the page's title and names the parent page
- * first, which goes back to it. On compact layouts the back header already names the parent.
+ * optional control after the name, controls at the trailing edge and a status line below. On wide
+ * layouts it is the page's title and names the parent page first, which goes back to it. On compact
+ * layouts the back header already names the parent.
  */
 export function SettingsDetailHeader({
   parent,
   icon,
   title,
   trailing,
+  actions,
+  status,
   titleTestID,
 }: {
   parent: PageTitleParent;
@@ -50,6 +53,8 @@ export function SettingsDetailHeader({
   /** Absent while the page has nothing to name, such as a project that no longer exists. */
   title?: string;
   trailing?: ReactNode;
+  actions?: ReactNode;
+  status?: ReactNode;
   titleTestID?: string;
 }) {
   const isCompact = useIsCompactFormFactor();
@@ -60,17 +65,23 @@ export function SettingsDetailHeader({
         icon={icon}
         title={title}
         adornment={trailing}
+        actions={actions}
+        status={status}
         titleTestID={titleTestID}
       />
     );
   if (title === undefined) return null;
   return (
-    <View style={styles.titleRow}>
-      {icon}
-      <Text style={styles.title} numberOfLines={1} testID={titleTestID}>
-        {title}
-      </Text>
-      {trailing}
+    <View style={styles.header}>
+      <View style={styles.titleRow}>
+        {icon}
+        <Text style={styles.title} numberOfLines={1} testID={titleTestID}>
+          {title}
+        </Text>
+        {trailing}
+        {actions ? <View style={styles.actions}>{actions}</View> : null}
+      </View>
+      {status}
     </View>
   );
 }
@@ -80,13 +91,19 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "flex-start",
     paddingHorizontal: 0,
   },
-  titleRow: {
+  header: {
     // Line up with the section titles, which sit inset from their cards.
     marginLeft: theme.spacing[1],
+    gap: theme.spacing[1],
+    marginBottom: theme.spacing[4],
+  },
+  titleRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
-    marginBottom: theme.spacing[4],
+  },
+  actions: {
+    marginLeft: "auto",
   },
   title: {
     color: theme.colors.foreground,

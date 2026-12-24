@@ -11,6 +11,7 @@ const { projectsState, push } = vi.hoisted(() => ({
   projectsState: {
     current: {
       projects: [],
+      unownedWorkspaces: [],
       hostErrors: [],
       isLoading: false,
       isFetching: false,
@@ -181,6 +182,7 @@ function hostEntry(overrides: Partial<ProjectHostEntry> = {}): ProjectHostEntry 
     isOnline: true,
     repoRoot: "/home/me/proj",
     workspaceCount: 1,
+    worktreeSupport: "supported" as const,
     workspaces: [workspaceSummary()],
     ...overrides,
   };
@@ -206,6 +208,7 @@ function project(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
 function setProjectsState(overrides: Partial<UseProjectsResult>) {
   projectsState.current = {
     projects: [],
+    unownedWorkspaces: [],
     hostErrors: [],
     isLoading: false,
     isFetching: false,

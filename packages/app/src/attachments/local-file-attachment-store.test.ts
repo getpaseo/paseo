@@ -68,6 +68,46 @@ describe("local file attachment store", () => {
     expect(attachment.byteSize).toBe(bytes.length);
   });
 
+  it.each(["report.100%", "report.%41", "notes.c#", "why.d?"])(
+    "reads back and collects a saved file named %s",
+    async (fileName) => {
+      const { fileSystem, store } = createStore();
+      const bytes = new Uint8Array([1, 2, 3]);
+
+      const attachment = await store.save({
+        id: "reserved",
+        fileName,
+        source: { kind: "bytes", bytes },
+      });
+
+      expect(attachment.storageKey).toBe(
+        `/cache/preview-assets/reserved${fileName.slice(fileName.lastIndexOf("."))}`,
+      );
+      await expect(store.readBytes({ attachment })).resolves.toEqual(bytes);
+      // Without a storage key the store rebuilds the URI from the id and file name.
+      await expect(store.find?.({ id: "reserved", fileName })).resolves.toMatchObject({
+        storageKey: attachment.storageKey,
+      });
+
+      await store.garbageCollect({ referencedIds: new Set() });
+      expect(fileSystem.files.size).toBe(0);
+    },
+  );
+
+  it("copies a picked path whose name looks percent-encoded", async () => {
+    const { fileSystem, store } = createStore();
+    const bytes = new Uint8Array([4, 5, 6]);
+    fileSystem.setFile("file:///picked/My%2520Report.png", bytes);
+
+    await store.save({
+      id: "picked",
+      mimeType: "image/png",
+      source: { kind: "file_uri", uri: "/picked/My%20Report.png" },
+    });
+
+    expect(fileSystem.files.get("file:///cache/preview-assets/picked.png")).toEqual(bytes);
+  });
+
   it("writes raw byte sources directly to the managed file path", async () => {
     const { fileSystem, store } = createStore();
 

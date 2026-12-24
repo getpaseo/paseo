@@ -32,7 +32,7 @@ export interface ComposerSlotFrame {
 export function useFullscreenSlotFrame(
   active: boolean,
   surfaceRef: RefObject<View | null>,
-  surfaceSize: { width: number; height: number } | undefined,
+  surfaceSize: { width: number | null; height: number } | undefined,
 ): ComposerSlotFrame | undefined {
   const [frame, setFrame] = useState<ComposerSlotFrame>();
   useLayoutEffect(() => {

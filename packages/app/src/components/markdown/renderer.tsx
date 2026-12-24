@@ -20,7 +20,12 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import { MarkdownBlockStack } from "./block-stack";
-import { LinkMenu, useLinkMenuLongPress, type LinkMenuSubject } from "./link-menu";
+import {
+  LinkMenu,
+  useLinkMenuLongPress,
+  type LinkMenuSubject,
+  type LinkMenuWorkspace,
+} from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
 import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
@@ -200,10 +205,10 @@ type ReadMarkdownLink =
   | { kind: "source"; source: AssistantFileLinkSource }
   | { kind: "inert" };
 
-/** The text view, with the long press its menu needs on native. */
+/** The text view, with the link menu's native gestures. */
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
-  const longPress = useLinkMenuLongPress(props.markdown);
-  return <ThemedMarkdown {...props} {...longPress} />;
+  const linkMenuGestures = useLinkMenuLongPress(props.markdown);
+  return <ThemedMarkdown {...props} {...linkMenuGestures} />;
 }
 
 function resolveHostImageContext(
@@ -226,6 +231,22 @@ function resolveHostImageContext(
     serverId: environment.serverId,
     ...imageContext,
     client,
+  };
+}
+
+function resolveLinkMenuWorkspace(
+  environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
+  httpsOnly: boolean,
+): LinkMenuWorkspace | null {
+  if (httpsOnly || !environment.workspaceRoot) return null;
+  if (environment.workspace) {
+    return { workspace: environment.workspace, workspaceRoot: environment.workspaceRoot };
+  }
+  if (!environment.serverId) return null;
+  return {
+    workspace: null,
+    serverId: environment.serverId,
+    workspaceRoot: environment.workspaceRoot,
   };
 }
 
@@ -265,7 +286,7 @@ const MarkdownPart = memo(function MarkdownPart({
       destinations,
     },
     imageOccurrence,
-    ephemeralOccurrence ? { ephemeral: true } : undefined,
+    { ephemeral: ephemeralOccurrence, streaming },
   );
   const { t } = useTranslation();
   const toast = useOptionalToast();
@@ -299,20 +320,23 @@ const MarkdownPart = memo(function MarkdownPart({
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
     const link = readLink(pressed);
-    const { serverId, workspaceId, workspaceRoot } = environment;
-    const workspace =
-      !httpsOnly && serverId && workspaceRoot ? { serverId, workspaceId, workspaceRoot } : null;
+    const linkWorkspace = resolveLinkMenuWorkspace(environment, httpsOnly);
     const describeUrl = (url: string): LinkMenuSubject | null => {
       const classified = classifyLink(url);
       if (classified.kind === "block") return null;
-      return { kind: "link", linkKind: classified.kind, url: classified.url, workspace };
+      return {
+        kind: "link",
+        linkKind: classified.kind,
+        url: classified.url,
+        workspace: linkWorkspace,
+      };
     };
     if (link.kind === "web") return describeUrl(link.url);
     if (link.kind !== "source") return null;
     const inspection = actions.inspect(link.source);
     if (inspection?.kind === "url") return describeUrl(inspection.url);
-    if (!inspection || !workspace) return null;
-    return { kind: "path", source: link.source, inspection, workspace };
+    if (!inspection || !linkWorkspace) return null;
+    return { kind: "path", source: link.source, inspection, workspace: linkWorkspace };
   });
   const pressImage = useStableEvent(({ url }: { url: string }) => {
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });

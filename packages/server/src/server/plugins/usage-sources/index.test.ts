@@ -1,20 +1,16 @@
 import { expect, test, vi } from "vitest";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
+import type { UsageScope } from "@getpaseo/plugin/server/usage";
+import type { HostUsageProvider, ProviderUsageEnvironment } from "../../agent/agent-sdk-types.js";
 import { UsageSourceRegistry } from "./index.js";
-import {
-  CLAUDE_ISOLATING_FLAGS as SERVER_CLAUDE_ISOLATING_FLAGS,
-  CODEX_ISOLATING_FLAGS as SERVER_CODEX_ISOLATING_FLAGS,
-  selectProviderUsageEnv,
-} from "./provider-env.js";
+import { selectProviderUsageEnv } from "./provider-env.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CLAUDE_ISOLATING_FLAGS as PLUGIN_CLAUDE_ISOLATING_FLAGS,
   discover as discoverClaude,
   fetchUsage as fetchClaudeUsage,
 } from "../../../../../../plugins/claude-usage-source/server/usage.js";
-import { CODEX_ISOLATING_FLAGS as PLUGIN_CODEX_ISOLATING_FLAGS } from "../../../../../../plugins/codex-usage-source/server/usage.js";
 import { inputSchema as claudeInputSchema } from "../../../../../../plugins/claude-usage-source/shared/input.js";
 import {
   discover as discoverCursor,
@@ -1274,25 +1270,42 @@ test("Cursor macOS discovery recovers from a stale desktop 401 via Keychain fall
 
 test("#3589: host listings discover configured providers with distinct config dirs after global logins", async () => {
   let providers = [
-    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } },
     {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
+    {
+      id: "claude-secure",
       provider: "claude",
       label: "Claude (secure)",
       env: { CLAUDE_SECURESTORAGE_CONFIG_DIR: "/secure" },
     },
-    { provider: "claude", label: "Claude (copy)", env: { CLAUDE_CONFIG_DIR: "/default-copy" } },
-    { provider: "codex", label: "Codex (work)", env: { CODEX_HOME: "/codex-work" } },
+    {
+      id: "claude-copy",
+      provider: "claude",
+      label: "Claude (copy)",
+      env: { CLAUDE_CONFIG_DIR: "/default-copy" },
+    },
+    {
+      id: "codex-work",
+      provider: "codex",
+      label: "Codex (work)",
+      env: { CODEX_HOME: "/codex-work" },
+    },
   ];
   const calls: unknown[] = [];
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => providers,
+    usageProviders: async () => ({ environments: providers, hostProviders: [] }),
   });
   registry.register({
     id: "claude",
     label: "Claude",
     providers: ["claude", "pi", "omp"],
+    locatorEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
     discover: async (scope) => {
       if (scope.kind === "global") return [{ key: "default", input: "/default" }];
       const dir = scope.env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? scope.env.CLAUDE_CONFIG_DIR;
@@ -1311,6 +1324,7 @@ test("#3589: host listings discover configured providers with distinct config di
     id: "codex",
     label: "Codex",
     providers: ["codex", "opencode", "pi", "omp"],
+    locatorEnvKeys: ["CODEX_HOME"],
     discover: async (scope) => {
       if (scope.kind === "global") return [];
       return [{ key: "work", input: scope.env.CODEX_HOME }];
@@ -1348,15 +1362,29 @@ test("#3589: configured provider discovery dispatches ONLY to sources whose prov
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
-      { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/claude-work" } },
-      { provider: "codex", label: "Codex (work)", env: { CODEX_HOME: "/codex-work" } },
-    ],
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "claude-work",
+          provider: "claude",
+          label: "Claude (work)",
+          env: { CLAUDE_CONFIG_DIR: "/claude-work" },
+        },
+        {
+          id: "codex-work",
+          provider: "codex",
+          label: "Codex (work)",
+          env: { CODEX_HOME: "/codex-work" },
+        },
+      ],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
     label: "Claude",
     providers: ["claude", "pi", "omp"],
+    locatorEnvKeys: ["CLAUDE_CONFIG_DIR"],
     discover: async (scope) => {
       record("claude", scope);
       return [];
@@ -1367,6 +1395,7 @@ test("#3589: configured provider discovery dispatches ONLY to sources whose prov
     id: "codex",
     label: "Codex",
     providers: ["codex", "opencode"],
+    locatorEnvKeys: ["CODEX_HOME"],
     discover: async (scope) => {
       record("codex", scope);
       return [];
@@ -1397,208 +1426,95 @@ test("#3589: configured provider discovery dispatches ONLY to sources whose prov
 
   expect(seenBySource.get("claude")).toEqual([
     { kind: "global" },
-    { kind: "session", provider: "claude", env: { CLAUDE_CONFIG_DIR: "/claude-work" } },
+    {
+      kind: "session",
+      provider: "claude",
+      env: { CLAUDE_CONFIG_DIR: "/claude-work" },
+      instance: { id: "claude-work", label: "Claude (work)" },
+    },
   ]);
   expect(seenBySource.get("codex")).toEqual([
     { kind: "global" },
-    { kind: "session", provider: "codex", env: { CODEX_HOME: "/codex-work" } },
+    {
+      kind: "session",
+      provider: "codex",
+      env: { CODEX_HOME: "/codex-work" },
+      instance: { id: "codex-work", label: "Codex (work)" },
+    },
   ]);
   expect(seenBySource.get("third-party-unscoped")).toEqual([{ kind: "global" }]);
   expect(seenBySource.get("third-party-other")).toEqual([{ kind: "global" }]);
 });
 
-test("#3589: configured provider discovery strips secret and arbitrary env vars and skips secret-only, token-override, and wrapper providers", async () => {
-  const receivedEnvs: Array<{ source: string; env: Record<string, string> }> = [];
+test("#3589: configured provider discovery strips secret, arbitrary, and undeclared env vars and skips secret-only providers", async () => {
+  const receivedEnvs: Array<{
+    source: string;
+    env: Record<string, string>;
+    hasLaunch: boolean;
+  }> = [];
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
-      {
-        provider: "claude",
-        label: "Claude (mixed)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-work",
-          CLAUDE_SECURESTORAGE_CONFIG_DIR: "/claude-secure",
-          XDG_CONFIG_HOME: "/home/alice/.config",
-          XDG_DATA_HOME: "/home/alice/.local/share",
-          OPENCODE_CONFIG_DIR: "/opencode-cfg",
-          OPENCODE_DB: "/opencode-data/opencode.db",
-          OPENAI_API_KEY: "sk-openai-secret",
-          GITHUB_TOKEN: "ghp-secret",
-          MY_SECRET: "arbitrary-secret",
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "claude-mixed",
+          provider: "claude",
+          label: "Claude (mixed)",
+          env: {
+            HOME: "/home/alice",
+            CLAUDE_CONFIG_DIR: "/claude-work",
+            CLAUDE_SECURESTORAGE_CONFIG_DIR: "/claude-secure",
+            XDG_CONFIG_HOME: "/home/alice/.config",
+            XDG_DATA_HOME: "/home/alice/.local/share",
+            OPENCODE_CONFIG_DIR: "/opencode-cfg",
+            OPENCODE_DB: "/opencode-data/opencode.db",
+            OPENAI_API_KEY: "sk-openai-secret",
+            GITHUB_TOKEN: "ghp-secret",
+            MY_SECRET: "arbitrary-secret",
+          },
+          launch: { command: "/opt/claude-nightly/claude", args: [] },
         },
-        launch: { command: "/opt/claude-nightly/claude", args: [] },
-      },
-      {
-        provider: "codex",
-        label: "Codex (work with OPENAI_API_KEY in shell)",
-        env: {
-          HOME: "/home/alice",
-          CODEX_HOME: "/codex-work",
-          OPENAI_API_KEY: "sk-openai-secret",
-          MY_SECRET: "arbitrary-secret",
+        {
+          id: "codex-work-with-openai-api-key-in-shell",
+          provider: "codex",
+          label: "Codex (work with OPENAI_API_KEY in shell)",
+          env: {
+            HOME: "/home/alice",
+            CODEX_HOME: "/codex-work",
+            OPENAI_API_KEY: "sk-openai-secret",
+            MY_SECRET: "arbitrary-secret",
+          },
+          launch: { command: "codex", args: [] },
         },
-        launch: { command: "codex", args: [] },
-      },
-      {
-        provider: "claude",
-        label: "Claude (secret-only)",
-        env: {
-          HOME: "/home/alice",
-          ANTHROPIC_API_KEY: "sk-ant-only",
-          MY_SECRET: "only-secret",
+        {
+          id: "claude-secret-only",
+          provider: "claude",
+          label: "Claude (secret-only)",
+          env: {
+            HOME: "/home/alice",
+            ANTHROPIC_API_KEY: "sk-ant-only",
+            MY_SECRET: "only-secret",
+          },
+          configuredEnvKeys: ["ANTHROPIC_API_KEY", "MY_SECRET"],
         },
-        configuredEnvKeys: ["ANTHROPIC_API_KEY", "MY_SECRET"],
-      },
-      {
-        provider: "claude",
-        label: "Claude (oauth-token)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-oauth",
-          CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"],
-      },
-      {
-        provider: "claude",
-        label: "Claude (api-key)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-apikey",
-          ANTHROPIC_API_KEY: "sk-ant-api03-key",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"],
-      },
-      {
-        provider: "claude",
-        label: "Claude (auth-token)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-authtoken",
-          ANTHROPIC_AUTH_TOKEN: "auth-token-secret",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "ANTHROPIC_AUTH_TOKEN"],
-      },
-      {
-        provider: "claude",
-        label: "Claude (chrome)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-chrome",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR"],
-        launch: { command: "claude", args: ["--chrome"] },
-      },
-      {
-        provider: "claude",
-        label: "Claude (settings flag)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-settings",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR"],
-        launch: { command: "claude", args: ["--settings", "/tmp/work.json"] },
-      },
-      {
-        provider: "claude",
-        label: "Claude (wrapper)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-wrapper",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR"],
-        launch: { command: "/opt/homebrew/bin/teamclaude", args: ["run", "--"] },
-      },
-      {
-        provider: "claude",
-        label: "Claude (proxy)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-proxy",
-          ANTHROPIC_BASE_URL: "https://llm-proxy.example",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL"],
-      },
-      {
-        provider: "claude",
-        label: "Claude (bedrock)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-bedrock",
-          CLAUDE_CODE_USE_BEDROCK: "1",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK"],
-      },
-      {
-        provider: "claude",
-        label: "Claude (foundry)",
-        env: {
-          HOME: "/home/alice",
-          CLAUDE_CONFIG_DIR: "/claude-foundry",
-          CLAUDE_CODE_USE_FOUNDRY: "true",
-        },
-        configuredEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_FOUNDRY"],
-      },
-      {
-        provider: "codex",
-        label: "Codex (api-key)",
-        env: {
-          HOME: "/home/alice",
-          CODEX_HOME: "/codex-apikey",
-          CODEX_API_KEY: "sk-codex-key",
-        },
-        configuredEnvKeys: ["CODEX_HOME", "CODEX_API_KEY"],
-      },
-      {
-        provider: "codex",
-        label: "Codex (access-token)",
-        env: {
-          HOME: "/home/alice",
-          CODEX_HOME: "/codex-token",
-          CODEX_ACCESS_TOKEN: "at-codex-token",
-        },
-        configuredEnvKeys: ["CODEX_HOME", "CODEX_ACCESS_TOKEN"],
-      },
-      {
-        provider: "codex",
-        label: "Codex (search)",
-        env: {
-          HOME: "/home/alice",
-          CODEX_HOME: "/codex-search",
-        },
-        configuredEnvKeys: ["CODEX_HOME"],
-        launch: { command: "codex", args: ["--search"] },
-      },
-      {
-        provider: "codex",
-        label: "Codex (profile flag)",
-        env: {
-          HOME: "/home/alice",
-          CODEX_HOME: "/codex-profile",
-        },
-        configuredEnvKeys: ["CODEX_HOME"],
-        launch: { command: "codex", args: ["--profile", "work"] },
-      },
-      {
-        provider: "codex",
-        label: "Codex (wrapper)",
-        env: {
-          HOME: "/home/alice",
-          CODEX_HOME: "/codex-wrapper",
-        },
-        configuredEnvKeys: ["CODEX_HOME"],
-        launch: { command: "/opt/homebrew/bin/teamcodex", args: ["run", "--"] },
-      },
-    ],
+      ],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
     label: "Claude",
     providers: ["claude"],
+    locatorEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
     discover: async (scope) => {
-      if (scope.kind === "session") receivedEnvs.push({ source: "claude", env: scope.env });
+      if (scope.kind === "session") {
+        receivedEnvs.push({
+          source: "claude",
+          env: scope.env,
+          hasLaunch: scope.launch !== undefined,
+        });
+      }
       return [];
     },
     fetch: async () => ({ status: "available", windows: [] }),
@@ -1607,8 +1523,15 @@ test("#3589: configured provider discovery strips secret and arbitrary env vars 
     id: "codex",
     label: "Codex",
     providers: ["codex"],
+    locatorEnvKeys: ["CODEX_HOME"],
     discover: async (scope) => {
-      if (scope.kind === "session") receivedEnvs.push({ source: "codex", env: scope.env });
+      if (scope.kind === "session") {
+        receivedEnvs.push({
+          source: "codex",
+          env: scope.env,
+          hasLaunch: scope.launch !== undefined,
+        });
+      }
       return [];
     },
     fetch: async () => ({ status: "available", windows: [] }),
@@ -1625,9 +1548,8 @@ test("#3589: configured provider discovery strips secret and arbitrary env vars 
         CLAUDE_SECURESTORAGE_CONFIG_DIR: "/claude-secure",
         XDG_CONFIG_HOME: "/home/alice/.config",
         XDG_DATA_HOME: "/home/alice/.local/share",
-        OPENCODE_CONFIG_DIR: "/opencode-cfg",
-        OPENCODE_DB: "/opencode-data/opencode.db",
       },
+      hasLaunch: false,
     },
     {
       source: "codex",
@@ -1635,20 +1557,7 @@ test("#3589: configured provider discovery strips secret and arbitrary env vars 
         HOME: "/home/alice",
         CODEX_HOME: "/codex-work",
       },
-    },
-    {
-      source: "claude",
-      env: {
-        HOME: "/home/alice",
-        CLAUDE_CONFIG_DIR: "/claude-chrome",
-      },
-    },
-    {
-      source: "codex",
-      env: {
-        HOME: "/home/alice",
-        CODEX_HOME: "/codex-search",
-      },
+      hasLaunch: false,
     },
   ]);
 });
@@ -1657,17 +1566,41 @@ test("#3589: a failed provider login is named after its provider; one the host a
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
-      { provider: "claude", label: "Claude (home)", env: { CLAUDE_CONFIG_DIR: "/default" } },
-      { provider: "claude", label: "Claude (a)", env: { CLAUDE_CONFIG_DIR: "/a" } },
-      { provider: "claude", label: "Claude (b)", env: { CLAUDE_CONFIG_DIR: "/b" } },
-      { provider: "claude", label: "Claude (b again)", env: { CLAUDE_CONFIG_DIR: "/b" } },
-    ],
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "claude-home",
+          provider: "claude",
+          label: "Claude (home)",
+          env: { CLAUDE_CONFIG_DIR: "/default" },
+        },
+        {
+          id: "claude-a",
+          provider: "claude",
+          label: "Claude (a)",
+          env: { CLAUDE_CONFIG_DIR: "/a" },
+        },
+        {
+          id: "claude-b",
+          provider: "claude",
+          label: "Claude (b)",
+          env: { CLAUDE_CONFIG_DIR: "/b" },
+        },
+        {
+          id: "claude-b-again",
+          provider: "claude",
+          label: "Claude (b again)",
+          env: { CLAUDE_CONFIG_DIR: "/b" },
+        },
+      ],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
     label: "Claude",
     providers: ["claude"],
+    locatorEnvKeys: ["CLAUDE_CONFIG_DIR"],
     discover: async (scope) => {
       const dir = scope.kind === "global" ? "/default" : scope.env.CLAUDE_CONFIG_DIR;
       return [{ key: `dir${dir?.replace("/", "-")}`, harness: "Claude", input: dir }];
@@ -1689,7 +1622,12 @@ test("#3589: a failed provider login is named after its provider; one the host a
 
 test("#3589: a provider's failed discovery keeps only that provider's last logins", async () => {
   let providers = [
-    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } },
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
   ];
   const failing = new Set<string>();
   const registry = new UsageSourceRegistry(
@@ -1699,13 +1637,14 @@ test("#3589: a provider's failed discovery keeps only that provider's last login
     {
       hasAgent: () => false,
       usageSession: () => null,
-      providerEnvironments: () => providers,
+      usageProviders: async () => ({ environments: providers, hostProviders: [] }),
     },
   );
   registry.register({
     id: "claude",
     label: "Claude",
     providers: ["claude"],
+    locatorEnvKeys: ["CLAUDE_CONFIG_DIR"],
     discover: async (scope) => {
       const dir = scope.kind === "global" ? "/default" : scope.env.CLAUDE_CONFIG_DIR;
       if (dir && failing.has(dir)) throw new Error("Login store temporarily unavailable");
@@ -1718,16 +1657,35 @@ test("#3589: a provider's failed discovery keeps only that provider's last login
   failing.add("/work");
   expect(await listIds()).toEqual(["claude:default", "claude:work"]);
   // Renaming a provider keeps its launch environment.
-  providers = [{ provider: "claude", label: "Claude (Work)", env: { CLAUDE_CONFIG_DIR: "/work" } }];
+  providers = [
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (Work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
+  ];
   expect(await listIds()).toEqual(["claude:default", "claude:work"]);
   // A changed launch environment has no previous result to keep.
   providers = [
-    { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/other" } },
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/other" },
+    },
   ];
   failing.add("/other");
   expect(await listIds()).toEqual(["claude:default"]);
   failing.clear();
-  providers = [{ provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/work" } }];
+  providers = [
+    {
+      id: "claude-work",
+      provider: "claude",
+      label: "Claude (work)",
+      env: { CLAUDE_CONFIG_DIR: "/work" },
+    },
+  ];
   expect(await listIds()).toEqual(["claude:default", "claude:work"]);
   // The host's own failed discovery keeps the host's logins, not a disabled provider's.
   providers = [];
@@ -1742,14 +1700,18 @@ test("#3589: renaming a provider preserves cached usage and recovery history whi
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
-      { provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } },
-    ],
+    usageProviders: async () => ({
+      environments: [
+        { id: "claude-work", provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } },
+      ],
+      hostProviders: [],
+    }),
   });
   registry.register({
     id: "claude",
     label: "Claude",
     providers: ["claude"],
+    locatorEnvKeys: ["CLAUDE_CONFIG_DIR"],
     discover: async (scope) =>
       scope.kind === "global" ? [] : [{ key: "work", input: { path: "/work" } }],
     fetch: async () => {
@@ -2308,50 +2270,36 @@ test("a manual result survives agents joining and leaving the account", async ()
   expect(fetches).toBe(1);
 });
 
-test("#11529: selectProviderUsageEnv keeps stock binaries with harmless flags and isolates wrapper or account-switching flags", () => {
-  const claudeEnv = { HOME: "/home/alice", CLAUDE_CONFIG_DIR: "/claude-work" };
-  for (const launch of [
-    { command: "claude", args: ["--chrome"] },
-    { command: "C:\\Users\\alice\\.local\\bin\\claude.exe", args: ["--chrome", "-p", "-c"] },
-  ]) {
-    expect(selectProviderUsageEnv({ provider: "claude", env: claudeEnv, launch })).toEqual(
-      claudeEnv,
-    );
-  }
-  for (const launch of [
-    { command: "/home/alice/.local/bin/claude-worker-sdk", args: [] },
-    { command: "claude", args: ["--settings", "/tmp/alt.json"] },
-    { command: "claude", args: ["--settings=/tmp/alt.json"] },
-    { command: "claude", args: ["--setting-sources", "project,local"] },
-    { command: "claude", args: ["--bare"] },
-  ]) {
-    expect(selectProviderUsageEnv({ provider: "claude", env: claudeEnv, launch })).toBeNull();
-  }
-
-  const codexEnv = { HOME: "/home/alice", CODEX_HOME: "/codex-work" };
-  for (const launch of [
-    { command: "codex", args: ["--search"] },
-    { command: "codex.exe", args: ["--no-alt-screen", "-C", "/tmp/work"] },
-  ]) {
-    expect(selectProviderUsageEnv({ provider: "codex", env: codexEnv, launch })).toEqual(codexEnv);
-  }
-  for (const launch of [
-    { command: "/usr/local/bin/codex-proxy-wrapper", args: [] },
-    { command: "codex", args: ["-c", "model_provider=azure"] },
-    { command: "codex", args: ["--config=profile=work"] },
-    { command: "codex", args: ["-p", "work"] },
-    { command: "codex", args: ["--profile", "work"] },
-    { command: "codex", args: ["--oss"] },
-    { command: "codex", args: ["--local-provider", "ollama"] },
-    { command: "codex", args: ["--remote", "ws://127.0.0.1:9000"] },
-    { command: "codex", args: ["--remote-auth-token-env", "TOK"] },
-    { command: "codex", args: ["--startup-sign-out"] },
-  ]) {
-    expect(selectProviderUsageEnv({ provider: "codex", env: codexEnv, launch })).toBeNull();
-  }
-
-  expect(SERVER_CLAUDE_ISOLATING_FLAGS).toEqual(PLUGIN_CLAUDE_ISOLATING_FLAGS);
-  expect(SERVER_CODEX_ISOLATING_FLAGS).toEqual(PLUGIN_CODEX_ISOLATING_FLAGS);
+test("selectProviderUsageEnv forwards only OS base keys plus source-declared locatorEnvKeys", () => {
+  const env = {
+    HOME: "/home/alice",
+    XDG_CONFIG_HOME: "/home/alice/.config",
+    CUSTOM_HOME: "/custom",
+    UNRELATED_LOCATOR: "/unrelated",
+    API_SECRET: "secret",
+  };
+  expect(selectProviderUsageEnv({ env })).toEqual({
+    HOME: "/home/alice",
+    XDG_CONFIG_HOME: "/home/alice/.config",
+  });
+  expect(
+    selectProviderUsageEnv({
+      env,
+      locatorEnvKeys: ["CUSTOM_HOME"],
+      configuredEnvKeys: ["CUSTOM_HOME", "API_SECRET"],
+    }),
+  ).toEqual({
+    HOME: "/home/alice",
+    XDG_CONFIG_HOME: "/home/alice/.config",
+    CUSTOM_HOME: "/custom",
+  });
+  expect(
+    selectProviderUsageEnv({
+      env,
+      locatorEnvKeys: ["CUSTOM_HOME"],
+      configuredEnvKeys: ["UNRELATED_LOCATOR", "API_SECRET"],
+    }),
+  ).toBeNull();
 });
 
 test("target discovery shares the deadline and continues warming after a timeout", async () => {
@@ -3626,7 +3574,7 @@ test("deduplicates concurrent shared-scope discovery and respects discoveryTtlMs
 
   const first = registry.listReports();
   const second = registry.listReports();
-  expect(discoverCount).toBe(1);
+  await expect.poll(() => discoverCount).toBe(1);
   releasePending();
   await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
 
@@ -3818,4 +3766,479 @@ test("refreshing an expired discoveryCache key at capacity does not evict an unr
   now = 170;
   await registry.listReports({ agentId: "agent-0" });
   expect(discoverCountAgent0).toBe(2);
+});
+
+test("declarative locatorEnvKeys and owner provider launch work for any provider without core vendor branches", async () => {
+  const ownerScopes: UsageScope[] = [];
+  const consumerScopes: UsageScope[] = [];
+  const otherConsumerScopes: UsageScope[] = [];
+
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    usageProviders: async () => ({
+      environments: [
+        {
+          id: "acme-work",
+          provider: "acme",
+          label: "Acme (Work)",
+          env: {
+            HOME: "/home/alice",
+            ACME_CONFIG_DIR: "/acme-work",
+            OTHER_LOCATOR: "/other-dir",
+            ACME_API_KEY: "secret-acme-key",
+          },
+          configuredEnvKeys: ["ACME_CONFIG_DIR", "OTHER_LOCATOR", "ACME_API_KEY"],
+          launch: { command: "/opt/acme/bin/acme-cli", args: ["--acp"] },
+        },
+        {
+          id: "acme-secret-only",
+          provider: "acme",
+          label: "Acme (Secret Only)",
+          env: {
+            HOME: "/home/alice",
+            ACME_API_KEY: "secret-only",
+          },
+          configuredEnvKeys: ["ACME_API_KEY"],
+          launch: { command: "/opt/acme/bin/acme-cli", args: ["--acp"] },
+        },
+      ],
+      hostProviders: [],
+    }),
+  });
+
+  registry.register({
+    id: "acme-owner",
+    label: "Acme Owner",
+    provider: "acme",
+    providers: ["acme"],
+    locatorEnvKeys: ["ACME_CONFIG_DIR"],
+    discover: async (scope) => {
+      ownerScopes.push(scope);
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  registry.register({
+    id: "acme-consumer",
+    label: "Acme Consumer",
+    providers: ["acme"],
+    locatorEnvKeys: ["ACME_CONFIG_DIR"],
+    discover: async (scope) => {
+      consumerScopes.push(scope);
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  registry.register({
+    id: "other-consumer",
+    label: "Other Consumer",
+    providers: ["acme"],
+    locatorEnvKeys: ["OTHER_LOCATOR"],
+    discover: async (scope) => {
+      otherConsumerScopes.push(scope);
+      return [];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  await registry.listReports();
+
+  expect(ownerScopes).toEqual([
+    { kind: "global" },
+    {
+      kind: "session",
+      provider: "acme",
+      env: { HOME: "/home/alice", ACME_CONFIG_DIR: "/acme-work" },
+      instance: { id: "acme-work", label: "Acme (Work)" },
+      launch: {
+        command: "/opt/acme/bin/acme-cli",
+        args: ["--acp"],
+        env: {
+          HOME: "/home/alice",
+          ACME_CONFIG_DIR: "/acme-work",
+          OTHER_LOCATOR: "/other-dir",
+          ACME_API_KEY: "secret-acme-key",
+        },
+      },
+    },
+    {
+      kind: "session",
+      provider: "acme",
+      env: {},
+      instance: { id: "acme-secret-only", label: "Acme (Secret Only)" },
+      launch: {
+        command: "/opt/acme/bin/acme-cli",
+        args: ["--acp"],
+        env: {
+          HOME: "/home/alice",
+          ACME_API_KEY: "secret-only",
+        },
+      },
+    },
+  ]);
+
+  expect(consumerScopes).toEqual([
+    { kind: "global" },
+    {
+      kind: "session",
+      provider: "acme",
+      env: { HOME: "/home/alice", ACME_CONFIG_DIR: "/acme-work" },
+      instance: { id: "acme-work", label: "Acme (Work)" },
+    },
+  ]);
+
+  expect(otherConsumerScopes).toEqual([
+    { kind: "global" },
+    {
+      kind: "session",
+      provider: "acme",
+      env: { HOME: "/home/alice", OTHER_LOCATOR: "/other-dir" },
+      instance: { id: "acme-work", label: "Acme (Work)" },
+    },
+  ]);
+});
+
+function heldValue<T>() {
+  let release!: (value: T) => void;
+  let reached!: () => void;
+  const released = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  const arrived = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  return {
+    release,
+    arrived,
+    /** Called by the code under test; resolves `arrived` and waits for `release`. */
+    hold: () => {
+      reached();
+      return released;
+    },
+  };
+}
+
+function availableReport(planLabel: string) {
+  return { status: "available" as const, planLabel, windows: [] };
+}
+
+test("invalidateProviders drops cached reports so the next list fetches fresh data", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  let planLabel = "Account A";
+  let fetchCalls = 0;
+  registry.register({
+    id: "auth-linked",
+    label: "Auth Linked",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: async () => {
+      fetchCalls += 1;
+      return availableReport(planLabel);
+    },
+  });
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account A" });
+  planLabel = "Account B";
+  registry.invalidateProviders(["acme"]);
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account B" });
+  expect(fetchCalls).toBe(2);
+});
+
+test("invalidateProviders ignores a fetch that started before the account changed", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  const staleFetch = heldValue<ReturnType<typeof availableReport>>();
+  let fetchCalls = 0;
+  registry.register({
+    id: "auth-linked-race",
+    label: "Auth Linked Race",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: () => {
+      fetchCalls += 1;
+      return fetchCalls === 1 ? staleFetch.hold() : Promise.resolve(availableReport("Account B"));
+    },
+  });
+
+  const staleList = registry.listReports();
+  await staleFetch.arrived;
+  registry.invalidateProviders(["acme"]);
+  staleFetch.release(availableReport("Stale Account A"));
+  await staleList;
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account B" });
+  expect(fetchCalls).toBe(2);
+});
+
+test("invalidateProviders discards accounts discovered before the account changed", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  const staleDiscovery = heldValue<Array<{ key: string; input: object; report?: unknown }>>();
+  let discoveries = 0;
+  let fetchCalls = 0;
+  registry.register({
+    id: "auth-linked-discovery",
+    label: "Auth Linked Discovery",
+    provider: "acme",
+    discover: () => {
+      discoveries += 1;
+      return discoveries === 1
+        ? staleDiscovery.hold()
+        : Promise.resolve([{ key: "default", input: {} }]);
+    },
+    fetch: async () => {
+      fetchCalls += 1;
+      return availableReport("Account B");
+    },
+  });
+
+  const list = registry.listReports();
+  await staleDiscovery.arrived;
+  registry.invalidateProviders(["acme"]);
+  staleDiscovery.release([
+    { key: "default", input: {}, report: availableReport("Stale Account A") },
+  ]);
+  const reports = await list;
+
+  expect(reports[0]?.report).toMatchObject({ planLabel: "Account B" });
+  expect(discoveries).toBe(2);
+  expect(fetchCalls).toBe(1);
+});
+
+test("invalidateProviders keeps reports of sources tied to other providers", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  const fetches = { linked: 0, unrelated: 0 };
+  registry.register({
+    id: "linked",
+    label: "Linked",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: async () => {
+      fetches.linked += 1;
+      return { status: "available", planLabel: "Linked", windows: [] };
+    },
+  });
+  registry.register({
+    id: "unrelated",
+    label: "Unrelated",
+    provider: "other",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: async () => {
+      fetches.unrelated += 1;
+      return { status: "available", planLabel: "Unrelated", windows: [] };
+    },
+  });
+
+  await registry.listReports();
+  expect(fetches).toEqual({ linked: 1, unrelated: 1 });
+
+  registry.invalidateProviders(["acme"]);
+  await registry.listReports();
+
+  expect(fetches).toEqual({ linked: 2, unrelated: 1 });
+});
+
+test("a targeted refresh after the account changed never fetches with the previous account's input", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  let account = "a";
+  const fetchedInputs: unknown[] = [];
+  registry.register({
+    id: "switching",
+    label: "Switching",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: { account } }],
+    fetch: async (input) => {
+      fetchedInputs.push(input);
+      return availableReport(`Account ${(input as { account: string }).account}`);
+    },
+  });
+
+  await registry.listReports();
+  account = "b";
+  registry.invalidateProviders(["acme"]);
+
+  expect(
+    await registry.listReports({ reportIds: ["switching:default"], forceRefresh: true }),
+  ).toEqual([]);
+  expect(fetchedInputs).toEqual([{ account: "a" }]);
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account b" });
+  expect(fetchedInputs).toEqual([{ account: "a" }, { account: "b" }]);
+});
+
+// A source with one login on the host and one per configured home, as CLI usage sources behave.
+function loginsByHome(input: {
+  providerEnvironments: () => ProviderUsageEnvironment[];
+  hostProviders?: () => HostUsageProvider[];
+  now?: () => number;
+}) {
+  const scopes: UsageScope[] = [];
+  const fetches: unknown[] = [];
+  const registry = new UsageSourceRegistry(input.now ?? Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    usageProviders: async () => ({
+      environments: input.providerEnvironments(),
+      hostProviders: input.hostProviders?.() ?? [],
+    }),
+  });
+  registry.register({
+    id: "acme",
+    label: "Acme",
+    provider: "acme",
+    providers: ["acme", "other"],
+    locatorEnvKeys: ["ACME_HOME"],
+    discover: async (scope) => {
+      scopes.push(scope);
+      if (scope.kind === "global") return [{ key: "personal", input: "personal" }];
+      const account = scope.env.ACME_HOME === "/work" ? "work" : "personal";
+      return [{ key: account, input: account }];
+    },
+    fetch: async (login) => {
+      fetches.push(login);
+      return availableReport("Pro");
+    },
+  });
+  return { registry, scopes, fetches };
+}
+
+function acmeInstance(id: string, label: string, home: string): ProviderUsageEnvironment {
+  return { id, provider: "acme", label, env: { ACME_HOME: home } };
+}
+
+const stockAcme = { id: "acme", provider: "acme", label: "Acme" };
+
+function boundInstances(reports: UsageReportEntry[]) {
+  return reports.map((report) => [report.id, report.providerInstances]);
+}
+
+test("instances on different subscriptions get separate reports naming their own instance", async () => {
+  const { registry } = loginsByHome({
+    providerEnvironments: () => [acmeInstance("acme-work", "Acme (Work)", "/work")],
+    hostProviders: () => [stockAcme],
+  });
+
+  expect(boundInstances(await registry.listReports())).toEqual([
+    ["acme:personal", [{ id: "acme", label: "Acme" }]],
+    ["acme:work", [{ id: "acme-work", label: "Acme (Work)" }]],
+  ]);
+});
+
+test("instances sharing a subscription collapse into one report naming each once", async () => {
+  const { registry, fetches } = loginsByHome({
+    providerEnvironments: () => [
+      acmeInstance("acme-zed", "Zed", "/personal"),
+      acmeInstance("acme-api", "Api", "/personal"),
+    ],
+    hostProviders: () => [stockAcme],
+  });
+
+  expect(boundInstances(await registry.listReports())).toEqual([
+    [
+      "acme:personal",
+      [
+        { id: "acme", label: "Acme" },
+        { id: "acme-zed", label: "Zed" },
+        { id: "acme-api", label: "Api" },
+      ],
+    ],
+  ]);
+  expect(fetches).toEqual(["personal"]);
+});
+
+test("a host login is named after the provider whose store holds it", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    usageProviders: async () => ({
+      environments: [],
+      hostProviders: [stockAcme, { id: "other", provider: "other", label: "Other" }],
+    }),
+  });
+  registry.register({
+    id: "acme",
+    label: "Acme",
+    provider: "acme",
+    discover: async () => [
+      { key: "own", input: "own" },
+      { key: "borrowed", provider: "other", input: "borrowed" },
+      { key: "unclaimed", provider: "gone", input: "unclaimed" },
+    ],
+    fetch: async () => availableReport("Pro"),
+  });
+
+  expect(boundInstances(await registry.listReports())).toEqual([
+    ["acme:own", [{ id: "acme", label: "Acme" }]],
+    ["acme:borrowed", [{ id: "other", label: "Other" }]],
+    ["acme:unclaimed", undefined],
+  ]);
+});
+
+test("renaming an instance renames its report without refetching", async () => {
+  let label = "Acme (Work)";
+  const { registry, fetches } = loginsByHome({
+    providerEnvironments: () => [acmeInstance("acme-work", label, "/work")],
+  });
+  await registry.listReports();
+
+  label = "Acme (Client)";
+  const renamed = await registry.listReports();
+
+  expect(boundInstances(renamed)).toEqual([
+    ["acme:personal", undefined],
+    ["acme:work", [{ id: "acme-work", label: "Acme (Client)" }]],
+  ]);
+  expect(fetches).toEqual(["personal", "work"]);
+});
+
+test("usage an agent observes keeps the report's instances", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => true,
+    usageSession: () => ({ sessionKey: "session", provider: "acme", env: {} }),
+    usageProviders: async () => ({ environments: [], hostProviders: [stockAcme] }),
+  });
+  registry.register({
+    id: "acme",
+    label: "Acme",
+    provider: "acme",
+    discover: async () => [{ key: "personal", input: "personal" }],
+    fetch: async () => ({
+      status: "available",
+      windows: [{ id: "weekly", label: "Weekly", usedPct: 10 }],
+    }),
+  });
+  const pushed: UsageReportEntry[] = [];
+  registry.subscribe((entry) => pushed.push(entry));
+  await registry.listReports();
+
+  await registry.observeUsage("agent", {
+    sourceId: "acme",
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 40 }],
+  });
+
+  expect(boundInstances(pushed)).toEqual([["acme:personal", [{ id: "acme", label: "Acme" }]]]);
+});
+
+test("a source is told which provider instance a configured scope belongs to", async () => {
+  const { registry, scopes } = loginsByHome({
+    providerEnvironments: () => [
+      { ...acmeInstance("acme-work", "Acme (Work)", "/work"), managedDirPath: "/homes/acme-work" },
+      {
+        id: "other-work",
+        provider: "other",
+        label: "Other (Work)",
+        env: { ACME_HOME: "/work" },
+      },
+    ],
+  });
+
+  await registry.listReports();
+
+  expect(scopes.map((scope) => scope.kind === "session" && scope.instance)).toEqual([
+    false,
+    { id: "acme-work", label: "Acme (Work)", dir: "/homes/acme-work" },
+    { id: "other-work", label: "Other (Work)" },
+  ]);
 });

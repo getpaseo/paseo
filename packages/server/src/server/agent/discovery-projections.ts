@@ -5,6 +5,7 @@ import {
   textFieldsMatchClass,
   type MatchClass,
 } from "@getpaseo/protocol/search/text-match";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { z } from "zod";
 import type {
   AgentSnapshotPayload,
@@ -23,12 +24,12 @@ import { AgentStatusEnum } from "./mcp-shared.js";
 
 export const WorkspaceDiscoveryItemSchema = z.object({
   workspaceId: z.string(),
-  projectId: z.string(),
-  project: z.string(),
+  projectId: z.string().nullable(),
+  project: z.string().nullable(),
   name: z.string(),
   branch: z.string().optional(),
   cwd: z.string(),
-  isolation: z.enum(["local", "worktree"]),
+  isolation: z.enum(["local", "worktree", "managed"]),
   updatedAt: z.string(),
   background: z.literal(true).optional(),
   hasMetadata: z.literal(true).optional(),
@@ -36,12 +37,12 @@ export const WorkspaceDiscoveryItemSchema = z.object({
 
 export const WorkspaceInspectPayloadSchema = z.object({
   workspaceId: z.string(),
-  projectId: z.string(),
-  project: z.string(),
+  projectId: z.string().nullable(),
+  project: z.string().nullable(),
   name: z.string(),
   title: z.string().nullable(),
   cwd: z.string(),
-  isolation: z.enum(["local", "worktree"]),
+  isolation: z.enum(["local", "worktree", "managed"]),
   kind: z.enum(["directory", "local_checkout", "worktree"]),
   branch: z.string().nullable(),
   baseBranch: z.string().nullable(),
@@ -87,8 +88,8 @@ export function toWorkspaceMcpListItem(
     project: workspace.projectDisplayName,
     name: workspace.name,
     ...(branch ? { branch } : {}),
-    cwd: workspace.workspaceDirectory ?? workspace.projectRootPath,
-    isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local",
+    cwd: workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
+    isolation: resolveWorkspaceIsolation(workspace),
     updatedAt: workspace.updatedAt ?? workspace.activityAt ?? workspace.createdAt ?? "",
     ...(workspace.background ? { background: true as const } : {}),
     ...(hasMetadata ? { hasMetadata: true as const } : {}),
@@ -104,8 +105,8 @@ export function toWorkspaceMcpInspectPayload(
     project: workspace.projectDisplayName,
     name: workspace.name,
     title: workspace.title ?? null,
-    cwd: workspace.workspaceDirectory ?? workspace.projectRootPath,
-    isolation: workspace.workspaceKind === "worktree" ? "worktree" : "local",
+    cwd: workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
+    isolation: resolveWorkspaceIsolation(workspace),
     kind: workspace.workspaceKind === "checkout" ? "local_checkout" : workspace.workspaceKind,
     branch: workspace.gitRuntime?.currentBranch ?? workspace.branch ?? null,
     baseBranch: workspace.baseBranch ?? null,
@@ -200,7 +201,7 @@ export function selectCompatWorkspaceMcpList(
   hasMore: boolean;
 } {
   const targetPlatform = inferCompatTargetPlatform(
-    entries.map((workspace) => workspace.workspaceDirectory ?? workspace.projectRootPath),
+    entries.map((workspace) => workspace.workspaceDirectory ?? workspace.projectRootPath ?? ""),
     input.cwd,
   );
   const queryText = input.query?.trim() ?? "";
@@ -212,10 +213,11 @@ export function selectCompatWorkspaceMcpList(
   }> = [];
 
   for (const workspace of entries) {
+    const workspaceCwd = workspace.workspaceDirectory ?? workspace.projectRootPath ?? "";
     const evaluation = matchesWorkspaceFilterFields({
       id: workspace.id,
       projectId: workspace.projectId,
-      cwd: workspace.workspaceDirectory ?? workspace.projectRootPath,
+      cwd: workspaceCwd,
       background: workspace.background === true,
       cwdMatcher: (filterCwd, candidateCwd) =>
         matchesCompatDirectoryCwd(filterCwd, candidateCwd, targetPlatform),
@@ -223,9 +225,9 @@ export function selectCompatWorkspaceMcpList(
         workspace.name,
         workspace.title ?? "",
         workspace.gitRuntime?.currentBranch ?? workspace.branch ?? "",
-        workspace.projectDisplayName,
-        workspace.projectId,
-        workspace.workspaceDirectory ?? workspace.projectRootPath,
+        workspace.projectDisplayName ?? "",
+        workspace.projectId ?? "",
+        workspaceCwd,
         workspace.id,
         ...(workspace.labels ?? []),
         ...extractMetadataSearchFields(workspace.metadata),

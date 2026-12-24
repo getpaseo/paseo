@@ -422,44 +422,31 @@ JNIEXPORT jstring JNICALL Java_com_swmansion_enriched_markdown_utils_common_Code
   return env->NewStringUTF(display.c_str());
 }
 
-// Returns highlight tokens as (start, end, type) int triplets with UTF-16
-// offsets, or null when highlighting is unavailable. See
+// Returns highlight tokens as (start, end, role) int triplets with UTF-16
+// offsets, or null when the code cannot be highlighted. `code` is UTF-8. See
 // cpp/highlight/CodeBlockHighlighter.hpp for the seam contract.
 JNIEXPORT jintArray JNICALL Java_com_swmansion_enriched_markdown_utils_common_CodeBlockHighlighter_nativeHighlightCode(
-    JNIEnv *env, jobject /* this */, jstring code, jstring language) {
-  if (!code) {
+    JNIEnv *env, jobject /* this */, jbyteArray code, jstring language, jboolean sourceFile) {
+  if (!code || !language) {
     return nullptr;
   }
 
-  const char *codeStr = env->GetStringUTFChars(code, nullptr);
-  if (!codeStr) {
+  std::string source(static_cast<size_t>(env->GetArrayLength(code)), '\0');
+  env->GetByteArrayRegion(code, 0, static_cast<jsize>(source.size()), reinterpret_cast<jbyte *>(source.data()));
+
+  const char *languageStr = env->GetStringUTFChars(language, nullptr);
+  if (!languageStr) {
     return nullptr;
   }
-  const char *languageStr = language ? env->GetStringUTFChars(language, nullptr) : nullptr;
-
-  std::vector<HighlightToken> tokens;
-  try {
-    tokens = highlightCode(codeStr, languageStr ? languageStr : "");
-  } catch (const std::exception &e) {
-    LOGE("Exception during highlighting: %s", e.what());
-    tokens.clear();
-  } catch (...) {
-    LOGE("Unknown exception during highlighting");
-    tokens.clear();
-  }
-
-  env->ReleaseStringUTFChars(code, codeStr);
-  if (languageStr) {
-    env->ReleaseStringUTFChars(language, languageStr);
-  }
-
-  if (tokens.empty()) {
+  const auto tokens = highlightCode(source, languageStr, sourceFile ? kSourceFileLimits : kCodeBlockLimits);
+  env->ReleaseStringUTFChars(language, languageStr);
+  if (!tokens) {
     return nullptr;
   }
 
   std::vector<jint> flat;
-  flat.reserve(tokens.size() * 3);
-  for (const auto &token : tokens) {
+  flat.reserve(tokens->size() * 3);
+  for (const auto &token : *tokens) {
     flat.push_back(static_cast<jint>(token.start));
     flat.push_back(static_cast<jint>(token.end));
     flat.push_back(static_cast<jint>(token.type));
@@ -471,6 +458,19 @@ JNIEXPORT jintArray JNICALL Java_com_swmansion_enriched_markdown_utils_common_Co
   }
   env->SetIntArrayRegion(result, 0, static_cast<jsize>(flat.size()), flat.data());
   return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_swmansion_enriched_markdown_utils_common_CodeBlockHighlighter_nativeIsLanguageSupported(JNIEnv *env,
+                                                                                                jobject /* this */,
+                                                                                                jstring language) {
+  const char *languageStr = language ? env->GetStringUTFChars(language, nullptr) : nullptr;
+  if (!languageStr) {
+    return JNI_FALSE;
+  }
+  const bool supported = isLanguageSupported(languageStr);
+  env->ReleaseStringUTFChars(language, languageStr);
+  return supported ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"
