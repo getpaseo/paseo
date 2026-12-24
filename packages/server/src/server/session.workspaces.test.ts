@@ -12202,3 +12202,53 @@ test("fetch_agents_request supports query, workspaceId, cwd, and accurate totalC
     await session.cleanup();
   }
 });
+
+test("resume_agent_request keeps the stored Claude prompt snapshot receipt the wire left out", async () => {
+  const receipt = { sessionId: "claude-session", detached: true };
+  const stored: StoredAgentRecord = {
+    ...makeStoredAgent({
+      id: "agent-claude",
+      cwd: REPO_CWD,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    }),
+    provider: "claude",
+    config: { provider: "claude", cwd: REPO_CWD },
+    persistence: {
+      provider: "claude",
+      sessionId: "claude-session",
+      metadata: { cwd: REPO_CWD, claudePromptSnapshot: receipt },
+    },
+  };
+  const resumedHandles: AgentPersistenceHandle[] = [];
+  const session = createSessionForWorkspaceTests({
+    agentStorage: {
+      listByProviderSession: async (provider: string, sessionId: string) =>
+        provider === "claude" && sessionId === "claude-session" ? [stored] : [],
+    },
+    agentManager: {
+      resumeAgentFromPersistence: async (handle: AgentPersistenceHandle) => {
+        resumedHandles.push(handle);
+        throw new Error("stop after capturing the handle");
+      },
+    },
+  });
+
+  try {
+    // The client only has the wire projection, which never carries the receipt.
+    await session.handleMessage({
+      type: "resume_agent_request",
+      requestId: "resume-claude",
+      handle: { provider: "claude", sessionId: "claude-session", metadata: { cwd: REPO_CWD } },
+    });
+
+    expect(resumedHandles).toEqual([
+      {
+        provider: "claude",
+        sessionId: "claude-session",
+        metadata: { cwd: REPO_CWD, claudePromptSnapshot: receipt },
+      },
+    ]);
+  } finally {
+    await session.cleanup();
+  }
+});

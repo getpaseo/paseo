@@ -670,13 +670,13 @@ export async function expectUsageItemHeldItsPlace(
   expect(states).toEqual(["loading", settledOn]);
 }
 
-/** The Usage item is on screen as a busy placeholder named Usage, before any report arrives. */
+/** The Usage item is on screen as a busy skeleton placeholder named Usage, before any report arrives. */
 export async function expectUsageItemLoading(page: Page): Promise<void> {
   const item = usageItem(page);
   await expect(item).toBeVisible();
   await expect(item).toHaveAccessibleName("Usage");
   await expect(item).toHaveAttribute("aria-busy", "true");
-  await expect(item.getByText("Loading usage...", { exact: true })).toBeVisible();
+  await expect(item.getByTestId("sidebar-usage-skeleton")).toBeVisible();
 }
 
 /** With no pinned value to show, the Usage item is a plain Usage row. */

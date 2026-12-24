@@ -132,7 +132,8 @@ export const FOCUSED_PANE_PLACEMENT: WorkspaceTabPlacement = { mode: "focused" }
 export const AMBIENT_PLACEMENT: WorkspaceTabPlacement = { mode: "ambient" };
 
 export interface WorkspaceTabInsertionPosition {
-  afterTabId: string;
+  afterTabId?: string;
+  atIndex?: number;
 }
 
 interface OpenTabInLayoutInput {
@@ -869,10 +870,16 @@ function insertTabIntoPane(
       nextTabs = node.pane.tabs.map((tab, index) => (index === existingIndex ? input.tab : tab));
     } else {
       nextTabs = [...node.pane.tabs];
-      const afterIndex = nextTabs.findIndex(
-        (tab) => tab.tabId === input.insertionPosition?.afterTabId,
-      );
-      nextTabs.splice(afterIndex >= 0 ? afterIndex + 1 : nextTabs.length, 0, input.tab);
+      const afterIndex = input.insertionPosition?.afterTabId
+        ? nextTabs.findIndex((tab) => tab.tabId === input.insertionPosition?.afterTabId)
+        : -1;
+      let insertAt = nextTabs.length;
+      if (afterIndex >= 0) {
+        insertAt = afterIndex + 1;
+      } else if (input.insertionPosition?.atIndex !== undefined) {
+        insertAt = Math.max(0, Math.min(input.insertionPosition.atIndex, nextTabs.length));
+      }
+      nextTabs.splice(insertAt, 0, input.tab);
     }
     return {
       kind: "pane",

@@ -244,9 +244,11 @@ export class PiHistoryMapper {
       return [];
     }
     const imageEvents: AgentStreamEvent[] = [];
-    for (const image of images) {
+    for (const [imageIndex, image] of images.entries()) {
       const item = await renderProviderImageOutputAsAssistantMarkdown(image, {
         materialize: materializeProviderImage,
+        toolCallId: message.toolCallId,
+        imageIndex,
       });
       if (item) imageEvents.push({ type: "timeline", provider: this.provider, item });
     }

@@ -98,6 +98,7 @@ export const it: TranslationResources = {
       workspacePlaceholder: "Cerca ambienti di lavoro...",
       actionPlaceholder: "Cerca azioni...",
       searchingFiles: "Ricerca file...",
+      searchingArchived: "Ricerca nell’archivio…",
       clearSearch: "Cancella ricerca",
       noMatches: "Nessuna corrispondenza",
       actions: "Azioni",
@@ -106,13 +107,17 @@ export const it: TranslationResources = {
       workspaces: "Ambienti di lavoro",
       recentWorkspaces: "Ambienti di lavoro recenti",
       archivedWorkspaces: "Ambienti di lavoro archiviati",
-      archivedPlaceholder: "Cerca ambienti di lavoro archiviati...",
-      archivedCut: "Ultimi {{count}} ambienti mostrati. Digita per cercare in tutti.",
-      archivedMatchesCut:
-        "Ultimi {{count}} risultati mostrati. Digita ancora per restringere la ricerca.",
+      moreArchivedAgents: "Altri agenti archiviati",
+      moreArchivedWorkspaces: "Altri ambienti di lavoro archiviati",
+      recentlyArchived: "Archiviati di recente",
+      showAllArchived: "Mostra tutto l’archivio",
+      showAllArchivedAgents: "Mostra tutti gli agenti archiviati",
+      archivedPlaceholder: "Cerca nell’archivio...",
+      noArchivedWorkspaces: "Nessun ambiente di lavoro archiviato",
       tabs: {
         all: "Tutto",
         workspaces: "Ambienti di lavoro",
+        archived: "Archiviati",
         actions: "Azioni",
       },
       newAgent: "Nuovo agente",
@@ -345,7 +350,6 @@ export const it: TranslationResources = {
   },
   archivedAgents: {
     title: "Agenti archiviati",
-    placeholder: "Cerca agenti archiviati...",
     empty: "Nessun agente archiviato",
     showAll: "Mostra tutti",
     loading: "Caricamento...",
@@ -799,6 +803,7 @@ export const it: TranslationResources = {
         preparingTerminal: "Preparazione della scheda del terminale",
         preparingTerminalTooltip: "Preparazione del terminale...",
         newBrowser: "Nuovo browser",
+        reopenClosedTab: "Riapri scheda chiusa",
         maximizePane: "Ingrandisci pannello",
         restorePane: "Ripristina pannello",
         closePane: "Chiudi pannello",
@@ -831,6 +836,9 @@ export const it: TranslationResources = {
           "Agente ricaricato. La cronologia del provider non corrisponde a questa chat e non è stata sincronizzata",
         failedToReloadAgent: "Ricaricamento dell'agente non riuscito",
         failedToCloseAgent: "Chiusura dell'agente non riuscita",
+        agentArchived: "Agente archiviato",
+        agentsArchivedCount: "{{count}} agenti archiviati",
+        undoArchive: "Annulla",
       },
       confirmations: {
         close: "Chiudi",
@@ -1099,6 +1107,10 @@ export const it: TranslationResources = {
           deletedLines: "{{count}} righe eliminate",
           unpushedCommit: "{{count}} commit non inviato",
           unpushedCommits: "{{count}} commit non inviati",
+          runningAgent:
+            "Verrà fermato {{count}} agente in esecuzione (Annulla non può riprendere un turno fermato)",
+          runningAgents:
+            "Verranno fermati {{count}} agenti in esecuzione (Annulla non può riprendere un turno fermato)",
         },
       },
       diff: {
@@ -1480,7 +1492,19 @@ export const it: TranslationResources = {
       confirmations: {
         removeTitle: "Rimuovere il progetto?",
         removeMessage:
-          'Rimuovere "{{projectName}}" dalla barra laterale?\n\nI file sul disco non verranno modificati.',
+          'Rimuovere "{{projectName}}"?\n\nIl progetto verrà rimosso da Paseo. I file sul disco non verranno modificati.',
+        removeMessageWithWorkspaces:
+          'Rimuovere "{{projectName}}"?\n\nL’operazione archivierà {{workspaces}} e chiuderà i terminali. I file sul disco non verranno modificati.',
+        removeMessageWithAgents:
+          'Rimuovere "{{projectName}}"?\n\nL’operazione archivierà {{workspaces}} e {{agents}} e chiuderà i terminali. I file sul disco non verranno modificati.',
+        removeMessageWithRunningAgents:
+          'Rimuovere "{{projectName}}"?\n\nL’operazione fermerà {{runningAgents}}, archivierà {{workspaces}} e {{agents}} e chiuderà i terminali. I file sul disco non verranno modificati.',
+        workspaceCount_one: "{{count}} ambiente di lavoro",
+        workspaceCount_other: "{{count}} ambienti di lavoro",
+        agentCount_one: "{{count}} agente",
+        agentCount_other: "{{count}} agenti",
+        runningAgentCount_one: "{{count}} agente in esecuzione",
+        runningAgentCount_other: "{{count}} agenti in esecuzione",
         removeConfirm: "Rimuovi",
         cancel: "Annulla",
       },
@@ -3332,6 +3356,7 @@ export const it: TranslationResources = {
         archiveWorkspace: "Archivia ambiente di lavoro",
         newTab: "Nuova scheda",
         closeCurrentTab: "Chiudi scheda attuale",
+        reopenClosedTab: "Riapri scheda chiusa",
         jumpToWorkspace: "Vai all'ambiente di lavoro",
         switchRecentWorkspace: "Passa all'ambiente di lavoro recente",
         switchRecentWorkspaceReverse: "Passa all'ambiente di lavoro recente (ordine inverso)",
@@ -3354,6 +3379,7 @@ export const it: TranslationResources = {
         newTerminal: "Nuovo terminale",
         searchFiles: "Cerca file",
         toggleCommandCenter: "Mostra/nascondi centro comandi",
+        showArchived: "Mostra archivio",
         showKeyboardShortcuts: "Mostra scorciatoie da tastiera",
         toggleLeftSidebar: "Mostra/nascondi barra laterale sinistra",
         toggleRightSidebar: "Mostra/nascondi barra laterale Esplora",

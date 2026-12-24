@@ -11,7 +11,7 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import { useAppSettings } from "@/hooks/use-settings";
 import { dispatchComposerAgentMessage } from "@/composer/actions";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
-import { useSessionStore, selectAgentTurnPresentation } from "@/stores/session-store";
+import { useSessionStore, selectAgentOptimisticSteerContext } from "@/stores/session-store";
 import { FLOATING_ACTION_BUTTON_CLEARANCE } from "@/components/ui/floating-action-button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { controlHeightForLayout } from "@/components/ui/control-geometry";
@@ -81,13 +81,11 @@ export function useReviewFeedback(input: {
             attachments: [attachment],
             submission: createMessageSubmissionWriter(serverId),
             activeTurnBehavior,
-            activeTurnId:
-              activeTurnBehavior === "steer"
-                ? (selectAgentTurnPresentation(
-                    useSessionStore.getState().sessions[serverId],
-                    recipient.agentId,
-                  ).turnId ?? undefined)
-                : undefined,
+            ...selectAgentOptimisticSteerContext(
+              useSessionStore.getState().sessions[serverId],
+              recipient.agentId,
+              activeTurnBehavior,
+            ),
           });
           live.current.toast.show(
             createElement(FeedbackSentMessage, {

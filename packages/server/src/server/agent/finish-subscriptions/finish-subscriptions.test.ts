@@ -1584,6 +1584,10 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       const unawaited = await daemon.startWorker(silent.id, "Worker it does not await", false);
       await until(() => worker.session.turns.length === 1 && unawaited.session.turns.length === 1);
 
+      const finishes: string[] = [];
+      daemon.manager.setAgentAttentionCallback(({ agentId, reason }) => {
+        if (reason === "finished") finishes.push(agentId);
+      });
       notified.session.completeTurn("Delegated");
       silent.session.completeTurn("Delegated");
       await until(
@@ -1596,6 +1600,16 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       expect(daemon.stateBucket(notified.id)).toBe("waiting");
       expect(daemon.manager.getAgentWaitingOn(silent.id)).toBe(0);
       expect(daemon.stateBucket(silent.id)).not.toBe("waiting");
+      expect(finishes).toEqual([silent.id]);
+
+      worker.session.completeTurn("Result");
+      await until(() => daemon.delivery.hasPending(notified.id));
+      await daemon.tickTimers();
+      await until(() => daemon.notificationsReceived(notified.session) === 1);
+      await until(() => daemon.manager.getAgentWaitingOn(notified.id) === 0);
+      notified.session.completeTurn("Final answer");
+      await until(() => daemon.manager.getAgent(notified.id)?.lifecycle === "idle");
+      expect(finishes).toEqual([silent.id, notified.id]);
     } finally {
       await daemon.close();
     }

@@ -1,4 +1,5 @@
 export {
+  WORKSPACE_ARCHIVE_UNDO_WINDOW_MS,
   archiveWorkspaceWithUndo,
   archiveWorkspacesWithUndo,
   hasUndoableWorkspaceArchive,

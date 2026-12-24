@@ -22,6 +22,7 @@ import {
   archiveWorkspaceOptimistically,
   type WorkspaceArchiveTarget,
 } from "@/workspace/workspace-archive";
+import { getCurrentWorkspaceArchiveImpact } from "@/workspace/archive-impact";
 
 export interface BulkArchiveClient extends UndoableWorkspaceArchiveClient, CheckoutStatusClient {}
 
@@ -79,6 +80,61 @@ interface ResolvedWorkspaceTarget {
   client: BulkArchiveClient;
 }
 
+async function collectBulkArchiveRisks(input: {
+  resolved: readonly ResolvedWorkspaceTarget[];
+  toast: ToastApi;
+  readWorktreeRisk: BulkArchiveWorkspacesDeps["readWorktreeRisk"];
+}): Promise<{
+  riskyWorkspaces: WorktreeArchiveConfirmationInput[];
+  dirtyWorktrees: Set<SidebarWorkspaceEntry>;
+} | null> {
+  const dirtyWorktrees = new Set<SidebarWorkspaceEntry>();
+  const worktreeRiskByEntry = new Map<
+    SidebarWorkspaceEntry,
+    Pick<WorktreeArchiveConfirmationInput, "isDirty" | "aheadOfOrigin">
+  >();
+  const worktrees = input.resolved.filter((item) => item.entry.workspaceKind === "worktree");
+  if (worktrees.length > 0) {
+    try {
+      await Promise.all(
+        worktrees.map(async ({ entry, client }) => {
+          const risk = await input.readWorktreeRisk(client, entry.workspaceDirectory);
+          if (risk.isDirty) dirtyWorktrees.add(entry);
+          worktreeRiskByEntry.set(entry, risk);
+        }),
+      );
+    } catch (error) {
+      input.toast.error(
+        error instanceof Error ? error.message : i18n.t("sidebar.workspace.toasts.archiveFailed"),
+      );
+      return null;
+    }
+  }
+
+  const riskyWorkspaces: WorktreeArchiveConfirmationInput[] = [];
+  for (const { entry } of input.resolved) {
+    const worktreeRisk = worktreeRiskByEntry.get(entry);
+    const { runningAgentCount } = getCurrentWorkspaceArchiveImpact({
+      serverId: entry.serverId,
+      workspaceId: entry.workspaceId,
+    });
+    if (!worktreeRisk && runningAgentCount === 0) continue;
+    riskyWorkspaces.push({
+      workspaceName: entry.name,
+      ...(worktreeRisk
+        ? {
+            diffStat: entry.diffStat,
+            isDirty: worktreeRisk.isDirty,
+            aheadOfOrigin: worktreeRisk.aheadOfOrigin,
+          }
+        : {}),
+      ...(runningAgentCount > 0 ? { runningAgentCount } : {}),
+    });
+  }
+
+  return { riskyWorkspaces, dirtyWorktrees };
+}
+
 export async function archiveSelectedWorkspaces(input: {
   workspaces: readonly SidebarWorkspaceEntry[];
   toast: ToastApi;
@@ -99,31 +155,15 @@ export async function archiveSelectedWorkspaces(input: {
     resolved.push({ entry, client });
   }
 
-  const riskyWorkspaces: WorktreeArchiveConfirmationInput[] = [];
-  const dirtyWorktrees = new Set<SidebarWorkspaceEntry>();
-  const worktrees = resolved.filter((item) => item.entry.workspaceKind === "worktree");
-  if (worktrees.length > 0) {
-    try {
-      const risks = await Promise.all(
-        worktrees.map(async ({ entry, client }) => {
-          const risk = await deps.readWorktreeRisk(client, entry.workspaceDirectory);
-          if (risk.isDirty) dirtyWorktrees.add(entry);
-          return {
-            workspaceName: entry.name,
-            diffStat: entry.diffStat,
-            isDirty: risk.isDirty,
-            aheadOfOrigin: risk.aheadOfOrigin,
-          } satisfies WorktreeArchiveConfirmationInput;
-        }),
-      );
-      riskyWorkspaces.push(...risks);
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : i18n.t("sidebar.workspace.toasts.archiveFailed"),
-      );
-      return false;
-    }
+  const riskSummary = await collectBulkArchiveRisks({
+    resolved,
+    toast,
+    readWorktreeRisk: deps.readWorktreeRisk,
+  });
+  if (!riskSummary) {
+    return false;
   }
+  const { riskyWorkspaces, dirtyWorktrees } = riskSummary;
 
   if (riskyWorkspaces.length > 0) {
     const confirmed = await deps.confirmRiskyBulkArchive({

@@ -115,6 +115,7 @@ function createHarness(input: {
       notifyAgentState: () => {},
     }),
     agentStorage: createStub<SessionOptions["agentStorage"]>({
+      onRecordChange: () => () => {},
       listAll: async () => [],
       listActive: async () => [],
       listByWorkspaces: async () => [],

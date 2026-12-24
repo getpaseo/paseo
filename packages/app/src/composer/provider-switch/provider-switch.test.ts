@@ -396,6 +396,7 @@ describe("app provider switching integration", () => {
       ],
       isLatestTurnOpen: false,
       expandedHostIds: new Set(),
+      unfoldedHostIds: new Set(),
       getGroupedCalls: () => undefined,
       previousSummaryRowsByHostId: new Map(),
     });

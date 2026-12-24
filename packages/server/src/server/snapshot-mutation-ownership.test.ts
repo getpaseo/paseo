@@ -129,6 +129,7 @@ describe("snapshot mutation ownership boundary", () => {
           updateAgentMetadata,
         }),
         agentStorage: createStub<SessionOptions["agentStorage"]>({
+          onRecordChange: () => () => {},
           list: async () => [],
           get: async () => storedRecord,
           applySnapshot: directStorageWrite,

@@ -285,7 +285,12 @@ remains the time the response or announcement was generated. Refresh keeps settl
 until the next result, so unchanged discovery sends freshness without another model body.
 
 The app's snapshot cache owns compact expansion and stores one body per server/hash, with separate
-directory/hash/freshness records under the same byte budget. Missing bodies share a React Query
+directory/hash/freshness records under the same byte budget. A directory record is a pointer to a
+body. Every snapshot request names the hashes of the bodies the app holds (`knownHashes`), whichever
+directory they came from, and the daemon answers with the hash alone when the directory's current
+catalogue is one of them. Do not tell a client which providers vary by directory: two directories
+agree when their hashes agree, and a directory-scoped provider that returns the same list hashes the
+same. Missing bodies share a React Query
 request; directory queries cancel superseded pulls before accepting pushes. Default SDK clients
 keep expanded entries and full updates. Only callers that own materialization opt into wire snapshots.
 Keep the full encoding for older clients; compact-snapshot support alone does not imply reference support.

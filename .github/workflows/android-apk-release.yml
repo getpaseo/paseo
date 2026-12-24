@@ -28,7 +28,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           sparse-checkout: scripts
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+          ref: ${{ startsWith(env.SOURCE_TAG, 'refs/tags/') && env.SOURCE_TAG || format('refs/tags/{0}', env.SOURCE_TAG) }}
+
+      - name: Verify checkout is the release tag
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" ]]; then
+            echo "::error::Checkout does not match the release tag $SOURCE_TAG."
+            exit 1
+          fi
 
       - name: Resolve release tag
         shell: bash
@@ -75,7 +83,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
+          ref: ${{ startsWith(env.SOURCE_TAG, 'refs/tags/') && env.SOURCE_TAG || format('refs/tags/{0}', env.SOURCE_TAG) }}
 
       - name: Resolve release tag
         shell: bash

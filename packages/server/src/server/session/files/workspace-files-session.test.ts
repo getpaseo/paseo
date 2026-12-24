@@ -408,6 +408,115 @@ describe("WorkspaceFilesSession", () => {
     ]);
   });
 
+  test("returns notModified without binary frames when ifRevision matches current file revision", async () => {
+    const cwd = makeDir("workspace-files-if-revision-hit-");
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52,
+    ]);
+    writeFileSync(join(cwd, "shot.png"), pngBytes);
+    const { subsystem, emitted, binary } = makeSubsystem({ hasBinaryChannel: true });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-initial",
+      acceptBinary: true,
+    });
+
+    const beginFrame = decodeFileTransferFrame(binary[0]!);
+    if (!beginFrame || beginFrame.opcode !== FileTransferOpcode.FileBegin) {
+      throw new Error("Expected FileBegin frame");
+    }
+    const revision = beginFrame.metadata.revision;
+    expect(revision).toBeTruthy();
+
+    emitted.length = 0;
+    binary.length = 0;
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-cond-hit",
+      acceptBinary: true,
+      ifRevision: revision,
+    });
+
+    expect(binary).toEqual([]);
+    expect(emitted).toEqual([
+      {
+        type: "file_explorer_response",
+        payload: {
+          cwd,
+          path: "shot.png",
+          mode: "file",
+          directory: null,
+          file: null,
+          error: null,
+          requestId: "req-cond-hit",
+          notModified: true,
+          revision,
+          modifiedAt: beginFrame.metadata.modifiedAt,
+          size: pngBytes.byteLength,
+          mimeType: "image/png",
+          kind: "image",
+        },
+      },
+    ]);
+  });
+
+  test("streams full payload when ifRevision does not match and errors cleanly when missing", async () => {
+    const cwd = makeDir("workspace-files-if-revision-miss-");
+    writeFileSync(join(cwd, "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const { subsystem, emitted, binary } = makeSubsystem({ hasBinaryChannel: true });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-cond-miss",
+      acceptBinary: true,
+      ifRevision: "stale-revision",
+    });
+
+    expect(emitted).toEqual([]);
+    expect(binary.map((frame) => decodeFileTransferFrame(frame)?.opcode)).toEqual([
+      FileTransferOpcode.FileBegin,
+      FileTransferOpcode.FileChunk,
+      FileTransferOpcode.FileEnd,
+    ]);
+
+    emitted.length = 0;
+    binary.length = 0;
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "missing.png",
+      mode: "file",
+      requestId: "req-cond-missing",
+      acceptBinary: true,
+      ifRevision: "stale-revision",
+    });
+
+    expect(binary).toEqual([]);
+    expect(emitted).toEqual([
+      expect.objectContaining({
+        type: "file_explorer_response",
+        payload: expect.objectContaining({
+          requestId: "req-cond-missing",
+          file: null,
+          error: expect.stringContaining("ENOENT"),
+        }),
+      }),
+    ]);
+  });
+
   test("streams a real file larger than the socket limit as paced ordered chunks", async () => {
     const cwd = makeDir("workspace-files-large-binary-");
     const fileBytes = Buffer.alloc(8 * 1024 * 1024 + 123);

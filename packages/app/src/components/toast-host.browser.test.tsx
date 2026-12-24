@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TOAST_FADE_MS,
   ToastViewport,
+  useRegisterAppShellToastChrome,
   useToastHost,
   type ToastApi,
   type ToastState,
@@ -336,6 +337,52 @@ describe("ToastViewport", () => {
       expect(frame.top).toBeCloseTo(rectBefore.top, 0);
     }
     expect(document.querySelector('[data-testid="app-shell-toast"]')).toBeNull();
+  });
+
+  it("clears desktop workspace chrome top/left/right insets when registered and resets on unmount", async () => {
+    let api: ToastApi | null = null;
+    let setChromeActive: ((active: boolean) => void) | null = null;
+    function ChromeHost() {
+      const host = useToastHost();
+      const [active, setActive] = useState(false);
+      api = host.api;
+      setChromeActive = setActive;
+      useRegisterAppShellToastChrome(active, { topExtra: 38, left: 260, right: 0 });
+      return <ToastViewport toast={host.toast} onDismiss={host.dismiss} placement="app-shell" />;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root?.render(
+        <SafeAreaProvider>
+          <ChromeHost />
+        </SafeAreaProvider>,
+      ),
+    );
+    if (!api || !setChromeActive) throw new Error("Chrome host did not render");
+
+    act(() => {
+      api!.show("Agent archived", { durationMs: null, testID: "chrome-toast" });
+    });
+    const alert = document.querySelector<HTMLElement>('[data-testid="chrome-toast"]');
+    const slot = alert?.parentElement?.parentElement as HTMLElement | null;
+    if (!alert || !slot) throw new Error("Chrome toast is not mounted");
+    const defaultTop = alert.getBoundingClientRect().top;
+    const defaultLeft = Number.parseFloat(getComputedStyle(slot).left);
+
+    act(() => {
+      setChromeActive!(true);
+    });
+    const clearedRect = alert.getBoundingClientRect();
+    expect(clearedRect.top - defaultTop).toBe(42);
+    expect(Number.parseFloat(getComputedStyle(slot).left) - defaultLeft).toBe(260);
+
+    act(() => {
+      setChromeActive!(false);
+    });
+    expect(alert.getBoundingClientRect().top).toBe(defaultTop);
+    expect(Number.parseFloat(getComputedStyle(slot).left)).toBe(defaultLeft);
   });
 });
 

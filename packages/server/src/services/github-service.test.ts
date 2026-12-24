@@ -837,6 +837,36 @@ describe("ForgeService", () => {
     expect(computeGithubNextInterval(stableStatus, 4)).toBe(EXPECTED_GITHUB_ERROR_BACKOFF_CAP_MS);
   });
 
+  it("throws instead of classifying a pull request as same-repository when isCrossRepository is missing", async () => {
+    const withoutProvenance = JSON.parse(pullRequestCheckoutTargetJson());
+    delete withoutProvenance.data.repository.pullRequest.isCrossRepository;
+    const runner = createRunner([repoViewJson(), JSON.stringify(withoutProvenance)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when isCrossRepository is malformed on a pull request checkout target", async () => {
+    const malformed = JSON.parse(pullRequestCheckoutTargetJson());
+    malformed.data.repository.pullRequest.isCrossRepository = "yes";
+    const runner = createRunner([repoViewJson(), JSON.stringify(malformed)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
+  });
+
   it("loads pull request checkout target details through GraphQL", async () => {
     const runner = createRunner([repoViewJson(), pullRequestCheckoutTargetJson()]);
     const service = createGitHubService({

@@ -8,6 +8,7 @@ import Copy from "lucide-react-native/icons/copy";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
@@ -26,9 +27,11 @@ import {
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
 import { useArchivedAgentsMenu } from "@/archived-agents";
+import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useShortcutKeys } from "@/keyboard";
 import {
   getTerminalProfileIcon,
   resolveTerminalProfiles,
@@ -46,6 +49,7 @@ const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
+const ThemedRotateCcw = withUnistyles(RotateCcw);
 const ThemedSettings = withUnistyles(Settings);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -53,6 +57,7 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const MENU_NEW_BROWSER_ICON = <ThemedGlobe size={16} uniProps={mutedColorMapping} />;
 const MENU_IMPORT_ICON = <ThemedImport size={16} uniProps={mutedColorMapping} />;
 const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
+const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorMapping} />;
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
@@ -97,6 +102,8 @@ export interface WorkspaceHeaderWorkspaceActions {
 }
 
 interface WorkspaceHeaderWorkspaceActionItemsProps extends WorkspaceHeaderWorkspaceActions {
+  /** Compact sheet only: restores the most recently closed tab in the workspace. */
+  reopenClosedTabItem?: ReactElement | null;
   /** The row leading to the workspace's archived agents, when its host can list them. */
   archivedAgentsTrigger: ReactElement | null;
 }
@@ -110,6 +117,7 @@ function WorkspaceHeaderWorkspaceActionItems({
   onCopyWorkspacePath,
   onCopyBranchName,
   onOpenSetupTab,
+  reopenClosedTabItem,
   archivedAgentsTrigger,
 }: WorkspaceHeaderWorkspaceActionItemsProps) {
   const { t } = useTranslation();
@@ -140,6 +148,7 @@ function WorkspaceHeaderWorkspaceActionItems({
       >
         {t("workspace.header.actions.importSession")}
       </DropdownMenuItem>
+      {reopenClosedTabItem}
       {archivedAgentsTrigger}
       {showWorkspaceSetup ? (
         <>
@@ -253,6 +262,8 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
   createTerminalDisabled: boolean;
+  canReopenClosedTab: boolean;
+  onReopenClosedTab: () => void;
   onCreateTerminalWithProfile: (profile: TerminalProfile, paneId?: string) => void;
   onCreateBrowser: (input?: { paneId?: string }) => void;
 }
@@ -271,6 +282,8 @@ export function WorkspaceHeaderMenuMobile({
   scripts,
   showCreateBrowserTab,
   createTerminalDisabled,
+  canReopenClosedTab,
+  onReopenClosedTab,
   onCreateTerminalWithProfile,
   onCreateBrowser,
   pane,
@@ -310,9 +323,28 @@ export function WorkspaceHeaderMenuMobile({
       [normalizedServerId, normalizedWorkspaceId],
     ),
   );
+  const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
+  const reopenShortcut = useMemo(
+    () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
+    [reopenShortcutKeys],
+  );
   const pages = useMemo(
     () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages],
     [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages],
+  );
+  const reopenClosedTabItem = useMemo(
+    () => (
+      <DropdownMenuItem
+        testID="workspace-header-reopen-closed-tab"
+        leading={MENU_REOPEN_CLOSED_ICON}
+        trailing={reopenShortcut}
+        disabled={!canReopenClosedTab}
+        onSelect={onReopenClosedTab}
+      >
+        {t("workspace.tabs.actions.reopenClosedTab")}
+      </DropdownMenuItem>
+    ),
+    [canReopenClosedTab, onReopenClosedTab, reopenShortcut, t],
   );
 
   return (
@@ -379,6 +411,7 @@ export function WorkspaceHeaderMenuMobile({
         ) : null}
         <WorkspaceHeaderWorkspaceActionItems
           {...workspaceActions}
+          reopenClosedTabItem={reopenClosedTabItem}
           archivedAgentsTrigger={archivedAgents.trigger}
         />
         <DropdownMenuSeparator />

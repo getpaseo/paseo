@@ -624,7 +624,7 @@
       "allFilledNote": "发邮件给我，名额空出时通知你",
       "perks": {
         "homepage": "在 paseo.sh 首页展示 Logo 和简介",
-        "docs": "在每个文档页面的侧边栏展示 Logo",
+        "docs": "在每个文档页面底部展示 Logo 和简介",
         "readme": "在 GitHub README 中展示 Logo 和简介",
         "listing": "在本页面列出"
       },

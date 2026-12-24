@@ -624,7 +624,7 @@
       "allFilledNote": "Email me to hear when one opens",
       "perks": {
         "homepage": "Logo and tagline on the paseo.sh homepage",
-        "docs": "Logo in the sidebar of every docs page",
+        "docs": "Logo and tagline in the footer of every docs page",
         "readme": "Logo and tagline in the GitHub README",
         "listing": "Listing on this page"
       },

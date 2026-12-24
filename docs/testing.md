@@ -161,18 +161,26 @@ Its last step is the per-tab browser profile journey. It creates colored profile
 
 Vitest picks up tests by suffix. The suffix tells the runner which category it belongs to.
 
-| Suffix                | What it is                                                                                                    | Where it runs                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `*.test.ts(x)`        | Unit test — pure, fast, no daemon                                                                             | `npm run test:unit`                                                                  |
-| `*.posix.test.ts`     | Unit test that needs POSIX-only behavior                                                                      | unit, skipped on Windows                                                             |
-| `*.browser.test.ts`   | App test that needs a real browser (DOM)                                                                      | `npm run test:browser` (Vitest browser mode, Playwright provider, headless Chromium) |
-| `*.e2e.test.ts`       | End-to-end against a real daemon                                                                              | `npm run test:e2e`                                                                   |
-| `*.real.e2e.test.ts`  | E2E that hits a real provider (Claude/Codex/Copilot/OpenCode/Pi) — needs creds in `packages/server/.env.test` | `npm run test:integration:real` / `test:e2e:real`                                    |
-| `*.local.e2e.test.ts` | E2E that needs a local-only resource                                                                          | `npm run test:integration:local` / `test:e2e:local`                                  |
+| Suffix                | What it is                                                                                                | Where it runs                                                                        |
+| --------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `*.test.ts(x)`        | Unit test — pure, fast, no daemon                                                                         | `npm run test:unit`                                                                  |
+| `*.posix.test.ts`     | Unit test that needs POSIX-only behavior                                                                  | unit, skipped on Windows                                                             |
+| `*.browser.test.ts`   | App test that needs a real browser (DOM)                                                                  | `npm run test:browser` (Vitest browser mode, Playwright provider, headless Chromium) |
+| `*.e2e.test.ts`       | End-to-end against a real daemon                                                                          | `npm run test:e2e`                                                                   |
+| `*.real.e2e.test.ts`  | E2E that hits a real provider (Claude/Codex/Copilot/OpenCode/Pi) — needs `OPENROUTER_API_KEY` (see below) | `npm run test:integration:real` / `test:e2e:real`                                    |
+| `*.local.e2e.test.ts` | E2E that needs a local-only resource                                                                      | `npm run test:integration:local` / `test:e2e:local`                                  |
 
 Browser Playwright specs live in `packages/app/e2e/browser/`. Desktop Playwright and real-Electron E2E live in `packages/desktop/e2e/`. Harness code shared by both suites lives in `packages/app/e2e/support/`; neither suite may place specs there. App Playwright specs that hit real providers use `*.real.spec.ts` and run through `npm run test:e2e:real --workspace=@getpaseo/app`; the default browser project ignores that suffix so CI does not need provider credentials.
 
 Live provider smoke tests belong in `*.real.e2e.test.ts`, not `*.test.ts`, even when guarded by environment variables. Default unit suites must use deterministic provider adapters/fakes so missing credits, auth outages, and upstream model drift do not block normal CI.
+
+Real-provider tests get their inference from OpenRouter, except Pi and OMP on a machine with a local Codex login (below). `daemon-e2e/real-provider-test-config.ts` owns the wiring: Claude Code uses OpenRouter's Anthropic-compatible endpoint (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`), Codex uses OpenRouter's OpenAI-compatible endpoint, and OpenCode, Pi, and OMP use their native OpenRouter providers. Claude, Codex, and OpenCode tests are enabled by `OPENROUTER_API_KEY` alone; `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, and `OPENAI_API_KEY` from the shell are cleared or ignored. CI passes only `OPENROUTER_API_KEY`, a credit-limited inference-only key, and `scripts/ci-workflow.test.mjs` fails if `ci.yml` references any other provider secret. CI does not run `*.real.*` tests today.
+
+Two groups cannot use OpenRouter and stay local-only:
+
+- Voice speech tests in `daemon-client.e2e.test.ts` run on local speech models or a developer's own `OPENAI_API_KEY`. OpenRouter's speech-to-text endpoint takes a JSON body with base64 audio, not the multipart upload the OpenAI SDK sends, so Paseo's OpenAI STT client cannot point at it unchanged.
+- Pi and OMP tests need only their CLI binary. When `~/.codex/auth.json` has tokens they run on that Codex login instead of OpenRouter, and the OpenRouter key is read from the Pi auth store before `OPENROUTER_API_KEY`.
+- Real tests that do not import `real-provider-test-config.ts` (for example Copilot, Muse, and some Claude/Codex history tests) use the CLI login on the developer's machine.
 
 Codex MultiAgentV2 real tests use local Codex authentication rather than the OpenRouter-compatible test provider. OpenRouter does not accept Codex collaboration-history items on the parent follow-up request, so it cannot verify a complete native sub-agent turn.
 

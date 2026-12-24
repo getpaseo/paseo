@@ -1,5 +1,6 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { hideDeveloperToasts } from "./developer-ui.mjs";
+import { startMetroServer } from "./global-setup";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
 import { startE2EWorker } from "./helpers/e2e-worker";
 import { getE2EDaemonPort } from "./helpers/daemon-port";
@@ -109,6 +110,8 @@ const daemonTest = metroTest.extend<
 const test = daemonTest.extend<{
   /** Specs start past first-run setup; onboarding specs opt out to see a fresh install. */
   e2eOnboardingCompleted: boolean;
+  /** Seed the worker daemon and default app storage; fresh-install specs can opt out without changing worker fixtures. */
+  e2eSeedDefaultHost: boolean;
   paseoE2ESetup: void;
   outdatedDaemon: OutdatedDaemon;
   desktopManagedOutdatedDaemon: OutdatedDaemon;
@@ -117,8 +120,9 @@ const test = daemonTest.extend<{
   withWorkspace: WithWorkspace;
 }>({
   e2eOnboardingCompleted: [true, { option: true }],
+  e2eSeedDefaultHost: [true, { option: true }],
   paseoE2ESetup: [
-    async ({ page, e2eOnboardingCompleted }, provide, testInfo) => {
+    async ({ page, e2eOnboardingCompleted, e2eSeedDefaultHost }, provide, testInfo) => {
       const daemonPort = getE2EDaemonPort();
       const metroPort = process.env.E2E_METRO_PORT;
       if (!metroPort) {
@@ -146,64 +150,68 @@ const test = daemonTest.extend<{
         entries.push(`[pageerror] ${error.message}`);
       });
 
-      const nowIso = new Date().toISOString();
-      const seedNonce = Math.random().toString(36).slice(2);
-      const serverId = process.env.E2E_SERVER_ID;
-      if (!serverId) {
-        throw new Error("E2E_SERVER_ID is not set - expected from the Playwright worker fixture.");
-      }
-      const testDaemon = buildSeededHost({
-        serverId,
-        endpoint: `127.0.0.1:${daemonPort}`,
-        nowIso,
-      });
-      const createAgentPreferences = buildCreateAgentPreferences();
+      if (e2eSeedDefaultHost) {
+        const nowIso = new Date().toISOString();
+        const seedNonce = Math.random().toString(36).slice(2);
+        const serverId = process.env.E2E_SERVER_ID;
+        if (!serverId) {
+          throw new Error(
+            "E2E_SERVER_ID is not set - expected from the Playwright worker fixture.",
+          );
+        }
+        const testDaemon = buildSeededHost({
+          serverId,
+          endpoint: `127.0.0.1:${daemonPort}`,
+          nowIso,
+        });
+        const createAgentPreferences = buildCreateAgentPreferences();
 
-      await page.addInitScript(
-        ({ daemon, preferences, seedNonce: nonce, extraHostsKey, onboardingCompleted }) => {
-          // `addInitScript` runs on every navigation (including reloads). Some tests intentionally
-          // override storage and reload; they can opt out of seeding for the *next* navigation by
-          // setting this flag before the reload.
-          const disableOnceKey = "@paseo:e2e-disable-default-seed-once";
-          const disableValue = localStorage.getItem(disableOnceKey);
-          if (disableValue) {
-            localStorage.removeItem(disableOnceKey);
-            if (disableValue === nonce) {
-              return;
+        await page.addInitScript(
+          ({ daemon, preferences, seedNonce: nonce, extraHostsKey, onboardingCompleted }) => {
+            // `addInitScript` runs on every navigation (including reloads). Some tests intentionally
+            // override storage and reload; they can opt out of seeding for the *next* navigation by
+            // setting this flag before the reload.
+            const disableOnceKey = "@paseo:e2e-disable-default-seed-once";
+            const disableValue = localStorage.getItem(disableOnceKey);
+            if (disableValue) {
+              localStorage.removeItem(disableOnceKey);
+              if (disableValue === nonce) {
+                return;
+              }
             }
-          }
 
-          localStorage.setItem("@paseo:e2e", "1");
-          localStorage.setItem("@paseo:e2e-seed-nonce", nonce);
+            localStorage.setItem("@paseo:e2e", "1");
+            localStorage.setItem("@paseo:e2e-seed-nonce", nonce);
 
-          const rawExtraHosts = localStorage.getItem(extraHostsKey);
-          const extraHosts = rawExtraHosts ? JSON.parse(rawExtraHosts) : [];
+            const rawExtraHosts = localStorage.getItem(extraHostsKey);
+            const extraHosts = rawExtraHosts ? JSON.parse(rawExtraHosts) : [];
 
-          // Hard-reset anything that could point to a developer's real daemon.
-          localStorage.setItem("@paseo:daemon-registry", JSON.stringify([daemon, ...extraHosts]));
-          localStorage.removeItem("@paseo:settings");
-          localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
-          // New installs collapse finished turns; specs assert on the rows inside them, so they
-          // start from the full chat unless they seed their own settings.
-          if (!localStorage.getItem("@paseo:app-settings")) {
-            localStorage.setItem("@paseo:app-settings", JSON.stringify({ chatDisplay: "full" }));
-          }
-          // The shared daemon often has no projects, which would open first-run setup over the app.
-          if (onboardingCompleted && !localStorage.getItem("@paseo:onboarding")) {
-            localStorage.setItem(
-              "@paseo:onboarding",
-              JSON.stringify({ completedAt: new Date(0).toISOString() }),
-            );
-          }
-        },
-        {
-          daemon: testDaemon,
-          preferences: createAgentPreferences,
-          seedNonce,
-          extraHostsKey: EXTRA_HOSTS_KEY,
-          onboardingCompleted: e2eOnboardingCompleted,
-        },
-      );
+            // Hard-reset anything that could point to a developer's real daemon.
+            localStorage.setItem("@paseo:daemon-registry", JSON.stringify([daemon, ...extraHosts]));
+            localStorage.removeItem("@paseo:settings");
+            localStorage.setItem("@paseo:create-agent-preferences", JSON.stringify(preferences));
+            // New installs collapse finished turns; specs assert on the rows inside them, so they
+            // start from the full chat unless they seed their own settings.
+            if (!localStorage.getItem("@paseo:app-settings")) {
+              localStorage.setItem("@paseo:app-settings", JSON.stringify({ chatDisplay: "full" }));
+            }
+            // The shared daemon often has no projects, which would open first-run setup over the app.
+            if (onboardingCompleted && !localStorage.getItem("@paseo:onboarding")) {
+              localStorage.setItem(
+                "@paseo:onboarding",
+                JSON.stringify({ completedAt: new Date(0).toISOString() }),
+              );
+            }
+          },
+          {
+            daemon: testDaemon,
+            preferences: createAgentPreferences,
+            seedNonce,
+            extraHostsKey: EXTRA_HOSTS_KEY,
+            onboardingCompleted: e2eOnboardingCompleted,
+          },
+        );
+      }
 
       await provide();
 
@@ -265,4 +273,71 @@ const test = daemonTest.extend<{
   },
 });
 
-export { daemonTest, test, metroTest, expect, type Page };
+export interface DevMetroLease {
+  port: string;
+  origin: string;
+  release(): Promise<void>;
+}
+
+/**
+ * Returns a Metro dev-server port for specs that require a live Metro development bundle
+ * (such as module evaluation recording or ad-hoc fixture entrypoints). Reuses the harness
+ * Metro server when active, or starts an isolated Metro server on demand when the harness
+ * serves a pre-built static web export.
+ */
+async function acquireDevMetroPort(options?: {
+  warm?: boolean;
+  includeLazyChunks?: boolean;
+}): Promise<DevMetroLease> {
+  if (!process.env.E2E_WEB_DIST_DIR?.trim()) {
+    const port = process.env.E2E_METRO_PORT;
+    if (!port) {
+      throw new Error("E2E_METRO_PORT not set - globalSetup must run first");
+    }
+    return {
+      port,
+      origin: `http://localhost:${port}`,
+      release: async () => undefined,
+    };
+  }
+  const metro = await startMetroServer(options);
+  const port = String(metro.port);
+  return {
+    port,
+    origin: `http://localhost:${port}`,
+    release: () => metro.close(),
+  };
+}
+
+async function provideDevMetroOrigin(provide: (origin: string) => Promise<void>): Promise<void> {
+  const lease = await acquireDevMetroPort({ warm: true, includeLazyChunks: false });
+  try {
+    await provide(lease.origin);
+  } finally {
+    await lease.release();
+  }
+}
+
+const DEV_METRO_FIXTURE_TIMEOUT_MS = 180_000;
+
+const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
+  devMetroOrigin: [
+    async ({}, provide) => {
+      await provideDevMetroOrigin(provide);
+    },
+    { scope: "worker", timeout: DEV_METRO_FIXTURE_TIMEOUT_MS },
+  ],
+  e2eDaemonEnvironment: [
+    async ({ devMetroOrigin }, provide) => {
+      await provide(
+        process.env.E2E_WEB_DIST_DIR?.trim() ? { PASEO_CORS_ORIGINS: devMetroOrigin } : {},
+      );
+    },
+    { scope: "worker" },
+  ],
+  baseURL: async ({ devMetroOrigin }, provide) => {
+    await provide(devMetroOrigin);
+  },
+});
+
+export { acquireDevMetroPort, daemonTest, devBundleTest, test, metroTest, expect, type Page };

@@ -11,6 +11,7 @@ import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
@@ -182,6 +183,14 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const navigation = usePluginHostNavigation(serverId);
   const openScreen = usePluginOpenScreen(plugin);
+  const targetIdentity = target.context === "agent" ? target.agentId : workspaceId;
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-panel:${serverId}:${target.pluginId}:${target.panelId}:${target.context}:${targetIdentity}`,
+      ephemeral: true,
+    }),
+    [serverId, target.context, target.panelId, target.pluginId, targetIdentity],
+  );
 
   if (!plugin || !contribution || !workspaceExists) {
     return <PluginPanelUnavailable />;
@@ -198,19 +207,21 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
       >
         <PluginInstallationProvider plugin={plugin}>
-          <PluginSurfaceScope active={isInteractive}>
-            <ValidatedPluginPanel
-              contribution={contribution}
-              target={target}
-              theme={theme}
-              host={host}
-              layout={layout}
-              navigation={navigation}
-              openScreen={openScreen}
-              workspaceId={workspaceId}
-              revision={panelRevision ?? 0}
-            />
-          </PluginSurfaceScope>
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <PluginSurfaceScope active={isInteractive}>
+              <ValidatedPluginPanel
+                contribution={contribution}
+                target={target}
+                theme={theme}
+                host={host}
+                layout={layout}
+                navigation={navigation}
+                openScreen={openScreen}
+                workspaceId={workspaceId}
+                revision={panelRevision ?? 0}
+              />
+            </PluginSurfaceScope>
+          </MarkdownOccurrenceContext.Provider>
         </PluginInstallationProvider>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>

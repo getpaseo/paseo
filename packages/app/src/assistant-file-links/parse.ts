@@ -581,7 +581,7 @@ const OPAQUE_EXTERNAL_URI_SCHEMES = new Set([
   "urn:",
 ]);
 
-function isExternalHref(value: string): boolean {
+export function isExternalHref(value: string): boolean {
   if (value.includes("://")) {
     return !value.toLowerCase().startsWith(`${FILE_PROTOCOL}//`);
   }

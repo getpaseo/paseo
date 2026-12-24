@@ -1,16 +1,17 @@
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useToast } from "@/contexts/toast-context";
 import {
   confirmRiskyWorktreeArchive,
-  DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
+  createWorktreeArchiveWarningLabels,
   readWorktreeArchiveRisk,
   type WorktreeArchiveWarningLabels,
 } from "@/git/worktree-archive-warning";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { getCurrentWorkspaceArchiveImpact } from "@/workspace/archive-impact";
 import { archiveWorkspaceWithUndo, supportsWorkspaceArchiveUndo } from "@/workspace/archive-undo";
 import {
   archiveWorkspaceOptimistically,
@@ -59,12 +60,16 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     workspaceDirectory,
     name,
     diffStat,
-    warningLabels = DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
+    warningLabels: customWarningLabels,
     onArchiveStarted,
     onSetHiding,
   } = input;
   const { t } = useTranslation();
   const toast = useToast();
+  const warningLabels = useMemo(
+    () => customWarningLabels ?? createWorktreeArchiveWarningLabels(t),
+    [customWarningLabels, t],
+  );
   // The archive starts after the host answers and you confirm. By then you may have opened another
   // workspace, so the redirect reads the selection from the latest render.
   const onArchiveStartedRef = useRef(onArchiveStarted);
@@ -105,7 +110,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     [onSetHiding, serverId, t, toast, workspaceId],
   );
 
-  // Ask the host what the archive would lose. The sidebar may not have loaded Git status.
+  // Ask the host what the archive would lose (combined with any running agents).
   const confirmWorktreeArchive = useCallback(
     async (context: WorkspaceArchiveConfirmContext): Promise<{ force: boolean } | null> => {
       const client = getHostRuntimeStore().getClient(serverId);
@@ -124,14 +129,39 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
       if (!risk) {
         return null;
       }
+      const { runningAgentCount } = getCurrentWorkspaceArchiveImpact({ serverId, workspaceId });
       const confirmed = await confirmRiskyWorktreeArchive(
-        { workspaceName: name, diffStat, ...risk },
+        {
+          workspaceName: name,
+          diffStat,
+          ...risk,
+          ...(runningAgentCount > 0 ? { runningAgentCount } : {}),
+        },
         warningLabels,
         { onPromptOpen: context.onAwaitingConfirmation },
       );
       return confirmed ? { force: risk.isDirty === true } : null;
     },
-    [diffStat, name, serverId, t, toast, warningLabels, workspaceDirectory],
+    [diffStat, name, serverId, t, toast, warningLabels, workspaceDirectory, workspaceId],
+  );
+
+  const confirmRunningAgentsArchive = useCallback(
+    async (context: WorkspaceArchiveConfirmContext): Promise<{ force: boolean } | null> => {
+      const { runningAgentCount } = getCurrentWorkspaceArchiveImpact({ serverId, workspaceId });
+      if (runningAgentCount === 0) {
+        return { force: false };
+      }
+      const confirmed = await confirmRiskyWorktreeArchive(
+        {
+          workspaceName: name,
+          runningAgentCount,
+        },
+        warningLabels,
+        { onPromptOpen: context.onAwaitingConfirmation },
+      );
+      return confirmed ? { force: false } : null;
+    },
+    [name, serverId, warningLabels, workspaceId],
   );
 
   const readIsConfirming = useCallback(
@@ -154,12 +184,27 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
   );
 
   const archive = useCallback(() => {
+    let confirm:
+      | ((context: WorkspaceArchiveConfirmContext) => Promise<{ force: boolean } | null>)
+      | undefined;
+    if (workspaceKind === "worktree") {
+      confirm = confirmWorktreeArchive;
+    } else if (getCurrentWorkspaceArchiveImpact({ serverId, workspaceId }).runningAgentCount > 0) {
+      confirm = confirmRunningAgentsArchive;
+    }
     void runWorkspaceArchiveAttempt({
       workspace: { serverId, workspaceId },
-      confirm: workspaceKind === "worktree" ? confirmWorktreeArchive : undefined,
+      confirm,
       archive: archiveWorkspaceRecord,
     });
-  }, [archiveWorkspaceRecord, confirmWorktreeArchive, serverId, workspaceId, workspaceKind]);
+  }, [
+    archiveWorkspaceRecord,
+    confirmRunningAgentsArchive,
+    confirmWorktreeArchive,
+    serverId,
+    workspaceId,
+    workspaceKind,
+  ]);
 
   return {
     archive,

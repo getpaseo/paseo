@@ -219,6 +219,7 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
+  supportsActiveTurnSteering: z.boolean().optional(),
 });
 
 const StoredProjectCheckoutSchema = z.union([
@@ -778,6 +779,9 @@ function serializeAgentCapabilities(
       : {}),
     ...(capabilities.supportsRewindBoth !== undefined
       ? { supportsRewindBoth: capabilities.supportsRewindBoth }
+      : {}),
+    ...(capabilities.supportsActiveTurnSteering !== undefined
+      ? { supportsActiveTurnSteering: capabilities.supportsActiveTurnSteering }
       : {}),
   };
 }

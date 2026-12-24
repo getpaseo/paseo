@@ -2683,6 +2683,8 @@ describe("PluginAgentClientRegistry", () => {
     const client = registry.clients()[harness.registration.id]!;
     const session = await client.createSession({ provider: harness.registration.id, cwd: "/tmp" });
     try {
+      expect(client.capabilities.supportsActiveTurnSteering).toBe(true);
+      expect(session.capabilities.supportsActiveTurnSteering).toBe(true);
       await expect(
         session.steerActiveTurn!("follow up", {
           expectedTurnId: "turn-1",
@@ -2722,6 +2724,7 @@ describe("PluginAgentClientRegistry", () => {
     });
     try {
       expect(session.steerActiveTurn).toBeUndefined();
+      expect(session.capabilities.supportsActiveTurnSteering).toBe(false);
     } finally {
       await session.close();
       registry.replace([]);

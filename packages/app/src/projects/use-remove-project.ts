@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { useToast } from "@/contexts/toast-context";
 import {
   getCurrentProjectRemoveReadiness,
@@ -8,8 +9,56 @@ import {
 } from "@/projects/project-remove";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import {
+  getCurrentProjectRemoveImpact,
+  type ProjectRemoveImpact,
+} from "@/workspace/archive-impact";
 
 export type RemoveProjectOutcome = "removed" | "canceled" | "failed" | "busy";
+
+export function formatProjectRemoveConfirmationMessage(
+  t: TFunction,
+  input: { projectName: string; impact: ProjectRemoveImpact },
+): string {
+  const { projectName, impact } = input;
+  if (impact.workspaceCount === 0 && impact.activeAgentCount === 0) {
+    return t("sidebar.project.confirmations.removeMessage", { projectName });
+  }
+
+  const workspaces = t("sidebar.project.confirmations.workspaceCount", {
+    count: impact.workspaceCount,
+  });
+
+  if (impact.activeAgentCount === 0) {
+    return t("sidebar.project.confirmations.removeMessageWithWorkspaces", {
+      projectName,
+      workspaces,
+    });
+  }
+
+  const agents = t("sidebar.project.confirmations.agentCount", {
+    count: impact.activeAgentCount,
+  });
+
+  if (impact.runningAgentCount === 0) {
+    return t("sidebar.project.confirmations.removeMessageWithAgents", {
+      projectName,
+      workspaces,
+      agents,
+    });
+  }
+
+  const runningAgents = t("sidebar.project.confirmations.runningAgentCount", {
+    count: impact.runningAgentCount,
+  });
+
+  return t("sidebar.project.confirmations.removeMessageWithRunningAgents", {
+    projectName,
+    workspaces,
+    runningAgents,
+    agents,
+  });
+}
 
 /**
  * Confirms and removes a project from its participating hosts, surfacing readiness or transport
@@ -48,9 +97,10 @@ export function useRemoveProject(input: {
     const startedKey = activeTargetKeyRef.current;
 
     return (async (): Promise<RemoveProjectOutcome> => {
+      const impact = getCurrentProjectRemoveImpact(hosts);
       const confirmed = await confirmDialog({
         title: t("sidebar.project.confirmations.removeTitle"),
-        message: t("sidebar.project.confirmations.removeMessage", { projectName: displayName }),
+        message: formatProjectRemoveConfirmationMessage(t, { projectName: displayName, impact }),
         confirmLabel: t("sidebar.project.confirmations.removeConfirm"),
         cancelLabel: t("sidebar.project.confirmations.cancel"),
         destructive: true,
