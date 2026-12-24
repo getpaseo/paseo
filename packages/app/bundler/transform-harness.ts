@@ -42,7 +42,10 @@ export async function transformRelayCrypto({
   );
   const noble = Array.from(modules)
     .filter(([file]) => file.includes("@noble"))
-    .map(([file, code]) => [file.split("@noble/")[1]!, requiresInsideFunctions(code)] as const);
+    .map(([file, code]) => {
+      const name = file.split(path.sep).join("/").split("@noble/")[1]!;
+      return [name, requiresInsideFunctions(code)] as const;
+    });
 
   return {
     nobleModules: noble.map(([file]) => file),
