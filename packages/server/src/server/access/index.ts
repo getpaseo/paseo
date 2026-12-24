@@ -26,6 +26,7 @@ import {
   OWNER_PERMISSIONS,
   PermissionCeilingError,
 } from "../authorization/index.js";
+import { sanitizeClientDisplayText } from "../connected-clients.js";
 import type { DaemonDatabase } from "../database/index.js";
 import { AccountAvatarStore } from "./internal/avatars.js";
 import {
@@ -110,11 +111,17 @@ export interface AccessHelloRejection {
   action?: HelloRejectedAction;
 }
 
+/** A device key and the host password version its challenge was issued under. */
+export interface AccessDeviceProof {
+  device: ProvenDeviceIdentity;
+  passwordVersion: number;
+}
+
 export type AccessHelloAnswer<Admission = AccessAdmission> =
   | { kind: "admitted"; admission: Admission }
   | AccessHelloRejection
-  /** The device has to prove its key first. Ask again with the same hello and `provenDevice`. */
-  | { kind: "challenge"; challenge: AccessChallenge; passwordVersion: number };
+  /** Once the device has signed `challenge`, ask again with the same hello and this `proof`. */
+  | { kind: "challenge"; challenge: AccessChallenge; proof: AccessDeviceProof };
 
 /** What a device brought, for `AccessService.resolveHello` to judge. */
 export interface AccessHelloEvidence<Admission = AccessAdmission> {
@@ -126,13 +133,17 @@ export interface AccessHelloEvidence<Admission = AccessAdmission> {
    * `header_bearer`, by a correct host password.
    */
   admittedOnOpen?: Admission | null;
-  /** Asks the installed sign-in plugins about this connection. */
-  askPlugin?: () => Promise<
+  /**
+   * Asks the installed sign-in plugins about this connection. With `requireMatch`, none of them
+   * recognizing it is a refusal.
+   */
+  askPlugin?: (options: {
+    requireMatch: boolean;
+  }) => Promise<
     { kind: "abstain" } | { kind: "admitted"; admission: Admission } | AccessHelloRejection
   >;
-  provenDevice?: ProvenDeviceIdentity;
-  /** From the challenge that `provenDevice` answered. */
-  passwordVersion?: number;
+  /** From the challenge, once the device has signed it. */
+  proof?: AccessDeviceProof;
   beforeInvitationRedeem?: (invitation: {
     targetKind: AccessInvitationTargetKind;
     targetAccountId: string | null;
@@ -603,7 +614,8 @@ export class AccessService {
   resolveHello<Admission extends { authMethod?: string } = AccessAdmission>(
     evidence: AccessHelloEvidence<Admission>,
   ): MaybePromise<AccessHelloAnswer<Admission | AccessAdmission>> {
-    const { hello, admittedOnOpen, provenDevice } = evidence;
+    const { hello, admittedOnOpen, proof } = evidence;
+    const provenDevice = proof?.device;
 
     if (admittedOnOpen && !signsInAgainWithHello(admittedOnOpen, hello)) {
       // Answered without a promise: such a client may send requests right behind its hello.
@@ -611,11 +623,13 @@ export class AccessService {
     }
 
     return (async () => {
-      const passwordVersion = evidence.passwordVersion ?? this.getPasswordVersion();
+      const passwordVersion = proof?.passwordVersion ?? this.getPasswordVersion();
 
       if (!provenDevice) {
         if (evidence.askPlugin && isForPlugin(hello)) {
-          const answer = await evidence.askPlugin();
+          const answer = await evidence.askPlugin({
+            requireMatch: hello.auth?.kind === "plugin",
+          });
           if (answer.kind !== "abstain") return answer;
         }
         if (hello.device) return this.challengeDevice(hello, hello.device, passwordVersion);
@@ -713,7 +727,19 @@ export class AccessService {
         message: "Invalid device public key",
       };
     }
-    return { kind: "challenge", challenge: this.createChallenge(), passwordVersion };
+    return {
+      kind: "challenge",
+      challenge: this.createChallenge(),
+      proof: {
+        device: {
+          alg: "ed25519",
+          publicKeyB64: device.publicKeyB64,
+          label: sanitizeClientDisplayText(device.label, 128) ?? hello.clientType,
+          clientType: hello.clientType,
+        },
+        passwordVersion,
+      },
+    };
   }
 
   private async refuseWrongPassword(
@@ -745,9 +771,10 @@ export class AccessService {
   }
 
   private async redeemInvite(
-    { hello, provenDevice, beforeInvitationRedeem }: AccessHelloEvidence<unknown>,
+    { hello, proof, beforeInvitationRedeem }: AccessHelloEvidence<unknown>,
     token: string,
   ): Promise<AccessHelloResolution> {
+    const provenDevice = proof?.device;
     if (!provenDevice) {
       return {
         kind: "rejected",

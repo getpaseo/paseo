@@ -29,7 +29,6 @@ import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
   buildConnectedClientsSnapshot,
   createConnectedClientsNotifier,
-  sanitizeClientDisplayText,
   type ConnectedClientIdentity,
   type ConnectedClientRecord,
 } from "./connected-clients.js";
@@ -227,6 +226,7 @@ import {
   type AccessCallerContext,
   type AccessCallerIdentity,
   type AccessChallenge,
+  type AccessDeviceProof,
   type AccessHelloAnswer,
   type AccessService,
   type AccessSessionEvictTarget,
@@ -318,8 +318,7 @@ export interface SessionAdmission {
 interface PendingChallengeState {
   hello: WSHelloMessage;
   challenge: AccessChallenge;
-  device: ProvenDeviceIdentity;
-  passwordVersion: number;
+  proof: AccessDeviceProof;
 }
 
 type HelloAnswer = AccessHelloAnswer<SessionAdmission>;
@@ -3103,7 +3102,7 @@ export class VoiceAssistantWebSocketServer {
   private answerHello(
     message: WSHelloMessage,
     pending: PendingConnection,
-    proven?: PendingChallengeState,
+    proof?: AccessDeviceProof,
   ): HelloAnswer | Promise<HelloAnswer> {
     const accessService = this.accessService;
     if (!accessService) {
@@ -3118,16 +3117,15 @@ export class VoiceAssistantWebSocketServer {
       admittedOnOpen: pending.admission,
       askPlugin:
         plugins?.authenticateAccess &&
-        (() =>
+        (({ requireMatch }) =>
           authenticateAndResolve({
             connection: this.buildPluginAccessConnection(message, pending.identity),
             authenticate: (connection) => plugins.authenticateAccess!(connection),
             resolveIdentity: (identity) =>
               accessService.resolvePluginAuthenticatedAccount(identity),
-            requireMatch: message.auth?.kind === "plugin",
+            requireMatch,
           })),
-      provenDevice: proven?.device,
-      passwordVersion: proven?.passwordVersion,
+      proof,
       beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
     });
   }
@@ -3285,21 +3283,10 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocketLike,
     message: WSHelloMessage,
     pending: PendingConnection,
-    { challenge, passwordVersion }: Extract<HelloAnswer, { kind: "challenge" }>,
+    { challenge, proof }: Extract<HelloAnswer, { kind: "challenge" }>,
   ): Promise<void> {
-    const device = message.device!;
     pending.admission = null;
-    pending.challengeState = {
-      hello: message,
-      challenge,
-      device: {
-        alg: "ed25519",
-        publicKeyB64: device.publicKeyB64,
-        label: sanitizeClientDisplayText(device.label, 128) ?? message.clientType,
-        clientType: message.clientType,
-      },
-      passwordVersion,
-    };
+    pending.challengeState = { hello: message, challenge, proof };
     pending.authenticating = false;
     const challengeFrame: WSHelloChallengeMessage = {
       type: "hello.challenge",
@@ -3374,7 +3361,7 @@ export class VoiceAssistantWebSocketServer {
 
     const verified = accessService.verifyChallengeProof({
       challenge: challengeState.challenge,
-      publicKeyB64: challengeState.device.publicKeyB64,
+      publicKeyB64: challengeState.proof.device.publicKeyB64,
       signatureB64: proof.signatureB64,
     });
     if (this.pendingConnections.get(ws) !== pending) {
@@ -3392,7 +3379,7 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const { hello } = challengeState;
-    const answer = await this.answerHello(hello, pending, challengeState);
+    const answer = await this.answerHello(hello, pending, challengeState.proof);
     if (answer.kind !== "admitted") {
       await this.deliverUnadmitted(ws, hello, pending, answer);
       return;
