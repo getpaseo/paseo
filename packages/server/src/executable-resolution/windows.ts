@@ -22,7 +22,13 @@ function enumerateLiteralPathCandidates(executablePath: string): string[] {
   if (extname(executablePath)) {
     return [executablePath];
   }
-  return [executablePath, `${executablePath}.exe`, `${executablePath}.cmd`];
+  return [
+    executablePath,
+    `${executablePath}.exe`,
+    `${executablePath}.cmd`,
+    `${executablePath}.bat`,
+    `${executablePath}.com`,
+  ];
 }
 
 async function enumerateWingetPackageCandidates(

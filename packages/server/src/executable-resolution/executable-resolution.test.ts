@@ -270,12 +270,24 @@ describe("findExecutable", () => {
       expectWindowsPathsEqual(await findExecutable("paseo-quoted", { env }), cmd);
     });
 
-    test("finds a .cmd for an extensionless absolute path", async () => {
-      const dir = makeTempDir();
-      const command = path.join(dir, "codex");
-      const cmd = writeExecutable(`${command}.cmd`, "@echo off\r\necho 0.1\r\n");
+    test.each(["cmd", "bat"])(
+      "finds a .%s script for an extensionless absolute path",
+      async (ext) => {
+        const command = path.join(makeTempDir(), "codex");
+        const script = writeExecutable(`${command}.${ext}`, "@echo off\r\necho 0.1\r\n");
 
-      expectWindowsPathsEqual(await findExecutable(command), cmd);
+        expect(executableExists(command)).toBe(script);
+        await expect(findExecutable(command)).resolves.toBe(script);
+      },
+    );
+
+    test("finds a .com executable for an extensionless absolute path", async () => {
+      const command = path.join(makeTempDir(), "paseo-com-tool");
+      const binary = `${command}.com`;
+      copyFileSync(process.execPath, binary);
+
+      expect(executableExists(command)).toBe(binary);
+      await expect(findExecutable(command)).resolves.toBe(binary);
     });
 
     test("does not probe fabricated absolute path extensions that do not exist", async () => {
