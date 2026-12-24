@@ -1349,7 +1349,7 @@ export class AccessService {
     }
   }
 
-  // Changes that would contradict a password, or undo the one-way relay latch.
+  // Changes that would contradict a password, or be overridden as soon as they were stored.
   private requireAllowedChange(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): void {
     const password = this.passwordStore?.getStatus();
     if (input.mode === "open" && password?.configured) {
@@ -1360,14 +1360,28 @@ export class AccessService {
           : "Remove the daemon password before disabling access control",
       );
     }
-    if (input.relayRequiresAuth === false && this.getPolicy().relayRequiresAuth) {
-      throw new AccessError("invalid_input", "Invite-only relay cannot be turned off");
+    if (input.relayRequiresAuth !== false) return;
+    const cause = this.whatKeepsRelaySignInOn(input.mode);
+    if (cause) {
+      throw new AccessError("invalid_input", `Relay sign-in cannot be turned off while ${cause}`);
     }
   }
 
-  // Open mode admits unauthenticated clients as owner.
-  private relaxesPolicy(input: { mode?: AccessMode }): boolean {
-    return input.mode === "open" && this.getPolicy().mode === "protected";
+  private whatKeepsRelaySignInOn(nextMode?: AccessMode): string | null {
+    const password = this.passwordStore?.getStatus();
+    if (password?.configured) {
+      return password.managedByEnv ? "PASEO_PASSWORD is set" : "a host password is set";
+    }
+    return (nextMode ?? this.getPolicy().mode) === "protected" ? "access control is on" : null;
+  }
+
+  // Open mode, and a relay without sign-in, admit unauthenticated clients as owner.
+  private relaxesPolicy(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
+    const current = this.getPolicy();
+    return (
+      (input.mode === "open" && current.mode === "protected") ||
+      (input.relayRequiresAuth === false && current.relayRequiresAuth)
+    );
   }
 
   // A manager can only hand out what they hold, so they cannot hand out the owner's authority

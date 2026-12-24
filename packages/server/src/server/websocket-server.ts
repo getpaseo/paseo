@@ -3999,6 +3999,8 @@ export class VoiceAssistantWebSocketServer {
         uploadedImageAttachments: true,
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
         daemonPasswordManagement: true,
+        // COMPAT(relayAuthReversible): added in v0.22.5, remove gate after 2027-06-24.
+        relayAuthReversible: true,
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
         projectlessWorkspaces: true,
         // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove gate after 2027-06-15.

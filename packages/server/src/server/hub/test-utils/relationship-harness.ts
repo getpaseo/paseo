@@ -1343,6 +1343,14 @@ export class HubRelationshipHarness {
     }
   }
 
+  async trustedSetRelayRequirement(relayRequiresAuth: boolean) {
+    return this.withClient((client) => client.setAccessPolicy({ relayRequiresAuth }));
+  }
+
+  async trustedAccessStatus() {
+    return this.withClient((client) => client.getAccessStatus());
+  }
+
   async trustedDaemonStatus() {
     const client = await this.trustedClient();
     try {

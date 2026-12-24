@@ -775,7 +775,7 @@ export interface AccessStatus {
 
 export interface PaseoAccessActions {
   status(): Promise<AccessStatus>;
-  setPolicy(input: { mode?: AccessMode; relayRequiresAuth?: true }): Promise<AccessPolicy>;
+  setPolicy(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): Promise<AccessPolicy>;
   accounts: {
     list(): Promise<AccessAccountsSnapshot>;
     observe(listener: (snapshot: AccessAccountsSnapshot) => void): () => void;

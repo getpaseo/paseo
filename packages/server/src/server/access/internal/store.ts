@@ -263,9 +263,9 @@ export function resolveNextAccessPolicy(
   input: { mode?: AccessMode; relayRequiresAuth?: boolean },
 ): { mode: AccessMode; relayRequiresAuth: boolean } {
   const mode = input.mode ?? previousPolicy.mode;
-  // A one-way latch: once relay clients need an invitation, nothing written here lifts that.
+  // Access control covers the relay, so the requirement cannot be off while it is on.
   const relayRequiresAuth =
-    previousPolicy.relayRequiresAuth || mode === "protected" || input.relayRequiresAuth === true;
+    mode === "protected" || (input.relayRequiresAuth ?? previousPolicy.relayRequiresAuth);
   return { mode, relayRequiresAuth };
 }
 

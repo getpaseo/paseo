@@ -93,6 +93,24 @@ test("Hub execute can list daemon projects but cannot rename them", async () => 
   });
 });
 
+test("Hub execute cannot turn the relay requirement off", async () => {
+  const hub = await launchRelationship();
+  await hub.trustedSetRelayRequirement(true);
+  expect(hub.serverInfoPermissions()).toEqual([["hub.execute"]]);
+
+  expect(
+    await hub.requestOrdinary({
+      type: "access.policy.set.request",
+      requestId: "relax-relay",
+      relayRequiresAuth: false,
+    }),
+  ).toMatchObject({
+    type: "rpc_error",
+    payload: { requestId: "relax-relay", code: "access_denied" },
+  });
+  expect(await hub.trustedAccessStatus()).toMatchObject({ policy: { relayRequiresAuth: true } });
+});
+
 test("Hub execute can list provider controls", async () => {
   const hub = await launchRelationship();
   expect(hub.serverInfoPermissions()).toEqual([["hub.execute"]]);

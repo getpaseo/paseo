@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from "vitest";
 import {
   createDeviceKey,
+  ROUTES,
   type Connection,
   type Credentials,
   type Route,
@@ -12,12 +13,15 @@ import {
   PASSWORD,
   PASSWORD_HASH,
   signedIn,
+  type PasswordSource,
   type RunningHost,
+  type SeededHost,
+  type StoredAccess,
 } from "./test-utils/admission-host.js";
 
 /**
  * What a change to the password or access control does to sessions that are already connected.
- * A test tagged `[T2]` to `[T5b]` pins behavior that access-decouple task changes on purpose.
+ * A test tagged `[T2]` to `[T7]` pins behavior that access-decouple task changes on purpose.
  */
 
 const OPEN = "open";
@@ -339,11 +343,8 @@ describe("access control changes", () => {
       "Owner device": OPEN,
       "Teammate device": OPEN,
     });
-    // T5b: "off" leaves the relay requirement behind, and nothing can clear it.
+    // T5b: "off" leaves the relay requirement behind.
     expect(off).toBe("relay only");
-    await expect(operator.setAccessPolicy({ relayRequiresAuth: false })).rejects.toThrow(
-      "Invite-only relay cannot be turned off",
-    );
     // T5: turning access off suspends invited devices.
     expect([afterOff["Owner device"], afterOff["Teammate device"]]).toEqual([OPEN, OPEN]);
   });
@@ -376,6 +377,251 @@ describe("access control changes", () => {
 
     expect(response.type).toBe("rpc_error");
     expect(describePolicy((await (await host.operator()).getAccessStatus()).policy)).toBe("off");
+  });
+});
+
+describe("turning the relay requirement off [T7]", () => {
+  async function unsignedOutcomes(host: RunningHost) {
+    return {
+      socket: await host.admissionOutcome("socket", {}),
+      direct: await host.admissionOutcome("direct", {}),
+      relay: await host.admissionOutcome("relay", {}),
+    };
+  }
+
+  /** The policy the daemon answered with, or why it refused. */
+  async function setPolicy(caller: Connection, change: Record<string, unknown>): Promise<string> {
+    const response = await caller.request({ type: "access.policy.set.request", ...change });
+    if (response.type === "rpc_error") {
+      return `${response.payload?.code}: ${response.payload?.error}`;
+    }
+    return describePolicy(response.payload?.policy as Parameters<typeof describePolicy>[0]);
+  }
+  const relax = (caller: Connection) => setPolicy(caller, { relayRequiresAuth: false });
+
+  function connectOwner(host: SeededHost, route: Route): Promise<Connection> {
+    return host.connect(route, route === "socket" ? {} : { key: host.seed.devices.owner });
+  }
+
+  test.each(ROUTES)(
+    "an Owner does it over %s, and no session ends until it is turned on again",
+    async (route) => {
+      const host = await hosts.start("relay only", "none");
+      const owner = await connectOwner(host, route);
+      const sessions = await connectAll(host, {
+        "no key, direct": ["direct", {}],
+        "Owner device": ["relay", { key: host.seed.devices.owner }],
+        "Teammate device": ["relay", { key: host.seed.devices.teammate }],
+        "local socket": ["socket", {}],
+      });
+      const before = await host.admissionOutcome("relay", {});
+
+      const answer = await relax(owner);
+      const unsigned = await host.connect("relay");
+      const whileOff = {
+        ...(await statuses(sessions)),
+        caller: await owner.status(),
+        "unsigned relay": unsigned.outcome,
+      };
+      const answerOn = await setPolicy(owner, { relayRequiresAuth: true });
+
+      expect([before, answer, answerOn]).toEqual([AUTH_REQUIRED, "off", "relay only"]);
+      expect(whileOff).toEqual({
+        "no key, direct": OPEN,
+        "Owner device": OPEN,
+        "Teammate device": OPEN,
+        "local socket": OPEN,
+        caller: OPEN,
+        "unsigned relay": "owner",
+      });
+      expect({
+        ...(await statuses(sessions)),
+        caller: await owner.status(),
+        "unsigned relay": await unsigned.status(),
+        "next unsigned relay": await host.admissionOutcome("relay", {}),
+      }).toEqual({
+        "no key, direct": OPEN,
+        "Owner device": OPEN,
+        "Teammate device": OPEN,
+        "local socket": OPEN,
+        caller: OPEN,
+        "unsigned relay": SIGN_IN_NEEDED,
+        "next unsigned relay": AUTH_REQUIRED,
+      });
+    },
+  );
+
+  const OWNERS = { socket: "owner", direct: "owner", relay: "owner" };
+  const RELAY_CLOSED = { socket: "owner", direct: "owner", relay: AUTH_REQUIRED };
+  const REMOTE_CLOSED = { socket: "owner", direct: AUTH_REQUIRED, relay: AUTH_REQUIRED };
+  const PASSWORD_ASKED = "refused password_required [password], closed 4401 Password required";
+  const PASSWORD_HOST = { socket: "owner", direct: PASSWORD_ASKED, relay: PASSWORD_ASKED };
+  const BECAUSE = "invalid_input: Relay sign-in cannot be turned off while";
+  const CONFIG_PASSWORD = `${BECAUSE} a host password is set`;
+  const ENV_PASSWORD = `${BECAUSE} PASEO_PASSWORD is set`;
+
+  interface Row {
+    stored: StoredAccess;
+    password: PasswordSource;
+    answer: string;
+    before: Record<Route, string>;
+    after: Record<Route, string>;
+    /** What a restart without the password finds. */
+    keeps: StoredAccess;
+  }
+
+  const ROWS: Row[] = [
+    { stored: "off", password: "none", answer: "off", before: OWNERS, after: OWNERS, keeps: "off" },
+    {
+      stored: "relay only",
+      password: "none",
+      answer: "off",
+      before: RELAY_CLOSED,
+      after: OWNERS,
+      keeps: "off",
+    },
+    {
+      stored: "everywhere",
+      password: "none",
+      answer: `${BECAUSE} access control is on`,
+      before: REMOTE_CLOSED,
+      after: REMOTE_CLOSED,
+      keeps: "everywhere",
+    },
+    // A config.json password turns access control on at boot, whatever was stored.
+    {
+      stored: "off",
+      password: "config.json",
+      answer: CONFIG_PASSWORD,
+      before: PASSWORD_HOST,
+      after: PASSWORD_HOST,
+      keeps: "everywhere",
+    },
+    {
+      stored: "relay only",
+      password: "config.json",
+      answer: CONFIG_PASSWORD,
+      before: PASSWORD_HOST,
+      after: PASSWORD_HOST,
+      keeps: "everywhere",
+    },
+    {
+      stored: "everywhere",
+      password: "config.json",
+      answer: CONFIG_PASSWORD,
+      before: PASSWORD_HOST,
+      after: PASSWORD_HOST,
+      keeps: "everywhere",
+    },
+    {
+      stored: "off",
+      password: "PASEO_PASSWORD",
+      answer: ENV_PASSWORD,
+      before: PASSWORD_HOST,
+      after: PASSWORD_HOST,
+      keeps: "off",
+    },
+    {
+      stored: "relay only",
+      password: "PASEO_PASSWORD",
+      answer: ENV_PASSWORD,
+      before: PASSWORD_HOST,
+      after: PASSWORD_HOST,
+      keeps: "relay only",
+    },
+    {
+      stored: "everywhere",
+      password: "PASEO_PASSWORD",
+      answer: ENV_PASSWORD,
+      before: PASSWORD_HOST,
+      after: PASSWORD_HOST,
+      keeps: "everywhere",
+    },
+  ];
+
+  test.each(ROWS)(
+    "password from $password, stored access $stored: every transport gets the same answer",
+    async ({ stored, password, answer, before, after, keeps }) => {
+      const host = await hosts.start(stored, password);
+      const admittedBefore = await unsignedOutcomes(host);
+      const answers: Partial<Record<Route, string>> = {};
+      for (const route of ROUTES) {
+        answers[route] = await relax(await connectOwner(host, route));
+      }
+      const admittedAfter = await unsignedOutcomes(host);
+      const restarted = await hosts.restart(host, "none");
+      const kept = describePolicy((await (await restarted.operator()).getAccessStatus()).policy);
+
+      expect({ admittedBefore, answers, admittedAfter, kept }).toEqual({
+        admittedBefore: before,
+        answers: { socket: answer, direct: answer, relay: answer },
+        admittedAfter: after,
+        kept: keeps,
+      });
+    },
+  );
+
+  test("access control and the relay requirement can be turned off in one change", async () => {
+    const host = await hosts.start("everywhere", "none");
+
+    const answer = await setPolicy(await connectOwner(host, "relay"), {
+      mode: "open",
+      relayRequiresAuth: false,
+    });
+
+    expect([answer, await host.admissionOutcome("relay", {})]).toEqual(["off", "owner"]);
+  });
+
+  test("it is refused in a change that turns access control on", async () => {
+    const host = await hosts.start("off", "none");
+
+    const answer = await setPolicy(await connectOwner(host, "relay"), {
+      mode: "protected",
+      relayRequiresAuth: false,
+    });
+
+    expect([answer, await host.admissionOutcome("direct", {})]).toEqual([
+      `${BECAUSE} access control is on`,
+      "owner",
+    ]);
+  });
+
+  test("a Collaborator or read-only device is refused it over either network transport", async () => {
+    const host = await hosts.start("relay only", "none");
+    const invitation = await (
+      await host.operator()
+    ).createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Reader",
+      targetPermissions: ["daemon.read", "workspace.read"],
+    });
+    const readerKey = createDeviceKey();
+    await host.admissionOutcome("direct", { key: readerKey, invite: invitation.token });
+    const devices = { Collaborator: host.seed.devices.teammate, "read-only": readerKey };
+
+    const answers: Record<string, string> = {};
+    for (const [account, key] of Object.entries(devices)) {
+      for (const route of ["direct", "relay"] as const) {
+        answers[`${account}, ${route}`] = await relax(await host.connect(route, { key }));
+      }
+    }
+
+    const denied = "access_denied: Session is not authorized for access.policy.set.request";
+    expect(answers).toEqual({
+      "Collaborator, direct": denied,
+      "Collaborator, relay": denied,
+      "read-only, direct": denied,
+      "read-only, relay": denied,
+    });
+    expect(await host.admissionOutcome("relay", {})).toBe(AUTH_REQUIRED);
+  });
+
+  test("the host says it supports it", async () => {
+    const host = await hosts.start("off", "none");
+
+    const operator = await host.operator();
+
+    expect(operator.getLastServerInfoMessage()?.features?.relayAuthReversible).toBe(true);
   });
 });
 

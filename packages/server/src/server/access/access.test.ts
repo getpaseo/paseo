@@ -1207,31 +1207,44 @@ describe("AccessService", () => {
     expect(service.getPolicy().mode).toBe("protected");
   });
 
-  test("invite-only relay cannot be turned off once it is on", async () => {
-    const latched = {
-      name: "AccessError",
-      code: "invalid_input",
-      message: "Invite-only relay cannot be turned off",
-    };
-
+  test("the relay requirement can be turned off only while access control is off", async () => {
     const relayOnly = await createHarness();
     relayOnly.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
-    expect(
-      thrown(() => relayOnly.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false })),
-    ).toMatchObject(latched);
+    relayOnly.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false });
+    expect(relayOnly.service.getPolicy()).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
 
-    // Turning access control on latches it in the same write, so turning it off leaves it.
+    // Access control covers the relay. Turning it off leaves the requirement behind.
     const enabled = await createHarness();
     enabled.service.setPolicy(LOCAL_OWNER, { mode: "protected" });
-    expect(enabled.service.getPolicy()).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
+    expect(
+      thrown(() => enabled.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false })),
+    ).toMatchObject({
+      name: "AccessError",
+      code: "invalid_input",
+      message: "Relay sign-in cannot be turned off while access control is on",
     });
     enabled.service.setPolicy(LOCAL_OWNER, { mode: "open" });
     expect(enabled.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: true });
+    enabled.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false });
+    expect(enabled.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: false });
+  });
+
+  test("a delegated manager cannot turn the relay requirement off", async () => {
+    const { service } = await createHarness();
+    service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
+
     expect(
-      thrown(() => enabled.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: false })),
-    ).toMatchObject(latched);
+      thrown(() => service.setPolicy(manager.caller, { relayRequiresAuth: false })),
+    ).toMatchObject({ name: "AccessError", code: "permission_denied" });
+    expect(service.getPolicy().relayRequiresAuth).toBe(true);
+
+    const delegate = await admitNewAccount(service, "Delegate", OWNER_PERMISSIONS);
+    service.setPolicy(delegate.caller, { relayRequiresAuth: false });
+    expect(service.getPolicy().relayRequiresAuth).toBe(false);
   });
 
   test("a password set before the daemon started turns access control on and keeps it on", async () => {
