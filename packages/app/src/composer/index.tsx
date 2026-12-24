@@ -127,7 +127,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import { useAgentAutocomplete, usePromptTokenizer } from "@/hooks/use-agent-autocomplete";
+import { useAgentAutocomplete, usePromptLanguage } from "@/hooks/use-agent-autocomplete";
 import {
   type PluginClientSlashCommand,
   usePluginClientSlashCommands,
@@ -1178,7 +1178,7 @@ function ComposerContentImpl({
     () => hasPromptCommandCandidate(textSource.getSnapshot()),
     () => hasPromptCommandCandidate(textSource.getSnapshot()),
   );
-  const promptTokenizer = usePromptTokenizer({
+  const promptLanguage = usePromptLanguage({
     serverId,
     agentId,
     draft: commandDraft,
@@ -1187,7 +1187,7 @@ function ComposerContentImpl({
     listCommands: !isNative && mode.showAutocomplete && draftHasCommandCandidate,
   });
   // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
-  const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
+  const prompt = mode.showAutocomplete ? promptLanguage : undefined;
 
   // The input shows whichever target is current. Work asked for an earlier one finds no input, so
   // a failed send putting its text back reaches that target's draft alone.
@@ -2453,7 +2453,7 @@ function ComposerContentImpl({
         readOnly={readOnly}
         textReplacement={textReplacement}
         submitLabel={submitLabel}
-        tokenize={tokenize}
+        prompt={prompt}
       />
     </RenderProfile>
   );

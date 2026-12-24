@@ -6,12 +6,12 @@ export {
   hasPromptCommandCandidate,
   insertPromptCompletion,
   promptCompletion,
-  promptTokenizerOf,
   type PromptCommand,
   type PromptCommands,
   type PromptCompletion,
   type PromptLanguage,
 } from "./internal/prompt-text";
+export { promptLineHeight } from "./internal/line-height";
 export { PromptEditor } from "./prompt/prompt-editor";
 export type {
   PromptEditorAppearance,
@@ -24,7 +24,4 @@ export type {
   PromptReplaceOptions,
   PromptSelection,
   PromptSnapshot,
-  PromptToken,
-  PromptTokenizer,
-  PromptTokenKind,
 } from "./prompt/types";

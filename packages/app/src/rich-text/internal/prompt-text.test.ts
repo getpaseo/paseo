@@ -1,15 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { PromptToken } from "../prompt/types";
-import { CORPUS_COMMANDS, EMPTY_COMMANDS, PROMPT_CORPUS } from "./fixtures/prompt-corpus";
+import { CORPUS_COMMANDS, PROMPT_CORPUS } from "./fixtures/prompt-corpus";
 import {
   createPromptLanguage,
   formatFileMention,
   hasPromptCommandCandidate,
   insertPromptCompletion,
   promptCompletion,
-  promptTokenizerOf,
   readPromptTokens,
   type PromptPhase,
+  type PromptToken,
 } from "./prompt-text";
 
 const PHASES: readonly PromptPhase[] = ["editing", "sent"];
@@ -163,16 +162,6 @@ describe("formatFileMention", () => {
       ]);
       expect(sources(text)).toEqual([formatFileMention(path)]);
     }
-  });
-});
-
-describe("promptTokenizerOf", () => {
-  it("reads as the editor does, with one identity per language", () => {
-    const tokenize = promptTokenizerOf(language);
-    expect(tokenize("/compact")).toEqual([]);
-    expect(tokenize("/compact ")).toEqual(readPromptTokens(language, "/compact ", "editing"));
-    expect(promptTokenizerOf(language)).toBe(tokenize);
-    expect(promptTokenizerOf(createPromptLanguage(EMPTY_COMMANDS))).not.toBe(tokenize);
   });
 });
 

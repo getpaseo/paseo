@@ -1,5 +1,4 @@
-import type { PromptToken } from "../../prompt/types";
-import type { PromptCommands } from "../prompt-text";
+import type { PromptCommands, PromptToken } from "../prompt-text";
 
 // Prompt strings and the tokens each must read as. The expectations are written out by hand, so
 // every surface that shows a prompt can be held to the same outside answer.

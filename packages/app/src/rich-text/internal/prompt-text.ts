@@ -1,9 +1,5 @@
-import type {
-  PromptSelection,
-  PromptSnapshot,
-  PromptToken,
-  PromptTokenizer,
-} from "../prompt/types";
+import type { PromptSelection, PromptSnapshot } from "../prompt/types";
+import type { Atom } from "./presentation";
 
 // The one reading of a prompt string: which parts of it are file mentions, commands and skills,
 // what the caret is completing, and how a picked choice is written back. The string stays the only
@@ -26,10 +22,16 @@ export type PromptCommands = Readonly<{
  */
 export type PromptPhase = "editing" | "sent";
 
+/** A file mention, command or skill found in a prompt. */
+export type PromptToken = Atom &
+  Readonly<{
+    /** UTF-16 offsets. The token's source text is `text.slice(start, end)`. */
+    start: number;
+    end: number;
+  }>;
+
 interface CompiledGrammar {
   read(source: string, phase: PromptPhase): readonly PromptToken[];
-  /** `read` while editing, with one identity for the life of the language. */
-  tokenize: PromptTokenizer;
 }
 
 const grammar: unique symbol = Symbol("promptGrammar");
@@ -148,7 +150,7 @@ export function createPromptLanguage(commands: PromptCommands): PromptLanguage {
   };
   const read: CompiledGrammar["read"] = (source, phase) =>
     mergeTokens(fileTokens(source), slashTokens(source, byName, phase));
-  return { [grammar]: { read, tokenize: (source) => read(source, "editing") } };
+  return { [grammar]: { read } };
 }
 
 /** The tokens of `source`, sorted, disjoint and never across a line break. */
@@ -158,14 +160,6 @@ export function readPromptTokens(
   phase: PromptPhase,
 ): readonly PromptToken[] {
   return language[grammar].read(source, phase);
-}
-
-/**
- * `language` as the tokenizer `PromptEditor` takes. One identity per language, so the editor reads
- * its pills again only when the language changes. Goes away once the editor takes the language.
- */
-export function promptTokenizerOf(language: PromptLanguage): PromptTokenizer {
-  return language[grammar].tokenize;
 }
 
 /** What the caret is completing: the typed trigger and query, as a range of the text. */

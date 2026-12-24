@@ -1,21 +1,18 @@
 import type { CSSProperties, ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import { MaterialFileIcon } from "@/components/material-file-icon";
-import { composerLineHeight } from "@/composer/line-height";
-import type { PromptToken } from "@/rich-text";
 import type { Theme } from "@/styles/theme";
+import { promptLineHeight } from "./line-height";
+import type { Pill } from "./presentation";
 
-// A file, command or skill in the composer, drawn inline in the prompt. The pill is a DOM span: it
-// lives inside the editor's text, where a React Native view would break the line into blocks.
-
-type PillToken = Omit<PromptToken, "start" | "end">;
+// A file, command or skill drawn inline in a prompt. The pill is a DOM span: it lives inside the
+// prompt's text, where a React Native view would break the line into blocks.
 
 interface PillAppearance {
-  /** Composer line height minus 2 px, so a line with a pill is as tall as a line without. */
+  /** Prompt line height minus 2 px, so a line with a pill is as tall as a line without. */
   height: number;
-  background: string;
-  fileColor: string;
-  commandColor: string;
+  fills: Record<Pill["fill"], string>;
+  inks: Record<Pill["ink"], string>;
   selectedOutline: string;
   paddingX: number;
   iconGap: number;
@@ -23,19 +20,19 @@ interface PillAppearance {
   radius: number;
 }
 
-interface PillProps {
-  token: PillToken;
+interface TokenPillProps {
+  pill: Pill;
   selected: boolean;
-  appearance: PillAppearance;
 }
+
+type PillViewProps = TokenPillProps & { appearance: PillAppearance };
 
 function pillAppearance(theme: Theme): { appearance: PillAppearance } {
   return {
     appearance: {
-      height: composerLineHeight(theme) - 2,
-      background: theme.colors.surface2,
-      fileColor: theme.colors.foreground,
-      commandColor: theme.colors.accentBright,
+      height: promptLineHeight(theme) - 2,
+      fills: { surface2: theme.colors.surface2 },
+      inks: { foreground: theme.colors.foreground, accentBright: theme.colors.accentBright },
       selectedOutline: theme.colors.borderFocus,
       paddingX: theme.spacing[1],
       iconGap: theme.spacing[1],
@@ -47,11 +44,11 @@ function pillAppearance(theme: Theme): { appearance: PillAppearance } {
 
 interface PillStyleInput {
   appearance: PillAppearance;
-  token: PillToken;
+  pill: Pill;
   selected: boolean;
 }
 
-function pillStyle({ appearance, token, selected }: PillStyleInput): CSSProperties {
+function pillStyle({ appearance, pill, selected }: PillStyleInput): CSSProperties {
   let outline = "none";
   if (selected) outline = `1px solid ${appearance.selectedOutline}`;
   return {
@@ -63,8 +60,8 @@ function pillStyle({ appearance, token, selected }: PillStyleInput): CSSProperti
     height: appearance.height,
     paddingInline: appearance.paddingX,
     borderRadius: appearance.radius,
-    backgroundColor: appearance.background,
-    color: token.kind === "file" ? appearance.fileColor : appearance.commandColor,
+    backgroundColor: appearance.fills[pill.fill],
+    color: appearance.inks[pill.ink],
     // An outline draws over the pill without changing its size.
     outline,
     outlineOffset: -1,
@@ -95,27 +92,27 @@ function iconStyle(appearance: PillAppearance): CSSProperties {
   };
 }
 
-function TokenPill({ token, selected, appearance }: PillProps): ReactElement {
-  const showsFileIcon = token.kind === "file";
+function PillView({ pill, selected, appearance }: PillViewProps): ReactElement {
+  const showsFileIcon = pill.icon === "materialFile";
   return (
     <span
       data-testid="composer-token-pill"
-      data-token-kind={token.kind}
-      title={token.title}
-      style={pillStyle({ appearance, token, selected })}
+      data-token-kind={pill.kind}
+      title={pill.title}
+      style={pillStyle({ appearance, pill, selected })}
     >
       {showsFileIcon && (
         <span aria-hidden style={iconStyle(appearance)}>
-          <MaterialFileIcon fileName={token.label} size={appearance.iconSize} />
+          <MaterialFileIcon fileName={pill.label} size={appearance.iconSize} />
         </span>
       )}
-      <span style={labelStyle(appearance)}>{token.label}</span>
+      <span style={labelStyle(appearance)}>{pill.label}</span>
     </span>
   );
 }
 
-const ThemedTokenPill = withUnistyles(TokenPill);
+const ThemedPillView = withUnistyles(PillView);
 
-export function renderPromptToken(token: PillToken, state: { selected: boolean }): ReactElement {
-  return <ThemedTokenPill token={token} selected={state.selected} uniProps={pillAppearance} />;
+export function TokenPill({ pill, selected }: TokenPillProps): ReactElement {
+  return <ThemedPillView pill={pill} selected={selected} uniProps={pillAppearance} />;
 }

@@ -1,4 +1,5 @@
-import type { ReactElement, Ref } from "react";
+import type { Ref } from "react";
+import type { PromptLanguage } from "../internal/prompt-text";
 
 /** UTF-16 offsets into the prompt string. */
 export interface PromptSelection {
@@ -10,22 +11,6 @@ export interface PromptSnapshot {
   text: string;
   selection: PromptSelection;
 }
-
-export type PromptTokenKind = "file" | "command" | "skill";
-
-export interface PromptToken {
-  kind: PromptTokenKind;
-  /** The token's source text is text.slice(start, end). A pill always serializes to exactly that. */
-  start: number;
-  end: number;
-  /** Text shown in the pill. */
-  label: string;
-  /** Full value for the tooltip and accessible name, such as the relative path. */
-  title: string;
-}
-
-/** Pure and synchronous. Tokens are sorted, do not overlap and never span a line break. */
-export type PromptTokenizer = (text: string) => readonly PromptToken[];
 
 export interface PromptKeyEvent {
   key: string;
@@ -97,7 +82,7 @@ export interface PromptEditorHandle {
   reset(): void;
 }
 
-interface PromptEditorBaseProps {
+export interface PromptEditorProps {
   ref?: Ref<PromptEditorHandle>;
   /** Text at mount. Uncontrolled afterwards; use the handle to change it. */
   initialText: string;
@@ -147,24 +132,10 @@ interface PromptEditorBaseProps {
    */
   onRenderedLinesChange?(lines: number): void;
   testID?: string;
+  /**
+   * What the text means: the files, commands and skills shown as pills. A pill always reads back as
+   * its exact source text. Omit to show the prompt as plain text, as the native text input always
+   * does. A new identity reads the current text again without adding an undo step.
+   */
+  prompt?: PromptLanguage;
 }
-
-/** Renders a pill's content. A pill does not know where it sits, so the token has no offsets. */
-export type PromptTokenRenderer = (
-  token: Omit<PromptToken, "start" | "end">,
-  state: { selected: boolean },
-) => ReactElement;
-
-/**
- * A tokenizer comes with the renderer that draws its pills, so no caller can show tokens it has
- * no way to present. Omitting both leaves the prompt as plain text.
- */
-export type PromptTokenProps =
-  | {
-      /** A new identity re-tokenizes the current text without adding an undo step. */
-      tokenize: PromptTokenizer;
-      renderToken: PromptTokenRenderer;
-    }
-  | { tokenize?: undefined; renderToken?: PromptTokenRenderer };
-
-export type PromptEditorProps = PromptEditorBaseProps & PromptTokenProps;

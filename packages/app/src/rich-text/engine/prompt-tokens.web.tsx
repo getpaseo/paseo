@@ -10,7 +10,9 @@ import {
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
 import type { ReactElement } from "react";
-import type { PromptEditorProps, PromptToken, PromptTokenizer } from "../prompt/types";
+import { TokenPill } from "../internal/pill.web";
+import { present } from "../internal/presentation";
+import type { PromptToken } from "../internal/prompt-text";
 import { markEdit } from "./edit-grouping.web";
 import {
   isTokenNode,
@@ -23,18 +25,15 @@ import {
   type TokenAttributes,
 } from "./prompt-document.web";
 
-// Tokens as pills. A token node holds a token's exact source text and hosts the pill the caller
-// renders for it. Whenever the text changes, the document is rewritten so that exactly the
-// caller's tokens are token nodes: in the same transaction group as the edit, so one undo step
-// takes back both the edit and the pill it made.
+// Tokens as pills. A token node holds a token's exact source text and draws its pill. Whenever the
+// text changes, the document is rewritten so that exactly the tokens of the caller's prompt
+// language are token nodes: in the same transaction group as the edit, so one undo step takes back
+// both the edit and the pill it made.
 
-type RenderToken = NonNullable<PromptEditorProps["renderToken"]>;
-
-/** What the token extensions need from the editor that hosts them. */
+/** What the token behavior needs from the editor that hosts it. */
 export interface TokenHost {
-  /** The caller's tokenizer. None shows the prompt as plain text. */
-  tokenizer(): PromptTokenizer | undefined;
-  renderToken(): RenderToken | undefined;
+  /** The tokens of `text` in the caller's prompt language. None shows the prompt as plain text. */
+  read(text: string): readonly PromptToken[];
   textOf(doc: Node): string;
   /** An open IME composition is never rewritten; the host reads tokens again once it ends. */
   isComposing(): boolean;
@@ -44,10 +43,6 @@ export interface TokenHost {
    * the document it passes through.
    */
   afterComposition(settle: (view: EditorView) => void): void;
-}
-
-interface TokenNodeOptions {
-  host: TokenHost | null;
 }
 
 interface PlacedToken {
@@ -85,7 +80,7 @@ function placedTokenKey(placed: PlacedToken): string {
   return tokenKey({ ...placed.attributes, start: placed.start, end: placed.end });
 }
 
-/** The prompt string and the tokens its tokenizer read in it. */
+/** The prompt string and the tokens read in it. */
 interface TokenRead {
   text: string;
   tokens: readonly PromptToken[];
@@ -127,32 +122,26 @@ export function tokenizeTransaction(state: EditorState, read: TokenRead): Transa
   return transaction;
 }
 
-/** Reads the tokens of `state` with the host's tokenizer and makes them token nodes. */
+/** Reads the tokens of `state` and makes them token nodes. */
 export function retokenize(host: TokenHost, state: EditorState): Transaction | null {
   const text = host.textOf(state.doc);
-  const tokens = host.tokenizer()?.(text) ?? [];
-  return tokenizeTransaction(state, { text, tokens });
+  return tokenizeTransaction(state, { text, tokens: host.read(text) });
 }
 
 function isSelected(decorations: readonly Decoration[]): boolean {
   return decorations.some((decoration) => decoration.spec.selectedToken === true);
 }
 
-interface TokenViewProps extends ReactNodeViewProps {
-  host: TokenHost | null;
-}
-
-function TokenView({ node, decorations, host }: TokenViewProps): ReactElement {
-  const { kind, label, title } = tokenAttributesOf(node);
-  const render = host?.renderToken();
-  if (!render) return <NodeViewWrapper as="span">{label}</NodeViewWrapper>;
-  const selected = isSelected(decorations);
+function TokenView({ node, decorations }: ReactNodeViewProps): ReactElement {
+  const attributes = tokenAttributesOf(node);
   return (
-    <NodeViewWrapper as="span">{render({ kind, label, title }, { selected })}</NodeViewWrapper>
+    <NodeViewWrapper as="span">
+      <TokenPill pill={present(attributes, attributes.source)} selected={isSelected(decorations)} />
+    </NodeViewWrapper>
   );
 }
 
-export const TokenNode = EngineNode.create<TokenNodeOptions>({
+export const TokenNode = EngineNode.create({
   name: TOKEN_NODE,
   group: "inline",
   inline: true,
@@ -161,10 +150,6 @@ export const TokenNode = EngineNode.create<TokenNodeOptions>({
   // selected only inside a selected range.
   selectable: false,
   draggable: false,
-
-  addOptions() {
-    return { host: null };
-  },
 
   addAttributes() {
     return {
@@ -197,9 +182,7 @@ export const TokenNode = EngineNode.create<TokenNodeOptions>({
   },
 
   addNodeView() {
-    const { host } = this.options;
-    const HostedTokenView = (props: ReactNodeViewProps) => <TokenView {...props} host={host} />;
-    return ReactNodeViewRenderer(HostedTokenView, {
+    return ReactNodeViewRenderer(TokenView, {
       as: "span",
       attrs: ({ node }) => ({ "data-token-source": tokenSource(node), contenteditable: "false" }),
       // The engine handles every event on a pill the way it handles text.

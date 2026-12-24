@@ -31,11 +31,10 @@ import {
   createPromptLanguage,
   insertPromptCompletion,
   promptCompletion,
-  promptTokenizerOf,
   type PromptCommands,
   type PromptCompletion,
   type PromptSelection,
-  type PromptTokenizer,
+  type PromptLanguage,
 } from "@/rich-text";
 
 interface UseAgentAutocompleteInput {
@@ -749,7 +748,7 @@ const NO_PLUGIN_COMMANDS: readonly PluginClientSlashCommand[] = [];
 
 const NO_PROMPT_COMMANDS: PromptCommands = { atStart: [], inline: [] };
 
-export interface UsePromptTokenizerInput {
+export interface UsePromptLanguageInput {
   serverId: string;
   agentId: string;
   draft?: DraftCommandTarget;
@@ -758,11 +757,11 @@ export interface UsePromptTokenizerInput {
 }
 
 /**
- * The tokenizer that shows the agent's files, commands and skills as pills. It lists the agent's
- * commands only while `listCommands` is set, such as while the prompt holds a `/` that could be a
+ * The prompt language that shows the agent's files, commands and skills as pills. It lists the
+ * agent's commands only while `listCommands` is set, such as while the prompt holds a `/` that could be a
  * command, and changes identity only when the set of names changes.
  */
-export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokenizer {
+export function usePromptLanguage(input: UsePromptLanguageInput): PromptLanguage {
   const {
     serverId,
     agentId,
@@ -791,22 +790,18 @@ export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokeni
         : NO_PROMPT_COMMANDS,
     [commands, hasCommands, isDraftContext, pluginClientSlashCommands],
   );
-  return useTokenizerFor(promptCommands);
-}
-
-function tokenizerFor(commands: PromptCommands): PromptTokenizer {
-  return promptTokenizerOf(createPromptLanguage(commands));
+  return useLanguageFor(promptCommands);
 }
 
 /**
- * One tokenizer per distinct command list. A new list can hold the same names, so it is compared by
- * value: a new tokenizer makes the editor read its pills again.
+ * One language per distinct command list. A new list can hold the same names, so it is compared by
+ * value: a new language makes the editor read its pills again.
  */
-function useTokenizerFor(commands: PromptCommands): PromptTokenizer {
+function useLanguageFor(commands: PromptCommands): PromptLanguage {
   const key = JSON.stringify(commands);
-  const [built, setBuilt] = useState(() => ({ key, tokenizer: tokenizerFor(commands) }));
-  if (built.key === key) return built.tokenizer;
-  const next = { key, tokenizer: tokenizerFor(commands) };
+  const [built, setBuilt] = useState(() => ({ key, language: createPromptLanguage(commands) }));
+  if (built.key === key) return built.language;
+  const next = { key, language: createPromptLanguage(commands) };
   setBuilt(next);
-  return next.tokenizer;
+  return next.language;
 }
