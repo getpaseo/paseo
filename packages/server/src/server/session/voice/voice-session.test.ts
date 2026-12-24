@@ -606,6 +606,7 @@ describe("VoiceSession streaming transcription", () => {
       host,
       logger: pino({ level: "silent" }),
       sessionId: "voice-disable-order-test",
+      restoreDelayMs: 0,
       sttLanguage: "en",
       tts: null,
       stt: { id: "local", createSession: vi.fn(() => new FakeVoiceSttSession()) },
