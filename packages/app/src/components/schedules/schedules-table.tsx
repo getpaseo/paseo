@@ -128,6 +128,7 @@ function SchedulesTableRow({
           { name: resolveScheduleTitle(schedule) },
         ),
         confirmLabel: t("schedules.deleteConfirm"),
+        cancelLabel: t("common.actions.cancel"),
         destructive: true,
       });
       if (!confirmed) {
