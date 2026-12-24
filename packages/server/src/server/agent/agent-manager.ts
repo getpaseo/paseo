@@ -3356,6 +3356,7 @@ export class AgentManager {
     providerHandleId: string;
     cwd: string;
     workspaceId: string;
+    assertWorkspaceActive?: () => Promise<void>;
     labels?: Record<string, string>;
   }): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
@@ -3370,6 +3371,7 @@ export class AgentManager {
       providerHandleId: string;
       cwd: string;
       workspaceId: string;
+      assertWorkspaceActive?: () => Promise<void>;
       labels?: Record<string, string>;
     },
     resolvedAgentId: string,
@@ -3436,6 +3438,7 @@ export class AgentManager {
         launchedOptions,
         labels: input.labels,
         workspaceId: input.workspaceId,
+        assertWorkspaceActive: input.assertWorkspaceActive,
         providerHistory: importedEntries,
         sessionMetrics: imported.sessionMetrics,
         persistence: imported.persistence,
@@ -7988,6 +7991,7 @@ export class AgentManager {
       initialTitle?: string | null;
       previousSessions?: AgentPersistenceHandle[];
       publishWhenReady?: boolean;
+      assertWorkspaceActive?: () => Promise<void>;
       workspaceId?: string;
       owner?: AgentOwner;
       background?: boolean;
@@ -8038,6 +8042,24 @@ export class AgentManager {
             : options,
       });
 
+      // Archive enumerates live agents before marking the workspace archived.
+      // Check after history replay, immediately before the agent becomes visible.
+      if (options.assertWorkspaceActive) {
+        try {
+          await options.assertWorkspaceActive();
+        } catch (error) {
+          this.paseoToolPolicies.delete(resolvedAgentId);
+          if (timelineInit.kind === "imported") {
+            await this.timeline.delete({ agentId: resolvedAgentId }).catch((err) => {
+              this.logger.warn(
+                { err, agentId: resolvedAgentId },
+                "Failed to clean up aborted import history",
+              );
+            });
+          }
+          throw error;
+        }
+      }
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
       this.agents.set(resolvedAgentId, managed);
