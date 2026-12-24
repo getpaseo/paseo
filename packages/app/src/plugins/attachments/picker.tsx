@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactElement,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactElement, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
@@ -17,6 +9,7 @@ import type { UserComposerAttachment } from "@/attachments/types";
 import type { AttachmentMenuItem } from "@/composer/input/input";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { useFetchQuery } from "@/data/query";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { PluginIconView } from "../icons";
@@ -43,6 +36,8 @@ interface InstalledAttachmentSource {
 
 interface PluginAttachmentPickerInput {
   serverId: string;
+  /** The composer's target. An open picker closes when it changes. */
+  targetKey: string;
   attachments: UserComposerAttachment[];
   onChangeAttachments: (attachments: UserComposerAttachment[]) => void;
   anchorRef: RefObject<View | null>;
@@ -85,8 +80,8 @@ export function usePluginAttachmentPicker(
     () => installedAttachmentSources(plugins, input.serverId),
     [input.serverId, plugins],
   );
-  const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [activeKey, setActiveKey] = useKeyedState<string | null>(input.targetKey, null);
+  const [query, setQuery] = useKeyedState(input.targetKey, "");
   const active = sources.find((candidate) => candidate.key === activeKey) ?? null;
   const trimmedQuery = query.trim();
   const connected = useHostRuntimeIsConnected(input.serverId);
@@ -129,7 +124,7 @@ export function usePluginAttachmentPicker(
   const close = useCallback(() => {
     setActiveKey(null);
     setQuery("");
-  }, []);
+  }, [setActiveKey, setQuery]);
   const handleOpenChange = useCallback(
     (open: boolean) => {
       if (!open) close();
@@ -163,7 +158,7 @@ export function usePluginAttachmentPicker(
         icon: <ThemedSourceIcon icon={source.icon} uniProps={iconColorMapping} />,
         onSelect: () => setActiveKey(key),
       })),
-    [sources, t],
+    [setActiveKey, sources, t],
   );
   if (!active) return { menuItems, picker: null };
   return {

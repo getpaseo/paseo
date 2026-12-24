@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { Readable } from "node:stream";
 
@@ -165,62 +165,6 @@ describe("TTSManager", () => {
     await task;
   });
 
-  it("destroys prefetched streams after abort", async () => {
-    const destroyed: string[] = [];
-    const tts: TextToSpeechProvider = {
-      async synthesizeSpeech(text: string): Promise<{ stream: Readable; format: string }> {
-        const stream = new Readable({
-          read() {
-            this.push(Buffer.from(text));
-            this.push(null);
-          },
-        });
-        const destroySpy = vi.spyOn(stream, "destroy").mockImplementation(function (
-          this: Readable,
-          error?: Error,
-        ) {
-          destroyed.push(text);
-          return Readable.prototype.destroy.call(this, error);
-        });
-        void destroySpy;
-        return {
-          stream,
-          format: "pcm;rate=24000",
-        };
-      },
-    };
-
-    const manager = new TTSManager("s1", pino({ level: "silent" }), tts);
-    const abort = new AbortController();
-    let firstChunkId: string | null = null;
-
-    const task = manager.generateAndWaitForPlayback(
-      [
-        "First sentence that is long enough to stand alone in the first synthesized group.",
-        "Second sentence that should be prefetched and then discarded after abort is requested.",
-        "Third sentence that should also be cleaned up if it was prefetched before the abort.",
-      ].join(" "),
-      (msg) => {
-        if (msg.type === "audio_output" && firstChunkId === null) {
-          firstChunkId = msg.payload.id;
-        }
-      },
-      abort.signal,
-      true,
-    );
-
-    await vi.waitFor(() => {
-      expect(firstChunkId).not.toBeNull();
-    });
-
-    abort.abort();
-
-    await task;
-    await vi.waitFor(() => {
-      expect(destroyed.length).toBeGreaterThanOrEqual(2);
-    });
-  });
-
   it("does not emit unhandled rejections when stream iteration fails", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
@@ -294,5 +238,95 @@ describe("TTSManager", () => {
     );
 
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("TTSManager playback pipelining", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  function start(voice: boolean, text: string, provider: TextToSpeechProvider = new FakeTts()) {
+    const manager = new TTSManager("s1", pino({ level: "silent" }), provider);
+    const abort = new AbortController();
+    const ids: string[] = [];
+    const task = manager.generateAndWaitForPlayback(
+      text,
+      (msg) => {
+        if (isAudioOutputMessage(msg)) ids.push(msg.payload.id);
+      },
+      abort.signal,
+      voice,
+    );
+    async function waitForAudio(count: number) {
+      await vi.waitFor(() => expect(ids).toHaveLength(count));
+    }
+    return { manager, ids, task, abort, waitForAudio };
+  }
+
+  it("destroys the unread third stream after abort", async () => {
+    const streams = new Map<string, Readable>();
+    const { abort, task, waitForAudio } = start(true, "One. Two. Three.", {
+      async synthesizeSpeech(text) {
+        const audio = await new FakeTts().synthesizeSpeech();
+        streams.set(text, audio.stream);
+        return audio;
+      },
+    });
+    await waitForAudio(2);
+    const third = streams.get("Three.");
+    expect(third?.readableDidRead).toBe(false);
+    expect(third?.destroyed).toBe(false);
+    abort.abort();
+    await task;
+    expect(third?.destroyed).toBe(true);
+  });
+
+  it.each([true, false])("limits pending sentences with voice mode %s", async (voice) => {
+    const { manager, ids, task, waitForAudio } = start(voice, "One. Two. Three.");
+    vi.useFakeTimers();
+    let settled = false;
+    const completion = task.finally(() => {
+      settled = true;
+    });
+    for (let index = 0; index < 3; index++) {
+      await waitForAudio(Math.min(3, index + (voice ? 2 : 1)));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      manager.confirmAudioPlayed(ids[index]);
+    }
+    await completion;
+  });
+
+  it("waits for the first confirmation before reporting a second synthesis failure", async () => {
+    const gate = Promise.withResolvers<void>();
+    const failure = new Error("second sentence failed");
+    const { manager, ids, task, waitForAudio } = start(true, "One. Two.", {
+      async synthesizeSpeech(text) {
+        if (text === "Two.") {
+          await gate.promise;
+          throw failure;
+        }
+        return new FakeTts().synthesizeSpeech();
+      },
+    });
+    vi.useFakeTimers();
+    let settled = false;
+    const result = task.catch((error: unknown) => {
+      settled = true;
+      return error;
+    });
+    await waitForAudio(1);
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    manager.confirmAudioPlayed(ids[0]);
+    expect(await result).toBe(failure);
+  });
+
+  it("cancelPendingPlaybacks releases both outstanding segments", async () => {
+    const { manager, task, waitForAudio } = start(true, "One. Two.");
+    await waitForAudio(2);
+    manager.cancelPendingPlaybacks("interrupt");
+    await task;
   });
 });

@@ -233,7 +233,7 @@ export class PluginExecutionApprovals {
     this.publish();
   }
 
-  /** Directly records a user decision (e.g. Allow or Block from Settings -> Plugins). */
+  /** Directly records a user decision (e.g. Allow or Block from Plugins). */
   setDecision(serverId: string, pluginId: string, decision: PluginExecutionDecision): void {
     const previous = this.getDecision(serverId, pluginId);
     const removedPending = this.pruneQueue(

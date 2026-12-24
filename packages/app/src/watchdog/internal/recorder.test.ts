@@ -1,3 +1,8 @@
+import {
+  createWorkspaceSwitch,
+  createWorkspaceSwitchCommand,
+} from "@/mobile-panels/workspace-switch";
+import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import { expect, test } from "vitest";
 import { createRecorder } from "./recorder";
 
@@ -100,4 +105,123 @@ test("dynamic regions are bounded and summaries reset each interval", () => {
   recorder.render({ id: "new", phase: "mount", actualDuration: 1, startTime: 0, commitTime: 1 });
   recorder.flushRenders();
   expect(events.at(-1)?.fields.region).toBe("new");
+});
+
+test("sidebar switch records the destination commit, readiness and root renders through release", async () => {
+  const { recorder, events, advance } = fixture();
+  const afterPaint = createManualAfterPaintScheduler();
+  const controller = createWorkspaceSwitch({
+    diagnostics: recorder.workspaceSwitch,
+    present: () => advance(2),
+    prepare: () => () => {},
+    navigate: () => {},
+    afterPaint,
+  });
+  const command = createWorkspaceSwitchCommand({
+    pressClock: recorder.now,
+    isCompactNative: () => true,
+    getController: () => controller,
+    getFocusedWorkspace: () => ({ serverId: "local", workspaceId: "a" }),
+    getSettledPanel: () => ({ target: "agent-list", revision: 1 }),
+    dismissKeyboard: () => advance(1),
+    closeWorkspaceSidebar: () => {},
+    workspaceExists: () => true,
+    navigateToWorkspace: () => {},
+  });
+  const render = (actualDuration: number, id = "App") =>
+    recorder.render({ id, phase: "update", actualDuration, startTime: 0, commitTime: 20 });
+  render(1);
+  command.openWorkspace({ serverId: "local", workspaceId: "b" });
+  const destination = controller.getOpeningDestination("local", "b")!;
+  expect(events.map((e) => e.name)).toEqual([
+    "workspace.switch.press",
+    "workspace.switch.cover_on",
+  ]);
+  advance(17);
+  destination.measure?.("committed");
+  destination.measure?.({ rows: 7 });
+  render(5, "WorkspaceDeck");
+  render(16);
+  advance(10);
+  await Promise.resolve();
+  destination.measure?.({ rows: 11 });
+  render(3.5);
+  advance(80);
+  destination.laidOut();
+  advance(20);
+  destination.measure?.("listReady");
+  destination.present({ kind: "fallthrough", view: "chat" });
+  render(4);
+  advance(18);
+  afterPaint.run();
+  render(1);
+  expect(events.filter((e) => e.name.startsWith("workspace.switch."))).toEqual([
+    { name: "workspace.switch.press", fields: { switchId: "1", jsMonoMs: "0" } },
+    { name: "workspace.switch.cover_on", fields: { switchId: "1", jsMonoMs: "3" } },
+    {
+      name: "workspace.switch.first_commit_rows",
+      fields: { switchId: "1", jsMonoMs: "20", count: "7" },
+    },
+    { name: "workspace.switch.first_task_end", fields: { switchId: "1", jsMonoMs: "30" } },
+    { name: "workspace.switch.probe_laid_out", fields: { switchId: "1", jsMonoMs: "110" } },
+    { name: "workspace.switch.list_ready", fields: { switchId: "1", jsMonoMs: "130" } },
+    { name: "workspace.switch.cover_off", fields: { switchId: "1", jsMonoMs: "132" } },
+    {
+      name: "workspace.switch.finished",
+      fields: { switchId: "1", jsMonoMs: "150", smallCommitCount: "2", smallCommitTotalMs: "7.5" },
+    },
+  ]);
+});
+
+test("a failed preparation closes the switch window before activity starts", () => {
+  const { recorder, events } = fixture();
+  const controller = createWorkspaceSwitch({
+    diagnostics: recorder.workspaceSwitch,
+    present: () => {},
+    prepare: () => {
+      throw new Error("prepare failed");
+    },
+    navigate: () => {},
+    afterPaint: createManualAfterPaintScheduler(),
+  });
+  expect(() => controller.begin({ serverId: "local", workspaceId: "b" }, () => {})).toThrow(
+    "prepare failed",
+  );
+  expect(events.at(-1)?.name).toBe("workspace.switch.finished");
+});
+
+test("a replacement ignores the prior destination's microtask, rows, readiness and render time", async () => {
+  const { recorder, events } = fixture();
+  const trace = recorder.workspaceSwitch;
+  trace.begin(1);
+  trace.committed(1);
+  recorder.render({ id: "App", phase: "update", actualDuration: 8, startTime: 0, commitTime: 8 });
+  trace.begin(2);
+  const afterReplacement = events.length;
+  trace.rows(1, 7);
+  trace.listReady(1);
+  await Promise.resolve();
+  trace.finish();
+  expect(events.slice(afterReplacement)).toEqual([
+    {
+      name: "workspace.switch.finished",
+      fields: { switchId: "2", jsMonoMs: "0", smallCommitCount: "0", smallCommitTotalMs: "0" },
+    },
+  ]);
+});
+
+test("the loading commit closes the row sample before cached history mounts", async () => {
+  const { recorder, events } = fixture();
+  const trace = recorder.workspaceSwitch;
+  trace.begin(1);
+  trace.committed(1);
+  recorder.render({ id: "App", phase: "update", actualDuration: 32, startTime: 0, commitTime: 32 });
+  await Promise.resolve();
+  trace.rows(1, 7);
+  expect(events.filter((event) => event.name === "workspace.switch.first_commit_rows")).toEqual([
+    {
+      name: "workspace.switch.first_commit_rows",
+      fields: { switchId: "1", jsMonoMs: "0", count: "0" },
+    },
+  ]);
 });

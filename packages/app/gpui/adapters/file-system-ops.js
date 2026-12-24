@@ -1,4 +1,7 @@
-const pathOf = (value) => String(value?.uri ?? value).replace(/^file:\/\//, "");
+import { fileUriToPath, pathToFileUri } from "./file-uri";
+
+// Accepts a URI, a plain path, or a `File` / `Directory`.
+const pathOf = (value) => fileUriToPath(value?.uri ?? value);
 const join = (parts) =>
   parts
     .map(pathOf)
@@ -34,8 +37,8 @@ export function createFileSystem({ fs, promises, paths }) {
     if (dir) await promises.mkdir(dir, { recursive: true });
   }
 
-  const cacheDirectory = `file://${paths.appCache}/paseo-gpui/`;
-  const documentDirectory = `file://${paths.appData}/paseo-gpui/`;
+  const cacheDirectory = pathToFileUri(`${paths.appCache}/paseo-gpui/`);
+  const documentDirectory = pathToFileUri(`${paths.appData}/paseo-gpui/`);
   const EncodingType = { Base64: "base64", UTF8: "utf8" };
   const Paths = { cache: cacheDirectory, document: documentDirectory };
 
@@ -80,7 +83,7 @@ export function createFileSystem({ fs, promises, paths }) {
 
   class File {
     constructor(...parts) {
-      this.uri = `file://${join(parts)}`;
+      this.uri = pathToFileUri(join(parts));
     }
     get name() {
       return pathOf(this).split("/").at(-1);
@@ -140,7 +143,7 @@ export function createFileSystem({ fs, promises, paths }) {
 
   class Directory {
     constructor(...parts) {
-      this.uri = `file://${join(parts)}`;
+      this.uri = pathToFileUri(join(parts));
     }
     get exists() {
       return fs.existsSync(pathOf(this));

@@ -19,11 +19,18 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
 
   struct OnLinkPress {
       std::string url;
-      std::string sourceType;
+    std::string sourceType;
     };
 
   struct OnLinkLongPress {
       std::string url;
+    };
+
+  struct OnLinkContextMenu {
+      std::string url;
+    std::string sourceType;
+    double pageX;
+    double pageY;
     };
 
   struct OnImagePress {
@@ -68,6 +75,8 @@ class EnrichedMarkdownEventEmitter : public ViewEventEmitter {
   void onLinkPress(OnLinkPress value) const;
 
   void onLinkLongPress(OnLinkLongPress value) const;
+
+  void onLinkContextMenu(OnLinkContextMenu value) const;
 
   void onImagePress(OnImagePress value) const;
 
@@ -299,11 +308,18 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
 
   struct OnLinkPress {
       std::string url;
-      std::string sourceType;
+    std::string sourceType;
     };
 
   struct OnLinkLongPress {
       std::string url;
+    };
+
+  struct OnLinkContextMenu {
+      std::string url;
+    std::string sourceType;
+    double pageX;
+    double pageY;
     };
 
   struct OnImagePress {
@@ -348,6 +364,8 @@ class EnrichedMarkdownTextEventEmitter : public ViewEventEmitter {
   void onLinkPress(OnLinkPress value) const;
 
   void onLinkLongPress(OnLinkLongPress value) const;
+
+  void onLinkContextMenu(OnLinkContextMenu value) const;
 
   void onImagePress(OnImagePress value) const;
 

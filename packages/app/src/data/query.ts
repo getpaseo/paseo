@@ -52,6 +52,14 @@ export function useReplicaQuery<
   return useQuery(replicaQueryOptions(input), queryClient);
 }
 
+export type ReplicaQueriesInput<TData> = ReplicaQueryInput<TData, Error, TData, QueryKey>;
+
+export function useReplicaQueries<TData>(
+  inputs: ReplicaQueriesInput<TData>[],
+): UseQueryResult<TData, Error>[] {
+  return useQueries({ queries: inputs.map((input) => replicaQueryOptions(input)) });
+}
+
 export function useFetchQuery<
   TQueryFnData,
   TError = Error,
