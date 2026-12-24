@@ -68,6 +68,8 @@ const WORKSPACE_CONTEXT_MESSAGE =
   "This browser tool needs a workspace. Start the agent from a Paseo workspace before calling browser_new_tab or browser_list_tabs.";
 const URL_WHITESPACE_PATTERN = /\s/;
 const NON_HTTP_EXPLICIT_SCHEME_PATTERN = /^(?!https?:\/\/)[a-z][a-z0-9+.-]*:\/\//i;
+// The desktop capture has a 30-second budget; leave room for host IPC round-trips.
+const FULL_PAGE_SCREENSHOT_BROKER_TIMEOUT_MS = 40_000;
 
 // browserToolStructuredResult strips base64 pixels from structuredContent and emits them as an image content block.
 const BrowserToolsScreenshotResultSchema = BrowserAutomationScreenshotResultSchema.omit({
@@ -478,6 +480,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       projectStructuredContent: projectBrowserScreenshotStructuredContent,
     },
     prepare: ({ browserId, fullPage }) => ({
+      ...(fullPage ? { timeoutMs: FULL_PAGE_SCREENSHOT_BROKER_TIMEOUT_MS } : {}),
       args: {
         browserId,
         fullPage: fullPage ?? false,
