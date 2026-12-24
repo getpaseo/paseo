@@ -924,6 +924,21 @@ describe("relative typed-entry configuration", () => {
     ]);
   });
 
+  it("suffix mode preserves spelling when a nested link differs in case", async () => {
+    mkdirSync(path.join(workspaceDir, "repo", "Lib"), { recursive: true });
+    writeFileSync(path.join(workspaceDir, "repo", "Lib", "Index.ts"), "");
+    expect(
+      await searchRelativeDirectoryEntries({
+        cwd: workspaceDir,
+        query: "lib/index.ts",
+        limit: 1,
+        includeFiles: true,
+        includeDirectories: false,
+        matchMode: "suffix",
+      }),
+    ).toEqual([{ path: "repo/Lib/Index.ts", kind: "file" }]);
+  });
+
   it("suffix mode finds a nested path behind more files than the scan budget", async () => {
     // A workspace of several repositories and worktrees: the file sits five folders deep, and every
     // folder on the way has wide siblings, so a walk that counts each file and folder it lists
