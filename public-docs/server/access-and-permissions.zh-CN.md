@@ -58,7 +58,7 @@ paseo access status
 
 `enable` 同时会要求中继连接提供邀请，因此之后执行 `disable` 只会开放直接连接。
 
-设置了 daemon 密码时，`disable` 会失败。请先了解[移除密码](#daemon-password)会断开哪些客户端，再运行 `paseo daemon set-password --remove` 移除密码。在应用中关闭访问控制时，应用会提示同时移除密码。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
+设置了 daemon 密码时，`disable` 会失败。请先了解[移除密码](#daemon-password)会断开哪些客户端，再运行 `paseo daemon set-password --remove` 移除密码。在应用中，移除密码之前，访问控制开关会一直锁定。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
 
 开启任一要求都会断开不满足该要求的现有会话。如果 daemon 已停止，`paseo access` 会直接读写 `paseo.db`，更改在下次启动时生效。
 

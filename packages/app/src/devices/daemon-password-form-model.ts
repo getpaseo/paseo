@@ -6,12 +6,7 @@ import type { HostConnection } from "@/types/host-connection";
 export const DAEMON_PASSWORD_MIN_CHARS = 8;
 export const DAEMON_PASSWORD_MAX_BYTES = 72;
 
-export type DaemonPasswordFormStep = "set" | "change" | "remove" | "disableAccessControl";
-
-/** The steps that take the password away. They share its field and validation. */
-export function removesPassword(step: DaemonPasswordFormStep): boolean {
-  return step === "remove" || step === "disableAccessControl";
-}
+export type DaemonPasswordFormStep = "set" | "change" | "remove";
 
 export type DaemonPasswordFieldErrorCode =
   | "current_password_required"
@@ -41,36 +36,11 @@ export interface DaemonPasswordFormState {
   submitError: string | null;
 }
 
-/** `disableAccessControl` opens straight on removal: disabling takes the password with it. */
-/** The two steps of taking the password away, for a caller that does more in between. */
-export interface PasswordRemoval {
-  /** Removes it from the host. */
-  remove(): Promise<unknown>;
-  /** Drops this device's saved copy, which reconnects to the host. */
-  forget(): Promise<unknown>;
-}
-
-/** `incomplete`: the password is gone from the host and a later step failed. */
-export type DisableAccessControlOutcome =
-  | { status: "done" }
-  | { status: "busy" }
-  | { status: "incomplete"; error: unknown };
-
-/** Removes the password and disables access control as one change. */
-export type DisableAccessControl = (
-  password: PasswordRemoval,
-) => Promise<DisableAccessControlOutcome>;
-
-/** What the password form is open to do. */
-export type DaemonPasswordOperation =
-  | { mode: "set" | "change" }
-  | { mode: "disableAccessControl"; disableAccessControl: DisableAccessControl };
-
-export const SET_PASSWORD: DaemonPasswordOperation = { mode: "set" };
-export const CHANGE_PASSWORD: DaemonPasswordOperation = { mode: "change" };
+/** What the password form is open to do. Removing starts from `change`. */
+export type DaemonPasswordMode = "set" | "change";
 
 export interface DaemonPasswordFormSnapshot {
-  mode: DaemonPasswordOperation["mode"];
+  mode: DaemonPasswordMode;
   isLocalCredential: boolean;
 }
 
@@ -121,37 +91,30 @@ export function shouldSyncHostProfilePassword(input: {
 }
 
 /** The password sheet's change: on the host, then in this device's saved copy. */
-export function daemonPasswordChange(input: {
+export async function changeDaemonPassword(input: {
   client: Pick<DaemonClient, "setDaemonPassword" | "getLastServerInfoMessage">;
   payload: { password: string | null; currentPassword?: string };
   connections: readonly HostConnection[];
   saveHostPassword(password: string): Promise<void>;
 }) {
   const { client, payload, connections, saveHostPassword } = input;
-
-  function changeOnHost() {
-    return client.setDaemonPassword(payload);
-  }
+  const result = await client.setDaemonPassword(payload);
 
   // Saving reconnects the host and retires `client`, so it comes last.
-  async function saveOnThisDevice(): Promise<void> {
-    const serverInfo = client.getLastServerInfoMessage();
+  const serverInfo = client.getLastServerInfoMessage();
+  if (!keepsSavedPassword(serverInfo)) {
     // A copy saved by an earlier build is stale now, and another connection would still send it.
-    if (!keepsSavedPassword(serverInfo)) return saveHostPassword("");
-    const sync = shouldSyncHostProfilePassword({
-      localCredentialAuth: serverInfo?.localCredentialAuth === true,
-      connections,
-    });
-    if (sync) await saveHostPassword(payload.password ?? "");
-  }
-
-  async function apply() {
-    const result = await changeOnHost();
-    await saveOnThisDevice();
+    await saveHostPassword("");
     return result;
   }
-
-  return { changeOnHost, saveOnThisDevice, apply };
+  const sync = shouldSyncHostProfilePassword({
+    localCredentialAuth: serverInfo?.localCredentialAuth === true,
+    connections,
+  });
+  if (sync) {
+    await saveHostPassword(payload.password ?? "");
+  }
+  return result;
 }
 
 const EMPTY_FIELD_ERRORS: DaemonPasswordFormFieldErrors = {
@@ -260,7 +223,7 @@ export function openDaemonPasswordForm(
       }
 
       const fieldErrors: DaemonPasswordFormFieldErrors = { ...EMPTY_FIELD_ERRORS };
-      const removing = removesPassword(state.step);
+      const removing = state.step === "remove";
       const needsCurrentPassword =
         (state.step === "change" || removing) && !state.isLocalCredential;
 

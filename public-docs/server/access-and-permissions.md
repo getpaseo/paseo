@@ -60,7 +60,7 @@ paseo access status
 
 `enable` also requires invitations over the relay, so a later `disable` opens direct connections only.
 
-While a daemon password is set, `disable` fails. Remove the password first with `paseo daemon set-password --remove`, after reading what [removing it](#daemon-password) disconnects. In the app, turning access control off offers to remove the password for you. While `PASEO_PASSWORD` is set, access control stays on.
+While a daemon password is set, `disable` fails. Remove the password first with `paseo daemon set-password --remove`, after reading what [removing it](#daemon-password) disconnects. In the app, the access control switch stays locked until you remove the password. While `PASEO_PASSWORD` is set, access control stays on.
 
 Turning either requirement on disconnects open sessions that do not meet it. If the daemon is stopped, `paseo access` reads and updates `paseo.db` directly, and the change applies on the next start.
 
