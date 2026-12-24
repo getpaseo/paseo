@@ -16,16 +16,7 @@ import { renderSent, type Paint } from "./presentation";
 const SHOWS_SOURCE_RUNS = false;
 
 export function PromptText(props: PromptTextProps): ReactElement {
-  if (SHOWS_SOURCE_RUNS) return <SourceRunPromptText {...props} />;
-  return <PlainPromptText {...props} />;
-}
-
-function PlainPromptText({ source, style, testID }: PromptTextProps): ReactElement {
-  return (
-    <AppearanceText selectable style={style} testID={testID} dataSet={MESSAGE_TEXT_DATASET}>
-      {source}
-    </AppearanceText>
-  );
+  return <PromptTextView {...props} showsSourceRuns={SHOWS_SOURCE_RUNS} />;
 }
 
 const SOURCE_RUNS: Paint<ReactNode> = {
@@ -37,17 +28,21 @@ const SOURCE_RUNS: Paint<ReactNode> = {
   ),
 };
 
-/** `PromptText` with source runs on. */
-export function SourceRunPromptText({
+/** `PromptText` with the choice of source runs made by the caller. */
+export function PromptTextView({
   source,
   prompt,
   style,
   testID,
-}: PromptTextProps): ReactElement {
-  const runs = useMemo(() => renderSent(prompt, source, SOURCE_RUNS), [prompt, source]);
+  showsSourceRuns,
+}: PromptTextProps & { showsSourceRuns: boolean }): ReactElement {
+  const content = useMemo(
+    () => (showsSourceRuns ? renderSent(prompt, source, SOURCE_RUNS) : source),
+    [showsSourceRuns, prompt, source],
+  );
   return (
     <AppearanceText selectable style={style} testID={testID} dataSet={MESSAGE_TEXT_DATASET}>
-      {runs}
+      {content}
     </AppearanceText>
   );
 }
