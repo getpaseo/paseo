@@ -6,7 +6,8 @@ export type DaemonPasswordErrorCode =
   | "managed_by_env"
   | "current_password_required"
   | "incorrect_password"
-  | "invalid_password";
+  | "invalid_password"
+  | "device_key_required";
 
 export class DaemonPasswordError extends Error {
   readonly code: DaemonPasswordErrorCode;
@@ -43,6 +44,8 @@ export interface SetDaemonPasswordInput {
   password: string | null;
   currentPassword?: string;
   isLocalCredential: boolean;
+  /** Whether the caller gets back in once there is no password. Unless it does, removal is refused. */
+  canSignInWithoutPassword?: boolean;
 }
 
 export interface SetDaemonPasswordResult {
@@ -102,7 +105,7 @@ export class DaemonPasswordStore {
     }
     const versionBefore = this.version;
     const result = await this.limiter.run(() => this.comparePassword(candidate, currentHash));
-    if (result.ok && this.version !== versionBefore && this.passwordHash !== undefined) {
+    if (result.ok && this.version !== versionBefore) {
       return { ok: false, throttled: false };
     }
     return result;
@@ -196,6 +199,12 @@ export class DaemonPasswordStore {
     if (input.password === null) {
       if (!previousConfigured) {
         return { passwordConfigured: false, previousConfigured: false, changed: false };
+      }
+      if (!input.isLocalCredential && !input.canSignInWithoutPassword) {
+        throw new DaemonPasswordError(
+          "device_key_required",
+          "Password not removed: this connection signs in with the password alone, so removing it would lock you out. Remove it on the host machine with: paseo daemon set-password --remove",
+        );
       }
       if (this.version !== versionBefore) {
         throw new DaemonPasswordError(

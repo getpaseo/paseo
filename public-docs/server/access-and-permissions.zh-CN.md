@@ -26,12 +26,14 @@ paseo daemon set-password
 paseo daemon set-password --remove
 ```
 
+仅凭密码登录的远程客户端无法移除密码，否则它将无法再次连接。请在主机上运行上述命令，或在持有自己设备密钥的设备上移除密码。
+
 在前台部署（`paseo daemon run` 或 Docker）中，也可以通过环境变量 `PASEO_PASSWORD` 设置密码。当密码由 `PASEO_PASSWORD` 控制时，`paseo daemon set-password` 会拒绝修改，直到你更新或取消该环境变量并重启。
 
 ### 密码行为与限制 {#password-behavior-and-limits}
 
 - **存储方式**：以 bcrypt 哈希（cost 12）保存在 `$PASEO_HOME/config.json` 的 `daemon.auth.password` 中。最大长度为 72 UTF-8 字节。
-- **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话，持有自己设备密钥的设备除外。移除密码会立即生效，且不会断开已有的远程会话。
+- **在线生效**：通过 `paseo daemon set-password` 设置、更换或移除密码，或通过 `paseo daemon reload` 重载 `config.json` 后，更改立即生效并断开其他活动的远程会话，持有自己设备密钥的设备除外。
 - **速率限制**：daemon 允许前 3 次验证失败无延迟，随后按 500 ms 至 5 秒指数退避，同时最多允许 2 个并发验证和 16 个排队请求。
 - **本地 owner IPC 免密**：本地 CLI 命令和 Paseo 桌面端通过 daemon 的用户私有 IPC 套接字（`ownerEndpoint`，Unix 下权限为 `0600`，Windows 下为随机命名的当前用户管道）连接，以 owner 身份认证，无需输入 daemon 密码。
 - **保持访问控制开启**：设置了密码时无法关闭访问控制。移除密码后访问控制保持开启，新连接需要已配对设备或邀请。

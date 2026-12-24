@@ -26,6 +26,8 @@ const PASSWORD_WRONG = "closed 4401 Incorrect password";
 const SIGN_IN_NEEDED = "closed 4401 Authentication required";
 const AUTH_REQUIRED = `refused auth_required [device_auth, invite], ${SIGN_IN_NEEDED}`;
 const NEW_PASSWORD = "rotated-password";
+const REMOVAL_REFUSED =
+  "Password not removed: this connection signs in with the password alone, so removing it would lock you out. Remove it on the host machine with: paseo daemon set-password --remove";
 
 const hosts = createAdmissionHosts();
 
@@ -123,7 +125,7 @@ describe("password changes", () => {
       "saved password": await host.admissionOutcome("direct", { password: PASSWORD }),
       "minted key": await host.admissionOutcome("direct", { key: mintedKey }),
     }).toEqual({
-      "Stable, direct": OPEN,
+      "Stable, direct": SIGN_IN_NEEDED,
       "Nightly first sign-in": OPEN,
       // T2: with no password and access never turned on, this host is open again.
       "no credential": AUTH_REQUIRED,
@@ -132,7 +134,7 @@ describe("password changes", () => {
     });
   });
 
-  test("a remote Stable client that removes it cannot sign back in [T2]", async () => {
+  test("a remote Stable client cannot remove it, because nothing else would let it back in", async () => {
     const host = await hosts.start("off", "config.json");
     const stable = await host.connect("relay", { password: PASSWORD });
 
@@ -142,13 +144,16 @@ describe("password changes", () => {
       currentPassword: PASSWORD,
     });
 
-    expect(response.payload).toMatchObject({ passwordConfigured: false });
+    expect(response).toMatchObject({
+      type: "rpc_error",
+      payload: { code: "device_key_required", error: REMOVAL_REFUSED },
+    });
     expect({
       "its session": await stable.status(),
-      "next connection": await host.admissionOutcome("relay", {}),
+      "next connection": await host.admissionOutcome("relay", { password: PASSWORD }),
     }).toEqual({
       "its session": OPEN,
-      "next connection": AUTH_REQUIRED,
+      "next connection": "owner",
     });
   });
 
@@ -199,6 +204,91 @@ describe("password changes", () => {
       AUTH_REQUIRED,
       "owner",
     ]);
+  });
+});
+
+describe("removing the password", () => {
+  async function remove(caller: Connection, currentPassword = PASSWORD): Promise<string> {
+    const response = await caller.request({
+      type: "daemon.auth.password.set.request",
+      password: null,
+      currentPassword,
+    });
+    return response.type === "rpc_error" ? String(response.payload?.code) : response.type;
+  }
+
+  test("ends every other session that the password alone admitted", async () => {
+    const host = await hosts.start("off", "config.json");
+    const sessions = await connectAll(host, {
+      caller: ["relay", { key: host.seed.devices.owner }],
+      "Stable, direct": ["direct", { password: PASSWORD }],
+      "Stable, relay": ["relay", { password: PASSWORD }],
+      "Nightly first sign-in": ["direct", { password: PASSWORD, key: createDeviceKey() }],
+      "Teammate device": ["direct", { key: host.seed.devices.teammate }],
+      "local socket": ["socket", {}],
+    });
+
+    expect(await remove(sessions.caller)).toBe("daemon.auth.password.set.response");
+
+    expect(await statuses(sessions)).toEqual({
+      caller: OPEN,
+      "Stable, direct": SIGN_IN_NEEDED,
+      "Stable, relay": SIGN_IN_NEEDED,
+      "Nightly first sign-in": OPEN,
+      "Teammate device": OPEN,
+      "local socket": OPEN,
+    });
+  });
+
+  test("is refused from a direct client that sends the password on the upgrade", async () => {
+    const host = await hosts.start("off", "config.json");
+    const stable = await host.connect("direct", { password: PASSWORD });
+
+    expect(await remove(stable)).toBe("device_key_required");
+    expect(await host.admissionOutcome("direct", { password: PASSWORD })).toBe("owner");
+  });
+
+  test("is refused from the keyless client that set it", async () => {
+    const host = await hosts.start("off", "none");
+    const setter = await host.connect("relay");
+    await setter.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
+
+    expect(await remove(setter)).toBe("device_key_required");
+    expect(await setter.status()).toBe(OPEN);
+  });
+
+  test("is allowed from the client with a device key that set it", async () => {
+    const host = await hosts.start("off", "none");
+    const key = createDeviceKey();
+    const setter = await host.connect("relay", { key });
+    await setter.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
+
+    expect(await remove(setter)).toBe("daemon.auth.password.set.response");
+    expect(await host.admissionOutcome("relay", { key })).toBe("owner + device credential");
+  });
+
+  test("is allowed from a password sign-in that enrolled a device key", async () => {
+    const host = await hosts.start("off", "config.json");
+    const key = createDeviceKey();
+    const nightly = await host.connect("direct", { password: PASSWORD, key });
+
+    expect(await remove(nightly)).toBe("daemon.auth.password.set.response");
+    expect(await host.admissionOutcome("direct", { key })).toBe("owner + device credential");
+  });
+
+  test("by config reload ends the same sessions", async () => {
+    const host = await hosts.start("off", "config.json");
+    const sessions = await connectAll(host, {
+      "Stable, direct": ["direct", { password: PASSWORD }],
+      "Owner device": ["relay", { key: host.seed.devices.owner }],
+    });
+
+    await host.reloadConfigPassword(null);
+
+    expect(await statuses(sessions)).toEqual({
+      "Stable, direct": SIGN_IN_NEEDED,
+      "Owner device": OPEN,
+    });
   });
 });
 

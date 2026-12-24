@@ -47,6 +47,7 @@ describe("DaemonPasswordStore", () => {
       password: null,
       currentPassword: "second-password",
       isLocalCredential: false,
+      canSignInWithoutPassword: true,
     });
     expect(removeRes).toEqual({
       passwordConfigured: false,

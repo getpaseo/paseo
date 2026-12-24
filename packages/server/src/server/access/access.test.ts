@@ -1256,6 +1256,23 @@ describe("AccessService", () => {
     expect(harness.service.getPolicy().mode).toBe("open");
   });
 
+  test("says which transports would still ask for a sign-in without the password", async () => {
+    // A PASEO_PASSWORD is never written down, so what is stored underneath stays as it was.
+    const passwordStore = new DaemonPasswordStore({
+      initialHash: await hashDaemonPasswordAsync("env-pass"),
+      managedByEnv: true,
+    });
+    const { service } = await createHarness({ passwordStore });
+    const asksForSignIn = () => ({
+      direct: service.requiresSignInWithoutPassword("direct"),
+      relay: service.requiresSignInWithoutPassword("relay"),
+    });
+
+    expect(asksForSignIn()).toEqual({ direct: false, relay: false });
+    service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    expect(asksForSignIn()).toEqual({ direct: false, relay: true });
+  });
+
   test("setting a password turns access control on and enrolls the caller's device", async () => {
     const harness = await createHarness();
     const device = {

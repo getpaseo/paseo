@@ -600,6 +600,23 @@ function loginSurvivesPasswordChange(login: {
   );
 }
 
+function restsOnMoreThanPassword(connection: SessionConnection): boolean {
+  return connection.authMethod === "plugin" || loginSurvivesPasswordChange(connection);
+}
+
+type PasswordChangeCloseReason =
+  | "Password required"
+  | "Incorrect password"
+  | "Authentication required";
+
+function closeReasonForPasswordChange(change: {
+  configured: boolean;
+  previousConfigured: boolean;
+}): PasswordChangeCloseReason {
+  if (!change.configured) return "Authentication required";
+  return change.previousConfigured ? "Incorrect password" : "Password required";
+}
+
 function toServerCapabilityState(params: {
   state: SpeechReadinessSnapshot["dictation"];
   reason: string;
@@ -4042,6 +4059,7 @@ export class VoiceAssistantWebSocketServer {
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
+      canSignInWithoutPassword: this.canSignInWithoutPassword(connection),
     });
     if (!result.changed) {
       return {
@@ -4049,26 +4067,29 @@ export class VoiceAssistantWebSocketServer {
         disconnectedSessionCount: 0,
       };
     }
+    const eviction = this.evictSessionsAfterPasswordChange({
+      exceptSessionId: connection.session.getSessionId(),
+      closeReason: closeReasonForPasswordChange({
+        configured: result.passwordConfigured,
+        previousConfigured: result.previousConfigured,
+      }),
+    });
     if (result.passwordConfigured) {
-      const eviction = this.evictSessionsAfterPasswordChange({
-        exceptSessionId: connection.session.getSessionId(),
-        closeReason: result.previousConfigured ? "Incorrect password" : "Password required",
-      });
       const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
       if (change) {
         this.adoptEnrolledCredential(connection, change.enrolledCredential);
       }
-      const disconnectedSessionCount = await eviction;
-      return {
-        passwordConfigured: true,
-        disconnectedSessionCount,
-      };
     }
-    this.broadcastServerInfoUpdate();
     return {
-      passwordConfigured: false,
-      disconnectedSessionCount: 0,
+      passwordConfigured: result.passwordConfigured,
+      disconnectedSessionCount: await eviction,
     };
+  }
+
+  private canSignInWithoutPassword(connection: SessionConnection): boolean {
+    if (restsOnMoreThanPassword(connection)) return true;
+    const transport = this.accessTransportOf(connection);
+    return this.accessService?.requiresSignInWithoutPassword(transport) !== true;
   }
 
   // A change the caller made may have enrolled its device; its live session now stands on that.
@@ -4104,15 +4125,13 @@ export class VoiceAssistantWebSocketServer {
   private bindPasswordReloadListener(): () => void {
     return this.passwordStore.onChange((event) => {
       if (event.source !== "reload") return;
+      this.evictInBackground(
+        this.evictSessionsAfterPasswordChange({
+          closeReason: closeReasonForPasswordChange(event),
+        }),
+      );
       if (event.configured) {
-        this.evictInBackground(
-          this.evictSessionsAfterPasswordChange({
-            closeReason: event.previousConfigured ? "Incorrect password" : "Password required",
-          }),
-        );
         this.accessService?.recordPasswordLogin();
-      } else {
-        this.broadcastServerInfoUpdate();
       }
     });
   }
@@ -4370,7 +4389,7 @@ export class VoiceAssistantWebSocketServer {
 
   public async evictSessionsAfterPasswordChange(options: {
     exceptSessionId?: string;
-    closeReason: "Password required" | "Incorrect password";
+    closeReason: PasswordChangeCloseReason;
   }): Promise<number> {
     // A password means access control, and tunnels outlive the session that issued them.
     this.networkTunnel.revokeUnprotected({
@@ -4536,9 +4555,7 @@ export class VoiceAssistantWebSocketServer {
     exceptSessionId: string | undefined,
   ): boolean {
     return (
-      connection.session.getSessionId() === exceptSessionId ||
-      connection.authMethod === "plugin" ||
-      loginSurvivesPasswordChange(connection)
+      connection.session.getSessionId() === exceptSessionId || restsOnMoreThanPassword(connection)
     );
   }
 
