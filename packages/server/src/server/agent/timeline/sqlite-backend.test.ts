@@ -319,32 +319,33 @@ describe("SQLite timeline durability", () => {
     const file = nextTestDatabasePath();
     let database = openTestTimelineDatabase(file);
     let timeline = createStoredAgentTimeline(database);
-    const cutOff: TimelineScope = { agentId: "agent", subagentId: "cut-off" };
-    const finished: TimelineScope = { agentId: "agent", subagentId: "finished" };
-    const otherAgent: TimelineScope = { agentId: "other", subagentId: "cut-off" };
-    const completed = { ...descriptor("finished", null), status: "completed" as const };
-    await timeline.recordChild(cutOff, () => descriptor("cut-off", "spawn"));
-    await timeline.recordChild(finished, () => completed);
-    await timeline.recordChild(otherAgent, () => descriptor("cut-off", null));
+    const children = [
+      { agentId: "agent", subagentId: "cut-off", status: "running" },
+      { agentId: "agent", subagentId: "finished", status: "completed" },
+      { agentId: "other", subagentId: "cut-off", status: "running" },
+    ] as const;
+    const [cutOff, finished, otherCutOff] = children;
+    const stored = ({ agentId, subagentId, status }: (typeof children)[number]) => ({
+      ...descriptor(subagentId, null),
+      parentAgentId: agentId,
+      status,
+    });
+    for (const child of children) await timeline.recordChild(child, () => stored(child));
     // The daemon crashes here: nothing ends the children before the database is opened again.
     await timeline.close();
     database.close();
 
     database = openTestTimelineDatabase(file);
     timeline = createStoredAgentTimeline(database);
-    const statuses = async (agentId: string) =>
-      (await timeline.listChildren(agentId)).map((child) => child.descriptor);
-    expect(await statuses("agent")).toEqual([
-      { ...descriptor("cut-off", "spawn"), status: "canceled" },
-      completed,
-    ]);
-    expect(await statuses("other")).toEqual([
-      { ...descriptor("cut-off", null), status: "canceled" },
-    ]);
+    const read = async ({ agentId, subagentId }: TimelineScope & { subagentId: string }) =>
+      (await timeline.listChildren(agentId, new Set([subagentId])))[0]?.descriptor;
+    expect(await read(cutOff)).toEqual({ ...stored(cutOff), status: "canceled" });
+    expect(await read(finished)).toEqual(stored(finished));
+    expect(await read(otherCutOff)).toEqual({ ...stored(otherCutOff), status: "canceled" });
 
     // A child its provider reports again is running again.
     await timeline.recordChild(cutOff, (previous) => ({ ...previous!, status: "running" }));
-    expect((await statuses("agent"))[0]?.status).toBe("running");
+    expect((await read(cutOff))?.status).toBe("running");
     await timeline.close();
     database.close();
   });
