@@ -9,7 +9,7 @@ import {
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type { UserComposerAttachment } from "@/attachments/types";
-import { submitAgentInput } from "./submit";
+import { submitAgentInput, SubmitErrorShownByCaller } from "./submit";
 
 function createDeferredPromise<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -57,6 +57,35 @@ describe("submitAgentInput", () => {
     expect(result).toBe("failed");
     expect(draft).toBe("hello");
     expect(sendError).toBe("Connection lost. Paseo could not confirm that your message was sent.");
+  });
+
+  it("restores the draft without copying an error the caller already shows", async () => {
+    let draft = "hello";
+    let sendError: string | null = "Earlier send failure";
+    const result = await submitAgentInput({
+      message: draft,
+      attachments: [],
+      isAgentRunning: false,
+      canSubmit: true,
+      queueMessage: vi.fn(),
+      submitMessage: async () => {
+        throw new SubmitErrorShownByCaller("Select a model");
+      },
+      getDraftRevision: () => 0,
+      clearDraft: vi.fn(),
+      setUserInput: (text) => {
+        draft = text;
+      },
+      setAttachments: vi.fn(),
+      setSendError: (message) => {
+        sendError = message;
+      },
+      setIsProcessing: vi.fn(),
+    });
+
+    expect(result).toBe("failed");
+    expect(draft).toBe("hello");
+    expect(sendError).toBeNull();
   });
 
   it("clears the composer before an in-flight submit resolves", async () => {

@@ -10,6 +10,7 @@ import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
 import { hashDaemonPasswordAsync } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
+import { gate } from "../test-utils/gate.js";
 import {
   DatabaseSchemaTooNewError,
   openDaemonDatabase,
@@ -95,6 +96,7 @@ describe("AccessService", () => {
     daemonPublicKeyB64?: string;
     password?: string;
     passwordFromEnv?: boolean;
+    passwordStore?: DaemonPasswordStore;
     now?: () => Date;
   }) {
     const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
@@ -115,10 +117,14 @@ describe("AccessService", () => {
       },
       close: () => realDatabase.close(),
     };
-    const passwordStore = new DaemonPasswordStore({
-      initialHash: options?.password ? await hashDaemonPasswordAsync(options.password) : undefined,
-      managedByEnv: options?.passwordFromEnv,
-    });
+    const passwordStore =
+      options?.passwordStore ??
+      new DaemonPasswordStore({
+        initialHash: options?.password
+          ? await hashDaemonPasswordAsync(options.password)
+          : undefined,
+        managedByEnv: options?.passwordFromEnv,
+      });
     const serverId = options?.serverId ?? `srv_${randomBytes(6).toString("hex")}`;
     const daemonPublicKeyB64 = options?.daemonPublicKeyB64 ?? makeDeviceKeyPair().publicKeyB64;
     const service = new AccessService({
@@ -134,6 +140,16 @@ describe("AccessService", () => {
       await removeTempDir(dir);
     });
     return { dir, database, writes, passwordStore, serverId, daemonPublicKeyB64, service };
+  }
+
+  /** Holds each password check until the test lets it through. */
+  class HeldPasswordStore extends DaemonPasswordStore {
+    readonly check = gate();
+
+    override async verify(candidate: string) {
+      await this.check.pass();
+      return super.verify(candidate);
+    }
   }
 
   async function admitNewAccount(
@@ -418,7 +434,7 @@ describe("AccessService", () => {
         clientType: "browser",
       },
     });
-    expect(replay).toMatchObject({ kind: "rejected", reason: "invalid_invite" });
+    expect(replay).toMatchObject({ kind: "rejected", reason: "invite_used" });
 
     // Expired invite fails cleanly
     const { token: expToken } = service.createInvitation(ownerCaller, {
@@ -636,6 +652,60 @@ describe("AccessService", () => {
     expect(followup).toMatchObject({
       kind: "admitted",
       admission: { accountId: "owner", authMethod: "device_key" },
+    });
+  });
+
+  test("reports the credential that a password sign-in replaces, so its sessions close", async () => {
+    const passwordStore = new HeldPasswordStore({
+      initialHash: await hashDaemonPasswordAsync("secret-pass"),
+    });
+    const { service } = await createHarness({ passwordStore });
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const { token } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "demo",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const provenDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Browser",
+      clientType: "browser",
+    };
+    const events: unknown[] = [];
+    service.subscribe((event) => events.push(event));
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientType: "browser" as const,
+      capabilities: { device_auth: true },
+    };
+
+    // The same key redeems an invitation while its password is still being checked.
+    const passwordSignIn = service.resolveHello({
+      hello: {
+        ...hello,
+        clientId: "cid-password",
+        auth: { kind: "password", password: "secret-pass" },
+      },
+      provenDevice,
+    });
+    await passwordStore.check.entered;
+    const invited = await service.resolveHello({
+      hello: { ...hello, clientId: "cid-invite", invite: token },
+      provenDevice,
+    });
+    passwordStore.check.release();
+    const signedIn = await passwordSignIn;
+
+    if (invited.kind !== "admitted" || signedIn.kind !== "admitted") {
+      throw new Error("expected both sign-ins to be admitted");
+    }
+    expect(signedIn.admission.accountId).toBe("owner");
+    expect(events).toContainEqual({
+      kind: "credential_revoked",
+      credentialId: invited.admission.credentialId,
+      accountId: invited.admission.accountId,
     });
   });
 
@@ -988,7 +1058,7 @@ describe("AccessService", () => {
     expect(service.listInvitations(ownerCaller)).toEqual([]);
     expect(await redeem(fromRevoked.token, "guest-a")).toMatchObject({
       kind: "rejected",
-      reason: "invalid_invite",
+      reason: "invite_used",
     });
 
     const downgraded = await admitNewAccount(service, "Downgraded Issuer", [

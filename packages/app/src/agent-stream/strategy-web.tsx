@@ -368,6 +368,7 @@ interface ActiveFollowOutputLayout {
   isActivationReady: boolean;
   renderLiveAuxiliary: StreamRenderInput["renderers"]["renderLiveAuxiliary"];
   pluginFooters: StreamRenderInput["pluginFooters"];
+  bottomOverlayInset: number;
   historyMounted: StreamRenderInput["segments"]["historyMounted"];
   historyVirtualized: StreamRenderInput["segments"]["historyVirtualized"];
   liveHead: StreamRenderInput["segments"]["liveHead"];
@@ -385,6 +386,7 @@ function activeFollowOutputLayoutsEqual(
     previous.activationKey === next.activationKey &&
     previous.isActivationReady === next.isActivationReady &&
     previous.renderLiveAuxiliary === next.renderLiveAuxiliary &&
+    previous.bottomOverlayInset === next.bottomOverlayInset &&
     previous.pluginFooters === next.pluginFooters &&
     previous.historyMounted === next.historyMounted &&
     previous.historyVirtualized === next.historyVirtualized &&
@@ -450,6 +452,12 @@ const StreamRowContent = React.memo(function StreamRowContent({
   return render(item, index, items);
 });
 
+/** Sits in the measured footer, so following output keeps the tail clear of bottom overlays. */
+function BottomOverlaySpacer({ height }: { height: number }) {
+  const style = useMemo(() => ({ height, flexShrink: 0 }), [height]);
+  return height > 0 ? <div style={style} /> : null;
+}
+
 function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: boolean }) {
   const {
     segments: inputSegments,
@@ -474,6 +482,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scrollEnabled,
     contentMaxWidth,
     outlineInset = 0,
+    bottomOverlayInset = 0,
     isMobileBreakpoint,
   } = props;
   const historyVirtualized = useRevisedHistoryRows(
@@ -1284,6 +1293,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       isActivationReady,
       renderLiveAuxiliary,
       pluginFooters,
+      bottomOverlayInset,
       historyMounted: segments.historyMounted,
       historyVirtualized: segments.historyVirtualized,
       liveHead: segments.liveHead,
@@ -1310,6 +1320,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
   }, [
     activationKey,
+    bottomOverlayInset,
     cancelPendingStickToBottom,
     isActive,
     isActivationReady,
@@ -1758,7 +1769,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     !boundary.hasMountedHistory &&
     !boundary.hasVirtualizedHistory &&
     !boundary.hasLiveHead &&
-    !liveAuxiliary;
+    !liveAuxiliary &&
+    bottomOverlayInset === 0;
 
   return (
     <div style={viewportStyle}>
@@ -1805,6 +1817,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
           <div ref={auxiliaryRef} style={streamRowStyle}>
             {pluginFooters}
             {liveAuxiliary}
+            <BottomOverlaySpacer height={bottomOverlayInset} />
           </div>
         </div>
       </div>

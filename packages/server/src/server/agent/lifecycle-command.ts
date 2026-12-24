@@ -6,7 +6,6 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
-import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
 import type { DaemonCaller } from "../authorization/index.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
@@ -15,6 +14,7 @@ export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
+  stopPendingResume(agentId: string): Promise<void>;
   archiveAgentForClient(
     agentId: string,
     options?: { actorAgentId?: string; caller?: DaemonCaller },
@@ -27,11 +27,6 @@ export interface LifecycleAgentManager {
     previousParentAgentId: string | null;
   }>;
   notifyAgentState(agentId: string): void;
-  setAgentMode(
-    agentId: string,
-    modeId: string,
-    options?: { expectedProvider?: AgentProvider },
-  ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
     updates: {
@@ -57,6 +52,7 @@ export async function cancelAgentRunCommand(
   agentId: string,
 ): Promise<{ cancelled: boolean }> {
   const { agentManager, agentStorage, logger } = dependencies;
+  await agentManager.stopPendingResume(agentId);
   const agent = agentManager.getAgent(agentId);
   if (!agent) {
     const record = await agentStorage.get(agentId);
@@ -124,6 +120,7 @@ export async function closeAgentCommand(
   agentId: string,
   options?: { caller?: DaemonCaller },
 ): Promise<void> {
+  await dependencies.agentManager.stopPendingResume(agentId);
   await dependencies.agentManager.closeAgent(
     agentId,
     options?.caller ? { caller: options.caller } : undefined,
@@ -180,20 +177,4 @@ export async function detachAgentCommand(
     agentId,
     ...result,
   };
-}
-
-export async function setAgentModeCommand(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
-  input: {
-    agentId: string;
-    modeId: string;
-    expectedProvider?: AgentProvider;
-  },
-): Promise<{ modeId: string; notice: AgentProviderNotice | null }> {
-  const notice = await dependencies.agentManager.setAgentMode(
-    input.agentId,
-    input.modeId,
-    input.expectedProvider ? { expectedProvider: input.expectedProvider } : undefined,
-  );
-  return { modeId: input.modeId, notice };
 }

@@ -3,14 +3,19 @@ import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import CheckCircle2 from "lucide-react-native/icons/circle-check";
 import Info from "lucide-react-native/icons/info";
 import XCircle from "lucide-react-native/icons/circle-x";
+import X from "lucide-react-native/icons/x";
 import { type ReactNode, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import {
   ALERT_ICON_SIZE,
   type AlertSize,
   createControlGeometry,
 } from "@/components/ui/control-geometry";
+import { iconButtonChromeHang, mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { hexColorWithAlpha } from "@/utils/color";
 
 export type AlertVariant = "default" | "info" | "success" | "warning" | "error";
@@ -22,8 +27,12 @@ export interface AlertProps {
   variant?: AlertVariant;
   size?: AlertSize;
   children?: ReactNode;
+  /** Shows a close button. The owner of the message clears it. */
+  onDismiss?: () => void;
   testID?: string;
 }
+
+const ThemedX = withUnistyles(X);
 
 const VARIANT_ICON: Record<Exclude<AlertVariant, "default">, LucideIcon> = {
   info: Info,
@@ -38,6 +47,7 @@ export function Alert({
   variant = "default",
   size = "md",
   children,
+  onDismiss,
   testID,
 }: AlertProps) {
   const { theme } = useUnistyles();
@@ -75,6 +85,12 @@ export function Alert({
           <View style={[styles.iconSlot, sized.iconSlot]}>{resolvedIcon}</View>
         ) : null}
         {leadContent ? <View style={styles.leadText}>{leadContent}</View> : null}
+        {onDismiss ? (
+          <AlertDismissButton
+            onPress={onDismiss}
+            testID={testID ? `${testID}-dismiss` : undefined}
+          />
+        ) : null}
       </View>
       {hasBody ? (
         <View style={resolvedIcon ? sized.indent : null}>
@@ -83,6 +99,24 @@ export function Alert({
         </View>
       ) : null}
     </View>
+  );
+}
+
+function AlertDismissButton({ onPress, testID }: { onPress: () => void; testID?: string }) {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  return (
+    <ToolbarButton
+      label={t("common.actions.dismiss")}
+      onPress={onPress}
+      compact={isCompact}
+      round
+      tooltipSide="top"
+      style={styles.dismiss}
+      testID={testID}
+    >
+      <ThemedX size={paneContentToolbarIconSize(isCompact)} uniProps={mutedIconColorMapping} />
+    </ToolbarButton>
   );
 }
 
@@ -153,6 +187,10 @@ const styles = StyleSheet.create((theme) => {
     },
     iconSlot: {
       alignItems: "center",
+    },
+    // The glyph sits on the content rail; the hitbox hangs into the padding and adds no height.
+    dismiss: {
+      margin: iconButtonChromeHang("small"),
     },
     leadText: {
       flex: 1,

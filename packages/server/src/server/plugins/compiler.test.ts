@@ -1,4 +1,4 @@
-import { execFile, fork, type ForkOptions } from "node:child_process";
+import { type ChildProcess, execFile, fork, type ForkOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -1208,9 +1208,11 @@ it("preserves filesystem error metadata for a missing entry", async () => {
 it("forks the compiler worker with windowsHide enabled", async () => {
   const entries = await createSplitPlugin();
   const observedOptions: Array<ForkOptions | undefined> = [];
-  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
-    observedOptions.push(options);
-    return fork(modulePath, args, options);
+  const isolatedCompiler = new PluginCompiler({
+    forkWorker: (modulePath, args, options) => {
+      observedOptions.push(options);
+      return fork(modulePath, args, options);
+    },
   });
 
   const { clientBundle } = await isolatedCompiler.run({
@@ -1225,4 +1227,154 @@ it("forks the compiler worker with windowsHide enabled", async () => {
       windowsHide: true,
     }),
   ]);
+});
+
+describe("compiler worker pool", () => {
+  // Says which task it took, then holds it until the test releases it. Draining releases the held
+  // task and every later one.
+  const holdingWorker = `
+let holding = false;
+let draining = false;
+process.on("message", (message) => {
+  if (message === "drain") draining = true;
+  else if (message !== "release") {
+    holding = true;
+    const data = { pid: process.pid, task: message.directory };
+    process.send({ kind: "log", data, message: "accepted" });
+  }
+  if (holding && (draining || message === "release")) {
+    holding = false;
+    process.send({ kind: "result" });
+  }
+});
+`;
+
+  async function createHeldCompiler() {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-compiler-worker-"));
+    temporaryDirectories.push(directory);
+    const modulePath = path.join(directory, "worker.mjs");
+    await writeFile(modulePath, holdingWorker);
+    const workers: ChildProcess[] = [];
+    const accepted: { pid: number; task: string }[] = [];
+    let draining = false;
+    const compiler = new PluginCompiler({
+      forkWorker: (_modulePath, args, options) => {
+        const worker = fork(modulePath, args, { ...options, execArgv: [] });
+        if (draining) worker.send("drain");
+        workers.push(worker);
+        return worker;
+      },
+    });
+    const run = (name: string) =>
+      compiler.run({ kind: "prepare", directory: name, commands: [], environment: {} }, (data) =>
+        accepted.push(data as { pid: number; task: string }),
+      );
+    const workerHolding = (name: string) => {
+      const pid = accepted.find(({ task }) => task === name)?.pid;
+      return workers.find((worker) => worker.pid === pid)!;
+    };
+    const tasks = () => accepted.map(({ task }) => task);
+    // Releases everything first, so a failed assertion never leaves close() waiting on a held task.
+    const close = async () => {
+      draining = true;
+      for (const worker of workers) if (worker.connected) worker.send("drain");
+      await compiler.close();
+    };
+    return { workers, run, tasks, workerHolding, close };
+  }
+
+  // Records every real worker the compiler forks.
+  function observeCompiler(options: { poolSize?: number } = {}) {
+    const workers: ChildProcess[] = [];
+    const compiler = new PluginCompiler({
+      poolSize: options.poolSize,
+      forkWorker: (modulePath, args, forkOptions) => {
+        const worker = fork(modulePath, args, forkOptions);
+        workers.push(worker);
+        return worker;
+      },
+    });
+    return { compiler, workers };
+  }
+
+  async function clientTask() {
+    const entries = await createSplitPlugin();
+    return { kind: "entries" as const, entries: { client: entries.client, server: null } };
+  }
+
+  const compiled = expect.objectContaining({
+    clientBundle: expect.stringContaining("Client contribution"),
+  });
+
+  function hasExited(worker: ChildProcess): boolean {
+    return worker.exitCode !== null || worker.signalCode !== null;
+  }
+
+  it("runs two tasks in parallel by default and queues the rest", async () => {
+    const held = await createHeldCompiler();
+    try {
+      const names = ["one", "two", "three"];
+      const results = names.map((name) => held.run(name));
+
+      await expect.poll(held.tasks, { timeout: 10_000 }).toHaveLength(2);
+      expect(held.workers).toHaveLength(2);
+      expect(held.tasks()).not.toContain("three");
+
+      held.workerHolding("one").send("release");
+      await expect.poll(held.tasks, { timeout: 10_000 }).toContain("three");
+      held.workerHolding("two").send("release");
+      held.workerHolding("three").send("release");
+
+      await expect(Promise.all(results)).resolves.toHaveLength(3);
+      expect(held.workers).toHaveLength(2);
+    } finally {
+      await held.close();
+    }
+  }, 30_000);
+
+  it("reuses one worker for tasks that do not overlap", async () => {
+    const observed = observeCompiler({ poolSize: 3 });
+    const task = await clientTask();
+    try {
+      expect(await observed.compiler.run(task)).toEqual(compiled);
+      expect(await observed.compiler.run(task)).toEqual(compiled);
+
+      expect(observed.workers).toHaveLength(1);
+    } finally {
+      await observed.compiler.close();
+    }
+  }, 30_000);
+
+  it("fails only the task of a worker that crashes and drains the rest", async () => {
+    const held = await createHeldCompiler();
+    try {
+      const crashed = expect(held.run("crashed")).rejects.toThrow("Plugin compiler worker");
+      const survivor = held.run("survivor");
+      const queued = held.run("queued");
+      await expect.poll(held.tasks, { timeout: 10_000 }).toHaveLength(2);
+
+      held.workerHolding("crashed").kill("SIGKILL");
+      await crashed;
+      await expect.poll(held.tasks, { timeout: 10_000 }).toContain("queued");
+      held.workerHolding("survivor").send("release");
+      held.workerHolding("queued").send("release");
+
+      await expect(Promise.all([survivor, queued])).resolves.toHaveLength(2);
+    } finally {
+      await held.close();
+    }
+  }, 30_000);
+
+  it("finishes accepted tasks and leaves no worker running once closed", async () => {
+    const observed = observeCompiler();
+    const task = await clientTask();
+    const results = Promise.all(Array.from({ length: 3 }, () => observed.compiler.run(task)));
+
+    await observed.compiler.close();
+
+    // Read before anything else is awaited: close() itself has to leave no worker running.
+    expect(observed.workers).toHaveLength(2);
+    expect(observed.workers.map(hasExited)).toEqual([true, true]);
+    expect(await results).toEqual([compiled, compiled, compiled]);
+  }, 30_000);
 });

@@ -1,5 +1,5 @@
 import os from "node:os";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
@@ -25,6 +25,18 @@ export function expandTilde(path: string): string {
  * case-folds only when comparing as Windows. It does not resolve symlinks or
  * check whether either path exists.
  */
+/** `path` and every directory above it. */
+export function selfAndAncestors(path: string): string[] {
+  const platformPath = looksLikeDefiniteWindowsPath(path) ? nodePath.win32 : nodePath;
+  const paths = [path];
+  let parent = platformPath.dirname(path);
+  while (parent !== paths[paths.length - 1]) {
+    paths.push(parent);
+    parent = platformPath.dirname(parent);
+  }
+  return paths;
+}
+
 export function areEquivalentPaths(left: string, right: string): boolean {
   const compareAsWindows = shouldCompareAsWindows(left, right);
   return (
@@ -134,10 +146,38 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
   return getRelativePathInsideRoot(root, candidate) !== null;
 }
 
-export function normalizePathForIdentity(value: string): string {
+/** Binds the resolver, so the normalizer stays unary and can be passed to `map`. */
+export function createPathIdentityNormalizer(
+  resolver: SyncRealpath = realpathSync,
+): (value: string) => string {
+  return (value) => identifyPath(value, (path) => resolveSyncRealpath(path, resolver));
+}
+
+export const normalizePathForIdentity = createPathIdentityNormalizer();
+
+/**
+ * `normalizePathForIdentity` for many paths at once: a shared parent is resolved once, and a missing
+ * directory costs no thrown error.
+ */
+export function createPathIdentityResolver(
+  resolver: SyncRealpath = realpathSync,
+): (value: string) => string {
+  const resolved = new Map<string, string | null>();
+  function lookup(path: string): string | null {
+    let target = resolved.get(path);
+    if (target === undefined) {
+      target = existsSync(path) ? resolveSyncRealpath(path, resolver) : null;
+      resolved.set(path, target);
+    }
+    return target;
+  }
+  return (value) => identifyPath(value, lookup);
+}
+
+function identifyPath(value: string, lookup: (path: string) => string | null): string {
   for (const { path, tail } of identityAncestors(value)) {
-    const resolved = resolveRealpathVariants(path)[0];
-    if (resolved) return pathIdentity(resolved, tail);
+    const target = lookup(path);
+    if (target) return pathIdentity(target, tail);
   }
   return pathIdentity(value, []);
 }
@@ -261,19 +301,32 @@ async function resolveAsyncRealpath(value: string): Promise<string | null> {
   }
 }
 
+/**
+ * Both spellings, so containment can match either: `realpathSync` keeps the requested casing on
+ * case-insensitive filesystems, and the two can disagree about `..` after a symlink.
+ */
 function resolveRealpathVariants(value: string): string[] {
-  const variants: string[] = [];
+  const variants = [tryRealpath(realpathSync.native, value), tryRealpath(realpathSync, value)];
+  return variants.filter((variant) => variant !== null);
+}
+
+export interface SyncRealpath {
+  (path: string): string;
+  native(path: string): string;
+}
+
+/** One canonical spelling. The slower JavaScript resolver runs only when the native one fails. */
+function resolveSyncRealpath(value: string, resolver: SyncRealpath): string | null {
+  return tryRealpath(resolver.native, value) ?? tryRealpath(resolver, value);
+}
+
+function tryRealpath(resolve: (path: string) => string, value: string): string | null {
   try {
-    variants.push(realpathSync.native(value));
+    return resolve(value);
   } catch {
     // Path may not exist, or the platform may reject this link flavor.
+    return null;
   }
-  try {
-    variants.push(realpathSync(value));
-  } catch {
-    // Keep string-only comparison as the fallback.
-  }
-  return variants;
 }
 
 function* identityAncestors(value: string) {

@@ -32,6 +32,9 @@ import {
   chooseSomeoneElseAsCollaborator,
   expectOpenRouteWarning,
   expectPendingInviteFor,
+  expectOwnPendingInvite,
+  revokeOwnPendingInvite,
+  expectHostHasNoInvitations,
   closePairOrInviteSheet,
   submitInvite,
   enableRelayInPairOrInvite,
@@ -116,6 +119,25 @@ test("warns before inviting a collaborator while access control is off, then lis
   }
 });
 
+test("lists a My device invite under Your account on an open host, and revokes it there", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-own-invite", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await closePairOrInviteSheet(page);
+    await expectOwnPendingInvite(page);
+    await revokeOwnPendingInvite(page);
+    await expectHostHasNoInvitations(daemon);
+  } finally {
+    await daemon.close();
+  }
+});
+
 test("requires relay invites once, and disabling access control removes the password", async ({
   page,
 }) => {
@@ -128,8 +150,7 @@ test("requires relay invites once, and disabling access control removes the pass
     await requireInvitesOverRelay(page);
     await expectThisDeviceListedOnce(page);
 
-    // A password without spaces also travels as a bearer header.
-    await setHostPassword(page, daemon, "correct-horse-battery");
+    await setHostPassword(page, "correct-horse-battery");
     await expectAccessControl(page, "on");
     await expectPasswordNamedAsWayIn(page);
     await expectThisDeviceListedOnce(page);

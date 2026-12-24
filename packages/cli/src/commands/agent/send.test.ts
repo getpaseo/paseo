@@ -19,6 +19,24 @@ describe("buildNoWaitResult", () => {
     });
   });
 
+  it("reports dispatched disposition and post-attempt guidance when not queued", () => {
+    expect(
+      buildNoWaitResult(agentId, {
+        disposition: "steered",
+        activeTurnBehavior: "steer",
+        guidance:
+          "Steered the running turn. The agent reads your message at its next step and keeps working.",
+      }),
+    ).toEqual({
+      agentId,
+      status: "sent",
+      disposition: "steered",
+      activeTurnBehavior: "steer",
+      message:
+        "Steered the running turn. The agent reads your message at its next step and keeps working.",
+    });
+  });
+
   it("leaves the behavior out when the host does not report one", () => {
     expect(buildNoWaitResult(agentId, {})).toEqual({
       agentId,

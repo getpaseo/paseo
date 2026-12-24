@@ -80,10 +80,17 @@ test.describe("server-rendered Chinese pages", () => {
     const mockup = page.getByRole("img", {
       name: "Paseo 桌面应用，并排打开了编程 Agent、一段对话和一份代码 diff",
     });
-    await expect(mockup).toContainText("新建工作区");
+    await expect(mockup).toContainText("工作区");
     await expect(mockup).toContainText("待查看");
     await expect(mockup).toContainText("给 Agent 发消息");
     await expect(mockup).not.toContainText("Ready to review");
+
+    await expect(page.getByRole("img", { name: "Paseo 工作区抽屉" })).toContainText("等待输入");
+    const chat = page.getByRole("img", { name: "Paseo Agent 对话" });
+    const commands = chat.getByText("Shell", { exact: true });
+    await expect(commands.first()).toBeAttached();
+    await expect(chat).toContainText(`运行了 ${await commands.count()} 条命令`);
+    await expect(page.getByRole("img", { name: "Paseo diff 视图" })).toContainText("所有更改");
   });
 
   test("keep no space after full-width punctuation in the homepage subtitle", async ({ page }) => {

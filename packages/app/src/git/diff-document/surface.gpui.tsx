@@ -1,4 +1,12 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   ScrollView,
@@ -23,13 +31,14 @@ import type { FileRowWindow } from "./row-window";
 import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
 import type { MeasurableRow, RowSize } from "./row-window-model";
-import { useRowWindow } from "./use-row-window";
+import { useDiffFocusRequest } from "./use-focus-request";
+import { useRowWindow, type StickyHeaderStore } from "./use-row-window";
 
 // GPUI has no Skia canvas, so this surface lays each diff line out with plain React Native
 // views and text, mounting only the lines near the viewport. The canvas-only features of the
-// mobile surface (inline review threads, drag selection, scroll-to-file) are not part of it. It
-// always lays lines out unified: the split layout is offered only where `isWeb` holds, so callers
-// never pass it on GPUI.
+// mobile surface (inline review threads, drag selection) are not part of it. It always lays lines
+// out unified: the split layout is offered only where `isWeb` holds, so callers never pass it on
+// GPUI.
 //
 // Lines are not `selectable`: GPUI opens its own Copy menu over selectable text, which would take
 // the right click from the source menu.
@@ -92,16 +101,32 @@ export function DiffSurface(props: DiffSurfaceProps) {
       })),
     [bodies, code],
   );
-  const { rowWindow, scrollRef, onScroll, onLayout, onContentSizeChange, onRowLayout } =
-    useRowWindow({
-      filesAtWidth: rowsAtWidth,
-      wraps: wrapLines,
-      headerHeight: FILE_HEADER_HEIGHT,
-      bodyBorderHeight: StyleSheet.hairlineWidth,
-      typography: code,
-      scrollStateRef,
-    });
+  const {
+    rowWindow,
+    stickyHeaderStore,
+    scrollRef,
+    scrollToFile,
+    onScroll,
+    onLayout,
+    onContentSizeChange,
+    onRowLayout,
+  } = useRowWindow({
+    filesAtWidth: rowsAtWidth,
+    wraps: wrapLines,
+    headerHeight: FILE_HEADER_HEIGHT,
+    bodyBorderHeight: StyleSheet.hairlineWidth,
+    typography: code,
+    scrollStateRef,
+  });
   const sourceMenu = useSourceMenu(bodies);
+  const focusFile = useCallback((file: ParsedDiffFile) => scrollToFile(file.path), [scrollToFile]);
+  useDiffFocusRequest({
+    mode: props.mode,
+    files,
+    collapsedFilePaths,
+    onToggleFile: props.onToggleFile,
+    scrollToFile: focusFile,
+  });
 
   const horizontalOffsetsRef = useRef({ ...scrollStateRef?.current.horizontalOffsets });
   useLayoutEffect(() => {
@@ -124,53 +149,113 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
 
   return (
-    <DiffSourceContextMenu
-      canCopy={sourceMenu.canCopy}
-      canCopyLine={sourceMenu.canCopyLine}
-      onCopy={sourceMenu.copy}
-      onCopyLine={sourceMenu.copyLine}
-      onSelectAll={sourceMenu.selectAll}
-      onClose={sourceMenu.forgetPressedLine}
-    >
-      <View style={styles.fill} onPointerDownCapture={sourceMenu.onPressDocument}>
-        <ScrollView
-          ref={scrollRef}
-          testID="git-diff-scroll"
-          style={[styles.fill, { backgroundColor: palette.surface }]}
-          contentContainerStyle={contentStyle}
-          onScroll={onScroll}
-          onLayout={onLayout}
-          onContentSizeChange={onContentSizeChange}
-          scrollEventThrottle={16}
-        >
-          <Spacer height={rowWindow.leading} />
-          {rowWindow.files.map((fileWindow) => {
-            const body = bodies[fileWindow.fileIndex];
-            if (!body) return null;
-            return (
-              <FileSection
-                key={body.file.path}
-                body={body}
-                {...fileWindow}
-                surface={props}
-                code={code}
-                allSelected={sourceMenu.allSelected}
-                initialHorizontalOffset={horizontalOffsetForPath(
-                  horizontalOffsetsRef.current,
-                  body.file.path,
-                )}
-                onHorizontalScroll={handleHorizontalScroll}
-                onPressLine={sourceMenu.onPressLine}
-                onRowLayout={wrapLines ? onRowLayout : undefined}
-              />
-            );
-          })}
-          <Spacer height={rowWindow.trailing} />
-        </ScrollView>
-      </View>
-    </DiffSourceContextMenu>
+    <View style={styles.root}>
+      <DiffSourceContextMenu
+        canCopy={sourceMenu.canCopy}
+        canCopyLine={sourceMenu.canCopyLine}
+        onCopy={sourceMenu.copy}
+        onCopyLine={sourceMenu.copyLine}
+        onSelectAll={sourceMenu.selectAll}
+        onClose={sourceMenu.forgetPressedLine}
+      >
+        <View style={styles.fill} onPointerDownCapture={sourceMenu.onPressDocument}>
+          <ScrollView
+            ref={scrollRef}
+            testID="git-diff-scroll"
+            style={[styles.fill, { backgroundColor: palette.surface }]}
+            contentContainerStyle={contentStyle}
+            onScroll={onScroll}
+            onLayout={onLayout}
+            onContentSizeChange={onContentSizeChange}
+            scrollEventThrottle={16}
+          >
+            <Spacer height={rowWindow.leading} />
+            {rowWindow.files.map((fileWindow) => {
+              const body = bodies[fileWindow.fileIndex];
+              if (!body) return null;
+              return (
+                <FileSection
+                  key={body.file.path}
+                  body={body}
+                  {...fileWindow}
+                  surface={props}
+                  code={code}
+                  allSelected={sourceMenu.allSelected}
+                  initialHorizontalOffset={horizontalOffsetForPath(
+                    horizontalOffsetsRef.current,
+                    body.file.path,
+                  )}
+                  onHorizontalScroll={handleHorizontalScroll}
+                  onPressLine={sourceMenu.onPressLine}
+                  onRowLayout={wrapLines ? onRowLayout : undefined}
+                />
+              );
+            })}
+            <Spacer height={rowWindow.trailing} />
+          </ScrollView>
+        </View>
+      </DiffSourceContextMenu>
+      <StickyFileHeaderOverlay store={stickyHeaderStore} bodies={bodies} surface={props} />
+    </View>
   );
 }
+
+const GpuiFileHeader = memo(function GpuiFileHeader({
+  body,
+  fileIndex,
+  surface,
+  testID,
+}: {
+  body: FileBodySource;
+  fileIndex: number;
+  surface: DiffSurfaceProps;
+  testID?: string;
+}) {
+  const { file, isCollapsed } = body;
+  const section = useMemo(
+    () => ({ file, fileIndex, path: file.path, isCollapsed }),
+    [file, fileIndex, isCollapsed],
+  );
+  return (
+    <DocumentFileHeader
+      file={section}
+      selectedPath={surface.selectedPath}
+      mode={surface.mode}
+      onToggleFile={surface.onToggleFile}
+      onSelectPath={surface.onSelectPath}
+      testID={testID}
+    />
+  );
+});
+
+const StickyFileHeaderOverlay = memo(function StickyFileHeaderOverlay({
+  store,
+  bodies,
+  surface,
+}: {
+  store: StickyHeaderStore;
+  bodies: readonly FileBodySource[];
+  surface: DiffSurfaceProps;
+}) {
+  const sticky = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const body = sticky ? bodies[sticky.fileIndex] : undefined;
+  const offsetY = sticky?.offsetY ?? 0;
+  const containerStyle = useMemo<ViewStyle>(
+    () => ({ ...styles.stickyOverlay, transform: [{ translateY: offsetY }] }),
+    [offsetY],
+  );
+  if (!sticky || !body || body.isCollapsed) return null;
+  return (
+    <View style={containerStyle}>
+      <GpuiFileHeader
+        body={body}
+        fileIndex={sticky.fileIndex}
+        surface={surface}
+        testID="git-diff-sticky-header"
+      />
+    </View>
+  );
+});
 
 /**
  * What the source menu acts on: the line it was opened on, or every line after Select All. GPUI
@@ -324,21 +409,10 @@ interface FileSectionProps extends RowCallbacks, FileRowWindow {
 
 const FileSection = memo(function FileSection({ body, surface, ...rest }: FileSectionProps) {
   const { fileIndex } = rest;
-  const { file, isCollapsed } = body;
-  const section = useMemo(
-    () => ({ file, fileIndex, path: file.path, isCollapsed }),
-    [file, fileIndex, isCollapsed],
-  );
   return (
     <View>
-      <DocumentFileHeader
-        file={section}
-        selectedPath={surface.selectedPath}
-        mode={surface.mode}
-        onToggleFile={surface.onToggleFile}
-        onSelectPath={surface.onSelectPath}
-      />
-      {isCollapsed ? null : (
+      <GpuiFileHeader body={body} fileIndex={fileIndex} surface={surface} />
+      {body.isCollapsed ? null : (
         <FileBody
           body={body}
           wrapLines={surface.displayPreferences.wrapLines}
@@ -607,7 +681,9 @@ function lineNumberColor(type: LineType, palette: DiffPalette): string {
 }
 
 const styles = StyleSheet.create({
+  root: { flex: 1, minHeight: 0, overflow: "hidden" },
   fill: { flex: 1, minHeight: 0 },
+  stickyOverlay: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 5 },
   status: { paddingHorizontal: 12, paddingVertical: STATUS_PADDING },
   unwrappedContent: { minWidth: "100%" },
   unwrappedRows: { minWidth: "100%", alignSelf: "flex-start" },
