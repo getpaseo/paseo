@@ -402,7 +402,7 @@ To inspect what the Babel plugin sees, temporarily enable [`debug: true`](https:
 Then rebuild the bundle and look for lines such as:
 
 ```text
-src/components/welcome-screen.tsx: styles.container: [Theme]
+src/components/welcome-screen/index.tsx: styles.container: [Theme]
 ```
 
 This only confirms that the stylesheet dependency was detected. The upstream debugging guide makes the same distinction: dependency detection is only one failure mode. It does not prove the style prop is registered on the native view you care about.

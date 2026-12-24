@@ -1,5 +1,6 @@
 import Gauge from "lucide-react-native/icons/gauge";
-import { withUnistyles } from "react-native-unistyles";
+import { View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SvgIcon } from "@/components/provider-icons";
 import type { Theme } from "@/styles/theme";
 
@@ -22,5 +23,14 @@ const mutedIconColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted 
 
 /** The source's catalog SVG, or a generic gauge when the source ships none. */
 export function UsageSourceIcon({ svg, size }: { svg: string | null; size: number }) {
-  return <ThemedUsageSourceIcon svg={svg} size={size} uniProps={mutedIconColor} />;
+  return (
+    <View style={styles.frame}>
+      <ThemedUsageSourceIcon svg={svg} size={size} uniProps={mutedIconColor} />
+    </View>
+  );
 }
+
+// A long name beside the icon must truncate, not squeeze it.
+const styles = StyleSheet.create({
+  frame: { flexShrink: 0 },
+});

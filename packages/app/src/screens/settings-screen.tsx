@@ -1,4 +1,3 @@
-import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
@@ -83,6 +82,7 @@ import { EditorSection } from "@/screens/settings/editor-section";
 import { FilesSection } from "@/screens/settings/files-section";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { ProgressBar } from "@/components/ui/progress-bar";
 import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -97,11 +97,11 @@ import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
 import {
+  buildNightlyChangesUrl,
   formatVersionWithPrefix,
   resolveReleaseChannelStatus,
   type ReleaseChannelStatus,
 } from "@/desktop/updates/desktop-updates";
-import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
 import { buildBugReportUrl } from "@/utils/bug-report";
 import { formatNightlyBuildDetails, resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
@@ -134,12 +134,7 @@ import {
   usePluginExecutionApprovalBypass,
   usePluginExecutionBypassDisableUnsaved,
 } from "@/plugins/execution-approval";
-import {
-  PluginGalleryMenu,
-  PluginGalleryPage,
-  PluginPage,
-  type PluginPageSubject,
-} from "@/plugins/gallery";
+import { choosePluginHost } from "@/plugins/gallery";
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
@@ -158,6 +153,7 @@ import {
 } from "@/desktop/hooks/use-enable-built-in-daemon-option";
 import {
   buildClientHostSettingsRoute,
+  buildPluginsRoute,
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
   type HostSectionSlug,
@@ -168,7 +164,12 @@ import {
   useSettingsHostSelection,
   useSettingsSidebarScroll,
 } from "@/navigation/settings-presentation";
-import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
+import {
+  leaveRemovedHostSettings,
+  openProviderSettings,
+  returnFromSettings,
+  type SettingsView,
+} from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
 import { builtinSidebarNavIcon } from "@/sidebar-nav";
@@ -272,8 +273,6 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return <HostUsagePage serverId={view.serverId} />;
     case "terminals":
       return <HostTerminalsPage serverId={view.serverId} />;
-    case "plugins":
-      return <PluginGalleryPage serverId={view.serverId} />;
     case "devices":
       return <HostDevicesPage serverId={view.serverId} />;
     case "mcp-server":
@@ -680,8 +679,6 @@ function getUpdateConfirmDialogCopy(t: TFunction, isUpdateReady: boolean) {
   };
 }
 
-const NIGHTLY_CHANGES_URL = `https://github.com/getpaseo/paseo/releases/tag/${NIGHTLY_RELEASE_TAG}`;
-
 function getReleaseChannelHint(t: TFunction, status: ReleaseChannelStatus): string {
   if (status === "nightly") return t("settings.about.releaseChannel.nightlyDescription");
   if (status === "leavingNightly") return t("settings.about.releaseChannel.leavingNightly");
@@ -695,25 +692,6 @@ function confirmNightly(t: TFunction): Promise<boolean> {
     confirmLabel: t("settings.about.releaseChannel.confirmLabel"),
     cancelLabel: t("common.actions.cancel"),
   });
-}
-
-function DesktopUpdateProgressBar({ percent }: { percent: number }) {
-  const accessibilityValue = useMemo(() => ({ min: 0, max: 100, now: percent }), [percent]);
-  const fillStyle = useMemo(
-    () => [styles.aboutUpdateProgressFill, { width: `${percent}%` as const }],
-    [percent],
-  );
-
-  return (
-    <View
-      style={styles.aboutUpdateProgressTrack}
-      accessibilityRole="progressbar"
-      accessibilityValue={accessibilityValue}
-      testID="settings-about-update-progress"
-    >
-      <View style={fillStyle} />
-    </View>
-  );
 }
 
 function DesktopAppUpdateRow() {
@@ -787,7 +765,7 @@ function DesktopAppUpdateRow() {
         testID: "settings-release-channel-report-issue",
       },
       {
-        href: NIGHTLY_CHANGES_URL,
+        href: buildNightlyChangesUrl(appVersion),
         label: t("settings.about.releaseChannel.viewChanges"),
         testID: "settings-release-channel-view-changes",
       },
@@ -852,7 +830,13 @@ function DesktopAppUpdateRow() {
             })}
           </Text>
         ) : null}
-        {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}
+        {downloadPercent !== null ? (
+          <ProgressBar
+            percent={downloadPercent}
+            style={styles.aboutUpdateProgress}
+            testID="settings-about-update-progress"
+          />
+        ) : null}
       </>
     ),
     [downloadPercent, readyUpdateVersion, statusText, t],
@@ -933,7 +917,10 @@ function DesktopAppUpdateRow() {
 /**
  * Local daemon first, then remaining hosts in their existing order.
  */
-function useSortedHosts(hosts: HostProfile[], localServerId: string | null): HostProfile[] {
+function useSortedHosts(
+  hosts: HostProfile[],
+  localServerId: string | null,
+): readonly HostProfile[] {
   return useMemo(() => orderHostsLocalFirst(hosts, localServerId), [hosts, localServerId]);
 }
 
@@ -1043,7 +1030,7 @@ function SidebarHostSectionButton({
 
 interface HostPickerProps {
   activeServerId: string | null;
-  sortedHosts: HostProfile[];
+  sortedHosts: readonly HostProfile[];
   onSelectHost: (serverId: string) => void;
   onAddHost: () => void;
   enableBuiltInDaemonOption: EnableBuiltInDaemonOption;
@@ -1249,7 +1236,6 @@ function SettingsSidebar({
   if (view.kind === "host") selectedHostSection = view.section;
   if (view.kind === "project") selectedHostSection = "projects";
   if (view.kind === "provider") selectedHostSection = "providers";
-  if (view.kind === "plugin" || view.kind === "pluginListing") selectedHostSection = "plugins";
 
   const sidebarBody = (
     <>
@@ -1436,7 +1422,6 @@ function SettingsDetailPane({
   isCompactLayout,
   detailTitle,
   detailActions,
-  detailWidth,
   onBack,
   onRegisterBeforeLeave,
   content,
@@ -1445,7 +1430,6 @@ function SettingsDetailPane({
   isCompactLayout: boolean;
   detailTitle: string | undefined;
   detailActions: React.ReactNode;
-  detailWidth: React.ComponentProps<typeof PageLayout>["width"];
   onBack: () => void;
   onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
@@ -1475,7 +1459,6 @@ function SettingsDetailPane({
             title={pageTitle}
             onBack={isCompactLayout ? onBack : undefined}
             actions={detailActions}
-            width={detailWidth}
             titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
             testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
           >
@@ -1493,9 +1476,10 @@ function SettingsDetailPane({
 
 export interface SettingsScreenProps {
   view: SettingsView;
+  onContentLayout: () => void;
 }
 
-export default function SettingsScreen({ view }: SettingsScreenProps) {
+export default function SettingsScreen({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -1508,7 +1492,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const appVersionText = formatVersionWithPrefix(appVersion);
   const nightlyBuildDetails = formatNightlyBuildDetails();
   const isCompactLayout = useIsCompactFormFactor();
-  const onContentLayout = useSettingsContentPresented(view.kind === "root");
   const insets = useSafeAreaInsets();
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const hosts = useHosts();
@@ -1519,13 +1502,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // The host the four sections scope to: the host on the active view, otherwise
   // the picker choice, otherwise the connected local daemon, otherwise the first host.
   const activeHostServerId = useMemo(() => {
-    if (
-      view.kind === "host" ||
-      view.kind === "project" ||
-      view.kind === "plugin" ||
-      view.kind === "pluginListing" ||
-      view.kind === "provider"
-    )
+    if (view.kind === "host" || view.kind === "project" || view.kind === "provider")
       return view.serverId;
     return resolveActiveHostServerId({
       selectedServerId: selectedSettingsHostServerId,
@@ -1649,6 +1626,13 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
       ) {
         return;
       }
+      if (section === "plugins") {
+        guardNavigation(() => {
+          choosePluginHost(activeHostServerId);
+          navigateRoute(buildPluginsRoute());
+        });
+        return;
+      }
       const target = buildSettingsHostSectionRoute(activeHostServerId, section);
       guardNavigation(() => navigateRoute(target));
     },
@@ -1664,13 +1648,8 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   );
 
   const handleHostRemoved = useCallback(() => {
-    const target = buildSettingsSectionRoute("hosts");
-    if (isCompactLayout) {
-      router.dismissTo(target);
-    } else {
-      router.replace(target);
-    }
-  }, [isCompactLayout, router]);
+    leaveRemovedHostSettings({ isCompact: isCompactLayout });
+  }, [isCompactLayout]);
 
   const handleBackFromDetail = useCallback(() => {
     guardNavigation(() => {
@@ -1682,25 +1661,20 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     });
   }, [guardNavigation, isCompactLayout, router, view]);
 
+  const handleOpenProvider = useCallback(
+    (providerId: string) => {
+      if (view.kind !== "provider") return;
+      guardNavigation(() => openProviderSettings(view.serverId, providerId));
+    },
+    [guardNavigation, view],
+  );
+
   const handleBackToWorkspace = useCallback(() => {
     const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
     guardNavigation(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
   }, [guardNavigation, isCompactLayout, sortedHosts.length]);
 
-  // A plugin's page draws its own header; the compact back header names the plugin.
-  const pluginPage = useMemo((): { serverId: string; subject: PluginPageSubject } | null => {
-    if (view.kind === "plugin")
-      return {
-        serverId: view.serverId,
-        subject: { kind: "installed", pluginId: view.pluginId, screenId: view.screenId },
-      };
-    if (view.kind === "pluginListing")
-      return { serverId: view.serverId, subject: { kind: "listing", listingId: view.listingId } };
-    return null;
-  }, [view]);
   const detailTitle = ((): string | undefined => {
-    // The plugin page heads itself with the plugin's name and icon.
-    if (pluginPage) return undefined;
     if (view.kind === "host") {
       const item = HOST_SECTION_ITEMS.find((s) => s.id === view.section);
       return item ? t(item.labelKey) : undefined;
@@ -1719,16 +1693,11 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     return undefined;
   })();
 
-  const pluginGalleryServerId =
-    view.kind === "host" && view.section === "plugins" ? view.serverId : null;
   const devicesServerId = view.kind === "host" && view.section === "devices" ? view.serverId : null;
   const detailActions = useMemo(() => {
-    if (pluginGalleryServerId) return <PluginGalleryMenu serverId={pluginGalleryServerId} />;
     if (devicesServerId) return <PairDeviceHeaderAction serverId={devicesServerId} />;
     return undefined;
-  }, [devicesServerId, pluginGalleryServerId]);
-  // The gallery and a plugin's page share one width, so opening a plugin keeps the page edges put.
-  const detailWidth = pluginGalleryServerId || pluginPage ? "wide" : "default";
+  }, [devicesServerId]);
 
   const aboutDiagnostics = useMemo(
     () => ({
@@ -1741,14 +1710,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   );
 
   const content: ReactNode = (() => {
-    if (pluginPage)
-      return (
-        <PluginPage
-          serverId={pluginPage.serverId}
-          subject={pluginPage.subject}
-          onBack={handleBackFromDetail}
-        />
-      );
     if (view.kind === "clientHost") {
       return (
         <ClientHostDetailPage
@@ -1777,6 +1738,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           serverId={view.serverId}
           provider={view.providerId}
           onBack={handleBackFromDetail}
+          onOpenProvider={handleOpenProvider}
         />
       );
     }
@@ -1891,7 +1853,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           isCompactLayout={isCompactLayout}
           detailTitle={detailTitle}
           detailActions={detailActions}
-          detailWidth={detailWidth}
           onBack={handleBackFromDetail}
           onRegisterBeforeLeave={registerBeforeLeave}
           content={content}
@@ -1940,18 +1901,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  aboutUpdateProgressTrack: {
+  aboutUpdateProgress: {
     marginTop: theme.spacing[2],
-    height: 4,
     maxWidth: 260,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface3,
-    overflow: "hidden",
-  },
-  aboutUpdateProgressFill: {
-    height: "100%",
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accent,
   },
   placeholder: {
     flex: 1,

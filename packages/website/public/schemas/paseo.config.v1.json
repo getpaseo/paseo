@@ -629,6 +629,13 @@
               },
               "order": {
                 "type": "number"
+              },
+              "instanceSettings": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
               }
             }
           }

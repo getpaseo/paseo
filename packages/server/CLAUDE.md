@@ -164,12 +164,12 @@ packages/server/src/
 │   ├── session.ts             # Per-client session state
 │   └── agent/
 │       ├── agent-manager.ts  # Agent lifecycle state machine
-│       └── agent-storage.ts  # File-backed JSON persistence
+│       └── agent-storage.ts  # Agent records in paseo.db
 ├── providers/                 # Claude, Codex, Copilot, OpenCode, Pi adapters
 ├── relay-transport.ts        # Outbound relay connection
 ```
 
-Agent state persists to `$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json`  
+Agent records persist to the `agents` table in `$PASEO_HOME/paseo.db`  
 Daemon logs: `$PASEO_HOME/daemon.log`
 
 ---

@@ -49,6 +49,10 @@ describe("ACP provider catalog", () => {
     expect(ACP_PROVIDER_CATALOG.some((entry) => entry.id === "agoragentic-acp")).toBe(false);
   });
 
+  it("does not duplicate Mistral Vibe, which ships as a default-on bundled plugin provider", () => {
+    expect(ACP_PROVIDER_CATALOG.some((entry) => entry.id === "mistral-vibe")).toBe(false);
+  });
+
   it("uses PATH commands for entries that were binary distributions upstream", () => {
     expect(findProvider("amp-acp").command).toEqual(["amp-acp"]);
     expect(findProvider("cursor").command).toEqual(["cursor-agent", "acp"]);
