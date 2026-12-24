@@ -54,6 +54,7 @@ import {
   expectProviderStatus,
   openProviderError,
 } from "../support/helpers/provider-header";
+import { scrollOwner } from "../support/helpers/scroll-owner";
 import {
   chooseProviderSetting,
   chooseProviderToCopy,
@@ -154,15 +155,11 @@ async function offsetInProviderDetail(page: Page, target: Locator): Promise<numb
 
 /** Scrolls the page holding the provider's detail as far down as it goes. */
 async function scrollProviderDetailToEnd(page: Page): Promise<void> {
-  const scrolled = await page.getByTestId("provider-detail").evaluate((detail) => {
-    let scroller = detail.parentElement;
-    while (scroller && !["auto", "scroll"].includes(getComputedStyle(scroller).overflowY)) {
-      scroller = scroller.parentElement;
-    }
-    if (!scroller) return 0;
+  const scroller = await scrollOwner(page.getByTestId("provider-detail"));
+  const scrolled = await scroller.evaluate((element) => {
     // Set the property: React Native Web replaces `scrollTo` on a ScrollView's node.
-    scroller.scrollTop = scroller.scrollHeight;
-    return scroller.scrollTop;
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
   });
   expect(scrolled).toBeGreaterThan(0);
 }
