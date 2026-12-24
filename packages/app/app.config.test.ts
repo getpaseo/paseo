@@ -392,6 +392,14 @@ describe("F-Droid shared-root Android autolinking", () => {
     "",
   ].join("\n");
 
+  // Windows prebuilds also append the short native build path.
+  const EXPECTED_SETTINGS_GRADLE =
+    process.platform === "win32"
+      ? require("./plugins/with-android-short-native-build-path.js").configureShortNativeBuildPath(
+          SETTINGS_GRADLE_TEMPLATE,
+        )
+      : SETTINGS_GRADLE_TEMPLATE;
+
   const APP_BUILD_GRADLE_TEMPLATE = [
     "android {",
     '    namespace "sh.paseo"',
@@ -534,7 +542,7 @@ describe("F-Droid shared-root Android autolinking", () => {
 
       expect(existsSync(join(androidDir, "fdroid-autolinking"))).toBe(false);
       expect(readFileSync(join(androidDir, "settings.gradle"), "utf8")).toBe(
-        SETTINGS_GRADLE_TEMPLATE,
+        EXPECTED_SETTINGS_GRADLE,
       );
 
       const fdroidPkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
@@ -585,11 +593,11 @@ describe("F-Droid shared-root Android autolinking", () => {
         expect.arrayContaining(["expo-camera", "expo-notifications"]),
       );
 
-      // Clean normal prebuild leaves package.json and settings.gradle untouched and omits F-Droid Gradle policy.
+      // Clean normal prebuild leaves package.json untouched, adds no autolinking settings and omits F-Droid Gradle policy.
       await runPrebuildAndroidAutolinkingMods(appDir, "0");
       expect(readFileSync(join(appDir, "package.json"), "utf8")).toBe(originalPackageJson);
       expect(readFileSync(join(androidDir, "settings.gradle"), "utf8")).toBe(
-        SETTINGS_GRADLE_TEMPLATE,
+        EXPECTED_SETTINGS_GRADLE,
       );
       const normalAppBuildGradle = readFileSync(join(androidDir, "app/build.gradle"), "utf8");
       expect(normalAppBuildGradle).not.toContain("dependenciesInfo");
