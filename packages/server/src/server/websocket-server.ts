@@ -4980,13 +4980,13 @@ export class VoiceAssistantWebSocketServer {
     }
 
     // The relay is where an unauthenticated peer is turned away, so a ticket that an open-mode
-    // session issued unauthenticated cannot be redeemed there once the relay requires auth or a
-    // daemon password is set.
+    // session issued unauthenticated cannot be redeemed there once the relay stops admitting those.
     const viaRelay = pending.identity.transport === "relay";
-    const relayRequiresCredential =
-      Boolean(this.passwordStore.getPasswordHash()) ||
-      this.accessService?.getPolicy().relayRequiresAuth === true;
-    if (viaRelay && redeemed.admission?.unprotected === true && relayRequiresCredential) {
+    if (
+      viaRelay &&
+      redeemed.admission?.unprotected === true &&
+      this.accessService?.admitsAnonymous("relay") === false
+    ) {
       pending.connectionLogger.warn(
         { principalId: redeemed.principalId },
         "Rejected relay tunnel_hello from an unauthenticated session",

@@ -2,6 +2,7 @@ import { cp, mkdir } from "node:fs/promises";
 import { request } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { hashSync } from "bcryptjs";
 import pino from "pino";
 import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol/access";
@@ -120,21 +121,46 @@ function writeConfigPassword(paseoHome: string, hash: string): void {
   });
 }
 
+// The access schema of the last build where a password held access control on.
+const PASSWORD_COUPLED_ACCESS_SCHEMA = {
+  ...accessSchema,
+  migrations: accessSchema.migrations.slice(0, 3),
+};
+
+// Parents first, so each row's references are there when it is copied.
+const ACCESS_TABLES = ["accounts", "device_credentials", "pairing_invitations", "access_policy"];
+
 /**
- * Leaves a stopped home as the last build where a password held access control on left it: without
- * the record that its stored setting has since been adopted.
+ * Leaves a stopped home as that build left it: access tables built by its migrations, holding the
+ * rows the home has now. Other modules' tables stay as they are.
  */
 function rewindBeforePasswordPolicyAdoption(paseoHome: string): void {
-  const database = openDaemonDatabase({
-    path: path.join(paseoHome, "paseo.db"),
-    modules: [accessSchema],
+  const databasePath = path.join(paseoHome, "paseo.db");
+  const current = new DatabaseSync(databasePath, { enableForeignKeyConstraints: false });
+  const saved = ACCESS_TABLES.map((table) => ({
+    table,
+    rows: current.prepare(`SELECT * FROM ${table}`).all(),
+  }));
+  for (const table of ACCESS_TABLES.toReversed()) current.exec(`DROP TABLE ${table}`);
+  current.exec("DELETE FROM schema_versions WHERE module = 'access'");
+  current.close();
+
+  const earlier = openDaemonDatabase({
+    path: databasePath,
+    modules: [PASSWORD_COUPLED_ACCESS_SCHEMA],
     logger: pino({ level: "silent" }),
   });
-  database.write((sql) => {
-    sql.run("ALTER TABLE access_policy DROP COLUMN password_policy_adopted");
-    sql.run("UPDATE schema_versions SET version = 3 WHERE module = 'access'");
+  earlier.write((sql) => {
+    // The migrations seed an Owner and a policy row; the home's own rows replace them.
+    for (const table of ACCESS_TABLES.toReversed()) sql.run(`DELETE FROM ${table}`);
+    for (const { table, rows } of saved) {
+      const columns = sql.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
+      const placeholders = columns.map(() => "?").join(", ");
+      const insert = `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`;
+      for (const row of rows) sql.run(insert, ...columns.map((column) => row[column]));
+    }
   });
-  database.close();
+  earlier.close();
 }
 
 /** Owns every home and daemon a suite creates. Call `dispose` when the suite is done. */

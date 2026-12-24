@@ -249,6 +249,13 @@ export class AccessService {
     return this.getPolicy().mode === "protected";
   }
 
+  /** Whether a caller with no credential is let in over this transport. */
+  admitsAnonymous(transport: "direct" | "relay"): boolean {
+    if (this.passwordStore?.getPasswordHash()) return false;
+    const policy = this.getPolicy();
+    return policy.mode !== "protected" && !(policy.relayRequiresAuth && transport === "relay");
+  }
+
   /** The credential kinds a client may retry with after a hello rejection. */
   acceptedAuthMethods(rejectionReason: string): string[] {
     const passwordConfigured = Boolean(this.passwordStore?.getPasswordHash());
@@ -570,10 +577,7 @@ export class AccessService {
       targetAccountId: string | null;
     }) => Promise<{ allowed: true } | { allowed: false; message: string }>;
   }): Promise<AccessHelloResolution> {
-    const policy = this.getPolicy();
     const transport = input.transport ?? "direct";
-    const authRequired =
-      policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
     const passwordStore = this.passwordStore;
     const passwordConfigured = Boolean(passwordStore?.getPasswordHash());
     const versionBefore = passwordStore?.getVersion() ?? 0;
@@ -603,7 +607,7 @@ export class AccessService {
       provenDevice: input.provenDevice,
       passwordConfigured,
       versionBefore,
-      authRequired,
+      transport,
     });
   }
 
@@ -741,7 +745,7 @@ export class AccessService {
     provenDevice?: ProvenDeviceIdentity;
     passwordConfigured: boolean;
     versionBefore: number;
-    authRequired: boolean;
+    transport: "direct" | "relay";
   }): Promise<AccessHelloResolution> {
     if (input.passwordConfigured) {
       return this.resolvePasswordEnrollmentHello({
@@ -750,7 +754,7 @@ export class AccessService {
         provenDevice: input.provenDevice,
       });
     }
-    if (input.authRequired) {
+    if (!this.admitsAnonymous(input.transport)) {
       return {
         kind: "rejected",
         reason: "auth_required",

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "vitest";
+import type { AccessPolicy } from "@getpaseo/protocol/access";
 import { openOfflineAccess } from "./access/offline.js";
 import { createDeviceKey } from "./test-utils/admission-client.js";
 import {
@@ -22,25 +23,85 @@ const hosts = createAdmissionHosts();
 afterEach(() => hosts.stopAll());
 afterAll(() => hosts.dispose());
 
+/** The policy as the host holds it, including when it was last written. */
+async function policyOf(host: RunningHost): Promise<AccessPolicy> {
+  return (await (await host.operator()).getAccessStatus()).policy;
+}
+
+/** The stored policy, read by restarting the host without a password. */
+async function storedPolicy(host: RunningHost): Promise<AccessPolicy> {
+  return policyOf(await hosts.restart(host, "none"));
+}
+
+/** Run a passwordless host over stored access off, and report its stored policy either side. */
+async function storedAround(
+  change: (host: RunningHost) => Promise<void>,
+): Promise<{ before: AccessPolicy; after: AccessPolicy }> {
+  const host = await hosts.start("off", "none");
+  const before = await policyOf(host);
+  await change(host);
+  return { before, after: await storedPolicy(host) };
+}
+
+describe("stored access after a password touches the host", () => {
+  test.each<PasswordSource>(["none", "config.json", "PASEO_PASSWORD"])(
+    "booting with a password from %s writes nothing, and the stored setting is reported",
+    async (password) => {
+      for (const seeded of ["off", "relay only", "everywhere"] as const) {
+        const host = await hosts.start(seeded, "none");
+        const before = await policyOf(host);
+
+        const booted = await hosts.restart(host, password);
+        const reported = await policyOf(booted);
+
+        expect(describePolicy(before)).toBe(seeded);
+        expect({ reported, stored: await storedPolicy(booted) }).toEqual({
+          reported: before,
+          stored: before,
+        });
+      }
+    },
+  );
+
+  test("setting and changing a password on a running host writes nothing", async () => {
+    const { before, after } = await storedAround(async (host) => {
+      const operator = await host.operator();
+      await operator.setDaemonPassword({ password: PASSWORD });
+      await operator.setDaemonPassword({ password: "rotated-password" });
+    });
+
+    expect(after).toEqual(before);
+  });
+
+  test("a config reload that brings a password writes nothing", async () => {
+    const { before, after } = await storedAround((host) =>
+      host.reloadConfigPassword(PASSWORD_HASH),
+    );
+
+    expect(after).toEqual(before);
+  });
+
+  test("the stopped-daemon CLI opens a password home without writing to it", async () => {
+    const host = await hosts.start("off", "none");
+    const before = await policyOf(host);
+    await host.reloadConfigPassword(PASSWORD_HASH);
+    await hosts.stop(host);
+
+    const offline = await openOfflineAccess({ paseoHome: host.paseoHome });
+    const { policy } = offline.getStatus();
+    offline.close();
+
+    expect([policy, await storedPolicy(host)]).toEqual([before, before]);
+  });
+});
+
 async function reportedAccess(host: RunningHost): Promise<StoredAccess> {
-  const { policy } = await (await host.operator()).getAccessStatus();
-  return describePolicy(policy);
+  return describePolicy(await policyOf(host));
 }
 
-/** The stored setting, read by restarting the host without a password. */
+/** The stored setting, without the time it was written. */
 async function storedAccess(host: RunningHost): Promise<StoredAccess> {
-  return reportedAccess(await hosts.restart(host, "none"));
-}
-
-/** Run a host over a copy of the seeded home, then report what it left stored. */
-async function storedAfter(
-  stored: StoredAccess,
-  password: PasswordSource,
-  during?: (host: RunningHost) => Promise<void>,
-): Promise<StoredAccess> {
-  const host = await hosts.start(stored, password);
-  await during?.(host);
-  return storedAccess(host);
+  return describePolicy(await storedPolicy(host));
 }
 
 async function forEachStored(
@@ -54,52 +115,6 @@ async function forEachStored(
 }
 
 const UNCHANGED = { off: "off", "relay only": "relay only", everywhere: "everywhere" };
-
-describe("stored access after a password touches the host", () => {
-  test.each<PasswordSource>(["none", "config.json", "PASEO_PASSWORD"])(
-    "booting with a password from %s writes nothing, and the stored setting is reported",
-    async (password) => {
-      const reported: Record<string, StoredAccess> = {};
-      const stored = await forEachStored(async (seeded) => {
-        const host = await hosts.start(seeded, password);
-        reported[seeded] = await reportedAccess(host);
-        return storedAccess(host);
-      });
-
-      expect({ reported, stored }).toEqual({ reported: UNCHANGED, stored: UNCHANGED });
-    },
-  );
-
-  test("setting and changing a password on a running host writes nothing", async () => {
-    const stored = await storedAfter("off", "none", async (host) => {
-      const operator = await host.operator();
-      await operator.setDaemonPassword({ password: PASSWORD });
-      await operator.setDaemonPassword({ password: "rotated-password" });
-    });
-
-    expect(stored).toBe("off");
-  });
-
-  test("a config reload that brings a password writes nothing", async () => {
-    const stored = await storedAfter("off", "none", (host) =>
-      host.reloadConfigPassword(PASSWORD_HASH),
-    );
-
-    expect(stored).toBe("off");
-  });
-
-  test("the stopped-daemon CLI opens a password home without writing to it", async () => {
-    const host = await hosts.start("off", "none");
-    await host.reloadConfigPassword(PASSWORD_HASH);
-    await hosts.stop(host);
-
-    const offline = await openOfflineAccess({ paseoHome: host.paseoHome });
-    const { policy } = offline.getStatus();
-    offline.close();
-
-    expect([describePolicy(policy), await storedAccess(host)]).toEqual(["off", "off"]);
-  });
-});
 
 /** An Owner device only: what a password sign-in on an earlier build leaves behind. */
 async function hostWithOwnerDeviceOnly(): Promise<RunningHost> {
