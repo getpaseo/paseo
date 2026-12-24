@@ -884,6 +884,17 @@ describe("built-in Claude and Codex instances", () => {
     expect(workStore).not.toBe(defaultStore);
   });
 
+  test("an instance waiting for its key is not in error because of it", async () => {
+    const listed = await entries();
+
+    // The CLI is missing in this test, so that is all there is to report.
+    expect(listed["claude-zai"]).toMatchObject({
+      status: "unavailable",
+      instanceSettings: { secretStatus: { apiKey: false } },
+    });
+    expect(listed["claude-zai"].error).toBeUndefined();
+  });
+
   test("a gateway key lives in the secrets file and nowhere a client can read", async () => {
     await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
     const listed = await entries();

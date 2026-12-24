@@ -120,14 +120,19 @@ describe("Claude instance hooks", () => {
     await expect(port.signInCommand()).resolves.toBeUndefined();
   });
 
-  test.each([
-    ["api_key", "apiKey"],
-    ["oauth_token", "oauthToken"],
-  ])("%s without its secret does not launch", async (credentialSource, secret) => {
-    const port = instance({ instanceSettings: { credentialSource } });
+  test.each(["api_key", "oauth_token"])(
+    "%s with nothing entered launches the CLI with no credential",
+    async (credentialSource) => {
+      const port = instance({ instanceSettings: { credentialSource } });
 
-    await expect(port.resolveRuntime()).rejects.toThrow(secret);
-  });
+      // The CLI owns its login and says so itself when it has none.
+      await expect(launch(port)).resolves.toEqual({
+        env: {},
+        unsetEnv: new Set(CLAUDE_AMBIENT_AUTH),
+        args: [],
+      });
+    },
+  );
 
   async function writeUserConfig(): Promise<void> {
     for (const directory of ["skills", "commands", "agents", "rules", "projects"]) {

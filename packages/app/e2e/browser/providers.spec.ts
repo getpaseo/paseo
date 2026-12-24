@@ -11,7 +11,10 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
-import { copyPluginExample } from "../support/helpers/plugin-fixture";
+import {
+  copyPluginExample,
+  withInstalledDirectoryPlugins,
+} from "../support/helpers/plugin-fixture";
 import {
   answer,
   assertReceiptRetired,
@@ -96,8 +99,57 @@ const PLUGIN_PROVIDER = {
   pluginId: "provider-direct-example",
 } as const;
 
+const REQUIRED_SECRET_PROVIDER = "Required secret fixture";
+
+/** A provider that cannot start without its key. */
+const REQUIRED_SECRET_PLUGIN = {
+  id: "provider-required-secret",
+  entryFile: "index.server.ts",
+  source: `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+export default function contribute(server: PluginServerContext) {
+  server.registerProvider({
+    id: "required-secret",
+    label: ${JSON.stringify(REQUIRED_SECRET_PROVIDER)},
+    command: [process.execPath],
+    instance: {
+      instanceSettings: {
+        schema: z.object({}),
+        fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+      },
+    },
+    async connect() {
+      let listener = (_event: unknown) => {};
+      return {
+        version: 1,
+        capabilities: ["prompt.message"],
+        async send(input) {
+          if (input.type === "catalog") {
+            const catalog = { models: [], modes: [], thinkingOptions: [] };
+            listener({ type: "catalog", requestId: input.requestId, catalog });
+          }
+          if ("requestId" in input) {
+            listener({ type: "request.completed", requestId: input.requestId });
+          }
+        },
+        onEvent(next) {
+          listener = next;
+          return () => {};
+        },
+        async close() {},
+      };
+    },
+  });
+  return () => undefined;
+}
+`,
+} as const;
+
 const INSTANCE_ID = "claude-work";
 const INSTANCE_SECRET = "sk-e2e-instance-secret";
+// Unroutable: Claude starts without a key too, on whatever login the machine running this has.
+const INSTANCE_BASE_URL = "https://gateway.invalid/api/anthropic";
 const IN_FLIGHT_MODEL_ID = "in-flight-model";
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 const MISSING_NOTICE = '[data-testid="provider-detail-missing"]';
@@ -504,19 +556,16 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         next: "API key",
       });
       await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
-      // The key is setup left to do, said once and by its field's name.
-      await expect(page.getByTestId("provider-error")).toContainText("API key required", {
-        timeout: 30_000,
-      });
-      await expect(page.getByTestId("provider-error")).not.toContainText("missing required");
-      await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);
-      await saveProviderText(page, { field: "Base URL", value: "https://api.z.ai/api/anthropic" });
+      await saveProviderText(page, { field: "Base URL", value: INSTANCE_BASE_URL });
       // The new name shows only after everything the Base URL save published has arrived.
       await saveProviderText(page, { field: "Name", value: "Work account" });
       await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
       await expect(apiKey).toHaveValue(INSTANCE_SECRET);
+      // Claude owns its login, so a key still to be typed is no fault of the provider.
+      await expect(page.getByText("API key required")).toHaveCount(0);
+      await expect(page.getByText("missing required secrets")).toHaveCount(0);
     });
 
     await test.step("saves the key, keeping it out of config.json", async () => {
@@ -530,7 +579,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
           label: "Work account",
           instanceSettings: {
             credentialSource: "api_key",
-            baseUrl: "https://api.z.ai/api/anthropic",
+            baseUrl: INSTANCE_BASE_URL,
           },
         });
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
@@ -542,7 +591,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
           instanceSettings: {
             configDir: { mode: "managed" },
             credentialSource: "api_key",
-            baseUrl: "https://api.z.ai/api/anthropic",
+            baseUrl: INSTANCE_BASE_URL,
           },
         });
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
@@ -564,6 +613,28 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] }).catch(() => undefined);
     await client.close().catch(() => undefined);
   }
+});
+
+test("names the secret a plugin provider requires until it is saved", async ({ page }) => {
+  test.setTimeout(120_000);
+  await withInstalledDirectoryPlugins([REQUIRED_SECRET_PLUGIN], async () => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+    await openProviderDetail(page, REQUIRED_SECRET_PROVIDER);
+
+    // The key is setup left to do, said once and by its field's name.
+    await expect(page.getByTestId("provider-error")).toContainText("API key required", {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("provider-error")).not.toContainText("missing required");
+    await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
+
+    await saveProviderText(page, { field: "API key", value: INSTANCE_SECRET });
+
+    await expect(page.getByTestId("provider-error")).toHaveCount(0, { timeout: 30_000 });
+  });
 });
 
 test("offers no provider instances on a host without the feature", async ({ page }) => {

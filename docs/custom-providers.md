@@ -328,6 +328,7 @@ The instance's page has:
 
 - **Name** and description. Renaming keeps its models and running agents.
 - For Claude and Codex, choose **Config folder**, **Credential source** and **Base URL** independently. **Default** uses the CLI folder. **Managed** creates a private folder and can link instructions and skills. **Custom** points the CLI at a folder you manage. Choose **CLI login** with Managed or Custom to copy the login command.
+- Claude and Codex own their logins, so Paseo starts them even when **API key** or **OAuth token** is chosen and nothing is entered. Paseo passes no credential, and the CLI prints its own error into the agent. Claude instead answers on a login already in the folder, if there is one. With **Default** that is your main login, and Claude also sends it to any **Base URL** you set. A plugin provider can mark a secret `required` to refuse the start.
 - **Sign in from a terminal**, when the instance needs its own login: a command to copy and run on the host. Paseo has no in-app sign-in for built-in providers.
 - **Advanced**: its launch command and environment variable names. Read-only; edit `config.json` to change them.
 - **Remove**, which deletes the entry, any managed folder and its saved keys.

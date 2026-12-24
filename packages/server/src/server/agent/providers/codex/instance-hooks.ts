@@ -50,7 +50,6 @@ const FIELDS: readonly ProviderConfigField[] = [
     type: "secret",
     key: "apiKey",
     label: "API key",
-    required: true,
     visibleWhen: { key: "credentialSource", equals: "api_key" },
   },
   {

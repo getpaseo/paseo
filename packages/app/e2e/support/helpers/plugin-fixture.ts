@@ -18,7 +18,7 @@ export interface PreparedDirectoryPlugin {
 export interface DirectoryPluginDefinition {
   id: string;
   source: string;
-  entryFile?: "index.client.ts" | "index.client.tsx";
+  entryFile?: "index.client.ts" | "index.client.tsx" | "index.server.ts";
 }
 
 export interface InstalledPluginControls {

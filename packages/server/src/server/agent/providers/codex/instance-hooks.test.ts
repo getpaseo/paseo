@@ -131,10 +131,15 @@ describe("Codex instance hooks", () => {
     expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://env.test/v1"));
   });
 
-  test("an API key instance without its key does not launch", async () => {
+  test("an API key instance with nothing entered launches Codex with no key", async () => {
     const port = instance({ instanceSettings: { credentialSource: "api_key" } });
 
-    await expect(port.resolveRuntime()).rejects.toThrow("apiKey");
+    // Codex owns its login and reports the missing variable itself.
+    const runtime = await launch(port);
+
+    expect(runtime.env).toEqual({});
+    expect(runtime.unsetEnv).toEqual(new Set(CODEX_AMBIENT_AUTH));
+    expect(overrides(runtime.args)).toEqual(apiKeyProvider("https://api.openai.com/v1"));
   });
 
   async function writeUserHome(): Promise<void> {
