@@ -1,3 +1,4 @@
+import { usePromptLanguage } from "@/agent-commands";
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
@@ -23,6 +24,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
+import { PromptText } from "@/rich-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
@@ -395,6 +397,24 @@ function useAttachmentPreviewStyle(hasText: boolean) {
   );
 }
 
+/** A prompt as it was written, with the chat's file, command and skill pills. */
+function PromptBody({ source }: { source: string }) {
+  const prompt = usePromptLanguage();
+  return <PromptText source={source} prompt={prompt} style={userMessageStylesheet.text} />;
+}
+
+/** A person's prompt shows pills. A notification from another agent shows as plain text. */
+function UserMessageText({ text, isFromAgent }: { text: string; isFromAgent: boolean }) {
+  if (!isFromAgent) {
+    return <PromptBody source={text} />;
+  }
+  return (
+    <AppearanceText selectable style={userMessageStylesheet.text} dataSet={MESSAGE_TEXT_DATASET}>
+      {text}
+    </AppearanceText>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
@@ -489,15 +509,7 @@ export const UserMessage = memo(function UserMessage({
               serverId={serverId}
               room={attachmentRoom}
             />
-            {hasText ? (
-              <AppearanceText
-                selectable
-                style={userMessageStylesheet.text}
-                dataSet={MESSAGE_TEXT_DATASET}
-              >
-                {message}
-              </AppearanceText>
-            ) : null}
+            {hasText ? <UserMessageText text={message} isFromAgent={Boolean(sender)} /> : null}
           </MessagePreview>
         </View>
         <View
