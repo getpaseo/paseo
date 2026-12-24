@@ -61,8 +61,8 @@ export interface RunningHost extends DaemonAddress {
   admissionOutcome(route: Route, credentials?: Credentials): Promise<string>;
   /** GET /api/status, returning the HTTP status. */
   httpStatus(route: "socket" | "direct", bearer?: string): Promise<number>;
-  /** Put a password hash in config.json and have the daemon reload it. */
-  reloadConfigPassword(hash: string): Promise<void>;
+  /** Put a password hash in config.json, or take it out, and have the daemon reload it. */
+  reloadConfigPassword(hash: string | null): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -108,12 +108,12 @@ export interface PasswordInputs {
 }
 
 /** Write a password hash into config.json, as an edit of the file by hand would. */
-function writeConfigPassword(paseoHome: string, hash: string): void {
+function writeConfigPassword(paseoHome: string, hash: string | null): void {
   const config = loadPersistedConfig(paseoHome);
   savePersistedConfig(paseoHome, {
     ...config,
     // A reload applies the whole file, so it must keep the relay on as `startHost` has it.
-    daemon: { ...config.daemon, auth: { password: hash }, relay: { enabled: true } },
+    daemon: { ...config.daemon, auth: hash ? { password: hash } : {}, relay: { enabled: true } },
   });
 }
 
