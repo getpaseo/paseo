@@ -26,7 +26,9 @@ paseo daemon set-password
 paseo daemon set-password --remove
 ```
 
-仅凭密码登录的远程客户端无法移除密码，否则它将无法再次连接。请在主机上运行上述命令，或在持有自己设备密钥的设备上移除密码。
+移除密码会断开所有仅凭密码登录的客户端，例如未更新的旧版应用。访问控制保持开启，因此在重新设置密码之前，这些客户端无法再次登录。若要让手机或另一台电脑保持连接，请先更新其上的应用并重新连接，再移除密码。这样该设备会获得自己的密钥。
+
+仅凭密码登录的客户端发起的移除请求会被 daemon 拒绝。
 
 在前台部署（`paseo daemon run` 或 Docker）中，也可以通过环境变量 `PASEO_PASSWORD` 设置密码。当密码由 `PASEO_PASSWORD` 控制时，`paseo daemon set-password` 会拒绝修改，直到你更新或取消该环境变量并重启。
 
@@ -56,7 +58,7 @@ paseo access status
 
 `enable` 同时会要求中继连接提供邀请，因此之后执行 `disable` 只会开放直接连接。
 
-设置了 daemon 密码时，`disable` 会失败。请先运行 `paseo daemon set-password --remove` 移除密码。在应用中关闭访问控制时，应用会提示同时移除密码。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
+设置了 daemon 密码时，`disable` 会失败。请先了解[移除密码](#daemon-password)会断开哪些客户端，再运行 `paseo daemon set-password --remove` 移除密码。在应用中关闭访问控制时，应用会提示同时移除密码。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
 
 开启任一要求都会断开不满足该要求的现有会话。如果 daemon 已停止，`paseo access` 会直接读写 `paseo.db`，更改在下次启动时生效。
 

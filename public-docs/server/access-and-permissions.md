@@ -28,7 +28,9 @@ To remove the password:
 paseo daemon set-password --remove
 ```
 
-A remote client that signs in with the password alone cannot remove it, because it would have no way back in. Run the command above on the host machine, or remove the password from a device that holds its own device key.
+Removing the password disconnects every client that signs in with the password alone, such as an out-of-date app. Access control stays on, so those clients cannot sign in again until you set a password. To keep a phone or another computer connected, update its app and reconnect before you remove the password. That gives the device its own key.
+
+The daemon refuses a removal sent by a client that signs in with the password alone.
 
 In foreground deployments (`paseo daemon run` or Docker), you can also set `PASEO_PASSWORD` in the environment. When `PASEO_PASSWORD` controls the password, `paseo daemon set-password` refuses edits until you update or unset the environment variable and restart.
 
@@ -58,7 +60,7 @@ paseo access status
 
 `enable` also requires invitations over the relay, so a later `disable` opens direct connections only.
 
-While a daemon password is set, `disable` fails. Remove the password first with `paseo daemon set-password --remove`. In the app, turning access control off offers to remove the password for you. While `PASEO_PASSWORD` is set, access control stays on.
+While a daemon password is set, `disable` fails. Remove the password first with `paseo daemon set-password --remove`, after reading what [removing it](#daemon-password) disconnects. In the app, turning access control off offers to remove the password for you. While `PASEO_PASSWORD` is set, access control stays on.
 
 Turning either requirement on disconnects open sessions that do not meet it. If the daemon is stopped, `paseo access` reads and updates `paseo.db` directly, and the change applies on the next start.
 

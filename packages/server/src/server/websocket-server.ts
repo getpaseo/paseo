@@ -4063,7 +4063,8 @@ export class VoiceAssistantWebSocketServer {
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
-      canSignInWithoutPassword: () => this.canSignInWithoutPassword(connection),
+      // Removing a password leaves access control on, so only another login gets the caller back.
+      canSignInWithoutPassword: () => restsOnMoreThanPassword(connection),
     });
     if (!result.changed) {
       return {
@@ -4085,12 +4086,6 @@ export class VoiceAssistantWebSocketServer {
       passwordConfigured: result.passwordConfigured,
       disconnectedSessionCount: await eviction,
     };
-  }
-
-  private canSignInWithoutPassword(connection: SessionConnection): boolean {
-    if (restsOnMoreThanPassword(connection)) return true;
-    const transport = this.accessTransportOf(connection);
-    return this.accessService?.requiresSignInWithoutPassword(transport) !== true;
   }
 
   // A change the caller made may have enrolled its device; its live session now stands on that.

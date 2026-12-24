@@ -254,11 +254,6 @@ export class AccessService {
     return this.getPolicy().mode === "protected";
   }
 
-  /** Whether this transport would still ask for a sign-in if the daemon had no password. */
-  requiresSignInWithoutPassword(transport: AccessTransport): boolean {
-    return requiresSignIn(this.policy, transport);
-  }
-
   /** The credential kinds a client may retry with after a hello rejection. */
   acceptedAuthMethods(rejectionReason: string): string[] {
     const passwordConfigured = Boolean(this.passwordStore?.getPasswordHash());
@@ -582,7 +577,8 @@ export class AccessService {
   }): Promise<AccessHelloResolution> {
     const policy = this.getPolicy();
     const transport = input.transport ?? "direct";
-    const authRequired = requiresSignIn(policy, transport);
+    const authRequired =
+      policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
     const passwordStore = this.passwordStore;
     const passwordConfigured = Boolean(passwordStore?.getPasswordHash());
     const versionBefore = passwordStore?.getVersion() ?? 0;
@@ -1450,10 +1446,6 @@ export class AccessService {
       throw error;
     }
   }
-}
-
-function requiresSignIn(policy: AccessPolicy, transport: AccessTransport): boolean {
-  return policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
 }
 
 function callerIdentityOf(caller: AccessCallerContext): AccessCallerIdentity {

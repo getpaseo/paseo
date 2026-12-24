@@ -7,7 +7,7 @@ export type DaemonPasswordErrorCode =
   | "current_password_required"
   | "incorrect_password"
   | "invalid_password"
-  | "device_key_required";
+  | "would_lock_out_caller";
 
 export class DaemonPasswordError extends Error {
   readonly code: DaemonPasswordErrorCode;
@@ -203,8 +203,8 @@ export class DaemonPasswordStore {
       }
       if (!input.canSignInWithoutPassword?.()) {
         throw new DaemonPasswordError(
-          "device_key_required",
-          "Password not removed: this connection signs in with the password alone, so removing it would lock you out. Remove it on the host machine with: paseo daemon set-password --remove",
+          "would_lock_out_caller",
+          "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.",
         );
       }
       if (this.version !== versionBefore) {

@@ -27,7 +27,7 @@ const SIGN_IN_NEEDED = "closed 4401 Authentication required";
 const AUTH_REQUIRED = `refused auth_required [device_auth, invite], ${SIGN_IN_NEEDED}`;
 const NEW_PASSWORD = "rotated-password";
 const REMOVAL_REFUSED =
-  "Password not removed: this connection signs in with the password alone, so removing it would lock you out. Remove it on the host machine with: paseo daemon set-password --remove";
+  "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.";
 
 const hosts = createAdmissionHosts();
 
@@ -146,7 +146,7 @@ describe("password changes", () => {
 
     expect(response).toMatchObject({
       type: "rpc_error",
-      payload: { code: "device_key_required", error: REMOVAL_REFUSED },
+      payload: { code: "would_lock_out_caller", error: REMOVAL_REFUSED },
     });
     expect({
       "its session": await stable.status(),
@@ -210,7 +210,7 @@ describe("password changes", () => {
 describe("removing the password", () => {
   const ADDED = { passwordConfigured: true };
   const REMOVED = { passwordConfigured: false };
-  const REFUSED = { refused: "device_key_required" };
+  const REFUSED = { refused: "would_lock_out_caller" };
 
   async function setPassword(caller: Connection, input: Record<string, unknown>) {
     const response = await caller.request({ type: "daemon.auth.password.set.request", ...input });
