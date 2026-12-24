@@ -1,63 +1,30 @@
 import { TEXT_PILL_SELECTOR } from "./pill.web";
 
-// The text of a selection with each pill written out as its source. A pill shows a short label and
-// the browser lays its parts out as lines of their own, so neither `Range.toString()` nor the
-// selection's text holds the prompt. This reads the selected DOM instead and breaks lines where the
-// browser's plain-text copy does.
+// A pill in read-only text shows a short label, so a selection across it does not hold the prompt.
+// This says which pills a selection reaches and what each one stands for. Whoever copies the
+// selection writes those strings in the pills' places.
 
 /**
- * What `range` copies, in reading order, when it takes in part of a `PromptText` pill. Null when it
- * takes in none, which leaves the copy to whoever owns it otherwise.
+ * The `PromptText` pills `range` reaches, each with what the range takes of it: its source, or ""
+ * when the range only rests on one of its edges. Null when it takes in none.
  */
-export function selectedPromptSource(range: Range): string | null {
+export function selectedPromptPills(range: Range): ReadonlyMap<Element, string> | null {
   const ancestor = range.commonAncestorContainer;
   const element = ancestor instanceof Element ? ancestor : ancestor.parentElement;
   if (range.collapsed || !element) return null;
-  // A selection inside one pill has an ancestor below the pill itself.
-  const root = element.closest(TEXT_PILL_SELECTOR) ?? element;
-  if (!root.matches(TEXT_PILL_SELECTOR) && !root.querySelector(TEXT_PILL_SELECTOR)) return null;
 
-  const copy = new PlainText();
+  const pills = new Map<Element, string>();
   let tookPill = false;
-
-  function readText(node: Text): void {
-    const style = getComputedStyle(node.parentElement!);
-    if (style.userSelect === "none" || style.visibility !== "visible") return;
-    const start = node === range.startContainer ? range.startOffset : 0;
-    const end = node === range.endContainer ? range.endOffset : node.length;
-    copy.write(node.data.slice(start, end));
+  // A selection inside one pill has an ancestor below the pill itself.
+  const enclosing = element.closest(TEXT_PILL_SELECTOR);
+  const candidates = enclosing ? [enclosing] : element.querySelectorAll(TEXT_PILL_SELECTOR);
+  for (const pill of candidates) {
+    if (!range.intersectsNode(pill)) continue;
+    const taken = takesIn(range, pill);
+    tookPill ||= taken;
+    pills.set(pill, taken ? pill.getAttribute("data-token-source")! : "");
   }
-
-  function readElement(node: Element): void {
-    const style = getComputedStyle(node);
-    const { display, userSelect, visibility } = style;
-    if (display === "none") return;
-    if (node.matches(TEXT_PILL_SELECTOR)) {
-      if (userSelect === "none" || visibility !== "visible" || !takesIn(range, node)) return;
-      tookPill = true;
-      copy.write(node.getAttribute("data-token-source")!);
-      return;
-    }
-    if (node.tagName === "BR") {
-      copy.write("\n");
-      return;
-    }
-    const isBlock = !display.startsWith("inline") && display !== "contents";
-    const isCell = display === "table-cell";
-    if (isCell) copy.separate("\t");
-    else if (isBlock) copy.separate("\n");
-    for (const child of node.childNodes) read(child);
-    if (isBlock && !isCell) copy.separate(endsWithBlankLine(node, style) ? "\n\n" : "\n");
-  }
-
-  function read(node: Node): void {
-    if (!range.intersectsNode(node)) return;
-    if (node instanceof Text) readText(node);
-    else if (node instanceof Element) readElement(node);
-  }
-
-  read(root);
-  return tookPill ? copy.toString() : null;
+  return tookPill ? pills : null;
 }
 
 /**
@@ -75,40 +42,4 @@ function takesIn(range: Range, pill: Element): boolean {
   }
   const content = selected.cloneContents();
   return content.textContent !== "" || content.querySelector("svg") !== null;
-}
-
-/** Chrome sets a paragraph or heading with a wide bottom margin apart with a blank line. */
-function endsWithBlankLine(node: Element, style: CSSStyleDeclaration): boolean {
-  if (!/^(P|H[1-6])$/.test(node.tagName)) return false;
-  return parseFloat(style.marginBottom) * 2 >= parseFloat(style.fontSize);
-}
-
-type Separator = "" | "\t" | "\n" | "\n\n";
-
-/**
- * Text written run by run. A separator asked for between two runs is written once, before the
- * second run, and not at all at either end.
- */
-class PlainText {
-  private text = "";
-  private separator: Separator = "";
-
-  separate(separator: "\t" | "\n" | "\n\n"): void {
-    // The widest one asked for wins, and any line break outranks the tab between two cells.
-    if (separator === "\t" && this.separator) return;
-    if (separator.length >= this.separator.length) this.separator = separator;
-  }
-
-  write(run: string): void {
-    if (!run) return;
-    let separator: string = this.text ? this.separator : "";
-    // The text's own trailing newline is the first of the line breaks.
-    if (this.text.endsWith("\n") && separator.startsWith("\n")) separator = separator.slice(1);
-    this.text += separator + run;
-    this.separator = "";
-  }
-
-  toString(): string {
-    return this.text;
-  }
 }

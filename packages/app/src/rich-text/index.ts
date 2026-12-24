@@ -13,7 +13,7 @@ export {
 } from "./internal/grammar";
 export { PromptEditor } from "./prompt/prompt-editor";
 export { PromptText } from "./internal/prompt-text";
-export { selectedPromptSource } from "./internal/selected-prompt-source";
+export { selectedPromptPills } from "./internal/selected-prompt-pills";
 export type {
   PromptEditorAppearance,
   PromptEditorHandle,

@@ -3,11 +3,12 @@ import { createRoot } from "react-dom/client";
 import type { TextStyle } from "react-native";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
+import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
 import { lightTheme } from "@/styles/theme";
 import {
   createPromptLanguage,
   PromptText,
-  selectedPromptSource,
+  selectedPromptPills,
   type PromptLanguage,
 } from "@/rich-text";
 import { CORPUS_COMMANDS, PROMPT_CORPUS } from "../internal/fixtures/prompt-corpus";
@@ -343,7 +344,13 @@ function rangeBetween(start: Point, end: Point): Range {
   return range;
 }
 
-describe("selectedPromptSource", () => {
+/** What `range` takes of each pill it reaches, in order. */
+function takenOfPills(range: Range): string[] | null {
+  const pills = selectedPromptPills(range);
+  return pills && Array.from(pills.values());
+}
+
+describe("selectedPromptPills", () => {
   const SOURCE = 'Read @"docs/release notes.md" then /review it';
   const FILE = '@"docs/release notes.md"';
 
@@ -351,39 +358,33 @@ describe("selectedPromptSource", () => {
     return placesIn(mountText(source).body());
   }
 
-  it("expands a selection of a pill's icon alone to its source", () => {
+  it("takes a pill whose icon alone is selected", () => {
     const at = mounted();
     const range = document.createRange();
     range.selectNode(at.icon(0));
 
-    expect(selectedPromptSource(range)).toBe(FILE);
+    expect(takenOfPills(range)).toEqual([FILE]);
   });
 
-  it("expands a selection inside a label to the whole source", () => {
+  it("takes the whole source of a pill selected inside its label", () => {
     const at = mounted();
 
-    expect(selectedPromptSource(rangeBetween(at.label(0, 2), at.label(0, 5)))).toBe(FILE);
-    expect(selectedPromptSource(rangeBetween(at.label(1, 1), at.label(1, 2)))).toBe("/review");
+    expect(takenOfPills(rangeBetween(at.label(0, 2), at.label(0, 5)))).toEqual([FILE]);
+    expect(takenOfPills(rangeBetween(at.label(1, 1), at.label(1, 2)))).toEqual(["/review"]);
   });
 
-  it("returns the source of a whole pill", () => {
+  it("is keyed by the pill elements the range reaches", () => {
     const at = mounted();
+    const pills = selectedPromptPills(rangeBetween(at.text(0, 0), at.text(2, 3)));
 
-    expect(selectedPromptSource(rangeBetween(at.before(0), at.after(0)))).toBe(FILE);
-  });
-
-  it("keeps the exact offsets of the text on either side", () => {
-    const at = mounted();
-
-    expect(selectedPromptSource(rangeBetween(at.text(0, 2), at.label(0, 3)))).toBe(`ad ${FILE}`);
-    expect(selectedPromptSource(rangeBetween(at.label(0, 3), at.text(1, 5)))).toBe(`${FILE} then`);
-    expect(selectedPromptSource(rangeBetween(at.text(0, 0), at.text(2, 3)))).toBe(SOURCE);
+    expect(Array.from(pills!.keys())).toEqual([at.pill(0), at.pill(1)]);
+    expect(Array.from(pills!.values())).toEqual([FILE, "/review"]);
   });
 
   it("takes a file pill whose icon the selection covers, up to the start of its label", () => {
     const at = mounted();
 
-    expect(selectedPromptSource(rangeBetween(at.text(0, 0), at.label(0, 0)))).toBe(`Read ${FILE}`);
+    expect(takenOfPills(rangeBetween(at.text(0, 0), at.label(0, 0)))).toEqual([FILE]);
   });
 
   it.each([
@@ -394,62 +395,81 @@ describe("selectedPromptSource", () => {
     ["starts in the text after it", (at: Places) => [at.text(1, 0), at.text(1, 5)]],
     ["starts at the end of its label", (at: Places) => [at.label(0, 16), at.text(1, 5)]],
     ["ends at the start of an iconless label", (at: Places) => [at.text(1, 0), at.label(1, 0)]],
-  ])("leaves the browser to copy a selection that %s", (_, ends) => {
+  ])("takes nothing of a pill when the selection %s", (_, ends) => {
     const [start, end] = ends(mounted());
 
-    expect(selectedPromptSource(rangeBetween(start, end))).toBeNull();
+    expect(selectedPromptPills(rangeBetween(start, end))).toBeNull();
   });
 
-  it("leaves out a pill the selection only touches while taking another", () => {
+  it("gives a pill the selection only touches as empty while taking another", () => {
     const at = mounted();
 
-    expect(selectedPromptSource(rangeBetween(at.label(0, 1), at.label(1, 0)))).toBe(
-      `${FILE} then `,
-    );
-    expect(selectedPromptSource(rangeBetween(at.label(0, 16), at.label(1, 1)))).toBe(
-      " then /review",
-    );
+    expect(takenOfPills(rangeBetween(at.label(0, 1), at.label(1, 0)))).toEqual([FILE, ""]);
+    expect(takenOfPills(rangeBetween(at.label(0, 16), at.label(1, 1)))).toEqual(["", "/review"]);
   });
 
   it("returns null for a collapsed range and for text without pills", () => {
     const at = mounted();
     const plain = mountText("no pills here").body();
 
-    expect(selectedPromptSource(rangeBetween(at.label(0, 3), at.label(0, 3)))).toBeNull();
+    expect(selectedPromptPills(rangeBetween(at.label(0, 3), at.label(0, 3)))).toBeNull();
     expect(
-      selectedPromptSource(rangeBetween([plain.firstChild!, 0], [plain.firstChild!, 4])),
+      selectedPromptPills(rangeBetween([plain.firstChild!, 0], [plain.firstChild!, 4])),
     ).toBeNull();
   });
 
   it("tells adjacent pills apart", () => {
     const at = mounted('@"a.ts"@"b.ts"');
 
-    expect(selectedPromptSource(rangeBetween(at.label(0, 0), at.label(0, 4)))).toBe('@"a.ts"');
-    expect(selectedPromptSource(rangeBetween(at.label(0, 4), at.label(1, 1)))).toBe('@"b.ts"');
-    expect(selectedPromptSource(rangeBetween(at.label(0, 3), at.label(1, 1)))).toBe(
-      '@"a.ts"@"b.ts"',
+    expect(takenOfPills(rangeBetween(at.label(0, 0), at.label(0, 4)))).toEqual(['@"a.ts"']);
+    expect(takenOfPills(rangeBetween(at.label(0, 4), at.label(1, 1)))).toEqual(["", '@"b.ts"']);
+    expect(takenOfPills(rangeBetween(at.label(0, 3), at.label(1, 1)))).toEqual([
+      '@"a.ts"',
+      '@"b.ts"',
+    ]);
+  });
+});
+
+/** A prompt inside the transcript's copy surface. */
+function mountInCopySurface(source: string): HTMLElement {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  onCleanup(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  act(() => {
+    root.render(
+      <AssistantSelectionCopySurface>
+        <PromptText testID="prompt-text" source={source} prompt={PROMPT} />
+      </AssistantSelectionCopySurface>,
     );
   });
+  return container.querySelector<HTMLElement>('[data-testid="prompt-text"]')!;
+}
 
-  it("keeps escapes, newlines and offsets past a surrogate pair", () => {
-    const source = '😀 open @"a\\"b\\\\c.md"\n\n  /review last';
-    const body = mountText(source).body();
+describe("a prompt copied from the transcript", () => {
+  it("pastes into the composer as the same prompt", async () => {
+    const source = 'Read @"docs/release notes.md" then /review it';
+    const body = mountInCopySurface(source);
+    const composer = mountEditor({ prompt: PROMPT });
+    // A copy that writes nothing must not pass on what an earlier test left on the clipboard.
+    const seed = (event: ClipboardEvent) => {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      event.clipboardData!.setData("text/plain", "nothing copied");
+    };
+    window.addEventListener("copy", seed, { capture: true, once: true });
+    await userEvent.copy();
+
     const range = document.createRange();
     range.selectNodeContents(body);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    await userEvent.copy();
+    await userEvent.click(composer.editor());
+    await userEvent.paste();
 
-    expect(selectedPromptSource(range)).toBe(source);
-
-    const at = placesIn(body);
-    expect(selectedPromptSource(rangeBetween(at.text(0, 3), at.text(1, 3)))).toBe(
-      'open @"a\\"b\\\\c.md"\n\n ',
-    );
-  });
-
-  it("reads nothing from a pill that is not displayed", () => {
-    const at = mounted();
-    const body = at.pill(0).parentElement!;
-    body.style.display = "none";
-
-    expect(selectedPromptSource(rangeBetween(at.before(0), at.after(0)))).toBeNull();
+    await expect.poll(() => composer.handle().getSnapshot().text).toBe(source);
   });
 });

@@ -13,18 +13,13 @@ import { WEB_RENDERERS } from "@/components/markdown/renderers.web";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
-import {
-  createPromptLanguage,
-  PromptEditor,
-  PromptText,
-  type PromptEditorHandle,
-  type PromptEditorProps,
-} from "@/rich-text";
+import { createPromptLanguage, PromptText } from "@/rich-text";
 import {
   createAssistantSelectionClipboardContent,
   createElementClipboardContent,
 } from "./content.web";
 import { MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE } from "./markup";
+import { createPromptSelectionText } from "./prompt-selection.web";
 import { AssistantSelectionCopySurface } from "./surface.web";
 
 const fixture = `
@@ -1283,9 +1278,10 @@ describe("copying a transcript selection that holds prompt pills", () => {
     "- one",
     "- two",
     "",
-    "| Name | Note |",
-    "| --- | --- |",
-    "| a | b |",
+    "| Name | Note | Owner |",
+    "| --- | --- | --- |",
+    "| a |  | c |",
+    "|  | b |  |",
     "",
     "Done.",
   ].join("\n");
@@ -1358,10 +1354,22 @@ describe("copying a transcript selection that holds prompt pills", () => {
     return host;
   }
 
-  /** Copies the selection with the keyboard and pastes it into a plain text field. */
+  async function seedClipboard(text: string): Promise<void> {
+    const seed = (event: ClipboardEvent) => {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      event.clipboardData!.setData("text/plain", text);
+    };
+    window.addEventListener("copy", seed, { capture: true, once: true });
+    await userEvent.copy();
+  }
+
+  /**
+   * Copies the selection with the keyboard and pastes it into a plain text field. The clipboard is
+   * seeded first, so a copy that writes nothing cannot paste what an earlier one left.
+   */
   async function copyAndPaste(): Promise<string> {
-    // A collapsed selection copies nothing, and the paste would read an earlier test's clipboard.
-    expect(window.getSelection()!.isCollapsed).toBe(false);
+    await seedClipboard("nothing copied");
     await userEvent.copy();
     const field = document.body.appendChild(document.createElement("textarea"));
     await userEvent.click(field);
@@ -1442,58 +1450,6 @@ describe("copying a transcript selection that holds prompt pills", () => {
     expect(await copyAndPaste()).toBe('@"docs/release notes.md"');
   });
 
-  it("pastes into the composer as the same prompt", async () => {
-    const chat = await mountChat({ pills: true });
-    const appearance: PromptEditorProps["appearance"] = {
-      fontFamily: "monospace",
-      fontSize: 16,
-      lineHeight: 20,
-      textColor: "#111111",
-      placeholderColor: "#888888",
-      caretColor: "#111111",
-      selectionColor: "#bbddff",
-    };
-    const composer: { current: PromptEditorHandle | null } = { current: null };
-    const ignore = () => {};
-    const host = mount(
-      h(PromptEditor, {
-        ref: composer,
-        prompt: PROMPT,
-        initialText: "",
-        resetKey: "initial",
-        documentKey: "initial",
-        placeholder: "Message agent...",
-        accessibilityLabel: "Message agent",
-        editable: true,
-        autoFocus: false,
-        minHeight: 24,
-        maxHeight: 96,
-        fullscreen: false,
-        appearance,
-        trailingInset: 0,
-        reserveEnter: false,
-        onChangeText: ignore,
-        onSelectionChange: ignore,
-        onKeyPress: ignore,
-        onFocus: ignore,
-        onBlur: ignore,
-        onRenderedLinesChange: ignore,
-      }),
-    );
-    const range = document.createRange();
-    range.selectNodeContents(fixtureElement(chat, '[data-testid="prompt"]'));
-    window.getSelection()!.removeAllRanges();
-    window.getSelection()!.addRange(range);
-
-    await userEvent.copy();
-    await userEvent.click(within(host).getByRole("textbox", { name: "Message agent" }));
-    await userEvent.paste();
-
-    await vi.waitFor(() => expect(composer.current?.getSnapshot().text).toBe(FIRST));
-  });
-
-  // What the browser copies of the same transcript with every prompt written out is what a copy of
-  // the pilled one must paste, line breaks included.
   // Each selection runs from the start of the first prompt to the end of a text node, which pills
   // cut shorter than the written-out prompt it belongs to.
   it.each([
@@ -1515,6 +1471,20 @@ describe("copying a transcript selection that holds prompt pills", () => {
       expect(await select(true, "Read ", last)).toBe(native);
     },
   );
+
+  it("keeps the exact text around a pill, escapes and newlines included", async () => {
+    const source = '😀 open @"a\\"b\\\\c.md"\n\n  /review last';
+    const host = mount(h(PromptText, { source, prompt: PROMPT, testID: "prompt" }));
+    const label = textIn(host, 'a"b\\c.md');
+
+    selectFromTo([textIn(host, "😀 open "), 3], [textIn(host, "\n\n  "), 3]);
+    expect(createPromptSelectionText(window.getSelection())).toBe('open @"a\\"b\\\\c.md"\n\n ');
+
+    selectFromTo([label, 2], [textIn(host, " last"), 3]);
+    expect(createPromptSelectionText(window.getSelection())).toBe(
+      '@"a\\"b\\\\c.md"\n\n  /review la',
+    );
+  });
 
   it("leaves a selection of the reply alone", async () => {
     const chat = await mountChat({ pills: true, reply: REPLY });

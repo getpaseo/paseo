@@ -1,6 +1,5 @@
-// Plain implementation: `PromptText` prints the source as written here, so the platform's own
-// selection already copies it.
+// Plain implementation: `PromptText` draws no pills here, it prints the source as written.
 
-export function selectedPromptSource(_range: Range): string | null {
+export function selectedPromptPills(_range: Range): ReadonlyMap<Element, string> | null {
   return null;
 }
