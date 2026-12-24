@@ -75,7 +75,6 @@ const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
   archiveNativeSession: "runtime",
   unarchiveNativeSession: "runtime",
   requireLaunchWrap: "runtime",
-  requireConfigured: "runtime",
   shutdown: "static",
   retire: "static",
   provider: "static",
@@ -211,9 +210,6 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
       return () => providerKey({ directories, env });
     },
     checkAvailability,
-    async requireConfigured() {
-      await port.resolveRuntime();
-    },
     async isAvailable(...args: Parameters<AgentClient["isAvailable"]>) {
       return (await checkAvailability(...args)).status === "available";
     },

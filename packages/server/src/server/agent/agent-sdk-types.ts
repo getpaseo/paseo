@@ -1257,8 +1257,6 @@ export interface AgentClient {
     signal?: AbortSignal,
     options?: FetchCatalogOptions,
   ): Promise<AgentClientAvailability>;
-  /** Rejects with what the user has to fix when configuration is why this client cannot launch. */
-  requireConfigured?(): Promise<void>;
   getDiagnostic?(context: AgentClientDiagnosticContext): Promise<{ diagnostic: string }>;
   /**
    * Installation links and the installed version. The same contract as plugin providers'

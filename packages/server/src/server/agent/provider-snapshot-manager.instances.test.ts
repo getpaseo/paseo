@@ -385,15 +385,17 @@ describe("provider snapshot manager instances", () => {
     );
   });
 
-  test("a launch refused after a rename names the provider by its new name", async () => {
+  test("renaming a provider in error renames it in the error too", async () => {
+    const refusal = "Claude Work is missing its API key. Add it in the provider's settings.";
     manager.replacePluginProviders([plugin("inst", hooks())]);
     useInstance("inst", "Claude 2");
     await workEntry();
 
     useInstance("inst", "Claude Work");
 
+    expect(await workEntry()).toMatchObject({ label: "Claude Work", error: refusal });
     await expect(manager.resolveCreateConfig({ provider: "work", cwd: home })).rejects.toThrow(
-      "Claude Work is missing its API key. Add it in the provider's settings.",
+      refusal,
     );
   });
 
