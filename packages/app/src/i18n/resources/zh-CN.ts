@@ -2837,6 +2837,8 @@ export const zhCN: TranslationResources = {
   contextWindow: {
     noData: "暂无上下文数据",
     accessibilityNoData: "上下文窗口：暂无上下文数据",
+    usedTokens: "已使用 {{used}} 个 token",
+    accessibilityUsed: "上下文窗口：已使用 {{used}} 个 token",
     title: "上下文窗口",
     used: "已使用 {{percentage}}%",
     tokens: "{{used}} / {{max}} 个 token",

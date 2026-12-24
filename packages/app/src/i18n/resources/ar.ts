@@ -2890,6 +2890,8 @@ export const ar: TranslationResources = {
   contextWindow: {
     noData: "لا توجد بيانات للسياق",
     accessibilityNoData: "نافذة السياق: لا توجد بيانات للسياق",
+    usedTokens: "تم استخدام {{used}} رمز",
+    accessibilityUsed: "نافذة السياق: تم استخدام {{used}} رمز",
     title: "نافذة السياق",
     used: "تم استخدام{{percentage}}%",
     tokens: "رموز{{used}}/{{max}}",

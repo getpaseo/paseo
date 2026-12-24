@@ -2888,6 +2888,8 @@ export const ko: TranslationResources = {
   contextWindow: {
     noData: "컨텍스트 데이터 없음",
     accessibilityNoData: "컨텍스트 창: 컨텍스트 데이터 없음",
+    usedTokens: "{{used}} 토큰 사용됨",
+    accessibilityUsed: "컨텍스트 창: {{used}} 토큰 사용됨",
     title: "컨텍스트 윈도우",
     used: "{{percentage}}% 사용됨",
     tokens: "{{used}} / {{max}} 토큰",

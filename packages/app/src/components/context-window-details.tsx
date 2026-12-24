@@ -3,17 +3,13 @@ import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { AgentUsage } from "@/usage";
-import { formatTokenCount } from "./context-window-meter.utils";
+import { formatTokenCount, type ContextWindowContext } from "./context-window-meter.utils";
 import { MetricsList } from "./metrics-list";
 
 interface ContextWindowDetailsProps {
   serverId: string;
   agentId: string;
-  context: {
-    percentage: number;
-    usedTokens: number;
-    maxTokens: number;
-  } | null;
+  context: ContextWindowContext | null;
   sessionCost: string | null;
   /** What the provider reports about the session. A reported cost replaces `sessionCost`. */
   sessionMetrics: AgentMetric[];
@@ -21,6 +17,33 @@ interface ContextWindowDetailsProps {
   showTitle: boolean;
   /** Whether the usage cards have a Refresh button; without one they show their freshness. */
   refreshable: boolean;
+}
+
+function ContextWindowSummary({ context }: { context: ContextWindowContext | null }) {
+  const { t } = useTranslation();
+  if (!context) {
+    return <Text style={styles.detail}>{t("contextWindow.noData")}</Text>;
+  }
+  if (context.percentage === null || context.maxTokens === null) {
+    return (
+      <Text style={styles.text}>
+        {t("contextWindow.usedTokens", {
+          used: formatTokenCount(context.usedTokens),
+        })}
+      </Text>
+    );
+  }
+  return (
+    <>
+      <Text style={styles.text}>{t("contextWindow.used", { percentage: context.percentage })}</Text>
+      <Text style={styles.detail}>
+        {t("contextWindow.tokens", {
+          used: formatTokenCount(context.usedTokens),
+          max: formatTokenCount(context.maxTokens),
+        })}
+      </Text>
+    </>
+  );
 }
 
 /**
@@ -44,21 +67,7 @@ export function ContextWindowDetails({
     <>
       <View style={styles.summary}>
         {showTitle ? <Text style={styles.title}>{t("contextWindow.title")}</Text> : null}
-        {context ? (
-          <>
-            <Text style={styles.text}>
-              {t("contextWindow.used", { percentage: context.percentage })}
-            </Text>
-            <Text style={styles.detail}>
-              {t("contextWindow.tokens", {
-                used: formatTokenCount(context.usedTokens),
-                max: formatTokenCount(context.maxTokens),
-              })}
-            </Text>
-          </>
-        ) : (
-          <Text style={styles.detail}>{t("contextWindow.noData")}</Text>
-        )}
+        <ContextWindowSummary context={context} />
         {sessionCost && !providerReportsCost ? (
           <Text style={styles.detail}>{t("contextWindow.sessionCost", { cost: sessionCost })}</Text>
         ) : null}

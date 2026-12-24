@@ -2920,6 +2920,8 @@ export const ru: TranslationResources = {
   contextWindow: {
     noData: "Нет данных о контексте",
     accessibilityNoData: "Контекстное окно: нет данных о контексте",
+    usedTokens: "Использовано токенов: {{used}}",
+    accessibilityUsed: "Контекстное окно: использовано токенов: {{used}}",
     title: "Контекстное окно",
     used: "Использовано: {{percentage}}%",
     tokens: "Токены: {{used}} / {{max}}",

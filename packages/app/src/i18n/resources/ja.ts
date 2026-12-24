@@ -2890,6 +2890,8 @@ export const ja: TranslationResources = {
   contextWindow: {
     noData: "コンテキストデータがありません",
     accessibilityNoData: "コンテキストウィンドウ：コンテキストデータがありません",
+    usedTokens: "{{used}}トークン使用",
+    accessibilityUsed: "コンテキストウィンドウ：{{used}}トークン使用",
     title: "コンテキストウィンドウ",
     used: "{{percentage}}%使用",
     tokens: "{{used}} / {{max}}トークン",

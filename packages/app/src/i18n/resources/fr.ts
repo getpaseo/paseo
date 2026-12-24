@@ -2943,6 +2943,8 @@ export const fr: TranslationResources = {
   contextWindow: {
     noData: "Aucune donnée de contexte",
     accessibilityNoData: "Fenêtre de contexte : aucune donnée de contexte",
+    usedTokens: "{{used}} tokens utilisés",
+    accessibilityUsed: "Fenêtre de contexte : {{used}} tokens utilisés",
     title: "Fenêtre de contexte",
     used: "{{percentage}} % utilisés",
     tokens: "{{used}} / {{max}} tokens",

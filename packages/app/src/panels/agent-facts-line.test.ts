@@ -37,6 +37,16 @@ describe("buildAgentFactsLine", () => {
     );
   });
 
+  it("shows the used tokens alone when the window size is unknown", () => {
+    expect(
+      buildAgentFactsLine({
+        ...base,
+        contextWindowUsedTokens: 56_200,
+        contextWindowMaxTokens: null,
+      }),
+    ).toBe("Fable 5.1 · High · Bypass permissions · 56k tokens used");
+  });
+
   it("shows the raw model id before the catalog has loaded", () => {
     expect(
       buildAgentFactsLine({
@@ -72,7 +82,7 @@ describe("buildAgentFactsLine", () => {
         runtimeModelId: "m",
         runtimeThinkingOptionId: null,
         availableModes: [],
-        contextWindowUsedTokens: 10,
+        contextWindowUsedTokens: null,
         contextWindowMaxTokens: 0,
       }),
     ).toBe("Model M");
