@@ -111,10 +111,7 @@ async function signInWithProofHeld(
       () => "connected",
       (error: unknown) => error,
     );
-    const endedEarly = ended.then((outcome) => {
-      throw new Error(`A sign-in ended before its proof: ${String(outcome)}`);
-    });
-    await Promise.race([proof.entered, endedEarly]);
+    await proof.enteredDuring(ended);
     return { ended };
   });
   try {

@@ -607,15 +607,19 @@ async function startGatedHost(
 
   return {
     connect: host.connect,
+    admissionOutcome: host.admissionOutcome,
+    async accountLabels() {
+      const { accounts } = await owner.listAccessAccounts();
+      return accounts.map((account) => account.label).sort();
+    },
     /** How the host answers the signed-in device, what the authenticator saw, and how many
      * passwords were compared. */
     async signIn(verdict: string, route: Route, brings: Credentials) {
       await answer(verdict);
       counted.comparisons = 0;
-      const connection = await host.connect(route, { key, ...brings });
-      connection.close();
+      const outcome = await host.admissionOutcome(route, { key, ...brings });
       return {
-        outcome: connection.outcome,
+        outcome,
         asked: await answer("abstain"),
         checks: counted.comparisons,
       };
@@ -725,7 +729,8 @@ test("with the password queue full, a saved sign-in gets in only if the authenti
   // Holds the only comparison slot, so no password below can be checked.
   const holder = host.connect("relay", { password: JUNK });
   try {
-    await busy.entered;
+    await busy.enteredDuring(holder.then((connection) => connection.outcome));
+    const accountsBefore = await host.accountLabels();
     const brings = { password: HOST_PASSWORD };
     const results = [];
     for (const route of ["direct", "relay"] as const) {
@@ -736,9 +741,10 @@ test("with the password queue full, a saved sign-in gets in only if the authenti
         challenging: (await host.signIn("challenge", route, brings)).outcome,
         "signing in as another account": (await host.signIn("another account", route, brings))
           .outcome,
-        "abstaining, without a saved sign-in": (
-          await host.connect(route, { key: createDeviceKey(), ...brings })
-        ).outcome,
+        "abstaining, without a saved sign-in": await host.admissionOutcome(route, {
+          key: createDeviceKey(),
+          ...brings,
+        }),
       });
     }
 
@@ -752,6 +758,8 @@ test("with the password queue full, a saved sign-in gets in only if the authenti
         "abstaining, without a saved sign-in": TOO_MANY_ATTEMPTS,
       })),
     );
+    // A refused sign-in as another account must not create it or change its permissions.
+    expect(await host.accountLabels()).toEqual(accountsBefore);
   } finally {
     busy.release();
     (await holder).close();

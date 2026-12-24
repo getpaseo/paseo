@@ -96,6 +96,19 @@ export type AccessHelloResolution =
       authMethod: AccessAuthMethod | "invite";
     };
 
+/** Who a sign-in plugin says is connecting. */
+export type PluginIdentity =
+  | { type: "account"; accountId: string }
+  | {
+      type: "external";
+      provider: string;
+      subject: string;
+      label?: string;
+      permissions?: readonly DaemonPermission[];
+      service?: boolean;
+      metadata?: Readonly<Record<string, JsonValue>>;
+    };
+
 /** A sign-in plugin's refusal carries its own reason and action, so this is wider than ours. */
 export interface AccessHelloRejection {
   kind: "rejected";
@@ -157,6 +170,8 @@ export interface AccessSignInPlugins<Admission = AccessAdmission> {
     requireMatch: boolean;
     /** The password sent on open is not theirs to see. */
     withholdPasswordOnOpen: boolean;
+    /** What the identity a plugin vouches for gets. */
+    resolveIdentity: (identity: PluginIdentity) => AccessHelloResolution;
   }) => Promise<PluginAnswer<Admission>>;
 }
 
@@ -258,7 +273,9 @@ export interface AccessServiceOptions {
   randomBytes?: (size: number) => Buffer;
 }
 
-function refusePassword(verdict: { kind: "wrong" | "throttled" }): AccessHelloRejection {
+function refusePassword(verdict: {
+  kind: "wrong" | "throttled";
+}): Extract<AccessHelloResolution, { kind: "rejected" }> {
   return {
     kind: "rejected",
     ...(verdict.kind === "throttled"
@@ -656,7 +673,7 @@ export class AccessService {
     checkPassword: (() => Promise<HostPasswordVerdict>) | null,
   ): Promise<PluginAnswer<Admission>> {
     const ownCredential = hello.auth?.kind === "plugin";
-    let unchecked: HostPasswordVerdict | null = null;
+    let unchecked: ReturnType<typeof refusePassword> | null = null;
     if (hello.invite !== undefined) {
       if (!ownCredential) return { kind: "abstain" };
     } else if (checkPassword && this.hasHostPassword()) {
@@ -664,15 +681,17 @@ export class AccessService {
       if (ownCredential || (await plugins.areInstalled())) {
         const verdict = await checkPassword();
         if (verdict.kind === "correct") return { kind: "abstain" };
-        if (verdict.kind === "throttled") unchecked = verdict;
+        if (verdict.kind === "throttled") unchecked = refusePassword(verdict);
       }
     }
+    // A password nobody could check might have been right, so only "no opinion" is safe to act on.
     const answer = await plugins.authenticate({
       requireMatch: ownCredential,
       withholdPasswordOnOpen: this.requiresSignIn("direct"),
+      // Resolving an identity stores its account and updates that account's live sessions.
+      resolveIdentity: (identity) => unchecked ?? this.resolvePluginAuthenticatedAccount(identity),
     });
-    // A password nobody could check might have been right, so only "no opinion" is safe to act on.
-    if (unchecked && answer.kind !== "abstain") return refusePassword(unchecked);
+    if (unchecked && answer.kind !== "abstain") return unchecked;
     return answer;
   }
 
@@ -998,19 +1017,7 @@ export class AccessService {
    * Resolves an identity asserted by a pluggable access authenticator against live account state.
    * External identities reuse the unique `(external_provider, external_subject)` upsert path.
    */
-  resolvePluginAuthenticatedAccount(
-    identity:
-      | { type: "account"; accountId: string }
-      | {
-          type: "external";
-          provider: string;
-          subject: string;
-          label?: string;
-          permissions?: readonly DaemonPermission[];
-          service?: boolean;
-          metadata?: Readonly<Record<string, JsonValue>>;
-        },
-  ): AccessHelloResolution {
+  resolvePluginAuthenticatedAccount(identity: PluginIdentity): AccessHelloResolution {
     if (identity.type === "account") {
       return this.resolvePluginAccountById(identity.accountId);
     }

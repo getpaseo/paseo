@@ -294,7 +294,7 @@ export type SessionAuthMethod =
 
 export type WebSocketServerPluginRuntime = NonNullable<SessionOptions["pluginRuntime"]> & {
   needsAdmissionCheck?: () => boolean;
-  accessAuthenticators?: import("./plugins/runtime.js").AccessAuthenticators;
+  accessAuthenticators?: import("./plugins/index.js").PluginService["accessAuthenticators"];
   checkAccessAdmitBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessAdmitBefore"];
   checkAccessPolicyBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessPolicyBefore"];
   checkAccessInvitationBefore?: import("./plugins/lifecycle/index.js").PluginLifecycle["checkAccessInvitationBefore"];
@@ -3111,7 +3111,7 @@ export class VoiceAssistantWebSocketServer {
       passwordOnOpen: pending.passwordOnOpen,
       signInPlugins: authenticators && {
         areInstalled: authenticators.areInstalled,
-        authenticate: ({ requireMatch, withholdPasswordOnOpen }) =>
+        authenticate: ({ requireMatch, withholdPasswordOnOpen, resolveIdentity }) =>
           authenticateAndResolve({
             connection: this.buildPluginAccessConnection(
               message,
@@ -3119,8 +3119,7 @@ export class VoiceAssistantWebSocketServer {
               withholdPasswordOnOpen ? pending.passwordOnOpen : undefined,
             ),
             authenticate: authenticators.authenticate,
-            resolveIdentity: (identity) =>
-              accessService.resolvePluginAuthenticatedAccount(identity),
+            resolveIdentity,
             requireMatch,
           }),
       },
