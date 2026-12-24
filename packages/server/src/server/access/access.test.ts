@@ -1310,17 +1310,29 @@ describe("AccessService", () => {
     };
     const auth = { kind: "password" as const, password: "secret-pass" };
     const device = { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 };
+    const capabilities = { device_auth: true };
     const bearer = { authMethod: "header_bearer" as const };
+    const local = { authMethod: "local_credential" as const };
 
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth, device })).toBe(true);
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth })).toBe(false);
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, device })).toBe(false);
     expect(
-      service.helloSupersedesUpgrade(
-        { authMethod: "local_credential" },
-        { ...hello, auth, device },
-      ),
-    ).toBe(false);
+      await service.resolveHello({
+        hello: { ...hello, auth, device, capabilities },
+        admittedOnOpen: bearer,
+      }),
+    ).toMatchObject({ kind: "challenge" });
+    expect(service.resolveHello({ hello: { ...hello, auth }, admittedOnOpen: bearer })).toEqual({
+      kind: "admitted",
+      admission: bearer,
+    });
+    expect(
+      service.resolveHello({ hello: { ...hello, device, capabilities }, admittedOnOpen: bearer }),
+    ).toEqual({ kind: "admitted", admission: bearer });
+    expect(
+      service.resolveHello({
+        hello: { ...hello, auth, device, capabilities },
+        admittedOnOpen: local,
+      }),
+    ).toEqual({ kind: "admitted", admission: local });
   });
 
   test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {

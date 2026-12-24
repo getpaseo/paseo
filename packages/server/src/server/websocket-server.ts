@@ -224,10 +224,10 @@ import {
 import { isOwnerSocket } from "./owner-ipc.js";
 import {
   AccessError,
-  isValidEd25519PublicKeyB64,
   type AccessCallerContext,
   type AccessCallerIdentity,
   type AccessChallenge,
+  type AccessHelloAnswer,
   type AccessService,
   type AccessSessionEvictTarget,
   type AccessTransport,
@@ -319,8 +319,10 @@ interface PendingChallengeState {
   hello: WSHelloMessage;
   challenge: AccessChallenge;
   device: ProvenDeviceIdentity;
-  passwordVersionBefore: number;
+  passwordVersion: number;
 }
+
+type HelloAnswer = AccessHelloAnswer<SessionAdmission>;
 
 interface SocketDetachDetails {
   code?: number;
@@ -2750,18 +2752,31 @@ export class VoiceAssistantWebSocketServer {
     }
 
     pending.authenticating = true;
-    if (
-      pending.admission &&
-      this.accessService?.helloSupersedesUpgrade(pending.admission, message)
-    ) {
-      pending.admission = null;
-    }
-    if (!pending.admission) {
-      const admissionStatus = await this.admitPendingHello(ws, message, pending);
-      if (admissionStatus !== "admitted") {
+    let answer: HelloAnswer;
+    try {
+      const answering = this.answerHello(message, pending);
+      // Waiting only when there is something to wait for: a client admitted as it connected may
+      // send requests right behind its hello.
+      answer = answering instanceof Promise ? await answering : answering;
+      if (answer.kind !== "admitted") {
+        await this.deliverUnadmitted(ws, message, pending, answer);
         return;
       }
+    } catch (error) {
+      // An internal failure says nothing about the credential, so it is not a rejection reason.
+      pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
+      if (this.pendingConnections.get(ws) === pending) {
+        this.clearPendingConnection(ws);
+        try {
+          ws.close(WS_CLOSE_INTERNAL_ERROR, "Internal error");
+        } catch {
+          // The transport may already be closed.
+        }
+      }
+      return;
     }
+    if (this.pendingConnections.get(ws) !== pending) return;
+    pending.admission = answer.admission;
 
     const finalizing = this.finalizeHello({ ws, message, pending });
     if (finalizing) await finalizing;
@@ -3084,39 +3099,52 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
-  private canTryPluginAccessAuthenticator(ws: WebSocketLike, message: WSHelloMessage): boolean {
-    if (
-      !this.pluginRuntime?.authenticateAccess ||
-      !this.accessService ||
-      this.pluginSockets.has(ws)
-    ) {
-      return false;
+  /** Everything the connection knows about who is calling, for the access module to judge. */
+  private answerHello(
+    message: WSHelloMessage,
+    pending: PendingConnection,
+    proven?: PendingChallengeState,
+  ): HelloAnswer | Promise<HelloAnswer> {
+    const accessService = this.accessService;
+    if (!accessService) {
+      return pending.admission
+        ? { kind: "admitted", admission: pending.admission }
+        : this.resolveLegacySessionHello(message);
     }
-    if (message.auth?.kind === "plugin") return true;
-    return message.auth?.kind !== "password" && message.invite === undefined;
+    const plugins = this.pluginRuntime;
+    return accessService.resolveHello<SessionAdmission>({
+      hello: message,
+      transport: pending.identity.transport === "relay" ? "relay" : "direct",
+      admittedOnOpen: pending.admission,
+      askPlugin:
+        plugins?.authenticateAccess &&
+        (() =>
+          authenticateAndResolve({
+            connection: this.buildPluginAccessConnection(message, pending.identity),
+            authenticate: (connection) => plugins.authenticateAccess!(connection),
+            resolveIdentity: (identity) =>
+              accessService.resolvePluginAuthenticatedAccount(identity),
+            requireMatch: message.auth?.kind === "plugin",
+          })),
+      provenDevice: proven?.device,
+      passwordVersion: proven?.passwordVersion,
+      beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
+    });
   }
 
-  private async tryPluginAccessAuthenticator(
+  /** Sends the refusal or the challenge, unless the connection ended while the answer was found. */
+  private async deliverUnadmitted(
     ws: WebSocketLike,
     message: WSHelloMessage,
     pending: PendingConnection,
-  ): Promise<"admitted" | "rejected" | "abstain"> {
-    if (!this.canTryPluginAccessAuthenticator(ws, message)) return "abstain";
-    const outcome = await authenticateAndResolve({
-      connection: this.buildPluginAccessConnection(message, pending.identity),
-      authenticate: (conn) => this.pluginRuntime!.authenticateAccess!(conn),
-      resolveIdentity: (identity) =>
-        this.accessService!.resolvePluginAuthenticatedAccount(identity),
-      requireMatch: message.auth?.kind === "plugin",
-    });
-    if (this.pendingConnections.get(ws) !== pending) return "rejected";
-    if (outcome.kind === "abstain") return "abstain";
-    if (outcome.kind === "rejected") {
-      await this.rejectPendingHello(ws, message, outcome);
-      return "rejected";
+    answer: Exclude<HelloAnswer, { kind: "admitted" }>,
+  ): Promise<void> {
+    if (this.pendingConnections.get(ws) !== pending) return;
+    if (answer.kind === "rejected") {
+      await this.rejectPendingHello(ws, message, answer);
+      return;
     }
-    pending.admission = outcome.admission;
-    return "admitted";
+    await this.sendDeviceChallenge(ws, message, pending, answer);
   }
 
   private async rejectPendingHello(
@@ -3253,78 +3281,24 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
-  private async admitPendingHello(
+  private async sendDeviceChallenge(
     ws: WebSocketLike,
     message: WSHelloMessage,
     pending: PendingConnection,
-  ): Promise<"admitted" | "challenged" | "rejected"> {
-    if (pending.admission) return "admitted";
-    try {
-      const passwordVersionBefore = this.passwordStore.getVersion();
-      const pluginAuthResult = await this.tryPluginAccessAuthenticator(ws, message, pending);
-      if (pluginAuthResult !== "abstain") {
-        return pluginAuthResult;
-      }
-      if (message.device !== undefined && this.accessService) {
-        return await this.issuePendingDeviceChallenge(ws, message, pending, passwordVersionBefore);
-      }
-      if (this.accessService) {
-        return await this.resolveAccessHello(ws, message, pending);
-      }
-      return await this.resolveLegacySessionHello(ws, message, pending, passwordVersionBefore);
-    } catch (error) {
-      // An internal failure says nothing about the credential, so it is not a rejection reason.
-      pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
-      if (this.pendingConnections.get(ws) === pending) {
-        this.clearPendingConnection(ws);
-        try {
-          ws.close(WS_CLOSE_INTERNAL_ERROR, "Internal error");
-        } catch {
-          // The transport may already be closed.
-        }
-      }
-      return "rejected";
-    }
-  }
-
-  private async issuePendingDeviceChallenge(
-    ws: WebSocketLike,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-    passwordVersionBefore: number,
-  ): Promise<"challenged" | "rejected"> {
-    if (!this.accessService || !message.device) {
-      return "rejected";
-    }
-    if (message.capabilities?.[CLIENT_CAPS.deviceAuth] !== true) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, message, {
-        reason: "invalid_credential",
-        accepts: this.acceptsForHelloRejection("invalid_credential"),
-        message: "device_auth capability is required when sending device credentials",
-      });
-      return "rejected";
-    }
-    if (!isValidEd25519PublicKeyB64(message.device.publicKeyB64)) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, message, {
-        reason: "invalid_credential",
-        accepts: this.acceptsForHelloRejection("invalid_credential"),
-        message: "Invalid device public key",
-      });
-      return "rejected";
-    }
-    const challenge = this.accessService.createChallenge();
+    { challenge, passwordVersion }: Extract<HelloAnswer, { kind: "challenge" }>,
+  ): Promise<void> {
+    const device = message.device!;
+    pending.admission = null;
     pending.challengeState = {
       hello: message,
       challenge,
       device: {
         alg: "ed25519",
-        publicKeyB64: message.device.publicKeyB64,
-        label: sanitizeClientDisplayText(message.device.label, 128) ?? message.clientType,
+        publicKeyB64: device.publicKeyB64,
+        label: sanitizeClientDisplayText(device.label, 128) ?? message.clientType,
         clientType: message.clientType,
       },
-      passwordVersionBefore,
+      passwordVersion,
     };
     pending.authenticating = false;
     const challengeFrame: WSHelloChallengeMessage = {
@@ -3334,65 +3308,28 @@ export class VoiceAssistantWebSocketServer {
       serverId: this.serverId,
     };
     await ws.send(JSON.stringify(challengeFrame));
-    return "challenged";
   }
 
-  private async resolveAccessHello(
-    ws: WebSocketLike,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-  ): Promise<"admitted" | "rejected"> {
-    const accessService = this.accessService;
-    if (!accessService) {
-      return "rejected";
-    }
-    const resolution = await accessService.resolveHello({
-      hello: message,
-      transport: pending.identity.transport === "relay" ? "relay" : "direct",
-      beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
-    });
-    if (this.pendingConnections.get(ws) !== pending) return "rejected";
-    if (resolution.kind === "rejected") {
-      this.clearPendingConnection(ws);
-      await this.handleHelloResolutionRejection(ws, message, resolution);
-      return "rejected";
-    }
-    pending.admission = resolution.admission;
-    return "admitted";
-  }
-
-  private async resolveLegacySessionHello(
-    ws: WebSocketLike,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-    passwordVersionBefore: number,
-  ): Promise<"admitted" | "rejected"> {
+  private async resolveLegacySessionHello(message: WSHelloMessage): Promise<HelloAnswer> {
+    const passwordVersionBefore = this.passwordStore.getVersion();
     const resolved = await resolveSessionAdmission({
       credential: message.auth,
       passwordHash: this.passwordStore.getPasswordHash(),
       verifyPassword: (candidate) => this.passwordStore.verify(candidate),
     });
-    if (this.pendingConnections.get(ws) !== pending) return "rejected";
     if ("rejection" in resolved) {
-      this.clearPendingConnection(ws);
-      await this.handleHelloResolutionRejection(ws, message, { reason: resolved.rejection });
-      return "rejected";
+      return { kind: "rejected", reason: resolved.rejection };
     }
     if (
-      resolved.admission.authMethod !== "local_credential" &&
-      resolved.admission.authMethod !== "hub" &&
       this.passwordStore.getVersion() !== passwordVersionBefore &&
       this.passwordStore.getPasswordHash()
     ) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, message, {
+      return {
+        kind: "rejected",
         reason: message.auth ? "incorrect_password" : "password_required",
-        accepts: ["password"],
-      });
-      return "rejected";
+      };
     }
-    pending.admission = resolved.admission;
-    return "admitted";
+    return { kind: "admitted", admission: resolved.admission };
   }
 
   private handleHelloProofSafely(params: {
@@ -3454,35 +3391,15 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    const resolution = await accessService.resolveHello({
-      hello: challengeState.hello,
-      transport: pending.identity.transport === "relay" ? "relay" : "direct",
-      provenDevice: challengeState.device,
-      beforeInvitationRedeem: (invitation) => this.checkInvitationRedeemAllowed(invitation),
-    });
-    if (this.pendingConnections.get(ws) !== pending) {
+    const { hello } = challengeState;
+    const answer = await this.answerHello(hello, pending, challengeState);
+    if (answer.kind !== "admitted") {
+      await this.deliverUnadmitted(ws, hello, pending, answer);
       return;
     }
-    if (resolution.kind === "rejected") {
-      this.clearPendingConnection(ws);
-      await this.handleHelloResolutionRejection(ws, challengeState.hello, resolution);
-      return;
-    }
-    if (
-      this.passwordStore.getVersion() !== challengeState.passwordVersionBefore &&
-      this.passwordStore.getPasswordHash() &&
-      challengeState.hello.auth !== undefined
-    ) {
-      this.clearPendingConnection(ws);
-      await this.rejectHello(ws, challengeState.hello, {
-        reason: "incorrect_password",
-        accepts: ["password"],
-        authMethod: "password",
-      });
-      return;
-    }
-    pending.admission = resolution.admission;
-    await this.finalizeHello({ ws, message: challengeState.hello, pending });
+    if (this.pendingConnections.get(ws) !== pending) return;
+    pending.admission = answer.admission;
+    await this.finalizeHello({ ws, message: hello, pending });
   }
 
   private closeThrottledHello(ws: WebSocketLike): void {
