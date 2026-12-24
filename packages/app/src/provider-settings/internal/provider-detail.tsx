@@ -184,12 +184,7 @@ function AccountDetail({ serverId, detail, onOpenProvider }: ProviderDetailProps
       />
       {/* Config no longer owns a provider whose removal has succeeded. */}
       {detail.removing || detail.canRemove(entry) ? (
-        <DangerZone
-          serverId={serverId}
-          entry={entry}
-          removing={detail.removing}
-          onRemove={detail.remove}
-        />
+        <DangerZone entry={entry} removing={detail.removing} onRemove={detail.remove} />
       ) : null}
     </View>
   );
@@ -385,19 +380,16 @@ function ProviderStatusRow({ refresh }: { refresh: ProviderRefresh }) {
 }
 
 function DangerZone({
-  serverId,
   entry,
   removing,
   onRemove,
 }: {
-  serverId: string;
   entry: ProviderEntry;
   removing: boolean;
   onRemove: () => void;
 }) {
   const { t } = useTranslation();
-  const { config } = useDaemonConfig(serverId);
-  const { hint } = readRemovalCopy(entry, config?.providers?.[entry.provider]);
+  const { hint } = readRemovalCopy(entry);
   return (
     <SettingsSection title={t("settings.providers.detail.dangerZone")}>
       <SettingsCard>

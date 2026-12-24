@@ -19,6 +19,7 @@ export const watchdog = native
       () => performance.now(),
     )
   : null;
+export type SwitchDiagnostics = NonNullable<typeof watchdog>["workspaceSwitch"];
 let started = false;
 
 export function startWatchdog(): void {

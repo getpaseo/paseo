@@ -1,15 +1,20 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { ProviderConfigField, ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
+import {
+  DirectoryFieldValueSchema,
+  type ProviderConfigField,
+  type ProviderInstanceHooks,
+} from "@getpaseo/plugin/server/provider";
 
 import { writeFileAtomic } from "../../../atomic-file.js";
-import { linkStaticEntries, resolveInstanceHome } from "../../provider-instances/index.js";
-import { resolveCodexHomeDir } from "./home.js";
+import { linkStaticEntries } from "../../provider-instances/index.js";
+import { codexInstanceHome, resolveCodexHomeDir } from "./home.js";
 import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./model-provider.js";
 
 const SettingsSchema = z.object({
-  authMode: z.enum(["subscription", "api_key"]).default("subscription"),
+  codexHome: DirectoryFieldValueSchema.optional(),
+  credentialSource: z.enum(["cli_login", "api_key"]).default("cli_login"),
   baseUrl: z.string().trim().optional(),
   shareStaticConfig: z.boolean().default(false),
 });
@@ -18,28 +23,10 @@ type Settings = z.infer<typeof SettingsSchema>;
 
 const FIELDS: readonly ProviderConfigField[] = [
   {
-    type: "select",
-    key: "authMode",
-    label: "Sign-in method",
-    default: "subscription",
-    options: [
-      { value: "subscription", label: "ChatGPT subscription" },
-      { value: "api_key", label: "API key / custom endpoint" },
-    ],
-  },
-  {
-    type: "text",
-    key: "baseUrl",
-    label: "Base URL",
-    description: "An OpenAI-compatible endpoint. Leave empty to use OpenAI.",
-    visibleWhen: { key: "authMode", equals: "api_key" },
-  },
-  {
-    type: "secret",
-    key: "apiKey",
-    label: "API key",
-    required: true,
-    visibleWhen: { key: "authMode", equals: "api_key" },
+    type: "directory",
+    key: "codexHome",
+    label: "Config folder",
+    description: "Defaults to ~/.codex. Managed and Custom use a separate login and configuration.",
   },
   {
     type: "toggle",
@@ -47,6 +34,30 @@ const FIELDS: readonly ProviderConfigField[] = [
     label: "Share instructions and skills",
     description: "Use the AGENTS.md, skills and rules of your main Codex setup.",
     default: false,
+    visibleWhen: { key: "codexHome", equals: { mode: "managed" } },
+  },
+  {
+    type: "select",
+    key: "credentialSource",
+    label: "Credential source",
+    default: "cli_login",
+    options: [
+      { value: "cli_login", label: "CLI login" },
+      { value: "api_key", label: "API key" },
+    ],
+  },
+  {
+    type: "secret",
+    key: "apiKey",
+    label: "API key",
+    required: true,
+    visibleWhen: { key: "credentialSource", equals: "api_key" },
+  },
+  {
+    type: "text",
+    key: "baseUrl",
+    label: "Base URL",
+    description: "An OpenAI-compatible endpoint. Leave empty to use OpenAI.",
   },
 ];
 
@@ -113,28 +124,28 @@ export function createCodexInstanceHooks(
     instanceSettings: { fields: FIELDS, schema: SettingsSchema },
 
     resolveInstance(context) {
-      const { id, instanceDir, settings, secrets, env: instanceEnv } = context;
-      const home = resolveInstanceHome(context, "CODEX_HOME");
-      const { authMode, baseUrl } = settings;
+      const { id, settings, secrets, env: instanceEnv } = context;
+      const home = codexInstanceHome(context).forLaunch(context.id);
+      const { credentialSource, baseUrl } = settings;
       const env: Record<string, string> = {};
-      if (instanceDir) env.CODEX_HOME = instanceDir;
+      if (home) env.CODEX_HOME = home.path;
       let args: string[] = [];
-      if (authMode === "api_key") {
+      if (baseUrl) env.OPENAI_BASE_URL = baseUrl;
+      if (credentialSource === "api_key") {
         if (secrets.apiKey) env.OPENAI_API_KEY = secrets.apiKey;
-        if (baseUrl) env.OPENAI_BASE_URL = baseUrl;
         const endpoint = instanceEnv.OPENAI_BASE_URL ?? baseUrl ?? "";
         args = apiKeyProviderArgs(
           id,
           normalizeOpenAICompatibleBaseUrl(endpoint) ?? OPENAI_BASE_URL,
         );
       }
-      const usesAmbientLogin = !home && authMode === "subscription";
+      const usesAmbientLogin = !home && credentialSource === "cli_login";
       return { env, unsetEnv: usesAmbientLogin ? [] : AMBIENT_AUTH_ENV, args };
     },
 
     async prepareInstance(context) {
-      const home = resolveInstanceHome(context, "CODEX_HOME");
-      if (!home?.managed) return;
+      const home = codexInstanceHome(context).forLaunch(context.id);
+      if (home?.mode !== "managed") return;
       await keepLoginInFile(home.path);
       if (!context.settings.shareStaticConfig) return;
       await linkStaticEntries({
@@ -145,8 +156,8 @@ export function createCodexInstanceHooks(
     },
 
     signInCommand(context) {
-      const home = resolveInstanceHome(context, "CODEX_HOME");
-      if (!home || context.settings.authMode !== "subscription") return undefined;
+      const home = codexInstanceHome(context).forLaunch(context.id);
+      if (!home || context.settings.credentialSource !== "cli_login") return undefined;
       return [`CODEX_HOME=${home.path}`, "codex", "login"];
     },
   };

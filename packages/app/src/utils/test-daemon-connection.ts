@@ -193,6 +193,7 @@ interface ClientConfigOptions {
   invite?: string;
   /** Sign in with a key of this login's own, as an invitation always does. */
   enrollNewKey?: boolean;
+  acceptServerId?: DaemonClientConfig["acceptServerId"];
 }
 
 interface BaseClientConfigInput {
@@ -224,6 +225,7 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     // A new login enrolls its own key: the saved one belongs to the account it already signs in.
     ...(options.invite || options.enrollNewKey ? { deviceAuthMode: "enroll" as const } : {}),
     ...(input.serverId ? { serverId: input.serverId } : {}),
+    ...(options.acceptServerId ? { acceptServerId: options.acceptServerId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
     createPluginClientBundleStore: options.createPluginClientBundleStore,
@@ -408,6 +410,7 @@ interface ProbeOptions {
   password?: string;
   invite?: string;
   enrollNewKey?: boolean;
+  acceptServerId?: DaemonClientConfig["acceptServerId"];
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];

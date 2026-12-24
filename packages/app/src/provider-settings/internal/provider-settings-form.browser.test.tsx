@@ -189,7 +189,6 @@ function connected(initial: Record<string, unknown> = {}) {
         type: "directory",
         label: "Folder",
         key: "dir",
-        defaultLabel: "Shared",
         visibleWhen: { key: "share", equals: false },
       },
       {
@@ -244,9 +243,9 @@ function connected(initial: Record<string, unknown> = {}) {
 describe("config-backed settings", () => {
   it("clears an invalid stored directory directly with Default", async () => {
     const host = connected({ dir: { mode: "custom", path: "" } });
-    await button("Shared").click();
+    await button("Default").click();
     await host.answer();
-    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
     expect(host.sent).toEqual([{}]);
   });
   it("previews edits to a saved Custom path before Save", async () => {
@@ -277,7 +276,7 @@ describe("config-backed settings", () => {
     await expect.element(save).toBeDisabled();
   });
   async function expectLocked() {
-    for (const name of ["Shared", "Managed", "Custom"])
+    for (const name of ["Default", "Managed", "Custom"])
       await expect.element(button(name)).toBeDisabled();
   }
   it("locks pending changes and previews Custom over Managed without writing", async () => {
@@ -292,15 +291,15 @@ describe("config-backed settings", () => {
     await button("Managed").click();
     await expect.element(dependent).toBeVisible();
     expect(host.sent).toEqual([{ dir: managed }]);
-    await button("Shared").click();
+    await button("Default").click();
     await host.answer("refused");
     await expect.element(page.getByRole("alert")).toHaveTextContent("refused");
     await expect.element(page.getByText("/managed")).toBeVisible();
     await button("Custom").click();
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
-    await button("Shared").click();
+    await button("Default").click();
     await host.answer();
-    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
     expect(host.sent.at(-1)).toEqual({});
   });
   it("follows external changes until the user edits Custom", async () => {
@@ -326,8 +325,8 @@ describe("config-backed settings", () => {
     const host = connected();
     await button("Custom").click();
     await textbox("Folder").fill("/draft");
-    await button("Shared").click();
-    await expect.element(button("Shared")).toHaveAttribute("aria-selected", "true");
+    await button("Default").click();
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
     expect(host.sent).toEqual([]);
   });
   it("copies the managed path", async () => {

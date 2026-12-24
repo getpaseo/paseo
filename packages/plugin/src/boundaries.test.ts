@@ -2270,14 +2270,14 @@ describe("provider instance SDK boundary", () => {
 
       import { DirectoryFieldValueSchema, type DirectoryFieldValue } from "@getpaseo/plugin";
       const choice: DirectoryFieldValue = DirectoryFieldValueSchema.parse({ mode: "managed" });
-      const settings = z.object({ authMode: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
+      const settings = z.object({ credentialSource: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
       type Settings = z.infer<typeof settings>;
 
       const fields: ProviderConfigField[] = [
-        { type: "directory", key: "home", label: "Home", defaultLabel: "~" },
-        { type: "select", key: "authMode", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
-        { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "authMode", equals: "api_key" } },
-        { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "authMode", equals: ["api_key"] } },
+        { type: "directory", key: "home", label: "Home" },
+        { type: "select", key: "credentialSource", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
+        { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "credentialSource", equals: "api_key" } },
+        { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "credentialSource", equals: ["api_key"] } },
         { type: "toggle", key: "share", label: "Share", default: false },
         // @ts-expect-error options belong to select fields
         { type: "text", key: "bad", label: "Bad", options: [] },
@@ -2286,8 +2286,7 @@ describe("provider instance SDK boundary", () => {
       const hooks: ProviderInstanceHooks<Settings> = {
         instanceSettings: { fields, schema: settings },
         resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
-          const resolved: string | undefined = ctx.directories.home?.path;
-          const dir: string | undefined = ctx.instanceDir;
+          const dir: string | undefined = ctx.directories.home?.path;
           const key: string | undefined = ctx.secrets.apiKey;
           // @ts-expect-error a secret may be missing
           const unchecked: string = ctx.secrets.apiKey;
@@ -2304,7 +2303,7 @@ describe("provider instance SDK boundary", () => {
         async cleanupInstance(_ctx, resolved: ResolvedProviderInstance) {
           void resolved.env;
         },
-        signInCommand: (ctx) => (ctx.instanceDir ? ["tool", "login"] : undefined),
+        signInCommand: (ctx) => (ctx.directories.home?.path ? ["tool", "login"] : undefined),
       };
 
       export default function contribute(server: PluginServerContext) {

@@ -2,7 +2,9 @@ import type { JSONContent } from "@tiptap/core";
 import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import type { TextChange } from "../prompt/text-change";
-import type { PromptSelection, PromptToken } from "../prompt/types";
+import { isPromptTokenKind, type Atom } from "../internal/presentation";
+import type { PromptToken } from "../internal/grammar";
+import type { PromptSelection } from "../prompt/types";
 
 // The prompt document: one paragraph per line, holding text and token nodes. A token node is one
 // position wide in the document and its whole source text wide in the prompt string, so the
@@ -17,12 +19,7 @@ const ANY_LINE_BREAK = /\r\n?|\n/;
 export const TOKEN_NODE = "promptToken";
 
 /** What a token node stores: its exact source text, and what its pill shows. */
-export interface TokenAttributes {
-  source: string;
-  kind: PromptToken["kind"];
-  label: string;
-  title: string;
-}
+export type TokenAttributes = Atom & Readonly<{ source: string }>;
 
 /** Where an offset inside a token lands: on the nearer edge, or the edge before or after it. */
 export type TokenEdge = "nearest" | "before" | "after";
@@ -42,22 +39,12 @@ export function tokenSource(node: Node): string {
   return tokenAttributesOf(node).source;
 }
 
-const TOKEN_KINDS: ReadonlySet<unknown> = new Set<PromptToken["kind"]>([
-  "file",
-  "command",
-  "skill",
-]);
-
-function isTokenKind(value: unknown): value is PromptToken["kind"] {
-  return TOKEN_KINDS.has(value);
-}
-
 /** What a token node stores. Every token node is made from `tokenAttributes`. */
 export function tokenAttributesOf(node: Node): TokenAttributes {
   const { source, kind, label, title } = node.attrs;
   if (
     typeof source !== "string" ||
-    !isTokenKind(kind) ||
+    !isPromptTokenKind(kind) ||
     typeof label !== "string" ||
     typeof title !== "string"
   ) {

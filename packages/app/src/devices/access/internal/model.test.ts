@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   ACCESS_PERMISSION_PRESETS,
   type AccessAccountEntry,
-  type AccessCredentialSummary,
   type AccessInvitationSummary,
 } from "@getpaseo/protocol/access";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
@@ -15,47 +14,13 @@ import {
   type DevicesScreenInput,
   type DevicesScreenModel,
 } from "./model";
+import { account, credential } from "./test-fixtures";
 import type { LiveClients } from "@/devices/live-clients";
 
 const NOW = Date.parse("2026-12-19T12:00:00Z");
 const OWNER_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.owner];
 const COLLABORATOR_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.collaborator];
 const MINUTE = 60_000;
-
-function credential(
-  id: string,
-  accountId: string,
-  overrides: Partial<AccessCredentialSummary> = {},
-): AccessCredentialSummary {
-  return {
-    id,
-    accountId,
-    alg: "ed25519",
-    publicKeyB64: `key-${id}`,
-    label: `${id} device`,
-    clientType: "app",
-    createdAt: "2026-12-01T00:00:00Z",
-    lastUsedAt: "2026-12-19T11:00:00Z",
-    revokedAt: null,
-    ...overrides,
-  };
-}
-
-function account(
-  id: string,
-  credentials: AccessCredentialSummary[] = [],
-  overrides: Partial<AccessAccountEntry> = {},
-): AccessAccountEntry {
-  return {
-    id,
-    service: false,
-    label: id,
-    avatarRevision: null,
-    permissions: COLLABORATOR_PERMISSIONS,
-    credentials,
-    ...overrides,
-  };
-}
 
 function invitation(
   id: string,
