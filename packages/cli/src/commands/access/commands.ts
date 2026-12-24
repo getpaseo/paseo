@@ -65,9 +65,6 @@ function describePolicy(view: AccessPolicyView): string {
     : "off (no pairing required)";
 }
 
-const PASSWORD_NOTE =
-  "A daemon password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
-
 const policySchema: OutputSchema<AccessPolicyView> = {
   idField: "mode",
   columns: [
@@ -86,7 +83,6 @@ const policySchema: OutputSchema<AccessPolicyView> = {
       view.offline
         ? "Daemon:         stopped, editing paseo.db directly; the next start picks this up"
         : "Daemon:         running",
-      PASSWORD_NOTE,
     ];
     if (view.disconnectedSessionCount) {
       lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);

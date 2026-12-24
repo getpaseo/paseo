@@ -638,6 +638,36 @@ describe("WebSocketServer network tunnel E2E", () => {
   );
 
   test(
+    "a ticket issued without authentication is refused over the relay once a password is set",
+    async () => {
+      const relay = await startLocalRelayBridge();
+      relays.push(relay);
+      daemon = await createTestPaseoDaemon({
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relay.port}`,
+        relayUseTls: false,
+        relayRequireProtectedSecurity: true,
+      });
+      await relay.waitForServerControl();
+      const keyPair = await loadOrCreateDaemonKeyPair(daemon.paseoHome);
+      const direct = await connectDirectDaemonClient(daemon.port, "password-direct-issuer");
+      // The session that sets the password stays, though it never presented a credential.
+      await direct.setDaemonPassword({ password: "correct-password" });
+      const { ticket } = await direct.createNetworkTunnelTicket();
+
+      await expect(
+        openRelayE2eeTunnel({
+          relayPort: relay.port,
+          serverId: daemon.daemon.getServerId(),
+          daemonPublicKeyB64: keyPair.publicKeyB64,
+          ticket,
+        }),
+      ).rejects.toThrow("tunnel_error: unauthorized");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
     "direct secondary WS tunnels HTTP + streaming TCP half-close, blocks replay & SSRF, and receives zero control broadcasts",
     async () => {
       const httpTarget = await startLocalHttpTarget();

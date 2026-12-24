@@ -3978,6 +3978,8 @@ export class VoiceAssistantWebSocketServer {
         uploadedImageAttachments: true,
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
         daemonPasswordManagement: true,
+        // COMPAT(accessControlOffWithPassword): added in v0.23.0, remove gate after 2027-06-24.
+        accessControlOffWithPassword: true,
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
         projectlessWorkspaces: true,
         // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove gate after 2027-06-15.
@@ -4054,10 +4056,6 @@ export class VoiceAssistantWebSocketServer {
         exceptSessionId: connection.session.getSessionId(),
         closeReason: result.previousConfigured ? "Incorrect password" : "Password required",
       });
-      const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
-      if (change) {
-        this.adoptEnrolledCredential(connection, change.enrolledCredential);
-      }
       const disconnectedSessionCount = await eviction;
       return {
         passwordConfigured: true,
@@ -4110,7 +4108,6 @@ export class VoiceAssistantWebSocketServer {
             closeReason: event.previousConfigured ? "Incorrect password" : "Password required",
           }),
         );
-        this.accessService?.recordPasswordLogin();
       } else {
         this.broadcastServerInfoUpdate();
       }
@@ -4372,7 +4369,7 @@ export class VoiceAssistantWebSocketServer {
     exceptSessionId?: string;
     closeReason: "Password required" | "Incorrect password";
   }): Promise<number> {
-    // A password means access control, and tunnels outlive the session that issued them.
+    // A password requires a credential, and tunnels outlive the session that issued them.
     this.networkTunnel.revokeUnprotected({
       relayOnly: false,
       exceptSessionId: options.exceptSessionId,
@@ -4983,13 +4980,13 @@ export class VoiceAssistantWebSocketServer {
     }
 
     // The relay is where an unauthenticated peer is turned away, so a ticket that an open-mode
-    // session issued unauthenticated cannot be redeemed there once the relay requires auth.
+    // session issued unauthenticated cannot be redeemed there once the relay requires auth or a
+    // daemon password is set.
     const viaRelay = pending.identity.transport === "relay";
-    if (
-      viaRelay &&
-      redeemed.admission?.unprotected === true &&
-      this.accessService?.getPolicy().relayRequiresAuth === true
-    ) {
+    const relayRequiresCredential =
+      Boolean(this.passwordStore.getPasswordHash()) ||
+      this.accessService?.getPolicy().relayRequiresAuth === true;
+    if (viaRelay && redeemed.admission?.unprotected === true && relayRequiresCredential) {
       pending.connectionLogger.warn(
         { principalId: redeemed.principalId },
         "Rejected relay tunnel_hello from an unauthenticated session",

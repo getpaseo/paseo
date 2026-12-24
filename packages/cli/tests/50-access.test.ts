@@ -26,6 +26,8 @@ import { createTempDirs, startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Access Commands ===\n");
 
+const PASSWORD_HASH = "$2b$04$2.DQa3xwPKvp9RGtLp/1BOydMFrXPiJcFzmpCjZfxh89twKDxWz06";
+
 type CliRun = Awaited<ReturnType<typeof runLocalPaseo>>;
 
 function parseJson<T>(result: CliRun): T {
@@ -307,7 +309,12 @@ try {
 
     const revoked = parseJson<RevokeView>(await offline("revoke", bobAccount.id, "--json"));
     assert.strictEqual(revoked.revoked, true);
+    // A host password does not hold access control on.
+    const configPath = join(offlineHome, "config.json");
+    const config = await readFile(configPath, "utf8");
+    await writeFile(configPath, JSON.stringify({ daemon: { auth: { password: PASSWORD_HASH } } }));
     assert.strictEqual(parseJson<PolicyView>(await offline("disable", "--json")).mode, "open");
+    await writeFile(configPath, config);
 
     restartedDaemon = await startTestDaemon({ ...offlineDirs, probeViaHome: true });
     assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "open");
@@ -358,10 +365,8 @@ try {
       );
 
       await ownerClient.setDaemonPassword({ password: rotatedPassword });
-      assert.strictEqual(
-        parseError(await owner("disable", "--json")).message,
-        "Remove the daemon password before disabling access control",
-      );
+      // Turning access control off leaves the password in force, as the rejections below show.
+      assert.strictEqual(parseJson<PolicyView>(await owner("disable", "--json")).mode, "open");
 
       const withoutPasswordAfterRotate = await remote(passwordCliHome, tcp, "ls", "--json");
       assert.notStrictEqual(

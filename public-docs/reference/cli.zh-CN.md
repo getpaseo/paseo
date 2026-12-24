@@ -495,7 +495,7 @@ paseo host rm hst_123
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `paseo access status`                | 显示访问控制是否开启、中继是否要求邀请，以及你当前的账号身份。                                                                                                                              |
 | `paseo access enable`                | 要求已配对设备、邀请或 daemon 密码。同时要求中继连接提供邀请。                                                                                                                              |
-| `paseo access disable`               | 允许直接网络客户端无需配对即可连接。设置了 daemon 密码时会失败。                                                                                                                            |
+| `paseo access disable`               | 允许直接网络客户端无需配对即可连接。已设置的 daemon 密码仍然有效。                                                                                                                          |
 | `paseo access require-relay-invites` | 要求中继连接提供邀请，直连保持开放。无法撤销。                                                                                                                                              |
 | `paseo access invite`                | 创建一次性邀请。`--account <name>` 邀请新成员；`--add-device <accountId>` 为已有账号添加设备；`--role <collaborator\|owner>`（默认 `collaborator`）；`--expires <duration>`（默认 `24h`）。 |
 | `paseo access ls`                    | 列出账号、已配对设备和待接受邀请。                                                                                                                                                          |

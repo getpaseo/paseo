@@ -40,7 +40,7 @@ export async function setHostPassword(page: Page, password: string): Promise<voi
   await expect(page.getByTestId("devices-password-row")).toContainText("Set");
 }
 
-/** A password keeps access control on, so turning it off takes the password with it. */
+/** With a password set, the app turns access control off by removing the password first. */
 export async function disableAccessControlRemovingPassword(
   page: Page,
   currentPassword: string,

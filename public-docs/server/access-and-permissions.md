@@ -14,7 +14,7 @@ Access policy, accounts, device credentials, and pending invitations are stored 
 
 ## Daemon password
 
-Set a shared password as a way to sign in as the owner. The app sends it once to give the device its own key, and does not save it. Revoking that device signs it out even though the password is unchanged. On a host running a version without access control, the app saves the password. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
+Set a shared password as a way to sign in as the owner. The app sends it once to give the device its own key, and does not save it. Revoking that device signs it out even though the password is unchanged. On a host running a version without access control, the app saves the password. Once one is set, network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
 
 ```bash
 paseo daemon set-password
@@ -33,10 +33,10 @@ In foreground deployments (`paseo daemon run` or Docker), you can also set `PASE
 ### Password behavior and limits
 
 - **Storage**: Stored as a bcrypt hash (cost 12) under `daemon.auth.password` in `$PASEO_HOME/config.json`. Maximum length is 72 UTF-8 bytes.
-- **Live updates**: Setting or replacing the password with `paseo daemon set-password` or reloading `config.json` with `paseo daemon reload` applies immediately and disconnects other active remote sessions, except devices that hold their own device key. Removing the password applies immediately without disconnecting existing remote sessions.
+- **Live updates**: Setting or replacing the password with `paseo daemon set-password` or reloading `config.json` with `paseo daemon reload` applies immediately and disconnects other active remote sessions, except devices that hold their own device key. A device that has no key on the host is asked for the new password the next time it connects. Removing the password applies immediately without disconnecting existing remote sessions.
 - **Rate limiting**: The daemon allows 3 failed attempts without delay, then applies exponential backoff from 500 ms up to 5 seconds, with a cap of 2 concurrent verifications and 16 queued attempts.
 - **Local owner IPC bypass**: Local CLI commands and Paseo Desktop connect over the daemon's user-private IPC socket (`ownerEndpoint`, mode `0600` on Unix or a random user-scoped named pipe on Windows) and authenticate as owner without entering the daemon password.
-- **Keeps access control on**: Access control cannot be turned off while a password is set. Removing the password leaves it on, and new connections then need a paired device or an invitation.
+- **Separate from access control**: Setting, changing, or removing the password leaves [access control](#access-control) as it is. After you remove the password, a host with access control off accepts connections that carry no credential.
 - **Transport confidentiality**: Relay clients transmit the password inside the [end-to-end encrypted relay channel](/docs/security/relay-encryption), so the relay never sees it. Direct HTTP and WebSocket connections do not encrypt traffic on their own, so terminate TLS at a reverse proxy or VPN on untrusted networks.
 - **Exempt paths**: `GET /api/health`, CORS `OPTIONS` preflights, and static [self-hosted web UI](/docs/server/web-ui) assets load without the password so health checks and the login screen work. All API and WebSocket agent endpoints require authentication.
 
@@ -56,7 +56,7 @@ paseo access status
 
 `enable` also requires invitations over the relay, so a later `disable` opens direct connections only.
 
-While a daemon password is set, `disable` fails. Remove the password first with `paseo daemon set-password --remove`. In the app, turning access control off offers to remove the password for you. While `PASEO_PASSWORD` is set, access control stays on.
+A daemon password still applies after `disable`: a network client then needs the password, a paired device key, or an invitation. In the app, turning access control off also removes the password, and the switch is locked while `PASEO_PASSWORD` is set. Use `paseo access disable` to keep the password.
 
 Turning either requirement on disconnects open sessions that do not meet it. If the daemon is stopped, `paseo access` reads and updates `paseo.db` directly, and the change applies on the next start.
 

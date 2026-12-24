@@ -207,7 +207,7 @@ export class AccessService {
   private readonly logger: Logger | undefined;
   private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
   // What the database holds. Read on every HTTP request, so it lives in memory; `applyPolicy` is
-  // the only writer. Callers want `getPolicy()`, which also accounts for a daemon password.
+  // the only writer.
   private policy: AccessPolicy;
 
   constructor(options: AccessServiceOptions) {
@@ -220,7 +220,6 @@ export class AccessService {
     this.passwordStore = options.passwordStore;
     this.logger = options.logger;
     this.policy = this.store.getPolicy();
-    this.recordPasswordLogin();
   }
 
   subscribe(listener: (event: AccessChangeEvent) => void): () => void {
@@ -242,11 +241,7 @@ export class AccessService {
     }
   }
 
-  /** A daemon password is an owner login under access control, so having one turns it on. */
   getPolicy(): AccessPolicy {
-    if (this.passwordStore?.getPasswordHash()) {
-      return { ...this.policy, mode: "protected", relayRequiresAuth: true };
-    }
     return this.policy;
   }
 
@@ -869,20 +864,19 @@ export class AccessService {
     return change;
   }
 
+  // COMPAT(passwordPolicyAdoption): added in v0.23.0, remove after 2027-06-24.
   /**
-   * Call after a daemon password is set. Writes down that access control is on, so removing the
-   * password later leaves it on, and enrolls the caller's device in the same write.
-   *
-   * A `PASEO_PASSWORD` is never written down: unsetting it brings back what was stored. Returns
-   * null when there was nothing to record. Announces no policy change: setting a password drops
-   * sessions itself, and that one pass covers what the change would.
+   * For a daemon to call as it starts. Builds before v0.23.0 kept access control on for as long as
+   * a daemon password existed, so a host with invited people may store "off" while they were held
+   * to "on". Stores "on" for such a host, and never looks again after the first call.
    */
-  recordPasswordLogin(caller?: AccessCallerIdentity): AccessPolicyChange | null {
-    const password = this.passwordStore?.getStatus();
-    if (!password?.configured || password.managedByEnv || this.policy.mode === "protected") {
-      return null;
+  adoptPasswordPolicy(): void {
+    if (this.store.isPasswordPolicyAdopted()) return;
+    if (this.passwordStore?.getPasswordHash() && this.store.hasInvitedPeople()) {
+      this.applyPolicy(undefined, { mode: "protected" });
+      return;
     }
-    return this.applyPolicy(caller, { mode: "protected" });
+    this.store.markPasswordPolicyAdopted();
   }
 
   private applyPolicy(
@@ -1349,17 +1343,8 @@ export class AccessService {
     }
   }
 
-  // Changes that would contradict a password, or undo the one-way relay latch.
-  private requireAllowedChange(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): void {
-    const password = this.passwordStore?.getStatus();
-    if (input.mode === "open" && password?.configured) {
-      throw new AccessError(
-        "invalid_input",
-        password.managedByEnv
-          ? "Access control cannot be disabled while PASEO_PASSWORD is set"
-          : "Remove the daemon password before disabling access control",
-      );
-    }
+  // Nothing undoes the one-way relay latch.
+  private requireAllowedChange(input: { relayRequiresAuth?: boolean }): void {
     if (input.relayRequiresAuth === false && this.getPolicy().relayRequiresAuth) {
       throw new AccessError("invalid_input", "Invite-only relay cannot be turned off");
     }
@@ -1385,12 +1370,16 @@ export class AccessService {
 
   // A remote caller that turns authentication on is evicted on its next reconnect unless the
   // change enrolls its device key. Relay-only authentication evicts only relay callers. With a
-  // daemon password set, authentication is already on.
+  // daemon password set, the caller can sign back in with it.
   private requireWayBackIn(
     caller: AccessCallerContext,
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
   ): void {
-    if (this.getPolicy().mode === "protected" || caller.transport === "local_ipc") {
+    if (
+      this.getPolicy().mode === "protected" ||
+      this.passwordStore?.getPasswordHash() ||
+      caller.transport === "local_ipc"
+    ) {
       return;
     }
     const turnsOnProtected = input.mode === "protected";

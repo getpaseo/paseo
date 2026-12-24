@@ -5,7 +5,6 @@ import {
   DaemonClient as SocketDaemonClient,
   type WebSocketLike,
 } from "@getpaseo/client/internal/daemon-client";
-import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestPaseoDaemon, DaemonClient, type TestPaseoDaemon } from "./test-utils/index.js";
 import { gate } from "./test-utils/gate.js";
 import { hashDaemonPassword } from "./auth.js";
@@ -319,30 +318,13 @@ describe("live daemon password management and session eviction", () => {
     );
     expect(readPersistedConfig(testDaemon.paseoHome).daemon?.auth?.password).toBeUndefined();
 
-    // The password was a way to log in under access control, which stays on without it.
-    const stillClosedStatus = await fetch(`${httpBase}/api/status`);
-    expect(stillClosedStatus.status).toBe(401);
-    expect((await localClient.getAccessStatus()).policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
-    const strangerWs = await openRawWs(wsUrl);
-    const strangerClose = waitForClose(strangerWs);
-    strangerWs.send(
-      JSON.stringify({
-        type: "hello",
-        clientId: "remote-stranger",
-        clientType: "browser",
-        protocolVersion: 1,
-        capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
-      }),
-    );
-    expect((await strangerClose).reason).toBe("Authentication required");
-
-    // Disabling access control is its own step, and then open connections work without restart.
-    await localClient.setAccessPolicy({ mode: "open" });
+    // Access control was never on, so removing the password leaves the host open.
     const openStatus = await fetch(`${httpBase}/api/status`);
     expect(openStatus.status).toBe(200);
+    expect((await localClient.getAccessStatus()).policy).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
 
     const openWs = await openRawWs(wsUrl);
     const openInfo = await rawHello(openWs, {
@@ -434,8 +416,8 @@ describe("live daemon password management and session eviction", () => {
       () => localClient.getLastServerInfoMessage()?.passwordConfigured === true,
     );
     expect((await localClient.getAccessStatus()).policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
+      mode: "open",
+      relayRequiresAuth: false,
     });
 
     await localClient.close();

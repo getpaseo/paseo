@@ -5,6 +5,7 @@ import {
   type DaemonClientsSnapshot,
 } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
+import { hashDaemonPassword } from "./auth.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -15,8 +16,10 @@ afterEach(async () => {
   }
 });
 
-async function startDaemon(): Promise<TestPaseoDaemon> {
-  const instance = await createTestPaseoDaemon();
+async function startDaemon(
+  options?: Parameters<typeof createTestPaseoDaemon>[0],
+): Promise<TestPaseoDaemon> {
+  const instance = await createTestPaseoDaemon(options);
   cleanup.push(() => instance.close());
   return instance;
 }
@@ -146,25 +149,25 @@ describe("daemon.clients.list", () => {
       .toBe(0);
   });
 
-  // A password with no spaces is also sent as a bearer header, which the host reads before `hello`.
-  test("keeps one session for a device that reconnects with the password it just set", async () => {
-    const host = await startDaemon();
+  async function sessionsAfterReconnect(input: {
+    host: TestPaseoDaemon;
+    password?: string;
+    firstConnection?: (client: ReturnType<typeof createHostClient>) => Promise<unknown>;
+  }) {
     const browser = {
       clientId: "cid_browser",
       clientType: "browser" as const,
       deviceKeyStore: createMemoryDeviceKeyStore(),
       reconnect: { enabled: false },
+      ...(input.password ? { password: input.password } : {}),
     };
-    const before = createHostClient(`127.0.0.1:${host.port}`, browser);
+    const before = createHostClient(`127.0.0.1:${input.host.port}`, browser);
     cleanup.push(() => before.close());
     await before.connect();
-    await before.setDaemonPassword({ password: "correct-horse" });
+    await input.firstConnection?.(before);
     await before.close();
 
-    const after = createHostClient(`127.0.0.1:${host.port}`, {
-      ...browser,
-      password: "correct-horse",
-    });
+    const after = createHostClient(`127.0.0.1:${input.host.port}`, browser);
     cleanup.push(() => after.close());
     await after.connect();
 
@@ -172,9 +175,33 @@ describe("daemon.clients.list", () => {
     const credentialIds = accounts
       .flatMap((account) => account.credentials ?? [])
       .map((credential) => credential.id);
-    expect(credentialIds).toEqual([expect.any(String)]);
     const { sessions } = await after.listConnectedClients();
-    expect(sessions.map((session) => session.credentialId)).toEqual(credentialIds);
+    return { credentialIds, sessionCredentialIds: sessions.map((session) => session.credentialId) };
+  }
+
+  // A password with no spaces is also sent as a bearer header, which the host reads before `hello`.
+  test("keeps one session for a device that reconnects with a password", async () => {
+    const host = await startDaemon({ auth: { password: hashDaemonPassword("correct-horse") } });
+
+    const { credentialIds, sessionCredentialIds } = await sessionsAfterReconnect({
+      host,
+      password: "correct-horse",
+    });
+
+    expect(credentialIds).toEqual([expect.any(String)]);
+    expect(sessionCredentialIds).toEqual(credentialIds);
+  });
+
+  test("keeps one session for a device that reconnects after turning access control on", async () => {
+    const host = await startDaemon();
+
+    const { credentialIds, sessionCredentialIds } = await sessionsAfterReconnect({
+      host,
+      firstConnection: (client) => client.setAccessPolicy({ mode: "protected" }),
+    });
+
+    expect(credentialIds).toEqual([expect.any(String)]);
+    expect(sessionCredentialIds).toEqual(credentialIds);
   });
 
   test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {

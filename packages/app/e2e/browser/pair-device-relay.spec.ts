@@ -151,6 +151,9 @@ test("requires relay invites once, and disabling access control removes the pass
     await expectThisDeviceListedOnce(page);
 
     await setHostPassword(page, "correct-horse-battery");
+    await expectAccessControl(page, "off");
+
+    await enableAccessControl(page);
     await expectAccessControl(page, "on");
     await expectPasswordNamedAsWayIn(page);
     await expectThisDeviceListedOnce(page);

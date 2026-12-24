@@ -3,11 +3,14 @@ import { request } from "node:http";
 import { connect } from "node:net";
 import path from "node:path";
 import { hashSync } from "bcryptjs";
+import pino from "pino";
 import { ACCESS_PERMISSION_PRESETS, type AccessPolicy } from "@getpaseo/protocol/access";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import type { DaemonAuthConfig } from "../auth.js";
 import { loadConfig } from "../config.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
+import { accessSchema } from "../access/index.js";
+import { openDaemonDatabase } from "../database/index.js";
 import { loadPersistedConfig, savePersistedConfig } from "../persisted-config.js";
 import {
   connectClient,
@@ -117,6 +120,23 @@ function writeConfigPassword(paseoHome: string, hash: string): void {
   });
 }
 
+/**
+ * Leaves a stopped home as the last build where a password held access control on left it: without
+ * the record that its stored setting has since been adopted.
+ */
+function rewindBeforePasswordPolicyAdoption(paseoHome: string): void {
+  const database = openDaemonDatabase({
+    path: path.join(paseoHome, "paseo.db"),
+    modules: [accessSchema],
+    logger: pino({ level: "silent" }),
+  });
+  database.write((sql) => {
+    sql.run("ALTER TABLE access_policy DROP COLUMN password_policy_adopted");
+    sql.run("UPDATE schema_versions SET version = 3 WHERE module = 'access'");
+  });
+  database.close();
+}
+
 /** Owns every home and daemon a suite creates. Call `dispose` when the suite is done. */
 export function createAdmissionHosts() {
   const homes: string[] = [];
@@ -189,11 +209,27 @@ export function createAdmissionHosts() {
       });
       return { host, managedByEnv };
     },
+    /** A host over an empty home, as a first install or a Stable host upgraded has it. */
+    async startFresh(password: PasswordSource): Promise<RunningHost> {
+      return boot(await createHome(), passwordAuth(password));
+    },
+    /** Stop the host, then start this build over the home an earlier one would have left. */
+    async upgrade(
+      host: RunningHost,
+      password: PasswordSource,
+      beforeStart?: (paseoHome: string) => Promise<void>,
+    ): Promise<RunningHost> {
+      await stop(host);
+      rewindBeforePasswordPolicyAdoption(host.paseoHome);
+      await beforeStart?.(host.paseoHome);
+      return boot(host.homeRoot, passwordAuth(password));
+    },
     /** Stop the host, then start it again over what it left on disk. */
     async restart(host: RunningHost, password: PasswordSource): Promise<RunningHost> {
       await stop(host);
       return boot(host.homeRoot, passwordAuth(password));
     },
+    stop,
     stopAll,
     async dispose(): Promise<void> {
       await stopAll();

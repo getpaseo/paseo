@@ -69,6 +69,13 @@ CREATE UNIQUE INDEX idx_accounts_external_subject
   WHERE external_provider IS NOT NULL AND external_subject IS NOT NULL;
 `;
 
+// COMPAT(passwordPolicyAdoption): added in v0.23.0, remove after 2027-06-24.
+// Additive, so an older daemon still opens the database and leaves the column at its default.
+const SCHEMA_V4 = `
+ALTER TABLE access_policy ADD COLUMN password_policy_adopted INTEGER NOT NULL DEFAULT 0
+  CHECK (password_policy_adopted IN (0, 1));
+`;
+
 /** The daemon access, accounts, device credentials, and pairing invitations schema. */
 export const accessSchema: SchemaModule = {
   name: "access",
@@ -94,6 +101,9 @@ export const accessSchema: SchemaModule = {
     },
     {
       up: (sql) => sql.exec(SCHEMA_V3),
+    },
+    {
+      up: (sql) => sql.exec(SCHEMA_V4),
     },
   ],
 };

@@ -79,7 +79,7 @@ const CLIENTS = {
 type NetworkOutcome = string | [direct: string, relay: string];
 type Profile = Record<keyof typeof CLIENTS, NetworkOutcome>;
 
-// Every password host admits alike: the stored setting is overridden while a password exists.
+// Every password host admits alike, whatever it stores: nothing gets in without a credential.
 const PASSWORD_HOST: Profile = {
   "Stable: no password": PASSWORD_REQUIRED,
   "Stable: right password": OWNER,
@@ -93,18 +93,18 @@ const PASSWORD_HOST: Profile = {
     INCORRECT_PASSWORD_ON_UPGRADE,
     INCORRECT_PASSWORD_ON_HELLO,
   ],
-  // T5: with stored access off (after T2), this key is ignored and the password is asked for.
+  // T5: with stored access off, this key is ignored and the password is asked for.
   "Key only: Owner device": OWNER_DEVICE,
   // T5: same.
   "Key only: Teammate device": TEAMMATE_DEVICE,
   "Key only: unknown device": PASSWORD_REQUIRED,
-  // T5: with stored access off (after T2), the key is ignored, so this asks for the password.
+  // T5: with stored access off, the key is ignored, so this asks for the password.
   "Key only: revoked device": DEVICE_REVOKED_ON_PASSWORD_HOST,
-  // T5: with stored access off (after T2), the key is ignored and the password alone makes an Owner.
+  // T5: with stored access off, the key is ignored and the password alone makes an Owner.
   "Right password, Teammate key": TEAMMATE_DEVICE,
   // T3: the password restores a revoked Teammate device, as the Owner.
   "Right password, revoked key": OWNER_DEVICE,
-  // T5: with stored access off (after T2), an invitation is no longer redeemed.
+  // T5: with stored access off, an invitation is no longer redeemed.
   "Invitation: new device": INVITEE_DEVICE,
 };
 

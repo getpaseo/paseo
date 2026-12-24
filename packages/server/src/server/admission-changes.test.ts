@@ -25,6 +25,7 @@ const PASSWORD_NEEDED = "closed 4401 Password required";
 const PASSWORD_WRONG = "closed 4401 Incorrect password";
 const SIGN_IN_NEEDED = "closed 4401 Authentication required";
 const AUTH_REQUIRED = `refused auth_required [device_auth, invite], ${SIGN_IN_NEEDED}`;
+const PASSWORD_REFUSED = `refused password_required [password], ${PASSWORD_NEEDED}`;
 const NEW_PASSWORD = "rotated-password";
 
 const hosts = createAdmissionHosts();
@@ -107,7 +108,7 @@ describe("password changes", () => {
     });
   });
 
-  test("removing one on a host that had it at boot leaves access on everywhere [T2]", async () => {
+  test("removing one on a host that had it at boot leaves access off", async () => {
     const host = await hosts.start("off", "config.json");
     const mintedKey = createDeviceKey();
     const sessions = await connectAll(host, {
@@ -125,14 +126,13 @@ describe("password changes", () => {
     }).toEqual({
       "Stable, direct": OPEN,
       "Nightly first sign-in": OPEN,
-      // T2: with no password and access never turned on, this host is open again.
-      "no credential": AUTH_REQUIRED,
-      "saved password": "closed 4401 Authentication failed",
+      "no credential": "owner",
+      "saved password": "owner",
       "minted key": "owner + device credential",
     });
   });
 
-  test("a remote Stable client that removes it cannot sign back in [T2]", async () => {
+  test("a remote Stable client that removes it can sign back in", async () => {
     const host = await hosts.start("off", "config.json");
     const stable = await host.connect("relay", { password: PASSWORD });
 
@@ -148,11 +148,11 @@ describe("password changes", () => {
       "next connection": await host.admissionOutcome("relay", {}),
     }).toEqual({
       "its session": OPEN,
-      "next connection": AUTH_REQUIRED,
+      "next connection": "owner",
     });
   });
 
-  test("a remote client that sets one has its unenrolled device key stored [T2]", async () => {
+  test("a remote client that sets one does not have its device key stored", async () => {
     const host = await hosts.start("off", "none");
     const key = createDeviceKey();
     const caller = await host.connect("direct", { key });
@@ -163,7 +163,10 @@ describe("password changes", () => {
     expect({
       caller: await caller.status(),
       "its key alone": await host.admissionOutcome("direct", { key }),
-    }).toEqual({ caller: OPEN, "its key alone": "owner + device credential" });
+    }).toEqual({
+      caller: OPEN,
+      "its key alone": PASSWORD_REFUSED,
+    });
   });
 
   test("adding or changing one by config reload disconnects like the RPC does", async () => {
@@ -241,22 +244,42 @@ describe("access control changes", () => {
     expect([afterOff["Owner device"], afterOff["Teammate device"]]).toEqual([OPEN, OPEN]);
   });
 
-  test.each([
-    {
-      password: "config.json" as const,
-      refusal: "Remove the daemon password before disabling access control",
-    },
-    {
-      password: "PASEO_PASSWORD" as const,
-      refusal: "Access control cannot be disabled while PASEO_PASSWORD is set",
-    },
-  ])("it cannot be turned off with a password from $password [T2]", async (row) => {
-    const host = await hosts.start("off", row.password);
-    const operator = await host.operator();
+  test.each(["config.json", "PASEO_PASSWORD"] as const)(
+    "it can be turned off with a password from %s, which still gates every route",
+    async (password) => {
+      const host = await hosts.start("everywhere", password);
+      const operator = await host.operator();
 
-    await expect(operator.setAccessPolicy({ mode: "open" })).rejects.toThrow(row.refusal);
-    expect(describePolicy((await operator.getAccessStatus()).policy)).toBe("everywhere");
-  });
+      const { policy } = await operator.setAccessPolicy({ mode: "open" });
+
+      expect(operator.getLastServerInfoMessage()?.features?.accessControlOffWithPassword).toBe(
+        true,
+      );
+      expect({
+        // T5b: the relay requirement stays behind.
+        reported: describePolicy(policy),
+        "no credential, direct": await host.admissionOutcome("direct", {}),
+        "no credential, relay": await host.admissionOutcome("relay", {}),
+        "no credential, HTTP": await host.httpStatus("direct"),
+        "unknown key": await host.admissionOutcome("direct", { key: createDeviceKey() }),
+        password: await host.admissionOutcome("relay", { password: PASSWORD }),
+        // T5: with access off, these keys are ignored.
+        "Owner device": await host.admissionOutcome("direct", { key: host.seed.devices.owner }),
+        "Teammate device": await host.admissionOutcome("relay", {
+          key: host.seed.devices.teammate,
+        }),
+      }).toEqual({
+        reported: "relay only",
+        "no credential, direct": PASSWORD_REFUSED,
+        "no credential, relay": PASSWORD_REFUSED,
+        "no credential, HTTP": 401,
+        "unknown key": PASSWORD_REFUSED,
+        password: "owner",
+        "Owner device": "owner + device credential",
+        "Teammate device": "Teammate collaborator + device credential",
+      });
+    },
+  );
 
   test("a remote client with no device key cannot turn it on", async () => {
     const host = await hosts.start("off", "none");

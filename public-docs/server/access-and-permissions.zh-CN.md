@@ -12,7 +12,7 @@ nav: 访问与权限
 
 ## daemon 密码 {#daemon-password}
 
-共享密码是以 owner 身份登录的一种方式。应用只发送一次密码来为设备签发自己的密钥，并且不保存密码。即使密码未变，撤销该设备也会让它退出登录。如果主机版本不支持访问控制，应用会保存密码。设置密码会开启访问控制，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
+共享密码是以 owner 身份登录的一种方式。应用只发送一次密码来为设备签发自己的密钥，并且不保存密码。即使密码未变，撤销该设备也会让它退出登录。如果主机版本不支持访问控制，应用会保存密码。设置密码后，网络连接需要通过身份验证，包括 localhost TCP、浏览器会话、显式传入 `--host` 的 CLI 连接、反向代理和中继客户端：
 
 ```bash
 paseo daemon set-password
@@ -31,10 +31,10 @@ paseo daemon set-password --remove
 ### 密码行为与限制 {#password-behavior-and-limits}
 
 - **存储方式**：以 bcrypt 哈希（cost 12）保存在 `$PASEO_HOME/config.json` 的 `daemon.auth.password` 中。最大长度为 72 UTF-8 字节。
-- **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话，持有自己设备密钥的设备除外。移除密码会立即生效，且不会断开已有的远程会话。
+- **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话，持有自己设备密钥的设备除外。在主机上没有密钥的设备，下次连接时需要输入新密码。移除密码会立即生效，且不会断开已有的远程会话。
 - **速率限制**：daemon 允许前 3 次验证失败无延迟，随后按 500 ms 至 5 秒指数退避，同时最多允许 2 个并发验证和 16 个排队请求。
 - **本地 owner IPC 免密**：本地 CLI 命令和 Paseo 桌面端通过 daemon 的用户私有 IPC 套接字（`ownerEndpoint`，Unix 下权限为 `0600`，Windows 下为随机命名的当前用户管道）连接，以 owner 身份认证，无需输入 daemon 密码。
-- **保持访问控制开启**：设置了密码时无法关闭访问控制。移除密码后访问控制保持开启，新连接需要已配对设备或邀请。
+- **与访问控制相互独立**：设置、更换或移除密码都不会改变[访问控制](#access-control)。移除密码后，如果访问控制处于关闭状态，主机会接受不带任何凭证的连接。
 - **传输机密性**：中继客户端在[端到端加密中继通道](/docs/security/relay-encryption)内发送密码，中继永远看不到密码。直连 HTTP 和 WebSocket 本身不加密流量，在不受信任的网络上请在反向代理或 VPN 处终止 TLS。
 - **豁免路径**：`GET /api/health`、CORS `OPTIONS` 预检请求以及[自托管 Web UI](/docs/server/web-ui) 的静态资源无需密码即可加载，以确保健康检查和登录界面正常工作。所有 API 和 WebSocket Agent 端点均需要身份验证。
 
@@ -54,7 +54,7 @@ paseo access status
 
 `enable` 同时会要求中继连接提供邀请，因此之后执行 `disable` 只会开放直接连接。
 
-设置了 daemon 密码时，`disable` 会失败。请先运行 `paseo daemon set-password --remove` 移除密码。在应用中关闭访问控制时，应用会提示同时移除密码。设置了 `PASEO_PASSWORD` 时，访问控制保持开启。
+执行 `disable` 后 daemon 密码仍然有效：网络客户端需要密码、已配对设备密钥或邀请。在应用中关闭访问控制会同时移除密码，且设置了 `PASEO_PASSWORD` 时该开关会锁定。如需保留密码，请使用 `paseo access disable`。
 
 开启任一要求都会断开不满足该要求的现有会话。如果 daemon 已停止，`paseo access` 会直接读写 `paseo.db`，更改在下次启动时生效。
 

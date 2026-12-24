@@ -999,6 +999,8 @@ async function assemblePaseoDaemon({
     passwordStore,
     logger: logger.child({ module: "access" }),
   });
+  // COMPAT(passwordPolicyAdoption): added in v0.23.0, remove after 2027-06-24.
+  accessService.adoptPasswordPolicy();
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),

@@ -286,7 +286,10 @@ unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''
 
 The `access` module stores who may connect. `access_policy` holds the one policy row (open or
 protected, and whether relay connections require authentication). The relay requirement is a
-one-way latch, and a daemon password makes the effective policy protected whatever the row says.
+one-way latch. The daemon password lives in `config.json`, and neither it nor this row changes the
+other. `password_policy_adopted` records that the daemon has taken its single look at a row written
+by a build where a password held access control on: the first start stores protected when a
+password is set and someone besides the owner has a signed-in device.
 `accounts` holds the owner and
 invited accounts with their permissions, `service` flag, plugin `metadata` and avatar revision.
 Version 2 replaced the `kind` column, so a daemon that only knows version 1 refuses the file.

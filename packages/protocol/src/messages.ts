@@ -4798,6 +4798,9 @@ export const ServerInfoStatusPayloadSchema = z
         daemonConfigReload: z.boolean().optional(),
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
         daemonPasswordManagement: z.boolean().optional(),
+        // COMPAT(accessControlOffWithPassword): added in v0.23.0, remove gate after 2027-06-24.
+        // Access control can be turned off while a daemon password is set.
+        accessControlOffWithPassword: z.boolean().optional(),
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.
         speechSettings: z.boolean().optional(),
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.

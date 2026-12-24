@@ -329,6 +329,35 @@ export class AccessStore {
     });
   }
 
+  // COMPAT(passwordPolicyAdoption): added in v0.23.0, remove after 2027-06-24.
+  isPasswordPolicyAdopted(): boolean {
+    return this.database.read((sql) => {
+      const row = sql.get<{ password_policy_adopted: number }>(
+        "SELECT password_policy_adopted FROM access_policy WHERE id = 1",
+      );
+      return row?.password_policy_adopted === 1;
+    });
+  }
+
+  markPasswordPolicyAdopted(): void {
+    this.database.write((sql) => {
+      sql.run("UPDATE access_policy SET password_policy_adopted = 1 WHERE id = 1");
+    });
+  }
+
+  /** Whether anyone besides the owner has a device signed in. */
+  hasInvitedPeople(): boolean {
+    return this.database.read((sql) => {
+      const row = sql.get(
+        "SELECT 1 FROM device_credentials AS credential " +
+          "JOIN accounts AS account ON account.id = credential.account_id " +
+          "WHERE account.id <> 'owner' AND account.revoked_at IS NULL " +
+          "AND credential.revoked_at IS NULL LIMIT 1",
+      );
+      return row !== undefined;
+    });
+  }
+
   getAccount(accountId: string): ResolvedAccountRecord | null {
     return this.database.read((sql) => {
       const row = sql.get<AccountRow>(`${SELECT_ACCOUNTS} WHERE id = ?`, accountId);
@@ -398,9 +427,10 @@ export class AccessStore {
         input,
       );
 
+      // A setting someone wrote is never overruled by the adoption of an older one.
       sql.run(
-        "INSERT INTO access_policy (id, mode, relay_requires_auth, updated_at) VALUES (1, ?, ?, ?) " +
-          "ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, relay_requires_auth = excluded.relay_requires_auth, updated_at = excluded.updated_at",
+        "INSERT INTO access_policy (id, mode, relay_requires_auth, updated_at, password_policy_adopted) VALUES (1, ?, ?, ?, 1) " +
+          "ON CONFLICT (id) DO UPDATE SET mode = excluded.mode, relay_requires_auth = excluded.relay_requires_auth, updated_at = excluded.updated_at, password_policy_adopted = 1",
         nextMode,
         nextRelayRequiresAuth ? 1 : 0,
         nowIso,
