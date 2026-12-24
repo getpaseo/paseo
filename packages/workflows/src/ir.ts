@@ -19,6 +19,13 @@ import {
 } from "./internal/expression.js";
 import { compileJsonSchema } from "./internal/json-schema.js";
 import { validateStateGraph } from "./internal/machine.js";
+import {
+  toIntegrationLookup,
+  validateOutcomeRoutes,
+  type IntegrationLookup,
+} from "./internal/outcomes.js";
+import { routesOf } from "./internal/routes.js";
+import type { IntegrationRegistry, WorkflowIntegration } from "./index.js";
 
 export type {
   BinaryOperator,
@@ -105,11 +112,21 @@ export interface GateChoiceIR {
   readonly description?: string;
 }
 
+/** A name a step can report when it finishes. An object, so fields can be added later. */
+export interface OutcomeIR {
+  readonly id: string;
+}
+
 export interface StepBaseIR {
   readonly id: string;
   readonly when?: ExprNode;
   readonly maxLoops?: number;
+  /** Routes by reported outcome. `*` catches the outcomes with no route of their own. */
   readonly on: Readonly<Record<string, TransitionTargetIR>>;
+  /** Engine results. Each has only its own route: `on` and `*` never apply to them. */
+  readonly onMaxLoopsExceeded?: TransitionTargetIR;
+  readonly onTimeout?: TransitionTargetIR;
+  readonly onSkipped?: TransitionTargetIR;
 }
 
 export interface AgentStepIR extends StepBaseIR {
@@ -127,6 +144,8 @@ export interface AgentStepIR extends StepBaseIR {
   readonly env?: Readonly<Record<string, ExprNode>>;
   readonly auth?: Readonly<Record<string, AuthGrantIR>>;
   readonly tools?: Readonly<Record<string, JsonValue>>;
+  /** Absent means the single outcome `ok`. */
+  readonly outcomes?: readonly OutcomeIR[];
   readonly outputSchema?: JsonSchema;
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
 }
@@ -376,6 +395,9 @@ const StepBaseFields = {
   when: ExprNodeSchema.optional(),
   maxLoops: z.number().int().positive().optional(),
   on: z.record(z.string().min(1), TransitionTargetSchema),
+  onMaxLoopsExceeded: TransitionTargetSchema.optional(),
+  onTimeout: TransitionTargetSchema.optional(),
+  onSkipped: TransitionTargetSchema.optional(),
 };
 
 const AgentStepSchema = z
@@ -395,6 +417,10 @@ const AgentStepSchema = z
     env: z.record(z.string().min(1), ExprNodeSchema).optional(),
     auth: z.record(z.string().min(1), AuthGrantSchema).optional(),
     tools: z.record(z.string().min(1), JsonValueSchema).optional(),
+    outcomes: z
+      .array(z.object({ id: z.string().min(1) }).strict())
+      .min(1)
+      .optional(),
     outputSchema: JsonObjectSchema.optional(),
     allowOutputs: z.record(z.string().min(1), AllowOutputSchema).optional(),
   })
@@ -487,7 +513,8 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
  * Validate a `WorkflowIR` structurally and statically:
  * - Schema shape (pure JSON, zero closures)
  * - Initial state and all transition targets exist (or valid terminals)
- * - Every cycle contains a state with `maxLoops` and an `on.max_loops_exceeded` transition
+ * - `on` routes only outcomes the step can report, and every one of them has a route
+ * - `maxLoops` comes with `onMaxLoopsExceeded`, and every cycle contains such a state
  * - All `steps.<id>.*` expression references point to existing states
  * - Gate choices are unique and `recommended` matches a declared choice
  * - Sleep steps declare either `durationMs` or `until` (not neither, not both)
@@ -496,6 +523,7 @@ export const WorkflowIRSchema: z.ZodType<WorkflowIR> = z
 function validateStepDefinition(
   key: string,
   step: StepIR,
+  integrations: IntegrationLookup,
   issues: WorkflowValidationIssue[],
 ): void {
   if (step.id !== key) {
@@ -531,6 +559,15 @@ function validateStepDefinition(
     });
   }
 
+  issues.push(...validateOutcomeRoutes(step, integrations));
+
+  if (step.maxLoops !== undefined && step.onMaxLoopsExceeded === undefined) {
+    issues.push({
+      path: `states.${key}`,
+      message: `step "${key}": max_loops needs on_max_loops_exceeded`,
+    });
+  }
+
   if (step.kind === "agent" && step.outputSchema !== undefined) {
     try {
       compileJsonSchema(step.outputSchema);
@@ -543,7 +580,15 @@ function validateStepDefinition(
   }
 }
 
-export function validateWorkflowIR(input: unknown): WorkflowIR {
+export interface ValidateWorkflowOptions {
+  /** When given, integration steps are checked against the outcomes their integration lists. */
+  readonly integrations?: IntegrationRegistry | readonly WorkflowIntegration[];
+}
+
+export function validateWorkflowIR(
+  input: unknown,
+  options: ValidateWorkflowOptions = {},
+): WorkflowIR {
   const parsed = WorkflowIRSchema.safeParse(input);
   if (!parsed.success) {
     throw new WorkflowValidationError(
@@ -568,8 +613,9 @@ export function validateWorkflowIR(input: unknown): WorkflowIR {
     });
   }
 
+  const integrations = toIntegrationLookup(options.integrations);
   for (const [key, step] of Object.entries(ir.states)) {
-    validateStepDefinition(key, step, issues);
+    validateStepDefinition(key, step, integrations, issues);
   }
 
   if (ir.publish?.schema !== undefined) {
@@ -599,10 +645,10 @@ function validateStepExpressionReferences(
   checkExpr: (expr: ExprNode | undefined, location: string) => void,
 ): void {
   checkExpr(step.when, `${prefix}.when`);
-  for (const [outcome, target] of Object.entries(step.on)) {
+  for (const { path, target } of routesOf(step)) {
     if ("terminal" in target && target.outputs !== undefined) {
       for (const [outKey, outExpr] of Object.entries(target.outputs)) {
-        checkExpr(outExpr, `${prefix}.on.${outcome}.outputs.${outKey}`);
+        checkExpr(outExpr, `${prefix}.${path}.outputs.${outKey}`);
       }
     }
   }

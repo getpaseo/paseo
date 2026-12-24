@@ -9,6 +9,7 @@ import type {
   JsonObject,
   JsonSchema,
   JsonValue,
+  OutcomeIR,
   TerminalStatus,
   WorkflowIR,
 } from "./ir.js";
@@ -22,6 +23,7 @@ export type {
   JsonObject,
   JsonSchema,
   JsonValue,
+  OutcomeIR,
   TerminalStatus,
   WorkflowIR,
 };
@@ -31,7 +33,12 @@ export {
   validateWorkflowIR,
   WorkflowValidationError,
 } from "./ir.js";
-export type { ExpressionContext, GateEvalState, StepEvalState } from "./ir.js";
+export type {
+  ExpressionContext,
+  GateEvalState,
+  StepEvalState,
+  ValidateWorkflowOptions,
+} from "./ir.js";
 export { buildExpressionContext } from "./internal/expression-context.js";
 
 export interface Clock {
@@ -232,7 +239,8 @@ export type StepAttemptStatus =
   | "completed"
   | "failed"
   | "cancelled"
-  | "skipped";
+  | "skipped"
+  | "timed_out";
 
 export type StepWaitSpec =
   | {
@@ -381,7 +389,7 @@ export interface BeginStepAttemptInput {
 export interface CompleteStepAttemptInput {
   readonly runId: string;
   readonly attemptId: string;
-  readonly status: "completed" | "failed" | "cancelled" | "skipped";
+  readonly status: "completed" | "failed" | "cancelled" | "skipped" | "timed_out";
   readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
@@ -498,6 +506,8 @@ export interface AgentStepRequest {
    * when launching the agent. Keep them in memory: runners must never persist them.
    */
   readonly secrets: Readonly<Record<string, string>>;
+  /** The step's declared outcomes. Absent means the agent is not asked for one. */
+  readonly outcomes?: readonly OutcomeIR[];
   readonly outputSchema?: JsonSchema;
   readonly tools?: Readonly<Record<string, JsonValue>>;
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
@@ -603,6 +613,10 @@ export interface WorkflowEngine {
    * Serialize per run (a lease, queue partition or advisory lock) before calling.
    */
   advance(runId: string): Promise<WorkflowRunSnapshot | undefined>;
+  /**
+   * Throws, changing nothing, when `outcome` is not one the step declares, so the agent can call
+   * again. A step that declares none takes no outcome.
+   */
   completeAgentStep(input: CompleteAgentStepInput): Promise<WorkflowRunSnapshot>;
   resolveGate(gateId: string, resolution: GateResolutionInput): Promise<WorkflowRunSnapshot>;
   publishOutput(input: PublishOutputInput): Promise<PublishOutputResult>;
