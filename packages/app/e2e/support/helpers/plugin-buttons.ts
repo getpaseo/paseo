@@ -759,11 +759,13 @@ export async function withButtonShowcase(
           });
           const details = page.getByText("Deployment status", { exact: true });
           for (const title of ["Header status", "Composer status"]) {
+            const mountsBefore = await contentMounts(page);
             await press(page, title);
             await expectDetails(page);
             await expect(details).toHaveCount(1);
             await press(page, "Close deployment details");
             await expect(details).toHaveCount(0);
+            expect(await contentMounts(page)).toBe(mountsBefore + 1);
           }
         }),
     });
