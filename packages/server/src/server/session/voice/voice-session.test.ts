@@ -475,6 +475,50 @@ describe("VoiceSession streaming transcription", () => {
     }
   });
 
+  test("starts listening without waiting for the agent reload and holds what is said", async () => {
+    const loadAgent = async (agentId: string) =>
+      ({ id: agentId, provider: "fast-start", config: {} }) as unknown as ManagedAgent;
+    // A first, ordinary start shows that the provider can speak.
+    const first = createVoiceSession();
+    first.host.loadAgent = loadAgent;
+    await first.voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    await first.voiceSession.cleanup();
+
+    const { voiceSession, detector, sttSession, host } = createVoiceSession();
+    let finishReload = () => {};
+    let slow = true;
+    host.loadAgent = loadAgent;
+    host.reloadAgentSession = (agentId) =>
+      new Promise((resolve) => {
+        const done = () => resolve({ id: agentId } as unknown as ManagedAgent);
+        if (slow) finishReload = done;
+        else done();
+      });
+
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    detector.emit("speech_started");
+    await settle();
+    detector.emit("speech_stopped");
+    await settle();
+    sttSession.emitCommitted({ segmentId: "segment-1", previousSegmentId: null });
+    sttSession.emitTranscript({
+      segmentId: "segment-1",
+      transcript: "said while loading",
+      isFinal: true,
+      language: "en",
+      avgLogprob: -0.1,
+      isLowConfidence: false,
+    });
+    await settle();
+    expect(host.spokenInput).toEqual([]);
+
+    finishReload();
+    await settle();
+    expect(host.spokenInput).toEqual([{ agentId: VOICE_AGENT_ID, text: "said while loading" }]);
+    slow = false;
+    await voiceSession.cleanup();
+  });
+
   test("rejects set_voice_mode and cleans up voice bridge when speak capability check fails", async () => {
     const events: string[] = [];
     const host = createFakeHost();

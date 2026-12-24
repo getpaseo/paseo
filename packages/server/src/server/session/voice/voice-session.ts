@@ -175,6 +175,9 @@ export interface VoiceSessionOptions {
  * voice/dictation/abort message types here and otherwise knows nothing about
  * audio buffering or processing phases.
  */
+/** Providers whose agents have set voice mode up successfully, so a later start need not wait. */
+const providersWithVoice = new Set<string>();
+
 export class VoiceSession {
   private readonly host: VoiceSessionHost;
   private readonly sessionLogger: pino.Logger;
@@ -224,6 +227,8 @@ export class VoiceSession {
   private voiceModeAgentId: string | null = null;
   private voiceModeQueue: Promise<void> = Promise.resolve();
   private voiceModeBaseConfig: VoiceModeBaseConfig | null = null;
+  /** Settles once the agent has been reloaded with its voice setup; spoken input waits for it. */
+  private voiceAgentReady: Promise<void> | null = null;
 
   constructor(options: VoiceSessionOptions) {
     const { host, logger, sessionId, sttLanguage, tts, stt, voice, voiceBridge, dictation } =
@@ -536,19 +541,39 @@ export class VoiceSession {
       toolPolicy: buildVoiceModeToolPolicy(baseConfig.toolPolicy),
     };
 
-    try {
-      this.sessionLogger.info(
-        { agentId, elapsedMs: Date.now() - startedAt },
-        "enableVoiceModeForAgent.reloadAgentSession.start",
-      );
-      const refreshed = await this.host.reloadAgentSession(agentId, refreshOverrides, {
-        requireVoiceSpeak: true,
+    this.sessionLogger.info(
+      { agentId, elapsedMs: Date.now() - startedAt },
+      "enableVoiceModeForAgent.reloadAgentSession.start",
+    );
+    const reload = this.host
+      .reloadAgentSession(agentId, refreshOverrides, { requireVoiceSpeak: true })
+      .then((refreshed) => {
+        this.sessionLogger.info(
+          { agentId, refreshedAgentId: refreshed.id, elapsedMs: Date.now() - startedAt },
+          "enableVoiceModeForAgent.reloadAgentSession.done",
+        );
+        if (existing.provider) providersWithVoice.add(existing.provider);
+        return refreshed.id;
       });
-      this.sessionLogger.info(
-        { agentId, refreshedAgentId: refreshed.id, elapsedMs: Date.now() - startedAt },
-        "enableVoiceModeForAgent.reloadAgentSession.done",
+
+    // Reloading takes seconds. Once a provider has shown that it can speak, the microphone does not
+    // wait for it again: what is said meanwhile is held until the agent is ready.
+    if (existing.provider && providersWithVoice.has(existing.provider)) {
+      this.voiceAgentReady = reload.then(
+        () => {
+          this.voiceAgentReady = null;
+          return;
+        },
+        (error: unknown) => {
+          this.voiceAgentReady = null;
+          this.abandonVoiceMode(agentId, error);
+        },
       );
-      return refreshed.id;
+      return agentId;
+    }
+
+    try {
+      return await reload;
     } catch (error) {
       this.unregisterVoiceSpeakHandler?.(agentId);
       this.unregisterVoiceCallerContext?.(agentId);
@@ -557,8 +582,36 @@ export class VoiceSession {
     }
   }
 
+  /** The agent could not be set up for voice after voice mode had already started: switch it off. */
+  private abandonVoiceMode(agentId: string, error: unknown): void {
+    this.sessionLogger.error({ err: error, agentId }, "Failed to set the agent up for voice mode");
+    this.voiceModeQueue = this.voiceModeQueue
+      .then(async () => {
+        if (this.voiceModeAgentId !== agentId) return;
+        this.isVoiceMode = false;
+        await this.disableVoiceModeForActiveAgent(false);
+        this.emit({
+          type: "set_voice_mode_response",
+          payload: {
+            requestId: "",
+            enabled: false,
+            agentId,
+            accepted: false,
+            error: error instanceof Error ? error.message : "Failed to set voice mode",
+            reasonCode: "voice_setup_failed",
+          },
+        });
+        return;
+      })
+      .catch((cause: unknown) => {
+        this.sessionLogger.warn({ err: cause, agentId }, "Failed to switch voice mode off");
+      });
+  }
+
   private async disableVoiceModeForActiveAgent(restoreAgentConfig: boolean): Promise<void> {
     await this.stopVoiceTurnController();
+    // Never restore the agent's configuration underneath a reload that is still running.
+    if (this.voiceAgentReady) await this.voiceAgentReady;
 
     const agentId = this.voiceModeAgentId;
     if (!agentId) {
@@ -1088,6 +1141,13 @@ export class VoiceSession {
       return;
     }
 
+    if (this.voiceAgentReady) {
+      await this.voiceAgentReady;
+      if (this.voiceModeAgentId !== agentId) {
+        await this.flushPendingAudioSegments("voice mode ended before the agent was ready");
+        return;
+      }
+    }
     await this.host.sendSpokenInput(agentId, result.text);
     await this.flushPendingAudioSegments("transcription complete");
   }
