@@ -1,6 +1,13 @@
 import { readBaseProviderId } from "./instance";
 
-export type ProviderMenuItem = "checkAgain" | "duplicate" | "diagnostic" | "docs" | "remove";
+/** An action in a provider's menu, with what it takes to run it. */
+export type ProviderMenuItem =
+  | { kind: "checkAgain" }
+  /** A copy of the provider this one is built on. */
+  | { kind: "duplicate"; baseId: string }
+  | { kind: "diagnostic" }
+  | { kind: "docs"; url: string }
+  | { kind: "remove" };
 
 /** The actions in a provider's menu, in the order they show. */
 export function readProviderMenuItems({
@@ -17,12 +24,11 @@ export function readProviderMenuItems({
   /** Config owns the provider, so Remove can delete it. */
   removable: boolean;
 }): ProviderMenuItem[] {
-  const items: ProviderMenuItem[] = ["checkAgain"];
-  if (duplicates && configured && readBaseProviderId(entry, configured) !== null) {
-    items.push("duplicate");
-  }
-  items.push("diagnostic");
-  if (entry.docsUrl) items.push("docs");
-  if (removable) items.push("remove");
+  const items: ProviderMenuItem[] = [{ kind: "checkAgain" }];
+  const baseId = duplicates && configured ? readBaseProviderId(entry, configured) : null;
+  if (baseId !== null) items.push({ kind: "duplicate", baseId });
+  items.push({ kind: "diagnostic" });
+  if (entry.docsUrl) items.push({ kind: "docs", url: entry.docsUrl });
+  if (removable) items.push({ kind: "remove" });
   return items;
 }

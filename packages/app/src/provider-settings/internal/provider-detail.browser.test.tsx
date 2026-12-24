@@ -183,7 +183,10 @@ it("opens the host's whole error from the status line", async () => {
 
   await page.getByRole("button", { name: "Claude isn't available" }).click();
 
-  await expect.element(page.getByTestId("provider-error")).toHaveTextContent("invalid x-api-key");
+  const error = page.getByTestId("provider-error");
+  await expect
+    .element(error)
+    .toHaveTextContent(/claude exited with code 1.*API Error: 401 invalid x-api-key/);
 });
 
 it("drops a typed secret when the same detail moves to another account", async () => {

@@ -13,9 +13,15 @@ function read(input: Partial<Parameters<typeof readProviderMenuItems>[0]> = {}) 
   });
 }
 
+const checkAgain = { kind: "checkAgain" };
+const diagnostic = { kind: "diagnostic" };
+const docs = { kind: "docs", url: docsUrl };
+const remove = { kind: "remove" };
+const copyOf = (baseId: string) => ({ kind: "duplicate", baseId });
+
 describe("provider menu items", () => {
   it("offers a built-in provider everything but Remove", () => {
-    expect(read()).toEqual(["checkAgain", "duplicate", "diagnostic", "docs"]);
+    expect(read()).toEqual([checkAgain, copyOf("claude"), diagnostic, docs]);
   });
 
   it("offers a duplicate another copy of its original, and Remove", () => {
@@ -25,7 +31,7 @@ describe("provider menu items", () => {
         configured: { "claude-work": { extends: "claude" } },
         removable: true,
       }),
-    ).toEqual(["checkAgain", "duplicate", "diagnostic", "docs", "remove"]);
+    ).toEqual([checkAgain, copyOf("claude"), diagnostic, docs, remove]);
   });
 
   it("offers a registry provider no copy and no docs", () => {
@@ -35,11 +41,11 @@ describe("provider menu items", () => {
         configured: { junie: { extends: "acp" } },
         removable: true,
       }),
-    ).toEqual(["checkAgain", "diagnostic", "remove"]);
+    ).toEqual([checkAgain, diagnostic, remove]);
   });
 
   it("offers no copy before the config has loaded or on a host that cannot duplicate", () => {
-    expect(read({ configured: null })).toEqual(["checkAgain", "diagnostic", "docs"]);
-    expect(read({ duplicates: false })).toEqual(["checkAgain", "diagnostic", "docs"]);
+    expect(read({ configured: null })).toEqual([checkAgain, diagnostic, docs]);
+    expect(read({ duplicates: false })).toEqual([checkAgain, diagnostic, docs]);
   });
 });

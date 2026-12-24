@@ -131,7 +131,7 @@ function FaultSheet({
   const handleCopy = useCallback(() => {
     void Clipboard.setStringAsync(message)
       .then(() => toast.copied())
-      .catch(() => toast.error(t("settings.providers.diagnostic.copyFailed")));
+      .catch(() => toast.error(t("common.errors.unableToCopy")));
   }, [message, t, toast]);
   const header = useMemo<SheetHeader>(
     () => ({
@@ -152,11 +152,9 @@ function FaultSheet({
       scrollable={false}
       testID="provider-error-sheet"
     >
-      <View testID="provider-error">
-        <ScrollableCodeSurface maxHeight={480} horizontal={false}>
-          {message}
-        </ScrollableCodeSurface>
-      </View>
+      <ScrollableCodeSurface maxHeight={480} horizontal={false} testID="provider-error">
+        {message}
+      </ScrollableCodeSurface>
     </AdaptiveModalSheet>
   );
 }

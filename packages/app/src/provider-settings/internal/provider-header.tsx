@@ -36,8 +36,7 @@ export function ProviderHeaderStatus({
     <ProviderStatusLine
       label={detail.label}
       status={status}
-      // The model list says when it was last checked.
-      refresh={view.models === "all" ? null : view.refresh}
+      refresh={view.checkedIn === "status" ? view.refresh : null}
     />
   );
 }
@@ -58,12 +57,12 @@ export function ProviderHeaderActions({
   onOpenProvider: (providerId: string) => void;
 }) {
   const { t } = useTranslation();
+  const instances = useHostFeature(serverId, "providerInstances");
   const menu = useProviderMenu({
     serverId,
     entry,
     removable: detail.canRemove(entry),
-    checking: detail.checking,
-    onCheckAgain: detail.checkAgain,
+    refresh: readProviderView({ detail, entry, instances }).refresh,
     onRemove: detail.remove,
     onDuplicated: onOpenProvider,
   });

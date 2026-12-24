@@ -129,7 +129,14 @@ export function readProviderView({
     busy: detail.checking || entry.status === "loading",
     run: detail.checkAgain,
   };
-  return { installation, models: readShownModels(entry, installation), refresh };
+  const models = readShownModels(entry, installation);
+  return {
+    installation,
+    models,
+    refresh,
+    // The model list says when the provider was last checked; without it the status line does.
+    checkedIn: models === "all" ? ("models" as const) : ("status" as const),
+  };
 }
 
 /**
@@ -179,7 +186,7 @@ function AccountDetail({ serverId, detail }: ProviderDetailProps) {
         <ProviderModels
           serverId={serverId}
           entry={entry}
-          refresh={view.models === "all" ? view.refresh : null}
+          refresh={view.checkedIn === "models" ? view.refresh : null}
         />
       ) : null}
     </View>

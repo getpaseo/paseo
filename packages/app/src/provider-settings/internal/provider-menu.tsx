@@ -3,7 +3,7 @@ import ExternalLink from "lucide-react-native/icons/external-link";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Stethoscope from "lucide-react-native/icons/stethoscope";
 import Trash2 from "lucide-react-native/icons/trash";
-import { useCallback, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -13,10 +13,10 @@ import { useHostFeature } from "@/runtime/host-features";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { DiagnosticSheet } from "./diagnostic-sheet";
-import { readBaseProviderId } from "./instance";
 import { InstanceSheet } from "./instance-sheet";
 import type { ProviderEntry } from "./provider-config";
-import { readProviderMenuItems, type ProviderMenuItem } from "./provider-menu-items";
+import { readProviderMenuItems } from "./provider-menu-items";
+import type { ProviderRefresh } from "./provider-refresh";
 
 /**
  * A provider's actions, for whatever shows one provider. `items` go in a `DropdownMenuContent`;
@@ -26,8 +26,7 @@ export function useProviderMenu({
   serverId,
   entry,
   removable,
-  checking,
-  onCheckAgain,
+  refresh,
   onRemove,
   onDuplicated,
 }: {
@@ -35,9 +34,8 @@ export function useProviderMenu({
   entry: ProviderEntry;
   /** Config owns the provider, so Remove can delete it. */
   removable: boolean;
-  /** A check is running. */
-  checking: boolean;
-  onCheckAgain: () => void;
+  /** What Check again runs, and whether a check is already running. */
+  refresh: ProviderRefresh;
   /** Asks first. */
   onRemove: () => void;
   onDuplicated: (providerId: string) => void;
@@ -46,6 +44,7 @@ export function useProviderMenu({
   const { config } = useDaemonConfig(serverId);
   const [diagnosticOpen, setDiagnosticOpen] = useState(false);
   const [duplicateOpen, setDuplicateOpen] = useState(false);
+  const { t } = useTranslation();
   const openDiagnostic = useCallback(() => setDiagnosticOpen(true), []);
   const closeDiagnostic = useCallback(() => setDiagnosticOpen(false), []);
   const openDuplicate = useCallback(() => setDuplicateOpen(true), []);
@@ -57,34 +56,57 @@ export function useProviderMenu({
     },
     [onDuplicated],
   );
-  const docsUrl = entry.docsUrl;
-  const openDocs = useCallback(() => {
-    if (docsUrl) void openExternalUrl(docsUrl);
-  }, [docsUrl]);
-
   const offered = readProviderMenuItems({
     entry,
     configured: config?.providers ?? null,
     duplicates,
     removable,
   });
-  const items = offered.map((item) => (
-    <MenuItem
-      key={item}
-      item={item}
-      checking={checking}
-      onSelect={
-        {
-          checkAgain: onCheckAgain,
-          duplicate: openDuplicate,
-          diagnostic: openDiagnostic,
-          docs: openDocs,
-          remove: onRemove,
-        }[item]
-      }
-    />
-  ));
-  const baseId = config ? readBaseProviderId(entry, config.providers) : null;
+  const items = offered.map((item) => {
+    switch (item.kind) {
+      case "checkAgain":
+        return <CheckAgainItem key={item.kind} refresh={refresh} />;
+      case "duplicate":
+        return (
+          <DropdownMenuItem
+            key={item.kind}
+            leading={duplicateIcon}
+            onSelect={openDuplicate}
+            testID="provider-duplicate"
+          >
+            {t("settings.providers.instance.duplicate")}
+          </DropdownMenuItem>
+        );
+      case "diagnostic":
+        return (
+          <DropdownMenuItem
+            key={item.kind}
+            leading={diagnosticIcon}
+            onSelect={openDiagnostic}
+            testID="provider-diagnostic-report"
+          >
+            {t("settings.providers.detail.diagnosticReport")}
+          </DropdownMenuItem>
+        );
+      case "docs":
+        return <DocsItem key={item.kind} url={item.url} />;
+      case "remove":
+        return (
+          <Fragment key={item.kind}>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              leading={removeIcon}
+              destructive
+              onSelect={onRemove}
+              testID="provider-remove"
+            >
+              {t("settings.providers.remove.confirm")}
+            </DropdownMenuItem>
+          </Fragment>
+        );
+    }
+  });
+  const duplicate = offered.find((item) => item.kind === "duplicate");
   const overlays = (
     <>
       <DiagnosticSheet
@@ -93,11 +115,11 @@ export function useProviderMenu({
         visible={diagnosticOpen}
         onClose={closeDiagnostic}
       />
-      {offered.includes("duplicate") && baseId !== null ? (
+      {duplicate ? (
         <InstanceSheet
           serverId={serverId}
           visible={duplicateOpen}
-          initialBaseId={baseId}
+          initialBaseId={duplicate.baseId}
           onClose={closeDuplicate}
           onCreated={handleDuplicated}
         />
@@ -121,63 +143,26 @@ const diagnosticIcon = <ThemedStethoscope size={ICON_SIZE.sm} uniProps={mutedIco
 const docsIcon = <ThemedExternalLink size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const removeIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveIconColorMapping} />;
 
-function MenuItem({
-  item,
-  checking,
-  onSelect,
-}: {
-  item: ProviderMenuItem;
-  checking: boolean;
-  onSelect: () => void;
-}) {
+function CheckAgainItem({ refresh }: { refresh: ProviderRefresh }) {
   const { t } = useTranslation();
-  switch (item) {
-    case "checkAgain":
-      return (
-        <DropdownMenuItem
-          leading={checkIcon}
-          onSelect={onSelect}
-          disabled={checking}
-          testID="provider-check-again"
-        >
-          {t("settings.providers.actions.checkAgain")}
-        </DropdownMenuItem>
-      );
-    case "duplicate":
-      return (
-        <DropdownMenuItem leading={duplicateIcon} onSelect={onSelect} testID="provider-duplicate">
-          {t("settings.providers.instance.duplicate")}
-        </DropdownMenuItem>
-      );
-    case "diagnostic":
-      return (
-        <DropdownMenuItem
-          leading={diagnosticIcon}
-          onSelect={onSelect}
-          testID="provider-diagnostic-report"
-        >
-          {t("settings.providers.detail.diagnosticReport")}
-        </DropdownMenuItem>
-      );
-    case "docs":
-      return (
-        <DropdownMenuItem leading={docsIcon} onSelect={onSelect} testID="provider-docs">
-          {t("settings.providers.detail.docs")}
-        </DropdownMenuItem>
-      );
-    case "remove":
-      return (
-        <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            leading={removeIcon}
-            destructive
-            onSelect={onSelect}
-            testID="provider-remove"
-          >
-            {t("settings.providers.remove.confirm")}
-          </DropdownMenuItem>
-        </>
-      );
-  }
+  return (
+    <DropdownMenuItem
+      leading={checkIcon}
+      onSelect={refresh.run}
+      disabled={refresh.busy}
+      testID="provider-check-again"
+    >
+      {t("settings.providers.actions.checkAgain")}
+    </DropdownMenuItem>
+  );
+}
+
+function DocsItem({ url }: { url: string }) {
+  const { t } = useTranslation();
+  const open = useCallback(() => void openExternalUrl(url), [url]);
+  return (
+    <DropdownMenuItem leading={docsIcon} onSelect={open} testID="provider-docs">
+      {t("settings.providers.detail.docs")}
+    </DropdownMenuItem>
+  );
 }

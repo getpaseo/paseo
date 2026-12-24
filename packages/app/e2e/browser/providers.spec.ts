@@ -51,6 +51,7 @@ import {
   chooseProviderAction,
   expectProviderActions,
   expectProviderStatus,
+  openProviderError,
 } from "../support/helpers/provider-header";
 import {
   chooseProviderSetting,
@@ -113,6 +114,7 @@ interface ProviderRemovalDaemonClient {
   close(): Promise<void>;
   getDaemonConfig(): Promise<{ config: { pluginsEnabled?: boolean } }>;
   patchDaemonConfig(config: {
+    providers?: Record<string, { extends: string; label: string; command: string[] }>;
     removeProviders?: string[];
     pluginsEnabled?: boolean;
   }): Promise<unknown>;
@@ -587,6 +589,44 @@ test("offers no provider instances on a host without the feature", async ({ page
   // The host still publishes Claude's settings in its snapshot.
   await expect(page.getByTestId("provider-settings-form")).toHaveCount(0);
   await expect(page.getByTestId("provider-advanced")).toHaveCount(0);
+});
+
+// An ACP provider whose command prints a long error and exits before it answers.
+const NOISY_PROVIDER = { id: "noisy-acp", name: "Noisy ACP" } as const;
+const NOISY_SCRIPT =
+  'for (let i = 1; i <= 60; i++) console.error("frame " + i); console.error("the last line"); process.exit(1);';
+
+test("reads a long provider error to its end on a short phone", async ({ page }) => {
+  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-long-error-e2e",
+  });
+  try {
+    await client.patchDaemonConfig({
+      providers: {
+        [NOISY_PROVIDER.id]: {
+          extends: "acp",
+          label: NOISY_PROVIDER.name,
+          command: [process.execPath, "-e", NOISY_SCRIPT],
+        },
+      },
+    });
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+    await openProviderDetail(page, NOISY_PROVIDER.name);
+    await page.setViewportSize({ width: 375, height: 568 });
+    await expectProviderStatus(page, `${NOISY_PROVIDER.name} isn't available`);
+
+    await openProviderError(page);
+    await page.getByTestId("provider-error").getByText("frame 1", { exact: true }).hover();
+    await page.mouse.wheel(0, 10_000);
+
+    await expect(page.getByText("the last line", { exact: true })).toBeInViewport({ ratio: 1 });
+  } finally {
+    await client.patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] }).catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
 });
 
 // ---------------------------------------------------------------------------

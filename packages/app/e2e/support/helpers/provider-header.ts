@@ -23,9 +23,15 @@ export async function expectProviderStatus(page: Page, status: string): Promise<
   await expect(page.getByTestId("provider-status")).toContainText(status, { timeout: 30_000 });
 }
 
+/** Opens the host's whole error from the status line. */
+export async function openProviderError(page: Page): Promise<void> {
+  await page.getByTestId("provider-status").click();
+  await expect(page.getByTestId("provider-error")).toBeVisible();
+}
+
 /** Opens the host's whole error from the status line, reads it, and closes it. */
 export async function expectProviderError(page: Page, message: string): Promise<void> {
-  await page.getByTestId("provider-status").click();
+  await openProviderError(page);
   await expect(page.getByTestId("provider-error")).toContainText(message);
   // On a compact layout this ID marks the sheet's header, which holds Close but not the message.
   const sheet = page.getByTestId("provider-error-sheet");
