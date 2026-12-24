@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -15,6 +15,7 @@ import {
   readDaemonInstance,
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
+import { isDaemonStartupErrorMessage } from "./daemon-startup-error.js";
 import { ensurePrivateDirectory } from "./private-files.js";
 import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
@@ -217,6 +218,40 @@ async function closeLeftoverTerminals(
   await reapTerminalWorkers({ paseoHome: home, gracefulMs: options.forced ? 0 : undefined });
 }
 
+function spawnSupervisor(input: {
+  home: string;
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  mode: "managed" | "deployment";
+  desktopManaged?: boolean;
+  foreground?: boolean;
+}): ChildProcess {
+  const { command, args } = input;
+  const env = daemonLaunchEnvironment(input);
+  if (input.foreground) {
+    return spawn(command, args, {
+      env,
+      stdio: ["inherit", "inherit", "inherit", "ipc"],
+      windowsHide: true,
+    });
+  }
+  // A background daemon outlives its caller. It starts in the Paseo home, a directory that
+  // always exists, so deleting the caller's directory later cannot leave the daemon, its
+  // supervisor, and every process they spawn holding a directory that no longer exists.
+  ensurePrivateDirectory(input.home);
+  const child = spawn(command, args, {
+    cwd: input.home,
+    env,
+    detached: true,
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    windowsHide: true,
+  });
+  child.unref();
+  child.channel?.unref();
+  return child;
+}
+
 export async function startDaemonInstance(input: {
   home: string;
   command: string;
@@ -240,16 +275,10 @@ export async function startDaemonInstance(input: {
     onAcquired = () => {},
     onReady = () => {},
   } = input;
-  // A background daemon outlives its caller. It starts in the Paseo home, a directory that
-  // always exists, so deleting the caller's directory later cannot leave the daemon, its
-  // supervisor, and every process they spawn holding a directory that no longer exists.
-  if (!foreground) ensurePrivateDirectory(input.home);
-  const child = spawn(input.command, input.args, {
-    cwd: foreground ? undefined : input.home,
-    env: daemonLaunchEnvironment(input),
-    detached: !foreground,
-    stdio: foreground ? "inherit" : "ignore",
-    windowsHide: true,
+  const child = spawnSupervisor(input);
+  let startupError: string | undefined;
+  child.on("message", (message: unknown) => {
+    if (isDaemonStartupErrorMessage(message)) startupError = message.message;
   });
   let exit: { code: number; error?: Error } | undefined;
   const exited = new Promise<number>((resolve) => {
@@ -257,7 +286,8 @@ export async function startDaemonInstance(input: {
       exit = { code: 1, error };
       resolve(1);
     });
-    child.once("exit", (code) => {
+    // The exit event can arrive before the supervisor's final IPC message.
+    child.once("close", (code) => {
       exit = { code: code ?? 1 };
       resolve(code ?? 1);
     });
@@ -269,7 +299,6 @@ export async function startDaemonInstance(input: {
     }
   };
   signal?.addEventListener("abort", cancel, { once: true });
-  if (!foreground) child.unref();
   const deadline = foreground ? Infinity : Date.now() + timeoutMs;
   let acquired: PidLockInfo | undefined;
   async function waitUntilReady() {
@@ -283,6 +312,9 @@ export async function startDaemonInstance(input: {
       }
       if (exit) {
         const logPath = await daemonLogPath(input.home);
+        if (startupError) {
+          throw new DaemonInstanceError("DAEMON_START_FAILED", `${startupError} Logs: ${logPath}`);
+        }
         const log = await readFile(logPath, "utf8").catch(() => "");
         throw new DaemonInstanceError(
           "DAEMON_START_FAILED",
@@ -324,6 +356,7 @@ export async function startDaemonInstance(input: {
     }
     throw error;
   } finally {
+    if (child.connected) child.disconnect();
     signal?.removeEventListener("abort", cancel);
   }
 }
