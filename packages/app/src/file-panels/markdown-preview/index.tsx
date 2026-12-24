@@ -70,6 +70,7 @@ export function FileMarkdownPreview({
           <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
             <MarkdownRenderer
               text={document.body}
+              softBreaks="join"
               filePath={filePath}
               workspaceRoot={workspaceRoot}
               client={client}
