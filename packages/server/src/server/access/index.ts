@@ -97,7 +97,7 @@ export type AccessHelloResolution =
     };
 
 /** Who a sign-in plugin says is connecting. */
-export type PluginIdentity =
+type PluginIdentity =
   | { type: "account"; accountId: string }
   | {
       type: "external";
@@ -170,8 +170,6 @@ export interface AccessSignInPlugins<Admission = AccessAdmission> {
     requireMatch: boolean;
     /** The password sent on open is not theirs to see. */
     withholdPasswordOnOpen: boolean;
-    /** What the identity a plugin vouches for gets. */
-    resolveIdentity: (identity: PluginIdentity) => AccessHelloResolution;
   }) => Promise<PluginAnswer<Admission>>;
 }
 
@@ -598,33 +596,39 @@ export class AccessService {
     // The host password is checked only where the answer turns on it, and once.
     const sentPassword = hello.auth !== undefined || passwordOnOpen !== undefined;
     let checked = proof?.checkedPassword;
-    const checkPassword = async () => {
+    const checkPassword = async (): Promise<HostPasswordVerdict> => {
       const version = this.getPasswordVersion();
       if (checked?.passwordVersion !== version) {
         const verdict = await this.judgeHostPassword(hello, passwordOnOpen);
         checked = { passwordVersion: version, verdict };
       }
-      return checked.verdict;
+      // It can change or go while it is being compared, which leaves nothing correct.
+      return checked.passwordVersion === this.getPasswordVersion()
+        ? checked.verdict
+        : { kind: "wrong" };
     };
+
+    // A device is asked about before its challenge, and after it only if a correct password had
+    // skipped the plugins: that password may not be correct any more.
+    const pluginsToAsk =
+      !provenDevice || checked?.verdict.kind === "correct" ? evidence.signInPlugins : undefined;
 
     return (async () => {
       const passwordVersion = proof?.passwordVersion ?? this.getPasswordVersion();
 
-      if (!provenDevice) {
-        if (evidence.signInPlugins) {
-          const answer = await this.consultSignInPlugins(
-            evidence.signInPlugins,
-            hello,
-            sentPassword ? checkPassword : null,
-          );
-          if (answer.kind !== "abstain") return answer;
-        }
-        if (hello.device) {
-          return this.challengeDevice(hello, hello.device, {
-            passwordVersion,
-            checkedPassword: checked,
-          });
-        }
+      if (pluginsToAsk) {
+        const answer = await this.consultSignInPlugins(
+          pluginsToAsk,
+          hello,
+          sentPassword ? checkPassword : null,
+        );
+        if (answer.kind !== "abstain") return answer;
+      }
+      if (hello.device && !provenDevice) {
+        return this.challengeDevice(hello, hello.device, {
+          passwordVersion,
+          checkedPassword: checked,
+        });
       }
 
       // A password sent along with an invitation is not looked at.
@@ -673,7 +677,6 @@ export class AccessService {
     checkPassword: (() => Promise<HostPasswordVerdict>) | null,
   ): Promise<PluginAnswer<Admission>> {
     const ownCredential = hello.auth?.kind === "plugin";
-    let unchecked: ReturnType<typeof refusePassword> | null = null;
     if (hello.invite !== undefined) {
       if (!ownCredential) return { kind: "abstain" };
     } else if (checkPassword && this.hasHostPassword()) {
@@ -681,18 +684,13 @@ export class AccessService {
       if (ownCredential || (await plugins.areInstalled())) {
         const verdict = await checkPassword();
         if (verdict.kind === "correct") return { kind: "abstain" };
-        if (verdict.kind === "throttled") unchecked = refusePassword(verdict);
+        if (verdict.kind === "throttled") return refusePassword(verdict);
       }
     }
-    // A password nobody could check might have been right, so only "no opinion" is safe to act on.
-    const answer = await plugins.authenticate({
+    return plugins.authenticate({
       requireMatch: ownCredential,
       withholdPasswordOnOpen: this.requiresSignIn("direct"),
-      // Resolving an identity stores its account and updates that account's live sessions.
-      resolveIdentity: (identity) => unchecked ?? this.resolvePluginAuthenticatedAccount(identity),
     });
-    if (unchecked && answer.kind !== "abstain") return unchecked;
-    return answer;
   }
 
   /** A correct password counts wherever it was sent; the hello's is tried first. */

@@ -1355,6 +1355,45 @@ describe("AccessService", () => {
     });
   });
 
+  test.each([
+    { answers: "refuses", answer: { kind: "rejected" as const, reason: "sso_denied" } },
+    {
+      answers: "names another account",
+      answer: { kind: "admitted" as const, admission: { accountId: "bob" } },
+    },
+  ])(
+    "a plugin that $answers is asked when the password is removed while a wrong one is compared",
+    async ({ answer }) => {
+      const comparison = gate();
+      const passwordStore = new DaemonPasswordStore({
+        initialHash: await hashDaemonPasswordAsync("host-pass"),
+        comparePassword: async () => {
+          await comparison.pass();
+          return false;
+        },
+      });
+      const { service } = await createHarness({ passwordStore });
+      const resolving = service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-browser",
+          clientType: "browser",
+          auth: { kind: "password", password: "wrong-in-hello" },
+        },
+        // A second wrong password, judged once the host has none left to compare it to.
+        passwordOnOpen: "wrong-on-open",
+        signInPlugins: { areInstalled: async () => true, authenticate: async () => answer },
+      });
+      await comparison.entered;
+
+      passwordStore.reloadFromPersisted(undefined);
+      comparison.release();
+
+      expect(await resolving).toEqual(answer);
+    },
+  );
+
   test("a plugin that does not recognize a device ends only an attempt made with plugin credentials", async () => {
     const { service } = await createHarness();
     const hello = {

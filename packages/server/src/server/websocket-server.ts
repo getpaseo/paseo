@@ -3111,7 +3111,7 @@ export class VoiceAssistantWebSocketServer {
       passwordOnOpen: pending.passwordOnOpen,
       signInPlugins: authenticators && {
         areInstalled: authenticators.areInstalled,
-        authenticate: ({ requireMatch, withholdPasswordOnOpen, resolveIdentity }) =>
+        authenticate: ({ requireMatch, withholdPasswordOnOpen }) =>
           authenticateAndResolve({
             connection: this.buildPluginAccessConnection(
               message,
@@ -3119,7 +3119,8 @@ export class VoiceAssistantWebSocketServer {
               withholdPasswordOnOpen ? pending.passwordOnOpen : undefined,
             ),
             authenticate: authenticators.authenticate,
-            resolveIdentity,
+            resolveIdentity: (identity) =>
+              accessService.resolvePluginAuthenticatedAccount(identity),
             requireMatch,
           }),
       },

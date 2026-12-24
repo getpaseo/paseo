@@ -608,6 +608,10 @@ async function startGatedHost(
   return {
     connect: host.connect,
     admissionOutcome: host.admissionOutcome,
+    /** Changes the host password from the local socket, or removes it with `null`. */
+    async setPassword(password: string | null) {
+      await owner.setDaemonPassword({ password });
+    },
     async accountLabels() {
       const { accounts } = await owner.listAccessAccounts();
       return accounts.map((account) => account.label).sort();
@@ -715,7 +719,7 @@ test("a plugin credential beside a junk password is answered by the authenticato
   });
 }, 60_000);
 
-test("with the password queue full, a saved sign-in gets in only if the authenticator abstains", async () => {
+test("with the password queue full, a device that sent a password is refused before the authenticator is asked", async () => {
   const busy = gate();
   const host = await startGatedHost(
     "password",
@@ -731,40 +735,103 @@ test("with the password queue full, a saved sign-in gets in only if the authenti
   try {
     await busy.enteredDuring(holder.then((connection) => connection.outcome));
     const accountsBefore = await host.accountLabels();
-    const brings = { password: HOST_PASSWORD };
     const results = [];
     for (const route of ["direct", "relay"] as const) {
-      results.push({
-        route,
-        abstaining: (await host.signIn("abstain", route, brings)).outcome,
-        rejecting: (await host.signIn("reject", route, brings)).outcome,
-        challenging: (await host.signIn("challenge", route, brings)).outcome,
-        "signing in as another account": (await host.signIn("another account", route, brings))
-          .outcome,
-        "abstaining, without a saved sign-in": await host.admissionOutcome(route, {
-          key: createDeviceKey(),
-          ...brings,
-        }),
-      });
+      for (const verdict of ["abstain", "reject", "challenge", "another account"]) {
+        const { outcome, asked } = await host.signIn(verdict, route, { password: HOST_PASSWORD });
+        results.push({ route, verdict, outcome, asked });
+      }
     }
 
     expect(results).toEqual(
-      (["direct", "relay"] as const).map((route) => ({
+      results.map(({ route, verdict }) => ({
         route,
-        abstaining: SAVED_SIGN_IN,
-        rejecting: TOO_MANY_ATTEMPTS,
-        challenging: TOO_MANY_ATTEMPTS,
-        "signing in as another account": TOO_MANY_ATTEMPTS,
-        "abstaining, without a saved sign-in": TOO_MANY_ATTEMPTS,
+        verdict,
+        outcome: TOO_MANY_ATTEMPTS,
+        asked: [],
       })),
     );
-    // A refused sign-in as another account must not create it or change its permissions.
     expect(await host.accountLabels()).toEqual(accountsBefore);
+    // A device that sent no password has nothing to check, so the authenticator answers it.
+    expect(await host.signIn("abstain", "relay", {})).toMatchObject({
+      outcome: SAVED_SIGN_IN,
+      asked: ["asked"],
+    });
   } finally {
     busy.release();
     (await holder).close();
   }
 }, 60_000);
+
+test.each([
+  // The password the device sent is compared again, against the new one.
+  { change: "changes", nextPassword: "next-password", checks: 2 },
+  { change: "is removed", nextPassword: null, checks: 1 },
+])(
+  "asks the authenticator when the host password $change before the device has signed",
+  async ({ nextPassword, checks }) => {
+    const host = await startGatedHost("password");
+    const accountsBefore = await host.accountLabels();
+    const results = [];
+    // "another account" goes last: it is the one answer that stores an account.
+    for (const verdict of ["reject", "challenge", "abstain", "another account"]) {
+      for (const route of ["direct", "relay"] as const) {
+        for (const device of ["signed in", "new"]) {
+          const proof = gate();
+          const newKey = device === "new" ? createDeviceKey() : null;
+          const signIn = host.signIn(verdict, route, {
+            password: HOST_PASSWORD,
+            ...(newKey ? { key: newKey } : {}),
+            beforeProof: () => proof.pass(),
+          });
+          await proof.enteredDuring(signIn);
+          await host.setPassword(nextPassword);
+          proof.release();
+          const result = await signIn;
+          await host.setPassword(HOST_PASSWORD);
+          // Whether the host stored a sign-in for the new device's key.
+          const stored = newKey
+            ? await host.admissionOutcome(route, { key: newKey })
+            : "not asked about";
+          results.push({ verdict, route, device, ...result, stored });
+        }
+      }
+      if (verdict === "abstain") {
+        expect(await host.accountLabels()).toEqual(accountsBefore);
+      }
+    }
+
+    // What the host answers without the authenticator: the saved sign-in, then the password rules.
+    const abstained = {
+      "signed in": SAVED_SIGN_IN,
+      new:
+        nextPassword === null
+          ? "refused auth_required [device_auth, invite], closed 4401 Authentication required"
+          : "refused incorrect_password [password], closed 4401 Incorrect password",
+    };
+    const expected: Record<string, (device: "signed in" | "new") => string> = {
+      reject: () => DENIED_BY_PLUGIN,
+      challenge: () => CHALLENGED_BY_PLUGIN,
+      abstain: (device) => abstained[device],
+      "another account": () => AS_BOB,
+    };
+    expect(results).toEqual(
+      results.map(({ verdict, route, device }) => ({
+        verdict,
+        route,
+        device,
+        outcome: expected[verdict](device as "signed in" | "new"),
+        asked: ["asked"],
+        checks,
+        stored:
+          device === "new"
+            ? "refused password_required [password], closed 4401 Password required"
+            : "not asked about",
+      })),
+    );
+  },
+  60_000,
+);
 
 test("an open host still shows the authenticator the upgrade's Authorization header", async () => {
   const host = await startGatedHost("open");

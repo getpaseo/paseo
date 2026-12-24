@@ -40,6 +40,8 @@ export interface Credentials {
   pluginAuth?: Record<string, unknown>;
   key?: DeviceKey;
   invite?: string;
+  /** Where a test holds the signed challenge, to change the host while the device is signing in. */
+  beforeProof?: () => Promise<void>;
 }
 
 export interface DaemonAddress {
@@ -99,6 +101,7 @@ export async function connectClient(
 ): Promise<Connection> {
   connectionCounter += 1;
   const { password, upgradePassword = password, pluginAuth, key, invite } = credentials;
+  const { beforeProof = async () => {} } = credentials;
   let rejection: string | null = null;
   let closedAs: string | null = null;
   let serverInfo: Record<string, unknown> | null = null;
@@ -120,11 +123,12 @@ export async function connectClient(
           daemonPublicKeyB64: String(frame.daemonPublicKeyB64),
           nonce: String(frame.nonce),
         });
-        wire.send({
+        const proof = {
           type: "hello.proof",
           alg: "ed25519",
           signatureB64: Buffer.from(ed25519.sign(transcript, key.secretKey)).toString("base64"),
-        });
+        };
+        void beforeProof().then(() => wire.send(proof));
       } else if (frame.type === "session") {
         const message = frame.message as SessionMessage;
         const requestId = String(message.payload?.requestId);
