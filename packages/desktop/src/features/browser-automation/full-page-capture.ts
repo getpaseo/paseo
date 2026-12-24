@@ -159,8 +159,7 @@ function readScrollScript(): string {
   })()`;
 }
 
-function hasPaintedPixels(image: FullPageCaptureImage): boolean {
-  const bitmap = image.toBitmap();
+function hasPaintedPixels(bitmap: Uint8Array): boolean {
   for (let alpha = 3; alpha < bitmap.length; alpha += 4) {
     if (bitmap[alpha] !== 0) return true;
   }
@@ -277,9 +276,6 @@ async function captureTile(input: {
       continue;
     }
     const image = input.target.createImageFromPng(result.data);
-    if (!hasPaintedPixels(image)) {
-      throw new Error("Page.captureScreenshot returned no painted frame");
-    }
     return { image, actual };
   }
   throw new FullPageCaptureUnsupportedError(
@@ -426,6 +422,9 @@ async function captureTiles(
   }
   throwIfAborted(signal);
   if (!output) throw new FullPageCaptureUnsupportedError("Full-page screenshot produced no tiles.");
+  if (!hasPaintedPixels(output)) {
+    throw new Error("Page.captureScreenshot returned no painted frame");
+  }
   return target.createImageFromBitmap(output, outputSize);
 }
 

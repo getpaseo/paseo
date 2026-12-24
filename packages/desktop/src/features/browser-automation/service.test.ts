@@ -307,6 +307,10 @@ class FakeTab implements TabContents {
     const pageImage = pageImageFromToken(Buffer.from(png).toString());
     if (pageImage) return pageImage;
     const unpainted = Buffer.from(png).equals(Buffer.from(UNPAINTED_FULL_PAGE_PNG, "base64"));
+    if (unpainted && this.pageContentHeight > 0) {
+      const { width, height } = this.pageViewport;
+      return new FakeImage(png, { width, height }, 0, new Uint8Array(width * height * 4));
+    }
     return new FakeImage(png, { width: 390, height: 1200 }, unpainted ? 0 : 255);
   }
 
@@ -2308,7 +2312,7 @@ describe("executeAutomationCommand", () => {
     }
   });
 
-  test("screenshot with fullPage waits for a CDP image with painted pixels", async () => {
+  test("screenshot with fullPage accepts a transparent tile when other tiles are painted", async () => {
     vi.useFakeTimers();
     try {
       const browser = new BrowserAutomationHarness();
@@ -2328,7 +2332,7 @@ describe("executeAutomationCommand", () => {
       });
       expect(
         browser.tab.debugCommands.filter((entry) => entry.command === "Page.captureScreenshot"),
-      ).toHaveLength(3);
+      ).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }

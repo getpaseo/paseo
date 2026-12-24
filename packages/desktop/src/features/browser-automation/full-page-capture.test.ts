@@ -11,6 +11,8 @@ function fakePage(input: {
   content: { width: number; height: number };
   scrollY?: number;
   failTile?: number;
+  transparentTile?: number;
+  transparentAll?: boolean;
 }) {
   const { viewport, content } = input;
   let scroll = { x: 0, y: input.scrollY ?? 0 };
@@ -64,13 +66,14 @@ function fakePage(input: {
     createImageFromPng(dataBase64: string): FullPageCaptureImage {
       const [x, y] = Buffer.from(dataBase64, "base64").toString().split(":").slice(1).map(Number);
       const bitmap = new Uint8Array(viewport.width * viewport.height * 4);
+      const transparent = input.transparentAll === true || input.transparentTile === tiles;
       for (let row = 0; row < viewport.height; row += 1) {
         for (let column = 0; column < viewport.width; column += 1) {
           const index = (row * viewport.width + column) * 4;
           bitmap[index] = x + column;
           bitmap[index + 1] = (y + row) >> 8;
           bitmap[index + 2] = (y + row) & 0xff;
-          bitmap[index + 3] = 255;
+          bitmap[index + 3] = transparent ? 0 : 255;
         }
       }
       return image(bitmap, viewport);
@@ -135,6 +138,33 @@ describe("captureFullPage", () => {
     expect(page.scroll()).toEqual({ x: 0, y: 32 });
     const restore = await page.target.executeJavaScript("state.style.remove()");
     expect(restore).toBe(true);
+  });
+
+  test("keeps a transparent tile when other tiles contain painted pixels", async () => {
+    const page = fakePage({
+      viewport: { width: 100, height: 80 },
+      content: { width: 100, height: 160 },
+      transparentTile: 2,
+    });
+
+    const result = await captureFullPage(page.target);
+
+    expect(result.getSize()).toEqual({ width: 100, height: 160 });
+    const bitmap = result.toBitmap();
+    expect(pixelAt(bitmap, 100, 10, 10)).toEqual({ x: 10, y: 10 });
+    expect(bitmap[(85 * 100 + 10) * 4 + 3]).toBe(0);
+  });
+
+  test("rejects pages whose composed image has no painted pixels", async () => {
+    const page = fakePage({
+      viewport: { width: 100, height: 80 },
+      content: { width: 100, height: 160 },
+      transparentAll: true,
+    });
+
+    await expect(captureFullPage(page.target)).rejects.toThrow(
+      "Page.captureScreenshot returned no painted frame",
+    );
   });
 
   test("stops capturing and restores the page when the signal is aborted", async () => {
