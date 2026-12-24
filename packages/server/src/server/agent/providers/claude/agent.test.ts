@@ -15,6 +15,7 @@ import type {
 import type { ClaudeQueryFactory } from "./query.js";
 import { FakeClaude } from "./test-utils/fake-claude.js";
 import {
+  createAbortedResult,
   createInitMessage,
   createQueryFactoryForTurns,
   createSuccessResult,
@@ -735,17 +736,19 @@ describe("ClaudeAgentSession features", () => {
         });
       },
     });
-    return {
-      ...mock,
-      push(message: SDKMessage) {
-        if (pending) {
-          pending({ done: false, value: message });
-          pending = null;
-        } else {
-          messages.push(message);
-        }
-      },
+    const push = (message: SDKMessage) => {
+      if (pending) {
+        pending({ done: false, value: message });
+        pending = null;
+      } else {
+        messages.push(message);
+      }
     };
+    const interrupt = async () => {
+      push(createAbortedResult() as unknown as SDKMessage);
+    };
+    Object.assign(mock.queryMock, { interrupt });
+    return { ...mock, push };
   }
 
   async function startToolForClosure() {
@@ -940,7 +943,7 @@ describe("ClaudeAgentSession features", () => {
   });
 
   test("does not duplicate a resolution when interruption later aborts the SDK callback", async () => {
-    const { queryFactory } = createQueryMock();
+    const { queryFactory } = createStreamingQueryMock();
     const session = await new ClaudeAgentClient({
       logger,
       queryFactory,
@@ -960,10 +963,11 @@ describe("ClaudeAgentSession features", () => {
         { signal: abort.signal, toolUseID: "tool-interrupted" },
       );
 
+      const rejected = expect(permission).rejects.toThrow("Permission request canceled");
       await session.interrupt();
       abort.abort();
 
-      await expect(permission).rejects.toThrow("Permission request canceled");
+      await rejected;
       expect(events.filter(isPermissionResolvedEvent)).toEqual([
         expect.objectContaining({
           provider: "claude",
@@ -5585,7 +5589,7 @@ describe("ClaudeAgentSession context window usage", () => {
         createMessageStartEvent(),
         createCompactingStatus(),
       ],
-      [createCompactingStatus(), createSuccessResult()],
+      [createInitMessage(), createCompactingStatus(), createSuccessResult()],
     ]);
 
     try {

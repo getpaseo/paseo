@@ -11,12 +11,21 @@ export class FakeClaude {
   readonly prompts: Array<{ text: string; uuid: string }> = [];
   readonly interrupt = vi.fn(async () => undefined);
   readonly cancelAsyncMessage = vi.fn(async (_uuid: string) => false);
+  finishBoot: () => void = () => {};
+  private readonly booted: Promise<void>;
   private canUseTool: CanUseTool | undefined;
   private launched = false;
   private readonly frames: unknown[] = [];
   private drainListeners: Array<() => void> = [];
   private wake: () => void = () => {};
   private ended = false;
+
+  constructor(options: { slowBoot?: boolean } = {}) {
+    this.booted = new Promise((resolve) => {
+      this.finishBoot = resolve;
+    });
+    if (!options.slowBoot) this.finishBoot();
+  }
 
   readonly queryFactory: ClaudeQueryFactory = ({ prompt, options }) => {
     if (typeof prompt === "string") throw new Error("Expected streaming input");
@@ -26,6 +35,17 @@ export class FakeClaude {
     void this.readPrompts(prompt);
     const controls = {
       interrupt: this.interrupt,
+      initializationResult: async () => {
+        await this.booted;
+        return {
+          commands: [],
+          agents: [],
+          output_style: "",
+          available_output_styles: [],
+          models: [],
+          account: {},
+        };
+      },
       close: () => this.end(),
       setPermissionMode: async () => undefined,
       setModel: async () => undefined,
@@ -35,6 +55,10 @@ export class FakeClaude {
     const { cancelAsyncMessage } = this;
     return Object.assign(this.stream(), controls, { cancelAsyncMessage }) as unknown as Query;
   };
+
+  get isLaunched(): boolean {
+    return this.launched;
+  }
 
   emit(...frames: unknown[]): void {
     this.frames.push(...frames);

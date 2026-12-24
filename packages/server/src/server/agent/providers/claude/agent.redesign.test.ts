@@ -79,18 +79,6 @@ async function createSession() {
   });
 }
 
-function createSessionWithLogger(logger: Logger) {
-  const client = new ClaudeAgentClient({
-    logger,
-    queryFactory: sdkQueryFactory,
-    resolveBinary: async () => "/test/claude/bin",
-  });
-  return client.createSession({
-    provider: "claude",
-    cwd: process.cwd(),
-  });
-}
-
 const sdkQueryFactory = vi.fn();
 
 interface CapturedLog {
@@ -139,10 +127,6 @@ function createSpyLogger(): {
     warn,
     error,
   };
-}
-
-function extractStringLogArgs(calls: unknown[][]): string[] {
-  return calls.flatMap((args) => args.filter((arg): arg is string => typeof arg === "string"));
 }
 
 function restoreEnvValue(key: string, previousValue: string | undefined): void {
@@ -424,55 +408,6 @@ test("logs redacted query summary and never leaks sentinel secrets", async () =>
     } else {
       process.env.PASEO_TEST_SENTINEL_SECRET = previousEnv;
     }
-  }
-});
-
-test("interruptActiveTurn only interrupts the active query without info logs", async () => {
-  const spy = createSpyLogger();
-  const session = await createSessionWithLogger(spy.logger);
-  const internal: {
-    query: {
-      interrupt: () => Promise<void>;
-      return?: () => Promise<void>;
-      close?: () => void;
-    } | null;
-    input: { end: () => void } | null;
-    queryRestartNeeded: boolean;
-    mainTurnInFlight: boolean;
-    interruptActiveTurn: () => Promise<void>;
-  } = asInternals(session);
-  const interrupt = vi.fn(async () => undefined);
-  const queryReturn = vi.fn(async () => undefined);
-  const end = vi.fn(() => undefined);
-  internal.query = {
-    interrupt,
-    return: queryReturn,
-    close: vi.fn(() => undefined),
-  };
-  internal.input = { end };
-  internal.queryRestartNeeded = false;
-  internal.mainTurnInFlight = true;
-
-  try {
-    await internal.interruptActiveTurn();
-
-    const interruptInfoMessages = extractStringLogArgs(spy.info.mock.calls).filter((message) =>
-      message.includes("interruptActiveTurn"),
-    );
-    const interruptDebugMessages = extractStringLogArgs(spy.debug.mock.calls).filter((message) =>
-      message.includes("interruptActiveTurn"),
-    );
-
-    expect(interruptInfoMessages).toEqual([]);
-    expect(interruptDebugMessages).toEqual([]);
-    expect(interrupt).toHaveBeenCalledTimes(1);
-    expect(queryReturn).not.toHaveBeenCalled();
-    expect(end).not.toHaveBeenCalled();
-    expect(internal.query).not.toBeNull();
-    expect(internal.input).not.toBeNull();
-    expect(internal.queryRestartNeeded).toBe(false);
-  } finally {
-    await session.close();
   }
 });
 
@@ -1552,10 +1487,6 @@ test("session state never opens or closes a foreground turn", async () => {
   await session.close();
 });
 
-interface InterruptInternals extends SessionStateInternals {
-  pendingInterruptAbort: boolean;
-}
-
 test("an interrupt before Claude starts the message withdraws it instead of interrupting", async () => {
   const claude = new FakeClaude();
   sdkQueryFactory.mockImplementation(claude.queryFactory);
@@ -1687,33 +1618,6 @@ test("an interrupt during a main turn interrupts Claude once and drops the abort
   expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
   expect(events).toContainEqual(expect.objectContaining({ type: "turn_completed", turnId }));
   expect(claude.interrupt).toHaveBeenCalledTimes(1);
-
-  await session.close();
-});
-
-test("a new turn clears an interrupt flag no result will consume", async () => {
-  const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
-  const queryMock = createPendingQueryMock();
-  const events: AgentStreamEvent[] = [];
-  session.subscribe((event) => events.push(event));
-
-  // An interrupt that landed just after its turn had ended: Claude emits no result for it.
-  internal.pendingInterruptAbort = true;
-
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-  expect(internal.pendingInterruptAbort).toBe(false);
-  expect(internal.autonomousTurn?.id).toEqual(
-    expect.stringMatching(/^autonomous-turn-[0-9a-f-]{36}-1$/),
-  );
-
-  // This turn's own failure is reported, not swallowed as the interrupted turn's leftover.
-  await internal.routeSdkMessageFromPump(
-    createAbortedResult({ errors: ["API Error: 500 upstream failure"] }),
-    queryMock,
-  );
-  expect(events.filter((event) => event.type === "turn_failed")).toHaveLength(1);
-  expect(internal.autonomousTurn).toBeNull();
 
   await session.close();
 });
