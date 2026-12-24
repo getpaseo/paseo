@@ -11470,6 +11470,66 @@ test("create_agent_request preserves an explicit first-agent title equal to the 
   await agentManager.flush();
   expect(errors).toEqual([]);
 });
+test("late auto-naming only propagates the generated title to the first agent", async () => {
+  vi.useFakeTimers();
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-late-auto-name-first-agent-"));
+  const errors: string[] = [];
+  const logger = pino({ level: "error" }, { write: (entry) => errors.push(entry) });
+  const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
+  let nextAgentId = 558;
+  const agentManager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: agentStorage,
+    logger: asSessionLogger(logger),
+    idFactory: () => `00000000-0000-4000-8000-000000000${nextAgentId++}`,
+  });
+  try {
+    const cwd = path.join(workdir, "repo");
+    mkdirSync(cwd, { recursive: true });
+    const settled = deferred<void>();
+    const { session } = createAutoNameSession({
+      workdir,
+      logger,
+      agentManager,
+      agentStorage,
+      generateWorkspaceName: async () => ({ title: "Generated login fix", branch: null }),
+      onAutoNameEmitted: () => settled.resolve(),
+    });
+
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-first-agent",
+      config: { provider: "codex", cwd },
+      initialPrompt: "Fix login bug",
+      attachments: [],
+    });
+    const [firstAgent] = agentManager.listAgents();
+    expect(firstAgent?.workspaceId).toBeTruthy();
+    await session.handleMessage({
+      type: "create_agent_request",
+      requestId: "req-second-agent",
+      workspaceId: firstAgent!.workspaceId!,
+      config: { provider: "codex", cwd },
+      initialPrompt: "Fix login bug",
+      attachments: [],
+    });
+    await vi.runAllTimersAsync();
+    await settled.promise;
+
+    const agents = agentManager.listAgents();
+    expect(agents).toHaveLength(2);
+    const secondAgent = agents.find((agent) => agent.id !== firstAgent!.id);
+    expect(secondAgent).toBeDefined();
+    expect((await agentStorage.get(firstAgent!.id))?.title).toBe("Generated login fix");
+    expect((await agentStorage.get(secondAgent!.id))?.title).toBe("Fix login bug");
+  } finally {
+    await agentManager.flush();
+    vi.useRealTimers();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+  await agentManager.flush();
+  expect(errors).toEqual([]);
+});
 
 test("workspace auto-name keeps a manual title written before the scheduled title lands", async () => {
   vi.useFakeTimers();

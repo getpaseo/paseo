@@ -6153,6 +6153,7 @@ export class Session {
               this.getAgentSelectionFromSnapshot(liveSnapshot.config, liveSnapshot.runtimeInfo),
             ),
             firstAgentTitleIsExplicit: explicitTitle !== null,
+            firstAgentId: snapshot.id,
           },
         );
       }
