@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/shallow";
 import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
 import { useFetchQueries } from "@/data/query";
 import { useDaemonConfigs } from "@/hooks/use-daemon-config";
@@ -6,12 +7,14 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginListQueryInput } from "@/plugins/plugin-list";
 import { pluginRegistry } from "@/plugins/registry";
+import { canManageDaemon } from "@/devices/can-manage-access";
 import { useHostFeatureAvailabilityMap, useHostFeatureMap } from "@/runtime/host-features";
 import {
   useHostRuntimeConnectionStatuses,
   useHosts,
   useHostsOnFirstConnection,
 } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { orderHostsLocalFirst } from "@/types/host-connection";
 import { pluginErrorText } from "./error-text";
 import type { PluginCopy, PluginHost, PluginHostState } from "./plugin-hosts";
@@ -75,6 +78,17 @@ function pluginCopy(
   };
 }
 
+/** Whether this account can change each host's plugins, in the order given. */
+function useCanManageHosts(serverIds: readonly string[]): boolean[] {
+  return useSessionStore(
+    useShallow((state) =>
+      serverIds.map((serverId) =>
+        canManageDaemon(state.sessions[serverId]?.serverInfo?.permissions),
+      ),
+    ),
+  );
+}
+
 /** Every configured host and the plugins on it, this device's host first. */
 export function usePluginHosts(): PluginHost[] {
   const configured = useHosts();
@@ -94,14 +108,18 @@ export function usePluginHosts(): PluginHost[] {
   // COMPAT(pluginSourceInstallation): added in v0.8.0; remove gate after 2027-03-16.
   const installsSources = useHostFeatureMap(serverIds, "pluginSourceInstallation");
   const configs = useDaemonConfigs(serverIds);
+  const canManage = useCanManageHosts(serverIds);
   const online = (serverId: string) =>
     statuses.get(serverId) === "online" && manages.get(serverId) === true;
   const lists = useFetchQueries(
     serverIds.map((serverId) => pluginListQueryInput(serverId, online(serverId))),
   );
   const updates = useFetchQueries(
-    serverIds.map((serverId) =>
-      pluginUpdatesQueryInput(serverId, online(serverId) && checksUpdates.get(serverId) === true),
+    serverIds.map((serverId, index) =>
+      pluginUpdatesQueryInput(
+        serverId,
+        online(serverId) && canManage[index]! && checksUpdates.get(serverId) === true,
+      ),
     ),
   );
   const clientStates = useClientStates(
@@ -126,6 +144,7 @@ export function usePluginHosts(): PluginHost[] {
       state,
       error: state === "failed" ? pluginErrorText(list.error) : undefined,
       pluginsEnabled: configs[index] ? configs[index].pluginsEnabled === true : undefined,
+      canManage: canManage[index]!,
       installs: {
         listings: installsListings.get(serverId) === true,
         sources: installsSources.get(serverId) === true,

@@ -13,7 +13,16 @@ import {
   type DaemonSessionSummary,
   type ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildDeviceAuthTranscript } from "./access/index.js";
+import { resolveDaemonVersion } from "./daemon-version.js";
+import {
+  makeOwnerIpcClient,
+  makeTestDaemonClient,
+  writeTestPlugin,
+} from "./plugins/test-fixtures/access-e2e-harness.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { hashDaemonPassword } from "./auth.js";
@@ -1047,6 +1056,81 @@ describe("daemon accounts & admission integration", () => {
     expect((await closedB).code).toBe(4401);
 
     ownerIpc.ws.close();
+  });
+
+  test("a collaborator lists a host's plugins and is refused every change to them", async () => {
+    const version = resolveDaemonVersion(import.meta.url);
+    const pluginDir = await writeTestPlugin(
+      "shared",
+      version,
+      "export default function contribute() {\n  return () => {};\n}\n",
+    );
+    const daemon = await bootDaemon({ daemonVersion: version, pluginsEnabled: true });
+    const clients: DaemonClient[] = [];
+    const connected = async (client: DaemonClient) => {
+      clients.push(client);
+      await client.connect();
+      return client;
+    };
+    try {
+      const owner = await connected(makeOwnerIpcClient(daemon.ownerEndpoint!, version, "owner"));
+      await owner.installDirectoryPlugin(pluginDir);
+      const signIn = async (label: string, permissions: readonly DaemonPermission[]) => {
+        const { token } = await owner.createAccessInvitation({
+          targetKind: "new_account",
+          targetLabel: label,
+          targetPermissions: [...permissions],
+        });
+        return connected(
+          makeTestDaemonClient(`ws://127.0.0.1:${daemon.port}/ws`, version, label, {
+            deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+            invite: token,
+          }),
+        );
+      };
+
+      const collaborator = await signIn("Collaborator", ACCESS_PERMISSION_PRESETS.collaborator);
+      expect(await collaborator.listPlugins()).toEqual(await owner.listPlugins());
+
+      const changes: Record<string, () => Promise<unknown>> = {
+        installDirectory: () => collaborator.installDirectoryPlugin(pluginDir),
+        inspectDirectory: () => collaborator.inspectDirectoryPlugin(pluginDir),
+        installSource: () => collaborator.installPluginSource({ source: pluginDir }),
+        sourceStatus: () => collaborator.getPluginSourceStatus(),
+        registryList: () => collaborator.listPluginRegistry(),
+        registryGet: () => collaborator.getRegistryPlugin("acme/notes"),
+        updatePreview: () => collaborator.previewPluginUpdates(),
+        updateApply: () =>
+          collaborator.applyPluginUpdates([
+            {
+              id: "shared",
+              expected: {
+                identity: { kind: "directory", path: pluginDir },
+                installationRoot: pluginDir,
+                revision: "0",
+              },
+              target: { kind: "git", commit: "0".repeat(40) },
+            },
+          ]),
+        updateSources: () => collaborator.updatePluginSources(),
+        logs: () => collaborator.getPluginLogs("shared"),
+        reload: () => collaborator.reloadPlugin("shared"),
+        disable: () => collaborator.disablePlugin("shared"),
+        enable: () => collaborator.enablePlugin("shared"),
+        setRequired: () => collaborator.setPluginRequired("shared", true),
+        remove: () => collaborator.removePlugin("shared"),
+      };
+      for (const [name, change] of Object.entries(changes)) {
+        await expect(change(), name).rejects.toMatchObject({ code: "access_denied" });
+      }
+      expect(await owner.listPlugins()).toMatchObject([{ id: "shared", enabled: true }]);
+
+      const outsider = await signIn("Outsider", ["workspace.read"]);
+      await expect(outsider.getPluginCatalog()).rejects.toMatchObject({ code: "access_denied" });
+      await expect(outsider.listPlugins()).rejects.toMatchObject({ code: "access_denied" });
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+    }
   });
 
   test("a collaborator revokes its own device, and nobody else's, over the wire", async () => {

@@ -44,8 +44,8 @@ Given a `paseoHome`, the Node file store keeps one key per daemon under `client-
 
 | Permission          | Authority                                                                  |
 | ------------------- | -------------------------------------------------------------------------- |
-| `daemon.read`       | Daemon status, diagnostics, configuration, and provider information        |
-| `daemon.manage`     | Restart, update, configuration changes, providers, skills, and plugins     |
+| `daemon.read`       | Daemon status, diagnostics, configuration, provider and plugin information |
+| `daemon.manage`     | Restart, update, configuration changes, providers, skills, plugin changes  |
 | `tunnel.manage`     | Relay, Hub, service tunnel, and public endpoint relationships              |
 | `access.manage`     | Pairing invitations, principals, credentials, grants, and revocation       |
 | `workspace.read`    | Projects, workspaces, agents, timelines, files, diffs, and terminal output |

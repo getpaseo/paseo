@@ -93,8 +93,8 @@ daemon 使用显式的语义化权限（而不是协议名称）为每个账号�
 
 | 权限                | 授权范围                                             |
 | ------------------- | ---------------------------------------------------- |
-| `daemon.read`       | daemon 状态、诊断信息、配置读取和 Provider 元数据    |
-| `daemon.manage`     | 重启、更新、配置修改、Provider、技能和插件           |
+| `daemon.read`       | daemon 状态、诊断信息、配置读取、Provider 和插件信息 |
+| `daemon.manage`     | 重启、更新、配置修改、Provider、技能和插件变更       |
 | `tunnel.manage`     | 中继、Hub、互联主机、服务隧道和公开端点              |
 | `access.manage`     | 配对邀请、账号、设备凭据、权限授予和撤销             |
 | `workspace.read`    | 项目、工作区、Agent、时间线、文件、diff 和终端输出   |

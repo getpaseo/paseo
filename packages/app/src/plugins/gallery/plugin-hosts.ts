@@ -33,6 +33,8 @@ export interface PluginHost {
   error?: string;
   /** The host's switch for all its plugins. Unknown until its settings are read. */
   pluginsEnabled?: boolean;
+  /** Installing, switching, updating and removing its plugins. Without it they can only be read. */
+  canManage: boolean;
   /** What the host can install: directory listings, and sources such as a Git URL. */
   installs: { listings: boolean; sources: boolean };
   /** The host's last answer, kept while it reconnects. Only a ready host's is current. */
@@ -52,7 +54,10 @@ export interface PluginAcrossHosts {
   /** What to install to get it on another host. Absent for a local folder. */
   source?: string;
   copies: readonly HostCopy[];
-  /** The copies with a newer reviewed version. Everything that counts or applies updates reads this. */
+  /**
+   * The copies with a newer reviewed version that this account can apply. Everything that counts or
+   * applies updates reads this.
+   */
   outdated: readonly HostCopy[];
 }
 
@@ -81,6 +86,10 @@ export function readyHosts(hosts: readonly PluginHost[]): PluginHost[] {
   return hosts.filter((host) => host.state === "ready");
 }
 
+export function manageableHosts(hosts: readonly PluginHost[]): PluginHost[] {
+  return hosts.filter((host) => host.canManage);
+}
+
 /** Its plugins are still on their way. */
 export function hostIsLoading(host: PluginHost): boolean {
   return host.state === "connecting" || host.state === "loading";
@@ -97,13 +106,13 @@ export function hostsHaveSettled(hosts: readonly PluginHost[]): boolean {
 
 /**
  * The host to read the directory through. A host can point at its own registry, so the shown host
- * answers for itself; otherwise the first one that can.
+ * answers for itself; otherwise the first one that can. Reading it takes the right to manage.
  */
 export function directoryHost(
   hosts: readonly PluginHost[],
   scope: PluginScope,
 ): PluginHost | undefined {
-  const ready = readyHosts(scope.kind === "host" ? [scope.host, ...hosts] : hosts);
+  const ready = manageableHosts(readyHosts(scope.kind === "host" ? [scope.host, ...hosts] : hosts));
   return ready.find((host) => host.installs.listings) ?? ready[0];
 }
 
@@ -146,7 +155,7 @@ export function pluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHo
         listingId: listed && installedListingId(listed.plugin),
         source: installable && pluginSource(installable.plugin),
         copies,
-        outdated: copies.filter((copy) => copy.update),
+        outdated: copies.filter((copy) => copy.update && copy.host.canManage),
       };
     })
     .sort((left, right) => sortName(left).localeCompare(sortName(right)));
@@ -167,7 +176,7 @@ export interface InstallablePlugin {
 }
 
 export function canInstallPlugin(host: PluginHost, { listingId, source }: InstallablePlugin) {
-  if (host.state !== "ready" || !source) return false;
+  if (host.state !== "ready" || !host.canManage || !source) return false;
   return listingId ? host.installs.listings : host.installs.sources;
 }
 
@@ -232,12 +241,13 @@ export function pluginExceptions(entry: PluginAcrossHosts) {
 
 /** The hosts each change to a plugin would reach. */
 export function pluginHostActions(entry: PluginAcrossHosts, hosts: readonly PluginHost[]) {
+  const copies = entry.copies.filter((copy) => copy.host.canManage);
   return {
     install: hosts.filter((host) => installHostState(host, entry, entry) === "available"),
     update: entry.outdated,
-    turnOn: entry.copies.filter((copy) => !copy.plugin.enabled),
-    turnOff: entry.copies.filter((copy) => copy.plugin.enabled),
-    remove: entry.copies,
+    turnOn: copies.filter((copy) => !copy.plugin.enabled),
+    turnOff: copies.filter((copy) => copy.plugin.enabled),
+    remove: copies,
   };
 }
 

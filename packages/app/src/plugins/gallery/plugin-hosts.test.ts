@@ -240,3 +240,34 @@ describe("describeHostFailures", () => {
     expect(describeHostFailures(failures.slice(0, 1), [laptop])).toBe("Out of disk space");
   });
 });
+
+describe("a host whose plugins this account cannot change", () => {
+  const theirs = pluginHost(
+    "theirs",
+    [copyOf(listedPlugin("acme/notes"), { update: updateFor("acme/notes") })],
+    { canManage: false },
+  );
+  const mine = pluginHost("mine", [copyOf(listedPlugin("acme/timer"))]);
+
+  it("still lists its plugins, with no update to apply", () => {
+    const [notes] = pluginsAcrossHosts([theirs]);
+    expect(notes).toMatchObject({ id: "acme/notes", outdated: [] });
+  });
+
+  it("offers no change there", () => {
+    expect(pluginHostActions(plugin("acme/notes", [theirs, mine]), [theirs, mine])).toEqual({
+      install: [mine],
+      update: [],
+      turnOn: [],
+      turnOff: [],
+      remove: [],
+    });
+    expect(pluginsOnOtherHosts(pluginsAcrossHosts([theirs, mine]), theirs)).toEqual([]);
+  });
+
+  it("reads the directory through a host this account can manage, or through none", () => {
+    expect(directoryHost([theirs, mine], { kind: "all" })).toBe(mine);
+    expect(directoryHost([theirs, mine], { kind: "host", host: theirs })).toBe(mine);
+    expect(directoryHost([theirs], { kind: "host", host: theirs })).toBeUndefined();
+  });
+});
