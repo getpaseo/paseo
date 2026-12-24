@@ -24,6 +24,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { access } from "node:fs/promises";
@@ -3602,6 +3603,8 @@ it("keeps waiting on a drained worker record it cannot access, then prunes once 
         ...sources,
       });
       unusedCopy = join(terminalWorkerDirectory(paseoHome), runtime!);
+      const pastGrace = new Date(Date.now() - 15 * 60 * 1000);
+      utimesSync(unusedCopy, pastGrace, pastGrace);
     }
     lockedProbes += 1;
     throw recordAccessError("EPERM");

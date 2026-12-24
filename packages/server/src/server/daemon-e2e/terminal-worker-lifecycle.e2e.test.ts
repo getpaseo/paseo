@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
@@ -747,6 +747,8 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
       entry,
     });
     expect(launched.record.runtime).toBe(entry.runtime);
+    const pastGrace = new Date(Date.now() - 15 * 60 * 1000);
+    utimesSync(path.dirname(entry.scriptPath), pastGrace, pastGrace);
     const manager = createWorkerTerminalManager({
       worker: await connectTerminalWorker({
         socketPath: launched.record.socketPath,
