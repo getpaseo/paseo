@@ -28,6 +28,7 @@ interface ComposerKeyboardScopeValue {
 }
 
 interface ComposerKeyboardScopeContextValue extends ComposerKeyboardScopeValue {
+  isInputFocused: boolean;
   /** The composer's message input gained or lost keyboard focus. */
   reportInputFocus: (focused: boolean) => void;
   /** Read on each dispatch: this composer runs the composer keys now. */
@@ -38,6 +39,7 @@ const ComposerKeyboardScopeContext = createContext<ComposerKeyboardScopeContextV
   isPaneFocused: false,
   isActiveComposer: false,
   isCommandCenterTarget: false,
+  isInputFocused: false,
   reportInputFocus: () => {},
   takesKeys: () => false,
 });
@@ -85,10 +87,11 @@ export function ComposerKeyboardScopeProvider({
       isPaneFocused,
       isActiveComposer,
       isCommandCenterTarget,
+      isInputFocused,
       reportInputFocus: setInputFocused,
       takesKeys,
     }),
-    [isPaneFocused, isActiveComposer, isCommandCenterTarget, takesKeys],
+    [isPaneFocused, isActiveComposer, isCommandCenterTarget, isInputFocused, takesKeys],
   );
   const actionScope = useActionScope("paseo/composer", { active: isActiveComposer });
   return (

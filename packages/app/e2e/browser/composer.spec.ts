@@ -4,6 +4,7 @@ import { expect, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
   expectAgentIdle,
+  expectAgentReadyToInterrupt,
   expectVisibleAgentSurfacesIdle,
 } from "../support/helpers/agent-stream";
 import {
@@ -1852,6 +1853,59 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
         expect(composerBefore).not.toBeNull();
         await ensureWorkspaceAgentPaneVisible(page);
         await expectMenuFollowsComposerMove(page, composerBefore!.x);
+      });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("Escape dismisses suggestions and keeps the draft before it interrupts a running turn", async ({
+    page,
+  }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    installCommandsTransformer(gate);
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "autocomplete-escape-",
+      title: "Autocomplete Escape",
+      repo: { files: [{ path: "escape-fixture.txt", content: "A file to mention.\n" }] },
+    });
+    const cancels = () => gate.getClientRequests("cancel_agent_request");
+    const popover = autocompletePopover(page);
+    try {
+      await openAgentRoute(page, session);
+      await expectComposerEditable(page);
+      await submitMessage(page, "Please hold a running shell tool call for 120000ms.");
+      await expectAgentReadyToInterrupt(page);
+
+      await test.step("the command menu closes and leaves the slash in the draft", async () => {
+        await fillComposerDraft(page, "/");
+        await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(popover).toHaveCount(0);
+        await expectComposerText(page, "/");
+      });
+
+      await test.step("the next edit offers commands again", async () => {
+        await page.keyboard.type("he", { delay: 40 });
+        await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible();
+      });
+
+      await test.step("the file menu closes and leaves the mention and the pill before it", async () => {
+        await fillComposerDraft(page, "/review see @escape-fix");
+        await expect(popover.getByText("escape-fixture.txt", { exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(popover).toHaveCount(0);
+        await expectComposerText(page, "/review see @escape-fix");
+        await expect(composerPill(page, "/review")).toBeVisible();
+        const snapshot = await session.client.fetchAgent({ agentId: session.agentId });
+        expect(snapshot?.agent.status).toBe("running");
+        expect(cancels()).toHaveLength(0);
+      });
+
+      await test.step("with no menu open, Escape interrupts the turn and keeps the draft", async () => {
+        await page.keyboard.press("Escape");
+        await expect.poll(cancels).toEqual([expect.objectContaining({ agentId: session.agentId })]);
+        await expectComposerText(page, "/review see @escape-fix");
       });
     } finally {
       await session.cleanup();
