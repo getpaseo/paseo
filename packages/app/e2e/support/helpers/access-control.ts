@@ -52,8 +52,12 @@ export async function removeHostPassword(page: Page, currentPassword: string): P
 }
 
 export async function disableAccessControl(page: Page): Promise<void> {
-  page.once("dialog", (dialog) => dialog.accept());
-  await accessControlSwitch(page).click();
+  const confirmation = page.waitForEvent("dialog");
+  const click = accessControlSwitch(page).click();
+  const dialog = await confirmation;
+  expect(dialog.message()).toContain("Disable access control?");
+  await dialog.accept();
+  await click;
   await expectAccessControl(page, "off");
 }
 
