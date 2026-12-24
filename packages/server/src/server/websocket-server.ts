@@ -3973,8 +3973,14 @@ export class VoiceAssistantWebSocketServer {
         const removal = this.accessService?.prepareForPasswordRemoval(
           this.accessCallerOf(connection),
         );
-        if (removal?.kind !== "keeps_access") return false;
-        enrolledCredential = removal.enrolledCredential;
+        if (!removal || removal.kind === "locked_out") return false;
+        if (removal.kind === "signed_in") {
+          // Bound before the write is awaited, so removing the sign-in meanwhile, or after a
+          // failed write, still ends this session.
+          const credential = { id: removal.credentialId };
+          this.adoptEnrolledCredential(connection, credential);
+          if (removal.stored) enrolledCredential = credential;
+        }
         return true;
       },
     });
@@ -3992,8 +3998,8 @@ export class VoiceAssistantWebSocketServer {
     if (result.passwordConfigured) {
       const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
       enrolledCredential = change?.enrolledCredential ?? null;
+      this.adoptEnrolledCredential(connection, enrolledCredential);
     }
-    this.adoptEnrolledCredential(connection, enrolledCredential);
     return {
       passwordConfigured: result.passwordConfigured,
       disconnectedSessionCount: await eviction,

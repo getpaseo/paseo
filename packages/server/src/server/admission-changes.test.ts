@@ -8,6 +8,7 @@ import {
 } from "./test-utils/admission-client.js";
 import {
   createAdmissionHosts,
+  createCountingPassword,
   describePolicy,
   hashPassword,
   PASSWORD,
@@ -223,6 +224,12 @@ describe("removing the password", () => {
   const remove = (caller: Connection) =>
     setPassword(caller, { password: null, currentPassword: PASSWORD });
 
+  // Only a client that sends the password as the socket opens, and nowhere else, gets in with the
+  // password alone while holding a device key. No saved sign-in comes from that, and the relay
+  // carries no password on open.
+  const passwordAlone = (key: DeviceKey): Credentials => ({ upgradePassword: PASSWORD, key });
+  const NOTHING_NEW = { enrolledCredentialId: null };
+
   test("ends every other session that the password alone admitted", async () => {
     const host = await hosts.start("off", "config.json");
     const sessions = await connectAll(host, {
@@ -281,27 +288,29 @@ describe("removing the password", () => {
     const host = await hosts.start("off", "none");
     const key = createDeviceKey();
     const setter = await host.connect("relay", { key });
-    expect(await add(setter)).toMatchObject(ADDED);
+    const added = await add(setter);
+    expect(added).toMatchObject(ADDED);
 
     expect(await remove(setter)).toMatchObject(REMOVED);
-    expect(await host.admissionOutcome("relay", { key })).toBe("owner + device credential");
+
+    const returned = await host.connect("relay", { key });
+    expect(returned.outcome).toBe("owner + device credential");
+    expect(added).toMatchObject({ enrolledCredentialId: signedIn(returned).credentialId });
   });
 
-  test("is allowed from a password sign-in that enrolled a device key", async () => {
-    const host = await hosts.start("off", "config.json");
-    const key = createDeviceKey();
-    const nightly = await host.connect("direct", { password: PASSWORD, key });
+  test.each(["direct", "relay"] as const)(
+    "is allowed from a password sign-in that enrolled a device key, which gets nothing new, %s",
+    async (route) => {
+      const host = await hosts.start("off", "config.json");
+      const key = createDeviceKey();
+      const nightly = await host.connect(route, { password: PASSWORD, key });
 
-    expect(await remove(nightly)).toMatchObject(REMOVED);
-    expect(await host.admissionOutcome("direct", { key })).toBe("owner + device credential");
-  });
+      expect(await remove(nightly)).toMatchObject({ ...REMOVED, ...NOTHING_NEW });
 
-  // Only a client that sends the password as the socket opens, and nowhere else, gets in with the
-  // password alone while holding a device key. No saved sign-in comes from that, and the relay
-  // carries no password on open.
-  const passwordAlone = (key: DeviceKey): Credentials => ({ upgradePassword: PASSWORD, key });
-  const SIGNED_IN = { enrolledCredentialId: expect.stringMatching(/^cred_/) };
-  const NOTHING_NEW = { enrolledCredentialId: null };
+      expect(await nightly.status()).toBe(OPEN);
+      expect(await host.admissionOutcome(route, { key })).toBe("owner + device credential");
+    },
+  );
 
   test("signs in the device that removes it, when it got in with the password alone", async () => {
     const host = await hosts.start("off", "config.json");
@@ -312,15 +321,14 @@ describe("removing the password", () => {
       other: ["direct", passwordAlone(otherKey)],
     });
 
-    expect(await remove(sessions.caller)).toMatchObject({
-      ...REMOVED,
-      ...SIGNED_IN,
-      disconnectedSessionCount: 1,
-    });
+    const removal = await remove(sessions.caller);
+    expect(removal).toMatchObject({ ...REMOVED, disconnectedSessionCount: 1 });
+    const returned = await host.connect("direct", { key });
+    expect(removal).toMatchObject({ enrolledCredentialId: signedIn(returned).credentialId });
 
     expect({
       ...(await statuses(sessions)),
-      "caller, direct": await host.admissionOutcome("direct", { key }),
+      "caller, direct": returned.outcome,
       "caller, relay": await host.admissionOutcome("relay", { key }),
       "other, direct": await host.admissionOutcome("direct", { key: otherKey }),
     }).toEqual({
@@ -331,20 +339,6 @@ describe("removing the password", () => {
       "other, direct": AUTH_REQUIRED,
     });
   });
-
-  test.each(["direct", "relay"] as const)(
-    "gives a device that already has a saved sign-in nothing new, %s",
-    async (route) => {
-      const host = await hosts.start("off", "config.json");
-      const key = createDeviceKey();
-      const caller = await host.connect(route, { password: PASSWORD, key });
-
-      expect(await remove(caller)).toMatchObject({ ...REMOVED, ...NOTHING_NEW });
-
-      expect(await caller.status()).toBe(OPEN);
-      expect(await host.admissionOutcome(route, { key })).toBe("owner + device credential");
-    },
-  );
 
   test("never signs in the local route", async () => {
     const host = await hosts.start("off", "config.json");
@@ -374,12 +368,46 @@ describe("removing the password", () => {
     expect(await host.admissionOutcome("direct", { key })).toBe(PASSWORD_REFUSED);
   });
 
-  test("names the saved sign-in stored for the device that sets one", async () => {
-    const host = await hosts.start("off", "none");
+  /** A password host, and a device on it that got in with the password alone. */
+  async function hostSavingPasswordWith(save: () => Promise<void>) {
+    const { auth } = createCountingPassword(PASSWORD, { persistHash: save });
+    const host = await hosts.startEmpty({ auth });
+    const operator = await host.operator();
     const key = createDeviceKey();
-    const setter = await host.connect("relay", { key });
+    const caller = await host.connect("direct", passwordAlone(key));
 
-    expect(await add(setter)).toMatchObject({ ...ADDED, ...SIGNED_IN });
+    async function removeSavedSignIn(): Promise<void> {
+      const { accounts } = await operator.listAccessAccounts();
+      const saved = accounts
+        .flatMap((account) => account.credentials ?? [])
+        .filter((credential) => credential.publicKeyB64 === key.publicKeyB64);
+      for (const credential of saved) await operator.revokeAccessCredential(credential.id);
+    }
+
+    return { caller, removeSavedSignIn };
+  }
+
+  test("disconnects the device whose new sign-in is removed while the removal is being saved", async () => {
+    let whileSaving = async () => {};
+    const { caller, removeSavedSignIn } = await hostSavingPasswordWith(() => whileSaving());
+    whileSaving = removeSavedSignIn;
+
+    await Promise.allSettled([remove(caller)]);
+
+    expect(await caller.status()).toBe("closed 4401 Credential revoked");
+  });
+
+  test("disconnects the device whose sign-in is removed after a removal that failed to save", async () => {
+    let failures = 1;
+    const { caller, removeSavedSignIn } = await hostSavingPasswordWith(async () => {
+      if (failures-- > 0) throw new Error("disk full");
+    });
+
+    expect(await remove(caller)).toHaveProperty("refused");
+    expect(await remove(caller)).toMatchObject({ ...REMOVED, ...NOTHING_NEW });
+    await removeSavedSignIn();
+
+    expect(await caller.status()).toBe("closed 4401 Credential revoked");
   });
 
   test("by config reload ends the same sessions", async () => {

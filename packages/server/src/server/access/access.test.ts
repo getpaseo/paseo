@@ -1292,7 +1292,7 @@ describe("AccessService", () => {
         ...(hasKey ? { provenDevice } : {}),
       });
 
-      expect(removal).toEqual({ kind: "keeps_access", enrolledCredential: null });
+      expect(removal).toEqual({ kind: "no_sign_in_needed" });
     },
   );
 

@@ -213,12 +213,11 @@ export interface AccessPolicyChange {
   enrolledCredential: AccessCredentialSummary | null;
 }
 
-/**
- * Whether a caller the host password alone let in can still get in once that password is gone.
- * `enrolledCredential` is the saved sign-in stored to make that so, if one was needed.
- */
+/** How a caller the host password alone let in gets in once that password is gone. */
 export type AccessPasswordRemoval =
-  | { kind: "keeps_access"; enrolledCredential: AccessCredentialSummary | null }
+  | { kind: "no_sign_in_needed" }
+  /** `stored` is true when this call made the saved sign-in. */
+  | { kind: "signed_in"; credentialId: string; stored: boolean }
   | { kind: "locked_out" };
 
 export type AccessChangeEvent =
@@ -945,16 +944,17 @@ export class AccessService {
   prepareForPasswordRemoval(caller: AccessCallerIdentity): AccessPasswordRemoval {
     // The stored policy. `getPolicy` also counts the password that is going away.
     if (this.policy.mode !== "protected" && !this.policy.relayRequiresAuth) {
-      return { kind: "keeps_access", enrolledCredential: null };
+      return { kind: "no_sign_in_needed" };
     }
     const { provenDevice } = caller;
     if (!provenDevice) {
       return { kind: "locked_out" };
     }
-    if (this.findSignIn(provenDevice)?.kind === "admitted") {
-      return { kind: "keeps_access", enrolledCredential: null };
+    const signIn = this.findSignIn(provenDevice);
+    if (signIn?.kind === "admitted" && signIn.admission.credentialId) {
+      return { kind: "signed_in", credentialId: signIn.admission.credentialId, stored: false };
     }
-    return { kind: "keeps_access", enrolledCredential: this.saveOwnerSignIn(provenDevice) };
+    return { kind: "signed_in", credentialId: this.saveOwnerSignIn(provenDevice).id, stored: true };
   }
 
   private applyPolicy(
