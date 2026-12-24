@@ -871,37 +871,39 @@ test("speech config reads remain compatible with clients before features and fut
   ).toEqual({ provider: "future", region: "eu" });
 });
 
+const baseAgentSnapshot = {
+  id: "agent-1",
+  provider: "codex",
+  cwd: "/tmp/project",
+  model: null,
+  thinkingOptionId: null,
+  effectiveThinkingOptionId: null,
+  createdAt: "2026-11-22T00:00:00.000Z",
+  updatedAt: "2026-11-22T00:00:00.000Z",
+  lastUserMessageAt: null,
+  status: "idle" as const,
+  capabilities: {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: true,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+  },
+  currentModeId: null,
+  availableModes: [],
+  pendingPermissions: [],
+  persistence: null,
+  title: null,
+  labels: {},
+};
+
 describe("provider metrics", () => {
   const metrics = [
     { label: "Model", value: "gpt-5.5" },
     { label: "Cache", value: "82%", tone: "ok" },
   ];
-  const snapshot = {
-    id: "agent-1",
-    provider: "codex",
-    cwd: "/tmp/project",
-    model: null,
-    thinkingOptionId: null,
-    effectiveThinkingOptionId: null,
-    createdAt: "2026-11-22T00:00:00.000Z",
-    updatedAt: "2026-11-22T00:00:00.000Z",
-    lastUserMessageAt: null,
-    status: "idle",
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    title: null,
-    labels: {},
-  };
+  const snapshot = baseAgentSnapshot;
   const turnCompleted = { type: "turn_completed", provider: "codex", turnId: "turn-1" };
   const entry = {
     provider: "codex",
@@ -958,7 +960,7 @@ describe("provider metrics", () => {
     ).toBe(false);
   });
 
-  test("send_agent_message_response accepts messageId while older apps ignore it", () => {
+  test("send_agent_message_response accepts messageId and disposition while older apps ignore them", () => {
     const withMessageId = {
       type: "send_agent_message_response",
       payload: {
@@ -972,6 +974,22 @@ describe("provider metrics", () => {
     };
     expect(SessionOutboundMessageSchema.parse(withMessageId)).toEqual(withMessageId);
 
+    const dispatched = {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-2",
+        agentId: "agent-1",
+        accepted: true,
+        disposition: "steered" as const,
+        messageId: "msg-2",
+        activeTurnBehavior: "steer" as const,
+        guidance:
+          "Steered the running turn. The agent reads your message at its next step and keeps working.",
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(dispatched)).toEqual(dispatched);
+
     const legacyPayload = z.object({
       requestId: z.string(),
       agentId: z.string(),
@@ -980,6 +998,7 @@ describe("provider metrics", () => {
       error: z.string().nullable(),
     });
     expect(legacyPayload.parse(withMessageId.payload)).not.toHaveProperty("messageId");
+    expect(legacyPayload.parse(dispatched.payload)).not.toHaveProperty("disposition");
   });
 });
 
@@ -1119,5 +1138,30 @@ describe("provider snapshot extends wire compatibility", () => {
       source: "custom",
       label: "Claude (Work)",
     });
+  });
+});
+
+describe("agent snapshot lastSettledTurnId compatibility", () => {
+  test("accepts lastSettledTurnId as a string, null, or omitted", () => {
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: "turn-42",
+      }).lastSettledTurnId,
+    ).toBe("turn-42");
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...baseAgentSnapshot,
+        lastSettledTurnId: null,
+      }).lastSettledTurnId,
+    ).toBeNull();
+    expect(AgentSnapshotPayloadSchema.parse(baseAgentSnapshot).lastSettledTurnId).toBeUndefined();
+  });
+
+  test("older clients without lastSettledTurnId ignore it on incoming snapshots", () => {
+    const legacySnapshot = AgentSnapshotPayloadSchema.omit({ lastSettledTurnId: true });
+    expect(
+      legacySnapshot.parse({ ...baseAgentSnapshot, lastSettledTurnId: "turn-42" }),
+    ).not.toHaveProperty("lastSettledTurnId");
   });
 });

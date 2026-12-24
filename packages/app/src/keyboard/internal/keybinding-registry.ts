@@ -5,6 +5,7 @@ import {
   isModifierKeyCode,
   isPrintableKeyCombo,
   type KeyCombo,
+  resolveModifiers,
 } from "../shortcut-string";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
@@ -339,13 +340,11 @@ function usesCodeFallback(combo: KeyCombo): boolean {
 }
 
 function modifiersMatchOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
-  const leftMeta = Boolean(left.meta || (mac && left.mod));
-  const rightMeta = Boolean(right.meta || (mac && right.mod));
-  const leftCtrl = Boolean(left.ctrl || (!mac && left.mod));
-  const rightCtrl = Boolean(right.ctrl || (!mac && right.mod));
+  const leftModifiers = resolveModifiers(left, mac);
+  const rightModifiers = resolveModifiers(right, mac);
   return (
-    leftMeta === rightMeta &&
-    leftCtrl === rightCtrl &&
+    leftModifiers.meta === rightModifiers.meta &&
+    leftModifiers.ctrl === rightModifiers.ctrl &&
     Boolean(left.alt) === Boolean(right.alt) &&
     Boolean(left.shift) === Boolean(right.shift)
   );

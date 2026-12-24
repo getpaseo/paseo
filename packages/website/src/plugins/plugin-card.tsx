@@ -37,7 +37,7 @@ function PluginShot({ plugin }: { plugin: Plugin }) {
           className="h-full w-full object-cover object-left-top"
         />
       ) : (
-        <div className="flex h-full w-full items-center justify-center bg-[radial-gradient(circle_at_30%_20%,rgba(35,153,86,0.12),transparent_60%)]">
+        <div className="flex h-full w-full items-center justify-center bg-[radial-gradient(circle_at_30%_20%,var(--color-surface-active),transparent_60%)]">
           <PluginTile plugin={plugin} size="lg" />
         </div>
       )}

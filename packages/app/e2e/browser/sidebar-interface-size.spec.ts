@@ -1,0 +1,271 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { Locator, Page } from "@playwright/test";
+import { expect, test } from "../support/fixtures";
+import { createMockIdleAgent } from "../support/helpers/archive-tab";
+import { gotoAppShell } from "../support/helpers/app";
+import { resizeSidebarTo } from "../support/helpers/usage-sidebar-item";
+import { getServerId } from "../support/helpers/server-id";
+import { addHeartbeat } from "../support/helpers/heartbeats";
+import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { seedWorkspace } from "../support/helpers/seed-client";
+import { seedRepo } from "../support/helpers/sidebar-archived";
+import {
+  closeSidebarDisplayPreferences,
+  openSidebarDisplayPage,
+  selectSidebarGrouping,
+  workspaceRowTestId,
+} from "../support/helpers/sidebar";
+
+async function expectCentred(title: Locator, other: Locator) {
+  await expect(async () => {
+    const titleBox = await title.boundingBox();
+    const otherBox = await other.boundingBox();
+    expect(titleBox).not.toBeNull();
+    expect(otherBox).not.toBeNull();
+    expect(
+      Math.abs(titleBox!.y + titleBox!.height / 2 - otherBox!.y - otherBox!.height / 2),
+    ).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 15_000 });
+}
+
+function workspaceRow(page: Page, workspaceId: string) {
+  const key = `${getServerId()}:${workspaceId}`;
+  const row = page.getByTestId(workspaceRowTestId(workspaceId));
+  const title = row.getByTestId(`sidebar-workspace-title-${key}`);
+  return { key, row, title };
+}
+
+function mergeSettings(values: Record<string, unknown>) {
+  const key = "@paseo:app-settings";
+  const current = JSON.parse(localStorage.getItem(key) ?? "{}");
+  localStorage.setItem(key, JSON.stringify({ ...current, ...values }));
+}
+
+async function setInterfaceSize(page: Page, size: number) {
+  await page.evaluate(mergeSettings, { uiBaseFontSize: size });
+  await page.reload();
+}
+
+test("keeps workspace titles unclipped as interface size grows", async ({ page }) => {
+  test.setTimeout(180_000);
+  const repo = await seedRepo("Workspace title");
+  try {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    await selectSidebarGrouping(page, "project");
+    const { row, title } = workspaceRow(page, repo.workspaceId);
+    for (const size of [14, 17, 21]) {
+      await setInterfaceSize(page, size);
+      await expect(row).toBeVisible({ timeout: 30_000 });
+      await expect(title).toBeVisible();
+      const bounds = await title.evaluate((element) => {
+        const line = element.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const text = range.getBoundingClientRect();
+        return { top: text.top - line.top, bottom: line.bottom - text.bottom };
+      });
+      expect(bounds.top).toBeGreaterThanOrEqual(0);
+      expect(bounds.bottom).toBeGreaterThanOrEqual(0);
+      const group = page.getByTestId(/^sidebar-project-row-/).first();
+      const gap = await row.evaluate((element) => getComputedStyle(element).marginBottom);
+      await expect(group).toHaveCSS("margin-bottom", gap);
+    }
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+test("centres project avatars on active workspace titles", async ({ page }) => {
+  const repo = await seedRepo("Avatar alignment");
+  try {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    await selectSidebarGrouping(page, "none");
+    for (const size of [17, 21]) {
+      await setInterfaceSize(page, size);
+      const { row, title } = workspaceRow(page, repo.workspaceId);
+      const avatar = row.getByTestId("sidebar-project-icon-box");
+      await expect(avatar).toBeVisible({ timeout: 30_000 });
+      await expectCentred(title, avatar);
+    }
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+test("centres diff statistics on the workspace title", async ({ page }) => {
+  const repo = await seedWorkspace({
+    repoPrefix: "sidebar-diff-alignment-",
+    title: "Diff alignment",
+    repo: { withRemote: true, files: [{ path: ".gitignore", content: "/remote.git/\n" }] },
+  });
+  try {
+    await writeFile(path.join(repo.repoPath, "README.md"), "Changed line\n".repeat(12));
+    await repo.client.checkoutRefresh(repo.repoPath);
+    await expect
+      .poll(async () => {
+        const { entries } = await repo.client.fetchWorkspaces();
+        return entries.find((entry) => entry.id === repo.workspaceId)?.diffStat?.additions;
+      })
+      .toBe(12);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    await openSidebarDisplayPage(page, "sidebar-display-show");
+    await page.getByRole("menuitem", { name: "Diff stats", exact: true }).click();
+    await closeSidebarDisplayPreferences(page);
+    await page.mouse.move(0, 0);
+    for (const size of [17, 21]) {
+      await setInterfaceSize(page, size);
+      const { row, title } = workspaceRow(page, repo.workspaceId);
+      const stat = row.getByTestId("sidebar-workspace-diff-stat");
+      await expect(stat).toBeVisible({ timeout: 30_000 });
+      await expectCentred(title, stat);
+    }
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+test("centres waiting and heartbeat counts on the workspace title", async ({ page }) => {
+  test.setTimeout(180_000);
+  const subject = await seedMockAgentWorkspace({
+    repoPrefix: "sidebar-badge-alignment-",
+    title: "Badge alignment",
+    initialPrompt: "Please start a background shell command for 240000ms.",
+  });
+  try {
+    await addHeartbeat(subject, "Alignment heartbeat");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    for (const size of [17, 21]) {
+      await setInterfaceSize(page, size);
+      const { row, title, key } = workspaceRow(page, subject.workspaceId);
+      for (const name of ["waiting", "heartbeat"]) {
+        const badge = row.getByTestId(`sidebar-workspace-${name}-count-${key}`);
+        await expect(badge).toBeVisible({ timeout: 30_000 });
+        await expectCentred(title, badge);
+      }
+    }
+  } finally {
+    await subject.cleanup();
+  }
+});
+
+test("keeps the title and trailing time centred at enlarged sizes", async ({ page }) => {
+  const repo = await seedRepo("Time alignment");
+  try {
+    await createMockIdleAgent(repo.client, {
+      cwd: repo.repoPath,
+      workspaceId: repo.workspaceId,
+      title: "Time agent",
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    await page.evaluate(mergeSettings, { sidebarWorkspaceTrailing: "timestamp" });
+    const { row, title } = workspaceRow(page, repo.workspaceId);
+    for (const size of [17, 21]) {
+      await setInterfaceSize(page, size);
+      const timestamp = row.getByTestId("sidebar-workspace-timestamp");
+      await expect(timestamp).toBeVisible({ timeout: 30_000 });
+      await expectCentred(title, timestamp);
+    }
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+test("keeps workspace metadata inside the enlarged row", async ({ page }) => {
+  const repo = await seedRepo("Metadata example");
+  try {
+    await page.addInitScript(mergeSettings, {
+      uiBaseFontSize: 21,
+      sidebarRowItems: { branch: true },
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    await selectSidebarGrouping(page, "project");
+    const { row, title } = workspaceRow(page, repo.workspaceId);
+    const branch = row.getByTestId("sidebar-workspace-branch");
+    await expect(branch).toBeVisible({ timeout: 30_000 });
+    await expect(async () => {
+      const rowBox = await row.boundingBox();
+      const titleBox = await title.boundingBox();
+      const branchBox = await branch.boundingBox();
+      expect(rowBox).not.toBeNull();
+      expect(titleBox).not.toBeNull();
+      expect(branchBox).not.toBeNull();
+      expect(titleBox!.y).toBeGreaterThanOrEqual(rowBox!.y);
+      expect(branchBox!.y + branchBox!.height).toBeLessThanOrEqual(rowBox!.y + rowBox!.height);
+      expect(branchBox!.y).toBeGreaterThanOrEqual(titleBox!.y + titleBox!.height - 1);
+    }).toPass({ timeout: 15_000 });
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+test("resizes the docked sidebar with large interface text", async ({ page }) => {
+  const repo = await seedRepo("Resize example");
+  try {
+    await page.addInitScript(mergeSettings, { uiBaseFontSize: 21 });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    await expect(workspaceRow(page, repo.workspaceId).row).toBeVisible({ timeout: 30_000 });
+    await resizeSidebarTo(page, 10);
+    await expect
+      .poll(async () => (await page.getByTestId("sidebar-footer").boundingBox())?.width, {
+        timeout: 15_000,
+      })
+      .toBeLessThanOrEqual(200);
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+test("grows the ruled Workspaces header when a workspace is pinned above", async ({ page }) => {
+  test.setTimeout(180_000);
+  const repo = await seedRepo("Ruled header");
+  try {
+    await repo.client.setWorkspacePinned(repo.workspaceId, true);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoAppShell(page);
+    await selectSidebarGrouping(page, "status");
+    const header = page.getByTestId("sidebar-workspaces-section-header");
+    let previousHeight = 0;
+    for (const size of [14, 17, 21]) {
+      await setInterfaceSize(page, size);
+      await expect(page.getByTestId("sidebar-pinned-section")).toBeVisible({ timeout: 30000 });
+      await expect(header).toBeVisible();
+      const height = await header.evaluate((element) => element.getBoundingClientRect().height);
+      expect(height).toBeGreaterThan(previousHeight);
+      previousHeight = height;
+    }
+  } finally {
+    await repo.cleanup();
+  }
+});
+
+for (const hasTouch of [true, false]) {
+  test.describe(hasTouch ? "touch-sized sidebar" : "pointer-sized sidebar", () => {
+    test.use({ hasTouch });
+    test("centres row menu triggers on the workspace title", async ({ page }) => {
+      const repo = await seedRepo("Menu alignment");
+      try {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await gotoAppShell(page);
+        await selectSidebarGrouping(page, "none");
+        const { row, title, key } = workspaceRow(page, repo.workspaceId);
+        for (const size of [14, 17, 21]) {
+          await setInterfaceSize(page, size);
+          if (!hasTouch) await row.hover();
+          const trigger = row.getByTestId(`sidebar-workspace-kebab-${key}`);
+          await expect(trigger).toBeVisible({ timeout: 30000 });
+          await expectCentred(title, trigger);
+        }
+      } finally {
+        await repo.cleanup();
+      }
+    });
+  });
+}

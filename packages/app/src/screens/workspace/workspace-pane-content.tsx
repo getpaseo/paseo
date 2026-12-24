@@ -9,7 +9,7 @@ import { RenderErrorFallback } from "@/components/render-error-fallback";
 import {
   useSwitchDestination,
   useSwitchDestinationReport,
-  type FirstContent,
+  SWITCH_ERROR_CONTENT,
 } from "@/mobile-panels/switch-cover";
 import {
   createPaneFocusContextValue,
@@ -36,6 +36,11 @@ export interface WorkspacePaneContentProps {
   panelRevision: number;
   paneId: string | null;
   host: PaneHost;
+  /**
+   * Keys the panel component. A host that rebinds one mounted panel to another tab passes a key
+   * that does not name the tab. The default remounts the panel per tab.
+   */
+  panelKey?: string;
   focusPaneBeforeOpen?: boolean;
   /** Replaces the guarded tab close, for a host that closes its tab another way. */
   onCloseCurrentTab?: () => void;
@@ -58,12 +63,10 @@ function renderPanelError(error: string, retry: () => void) {
   return <PanelRenderError error={error} onRetry={retry} />;
 }
 
-const PANEL_ERROR_CONTENT: FirstContent = { kind: "usable", view: "error" };
-
 function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();
   const switchDestination = useSwitchDestination();
-  useSwitchDestinationReport(switchDestination, PANEL_ERROR_CONTENT);
+  useSwitchDestinationReport(switchDestination, SWITCH_ERROR_CONTENT);
   return (
     <RenderErrorFallback
       title={t("panels.renderError.title")}
@@ -153,6 +156,7 @@ export function WorkspacePaneContent({
   panelRevision,
   paneId,
   host,
+  panelKey,
   focusPaneBeforeOpen = false,
   onCloseCurrentTab,
   isWorkspaceFocused,
@@ -203,7 +207,8 @@ export function WorkspacePaneContent({
   );
   // One element for the life of the panel, so this component's renders stop here and the panel
   // re-renders only for the pane values it reads.
-  const panel = useMemo(() => <Component key={key} />, [Component, key]);
+  const componentKey = panelKey ?? key;
+  const panel = useMemo(() => <Component key={componentKey} />, [Component, componentKey]);
   const targetKey = useMemo(() => workspaceTabTargetKey(target), [target]);
 
   return (

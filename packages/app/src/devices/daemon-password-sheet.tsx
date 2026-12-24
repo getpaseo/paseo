@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { DaemonRpcError } from "@getpaseo/client";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Alert } from "@/components/ui/alert";
+import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -15,9 +16,12 @@ import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   openDaemonPasswordForm,
-  shouldSyncHostProfilePassword,
+  daemonPasswordChange,
   type DaemonPasswordFieldErrorCode,
+  type DaemonPasswordOperation,
   type DaemonPasswordFormModel,
+  type DaemonPasswordFormStep,
+  removesPassword,
 } from "./daemon-password-form-model";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
@@ -45,11 +49,11 @@ function translateFieldError(
 }
 
 function formatSuccessToast(
-  action: "set" | "change" | "remove",
+  action: DaemonPasswordFormStep,
   disconnectedSessionCount: number,
   t: TFunction,
 ): string {
-  if (action === "remove") {
+  if (removesPassword(action)) {
     return t("devices.password.toast.removed");
   }
   if (action === "set") {
@@ -89,10 +93,13 @@ function extractRpcError(
 }
 
 function resolvePrimaryButtonLabel(
-  step: "set" | "change" | "remove",
+  step: DaemonPasswordFormStep,
   submitting: boolean,
   t: TFunction,
 ): string {
+  if (step === "disableAccessControl") {
+    return submitting ? t("devices.access.disabling") : t("devices.access.disableConfirm");
+  }
   if (step === "set") {
     return submitting ? t("devices.password.setting") : t("devices.password.setAction");
   }
@@ -102,32 +109,46 @@ function resolvePrimaryButtonLabel(
   return submitting ? t("devices.password.removing") : t("devices.password.removeAction");
 }
 
-function DaemonPasswordStepBanner({
-  step,
-  t,
-}: {
-  step: "set" | "change" | "remove";
-  t: TFunction;
-}) {
-  if (step === "remove") {
-    return (
+// On a host with accounts, a password comes with access control, which outlives its removal.
+function removeWarningKey(hasAccounts: boolean) {
+  return hasAccounts
+    ? "devices.password.removeWarningKeepsAccessControl"
+    : "devices.password.removeWarning";
+}
+
+// On a host with accounts, enrolled devices keep their sessions through a password change.
+function changeInfoKey(hasAccounts: boolean) {
+  return hasAccounts ? "devices.password.changeInfoAccessControl" : "devices.password.changeInfo";
+}
+
+interface DaemonPasswordStepBannerProps {
+  serverId: string;
+  step: DaemonPasswordFormStep;
+  hasAccounts: boolean;
+}
+
+function stepBannerKey(input: Omit<DaemonPasswordStepBannerProps, "serverId">) {
+  if (input.step === "disableAccessControl") return "devices.access.disableRemovePasswordMessage";
+  if (input.step === "remove") return removeWarningKey(input.hasAccounts);
+  if (input.step === "change") return changeInfoKey(input.hasAccounts);
+  return input.hasAccounts ? "devices.password.setInfoAccessControl" : "devices.password.setInfo";
+}
+
+function DaemonPasswordStepBanner(props: DaemonPasswordStepBannerProps) {
+  const { t } = useTranslation();
+  const removing = removesPassword(props.step);
+  return (
+    <>
       <Alert
         size="sm"
-        variant="warning"
-        description={t("devices.password.removeWarning")}
-        testID="daemon-password-remove-warning"
+        variant={removing ? "warning" : "info"}
+        description={t(stepBannerKey(props))}
+        testID={removing ? "daemon-password-remove-warning" : "daemon-password-info"}
       />
-    );
-  }
-  return (
-    <Alert
-      size="sm"
-      variant="info"
-      description={
-        step === "set" ? t("devices.password.setInfo") : t("devices.password.changeInfo")
-      }
-      testID="daemon-password-info"
-    />
+      {props.step === "set" && props.hasAccounts ? (
+        <RelayLatchWarning serverId={props.serverId} />
+      ) : null}
+    </>
   );
 }
 
@@ -191,7 +212,7 @@ function PasswordInputField({
 
 export interface DaemonPasswordFormContentProps {
   serverId: string;
-  initialMode: "set" | "change";
+  operation: DaemonPasswordOperation;
   model?: DaemonPasswordFormModel;
   onCancel: () => void;
   onCompleted: () => void;
@@ -199,7 +220,7 @@ export interface DaemonPasswordFormContentProps {
 
 export function DaemonPasswordFormContent({
   serverId,
-  initialMode,
+  operation,
   model: externalModel,
   onCancel,
   onCompleted,
@@ -217,34 +238,20 @@ export function DaemonPasswordFormContent({
     [hosts, serverId],
   );
   const isLocalCredential = serverInfo?.localCredentialAuth === true;
+  const hasAccounts = serverInfo?.features?.daemonAccounts === true;
 
   const [internalModel] = useState(() =>
     openDaemonPasswordForm({
-      mode: initialMode,
+      mode: operation.mode,
       isLocalCredential,
     }),
   );
   const model = externalModel ?? internalModel;
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
 
-  const syncProfilePasswordIfNeeded = useCallback(
-    async (nextPassword: string | null) => {
-      if (
-        !shouldSyncHostProfilePassword({
-          localCredentialAuth: serverInfo?.localCredentialAuth === true,
-          connections: host?.connections ?? [],
-        })
-      ) {
-        return;
-      }
-      await setHostPassword(serverId, nextPassword ?? "");
-    },
-    [host?.connections, serverId, serverInfo?.localCredentialAuth, setHostPassword],
-  );
-
   const executeMutation = useCallback(
     async (
-      action: "set" | "change" | "remove",
+      action: DaemonPasswordFormStep,
       payload: {
         password: string | null;
         currentPassword?: string;
@@ -254,11 +261,36 @@ export function DaemonPasswordFormContent({
         model.finishSubmitError({ message: t("workspace.terminal.hostDisconnected") });
         return;
       }
+      let disconnectedSessionCount = 0;
+      const change = daemonPasswordChange({
+        client,
+        payload,
+        connections: host?.connections ?? [],
+        saveHostPassword: (password) => setHostPassword(serverId, password),
+      });
       try {
-        const result = await client.setDaemonPassword(payload);
-        await syncProfilePasswordIfNeeded(payload.password);
+        if (operation.mode !== "disableAccessControl") {
+          ({ disconnectedSessionCount } = await change.apply());
+        } else {
+          const outcome = await operation.disableAccessControl({
+            remove: async () => {
+              ({ disconnectedSessionCount } = await change.changeOnHost());
+            },
+            forget: change.saveOnThisDevice,
+          });
+          if (outcome.status === "busy") {
+            model.finishSubmitError({ message: t("devices.access.changeError") });
+            return;
+          }
+          if (outcome.status === "incomplete") {
+            // Forgetting the password reconnects, which drops this form, so say it outside.
+            toast.error(extractRpcError(outcome.error, t("errors.unableToSave")).message);
+            onCompleted();
+            return;
+          }
+        }
         model.finishSubmitSuccess();
-        toast.show(formatSuccessToast(action, result.disconnectedSessionCount, t), {
+        toast.show(formatSuccessToast(action, disconnectedSessionCount, t), {
           variant: "success",
         });
         onCompleted();
@@ -266,7 +298,7 @@ export function DaemonPasswordFormContent({
         model.finishSubmitError(extractRpcError(error, t("errors.unableToSave")));
       }
     },
-    [client, model, onCompleted, syncProfilePasswordIfNeeded, t, toast],
+    [client, host?.connections, model, onCompleted, operation, serverId, setHostPassword, t, toast],
   );
 
   const handleSubmit = useCallback(() => {
@@ -284,7 +316,7 @@ export function DaemonPasswordFormContent({
     void (async () => {
       const confirmed = await confirmDialog({
         title: t("devices.password.removeTitle"),
-        message: t("devices.password.removeWarning"),
+        message: t(removeWarningKey(hasAccounts)),
         confirmLabel: t("devices.password.removeAction"),
         cancelLabel: t("common.actions.cancel"),
         destructive: true,
@@ -295,15 +327,15 @@ export function DaemonPasswordFormContent({
       if (!attempt.valid) return;
       await executeMutation("remove", attempt.payload);
     })();
-  }, [executeMutation, model, state.isLocalCredential, state.submitting, t]);
+  }, [executeMutation, hasAccounts, model, state.isLocalCredential, state.submitting, t]);
 
-  const showCurrentPassword =
-    (state.step === "change" || state.step === "remove") && !state.isLocalCredential;
+  const removing = removesPassword(state.step);
+  const showCurrentPassword = (state.step === "change" || removing) && !state.isLocalCredential;
   const primaryLabel = resolvePrimaryButtonLabel(state.step, state.submitting, t);
 
   return (
     <View style={styles.form} testID={`daemon-password-form-${state.step}`}>
-      <DaemonPasswordStepBanner step={state.step} t={t} />
+      <DaemonPasswordStepBanner serverId={serverId} step={state.step} hasAccounts={hasAccounts} />
 
       {showCurrentPassword ? (
         <PasswordInputField
@@ -313,17 +345,17 @@ export function DaemonPasswordFormContent({
           showPassword={state.showCurrentPassword}
           onChangeText={model.setCurrentPassword}
           onToggleShow={model.toggleShowCurrentPassword}
-          onSubmitEditing={state.step === "remove" ? handleSubmit : undefined}
+          onSubmitEditing={removing ? handleSubmit : undefined}
           error={translateFieldError(state.fieldErrors.currentPassword, t)}
           disabled={state.submitting}
           autoFocus
           size={fieldSize}
-          returnKeyType={state.step === "remove" ? "done" : "next"}
+          returnKeyType={removing ? "done" : "next"}
           testID="daemon-password-current-input"
         />
       ) : null}
 
-      {state.step !== "remove" ? (
+      {!removing ? (
         <>
           <PasswordInputField
             key={`new-${state.step}`}
@@ -379,7 +411,7 @@ export function DaemonPasswordFormContent({
           {t("common.actions.cancel")}
         </Button>
         <Button
-          variant={state.step === "remove" ? "destructive" : "default"}
+          variant={removing ? "destructive" : "default"}
           style={FLEX_ONE_STYLE}
           loading={state.submitting}
           disabled={state.submitting}
@@ -411,22 +443,22 @@ export function DaemonPasswordFormContent({
 export interface DaemonPasswordSheetProps {
   serverId: string;
   visible: boolean;
-  initialMode: "set" | "change";
+  operation: DaemonPasswordOperation;
   onClose: () => void;
 }
 
 export function DaemonPasswordSheet({
   serverId,
   visible,
-  initialMode,
+  operation,
   onClose,
 }: DaemonPasswordSheetProps) {
   if (!visible) return null;
   return (
     <DaemonPasswordSheetOpen
-      key={`${serverId}:${initialMode}`}
+      key={`${serverId}:${operation.mode}`}
       serverId={serverId}
-      initialMode={initialMode}
+      operation={operation}
       onClose={onClose}
     />
   );
@@ -434,7 +466,7 @@ export function DaemonPasswordSheet({
 
 function DaemonPasswordSheetOpen({
   serverId,
-  initialMode,
+  operation,
   onClose,
 }: Omit<DaemonPasswordSheetProps, "visible">) {
   const { t } = useTranslation();
@@ -443,7 +475,7 @@ function DaemonPasswordSheetOpen({
   );
   const [model] = useState(() =>
     openDaemonPasswordForm({
-      mode: initialMode,
+      mode: operation.mode,
       isLocalCredential,
     }),
   );
@@ -455,6 +487,9 @@ function DaemonPasswordSheetOpen({
   }, [onClose, state.submitting]);
 
   const header = useMemo<SheetHeader>(() => {
+    if (state.step === "disableAccessControl") {
+      return { title: t("devices.access.disableTitle") };
+    }
     if (state.step === "remove") {
       return {
         title: t("devices.password.removeTitle"),
@@ -481,7 +516,7 @@ function DaemonPasswordSheetOpen({
     >
       <DaemonPasswordFormContent
         serverId={serverId}
-        initialMode={initialMode}
+        operation={operation}
         model={model}
         onCancel={handleClose}
         onCompleted={onClose}

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { createPaseoApi, type DaemonClientsSnapshot } from "@getpaseo/client";
+import {
+  createMemoryDeviceKeyStore,
+  createPaseoApi,
+  type DaemonClientsSnapshot,
+} from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
@@ -140,6 +144,37 @@ describe("daemon.clients.list", () => {
     await expect
       .poll(() => findSessionSocketCount(observed, "Mo's iPhone"), { timeout: 5000 })
       .toBe(0);
+  });
+
+  // A password with no spaces is also sent as a bearer header, which the host reads before `hello`.
+  test("keeps one session for a device that reconnects with the password it just set", async () => {
+    const host = await startDaemon();
+    const browser = {
+      clientId: "cid_browser",
+      clientType: "browser" as const,
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      reconnect: { enabled: false },
+    };
+    const before = createHostClient(`127.0.0.1:${host.port}`, browser);
+    cleanup.push(() => before.close());
+    await before.connect();
+    await before.setDaemonPassword({ password: "correct-horse" });
+    await before.close();
+
+    const after = createHostClient(`127.0.0.1:${host.port}`, {
+      ...browser,
+      password: "correct-horse",
+    });
+    cleanup.push(() => after.close());
+    await after.connect();
+
+    const { accounts } = await after.listAccessAccounts();
+    const credentialIds = accounts
+      .flatMap((account) => account.credentials ?? [])
+      .map((credential) => credential.id);
+    expect(credentialIds).toEqual([expect.any(String)]);
+    const { sessions } = await after.listConnectedClients();
+    expect(sessions.map((session) => session.credentialId)).toEqual(credentialIds);
   });
 
   test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {

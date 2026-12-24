@@ -26,6 +26,7 @@ const nativePackages = [
 
 const adapters = {
   "expo-keep-awake": "keep-awake.js",
+  "expo-image": "expo-image.js",
   "expo-image-picker": "image-picker.js",
   "expo-image-manipulator": "image-manipulator.js",
   "expo-sharing": "sharing.js",

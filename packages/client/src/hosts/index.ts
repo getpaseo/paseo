@@ -118,6 +118,9 @@ export function createHostChannelTransport(
       get supportsDrain() {
         return origin.supportsDrain;
       },
+      get relayed() {
+        return origin.isRelayed;
+      },
       maxFrameBytes: MAX_HOST_CHANNEL_FRAME_BYTES,
       send(data) {
         if (closed || !routeId)
@@ -155,13 +158,12 @@ export function createHostActions(
   origin: DaemonClient,
   owner: {
     own<T extends { release(): Promise<void> }>(create: () => T): T;
+    assertActive(): void;
     signal: AbortSignal;
     api: typeof createPaseoApi;
   },
 ): PaseoHostActions {
-  const assertActive = () => {
-    if (owner.signal.aborted) throw new Error("Paseo API is disposed");
-  };
+  const { assertActive } = owner;
   return {
     list: () => {
       assertActive();
@@ -209,6 +211,7 @@ export function createHostActions(
       const client = new DaemonClient({
         url: "ws://routed-host/ws",
         clientId: scopeId,
+        closedMessage: origin.getClosedMessage(),
         // The routed API's archive returns warnings and takes `force`, like the origin SDK.
         capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
         ...(frameCodecs.length > 0 ? { frameCodecs } : {}),

@@ -3,12 +3,15 @@ import { mkdir } from "node:fs/promises";
 import pino from "pino";
 import type {
   AccessAccountEntry,
+  AccessAccountSummary,
   AccessInvitationRequest,
   AccessInvitationSummary,
   AccessPolicy,
 } from "@getpaseo/protocol/messages";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import { openDaemonDatabase } from "../database/index.js";
+import { readPersistedConfig } from "../persisted-config.js";
 import { AccessService, type AccessCallerContext } from "./index.js";
 import { AccessError } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
@@ -24,7 +27,7 @@ export interface OfflineRevokeTarget {
  * recognise them with {@link isAccessError}.
  */
 export interface OfflineAccess {
-  getStatus(): { policy: AccessPolicy; account: { id: string; label: string } };
+  getStatus(): { policy: AccessPolicy; account: AccessAccountSummary };
   setPolicy(input: { mode?: AccessPolicy["mode"]; relayRequiresAuth?: boolean }): {
     policy: AccessPolicy;
   };
@@ -42,6 +45,15 @@ export function isAccessError(error: unknown): error is AccessError {
   return error instanceof AccessError;
 }
 
+// A damaged config file must not block recovery; the daemon reports it on its next start.
+function readPasswordHash(paseoHome: string): string | undefined {
+  try {
+    return readPersistedConfig(paseoHome).daemon?.auth?.password;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Opens the access state in `$PASEO_HOME/paseo.db` for a daemon that is not running, so the
  * owner can recover from a lockout. The next daemon start reads whatever this wrote.
@@ -49,6 +61,7 @@ export function isAccessError(error: unknown): error is AccessError {
  *
  * Needs only the database: the daemon's identity matters for challenging connecting clients,
  * which an offline home never does, so a damaged key or server id file cannot block recovery.
+ * The password in config.json is read when it can be, so the same changes are refused as live.
  */
 export async function openOfflineAccess(input: { paseoHome: string }): Promise<OfflineAccess> {
   await mkdir(input.paseoHome, { recursive: true });
@@ -65,6 +78,9 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
       paseoHome: input.paseoHome,
       serverId: "",
       daemonPublicKeyB64: "",
+      passwordStore: new DaemonPasswordStore({
+        initialHash: readPasswordHash(input.paseoHome),
+      }),
       logger,
     });
   } catch (error) {

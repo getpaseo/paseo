@@ -17,6 +17,7 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { layoutDelivery } from "@/test/resize";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -203,6 +204,7 @@ function FoldedHarness({
   );
   return (
     <CompactModelSheet
+      targetKey="agent"
       providers={providers}
       selectedProvider="claude"
       selectedModel={selectedModel}
@@ -421,5 +423,64 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
     );
     await nextPaint();
     expect(document.activeElement).not.toBe(requireTestId("dock-touch-no-focus"));
+  });
+});
+
+function labelledProviders(modelLabel: string): ProviderSelectorProvider[] {
+  return [
+    {
+      id: "claude",
+      label: "Claude",
+      modelSelection: {
+        kind: "models",
+        rows: [
+          {
+            favoriteKey: "claude:claude-opus-4",
+            provider: "claude",
+            providerLabel: "Claude",
+            modelId: "claude-opus-4",
+            modelLabel,
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function isDrawn(testID: string): boolean {
+  let element: HTMLElement | null = requireTestId(testID);
+  while (element) {
+    if (getComputedStyle(element).opacity === "0") return false;
+    element = element.parentElement;
+  }
+  return true;
+}
+
+function mountTrigger(modelLabel: string) {
+  act(() => root?.unmount());
+  container?.remove();
+  queryClient?.clear();
+  mount(<FoldedHarness providers={labelledProviders(modelLabel)} />);
+}
+
+async function waitForLabels() {
+  await expect.poll(() => isDrawn("combined-model-selector-model-label")).toBe(true);
+}
+
+const settleLayout = () => act(() => layoutDelivery(container!));
+
+describe("folded model trigger widths", () => {
+  it("draws a label it has measured before on the first frame", async () => {
+    mountTrigger("Seen Before");
+    expect(isDrawn("combined-model-selector-model-label")).toBe(false);
+    await waitForLabels();
+    // The other widths arrive in their own callbacks, after the first label is drawn.
+    await settleLayout();
+
+    mountTrigger("Seen Before");
+    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
+    expect(queryTestId("combined-model-selector-thinking-label")).not.toBeNull();
+    await settleLayout();
+    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
   });
 });
