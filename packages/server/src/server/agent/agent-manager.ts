@@ -6857,10 +6857,13 @@ export class AgentManager {
             iterator: this.streamAgent(agent.id, prompt, options, promptStart),
           };
         }
-        agent.pendingTurnClaim = "replacement";
-        agent.lifecycle = "running";
-        this.touchUpdatedAt(agent);
-        this.emitState(agent);
+        // A rewind owns its lock until settlement. Interrupt it without claiming a turn.
+        if (!starting?.holdsRewind) {
+          agent.pendingTurnClaim = "replacement";
+          agent.lifecycle = "running";
+          this.touchUpdatedAt(agent);
+          this.emitState(agent);
+        }
         try {
           const result = await this.cancelAgentRunNow({ agentId: agent.id, cause: "replace" });
           if (result.status === "refused") {
@@ -6871,7 +6874,7 @@ export class AgentManager {
             iterator: this.streamAgent(agent.id, prompt, options, promptStart),
           };
         } catch (error) {
-          agent.pendingTurnClaim = null;
+          if (!starting?.holdsRewind) agent.pendingTurnClaim = null;
           throw error;
         }
       });
@@ -7240,6 +7243,9 @@ export class AgentManager {
     }
 
     if (settlement === "timed_out") {
+      // An acknowledged interrupt cannot undo a rewind already committing its timeline.
+      // Keep the lock until the rewind settles.
+      if (run.kind === "foreground" && run.holdsRewind) return { status: "refused" };
       await this.forceSettleTimedOutRun(agent, run);
     }
 

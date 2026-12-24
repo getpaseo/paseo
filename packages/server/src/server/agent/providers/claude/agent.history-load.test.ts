@@ -1,3 +1,4 @@
+import { removeTempDir } from "../../../../test-utils/temp-dir.js";
 import { measureMainThreadWork } from "../../../../test-utils/main-thread-work.js";
 import fs, { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
@@ -11,7 +12,7 @@ import { createTestPaseoDaemon } from "../../../test-utils/paseo-daemon.js";
 import { AgentManager } from "../../agent-manager.js";
 import { createStoredAgentTimeline } from "../../timeline/index.js";
 import { openTestTimelineDatabase } from "../../timeline/testing.js";
-import type { ClaudeRewindSdk } from "./rewind.js";
+import { createClaudeRewindSdk, type ClaudeRewindSdk } from "./rewind.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 import { withClaudeReplayHistory } from "./transcript-history.js";
@@ -41,10 +42,15 @@ describe("ClaudeAgentSession persisted history load", () => {
   let configDir: string;
   let records: LogRecord[];
 
-  async function resume(
-    queryFactory?: ClaudeQueryFactory,
-    rewindSdk?: ClaudeRewindSdk,
-  ): Promise<AgentSession> {
+  async function resume({
+    queryFactory,
+    rewindSdk,
+    resolveBinary = async () => process.execPath,
+  }: {
+    queryFactory?: ClaudeQueryFactory;
+    rewindSdk?: ClaudeRewindSdk;
+    resolveBinary?: () => Promise<string>;
+  } = {}): Promise<AgentSession> {
     const client = new ClaudeAgentClient({
       logger: pino({ level: "info" }, { write: (line: string) => records.push(JSON.parse(line)) }),
       queryFactory:
@@ -52,7 +58,7 @@ describe("ClaudeAgentSession persisted history load", () => {
         (() => {
           throw new Error("history load must not start a query");
         }),
-      resolveBinary: async () => process.execPath,
+      resolveBinary,
       resolveVersion: async () => "2.1.220",
       rewindSdk,
     });
@@ -266,7 +272,7 @@ describe("ClaudeAgentSession persisted history load", () => {
         result: { resumed: loadedSession, historyCount },
         blockingMs,
       } = await measureMainThreadWork("Claude history main-thread work", async () => {
-        const resumed = await resume(replyFactory("live after large resume"));
+        const resumed = await resume({ queryFactory: replyFactory("live after large resume") });
         session = resumed;
         let index = 0;
         for await (const event of resumed.streamHistory()) {
@@ -307,6 +313,161 @@ describe("ClaudeAgentSession persisted history load", () => {
       await daemon.close();
     }
   }, 60_000);
+
+  async function startCombinedRewind() {
+    const entries = [
+      { type: "user", uuid: "u1", message: { content: "first" } },
+      { type: "assistant", uuid: "a1", message: { content: "reply" } },
+      { type: "user", uuid: "u2", message: { content: "second" } },
+    ];
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+    const forkContent = entries
+      .slice(0, 2)
+      .map((entry) => JSON.stringify(entry))
+      .join("\n");
+    const launching = Promise.withResolvers<void>();
+    const binary = Promise.withResolvers<string>();
+    const retiring = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const changes: string[] = [];
+    const session = await resume({
+      queryFactory: (input) =>
+        Object.assign(replyFactory("live")(input), {
+          async return() {
+            retiring.resolve();
+            await finish.promise;
+            return { done: true, value: undefined };
+          },
+          async rewindFiles(id: string) {
+            changes.push("restore " + id);
+            return { canRewind: true };
+          },
+        }),
+      rewindSdk: createClaudeRewindSdk(async ({ stagingPath }) => {
+        changes.push("fork");
+        writeFileSync(stagingPath, forkContent);
+        return { sessionId: "combined" };
+      }),
+      resolveBinary: async () => {
+        launching.resolve();
+        return binary.promise;
+      },
+    });
+    await Array.fromAsync(session.streamHistory());
+    const rewind = session.revertBoth!({ messageId: "u2" });
+    await launching.promise;
+    return {
+      session,
+      rewind,
+      changes,
+      retiring: retiring.promise,
+      launch: () => binary.resolve(process.execPath),
+      retire: () => finish.resolve(),
+      async close() {
+        finish.resolve();
+        binary.resolve(process.execPath);
+        await session.close();
+      },
+    };
+  }
+
+  function sessionFiles() {
+    return fs.readdirSync(path.dirname(transcriptPath()));
+  }
+
+  test("Stop during query setup leaves files and conversation unchanged", async () => {
+    const run = await startCombinedRewind();
+    try {
+      await run.session.interrupt();
+      run.launch();
+      await expect(run.rewind).rejects.toThrow(/abort/i);
+      expect(run.changes).toEqual(["fork"]);
+      expect(run.session.id).toBe(SESSION_ID);
+      expect(sessionFiles()).toEqual([path.basename(transcriptPath())]);
+    } finally {
+      await run.close();
+    }
+  });
+
+  test("Stop during retirement reports restored files and discards the fork", async () => {
+    const run = await startCombinedRewind();
+    try {
+      run.launch();
+      await run.retiring;
+      await run.session.interrupt();
+      run.retire();
+      await expect(run.rewind).rejects.toThrow(/workspace files were restored/i);
+      expect(run.session.id).toBe(SESSION_ID);
+      expect(sessionFiles()).toEqual([path.basename(transcriptPath())]);
+    } finally {
+      await run.close();
+    }
+  });
+
+  test("combined rewind publishes the fork only when the session switches", async () => {
+    const run = await startCombinedRewind();
+    try {
+      const duringSetup = sessionFiles();
+      run.launch();
+      await run.retiring;
+      const duringRetirement = sessionFiles();
+      run.retire();
+      await run.rewind;
+      expect(duringSetup).not.toContain("combined.jsonl");
+      expect(duringRetirement).not.toContain("combined.jsonl");
+      expect(sessionFiles()).toContain("combined.jsonl");
+      expect(run.changes).toEqual(["fork", "restore u2"]);
+      expect(run.session.id).toBe("combined");
+    } finally {
+      await run.close();
+    }
+  });
+
+  test.each(["revertConversation", "revertBoth"] as const)(
+    "interrupt prevents a late %s from changing files or sessions",
+    async (method) => {
+      const entries = [
+        { type: "user", uuid: "u1", message: { content: "first" } },
+        { type: "assistant", uuid: "a1", message: { content: "first reply" } },
+        { type: "user", uuid: "u2", message: { content: "second" } },
+        { type: "assistant", uuid: "a2", message: { content: "second reply" } },
+      ];
+      mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+      writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<Awaited<ReturnType<ClaudeRewindSdk["forkSession"]>>>();
+      let restored = false;
+      const queryFactory: ClaudeQueryFactory = (input) =>
+        Object.assign(replyFactory("live")(input), {
+          async rewindFiles() {
+            restored = true;
+            return { canRewind: true };
+          },
+        });
+      const session = await resume({
+        queryFactory,
+        rewindSdk: {
+          async forkSession() {
+            started.resolve();
+            return finish.promise;
+          },
+        },
+      });
+      try {
+        await Array.fromAsync(session.streamHistory());
+        const rewind = session[method]!({ messageId: "u2" });
+        await started.promise;
+        await session.interrupt();
+        finish.resolve({ sessionId: "late", async publish() {}, async discard() {} });
+        await expect(rewind).rejects.toThrow(/abort/i);
+        expect(restored).toBe(false);
+        expect(session.id).toBe(SESSION_ID);
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   test("rebinds ordered history before returning from rewind and accepts a live turn", async () => {
     const entries = [
@@ -376,10 +537,21 @@ describe("ClaudeAgentSession persisted history load", () => {
         },
       };
     }) as ClaudeQueryFactory;
-    const session = await resume(queryFactory, {
-      async forkSession(sessionId, options) {
-        forks.push({ sessionId, ...options });
-        return { sessionId: forkId };
+    const session = await resume({
+      queryFactory,
+      rewindSdk: {
+        async forkSession(sessionId, options) {
+          forks.push({
+            sessionId,
+            transcriptPath: options.transcriptPath,
+            upToMessageId: options.upToMessageId,
+          });
+          return {
+            sessionId: forkId,
+            async publish() {},
+            discard: () => fs.promises.unlink(forkFile),
+          };
+        },
       },
     });
     try {
@@ -482,9 +654,12 @@ describe("ClaudeAgentSession persisted history load", () => {
         },
       };
     }) as ClaudeQueryFactory;
-    const session = await resume(queryFactory, {
-      async forkSession() {
-        return { sessionId: "failed-rebind" };
+    const session = await resume({
+      queryFactory,
+      rewindSdk: {
+        async forkSession() {
+          return { sessionId: "failed-rebind", async publish() {}, async discard() {} };
+        },
       },
     });
     try {
@@ -567,7 +742,7 @@ describe("ClaudeAgentSession persisted history load", () => {
           return this;
         },
       });
-      const session = await resume(queryFactory);
+      const session = await resume({ queryFactory });
       try {
         const history: AgentStreamEvent[] = [];
         for await (const event of session.streamHistory()) history.push(event);
@@ -959,9 +1134,16 @@ describe("ClaudeAgentSession persisted history load", () => {
       };
     }) as ClaudeQueryFactory;
 
-    const session = await resume(queryFactory, {
-      async forkSession() {
-        return { sessionId: forkId };
+    const session = await resume({
+      queryFactory,
+      rewindSdk: {
+        async forkSession() {
+          return {
+            sessionId: forkId,
+            async publish() {},
+            discard: () => removeTempDir(forkFile),
+          };
+        },
       },
     });
     try {
