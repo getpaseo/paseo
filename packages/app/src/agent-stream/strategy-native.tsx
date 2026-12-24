@@ -184,6 +184,8 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   };
 }
 
+// Heights to start from on a revisit, kept for the life of the app. The cap bounds them, so a
+// removed host needs no cleanup: its entries hold no message text and age out as chats are opened.
 const initialRowEstimates = createInitialRowEstimates(512);
 
 function NativeStreamViewport(
