@@ -3,6 +3,7 @@ import {
   createDeviceKey,
   type Connection,
   type Credentials,
+  type DeviceKey,
   type Route,
 } from "./test-utils/admission-client.js";
 import {
@@ -25,6 +26,7 @@ const PASSWORD_NEEDED = "closed 4401 Password required";
 const PASSWORD_WRONG = "closed 4401 Incorrect password";
 const SIGN_IN_NEEDED = "closed 4401 Authentication required";
 const AUTH_REQUIRED = `refused auth_required [device_auth, invite], ${SIGN_IN_NEEDED}`;
+const PASSWORD_REFUSED = `refused password_required [password], ${PASSWORD_NEEDED}`;
 const NEW_PASSWORD = "rotated-password";
 const REMOVAL_REFUSED =
   "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.";
@@ -294,6 +296,92 @@ describe("removing the password", () => {
     expect(await host.admissionOutcome("direct", { key })).toBe("owner + device credential");
   });
 
+  // Only a client that sends the password as the socket opens, and nowhere else, gets in with the
+  // password alone while holding a device key. No saved sign-in comes from that, and the relay
+  // carries no password on open.
+  const passwordAlone = (key: DeviceKey): Credentials => ({ upgradePassword: PASSWORD, key });
+  const SIGNED_IN = { enrolledCredentialId: expect.stringMatching(/^cred_/) };
+  const NOTHING_NEW = { enrolledCredentialId: null };
+
+  test("signs in the device that removes it, when it got in with the password alone", async () => {
+    const host = await hosts.start("off", "config.json");
+    const key = createDeviceKey();
+    const otherKey = createDeviceKey();
+    const sessions = await connectAll(host, {
+      caller: ["direct", passwordAlone(key)],
+      other: ["direct", passwordAlone(otherKey)],
+    });
+
+    expect(await remove(sessions.caller)).toMatchObject({
+      ...REMOVED,
+      ...SIGNED_IN,
+      disconnectedSessionCount: 1,
+    });
+
+    expect({
+      ...(await statuses(sessions)),
+      "caller, direct": await host.admissionOutcome("direct", { key }),
+      "caller, relay": await host.admissionOutcome("relay", { key }),
+      "other, direct": await host.admissionOutcome("direct", { key: otherKey }),
+    }).toEqual({
+      caller: OPEN,
+      other: SIGN_IN_NEEDED,
+      "caller, direct": "owner + device credential",
+      "caller, relay": "owner + device credential",
+      "other, direct": AUTH_REQUIRED,
+    });
+  });
+
+  test.each(["direct", "relay"] as const)(
+    "gives a device that already has a saved sign-in nothing new, %s",
+    async (route) => {
+      const host = await hosts.start("off", "config.json");
+      const key = createDeviceKey();
+      const caller = await host.connect(route, { password: PASSWORD, key });
+
+      expect(await remove(caller)).toMatchObject({ ...REMOVED, ...NOTHING_NEW });
+
+      expect(await caller.status()).toBe(OPEN);
+      expect(await host.admissionOutcome(route, { key })).toBe("owner + device credential");
+    },
+  );
+
+  test("never signs in the local route", async () => {
+    const host = await hosts.start("off", "config.json");
+    const key = createDeviceKey();
+    const local = await host.connect("socket", { key });
+
+    expect(await setPassword(local, { password: null })).toMatchObject({
+      ...REMOVED,
+      ...NOTHING_NEW,
+    });
+
+    expect(await host.admissionOutcome("direct", { key })).toBe(AUTH_REQUIRED);
+  });
+
+  test.each([
+    ["a wrong current password", "config.json", "not-the-password", "incorrect_password"],
+    ["a password set by the environment", "PASEO_PASSWORD", PASSWORD, "managed_by_env"],
+  ] as const)("signs nobody in when it refuses %s", async (_, source, current, code) => {
+    const host = await hosts.start("off", source);
+    const key = createDeviceKey();
+    const caller = await host.connect("direct", passwordAlone(key));
+
+    expect(await setPassword(caller, { password: null, currentPassword: current })).toEqual({
+      refused: code,
+    });
+
+    expect(await host.admissionOutcome("direct", { key })).toBe(PASSWORD_REFUSED);
+  });
+
+  test("names the saved sign-in stored for the device that sets one", async () => {
+    const host = await hosts.start("off", "none");
+    const key = createDeviceKey();
+    const setter = await host.connect("relay", { key });
+
+    expect(await add(setter)).toMatchObject({ ...ADDED, ...SIGNED_IN });
+  });
+
   test("by config reload ends the same sessions", async () => {
     const host = await hosts.start("off", "config.json");
     const sessions = await connectAll(host, {
@@ -347,6 +435,22 @@ describe("access control changes", () => {
     );
     // T5: turning access off suspends invited devices.
     expect([afterOff["Owner device"], afterOff["Teammate device"]]).toEqual([OPEN, OPEN]);
+  });
+
+  test("requiring relay invites signs in a device that got in with the password alone", async () => {
+    const host = await hosts.start("off", "config.json");
+    const key = createDeviceKey();
+    const caller = await host.connect("direct", { upgradePassword: PASSWORD, key });
+
+    const response = await caller.request({
+      type: "access.policy.set.request",
+      relayRequiresAuth: true,
+    });
+
+    expect(response.payload).toMatchObject({
+      enrolledCredentialId: expect.stringMatching(/^cred_/),
+    });
+    expect(await host.admissionOutcome("relay", { key })).toBe("owner + device credential");
   });
 
   test.each([

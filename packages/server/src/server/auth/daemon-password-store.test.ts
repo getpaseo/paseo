@@ -39,7 +39,7 @@ describe("DaemonPasswordStore", () => {
       password: null,
       currentPassword: "second-password",
       isLocalCredential: false,
-      canSignInWithoutPassword: () => true,
+      ensureSignInWithoutPassword: () => true,
     });
     expect(removeRes).toEqual({ changed: true, passwordConfigured: false, action: "removed" });
     expect(store.getPasswordHash()).toBeUndefined();
@@ -117,7 +117,7 @@ describe("DaemonPasswordStore", () => {
       store.setPassword({
         password: null,
         isLocalCredential: true,
-        canSignInWithoutPassword: () => true,
+        ensureSignInWithoutPassword: () => true,
       }),
     ).resolves.toEqual({ changed: true, passwordConfigured: false, action: "removed" });
   });

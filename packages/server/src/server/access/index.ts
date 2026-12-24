@@ -213,6 +213,14 @@ export interface AccessPolicyChange {
   enrolledCredential: AccessCredentialSummary | null;
 }
 
+/**
+ * Whether a caller the host password alone let in can still get in once that password is gone.
+ * `enrolledCredential` is the saved sign-in stored to make that so, if one was needed.
+ */
+export type AccessPasswordRemoval =
+  | { kind: "keeps_access"; enrolledCredential: AccessCredentialSummary | null }
+  | { kind: "locked_out" };
+
 export type AccessChangeEvent =
   | { kind: "accounts_changed" }
   | {
@@ -817,7 +825,8 @@ export class AccessService {
 
   /**
    * Signs in as the Owner, and enrolls the device if it proved a key and sent the password in its
-   * hello. A password sent only on open stores nothing.
+   * hello. A password sent only on open stores nothing, but keeps the proven key: the host can
+   * still sign that device in when a change asks for it.
    */
   private admitWithPassword(
     sentIn: "hello" | "upgrade",
@@ -826,30 +835,34 @@ export class AccessService {
     if (sentIn === "upgrade") {
       return {
         kind: "admitted",
-        admission: this.buildOwnerAdmission({ authMethod: "header_bearer" }),
+        admission: this.buildOwnerAdmission({ authMethod: "header_bearer", provenDevice }),
       };
     }
     if (!provenDevice) {
       return { kind: "admitted", admission: this.buildOwnerAdmission({ authMethod: "password" }) };
     }
+    return {
+      kind: "admitted",
+      admission: this.buildOwnerAdmission({
+        authMethod: "password",
+        credentialId: this.saveOwnerSignIn(provenDevice).id,
+        provenDevice,
+      }),
+    };
+  }
+
+  private saveOwnerSignIn(device: ProvenDeviceIdentity): AccessCredentialSummary {
     const enrolled = this.store.enrollPasswordDevice({
-      alg: provenDevice.alg,
-      publicKeyB64: provenDevice.publicKeyB64,
-      label: provenDevice.label,
-      clientType: provenDevice.clientType,
+      alg: device.alg,
+      publicKeyB64: device.publicKeyB64,
+      label: device.label,
+      clientType: device.clientType,
     });
     if (enrolled.replaced) {
       this.emit({ kind: "credential_revoked", ...enrolled.replaced });
     }
     this.emit({ kind: "accounts_changed" });
-    return {
-      kind: "admitted",
-      admission: this.buildOwnerAdmission({
-        authMethod: "password",
-        credentialId: enrolled.credential.id,
-        provenDevice,
-      }),
-    };
+    return enrolled.credential;
   }
 
   getStatus(callerAccountId: string): {
@@ -922,6 +935,26 @@ export class AccessService {
       return null;
     }
     return this.applyPolicy(caller, { mode: "protected" });
+  }
+
+  /**
+   * Call before a daemon password is removed, for a caller the password alone let in. Where an
+   * invitation is mandatory on any route, that caller needs a saved sign-in from then on: this
+   * stores one for the device key it proved. Without a proven key it is `locked_out`.
+   */
+  prepareForPasswordRemoval(caller: AccessCallerIdentity): AccessPasswordRemoval {
+    // The stored policy. `getPolicy` also counts the password that is going away.
+    if (this.policy.mode !== "protected" && !this.policy.relayRequiresAuth) {
+      return { kind: "keeps_access", enrolledCredential: null };
+    }
+    const { provenDevice } = caller;
+    if (!provenDevice) {
+      return { kind: "locked_out" };
+    }
+    if (this.findSignIn(provenDevice)?.kind === "admitted") {
+      return { kind: "keeps_access", enrolledCredential: null };
+    }
+    return { kind: "keeps_access", enrolledCredential: this.saveOwnerSignIn(provenDevice) };
   }
 
   private applyPolicy(

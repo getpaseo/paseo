@@ -669,7 +669,7 @@ describe("live daemon password management and session eviction", () => {
       await passwordStore.setPassword({
         password: nextPassword,
         isLocalCredential: true,
-        canSignInWithoutPassword: () => true,
+        ensureSignInWithoutPassword: () => true,
       });
 
       // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
@@ -950,6 +950,44 @@ describe("live daemon password management and session eviction", () => {
       comparison.release();
     }
   }, 30_000);
+
+  test("a device signed in as it removes the password reconnects with the key it already sent", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("old-password") },
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    // `authHeader` sends the password only as the socket opens, which stores no saved sign-in.
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      authHeader: "Bearer old-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    expect(device.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
+
+    const { enrolledCredentialId } = await device.setDaemonPassword({
+      password: null,
+      currentPassword: "old-password",
+    });
+    await device.close();
+
+    const again = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await again.connect();
+    expect(enrolledCredentialId).toEqual(expect.any(String));
+    expect(again.getLastServerInfoMessage()?.currentCredentialId).toBe(enrolledCredentialId);
+    await again.close();
+  });
 
   test("redeems an invitation whose sender's password changed during the handshake", async () => {
     const testDaemon = await createTestPaseoDaemon({
