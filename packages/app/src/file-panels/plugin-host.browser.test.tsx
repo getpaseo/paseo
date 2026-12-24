@@ -103,6 +103,7 @@ function createPluginFilePanel(
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],

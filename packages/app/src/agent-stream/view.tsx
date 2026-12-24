@@ -44,6 +44,7 @@ import {
 } from "@/components/message";
 import { PlanCard } from "@/components/plan-card";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
+import { usePluginAssistantSelectionActions } from "@/plugins/assistant-selection";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import type { PendingPermission } from "@/types/shared";
@@ -503,6 +504,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     const workspaceRoot = context.cwd?.trim() || "";
+    const assistantSelectionActions = usePluginAssistantSelectionActions({
+      serverId: resolvedServerId,
+      workspaceId: context.workspaceId,
+      agentId,
+    });
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
       agentId,
@@ -867,13 +873,24 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   client={client}
                   spacing={layoutItem.assistantSpacing}
                   phase={layoutItem.phase}
+                  messageId={getStreamItemMessageId(item)}
+                  assistantSelectionActions={assistantSelectionActions}
                 />
               )}
             </ChatFindExpansion>
           </AssistantFileLinkResolverProvider>
         );
       },
-      [agentId, client, handleInlinePathPress, resolvedServerId, toast, workspace, workspaceRoot],
+      [
+        agentId,
+        client,
+        handleInlinePathPress,
+        resolvedServerId,
+        assistantSelectionActions,
+        toast,
+        workspace,
+        workspaceRoot,
+      ],
     );
 
     const renderSingleToolCallItem = useCallback(

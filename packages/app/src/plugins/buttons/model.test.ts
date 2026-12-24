@@ -37,6 +37,7 @@ function installation(): InstalledPlugin {
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [],
     themes: [],
     timelineTransformers: [],

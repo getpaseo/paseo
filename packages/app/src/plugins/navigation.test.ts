@@ -50,6 +50,7 @@ function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],

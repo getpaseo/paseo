@@ -96,6 +96,7 @@ function makeInstalledPlugin(input: {
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [],
     themes: [],
     timelineTransformers: [],

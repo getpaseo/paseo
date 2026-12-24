@@ -42,6 +42,7 @@ export function createInstalledPlugin(serverId: string): InstalledPlugin {
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],

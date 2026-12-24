@@ -70,6 +70,7 @@ function installation(invoked: string[]): InstalledPlugin {
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [],
     themes: [],
     timelineTransformers: [],

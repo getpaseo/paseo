@@ -1,6 +1,10 @@
 import { useEffect, memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
-import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
+import {
+  EnrichedMarkdownText,
+  type TextContextMenuItem,
+  type LinkPressEvent,
+} from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
   useAssistantFileLinkActions,
@@ -114,6 +118,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   selectable?: boolean;
   streaming?: boolean;
   agentCommands?: boolean;
+  /** Extra items for the native selection menu. */
+  contextMenuItems?: TextContextMenuItem[];
   /**
    * Which link and image destinations are allowed.
    * - `"host"` (default): host/workspace file links, host images, and web URLs.
@@ -258,6 +264,7 @@ const MarkdownPart = memo(function MarkdownPart({
   streaming = false,
   preStabilized = false,
   agentCommands: _agentCommands,
+  contextMenuItems,
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
@@ -367,6 +374,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 enableTaskListItemToggle={false}
                 enableLinkPreview={false}
                 enableBlockContextMenu={false}
+                contextMenuItems={contextMenuItems}
                 // JS reveal owns pacing; native fade animation is a separate experiment.
                 streamingAnimation={false}
                 onLinkPress={pressLink}

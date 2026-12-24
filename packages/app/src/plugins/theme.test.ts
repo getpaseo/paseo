@@ -76,6 +76,7 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [],
     themes,
     timelineTransformers: [],

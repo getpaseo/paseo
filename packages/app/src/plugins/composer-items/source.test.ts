@@ -54,6 +54,7 @@ function plugin(): InstalledPlugin {
     keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
+    assistantSelectionActions: [],
     attachmentSources: [
       {
         id: "issues",
