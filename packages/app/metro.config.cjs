@@ -22,8 +22,7 @@ const config = getDefaultConfig(projectRoot);
 if (!config.resolver.assetExts.includes("woff2")) {
   config.resolver.assetExts.push("woff2");
 }
-// The suffix invalidates transform caches written before the current inline requires rule.
-config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires-hot-loops`;
+config.cacheVersion = isWatchdogBuild ? "watchdog" : "standard";
 
 if (isWebProfilingBuild) {
   config.transformer.minifierConfig = {

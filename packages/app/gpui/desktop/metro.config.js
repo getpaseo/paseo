@@ -8,8 +8,6 @@ const resolveRequest = config.resolver.resolveRequest;
 config.watchFolders.push(path.resolve(projectRoot, "../../.."));
 config.transformer.unstable_allowRequireContext = true;
 applyInlineRequires(config);
-// The suffix invalidates transform caches written before the current inline requires rule.
-config.cacheVersion = `${config.cacheVersion}-inline-requires-hot-loops`;
 config.resolver.disableHierarchicalLookup = false;
 config.resolver.blockList = /[/\\]gpui[/\\]desktop[/\\](target|build|autolink)[/\\]/;
 // Metro loops over sourceExts outside platform suffixes, so listing gpui.<ext>

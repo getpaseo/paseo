@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, test } from "vitest";
-import { requiresInsideFunctions, transformWithMetro } from "../bundler/transform-harness";
+import { transformRelayCrypto } from "../bundler/transform-harness";
 
 const require = createRequire(import.meta.url);
 const GPUI_DIR = import.meta.dirname;
@@ -621,19 +621,14 @@ describe("GPUI Metro platform rule", () => {
 });
 
 describe("GPUI Metro inline requires", () => {
-  // The relay receive path spends its time in this loop.
-  test("chachaCore calls its imports without a require per call", async () => {
-    const relayDir = path.resolve(APP_DIR, "../relay");
-    const chacha = createRequire(path.join(relayDir, "package.json")).resolve(
-      "@noble/ciphers/chacha.js",
-    );
-
-    const modules = await transformWithMetro({
+  test("binds @noble imports once per module and still inlines requires elsewhere", async () => {
+    const crypto = await transformRelayCrypto({
       configPath: path.join(GPUI_DIR, "desktop/metro.config.js"),
       platform: "desktop",
-      entries: [chacha],
     });
 
-    expect(requiresInsideFunctions(modules.get(chacha)!)).toEqual([]);
+    expect(crypto.nobleModules).toContain("ciphers/chacha.js");
+    expect(crypto.noblePerCallRequires).toEqual({});
+    expect(crypto.controlPerCallRequires).not.toEqual([]);
   }, 120_000);
 });
