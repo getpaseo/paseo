@@ -232,21 +232,25 @@ describe("ToolCallRunRow", () => {
   });
 });
 
-function expandRow(
-  render: (expansion: ReturnType<typeof createToolCallExpansion>) => React.ReactNode,
-) {
+type RenderRow = (expansion: ReturnType<typeof createToolCallExpansion>) => React.ReactNode;
+
+function mountRow(render: RenderRow, containerStyle = CONTAINER_STYLE) {
   const expansion = createToolCallExpansion();
   act(() =>
     root.render(
       <QueryClientProvider client={queryClient}>
         <ToolCallSheetProvider>
           <ToolCallExpansionContext.Provider value={expansion}>
-            <div style={CONTAINER_STYLE}>{render(expansion)}</div>
+            <div style={containerStyle}>{render(expansion)}</div>
           </ToolCallExpansionContext.Provider>
         </ToolCallSheetProvider>
       </QueryClientProvider>,
     ),
   );
+}
+
+function expandRow(render: RenderRow) {
+  mountRow(render);
   const header = container.querySelector<HTMLElement>('[role="button"]')!;
   act(() => header.click());
   return header;
@@ -323,18 +327,20 @@ describe("Create agent rows", () => {
   const CWD = "/work/app";
   const TITLE = "[gpui-scroll-state] Fix stale ScrollViewState overwrite";
 
-  beforeEach(() => {
-    queryClient.setQueryData(providersSnapshotQueryKey(SERVER_ID, CWD), {
+  function seedCatalog(serverId: string, cwd: string | null, modelLabel: string) {
+    queryClient.setQueryData(providersSnapshotQueryKey(serverId, cwd), {
       entries: [
         {
           provider: "claude",
           label: "Claude",
           status: "ready",
-          models: [{ provider: "claude", id: "claude-opus-5-6", label: "Opus 5.6" }],
+          models: [{ provider: "claude", id: "claude-opus-5-6", label: modelLabel }],
         },
       ],
     });
-  });
+  }
+
+  beforeEach(() => seedCatalog(SERVER_ID, CWD, "Opus 5.6"));
 
   function createAgentCall(
     input: Record<string, unknown>,
@@ -362,29 +368,21 @@ describe("Create agent rows", () => {
     };
   }
 
-  function renderRow(call: ToolCallItem, containerStyle = CONTAINER_STYLE) {
-    const expansion = createToolCallExpansion();
-    act(() =>
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <ToolCallSheetProvider>
-            <ToolCallExpansionContext.Provider value={expansion}>
-              <div style={containerStyle}>
-                <ToolCallRunRow
-                  item={call}
-                  group={undefined}
-                  isGroupExpanded={false}
-                  isLastInSequence
-                  serverId={SERVER_ID}
-                  cwd={CWD}
-                  autoExpandReasoning={false}
-                  onGroupExpandedChange={expansion.setGroupExpanded}
-                />
-              </div>
-            </ToolCallExpansionContext.Provider>
-          </ToolCallSheetProvider>
-        </QueryClientProvider>,
+  function renderRow(call: ToolCallItem, containerStyle?: typeof CONTAINER_STYLE) {
+    mountRow(
+      (expansion) => (
+        <ToolCallRunRow
+          item={call}
+          group={undefined}
+          isGroupExpanded={false}
+          isLastInSequence
+          serverId={SERVER_ID}
+          cwd={CWD}
+          autoExpandReasoning={false}
+          onGroupExpandedChange={expansion.setGroupExpanded}
+        />
       ),
+      containerStyle,
     );
     return within(container);
   }
@@ -405,6 +403,15 @@ describe("Create agent rows", () => {
       createAgentCall({ title: "Reviewer", provider: "pi/openrouter/moonshotai/kimi-k3.1-pro" }),
     );
     expect(row.getByLabelText("pi · kimi-k3.1-pro").textContent).toBe("kimi-k3.1-pro");
+  });
+
+  it("names the model from the catalog of the host that runs the agent", () => {
+    seedCatalog("server-2", null, "Opus on server 2");
+    const call = { title: "Reviewer", provider: "claude/claude-opus-5-6" };
+    const remote = renderRow(createAgentCall({ ...call, serverId: "server-2" }));
+    expect(remote.getByTestId("created-agent-model").textContent).toBe("Opus on server 2");
+    const unknown = renderRow(createAgentCall({ ...call, serverId: "server-3" }));
+    expect(unknown.getByTestId("created-agent-model").textContent).toBe("claude-opus-5-6");
   });
 
   it("names the provider when the call has no model", () => {

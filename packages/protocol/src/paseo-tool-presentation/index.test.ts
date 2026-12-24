@@ -122,30 +122,26 @@ describe("the model a call creates an agent with", () => {
     return getPaseoToolCreatedAgentModel(toolName, { type: "unknown", input, output });
   }
 
-  it.each([
-    ["claude/claude-opus-5-6", { provider: "claude", model: "claude-opus-5-6" }],
-    [
-      "pi/openrouter/moonshotai/kimi-k3.1-pro",
-      { provider: "pi", model: "openrouter/moonshotai/kimi-k3.1-pro" },
-    ],
-    ["codex", { provider: "codex", model: null }],
-    ["codex/", { provider: "codex", model: null }],
-    [" codex / gpt-6.3-astra ", { provider: "codex", model: "gpt-6.3-astra" }],
-  ])("splits %s at the first slash", (provider, expected) => {
-    expect(createdAgentModel("mcp__paseo__create_agent", { provider })).toEqual(expected);
-  });
-
   it("reads the same while the call runs and after it returns", () => {
     const input = { title: "Reviewer", provider: "codex/gpt-6.3-astra" };
     const running = createdAgentModel("mcp__paseo__create_agent", input);
-    expect(running).toEqual({ provider: "codex", model: "gpt-6.3-astra" });
+    expect(running).toEqual({ provider: "codex", model: "gpt-6.3-astra", serverId: null });
     expect(
       createdAgentModel("mcp__paseo__create_agent", input, { agentId: "agt_1", type: "codex" }),
     ).toEqual(running);
   });
 
+  it("names the host of an agent created elsewhere", () => {
+    const input = { provider: "codex", serverId: "srv_remote" };
+    expect(createdAgentModel("mcp__paseo__create_agent", input)).toEqual({
+      provider: "codex",
+      model: null,
+      serverId: "srv_remote",
+    });
+  });
+
   it("is null without a usable provider", () => {
-    for (const input of [null, {}, { provider: "" }, { provider: " " }, { provider: "/gpt" }]) {
+    for (const input of [null, {}, { provider: 7 }, { provider: "/gpt" }]) {
       expect(createdAgentModel("mcp__paseo__create_agent", input)).toBeNull();
     }
   });

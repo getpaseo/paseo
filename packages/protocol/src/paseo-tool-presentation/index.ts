@@ -1,4 +1,5 @@
 import type { McpToolIdentity, ToolCallDetail } from "../agent-types.js";
+import { parseProviderModel, type ProviderModelReference } from "../provider-model.js";
 import { getPaseoToolLeafName, isPaseoToolName } from "../tool-name-normalization.js";
 import { getPaseoToolEntry, PASEO_TOOL_CATALOG, type PaseoToolName } from "./catalog.js";
 import { toSummaryText } from "./summary-text.js";
@@ -59,10 +60,9 @@ export function getPaseoToolTargetAgentId(
   return readString(readToolInput(detail).agentId) ?? null;
 }
 
-export interface PaseoToolAgentModel {
-  provider: string;
-  /** Null when the call names only a provider. */
-  model: string | null;
+export interface PaseoToolAgentModel extends ProviderModelReference {
+  /** The host the agent runs on. Null when it is the calling agent's own. */
+  serverId: string | null;
 }
 
 /** The provider and model a call creates an agent with, so callers can resolve their names. */
@@ -72,13 +72,9 @@ export function getPaseoToolCreatedAgentModel(
   mcp?: McpToolIdentity,
 ): PaseoToolAgentModel | null {
   if (!detail || paseoLeafName(toolName, mcp) !== "create_agent") return null;
-  // `create_agent` takes both in one `<provider>/<model>` string. The model may contain slashes.
-  const [providerPart, ...modelParts] = (readString(readToolInput(detail).provider) ?? "").split(
-    "/",
-  );
-  const provider = providerPart.trim();
-  const model = modelParts.join("/").trim();
-  return provider ? { provider, model: model || null } : null;
+  const toolInput = readToolInput(detail);
+  const agentModel = parseProviderModel(readString(toolInput.provider) ?? "");
+  return agentModel && { ...agentModel, serverId: readString(toolInput.serverId) ?? null };
 }
 
 function paseoLeafName(toolName: string, mcp: McpToolIdentity | undefined): string | null {

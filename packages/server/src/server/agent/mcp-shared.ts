@@ -11,6 +11,7 @@ import { curateAgentActivity } from "./activity-curator.js";
 import { selectItemsByProjectedLimit } from "./timeline-projection.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { serializeAgentSnapshot } from "../messages.js";
+import { parseProviderModel } from "@getpaseo/protocol/provider-model";
 import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 
 export const AgentProviderEnum = z.string();
@@ -75,22 +76,11 @@ export interface ResolvedProviderModel {
 export function resolveRequiredProviderModel(
   providerValue: string,
 ): Required<ResolvedProviderModel> {
-  const providerInput = providerValue.trim();
-  const slashIndex = providerInput.indexOf("/");
-  if (slashIndex <= 0 || slashIndex === providerInput.length - 1) {
+  const parsed = parseProviderModel(providerValue);
+  if (!parsed?.model) {
     throw new Error("provider must use the <provider>/<model> format");
   }
-
-  const provider = providerInput.slice(0, slashIndex).trim();
-  const model = providerInput.slice(slashIndex + 1).trim();
-  if (!provider || !model) {
-    throw new Error("provider must use the <provider>/<model> format");
-  }
-
-  return {
-    provider: provider,
-    model,
-  };
+  return { provider: parsed.provider, model: parsed.model };
 }
 
 export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {

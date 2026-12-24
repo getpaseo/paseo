@@ -2,14 +2,15 @@ import { useMemo, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { McpToolIdentity, ToolCallDetail } from "@getpaseo/protocol/agent-types";
-import {
-  getPaseoToolCreatedAgentModel,
-  type PaseoToolAgentModel,
-} from "@getpaseo/protocol/paseo-tool-presentation/index";
+import { getPaseoToolCreatedAgentModel } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import type { ProviderModelReference } from "@getpaseo/protocol/provider-model";
 import { useProviderIcon } from "@/components/provider-icons";
-import { resolveProviderSnapshotEntry } from "@/composer/agent-controls/utils";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { findModelByReference, formatShortModelLabel } from "@/provider-selection/model-catalog";
+import {
+  findModelByReference,
+  formatShortModelLabel,
+  resolveProviderSnapshotEntry,
+} from "@/provider-selection/model-catalog";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 /**
@@ -24,10 +25,12 @@ export function useCreatedAgentModel(input: {
   mcp?: McpToolIdentity;
   detail: ToolCallDetail | undefined;
 }): ReactElement | undefined {
-  const { serverId, cwd } = input;
   const agentModel = getPaseoToolCreatedAgentModel(input.toolName, input.detail, input.mcp);
   const provider = agentModel?.provider;
   const model = agentModel?.model ?? null;
+  const serverId = agentModel?.serverId ?? input.serverId;
+  // The calling agent's directory means nothing on another host, so read that host's home catalog.
+  const cwd = serverId === input.serverId ? input.cwd : undefined;
   return useMemo(
     () =>
       provider ? (
@@ -42,7 +45,7 @@ function CreatedAgentModel({
   cwd,
   provider,
   model,
-}: PaseoToolAgentModel & { serverId?: string | null; cwd: string | undefined }) {
+}: ProviderModelReference & { serverId?: string | null; cwd: string | undefined }) {
   const { entries } = useProvidersSnapshot(serverId, { cwd });
   const entry = resolveProviderSnapshotEntry(entries, provider);
   const providerLabel = entry?.label ?? provider;

@@ -1,7 +1,10 @@
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
-import { formatShortModelLabel } from "@/provider-selection/model-catalog";
+import {
+  formatShortModelLabel,
+  resolveProviderSnapshotEntry,
+} from "@/provider-selection/model-catalog";
 
 export interface AgentProfileTag {
   id: string;
@@ -37,13 +40,6 @@ export function buildAgentProfileRosterSummary(input: {
   };
 }
 
-function findEntry(
-  entries: readonly ProviderSnapshotEntry[],
-  provider: string,
-): ProviderSnapshotEntry | null {
-  return entries.find((entry) => entry.provider === provider) ?? null;
-}
-
 function resolveModelTag(
   profile: AgentProfile,
   entry: ProviderSnapshotEntry | null,
@@ -75,7 +71,7 @@ export function buildAgentProfileTags(input: {
   formatFeatureCount: (count: number) => string;
   systemPromptLabel?: string;
 }): AgentProfileTag[] {
-  const entry = findEntry(input.entries ?? [], input.profile.provider);
+  const entry = resolveProviderSnapshotEntry(input.entries, input.profile.provider);
   const tags: AgentProfileTag[] = [
     { id: "provider", label: entry?.label ?? input.profile.provider },
   ];
