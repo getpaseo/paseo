@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import type { AccessAccountSummary } from "@getpaseo/protocol/access";
+import type { AccountsReplica } from "@/accounts/replica";
+import { useHostFeature } from "@/runtime/host-features";
+import {
+  useHostRuntimeClient,
+  useHostRuntimeSnapshot,
+  useHostRuntimeStore,
+} from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { messageOf } from "@/utils/message-of";
 
 export interface Directory {
@@ -58,19 +66,24 @@ export interface DirectoryKey {
   epoch: number;
 }
 
+export interface DirectoryConnection extends DirectoryKey {
+  source: DirectorySource;
+  /** Keeps who is on the host after this connection and its directory are gone. */
+  replica: Pick<AccountsReplica, "replace">;
+}
+
 export interface AccountDirectories {
   /**
    * Watches one connection's directory. Every watcher of the same connection shares one stream,
    * which opens with the first and closes with the last.
    */
-  subscribe(key: DirectoryKey, source: DirectorySource, onChange: () => void): () => void;
+  subscribe(connection: DirectoryConnection, onChange: () => void): () => void;
   /**
    * Watches like `subscribe` and hands over every snapshot as it arrives, starting with the one
    * already read. For a reader that compares one snapshot with the next and must not miss any.
    */
   follow(
-    key: DirectoryKey,
-    source: DirectorySource,
+    connection: DirectoryConnection,
     listener: (snapshot: AccessAccountsSnapshot) => void,
   ): () => void;
   /** What has arrived for this connection, null until it does and once nobody watches it. */
@@ -88,14 +101,17 @@ const keyOf = (key: DirectoryKey) => `${key.serverId}\0${key.epoch}`;
 export function createAccountDirectories(): AccountDirectories {
   const entries = new Map<string, Entry>();
 
-  const subscribe: AccountDirectories["subscribe"] = (key, source, onChange) => {
-    const id = keyOf(key);
+  const subscribe: AccountDirectories["subscribe"] = (connection, onChange) => {
+    const { serverId, epoch, source, replica } = connection;
+    const id = keyOf(connection);
     let entry = entries.get(id);
     if (!entry) {
       const created: Entry = { directory: null, listeners: new Set(), stop: () => {} };
       entries.set(id, created);
-      created.stop = watchDirectory(source, key.epoch, (next) => {
+      created.stop = watchDirectory(source, epoch, (next) => {
         created.directory = next;
+        // A failed list says nothing about who is on the host.
+        if (next.snapshot) replica.replace(serverId, next.snapshot.accounts);
         for (const listener of created.listeners) listener();
       });
       entry = created;
@@ -112,12 +128,12 @@ export function createAccountDirectories(): AccountDirectories {
 
   const read: AccountDirectories["read"] = (key) => entries.get(keyOf(key))?.directory ?? null;
 
-  const follow: AccountDirectories["follow"] = (key, source, listener) => {
+  const follow: AccountDirectories["follow"] = (connection, listener) => {
     const deliver = () => {
-      const snapshot = read(key)?.snapshot;
+      const snapshot = read(connection)?.snapshot;
       if (snapshot) listener(snapshot);
     };
-    const stop = subscribe(key, source, deliver);
+    const stop = subscribe(connection, deliver);
     deliver();
     return stop;
   };
@@ -127,11 +143,15 @@ export function createAccountDirectories(): AccountDirectories {
 
 const directories = createAccountDirectories();
 
-function useDirectoryConnection(serverId: string) {
-  const client = useHostRuntimeClient(serverId);
+/** The host's current connection, null while there is none. */
+function useDirectoryConnection(serverId: string): DirectoryConnection | null {
+  const source = useHostRuntimeClient(serverId);
   const epoch = useHostRuntimeSnapshot(serverId)?.connectionEpoch ?? 0;
-  const key = useMemo(() => ({ serverId, epoch }), [serverId, epoch]);
-  return { client, key };
+  const replica = useHostRuntimeStore().accounts;
+  return useMemo(
+    () => (source ? { serverId, epoch, source, replica } : null),
+    [serverId, epoch, source, replica],
+  );
 }
 
 /**
@@ -139,14 +159,14 @@ function useDirectoryConnection(serverId: string) {
  * chat read one stream. With `enabled` false (a host without accounts) nothing is opened.
  */
 export function useAccountDirectory(serverId: string, enabled: boolean): Directory | null {
-  const { client, key } = useDirectoryConnection(serverId);
+  const connection = useDirectoryConnection(serverId);
   const subscribe = useMemo(() => {
-    if (!enabled || !client) return () => () => {};
-    return (onChange: () => void) => directories.subscribe(key, client, onChange);
-  }, [client, enabled, key]);
+    if (!enabled || !connection) return () => () => {};
+    return (onChange: () => void) => directories.subscribe(connection, onChange);
+  }, [connection, enabled]);
   const read = useMemo(
-    () => (enabled && client ? () => directories.read(key) : () => null),
-    [client, enabled, key],
+    () => (enabled && connection ? () => directories.read(connection) : () => null),
+    [connection, enabled],
   );
   return useSyncExternalStore(subscribe, read, read);
 }
@@ -159,9 +179,25 @@ export function useFollowAccountDirectory(
   serverId: string,
   listener: (snapshot: AccessAccountsSnapshot) => void,
 ): void {
-  const { client, key } = useDirectoryConnection(serverId);
+  const connection = useDirectoryConnection(serverId);
   useEffect(() => {
-    if (!client) return;
-    return directories.follow(key, client, listener);
-  }, [client, key, listener]);
+    if (!connection) return;
+    return directories.follow(connection, listener);
+  }, [connection, listener]);
+}
+
+/**
+ * Who is on a host, null while that is not known yet. The answer outlives connections and reloads:
+ * a new connection replaces it when its list arrives, and nothing takes it away before that. It
+ * says nothing about devices, permissions or invitations, which `useAccountDirectory` reads from
+ * the connection they belong to.
+ */
+export function useHostAccounts(serverId: string): readonly AccessAccountSummary[] | null {
+  const connection = useDirectoryConnection(serverId);
+  const listsAccounts = useHostFeature(serverId, "daemonAccounts");
+  useEffect(() => {
+    if (!connection || !listsAccounts) return;
+    return directories.subscribe(connection, () => {});
+  }, [connection, listsAccounts]);
+  return useSessionStore((state) => state.sessions[serverId]?.accounts ?? null);
 }

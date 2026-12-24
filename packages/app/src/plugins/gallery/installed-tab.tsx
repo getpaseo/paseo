@@ -203,7 +203,7 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
       <Switch
         value={plugin.enabled}
         onValueChange={toggle}
-        disabled={run.progress !== null}
+        disabled={run.progress !== null || !copy.host.canManage}
         accessibilityLabel={`${row.name}: ${t(
           plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
         )}`}
@@ -368,7 +368,8 @@ export function InstalledTab({
   /** One host's directory by listing ID, for icons and authors. Empty until it loads. */
   directory: { serverId: string; listings: ReadonlyMap<string, PluginListing> };
   query: string;
-  onBrowse(): void;
+  /** Absent when no shown host can install from the directory. */
+  onBrowse?(): void;
   /** Asks before installing. */
   onInstall(target: InstallTarget): void;
   onPrepareOpen(listingId: string | undefined): void;
@@ -491,7 +492,7 @@ export function InstalledTab({
                   ? t("settings.plugins.gallery.empty.noMatches")
                   : t("settings.plugins.states.empty")}
               </Text>
-              {normalizedQuery ? null : (
+              {normalizedQuery || !onBrowse ? null : (
                 <Button variant="outline" onPress={onBrowse}>
                   {t("settings.plugins.gallery.actions.browse")}
                 </Button>

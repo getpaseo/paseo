@@ -2243,8 +2243,7 @@ export const ja: TranslationResources = {
       sharedTitle: "共有アクセス",
       enableLabel: "アクセス制御を有効にする",
       enableHint: "招待されたアカウントだけが接続できます",
-      enableHintPassword: "招待されたアカウントとパスワードを知っている人が接続できます",
-      enableEnvHint: "PASEO_PASSWORD で管理されています",
+      enableLockedHint: "このホストにパスワードが設定されている間は常にオンです",
       relayUpgradeLabel: "古いリレーリンクは今も招待なしで接続できます。",
       relayUpgradeAction: "リレー経由は招待を必須にする",
       relayLatchWarning:
@@ -2268,9 +2267,6 @@ export const ja: TranslationResources = {
       disableMessage: "ネットワーク上の誰でも招待なしで接続できるようになります。",
       disableRelayNote: "リレー経由の接続には引き続き招待が必要です。",
       disableConfirm: "無効にする",
-      disableRemovePasswordMessage:
-        "ネットワーク上の誰でも招待なしで接続できるようになり、ホストのパスワードは削除されます。",
-      disabling: "無効にしています...",
       otherConnectionsTitle: "その他の接続",
       revokeDeviceTitle: "{{name}} を取り消しますか？",
       revokeDeviceMessage: "このデバイスは切断され、アクセスが失われます。",

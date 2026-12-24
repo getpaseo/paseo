@@ -1247,7 +1247,11 @@ describe("AccessService", () => {
       message: "Remove the daemon password before disabling access control",
     });
 
-    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
+    await harness.passwordStore.setPassword({
+      password: null,
+      isLocalCredential: true,
+      canSignInWithoutPassword: () => true,
+    });
     expect(harness.service.getPolicy()).toMatchObject({
       mode: "protected",
       relayRequiresAuth: true,
@@ -1274,7 +1278,11 @@ describe("AccessService", () => {
 
     const credentialId = change?.enrolledCredential?.id;
     expect(credentialId).toEqual(expect.any(String));
-    await harness.passwordStore.setPassword({ password: null, isLocalCredential: true });
+    await harness.passwordStore.setPassword({
+      password: null,
+      isLocalCredential: true,
+      canSignInWithoutPassword: () => true,
+    });
     const reconnect = await harness.service.resolveHello({
       hello: {
         type: "hello",

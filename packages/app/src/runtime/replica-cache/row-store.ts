@@ -1,6 +1,8 @@
+import type { ReplicaDirectoryRowKind } from "./row-store-schema";
+
 export { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";
 
-export type ReplicaRowKind = "agent" | "workspace" | "project" | "timeline" | "checkpoint";
+export type ReplicaRowKind = ReplicaDirectoryRowKind | "accounts" | "timeline";
 
 export interface ReplicaRowKey {
   serverId: string;

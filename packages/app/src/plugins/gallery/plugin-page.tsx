@@ -192,7 +192,7 @@ function InstalledControls({
       <Switch
         value={plugin.enabled}
         onValueChange={toggle}
-        disabled={pendingAction !== undefined || host.state !== "ready"}
+        disabled={pendingAction !== undefined || host.state !== "ready" || !host.canManage}
         accessibilityLabel={`${name}: ${t(
           plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
         )}`}
@@ -200,6 +200,7 @@ function InstalledControls({
       <PluginActionsMenu
         serverId={host.serverId}
         plugin={plugin}
+        canManage={host.canManage}
         listing={listing}
         repositoryUrl={listing?.repository.url}
         pendingAction={pendingAction}
@@ -347,7 +348,12 @@ function HeaderActionRow({
   return (
     <View style={styles.installRow}>
       <ListingInstallControl gallery={gallery} listing={listing} onInstall={onInstall} primary />
-      <PluginActionsMenu serverId={serverId} listing={listing} displayName={displayName} />
+      <PluginActionsMenu
+        serverId={serverId}
+        canManage={false}
+        listing={listing}
+        displayName={displayName}
+      />
     </View>
   );
 }

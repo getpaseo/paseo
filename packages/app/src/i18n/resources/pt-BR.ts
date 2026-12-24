@@ -2259,8 +2259,7 @@ export const ptBR: TranslationResources = {
       sharedTitle: "Acesso compartilhado",
       enableLabel: "Ativar o controle de acesso",
       enableHint: "Somente contas convidadas podem se conectar",
-      enableHintPassword: "Contas convidadas e quem tem a senha podem se conectar",
-      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      enableLockedHint: "Sempre ativado enquanto este host tiver uma senha",
       relayUpgradeLabel: "Links de relay antigos ainda conectam sem convite.",
       relayUpgradeAction: "Exigir convites pelo relay",
       relayLatchWarning:
@@ -2284,9 +2283,6 @@ export const ptBR: TranslationResources = {
       disableMessage: "Qualquer pessoa na sua rede poderá se conectar sem convite.",
       disableRelayNote: "Conexões pelo relay continuam exigindo convite.",
       disableConfirm: "Desativar",
-      disableRemovePasswordMessage:
-        "Qualquer pessoa na sua rede poderá se conectar sem convite, e a senha do host será removida.",
-      disabling: "Desativando...",
       otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",
       revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
