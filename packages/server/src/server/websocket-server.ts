@@ -2739,7 +2739,10 @@ export class VoiceAssistantWebSocketServer {
   }): Promise<void> {
     const { ws, message, pending } = params;
 
-    const signsInWithSavedSignIn = this.signsInWithSavedSignIn(message, pending);
+    const signsInWithSavedSignIn = this.signsInWithSavedSignIn(ws, message, pending);
+    if (signsInWithSavedSignIn === null) {
+      return;
+    }
     if (pending.upgradeRefusal && !signsInWithSavedSignIn) {
       this.refuseUpgrade(ws, pending, pending.upgradeRefusal);
       return;
@@ -2764,20 +2767,20 @@ export class VoiceAssistantWebSocketServer {
     }
 
     pending.authenticating = true;
-    if (signsInWithSavedSignIn) {
-      // Straight to the challenge: nothing that judges a password or a plugin credential runs first.
-      pending.admission = null;
-      await this.issuePendingDeviceChallenge(ws, message, pending, this.passwordStore.getVersion());
-      return;
-    }
     if (
       pending.admission &&
-      this.accessService?.helloSupersedesUpgrade(pending.admission, message)
+      (signsInWithSavedSignIn ||
+        this.accessService?.helloSupersedesUpgrade(pending.admission, message))
     ) {
       pending.admission = null;
     }
     if (!pending.admission) {
-      const admissionStatus = await this.admitPendingHello(ws, message, pending);
+      const admissionStatus = await this.admitPendingHello(
+        ws,
+        message,
+        pending,
+        signsInWithSavedSignIn,
+      );
       if (admissionStatus !== "admitted") {
         return;
       }
@@ -2788,19 +2791,55 @@ export class VoiceAssistantWebSocketServer {
   }
 
   /**
-   * Whether this `hello` signs in with a saved sign-in although the upgrade judged a password. The
-   * saved sign-in wins whatever the password was. An invitation is redeemed instead.
+   * Whether this `hello` signs in with a saved sign-in although the device sent a host password, on
+   * the upgrade or in `hello`. The saved sign-in wins whatever the password was. An invitation is
+   * redeemed instead. `null` when the lookup failed and the socket is closed.
    */
-  private signsInWithSavedSignIn(hello: WSHelloMessage, pending: PendingConnection): boolean {
-    const upgradeJudgedPassword =
-      pending.upgradeRefusal !== undefined || pending.admission?.authMethod === "header_bearer";
-    return (
-      upgradeJudgedPassword &&
-      hello.invite === undefined &&
-      hello.device !== undefined &&
-      hello.capabilities?.[CLIENT_CAPS.deviceAuth] === true &&
-      this.accessService?.hasSavedSignIn(hello.device.publicKeyB64) === true
-    );
+  private signsInWithSavedSignIn(
+    ws: WebSocketLike,
+    hello: WSHelloMessage,
+    pending: PendingConnection,
+  ): boolean | null {
+    const sentHostPassword =
+      pending.upgradeRefusal !== undefined ||
+      pending.admission?.authMethod === "header_bearer" ||
+      (pending.admission === null && hello.auth?.kind === "password");
+    if (
+      !sentHostPassword ||
+      hello.invite !== undefined ||
+      hello.device === undefined ||
+      hello.capabilities?.[CLIENT_CAPS.deviceAuth] !== true
+    ) {
+      return false;
+    }
+    return this.findSavedSignIn(ws, pending, hello.device.publicKeyB64);
+  }
+
+  /** `null` when the store could not answer, after closing the socket for the host's own fault. */
+  private findSavedSignIn(
+    ws: WebSocketLike,
+    pending: PendingConnection,
+    publicKeyB64: string,
+  ): boolean | null {
+    try {
+      return this.accessService?.hasSavedSignIn(publicKeyB64) === true;
+    } catch (error) {
+      this.closeForInternalError(ws, pending, error);
+      return null;
+    }
+  }
+
+  /** Whether the host password a device sent, on the upgrade or in `hello`, would let it in. */
+  private async hostPasswordLetsIn(
+    hello: WSHelloMessage,
+    pending: PendingConnection,
+  ): Promise<boolean> {
+    if (pending.upgradeRefusal) return false;
+    // Then the upgrade accepted the one it read.
+    if (hello.auth?.kind !== "password") return true;
+    // A host without a password verifies anything, but no password is what let a device in there.
+    if (!this.passwordStore.getPasswordHash()) return false;
+    return (await this.passwordStore.verify(hello.auth.password)).ok;
   }
 
   private refuseUpgrade(
@@ -3158,10 +3197,14 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocketLike,
     message: WSHelloMessage,
     pending: PendingConnection,
+    shown: { hello: WSHelloMessage; identity: WebSocketConnectionIdentity } = {
+      hello: message,
+      identity: pending.identity,
+    },
   ): Promise<"admitted" | "rejected" | "abstain"> {
-    if (!this.canTryPluginAccessAuthenticator(ws, message)) return "abstain";
+    if (!this.canTryPluginAccessAuthenticator(ws, shown.hello)) return "abstain";
     const outcome = await authenticateAndResolve({
-      connection: this.buildPluginAccessConnection(message, pending.identity),
+      connection: this.buildPluginAccessConnection(shown.hello, shown.identity),
       authenticate: (conn) => this.pluginRuntime!.authenticateAccess!(conn),
       resolveIdentity: (identity) =>
         this.accessService!.resolvePluginAuthenticatedAccount(identity),
@@ -3170,11 +3213,36 @@ export class VoiceAssistantWebSocketServer {
     if (this.pendingConnections.get(ws) !== pending) return "rejected";
     if (outcome.kind === "abstain") return "abstain";
     if (outcome.kind === "rejected") {
-      await this.rejectPendingHello(ws, message, outcome);
+      // An upgrade that refused the device stays the answer unless someone lets it in.
+      if (pending.upgradeRefusal) {
+        this.refuseUpgrade(ws, pending, pending.upgradeRefusal);
+      } else {
+        await this.rejectPendingHello(ws, message, outcome);
+      }
       return "rejected";
     }
+    pending.upgradeRefusal = undefined;
     pending.admission = outcome.admission;
     return "admitted";
+  }
+
+  /**
+   * A saved sign-in does not take a device past the authenticators on the strength of a password
+   * that did not let it in. They are asked first, as if it had sent none.
+   */
+  private async authenticateSavedSignIn(
+    ws: WebSocketLike,
+    message: WSHelloMessage,
+    pending: PendingConnection,
+  ): Promise<"admitted" | "rejected" | "abstain"> {
+    if (await this.hostPasswordLetsIn(message, pending)) return "abstain";
+    if (this.pendingConnections.get(ws) !== pending) return "rejected";
+    return this.tryPluginAccessAuthenticator(
+      ws,
+      message,
+      pending,
+      withoutHostPassword(message, pending.identity),
+    );
   }
 
   private async rejectPendingHello(
@@ -3315,11 +3383,14 @@ export class VoiceAssistantWebSocketServer {
     ws: WebSocketLike,
     message: WSHelloMessage,
     pending: PendingConnection,
+    signsInWithSavedSignIn: boolean,
   ): Promise<"admitted" | "challenged" | "rejected"> {
     if (pending.admission) return "admitted";
     try {
       const passwordVersionBefore = this.passwordStore.getVersion();
-      const pluginAuthResult = await this.tryPluginAccessAuthenticator(ws, message, pending);
+      const pluginAuthResult = signsInWithSavedSignIn
+        ? await this.authenticateSavedSignIn(ws, message, pending)
+        : await this.tryPluginAccessAuthenticator(ws, message, pending);
       if (pluginAuthResult !== "abstain") {
         return pluginAuthResult;
       }
@@ -3331,17 +3402,26 @@ export class VoiceAssistantWebSocketServer {
       }
       return await this.resolveLegacySessionHello(ws, message, pending, passwordVersionBefore);
     } catch (error) {
-      // An internal failure says nothing about the credential, so it is not a rejection reason.
-      pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
-      if (this.pendingConnections.get(ws) === pending) {
-        this.clearPendingConnection(ws);
-        try {
-          ws.close(WS_CLOSE_INTERNAL_ERROR, "Internal error");
-        } catch {
-          // The transport may already be closed.
-        }
-      }
+      this.closeForInternalError(ws, pending, error);
       return "rejected";
+    }
+  }
+
+  /** An internal failure says nothing about the credential, so it is not a rejection reason. */
+  private closeForInternalError(
+    ws: WebSocketLike,
+    pending: PendingConnection,
+    error: unknown,
+  ): void {
+    pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
+    if (this.pendingConnections.get(ws) !== pending) {
+      return;
+    }
+    this.clearPendingConnection(ws);
+    try {
+      ws.close(WS_CLOSE_INTERNAL_ERROR, "Internal error");
+    } catch {
+      // The transport may already be closed.
     }
   }
 
@@ -3514,12 +3594,15 @@ export class VoiceAssistantWebSocketServer {
 
     // Only a sign-in that still stands overrides the upgrade's refusal. One revoked while the proof
     // was in flight must not fall through to a password.
-    if (
-      pending.upgradeRefusal &&
-      !accessService.hasSavedSignIn(challengeState.device.publicKeyB64)
-    ) {
-      this.refuseUpgrade(ws, pending, pending.upgradeRefusal);
-      return;
+    if (pending.upgradeRefusal) {
+      const stillSignedIn = this.findSavedSignIn(ws, pending, challengeState.device.publicKeyB64);
+      if (stillSignedIn === null) {
+        return;
+      }
+      if (!stillSignedIn) {
+        this.refuseUpgrade(ws, pending, pending.upgradeRefusal);
+        return;
+      }
     }
 
     const resolution = await accessService.resolveHello({
@@ -5927,6 +6010,30 @@ type HelloConnectionLifecycle =
       parentSessionId?: string;
       transportOverride?: AccessTransport;
     };
+
+/** The same attempt as a device that sent no host password would have made it. */
+function withoutHostPassword(
+  hello: WSHelloMessage,
+  identity: WebSocketConnectionIdentity,
+): { hello: WSHelloMessage; identity: WebSocketConnectionIdentity } {
+  return {
+    hello: hello.auth?.kind === "password" ? { ...hello, auth: undefined } : hello,
+    identity: identity.headers
+      ? { ...identity, headers: withoutBearerCredential(identity.headers) }
+      : identity,
+  };
+}
+
+function withoutBearerCredential(headers: Record<string, string>): Record<string, string> {
+  const kept = { ...headers };
+  if (extractHttpBearerToken(kept.authorization) !== null) {
+    delete kept.authorization;
+  }
+  if (extractWsBearerProtocol(kept["sec-websocket-protocol"]) !== null) {
+    delete kept["sec-websocket-protocol"];
+  }
+  return kept;
+}
 
 function resolveHelloLifecycle(
   registration: PluginSocketRegistration | undefined,

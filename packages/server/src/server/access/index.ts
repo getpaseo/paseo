@@ -251,7 +251,7 @@ export class AccessService {
   }
 
   /**
-   * Whether a device on this route needs an invite or a saved sign-in. The host's own machine never
+   * Whether a device on this route needs an invite or a saved sign-in. The local socket never
    * does, so callers let it in as Owner before asking.
    */
   isInviteMandatoryOn(route: "direct" | "relay"): boolean {

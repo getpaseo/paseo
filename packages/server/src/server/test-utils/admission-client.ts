@@ -33,6 +33,8 @@ export interface Credentials {
   password?: string;
   /** A password sent on the upgrade alone, with nothing in the hello. The relay has no upgrade. */
   upgradePassword?: string;
+  /** A plugin authenticator's credential, sent in `hello.auth` in place of the password. */
+  pluginAuth?: Record<string, unknown>;
   key?: DeviceKey;
   invite?: string;
 }
@@ -93,7 +95,7 @@ export async function connectClient(
   credentials: Credentials,
 ): Promise<Connection> {
   connectionCounter += 1;
-  const { password, upgradePassword = password, key, invite } = credentials;
+  const { password, upgradePassword = password, pluginAuth, key, invite } = credentials;
   let rejection: string | null = null;
   let closedAs: string | null = null;
   let serverInfo: Record<string, unknown> | null = null;
@@ -156,6 +158,7 @@ export async function connectClient(
     protocolVersion: 1,
     appVersion: "0.22.4",
     ...(password ? { auth: { kind: "password", password } } : {}),
+    ...(pluginAuth ? { auth: { kind: "plugin", payload: pluginAuth } } : {}),
     ...(key ? { device: { alg: "ed25519", publicKeyB64: key.publicKeyB64 } } : {}),
     ...(invite ? { invite } : {}),
     capabilities: {

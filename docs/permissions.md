@@ -19,7 +19,9 @@ A pairing invitation is neither. It is an expiring, single-use exchange that cre
 
 ## Admission order
 
-A device connecting from the host's own machine is the Owner. From anywhere else the daemon looks at a saved sign-in first: a valid one is its account, with that account's permissions, whatever password comes with it and whether or not the route requires an invite. The WebSocket upgrade reads a password before the daemon knows the device, so it holds a refusal until `hello` names the device key. A plugin authenticator is the exception: it still runs before the saved sign-in is looked at. HTTP has no `hello`, so a password refusal there is immediate and saved sign-ins do not apply.
+A device on the local socket is the Owner. Every other connection, one to `127.0.0.1` included, is judged by what it brings. A valid saved sign-in is its account, with that account's permissions, whatever password comes with it and whether or not the route requires an invite. The WebSocket upgrade reads a password before the daemon knows the device, so it holds a refusal until `hello` names the device key. HTTP has no `hello`, so a password refusal there is immediate and saved sign-ins do not apply.
+
+A plugin authenticator comes before the saved sign-in, and can refuse a signed-in device or sign it in as another account. It is asked about a device that the host password has not let in, if the device brings the plugin's credential, or brings neither a password nor an invite. It is also asked when a saved sign-in is about to let in a device whose password did not, as if that device had sent none: a wrong password never gets further than no password. If the upgrade had refused that password and the authenticator does not sign the device in or abstain, the device gets the upgrade's refusal.
 
 ## Device keys in the app
 

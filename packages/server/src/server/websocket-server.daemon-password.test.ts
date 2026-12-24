@@ -1,3 +1,5 @@
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import {
@@ -888,6 +890,29 @@ describe("live daemon password management and session eviction", () => {
         received: [],
       })),
     );
+  }, 30_000);
+
+  test("reports a saved sign-in lookup that fails as an internal error", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("correct-secret") },
+    });
+    daemons.push(testDaemon);
+    const database = new DatabaseSync(path.join(testDaemon.paseoHome, "paseo.db"));
+    database.exec("ALTER TABLE device_credentials RENAME TO device_credentials_gone");
+    database.close();
+
+    const answer = await upgradeWithWrongPassword(`ws://127.0.0.1:${testDaemon.port}/ws`, {
+      type: "hello",
+      clientId: "cid_broken_lookup",
+      clientType: "browser",
+      protocolVersion: 1,
+      device: { alg: "ed25519", publicKeyB64: generateDeviceKeypair().publicKeyB64 },
+      capabilities: { [CLIENT_CAPS.deviceAuth]: true },
+    });
+
+    expect(answer).toEqual({ code: 1011, reason: "Internal error", received: [] });
   }, 30_000);
 
   test("paces wrong passwords on the upgrade, verifying each connection once", async () => {
