@@ -36,9 +36,12 @@ export function windowsCommandShell(env: NodeJS.ProcessEnv): string {
   return readEnv(env, "ComSpec") ?? readEnv(process.env, "ComSpec") ?? "cmd.exe";
 }
 
-// Windows environment names ignore case, and a copied env object keeps whatever case it had.
+// Windows environment names ignore case, and a copied env object keeps whatever case it had. Node's
+// child_process gives the child the lexicographically first spelling when keys differ only by case.
 function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+  const [key] = Object.keys(env)
+    .filter((candidate) => candidate.toLowerCase() === name.toLowerCase())
+    .sort();
   return key === undefined ? undefined : env[key] || undefined;
 }
 
