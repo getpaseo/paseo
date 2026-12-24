@@ -202,6 +202,17 @@ async function collectUntilTerminal(
   return events;
 }
 
+/** Pulls the stream forward until `turn_started` arrives and returns it. */
+async function waitForTurnStarted(
+  stream: AsyncGenerator<AgentStreamEvent>,
+): Promise<Extract<AgentStreamEvent, { type: "turn_started" }>> {
+  while (true) {
+    const next = await stream.next();
+    if (next.done) throw new Error("Stream ended before turn_started");
+    if (next.value.type === "turn_started") return next.value;
+  }
+}
+
 /** Pulls the stream forward without closing it, so the caller can keep reading afterwards. */
 async function consumeUntil(
   stream: AsyncGenerator<AgentStreamEvent>,
@@ -338,15 +349,15 @@ async function startSteeredTurn(sessionId: string): Promise<{
   }).createSession({ provider: "claude", cwd: process.cwd() });
 
   const turn = streamSession(session, "original running prompt");
-  const start = await turn.next();
-  if (!start.value || start.value.type !== "turn_started" || !start.value.turnId) {
+  const start = await waitForTurnStarted(turn);
+  if (!start.turnId) {
     throw new Error("Expected the original Claude turn to start");
   }
   await waitFor(() => query?.prompts.length === 1);
   await waitForInitRouted(() => query);
 
   const steered = await session.steerActiveTurn!("queued steer", {
-    expectedTurnId: start.value.turnId,
+    expectedTurnId: start.turnId,
     clientMessageId: "steer-client",
   });
   await waitFor(() => query?.prompts.length === 2);
@@ -989,7 +1000,7 @@ test("stale abort result after replacement start does not poison the new foregro
   });
 
   const secondTurn = streamSession(session, "second prompt");
-  const secondStarted = await secondTurn.next();
+  const secondStartedPromise = waitForTurnStarted(secondTurn);
   await waitFor(() => queryRef?.prompts.length === 2);
 
   queryRef?.emit({
@@ -1005,7 +1016,8 @@ test("stale abort result after replacement start does not poison the new foregro
   });
   queryRef?.emit(buildSuccessResult("interrupt-stale-result-session"));
 
-  const secondTurnEvents = [secondStarted.value!, ...(await collectUntilTerminal(secondTurn))];
+  const secondStarted = await secondStartedPromise;
+  const secondTurnEvents = [secondStarted, ...(await collectUntilTerminal(secondTurn))];
   unsubscribe();
 
   expect(secondTurnEvents.some((event) => event.type === "turn_failed")).toBe(false);

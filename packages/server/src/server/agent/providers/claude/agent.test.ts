@@ -680,40 +680,7 @@ describe("ClaudeAgentClient binary resolution", () => {
 describe("ClaudeAgentSession features", () => {
   const logger = createTestLogger();
 
-  function createQueryMock() {
-    let endQuery: (() => void) | null = null;
-    const queryEnded = new Promise<void>((resolve) => {
-      endQuery = resolve;
-    });
-    const queryReturn = vi.fn(async () => {
-      endQuery?.();
-    });
-    const queryMock = {
-      close: vi.fn(),
-      return: queryReturn,
-      applyFlagSettings: vi.fn(async () => undefined),
-      setModel: vi.fn(async () => undefined),
-      getContextUsage: vi.fn(async () => undefined),
-      supportedCommands: vi.fn(async () => []),
-      [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
-        return {
-          next: async () => {
-            await queryEnded;
-            return { value: undefined, done: true };
-          },
-        };
-      },
-    };
-    const launches: Array<{ options: Record<string, unknown> }> = [];
-    const queryFactory = vi.fn((input) => {
-      launches.push(input);
-      return queryMock;
-    });
-    return { queryFactory, queryMock, launches };
-  }
-
   function createStreamingQueryMock() {
-    const mock = createQueryMock();
     const messages: SDKMessage[] = [];
     let pending: ((result: IteratorResult<SDKMessage, void>) => void) | null = null;
     let ended = false;
@@ -722,29 +689,97 @@ describe("ClaudeAgentSession features", () => {
       pending?.({ done: true, value: undefined });
       pending = null;
     };
-    mock.queryMock.close.mockImplementation(finish);
-    mock.queryMock.return.mockImplementation(async () => finish());
-    mock.queryMock[Symbol.asyncIterator] = () => ({
-      next: async () => {
-        const message = messages.shift();
-        if (message) return { done: false, value: message };
-        if (ended) return { done: true, value: undefined };
-        return new Promise<IteratorResult<SDKMessage, void>>((resolve) => {
-          pending = resolve;
-        });
-      },
-    });
-    return {
-      ...mock,
-      push(message: SDKMessage) {
-        if (pending) {
-          pending({ done: false, value: message });
-          pending = null;
-        } else {
-          messages.push(message);
-        }
+    const push = (message: SDKMessage) => {
+      if (ended) return;
+      if (pending) {
+        pending({ done: false, value: message });
+        pending = null;
+      } else {
+        messages.push(message);
+      }
+    };
+    const queryReturn = vi.fn(async () => finish());
+    const queryMock = {
+      close: vi.fn(finish),
+      return: queryReturn,
+      applyFlagSettings: vi.fn(async () => undefined),
+      setModel: vi.fn(async () => undefined),
+      getContextUsage: vi.fn(async () => undefined),
+      supportedCommands: vi.fn(async () => []),
+      [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
+        return {
+          next: async () => {
+            const message = messages.shift();
+            if (message) return { done: false, value: message };
+            if (ended) return { done: true, value: undefined };
+            return new Promise<IteratorResult<SDKMessage, void>>((resolve) => {
+              pending = resolve;
+            });
+          },
+        };
       },
     };
+    const launches: Array<{ options: Record<string, unknown>; prompt?: AsyncIterable<unknown> }> =
+      [];
+    const queryFactory = vi.fn(
+      (input: { options: Record<string, unknown>; prompt?: AsyncIterable<SDKUserMessage> }) => {
+        if (input.prompt && typeof input.prompt[Symbol.asyncIterator] === "function") {
+          const source = input.prompt;
+          const buffered: SDKUserMessage[] = [];
+          let promptWaiter: ((result: IteratorResult<SDKUserMessage, void>) => void) | null = null;
+          let promptDone = false;
+          void (async () => {
+            try {
+              for await (const message of source) {
+                if ((message as { priority?: unknown }).priority !== "next") {
+                  push({
+                    type: "command_lifecycle",
+                    command_uuid: message.uuid,
+                    state: "started",
+                  } as unknown as SDKMessage);
+                }
+                if (promptWaiter) {
+                  const resolve = promptWaiter;
+                  promptWaiter = null;
+                  resolve({ done: false, value: message });
+                } else {
+                  buffered.push(message);
+                }
+              }
+            } finally {
+              promptDone = true;
+              if (promptWaiter) {
+                const resolve = promptWaiter;
+                promptWaiter = null;
+                resolve({ done: true, value: undefined });
+              }
+            }
+          })();
+          input.prompt = {
+            [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage, void> {
+              return {
+                next: async () => {
+                  const next = buffered.shift();
+                  if (next) return { done: false, value: next };
+                  if (promptDone) return { done: true, value: undefined };
+                  return new Promise<IteratorResult<SDKUserMessage, void>>((resolve) => {
+                    promptWaiter = resolve;
+                  });
+                },
+              };
+            },
+          };
+        }
+        launches.push(input);
+        return queryMock;
+      },
+    );
+    return { queryFactory, queryMock, launches, push };
+  }
+
+  function createQueryMock() {
+    const { queryFactory, queryMock, launches } = createStreamingQueryMock();
+    return { queryFactory, queryMock, launches };
   }
 
   async function startToolForClosure() {
@@ -1956,7 +1991,7 @@ describe("ClaudeAgentSession features", () => {
   });
 
   async function captureSdkUserMessage(prompt: AgentPromptInput): Promise<SDKUserMessage> {
-    const { queryFactory, queryMock } = createQueryMock();
+    const { queryFactory, queryMock, push } = createStreamingQueryMock();
     let resolveSent: ((message: SDKUserMessage) => void) | null = null;
     const sent = new Promise<SDKUserMessage>((resolve) => {
       resolveSent = resolve;
@@ -1964,6 +1999,11 @@ describe("ClaudeAgentSession features", () => {
     queryFactory.mockImplementation((input: { prompt: AsyncIterable<SDKUserMessage> }) => {
       void (async () => {
         for await (const message of input.prompt) {
+          push({
+            type: "command_lifecycle",
+            command_uuid: message.uuid,
+            state: "started",
+          } as unknown as SDKMessage);
           resolveSent?.(message);
           break;
         }
@@ -4332,7 +4372,9 @@ describe("ClaudeAgentSession context window usage", () => {
   }
 
   test("emits turn_started before the submitted user message", async () => {
-    const session = await createSessionForTurns([[]]);
+    const session = await createSessionForTurns([
+      [{ type: "system", subtype: "init", session_id: "session-1", permissionMode: "default" }],
+    ]);
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
@@ -5756,7 +5798,7 @@ describe("ClaudeAgentSession context window usage", () => {
     const result = await session.run("turn");
     await session.close();
 
-    expect(result.timeline).toEqual([
+    expect(result.timeline.filter((item) => item.type === "assistant_message")).toEqual([
       {
         type: "assistant_message",
         text: "Here is the answer.",

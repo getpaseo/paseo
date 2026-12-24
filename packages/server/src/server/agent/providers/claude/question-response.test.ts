@@ -9,12 +9,23 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 // Keep its stream open until close; permission state belongs entirely to the session.
 function createSdkFake() {
   let canUseTool: CanUseTool | undefined;
+  let connected!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    connected = resolve;
+  });
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => {
     finish = resolve;
   });
-  const queryFactory: ClaudeQueryFactory = ({ options }) => {
+  const queryFactory: ClaudeQueryFactory = ({ prompt, options }) => {
     canUseTool = options.canUseTool;
+    if (typeof prompt !== "string") {
+      void prompt[Symbol.asyncIterator]()
+        .next()
+        .then(() => connected());
+    } else {
+      connected();
+    }
     return {
       close: finish,
       return: async () => {
@@ -33,6 +44,7 @@ function createSdkFake() {
   };
   return {
     queryFactory,
+    ready,
     ask: (input: Record<string, unknown>) => {
       if (!canUseTool) throw new Error("SDK permission callback was not configured");
       return canUseTool("AskUserQuestion", input, {
@@ -70,9 +82,11 @@ describe("Claude question permission responses", () => {
         resolveBinary: async () => "/test/claude/bin",
       }).createSession({ provider: "claude", cwd: process.cwd(), modeId: "default" });
       try {
-        await session.startTurn("Ask which colour");
+        const started = session.startTurn("Ask which colour");
+        await sdk.ready;
         const answer = sdk.ask(questionInput);
         void answer.catch(() => undefined);
+        await started;
         const request = session.getPendingPermissions()[0]!;
         expect(request.kind).toBe("question");
         await expect(session.respondToPermission(request.id, response)).rejects.toMatchObject({
@@ -124,9 +138,11 @@ describe("Claude question permission responses", () => {
       resolveBinary: async () => "/test/claude/bin",
     }).createSession({ provider: "claude", cwd: process.cwd(), modeId: "default" });
     try {
-      await session.startTurn("Ask which colour");
+      const started = session.startTurn("Ask which colour");
+      await sdk.ready;
       const answer = sdk.ask(input);
       void answer.catch(() => undefined);
+      await started;
       const request = session.getPendingPermissions()[0]!;
       await session.respondToPermission(request.id, {
         behavior: "allow",
@@ -150,9 +166,11 @@ describe("Claude question permission responses", () => {
       resolveBinary: async () => "/test/claude/bin",
     }).createSession({ provider: "claude", cwd: process.cwd(), modeId: "default" });
     try {
-      await session.startTurn("Ask which colour");
+      const started = session.startTurn("Ask which colour");
+      await sdk.ready;
       const answer = sdk.ask(questionInput);
       void answer.catch(() => undefined);
+      await started;
       const request = session.getPendingPermissions()[0]!;
       await session.respondToPermission(request.id, { behavior: "deny", message: "No answer" });
       await expect(answer).resolves.toMatchObject({ behavior: "deny", message: "No answer" });

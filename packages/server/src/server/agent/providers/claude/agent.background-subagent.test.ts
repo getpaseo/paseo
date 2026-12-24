@@ -13,7 +13,11 @@ import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
-import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
+import {
+  AgentTurnStartCanceledError,
+  type AgentSession,
+  type AgentStreamEvent,
+} from "../../agent-sdk-types.js";
 import type { AgentTimelineRow } from "../../agent-manager.js";
 import { projectTimelineRows } from "../../timeline-projection.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -953,10 +957,11 @@ async function createPumpedClaudeSession() {
   };
   /** Starts a foreground turn and returns once Claude has opened it. */
   async function startTurn(prompt: string) {
-    await session.startTurn(prompt);
+    const started = session.startTurn(prompt);
     await connection;
     const input = await nativeInput.next();
     await push({ type: "command_lifecycle", command_uuid: input.value.uuid, state: "started" });
+    await started;
     await push(init);
   }
   return { session, push, stop, startTurn, init, result };
@@ -1123,17 +1128,22 @@ function createWithdrawableQuery() {
 async function createWithdrawableSession() {
   const withdrawn = createWithdrawableQuery();
   let nativeInput!: AsyncIterator<SDKUserMessage>;
+  let connected!: () => void;
+  const connection = new Promise<void>((resolve) => {
+    connected = resolve;
+  });
   const session = await new ClaudeAgentClient({
     logger: createTestLogger(),
     resolveBinary: async () => "/test/claude/bin",
     queryFactory: ({ prompt }) => {
       if (typeof prompt === "string") throw new Error("Expected streaming input");
       nativeInput = prompt[Symbol.asyncIterator]();
+      connected();
       return withdrawn.query;
     },
   }).createSession({ provider: "claude", cwd: process.cwd() });
   // The query starts on the first prompt, so the input iterator exists only from then on.
-  return { session, withdrawn, promptIterator: () => nativeInput };
+  return { session, withdrawn, connection, promptIterator: () => nativeInput };
 }
 
 interface SessionRuntimeInternals {
@@ -1141,37 +1151,38 @@ interface SessionRuntimeInternals {
 }
 
 test("a prompt withdrawn before Claude starts leaves the runtime stoppable", async () => {
-  const { session, withdrawn, promptIterator } = await createWithdrawableSession();
+  const { session, withdrawn, connection, promptIterator } = await createWithdrawableSession();
   try {
-    await session.startTurn("hello");
+    const startPromise = session.startTurn("hello");
+    void startPromise.catch(() => undefined);
+    await connection;
     const prompt = await promptIterator().next();
     // Claude never sent init, so it never started this prompt: the cancel withdraws it.
     await session.interrupt();
+    await expect(startPromise).rejects.toBeInstanceOf(AgentTurnStartCanceledError);
 
-    await vi.waitFor(() => {
-      expect(withdrawn.query.cancelAsyncMessage).toHaveBeenCalledWith(prompt.value.uuid);
-    });
+    expect(withdrawn.query.cancelAsyncMessage).toHaveBeenCalledWith(prompt.value.uuid);
     expect(withdrawn.query.interrupt).not.toHaveBeenCalled();
     // A process that was sent a prompt and then withdrew it owns no background work, so idle
     // cleanup must be able to stop it.
-    await vi.waitFor(async () => {
-      expect(await session.canStopRuntime!()).toBe(true);
-    });
+    expect(await session.canStopRuntime!()).toBe(true);
   } finally {
     await session.close();
   }
 });
 
 test("a prompt Claude had already started keeps the runtime held after the cancel", async () => {
-  const { session, withdrawn, promptIterator } = await createWithdrawableSession();
+  const { session, withdrawn, connection, promptIterator } = await createWithdrawableSession();
   try {
-    await session.startTurn("hello");
+    const startPromise = session.startTurn("hello");
+    await connection;
     const prompt = await promptIterator().next();
     withdrawn.push({
       type: "command_lifecycle",
       command_uuid: prompt.value.uuid,
       state: "started",
     });
+    await startPromise;
     await vi.waitFor(() =>
       expect(asInternals<SessionRuntimeInternals>(session).mainTurnInFlight).toBe(true),
     );
@@ -1187,15 +1198,17 @@ test("a prompt Claude had already started keeps the runtime held after the cance
 });
 
 test("withdrawing a queued steer during a started turn before init keeps the runtime held", async () => {
-  const { session, withdrawn, promptIterator } = await createWithdrawableSession();
+  const { session, withdrawn, connection, promptIterator } = await createWithdrawableSession();
   try {
-    const { turnId } = await session.startTurn("hello");
+    const startPromise = session.startTurn("hello");
+    await connection;
     const prompt = await promptIterator().next();
     withdrawn.push({
       type: "command_lifecycle",
       command_uuid: prompt.value.uuid,
       state: "started",
     });
+    const { turnId } = await startPromise;
     await vi.waitFor(() =>
       expect(asInternals<SessionRuntimeInternals>(session).mainTurnInFlight).toBe(true),
     );
@@ -1205,10 +1218,8 @@ test("withdrawing a queued steer during a started turn before init keeps the run
 
     await session.interrupt();
 
-    await vi.waitFor(() => {
-      expect(withdrawn.query.cancelAsyncMessage).toHaveBeenCalledWith(steeredPrompt.value.uuid);
-      expect(withdrawn.query.interrupt).toHaveBeenCalled();
-    });
+    expect(withdrawn.query.cancelAsyncMessage).toHaveBeenCalledWith(steeredPrompt.value.uuid);
+    expect(withdrawn.query.interrupt).toHaveBeenCalled();
     expect(await session.canStopRuntime!()).toBe(false);
   } finally {
     await session.close();

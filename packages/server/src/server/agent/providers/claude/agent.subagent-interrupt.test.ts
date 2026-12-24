@@ -92,13 +92,14 @@ describe("subagent lifecycle across an interrupt", () => {
       if (event.type === "provider_subagent") subagentEvents.push(event.event);
     });
 
-    await session.startTurn("delegate work");
+    const started = session.startTurn("delegate work");
     channel.push({
       type: "system",
       subtype: "init",
       session_id: "bg-session",
       permissionMode: "default",
     });
+    await started;
     channel.push({
       type: "system",
       subtype: "task_started",
