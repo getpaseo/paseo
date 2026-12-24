@@ -9,7 +9,7 @@ const SecretsFileSchema = z.object({
   instances: z.record(z.string(), z.record(z.string(), z.string())),
   /** The provider each instance ID was last used with. Its secrets are only ever shown to it. */
   owners: z.record(z.string(), z.string()).default({}),
-  managedDirectories: z.array(z.string()),
+  managedDirectories: z.array(z.string()).default([]),
   /** IDs whose directory could not be deleted: whoever claims one next removes it first. */
   pendingDeletion: z.array(z.string()).optional(),
 });

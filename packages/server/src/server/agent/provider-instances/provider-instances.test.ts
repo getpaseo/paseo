@@ -276,6 +276,23 @@ describe("instance secrets", () => {
     expect(await second.readSecrets()).toEqual({ apiKey: "key" });
   });
 
+  test("loads a v1 file written before managedDirectories existed without owning directories", async () => {
+    writeFileSync(
+      secretsFile(),
+      JSON.stringify({
+        version: 1,
+        instances: {},
+        owners: { claude: "claude", codex: "codex" },
+      }),
+    );
+
+    const secrets = createInstanceSecrets(home);
+    expect(await secrets.owner("claude")).toBe("claude");
+    expect(await secrets.owner("codex")).toBe("codex");
+    expect(await secrets.ownsDirectory("claude")).toBe(false);
+    expect(await secrets.ownsDirectory("codex")).toBe(false);
+  });
+
   test("refuses to overwrite a file it cannot read", async () => {
     writeFileSync(secretsFile(), "{ not json");
 
