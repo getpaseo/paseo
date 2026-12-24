@@ -2261,16 +2261,11 @@ describe("ClaudeAgentSession features", () => {
       queryFactory: claude.queryFactory,
       resolveBinary: async () => "/test/claude/bin",
     }).createSession({ provider: "claude", cwd: process.cwd() });
-    const ask = (toolName: string, toolUseID: string) =>
-      claude.canUseTool!(toolName, {}, {
-        signal: new AbortController().signal,
-        toolUseID,
-      } as never);
 
     try {
       const { turnId } = await session.startTurn("first turn");
       await claude.received("first turn");
-      const firstPermission = ask("ExitPlanMode", "tool-1");
+      const firstPermission = claude.askPermission("ExitPlanMode", { toolUseID: "tool-1" });
       expect(session.getPendingPermissions()).toHaveLength(1);
 
       await expect(
@@ -2284,7 +2279,7 @@ describe("ClaudeAgentSession features", () => {
         interrupt: undefined,
         message: expect.stringContaining("message instead of approving"),
       });
-      await expect(ask("Write", "tool-2")).resolves.toMatchObject({
+      await expect(claude.askPermission("Write", { toolUseID: "tool-2" })).resolves.toMatchObject({
         behavior: "deny",
         interrupt: undefined,
       });
@@ -2292,7 +2287,7 @@ describe("ClaudeAgentSession features", () => {
       await claude.received("review this instead");
       claude.emit(claude.lifecycle("review this instead", "started"));
       await claude.drained();
-      const laterPermission = ask("Write", "tool-3");
+      const laterPermission = claude.askPermission("Write", { toolUseID: "tool-3" });
       expect(session.getPendingPermissions()).toHaveLength(1);
       const requestId = session.getPendingPermissions()[0]!.id;
       await session.respondToPermission(requestId, { behavior: "deny", message: "test cleanup" });

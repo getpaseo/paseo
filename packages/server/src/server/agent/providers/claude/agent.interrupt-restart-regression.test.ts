@@ -7,6 +7,7 @@ import { createAbortedResult } from "./test-utils/query-factory.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 import {
   getAgentStreamEventTurnId,
+  isTurnTerminalEvent,
   type AgentSession,
   type AgentStreamEvent,
 } from "../../agent-sdk-types.js";
@@ -1170,7 +1171,9 @@ test("auto-completes an open autonomous turn when a foreground prompt starts", a
   const turn = (id: string | undefined) =>
     observed.filter((event) => getAgentStreamEventTurnId(event) === id);
   const ends = (id: string | undefined) =>
-    turn(id).flatMap(({ type }) => (/^turn_(completed|failed|canceled)$/.test(type) ? [type] : []));
+    turn(id)
+      .filter(isTurnTerminalEvent)
+      .map((event) => event.type);
   expect(collectAssistantText(turn(autonomousId))).toBe("BACKGROUND_ONLY_RESPONSE");
   expect(ends(autonomousId)).toEqual(["turn_completed"]);
   expect(collectAssistantText(turn(turnId))).toBe("FOREGROUND_RESPONSE");

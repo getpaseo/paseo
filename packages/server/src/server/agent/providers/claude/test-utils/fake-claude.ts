@@ -11,7 +11,8 @@ export class FakeClaude {
   readonly prompts: Array<{ text: string; uuid: string }> = [];
   readonly interrupt = vi.fn(async () => undefined);
   readonly cancelAsyncMessage = vi.fn(async (_uuid: string) => false);
-  canUseTool: CanUseTool | undefined;
+  private canUseTool: CanUseTool | undefined;
+  private launched = false;
   private readonly frames: unknown[] = [];
   private drainListeners: Array<() => void> = [];
   private wake: () => void = () => {};
@@ -19,6 +20,8 @@ export class FakeClaude {
 
   readonly queryFactory: ClaudeQueryFactory = ({ prompt, options }) => {
     if (typeof prompt === "string") throw new Error("Expected streaming input");
+    if (this.launched) throw new Error("Claude was launched twice");
+    this.launched = true;
     this.canUseTool = options?.canUseTool;
     void this.readPrompts(prompt);
     const controls = {
@@ -51,9 +54,17 @@ export class FakeClaude {
   }
 
   uuidOf(text: string): string {
-    const prompt = this.prompts.find((candidate) => candidate.text === text);
-    if (!prompt) throw new Error(`Claude never received ${text}`);
-    return prompt.uuid;
+    const matches = this.prompts.filter((prompt) => prompt.text === text);
+    if (matches.length !== 1) throw new Error(`Claude received ${text} ${matches.length} times`);
+    return matches[0].uuid;
+  }
+
+  async askPermission(
+    toolName: string,
+    options: Omit<Parameters<CanUseTool>[2], "signal">,
+  ): ReturnType<CanUseTool> {
+    if (!this.canUseTool) throw new Error("Claude has no permission callback");
+    return this.canUseTool(toolName, {}, { signal: new AbortController().signal, ...options });
   }
 
   async received(text: string): Promise<void> {

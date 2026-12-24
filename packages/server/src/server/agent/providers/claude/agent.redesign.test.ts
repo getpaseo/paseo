@@ -1583,6 +1583,8 @@ test("an interrupt after Claude took the message but before it started stops it"
   claude.cancelAsyncMessage.mockResolvedValue(false);
   sdkQueryFactory.mockImplementation(claude.queryFactory);
   const session = await createSession();
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
 
   await session.startTurn("hello");
   await claude.received("hello");
@@ -1591,8 +1593,16 @@ test("an interrupt after Claude took the message but before it started stops it"
 
   await vi.waitFor(() => expect(claude.interrupt).toHaveBeenCalledTimes(1));
   expect(claude.cancelAsyncMessage).toHaveBeenCalledWith(claude.uuidOf("hello"));
-  claude.emit(createAbortedResult());
+
+  // A replacement starts before the stopped prompt reports its result, which names no reason.
+  const { turnId } = await session.startTurn("replacement");
+  await claude.received("replacement");
+  claude.emit(createAbortedResult({ errors: [] }));
   await stopping;
+  claude.emit(claude.lifecycle("replacement", "started"), claudeTurnInit(), successResult());
+  await claude.drained();
+  expect(events.filter((event) => event.type === "turn_failed")).toEqual([]);
+  expect(events).toContainEqual(expect.objectContaining({ type: "turn_completed", turnId }));
 
   await session.close();
 });
