@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { TextStyle } from "react-native";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
+import { seedClipboard } from "@/assistant-selection-copy/clipboard.browser-support";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
 import { lightTheme } from "@/styles/theme";
 import {
@@ -453,14 +454,7 @@ describe("a prompt copied from the transcript", () => {
     const source = 'Read @"docs/release notes.md" then /review it';
     const body = mountInCopySurface(source);
     const composer = mountEditor({ prompt: PROMPT });
-    // A copy that writes nothing must not pass on what an earlier test left on the clipboard.
-    const seed = (event: ClipboardEvent) => {
-      event.stopImmediatePropagation();
-      event.preventDefault();
-      event.clipboardData!.setData("text/plain", "nothing copied");
-    };
-    window.addEventListener("copy", seed, { capture: true, once: true });
-    await userEvent.copy();
+    await seedClipboard("nothing copied");
 
     const range = document.createRange();
     range.selectNodeContents(body);

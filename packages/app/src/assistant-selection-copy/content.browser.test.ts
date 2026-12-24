@@ -14,6 +14,7 @@ import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
 import { createPromptLanguage, PromptText } from "@/rich-text";
+import { seedClipboard } from "./clipboard.browser-support";
 import {
   createAssistantSelectionClipboardContent,
   createElementClipboardContent,
@@ -1354,19 +1355,8 @@ describe("copying a transcript selection that holds prompt pills", () => {
     return host;
   }
 
-  async function seedClipboard(text: string): Promise<void> {
-    const seed = (event: ClipboardEvent) => {
-      event.stopImmediatePropagation();
-      event.preventDefault();
-      event.clipboardData!.setData("text/plain", text);
-    };
-    window.addEventListener("copy", seed, { capture: true, once: true });
-    await userEvent.copy();
-  }
-
   /**
-   * Copies the selection with the keyboard and pastes it into a plain text field. The clipboard is
-   * seeded first, so a copy that writes nothing cannot paste what an earlier one left.
+   * Copies the selection with the keyboard and pastes it into a plain text field.
    */
   async function copyAndPaste(): Promise<string> {
     await seedClipboard("nothing copied");
@@ -1383,14 +1373,6 @@ describe("copying a transcript selection that holds prompt pills", () => {
     const selection = window.getSelection()!;
     selection.setBaseAndExtent(...start, ...end);
     return selection;
-  }
-
-  function textIn(root: Element, content: string): Text {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      if (walker.currentNode.textContent === content) return walker.currentNode as Text;
-    }
-    throw new Error(`Expected the text ${JSON.stringify(content)}`);
   }
 
   it("pastes the source a drag across the abbreviated pills stands for", async () => {
@@ -1444,7 +1426,7 @@ describe("copying a transcript selection that holds prompt pills", () => {
 
   it("pastes the whole source for a drag from the middle of one file name", async () => {
     const chat = await mountChat({ pills: true });
-    const label = textIn(chat, "release notes.md");
+    const label = tokenText(chat, "release notes.md");
     selectFromTo([label, 3], [label, 7]);
 
     expect(await copyAndPaste()).toBe('@"docs/release notes.md"');
@@ -1461,8 +1443,8 @@ describe("copying a transcript selection that holds prompt pills", () => {
       const select = async (pills: boolean, firstRun: string, lastRun: string) => {
         document.body.replaceChildren();
         const chat = await mountChat({ pills, reply: REPLY });
-        const end = textIn(chat, lastRun);
-        selectFromTo([textIn(chat, firstRun), 0], [end, end.length]);
+        const end = tokenText(chat, lastRun);
+        selectFromTo([tokenText(chat, firstRun), 0], [end, end.length]);
         return copyAndPaste();
       };
 
@@ -1475,12 +1457,12 @@ describe("copying a transcript selection that holds prompt pills", () => {
   it("keeps the exact text around a pill, escapes and newlines included", async () => {
     const source = '😀 open @"a\\"b\\\\c.md"\n\n  /review last';
     const host = mount(h(PromptText, { source, prompt: PROMPT, testID: "prompt" }));
-    const label = textIn(host, 'a"b\\c.md');
+    const label = tokenText(host, 'a"b\\c.md');
 
-    selectFromTo([textIn(host, "😀 open "), 3], [textIn(host, "\n\n  "), 3]);
+    selectFromTo([tokenText(host, "😀 open "), 3], [tokenText(host, "\n\n  "), 3]);
     expect(createPromptSelectionText(window.getSelection())).toBe('open @"a\\"b\\\\c.md"\n\n ');
 
-    selectFromTo([label, 2], [textIn(host, " last"), 3]);
+    selectFromTo([label, 2], [tokenText(host, " last"), 3]);
     expect(createPromptSelectionText(window.getSelection())).toBe(
       '@"a\\"b\\\\c.md"\n\n  /review la',
     );
@@ -1488,17 +1470,21 @@ describe("copying a transcript selection that holds prompt pills", () => {
 
   it("leaves a selection of the reply alone", async () => {
     const chat = await mountChat({ pills: true, reply: REPLY });
-    const bold = textIn(chat, "bold");
-    selectFromTo([textIn(chat, "A paragraph with "), 0], [bold, bold.length]);
+    const bold = tokenText(chat, "bold");
+    selectFromTo([tokenText(chat, "A paragraph with "), 0], [bold, bold.length]);
 
     expect(await copyAndPaste()).toBe("A paragraph with **bold**");
   });
 
   it("leaves a prompt selection that only touches a pill to the browser", async () => {
     const chat = await mountChat({ pills: true });
-    const lead = textIn(chat, "Read ");
+    const lead = tokenText(chat, "Read ");
     selectFromTo([lead, 0], [lead, 5]);
+    // The seeding copy stops before it bubbles, so this sees the copy under test.
+    let canceled: boolean | undefined;
+    window.addEventListener("copy", (event) => (canceled = event.defaultPrevented), { once: true });
 
     expect(await copyAndPaste()).toBe("Read ");
+    expect(canceled).toBe(false);
   });
 });
