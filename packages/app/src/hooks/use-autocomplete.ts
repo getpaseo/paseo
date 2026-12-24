@@ -21,7 +21,6 @@ interface UseAutocompleteInput<
   /** What is being searched. A choice made in one scope is gone in the next, for the same query. */
   scope: string;
   onSelectOption: (option: TOption, event?: TKeyPressEvent) => void;
-  onEscape?: () => void;
   optionsPosition?: AutocompleteOptionsPosition;
 }
 
@@ -79,12 +78,6 @@ export function useAutocomplete<
         if (selectedOption) {
           input.onSelectOption(selectedOption, event);
         }
-        return true;
-      }
-
-      if (event.key === "Escape" && input.onEscape) {
-        event.preventDefault();
-        input.onEscape();
         return true;
       }
 
