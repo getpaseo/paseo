@@ -16,6 +16,8 @@ import type {
   WSHelloMessage,
   AccessAccountUpdateRequest,
 } from "@getpaseo/protocol/messages";
+import type { HelloRejectedAction } from "@getpaseo/protocol/access";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
@@ -24,6 +26,7 @@ import {
   OWNER_PERMISSIONS,
   PermissionCeilingError,
 } from "../authorization/index.js";
+import { sanitizeClientDisplayText } from "../connected-clients.js";
 import type { DaemonDatabase } from "../database/index.js";
 import { AccountAvatarStore } from "./internal/avatars.js";
 import {
@@ -38,6 +41,7 @@ import {
   AccessStore,
   resolveNextAccessPolicy,
   type ResolvedAccountRecord,
+  type ResolvedDeviceCredential,
   toPublicAccountEntry,
 } from "./internal/store.js";
 
@@ -98,13 +102,55 @@ export type AccessHelloResolution =
       authMethod: AccessAuthMethod | "invite";
     };
 
-type PasswordAdmissionCheck =
-  | { ok: true }
-  | {
-      ok: false;
-      reason: "password_required" | "incorrect_password" | "throttled";
-      message: string;
-    };
+/** A sign-in plugin's refusal carries its own reason and action, so this is wider than ours. */
+export interface AccessHelloRejection {
+  kind: "rejected";
+  reason: string;
+  message?: string;
+  authMethod?: AccessAuthMethod | "invite";
+  action?: HelloRejectedAction;
+}
+
+/** A device key and the host password version its challenge was issued under. */
+export interface AccessDeviceProof {
+  device: ProvenDeviceIdentity;
+  passwordVersion: number;
+}
+
+export type AccessHelloAnswer<Admission = AccessAdmission> =
+  | { kind: "admitted"; admission: Admission }
+  | AccessHelloRejection
+  /** Once the device has signed `challenge`, ask again with the same hello and this `proof`. */
+  | { kind: "challenge"; challenge: AccessChallenge; proof: AccessDeviceProof };
+
+/** What a device brought, for `AccessService.resolveHello` to judge. */
+export interface AccessHelloEvidence<Admission = AccessAdmission> {
+  /** Carries the host password sent in the hello, the device key and the invitation. */
+  hello: WSHelloMessage;
+  transport?: "direct" | "relay";
+  /**
+   * How the socket was admitted when it opened: over local IPC, by the host itself, or, as
+   * `header_bearer`, by a correct host password.
+   */
+  admittedOnOpen?: Admission | null;
+  /**
+   * Asks the installed sign-in plugins about this connection. With `requireMatch`, none of them
+   * recognizing it is a refusal.
+   */
+  askPlugin?: (options: {
+    requireMatch: boolean;
+  }) => Promise<
+    { kind: "abstain" } | { kind: "admitted"; admission: Admission } | AccessHelloRejection
+  >;
+  /** From the challenge, once the device has signed it. */
+  proof?: AccessDeviceProof;
+  beforeInvitationRedeem?: (invitation: {
+    targetKind: AccessInvitationTargetKind;
+    targetAccountId: string | null;
+  }) => Promise<{ allowed: true } | { allowed: false; message: string }>;
+}
+
+type MaybePromise<T> = T | Promise<T>;
 
 type AgentMcpBearerAdmission = { ok: true } | { ok: false; throttled: boolean };
 
@@ -195,6 +241,27 @@ export interface AccessServiceOptions {
   logger?: Logger;
   now?: () => Date;
   randomBytes?: (size: number) => Buffer;
+}
+
+/**
+ * A correct password sent on open is set aside when the hello brings one with a device key, so the
+ * device is enrolled and its session stands on that credential.
+ */
+function signsInAgainWithHello(
+  admittedOnOpen: { authMethod?: string },
+  hello: WSHelloMessage,
+): boolean {
+  return (
+    admittedOnOpen.authMethod === "header_bearer" &&
+    hello.auth?.kind === "password" &&
+    hello.device !== undefined
+  );
+}
+
+/** Plugins judge their own credential, and a hello that brings neither a password nor an invite. */
+function isForPlugin(hello: WSHelloMessage): boolean {
+  if (hello.auth) return hello.auth.kind === "plugin";
+  return hello.invite === undefined;
 }
 
 export class AccessService {
@@ -417,48 +484,19 @@ export class AccessService {
     };
   }
 
-  private async verifyPasswordForAdmission(
-    auth: WSHelloMessage["auth"],
-    versionBefore: number,
-  ): Promise<PasswordAdmissionCheck> {
-    const passwordStore = this.passwordStore;
-    if (!passwordStore || !passwordStore.getPasswordHash()) {
-      return { ok: true };
-    }
-    if (!auth) {
-      return { ok: false, reason: "password_required", message: "Daemon password required" };
-    }
-    if (auth.kind !== "password") {
-      return { ok: false, reason: "incorrect_password", message: "Incorrect password" };
-    }
-    const verification = await passwordStore.verify(auth.password);
-    if (verification.throttled) {
-      return { ok: false, reason: "throttled", message: "Too many password attempts" };
-    }
-    if (
-      !verification.ok ||
-      (passwordStore.getVersion() !== versionBefore && passwordStore.getPasswordHash())
-    ) {
-      return { ok: false, reason: "incorrect_password", message: "Incorrect password" };
-    }
-    return { ok: true };
-  }
-
-  /**
-   * Whether a `hello` is authenticated on its own proof although the upgrade already admitted its
-   * socket. A bearer header is read before the `hello`, for clients that send the password only
-   * there. A `hello` with the password and a device key is admitted on those instead, so the device
-   * is enrolled and its session stands on that credential.
-   */
-  helloSupersedesUpgrade(
-    upgrade: { authMethod?: AccessAuthMethod },
-    hello: WSHelloMessage,
-  ): boolean {
-    return (
-      upgrade.authMethod === "header_bearer" &&
-      hello.auth?.kind === "password" &&
-      hello.device !== undefined
-    );
+  private buildDeviceAdmission(
+    signIn: Pick<ResolvedDeviceCredential, "account" | "credential">,
+    provenDevice: ProvenDeviceIdentity,
+  ): AccessAdmission {
+    return {
+      principalId: signIn.account.id,
+      accountId: signIn.account.id,
+      accountLabel: signIn.account.label,
+      credentialId: signIn.credential.id,
+      permissions: signIn.account.permissions,
+      authMethod: "device_key",
+      provenDevice,
+    };
   }
 
   async admitWsUpgrade(input: {
@@ -566,61 +604,178 @@ export class AccessService {
     return { ok: false, throttled: verification.throttled };
   }
 
-  async resolveHello(input: {
-    hello: WSHelloMessage;
-    transport?: "direct" | "relay";
-    provenDevice?: ProvenDeviceIdentity;
-    beforeInvitationRedeem?: (invitation: {
-      targetKind: AccessInvitationTargetKind;
-      targetAccountId: string | null;
-    }) => Promise<{ allowed: true } | { allowed: false; message: string }>;
-  }): Promise<AccessHelloResolution> {
-    const policy = this.getPolicy();
-    const transport = input.transport ?? "direct";
-    const authRequired =
-      policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
-    const passwordStore = this.passwordStore;
-    const passwordConfigured = Boolean(passwordStore?.getPasswordHash());
-    const versionBefore = passwordStore?.getVersion() ?? 0;
+  /**
+   * Who gets in after a device's first message. This is the whole order: whatever comes first
+   * decides. The connection sends the challenge, reaches the plugins and delivers the answer.
+   *
+   * A wrong host password sent as a direct connection opens is refused before this, in
+   * `admitWsUpgrade`.
+   */
+  resolveHello<Admission extends { authMethod?: string } = AccessAdmission>(
+    evidence: AccessHelloEvidence<Admission>,
+  ): MaybePromise<AccessHelloAnswer<Admission | AccessAdmission>> {
+    const { hello, admittedOnOpen, proof } = evidence;
+    const provenDevice = proof?.device;
 
-    if (input.hello.invite !== undefined) {
-      return await this.resolveInviteHello(
-        input.hello,
-        input.provenDevice,
-        input.beforeInvitationRedeem,
-      );
+    if (admittedOnOpen && !signsInAgainWithHello(admittedOnOpen, hello)) {
+      // Answered without a promise: such a client may send requests right behind its hello.
+      return { kind: "admitted", admission: admittedOnOpen };
     }
 
-    if (input.provenDevice) {
-      const deviceResolution = await this.resolveProvenDeviceHello({
-        hello: input.hello,
-        provenDevice: input.provenDevice,
-        passwordConfigured,
-        versionBefore,
-      });
-      if (deviceResolution) {
-        return deviceResolution;
+    return (async () => {
+      const passwordVersion = proof?.passwordVersion ?? this.getPasswordVersion();
+
+      if (!provenDevice) {
+        if (evidence.askPlugin && isForPlugin(hello)) {
+          const answer = await evidence.askPlugin({
+            requireMatch: hello.auth?.kind === "plugin",
+          });
+          if (answer.kind !== "abstain") return answer;
+        }
+        if (hello.device) return this.challengeDevice(hello, hello.device, passwordVersion);
       }
-    }
 
-    return this.resolvePasswordOrOpenHello({
-      hello: input.hello,
-      provenDevice: input.provenDevice,
-      passwordConfigured,
-      versionBefore,
-      authRequired,
-    });
+      if (hello.invite !== undefined) {
+        const redeemed = await this.redeemInvite(evidence, hello.invite);
+        return this.refuseIfPasswordChanged(redeemed, hello, passwordVersion);
+      }
+
+      const signIn = provenDevice ? this.findSignIn(provenDevice) : null;
+      if (hello.auth && this.hasHostPassword()) {
+        const refusal = await this.refuseWrongPassword(hello.auth);
+        if (refusal) return refusal;
+        const admitted =
+          signIn?.kind === "admitted" ? signIn : this.admitWithPassword(provenDevice);
+        return this.refuseIfPasswordChanged(admitted, hello, passwordVersion);
+      }
+      if (signIn) return signIn;
+      if (this.hasHostPassword()) {
+        return {
+          kind: "rejected",
+          reason: "password_required",
+          message: "Daemon password required",
+          authMethod: "password",
+        };
+      }
+      if (this.requiresSignIn(evidence.transport)) {
+        return {
+          kind: "rejected",
+          reason: "auth_required",
+          message: "Daemon requires authentication",
+          authMethod: provenDevice ? "device_key" : "unprotected",
+        };
+      }
+      return {
+        kind: "admitted",
+        admission: this.buildOwnerAdmission({ authMethod: "unprotected", provenDevice }),
+      };
+    })();
   }
 
-  private async resolveInviteHello(
+  private hasHostPassword(): boolean {
+    return Boolean(this.passwordStore?.getPasswordHash());
+  }
+
+  private getPasswordVersion(): number {
+    return this.passwordStore?.getVersion() ?? 0;
+  }
+
+  private requiresSignIn(transport: "direct" | "relay" = "direct"): boolean {
+    const policy = this.getPolicy();
+    return policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
+  }
+
+  /** The sign-in stored for a device key, admitted or refused because it was removed. */
+  private findSignIn(provenDevice: ProvenDeviceIdentity): AccessHelloResolution | null {
+    const signIn = this.store.resolveCredentialByPublicKey(provenDevice.publicKeyB64);
+    if (!signIn) return null;
+    if (signIn.account.revokedAt !== null) {
+      return {
+        kind: "rejected",
+        reason: "account_revoked",
+        message: "Account has been revoked",
+        authMethod: "device_key",
+      };
+    }
+    if (signIn.credential.revokedAt !== null) {
+      return {
+        kind: "rejected",
+        reason: "credential_revoked",
+        message: "Device credential has been revoked",
+        authMethod: "device_key",
+      };
+    }
+    return { kind: "admitted", admission: this.buildDeviceAdmission(signIn, provenDevice) };
+  }
+
+  private challengeDevice(
     hello: WSHelloMessage,
-    provenDevice: ProvenDeviceIdentity | undefined,
-    beforeInvitationRedeem?: (invitation: {
-      targetKind: AccessInvitationTargetKind;
-      targetAccountId: string | null;
-    }) => Promise<{ allowed: true } | { allowed: false; message: string }>,
+    device: NonNullable<WSHelloMessage["device"]>,
+    passwordVersion: number,
+  ): AccessHelloAnswer {
+    if (hello.capabilities?.[CLIENT_CAPS.deviceAuth] !== true) {
+      return {
+        kind: "rejected",
+        reason: "invalid_credential",
+        message: "device_auth capability is required when sending device credentials",
+      };
+    }
+    if (!isValidEd25519PublicKeyB64(device.publicKeyB64)) {
+      return {
+        kind: "rejected",
+        reason: "invalid_credential",
+        message: "Invalid device public key",
+      };
+    }
+    return {
+      kind: "challenge",
+      challenge: this.createChallenge(),
+      proof: {
+        device: {
+          alg: "ed25519",
+          publicKeyB64: device.publicKeyB64,
+          label: sanitizeClientDisplayText(device.label, 128) ?? hello.clientType,
+          clientType: hello.clientType,
+        },
+        passwordVersion,
+      },
+    };
+  }
+
+  private async refuseWrongPassword(
+    auth: NonNullable<WSHelloMessage["auth"]>,
+  ): Promise<AccessHelloRejection | null> {
+    const verification =
+      auth.kind === "password" ? await this.passwordStore?.verify(auth.password) : undefined;
+    if (verification?.ok) return null;
+    return {
+      kind: "rejected",
+      ...(verification?.throttled
+        ? { reason: "throttled", message: "Too many password attempts" }
+        : { reason: "incorrect_password", message: "Incorrect password" }),
+      authMethod: "password",
+    };
+  }
+
+  /** A device that sent a password is refused if the password changed since its hello. */
+  private refuseIfPasswordChanged(
+    answer: AccessHelloResolution,
+    hello: WSHelloMessage,
+    passwordVersion: number,
+  ): AccessHelloAnswer {
+    const changed = this.hasHostPassword() && this.getPasswordVersion() !== passwordVersion;
+    if (answer.kind === "admitted" && hello.auth !== undefined && changed) {
+      return { kind: "rejected", reason: "incorrect_password", authMethod: "password" };
+    }
+    return answer;
+  }
+
+  private async redeemInvite(
+    { hello, proof, beforeInvitationRedeem }: AccessHelloEvidence<unknown>,
+    token: string,
   ): Promise<AccessHelloResolution> {
-    if (!provenDevice || hello.invite === undefined) {
+    const provenDevice = proof?.device;
+    if (!provenDevice) {
       return {
         kind: "rejected",
         reason: "invalid_invite",
@@ -629,7 +784,7 @@ export class AccessService {
       };
     }
     if (beforeInvitationRedeem) {
-      const pendingInvite = this.store.peekInvitationByToken(hello.invite);
+      const pendingInvite = this.store.peekInvitationByToken(token);
       if (pendingInvite) {
         const decision = await beforeInvitationRedeem(pendingInvite);
         if (!decision.allowed) {
@@ -643,7 +798,7 @@ export class AccessService {
       }
     }
     const redemption = this.store.redeemInvitation({
-      token: hello.invite,
+      token,
       alg: provenDevice.alg,
       publicKeyB64: provenDevice.publicKeyB64,
       label: provenDevice.label,
@@ -667,149 +822,31 @@ export class AccessService {
       targetAccountId: redemption.account.id,
     });
     this.emit({ kind: "accounts_changed" });
-    return {
-      kind: "admitted",
-      admission: {
-        principalId: redemption.account.id,
-        accountId: redemption.account.id,
-        accountLabel: redemption.account.label,
-        credentialId: redemption.credential.id,
-        permissions: redemption.account.permissions,
-        authMethod: "device_key",
-        provenDevice,
-      },
-    };
+    return { kind: "admitted", admission: this.buildDeviceAdmission(redemption, provenDevice) };
   }
 
-  private async resolveProvenDeviceHello(input: {
-    hello: WSHelloMessage;
-    provenDevice: ProvenDeviceIdentity;
-    passwordConfigured: boolean;
-    versionBefore: number;
-  }): Promise<AccessHelloResolution | null> {
-    const resolved = this.store.resolveCredentialByPublicKey(input.provenDevice.publicKeyB64);
-    if (!resolved) {
-      return null;
+  /** Signs in as the Owner, and enrolls the device if it proved a key. */
+  private admitWithPassword(provenDevice?: ProvenDeviceIdentity): AccessHelloResolution {
+    if (!provenDevice) {
+      return { kind: "admitted", admission: this.buildOwnerAdmission({ authMethod: "password" }) };
     }
-    if (resolved.account.revokedAt === null && resolved.credential.revokedAt === null) {
-      if (input.passwordConfigured && input.hello.auth !== undefined) {
-        const passwordCheck = await this.verifyPasswordForAdmission(
-          input.hello.auth,
-          input.versionBefore,
-        );
-        if (!passwordCheck.ok) {
-          return {
-            kind: "rejected",
-            reason: passwordCheck.reason,
-            message: passwordCheck.message,
-            authMethod: "password",
-          };
-        }
-      }
-      return {
-        kind: "admitted",
-        admission: {
-          principalId: resolved.account.id,
-          accountId: resolved.account.id,
-          accountLabel: resolved.account.label,
-          credentialId: resolved.credential.id,
-          permissions: resolved.account.permissions,
-          authMethod: "device_key",
-          provenDevice: input.provenDevice,
-        },
-      };
+    const enrolled = this.store.enrollPasswordDevice({
+      alg: provenDevice.alg,
+      publicKeyB64: provenDevice.publicKeyB64,
+      label: provenDevice.label,
+      clientType: provenDevice.clientType,
+    });
+    if (enrolled.replaced) {
+      this.emit({ kind: "credential_revoked", ...enrolled.replaced });
     }
-    if (input.passwordConfigured && input.hello.auth !== undefined) {
-      return this.resolvePasswordEnrollmentHello({
-        auth: input.hello.auth,
-        versionBefore: input.versionBefore,
-        provenDevice: input.provenDevice,
-      });
-    }
-    return resolved.account.revokedAt !== null
-      ? {
-          kind: "rejected",
-          reason: "account_revoked",
-          message: "Account has been revoked",
-          authMethod: "device_key",
-        }
-      : {
-          kind: "rejected",
-          reason: "credential_revoked",
-          message: "Device credential has been revoked",
-          authMethod: "device_key",
-        };
-  }
-
-  private async resolvePasswordOrOpenHello(input: {
-    hello: WSHelloMessage;
-    provenDevice?: ProvenDeviceIdentity;
-    passwordConfigured: boolean;
-    versionBefore: number;
-    authRequired: boolean;
-  }): Promise<AccessHelloResolution> {
-    if (input.passwordConfigured) {
-      return this.resolvePasswordEnrollmentHello({
-        auth: input.hello.auth,
-        versionBefore: input.versionBefore,
-        provenDevice: input.provenDevice,
-      });
-    }
-    if (input.authRequired) {
-      return {
-        kind: "rejected",
-        reason: "auth_required",
-        message: "Daemon requires authentication",
-        authMethod: input.provenDevice ? "device_key" : "unprotected",
-      };
-    }
+    this.emit({ kind: "accounts_changed" });
     return {
       kind: "admitted",
       admission: this.buildOwnerAdmission({
-        authMethod: "unprotected",
-        provenDevice: input.provenDevice,
-      }),
-    };
-  }
-
-  private async resolvePasswordEnrollmentHello(input: {
-    auth: WSHelloMessage["auth"];
-    versionBefore: number;
-    provenDevice?: ProvenDeviceIdentity;
-  }): Promise<AccessHelloResolution> {
-    const { auth, versionBefore, provenDevice } = input;
-    const passwordCheck = await this.verifyPasswordForAdmission(auth, versionBefore);
-    if (!passwordCheck.ok) {
-      return {
-        kind: "rejected",
-        reason: passwordCheck.reason,
-        message: passwordCheck.message,
         authMethod: "password",
-      };
-    }
-    if (provenDevice) {
-      const enrolled = this.store.enrollPasswordDevice({
-        alg: provenDevice.alg,
-        publicKeyB64: provenDevice.publicKeyB64,
-        label: provenDevice.label,
-        clientType: provenDevice.clientType,
-      });
-      if (enrolled.replaced) {
-        this.emit({ kind: "credential_revoked", ...enrolled.replaced });
-      }
-      this.emit({ kind: "accounts_changed" });
-      return {
-        kind: "admitted",
-        admission: this.buildOwnerAdmission({
-          authMethod: "password",
-          credentialId: enrolled.credential.id,
-          provenDevice,
-        }),
-      };
-    }
-    return {
-      kind: "admitted",
-      admission: this.buildOwnerAdmission({ authMethod: "password" }),
+        credentialId: enrolled.credential.id,
+        provenDevice,
+      }),
     };
   }
 

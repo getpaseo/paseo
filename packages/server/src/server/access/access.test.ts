@@ -20,6 +20,8 @@ import {
 import {
   AccessService,
   type AccessChangeEvent,
+  type AccessDeviceProof,
+  type ProvenDeviceIdentity,
   accessSchema,
   buildDeviceAuthTranscript,
   isValidEd25519PublicKeyB64,
@@ -54,6 +56,11 @@ function makeDeviceKeyPair() {
     secretKey,
     publicKeyB64: Buffer.from(publicKey).toString("base64"),
   };
+}
+
+/** A proof for a challenge issued before any password change. */
+function proofOf(device: ProvenDeviceIdentity): AccessDeviceProof {
+  return { device, passwordVersion: 0 };
 }
 
 function signChallenge(input: {
@@ -177,7 +184,7 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice,
+      proof: proofOf(provenDevice),
     });
     if (resolution.kind !== "admitted") {
       throw new Error(`expected ${label} to be admitted, got ${resolution.kind}`);
@@ -227,12 +234,12 @@ describe("AccessService", () => {
         invite: token,
         device: { alg: "ed25519", publicKeyB64: alice.publicKeyB64, label: "Alice Phone" },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: alice.publicKeyB64,
         label: "Alice Phone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(redeemedA.kind).toBe("admitted");
 
@@ -250,12 +257,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: alice.publicKeyB64,
         label: "Alice Phone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(rejectedB).toEqual({
       kind: "rejected",
@@ -403,12 +410,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob1.publicKeyB64,
         label: "Bob Laptop",
         clientType: "browser",
-      },
+      }),
     });
     expect(first.kind).toBe("admitted");
     if (first.kind !== "admitted") throw new Error("expected Bob to be admitted");
@@ -427,12 +434,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob2.publicKeyB64,
         label: "Replay",
         clientType: "browser",
-      },
+      }),
     });
     expect(replay).toMatchObject({ kind: "rejected", reason: "invite_used" });
 
@@ -453,12 +460,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: expToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob2.publicKeyB64,
         label: "Too Late",
         clientType: "browser",
-      },
+      }),
     });
     expect(expiredResult).toMatchObject({ kind: "rejected", reason: "invite_expired" });
 
@@ -478,12 +485,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: aliceInviteToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob1.publicKeyB64,
         label: "Duplicate Key",
         clientType: "browser",
-      },
+      }),
     });
     expect(conflictResult).toMatchObject({ kind: "rejected", reason: "invalid_credential" });
     // Invite remained unconsumed after rollback and still works for bob2
@@ -497,12 +504,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: aliceInviteToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: bob2.publicKeyB64,
         label: "Alice Phone",
         clientType: "browser",
-      },
+      }),
     });
     expect(afterRollback.kind).toBe("admitted");
   });
@@ -528,7 +535,7 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: openProven,
+      proof: proofOf(openProven),
     });
     expect(openRes.kind).toBe("admitted");
     if (openRes.kind !== "admitted")
@@ -558,7 +565,7 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: openProven,
+      proof: proofOf(openProven),
     });
     expect(repeatOwner).toMatchObject({
       kind: "admitted",
@@ -579,12 +586,12 @@ describe("AccessService", () => {
         clientType: "mobile",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: stranger.publicKeyB64,
         label: "Stranger",
         clientType: "mobile",
-      },
+      }),
     });
     expect(strangerRejected).toMatchObject({ kind: "rejected", reason: "auth_required" });
 
@@ -603,12 +610,12 @@ describe("AccessService", () => {
         clientType: "mobile",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: pwDevice.publicKeyB64,
         label: "Owner iPhone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(needPw).toMatchObject({ kind: "rejected", reason: "password_required" });
 
@@ -621,12 +628,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         auth: { kind: "password", password: "secret-pass" },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: pwDevice.publicKeyB64,
         label: "Owner iPhone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(pwLogin.kind).toBe("admitted");
     if (pwLogin.kind !== "admitted") throw new Error("expected the password login to be admitted");
@@ -642,12 +649,12 @@ describe("AccessService", () => {
         clientType: "mobile",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: pwDevice.publicKeyB64,
         label: "Owner iPhone",
         clientType: "mobile",
-      },
+      }),
     });
     expect(followup).toMatchObject({
       kind: "admitted",
@@ -688,12 +695,12 @@ describe("AccessService", () => {
         clientId: "cid-password",
         auth: { kind: "password", password: "secret-pass" },
       },
-      provenDevice,
+      proof: proofOf(provenDevice),
     });
     await passwordStore.check.entered;
     const invited = await service.resolveHello({
       hello: { ...hello, clientId: "cid-invite", invite: token },
-      provenDevice,
+      proof: proofOf(provenDevice),
     });
     passwordStore.check.release();
     const signedIn = await passwordSignIn;
@@ -727,12 +734,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: token,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: aliceKey.publicKeyB64,
         label: "Alice",
         clientType: "browser",
-      },
+      }),
     });
     if (admitted.kind !== "admitted") throw new Error("expected admitted");
     const aliceId = admitted.admission.accountId!;
@@ -822,12 +829,12 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: aliceKey.publicKeyB64,
         label: "Alice",
         clientType: "browser",
-      },
+      }),
     });
     expect(afterRevoke).toMatchObject({ kind: "rejected", reason: "account_revoked" });
   });
@@ -938,7 +945,7 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
       },
       transport: "relay",
-      provenDevice: device,
+      proof: proofOf(device),
     });
     expect(reconnect.kind).toBe("admitted");
 
@@ -1037,12 +1044,12 @@ describe("AccessService", () => {
           capabilities: { device_auth: true },
           invite: token,
         },
-        provenDevice: {
+        proof: proofOf({
           alg: "ed25519",
           publicKeyB64: makeDeviceKeyPair().publicKeyB64,
           label,
           clientType: "browser",
-        },
+        }),
       });
 
     const revokedIssuer = await admitNewAccount(service, "Revoked Issuer", [
@@ -1130,7 +1137,7 @@ describe("AccessService", () => {
         clientType: "browser",
         capabilities: { device_auth: true },
       },
-      provenDevice: ownerDevice,
+      proof: proofOf(ownerDevice),
     });
     expect(stillEnrolled).toMatchObject({ kind: "admitted", admission: { accountId: "owner" } });
 
@@ -1292,7 +1299,7 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
       },
       transport: "relay",
-      provenDevice: device,
+      proof: proofOf(device),
     });
     expect(reconnect).toMatchObject({
       kind: "admitted",
@@ -1310,17 +1317,77 @@ describe("AccessService", () => {
     };
     const auth = { kind: "password" as const, password: "secret-pass" };
     const device = { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 };
+    const capabilities = { device_auth: true };
     const bearer = { authMethod: "header_bearer" as const };
+    const local = { authMethod: "local_credential" as const };
 
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth, device })).toBe(true);
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, auth })).toBe(false);
-    expect(service.helloSupersedesUpgrade(bearer, { ...hello, device })).toBe(false);
     expect(
-      service.helloSupersedesUpgrade(
-        { authMethod: "local_credential" },
-        { ...hello, auth, device },
-      ),
-    ).toBe(false);
+      await service.resolveHello({
+        hello: { ...hello, auth, device, capabilities },
+        admittedOnOpen: bearer,
+      }),
+    ).toMatchObject({ kind: "challenge" });
+    expect(service.resolveHello({ hello: { ...hello, auth }, admittedOnOpen: bearer })).toEqual({
+      kind: "admitted",
+      admission: bearer,
+    });
+    expect(
+      service.resolveHello({ hello: { ...hello, device, capabilities }, admittedOnOpen: bearer }),
+    ).toEqual({ kind: "admitted", admission: bearer });
+    expect(
+      service.resolveHello({
+        hello: { ...hello, auth, device, capabilities },
+        admittedOnOpen: local,
+      }),
+    ).toEqual({ kind: "admitted", admission: local });
+  });
+
+  test("a device that sent the password is refused when it changes before the device answers", async () => {
+    const passwordStore = new DaemonPasswordStore({
+      initialHash: await hashDaemonPasswordAsync("old-pass"),
+    });
+    const { service } = await createHarness({ passwordStore });
+    const evidence = {
+      hello: {
+        type: "hello" as const,
+        protocolVersion: 1,
+        clientId: "cid-browser",
+        clientType: "browser" as const,
+        capabilities: { device_auth: true },
+        auth: { kind: "password" as const, password: "new-pass" },
+        device: { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
+      },
+    };
+    const challenged = await service.resolveHello(evidence);
+    if (challenged.kind !== "challenge") throw new Error("expected a challenge");
+
+    passwordStore.reloadFromPersisted(await hashDaemonPasswordAsync("new-pass"));
+
+    expect(await service.resolveHello({ ...evidence, proof: challenged.proof })).toMatchObject({
+      kind: "rejected",
+      reason: "incorrect_password",
+    });
+  });
+
+  test("a plugin that does not recognize a device ends only an attempt made with plugin credentials", async () => {
+    const { service } = await createHarness();
+    const hello = {
+      type: "hello" as const,
+      protocolVersion: 1,
+      clientId: "cid-browser",
+      clientType: "browser" as const,
+    };
+    const askPlugin = async ({ requireMatch }: { requireMatch: boolean }) =>
+      requireMatch
+        ? { kind: "rejected" as const, reason: "auth_required" }
+        : { kind: "abstain" as const };
+    const auth = { kind: "plugin" as const, pluginId: "sso" };
+
+    expect(await service.resolveHello({ hello: { ...hello, auth }, askPlugin })).toMatchObject({
+      kind: "rejected",
+      reason: "auth_required",
+    });
+    expect(await service.resolveHello({ hello, askPlugin })).toMatchObject({ kind: "admitted" });
   });
 
   test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {
@@ -1469,12 +1536,12 @@ describe("AccessService", () => {
         capabilities: { device_auth: true },
         invite: inviteToken,
       },
-      provenDevice: {
+      proof: proofOf({
         alg: "ed25519",
         publicKeyB64: makeDeviceKeyPair().publicKeyB64,
         label: "CI runner",
         clientType: "cli",
-      },
+      }),
     });
     expect(redeemed).toMatchObject({ kind: "admitted", admission: { accountId: "acc_svc" } });
 
