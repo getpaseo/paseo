@@ -170,6 +170,14 @@ export function createAdmissionHosts() {
   }
 
   return {
+    /** The stored setting, read by restarting the host without a password. Leaves it stopped. */
+    async storedAccess(host: RunningHost): Promise<StoredAccess> {
+      await stop(host);
+      const restarted = await boot(host.homeRoot, undefined);
+      const { policy } = await (await restarted.operator()).getAccessStatus();
+      await stop(restarted);
+      return describePolicy(policy);
+    },
     /** A host over a fresh copy of the home seeded with `stored`. */
     start(stored: StoredAccess, password: PasswordSource): Promise<SeededHost> {
       return startSeeded(stored, () => passwordAuth(password));

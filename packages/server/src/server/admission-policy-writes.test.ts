@@ -21,13 +21,6 @@ const hosts = createAdmissionHosts();
 afterEach(() => hosts.stopAll());
 afterAll(() => hosts.dispose());
 
-/** The stored setting, read by restarting the host without a password. */
-async function storedAccess(host: RunningHost): Promise<StoredAccess> {
-  const restarted = await hosts.restart(host, "none");
-  const { policy } = await (await restarted.operator()).getAccessStatus();
-  return describePolicy(policy);
-}
-
 /** Run a host over a copy of the seeded home, then report what it left stored. */
 async function storedAfter(
   stored: StoredAccess,
@@ -36,7 +29,7 @@ async function storedAfter(
 ): Promise<StoredAccess> {
   const host = await hosts.start(stored, password);
   await during?.(host);
-  return storedAccess(host);
+  return hosts.storedAccess(host);
 }
 
 async function storedAfterForEach(

@@ -1,5 +1,9 @@
 import { afterAll, afterEach, describe, expect, test } from "vitest";
 import {
+  AccessPolicySetResponseSchema,
+  type AccessPolicySetRequest,
+} from "@getpaseo/protocol/access";
+import {
   createDeviceKey,
   ROUTES,
   type Connection,
@@ -15,7 +19,7 @@ import {
   signedIn,
   type PasswordSource,
   type RunningHost,
-  type SeededHost,
+  type SeededHome,
   type StoredAccess,
 } from "./test-utils/admission-host.js";
 
@@ -390,24 +394,37 @@ describe("turning the relay requirement off [T7]", () => {
   }
 
   /** The policy the daemon answered with, or why it refused. */
-  async function setPolicy(caller: Connection, change: Record<string, unknown>): Promise<string> {
+  async function setPolicy(
+    caller: Connection,
+    change: Pick<AccessPolicySetRequest, "mode" | "relayRequiresAuth">,
+  ): Promise<string> {
     const response = await caller.request({ type: "access.policy.set.request", ...change });
     if (response.type === "rpc_error") {
       return `${response.payload?.code}: ${response.payload?.error}`;
     }
-    return describePolicy(response.payload?.policy as Parameters<typeof describePolicy>[0]);
+    return describePolicy(AccessPolicySetResponseSchema.parse(response).payload.policy);
   }
   const relax = (caller: Connection) => setPolicy(caller, { relayRequiresAuth: false });
 
-  function connectOwner(host: SeededHost, route: Route): Promise<Connection> {
-    return host.connect(route, route === "socket" ? {} : { key: host.seed.devices.owner });
+  function connectOwner(host: RunningHost, seed: SeededHome, route: Route): Promise<Connection> {
+    return host.connect(route, route === "socket" ? {} : { key: seed.devices.owner });
   }
+
+  async function relaxOverEveryRoute(host: RunningHost, seed: SeededHome) {
+    const answers = {} as Record<Route, string>;
+    for (const route of ROUTES) {
+      answers[route] = await relax(await connectOwner(host, seed, route));
+    }
+    return answers;
+  }
+
+  const everyRoute = (value: string) => ({ socket: value, direct: value, relay: value });
 
   test.each(ROUTES)(
     "an Owner does it over %s, and no session ends until it is turned on again",
     async (route) => {
       const host = await hosts.start("relay only", "none");
-      const owner = await connectOwner(host, route);
+      const owner = await connectOwner(host, host.seed, route);
       const sessions = await connectAll(host, {
         "no key, direct": ["direct", {}],
         "Owner device": ["relay", { key: host.seed.devices.owner }],
@@ -451,112 +468,54 @@ describe("turning the relay requirement off [T7]", () => {
     },
   );
 
-  const OWNERS = { socket: "owner", direct: "owner", relay: "owner" };
-  const RELAY_CLOSED = { socket: "owner", direct: "owner", relay: AUTH_REQUIRED };
-  const REMOTE_CLOSED = { socket: "owner", direct: AUTH_REQUIRED, relay: AUTH_REQUIRED };
-  const PASSWORD_ASKED = "refused password_required [password], closed 4401 Password required";
-  const PASSWORD_HOST = { socket: "owner", direct: PASSWORD_ASKED, relay: PASSWORD_ASKED };
-  const BECAUSE = "invalid_input: Relay sign-in cannot be turned off while";
-  const CONFIG_PASSWORD = `${BECAUSE} a host password is set`;
-  const ENV_PASSWORD = `${BECAUSE} PASEO_PASSWORD is set`;
+  test.each(["off", "relay only"] as const)(
+    "with no password and stored access %s, it stays off after a restart",
+    async (stored) => {
+      const host = await hosts.start(stored, "none");
 
-  interface Row {
-    stored: StoredAccess;
-    password: PasswordSource;
-    answer: string;
-    before: Record<Route, string>;
-    after: Record<Route, string>;
-    /** What a restart without the password finds. */
-    keeps: StoredAccess;
-  }
+      const answers = await relaxOverEveryRoute(host, host.seed);
+      const unsigned = await unsignedOutcomes(host);
+      const kept = await hosts.storedAccess(host);
 
-  const ROWS: Row[] = [
-    { stored: "off", password: "none", answer: "off", before: OWNERS, after: OWNERS, keeps: "off" },
-    {
-      stored: "relay only",
-      password: "none",
-      answer: "off",
-      before: RELAY_CLOSED,
-      after: OWNERS,
-      keeps: "off",
+      expect({ answers, unsigned, kept }).toEqual({
+        answers: everyRoute("off"),
+        unsigned: everyRoute("owner"),
+        kept: "off",
+      });
     },
-    {
-      stored: "everywhere",
-      password: "none",
-      answer: `${BECAUSE} access control is on`,
-      before: REMOTE_CLOSED,
-      after: REMOTE_CLOSED,
-      keeps: "everywhere",
-    },
-    // A config.json password turns access control on at boot, whatever was stored.
-    {
-      stored: "off",
-      password: "config.json",
-      answer: CONFIG_PASSWORD,
-      before: PASSWORD_HOST,
-      after: PASSWORD_HOST,
-      keeps: "everywhere",
-    },
-    {
-      stored: "relay only",
-      password: "config.json",
-      answer: CONFIG_PASSWORD,
-      before: PASSWORD_HOST,
-      after: PASSWORD_HOST,
-      keeps: "everywhere",
-    },
-    {
-      stored: "everywhere",
-      password: "config.json",
-      answer: CONFIG_PASSWORD,
-      before: PASSWORD_HOST,
-      after: PASSWORD_HOST,
-      keeps: "everywhere",
-    },
-    {
-      stored: "off",
-      password: "PASEO_PASSWORD",
-      answer: ENV_PASSWORD,
-      before: PASSWORD_HOST,
-      after: PASSWORD_HOST,
-      keeps: "off",
-    },
-    {
-      stored: "relay only",
-      password: "PASEO_PASSWORD",
-      answer: ENV_PASSWORD,
-      before: PASSWORD_HOST,
-      after: PASSWORD_HOST,
-      keeps: "relay only",
-    },
-    {
-      stored: "everywhere",
-      password: "PASEO_PASSWORD",
-      answer: ENV_PASSWORD,
-      before: PASSWORD_HOST,
-      after: PASSWORD_HOST,
-      keeps: "everywhere",
-    },
+  );
+
+  const STORED: readonly StoredAccess[] = ["off", "relay only", "everywhere"];
+  const REFUSED: Array<{ password: PasswordSource; stored: StoredAccess; cause: string }> = [
+    { password: "none", stored: "everywhere", cause: "access control is on" },
+    ...STORED.map((stored) => ({
+      password: "config.json" as const,
+      stored,
+      cause: "a host password is set",
+    })),
+    ...STORED.map((stored) => ({
+      password: "PASEO_PASSWORD" as const,
+      stored,
+      cause: "PASEO_PASSWORD is set",
+    })),
   ];
 
-  test.each(ROWS)(
-    "password from $password, stored access $stored: every transport gets the same answer",
-    async ({ stored, password, answer, before, after, keeps }) => {
-      const host = await hosts.start(stored, password);
+  test.each(REFUSED)(
+    "password from $password, stored access $stored: it is refused and changes nothing",
+    async ({ password, stored, cause }) => {
+      const seeded = await hosts.start(stored, password);
+      const storedBefore = await hosts.storedAccess(seeded);
+      const host = await hosts.restart(seeded, password);
       const admittedBefore = await unsignedOutcomes(host);
-      const answers: Partial<Record<Route, string>> = {};
-      for (const route of ROUTES) {
-        answers[route] = await relax(await connectOwner(host, route));
-      }
-      const admittedAfter = await unsignedOutcomes(host);
-      const restarted = await hosts.restart(host, "none");
-      const kept = describePolicy((await (await restarted.operator()).getAccessStatus()).policy);
 
-      expect({ admittedBefore, answers, admittedAfter, kept }).toEqual({
-        admittedBefore: before,
-        answers: { socket: answer, direct: answer, relay: answer },
-        admittedAfter: after,
-        kept: keeps,
+      const answers = await relaxOverEveryRoute(host, seeded.seed);
+      const admittedAfter = await unsignedOutcomes(host);
+      const storedAfter = await hosts.storedAccess(host);
+
+      expect({ answers, admittedAfter, storedAfter }).toEqual({
+        answers: everyRoute(`invalid_input: Relay sign-in cannot be turned off while ${cause}`),
+        admittedAfter: admittedBefore,
+        storedAfter: storedBefore,
       });
     },
   );
@@ -564,7 +523,7 @@ describe("turning the relay requirement off [T7]", () => {
   test("access control and the relay requirement can be turned off in one change", async () => {
     const host = await hosts.start("everywhere", "none");
 
-    const answer = await setPolicy(await connectOwner(host, "relay"), {
+    const answer = await setPolicy(await connectOwner(host, host.seed, "relay"), {
       mode: "open",
       relayRequiresAuth: false,
     });
@@ -575,13 +534,13 @@ describe("turning the relay requirement off [T7]", () => {
   test("it is refused in a change that turns access control on", async () => {
     const host = await hosts.start("off", "none");
 
-    const answer = await setPolicy(await connectOwner(host, "relay"), {
+    const answer = await setPolicy(await connectOwner(host, host.seed, "relay"), {
       mode: "protected",
       relayRequiresAuth: false,
     });
 
     expect([answer, await host.admissionOutcome("direct", {})]).toEqual([
-      `${BECAUSE} access control is on`,
+      "invalid_input: Relay sign-in cannot be turned off while access control is on",
       "owner",
     ]);
   });
