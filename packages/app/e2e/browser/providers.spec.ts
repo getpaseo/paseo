@@ -54,6 +54,7 @@ import {
   expectProviderStatus,
   openProviderError,
 } from "../support/helpers/provider-header";
+import { scrollOwner } from "../support/helpers/scroll-owner";
 import {
   chooseProviderSetting,
   chooseProviderToCopy,
@@ -150,6 +151,23 @@ async function offsetInProviderDetail(page: Page, target: Locator): Promise<numb
   const box = await target.boundingBox();
   if (!detail || !box) throw new Error("The provider detail is not on screen");
   return box.y - detail.y;
+}
+
+/** Scrolls the page holding the provider's detail as far down as it goes. */
+async function scrollProviderDetailToEnd(page: Page): Promise<void> {
+  const scroller = await scrollOwner(page.getByTestId("provider-detail"));
+  const scrolled = await scroller.evaluate((element) => {
+    // Set the property: React Native Web replaces `scrollTo` on a ScrollView's node.
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+}
+
+async function onScreenTop(target: Locator): Promise<number> {
+  const box = await target.boundingBox();
+  if (!box) throw new Error("The target is not on screen");
+  return box.y;
 }
 
 async function expectCatalogArtwork(
@@ -721,23 +739,58 @@ test.describe("a provider's model sections", () => {
     await expect(page.getByTestId("provider-model-list")).toBeVisible();
   });
 
-  test("searching the models leaves Custom models and the search box alone", async ({ page }) => {
-    await openCheckedProvider(page);
-    const search = page.getByRole("textbox", { name: "Search models" });
-    const customRows = page
-      .getByTestId("provider-custom-models")
-      .getByRole("button", { name: /^Remove team-/ });
-    await expect(customRows).toHaveCount(2);
-    const before = await offsetInProviderDetail(page, search);
+  // Short enough that the page scrolls, so it can be left at its end with the search box on screen.
+  for (const { layout, viewport } of [
+    { layout: "wide", viewport: { width: 1280, height: 500 } },
+    { layout: "compact", viewport: { width: 390, height: 600 } },
+  ]) {
+    test(`searching the models at the end of a ${layout} page leaves the search box in place`, async ({
+      page,
+    }) => {
+      await openCheckedProvider(page);
+      await page.setViewportSize(viewport);
+      const search = page.getByRole("textbox", { name: "Search models" });
+      const models = page.getByTestId("provider-discovered-models");
+      const customRows = page
+        .getByTestId("provider-custom-models")
+        .getByRole("button", { name: /^Remove team-/ });
+      await expect(models).toContainText("Team Beta");
+      await scrollProviderDetailToEnd(page);
+      const resting = await onScreenTop(search);
+      const allModels = await models.innerText();
 
-    await search.fill("alpha");
+      async function expectAllModelsInPlace() {
+        await expect(models).toHaveText(allModels, { useInnerText: true });
+        expect(await onScreenTop(search)).toBe(resting);
+      }
 
-    const models = page.getByTestId("provider-discovered-models");
-    await expect(models).not.toContainText("Team Beta");
-    await expect(models).toContainText("Team Alpha");
-    await expect(customRows).toHaveCount(2);
-    expect(await offsetInProviderDetail(page, search)).toBe(before);
-  });
+      await test.step("each keystroke of a query", async () => {
+        for (const key of ["b", "e", "t", "a"]) {
+          await search.press(key);
+          expect(await onScreenTop(search)).toBe(resting);
+        }
+        await expect(models).toContainText("Team Beta");
+        await expect(models).not.toContainText("Team Alpha");
+        await expect(customRows).toHaveCount(2);
+      });
+
+      await test.step("each Backspace until the query is empty", async () => {
+        for (let remaining = 3; remaining >= 0; remaining -= 1) {
+          await search.press("Backspace");
+          expect(await onScreenTop(search)).toBe(resting);
+        }
+        await expectAllModelsInPlace();
+      });
+
+      await test.step("a query with no match, then the clear button", async () => {
+        await search.fill("nothing");
+        await expect(models).toContainText("No models match your search");
+        expect(await onScreenTop(search)).toBe(resting);
+        await page.getByRole("button", { name: "Clear search" }).click();
+        await expectAllModelsInPlace();
+      });
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
