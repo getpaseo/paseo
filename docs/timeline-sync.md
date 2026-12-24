@@ -381,9 +381,13 @@ live prefix.
 Match live text rows by position. A row spans `anchorSeq..seq`, and a projected reply or thought
 replaces every row of its kind whose span overlaps its source ranges, including one that arrived
 live wholly after the cached cursor. A second copy shares the reply's ID, and turn completion
-keeps the older copy. Page rows then go ahead of live rows with a later position. If a live row
-already reached past the page end, the replacement is shorter than what was shown, so the app
-fetches `after` the page end.
+keeps the older copy. Page rows then go ahead of live rows with a later position.
+
+A live row can reach past the page end. A forward page also consumes a row that starts past its
+end when it has the reply's message ID, or is a thought resuming right after a thought that ends
+the page. The replacement is shorter than what was shown, so the app fetches `after` the page
+end. A live row that starts after a page row ends is never its continuation: the page row is
+added on its own, even when its text is a prefix.
 
 Every path that sends a message to an agent — composer send, dictation accept-and-send, queued
 send-now, and the host runtime's automatic queue drain — goes through

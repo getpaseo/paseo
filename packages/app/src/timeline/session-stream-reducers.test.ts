@@ -4500,11 +4500,13 @@ describe("catch-up after reloading before the reply streams", () => {
     ]);
   });
 
-  it("recovers the rest of a reply when a live chunk overtakes the page", () => {
-    const live = receiveBeforeCatchUp([chunk("two ", 4), chunk("three ", 5), chunk("four ", 6)]);
-
-    const page = catchUp(live, 5, [replyEntry("one two three ", 3, 5)]);
-
+  // The page ends at seq 5. The rows that arrived live reach past it.
+  function recover(
+    live: ReturnType<typeof receiveBeforeCatchUp>,
+    pageEntry: TimelineResponseEntry,
+    restEntry: TimelineResponseEntry,
+  ) {
+    const page = catchUp(live, 5, [pageEntry]);
     expectUniqueIds(page);
     expect(page.sideEffects).toContainEqual({
       type: "catch_up",
@@ -4520,10 +4522,28 @@ describe("catch-up after reloading before the reply streams", () => {
         epoch: "epoch-1",
         startCursor: { seq: 6 },
         endCursor: { seq: 6 },
-        entries: [replyEntry("one two three four ", 3, 6)],
+        entries: [restEntry],
       },
     });
-    const done = finishTurn(recovered, []);
+    return finishTurn(recovered, []);
+  }
+
+  it.each([
+    { name: "crosses the page end", liveSeqs: [4, 5, 6] },
+    { name: "starts past the page end", liveSeqs: [6] },
+  ])("recovers the rest of a reply when a live row $name", ({ liveSeqs }) => {
+    const words = new Map([
+      [4, "two "],
+      [5, "three "],
+      [6, "four "],
+    ]);
+    const live = receiveBeforeCatchUp(liveSeqs.map((seq) => chunk(words.get(seq) ?? "", seq)));
+
+    const done = recover(
+      live,
+      replyEntry("one two three ", 3, 5),
+      replyEntry("one two three four ", 3, 6),
+    );
 
     expectUniqueIds(done);
     expect(getRows(done)).toEqual([
@@ -4532,9 +4552,54 @@ describe("catch-up after reloading before the reply streams", () => {
     ]);
   });
 
+  // The later reply's text is a prefix of the earlier one's. Only its last chunk arrived live.
+  it.each([
+    { name: "with message IDs", ids: ["first", "second"] },
+    { name: "without message IDs", ids: [undefined, undefined] },
+  ])("keeps an earlier reply apart from a later live one $name", ({ ids: [first, second] }) => {
+    const live = receiveBeforeCatchUp([
+      makeStreamReducerEvent(makeAssistantTimelineEvent("ne", second), 5),
+    ]);
+    const entry = (messageId: string | undefined, text: string, seq: number, seqEnd = seq) => ({
+      ...makeTimelineEntry(seq, text, "assistant_message", seqEnd),
+      item: { type: "assistant_message" as const, text, ...(messageId ? { messageId } : {}) },
+    });
+
+    const page = catchUp(live, 5, [
+      entry(first, "Done checking", 2),
+      makeToolCallTimelineEntry(3, "call", "completed", { type: "read", filePath: "/tmp/a" }),
+      entry(second, "Done", 4, 5),
+    ]);
+    const done = finishTurn(page, []);
+
+    expectUniqueIds(done);
+    expect(getRows(done)).toEqual([
+      { kind: "user_message", text: "prompt" },
+      { kind: "assistant_message", text: "Done checking" },
+      { kind: "tool_call", text: undefined },
+      { kind: "assistant_message", text: "Done" },
+    ]);
+  });
+
   function thoughtChunk(text: string, seq: number) {
     return makeStreamReducerEvent(makeTimelineEvent(text, "reasoning"), seq);
   }
+
+  it("recovers the rest of a thought when a live row starts past the page end", () => {
+    const live = receiveBeforeCatchUp([thoughtChunk("four ", 6)]);
+
+    const done = recover(
+      live,
+      makeTimelineEntry(3, "one two three ", "reasoning", 5),
+      makeTimelineEntry(3, "one two three four ", "reasoning", 6),
+    );
+
+    expectUniqueIds(done);
+    expect(getRows(done)).toEqual([
+      { kind: "user_message", text: "prompt" },
+      { kind: "thought", text: "one two three four " },
+    ]);
+  });
 
   it("keeps the whole thought when the app reloads before it streams", () => {
     const live = receiveBeforeCatchUp([thoughtChunk("two ", 3), thoughtChunk("three ", 4)]);

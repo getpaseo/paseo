@@ -12,6 +12,7 @@ import {
 } from "../support/helpers/timeline-pagination";
 import {
   answerFreshnessCheck,
+  cacheStreamedTurn,
   commitTimelineTurnsWhileDisconnected,
   disconnectViewedTimeline,
   expectCleanLoadingSurfaces,
@@ -19,6 +20,7 @@ import {
   expectPromptAndWholeReply,
   expectResumeAnsweredWithoutFetch,
   expectResumeOverflowFallsBackToOneTail,
+  expectWholeReplies,
   hideTabAndReturn,
   rememberTimelineRequestCounts,
   releaseHeldCatchUp,
@@ -175,6 +177,28 @@ test.describe("Agent timeline resume", () => {
 
       await page.reload();
       await expectPromptAndWholeReply(page, agent, reply);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("a reload before the reply streams keeps the whole reply", async ({ page }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedStreamingReplyAgent();
+    try {
+      await openAgentChat(page, agent);
+      await cacheStreamedTurn(page, agent);
+      await disconnectViewedTimeline(page, gate);
+      await sendPromptWhileDisconnected(agent);
+      await page.reload();
+      await restoreViewedTimelineWithLiveRowsFirst(gate);
+      await stopStreamingReply(agent);
+      await expectWholeReplies(page, agent);
+
+      await page.reload();
+      await expectWholeReplies(page, agent);
     } finally {
       gate.restore();
       await agent.cleanup();

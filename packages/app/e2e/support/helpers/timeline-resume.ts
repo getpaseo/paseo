@@ -295,14 +295,19 @@ interface TimelineReader {
   ): Promise<{ entries: Array<{ item: { type: string; text?: string } }> }>;
 }
 
-async function readDaemonReply(agent: StreamingReplyAgent): Promise<string> {
+/** The replies as the daemon recorded them, oldest first. */
+async function readDaemonReplies(agent: StreamingReplyAgent): Promise<string[]> {
   const timeline = await (agent.client as unknown as TimelineReader).fetchAgentTimeline(
     agent.agentId,
     { direction: "tail", limit: 0 },
   );
-  return timeline.entries
-    .map(({ item }) => (item.type === "assistant_message" ? (item.text ?? "") : ""))
-    .join("");
+  return timeline.entries.flatMap(({ item }) =>
+    item.type === "assistant_message" ? [(item.text ?? "").trim()] : [],
+  );
+}
+
+async function readDaemonReply(agent: StreamingReplyAgent): Promise<string> {
+  return (await readDaemonReplies(agent)).join("");
 }
 
 /** Waits for the empty chat's first catch-up, so the chat is synced with no range. */
@@ -315,8 +320,11 @@ export async function expectEmptyChatSynced(page: Page, gate: DaemonWebSocketGat
 
 /** Another client sends the prompt, and the reply starts, while the chat is away. */
 export async function sendPromptWhileDisconnected(agent: StreamingReplyAgent): Promise<void> {
+  const earlierReplies = (await readDaemonReplies(agent)).length;
   await agent.client.sendAgentMessage(agent.agentId, agent.prompt);
-  await expect.poll(() => readDaemonReply(agent), { timeout: 30_000 }).toContain("word10");
+  await expect
+    .poll(async () => (await readDaemonReplies(agent))[earlierReplies] ?? "", { timeout: 30_000 })
+    .toContain("word10");
 }
 
 /** Reconnects with live reply chunks reaching the chat before the catch-up page that holds them. */
@@ -331,11 +339,46 @@ export async function restoreViewedTimelineWithLiveRowsFirst(
   gate.releaseHeldClientRequest();
 }
 
+/** Runs one turn in the open chat and waits until the replica cache holds its whole reply. */
+export async function cacheStreamedTurn(page: Page, agent: StreamingReplyAgent): Promise<void> {
+  await agent.client.sendAgentMessage(agent.agentId, "stream an earlier reply");
+  await expect.poll(() => readDaemonReply(agent), { timeout: 30_000 }).toContain("word10");
+  const reply = await stopStreamingReply(agent);
+  await expect
+    .poll(
+      async () => {
+        const cache = await readReplicaCache(page);
+        const timeline = cache?.hosts
+          ?.flatMap((host) => host.timelines)
+          .find((entry) => entry.agentId === agent.agentId);
+        if (!timeline?.range) return [];
+        return (timeline.items ?? []).flatMap((item) =>
+          item.kind === "assistant_message" ? [String(item.text).trim()] : [],
+        );
+      },
+      { timeout: 15_000 },
+    )
+    .toEqual([reply]);
+}
+
+/** Waits for the chat to show every reply as the daemon recorded it, each of them once. */
+export async function expectWholeReplies(page: Page, agent: StreamingReplyAgent): Promise<void> {
+  const chat = page.getByTestId("agent-chat-scroll").filter({ visible: true }).first();
+  const replies = await readDaemonReplies(agent);
+  await expect
+    .poll(
+      async () =>
+        (await chat.getByTestId("assistant-message").allInnerTexts()).map((text) => text.trim()),
+      { timeout: 30_000 },
+    )
+    .toEqual(replies);
+}
+
 /** Stops the turn and returns the reply as the daemon recorded it. */
 export async function stopStreamingReply(agent: StreamingReplyAgent): Promise<string> {
   await agent.client.cancelAgent(agent.agentId);
   await agent.client.waitForFinish(agent.agentId, 30_000);
-  const reply = (await readDaemonReply(agent)).trim();
+  const reply = (await readDaemonReplies(agent)).at(-1) ?? "";
   expect(reply).toMatch(/^word0 word1 word2 .* word10 /);
   return reply;
 }

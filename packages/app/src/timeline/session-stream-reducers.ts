@@ -492,6 +492,9 @@ function mergeTimelineWindow(args: {
     units: timelineUnits,
     epoch: payload.epoch,
     currentEndSeq: currentCursor.endSeq,
+    // A window can end before loaded history and fetches nothing after itself, so it keeps
+    // every row past its end.
+    pageEndSeq: Number.POSITIVE_INFINITY,
   });
   // Reconciled rows already contain the page snapshot and skip hydration below.
   const reconciledEnds = new Set(Array.from(projected.reconciledUnits, (unit) => unit.seqEnd));
@@ -894,14 +897,11 @@ function coversItem(unit: TimelineUnit, epoch: string, item: StreamItem): boolea
   );
 }
 
-// A covered row past the loaded end arrived live, ahead of the page that owns it.
-function coversLiveItem(
-  unit: TimelineUnit,
-  epoch: string,
-  currentEndSeq: number,
-  item: StreamItem,
-): boolean {
-  return coversItem(unit, epoch, item) && (item.timelineCursor?.seq ?? 0) > currentEndSeq;
+// A row that starts past the page end holds chunks no page has returned yet. Consuming it makes
+// the page's copy of the same reply or thought fetch them again.
+function startsPastPage(item: StreamItem, epoch: string, pageEndSeq: number): boolean {
+  const cursor = item.timelineCursor;
+  return cursor?.epoch === epoch && cursor.anchorSeq > pageEndSeq;
 }
 
 // The projected row takes the target's place and consumes every other row it covers.
@@ -925,8 +925,9 @@ function reconcileOverlappingProjectedAssistant(params: {
   unit: TimelineUnit;
   epoch: string;
   currentEndSeq: number;
+  pageEndSeq: number;
 }): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit, currentEndSeq, epoch } = params;
+  const { unit, currentEndSeq, pageEndSeq, epoch } = params;
   const unchanged = { tail: params.tail, head: params.head, reconciled: false };
   if (unit.event.type !== "timeline" || unit.event.item.type !== "assistant_message") {
     return unchanged;
@@ -947,9 +948,15 @@ function reconcileOverlappingProjectedAssistant(params: {
   const sameReply = (item: StreamItem): item is AssistantMessageItem =>
     item.kind === "assistant_message" &&
     (!projectedMessageId || !item.messageId || item.messageId === projectedMessageId);
-  const covered = (item: StreamItem) => sameReply(item) && coversItem(unit, epoch, item);
+  const continuesPastPage = (item: AssistantMessageItem) =>
+    projectedMessageId !== undefined &&
+    item.messageId === projectedMessageId &&
+    startsPastPage(item, epoch, pageEndSeq);
+  const covered = (item: StreamItem) =>
+    sameReply(item) && (coversItem(unit, epoch, item) || continuesPastPage(item));
+  // A covered row past the loaded end arrived live, ahead of the page that owns it.
   const coversLiveRow = [...params.tail, ...params.head].some(
-    (item) => sameReply(item) && coversLiveItem(unit, epoch, currentEndSeq, item),
+    (item) => covered(item) && (item.timelineCursor?.seq ?? 0) > currentEndSeq,
   );
   if (!crossesCursor && !bridgesSteer && !coversLiveRow) return unchanged;
 
@@ -993,23 +1000,30 @@ function reconcileOverlappingProjectedReasoning(params: {
   unit: TimelineUnit;
   epoch: string;
   currentEndSeq: number;
+  pageEndSeq: number;
 }): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit, epoch, currentEndSeq } = params;
+  const { unit, epoch, currentEndSeq, pageEndSeq } = params;
   const unchanged = { tail: params.tail, head: params.head, reconciled: false };
   if (unit.event.type !== "timeline" || unit.event.item.type !== "reasoning") return unchanged;
   const crossesCursor = unit.sourceSeqRanges.some(
     (range) => range.startSeq <= currentEndSeq && range.endSeq >= currentEndSeq,
   );
+  // Thoughts have no ID. One resuming right after a thought that ends the page is the same one.
+  const continuesPastPage = (item: StreamItem) =>
+    unit.seqEnd === pageEndSeq &&
+    item.timelineCursor?.anchorSeq === pageEndSeq + 1 &&
+    startsPastPage(item, epoch, pageEndSeq);
+  const covered = (item: StreamItem) =>
+    item.kind === "thought" && (coversItem(unit, epoch, item) || continuesPastPage(item));
+  // A covered row past the loaded end arrived live, ahead of the page that owns it.
   const coversLiveRow = [...params.tail, ...params.head].some(
-    (item) => item.kind === "thought" && coversLiveItem(unit, epoch, currentEndSeq, item),
+    (item) => covered(item) && (item.timelineCursor?.seq ?? 0) > currentEndSeq,
   );
   if (!crossesCursor && !coversLiveRow) return unchanged;
 
   const { chunk: projectedText } = normalizeChunk(unit.event.item.text);
   // An optimistic prompt can split one daemon thought across the tail and head.
   // Keep the first fragment in place and consume every other covered fragment.
-  const covered = (item: StreamItem) =>
-    item.kind === "thought" && coversItem(unit, params.epoch, item);
   const first = params.tail.find(covered) ?? params.head.find(covered);
   const legacy = (item: StreamItem) => {
     if (item.kind !== "thought" || item.timelineCursor) return false;
@@ -1033,17 +1047,35 @@ function reconcileOverlappingProjectedReasoning(params: {
   return { tail: replaceIn(params.tail), head: replaceIn(params.head), reconciled: true };
 }
 
+// The furthest sequence reached by a row that a merge replaced or consumed.
+function replacedEndSeq(before: StreamItem[], after: StreamItem[], epoch: string): number {
+  const kept = new Set(after);
+  return before.reduce((endSeq, item) => {
+    if (kept.has(item) || item.timelineCursor?.epoch !== epoch) return endSeq;
+    return Math.max(endSeq, item.timelineCursor.seq);
+  }, 0);
+}
+
 function reconcileOverlappingProjectedStreamItems(params: {
   tail: StreamItem[];
   head: StreamItem[];
   units: TimelineUnit[];
   epoch: string;
   currentEndSeq: number | undefined;
-}): { tail: StreamItem[]; head: StreamItem[]; reconciledUnits: Set<TimelineUnit> } {
+  pageEndSeq: number;
+}): {
+  tail: StreamItem[];
+  head: StreamItem[];
+  reconciledUnits: Set<TimelineUnit>;
+  replacedEndSeq: number;
+} {
   let tail = params.tail;
   let head = params.head;
+  let furthestReplacedSeq = 0;
   const reconciledUnits = new Set<TimelineUnit>();
-  if (params.currentEndSeq === undefined) return { tail, head, reconciledUnits };
+  if (params.currentEndSeq === undefined) {
+    return { tail, head, reconciledUnits, replacedEndSeq: furthestReplacedSeq };
+  }
 
   for (const unit of params.units) {
     let reconciled = reconcileOverlappingProjectedAssistant({
@@ -1052,6 +1084,7 @@ function reconcileOverlappingProjectedStreamItems(params: {
       unit,
       epoch: params.epoch,
       currentEndSeq: params.currentEndSeq,
+      pageEndSeq: params.pageEndSeq,
     });
     if (!reconciled.reconciled) {
       reconciled = reconcileOverlappingProjectedReasoning({
@@ -1060,13 +1093,19 @@ function reconcileOverlappingProjectedStreamItems(params: {
         unit,
         epoch: params.epoch,
         currentEndSeq: params.currentEndSeq,
+        pageEndSeq: params.pageEndSeq,
       });
     }
+    if (!reconciled.reconciled) continue;
+    furthestReplacedSeq = Math.max(
+      furthestReplacedSeq,
+      replacedEndSeq([...tail, ...head], [...reconciled.tail, ...reconciled.head], params.epoch),
+    );
     tail = reconciled.tail;
     head = reconciled.head;
-    if (reconciled.reconciled) reconciledUnits.add(unit);
+    reconciledUnits.add(unit);
   }
-  return { tail, head, reconciledUnits };
+  return { tail, head, reconciledUnits, replacedEndSeq: furthestReplacedSeq };
 }
 
 function applyCanonicalForwardUnit(params: {
@@ -1092,11 +1131,19 @@ function applyCanonicalForwardUnit(params: {
       acknowledgedClientMessageIds: applied.acknowledgedClientMessageIds ?? [],
     };
   }
-  if (params.head.length === 0) {
+  // A head row that starts after this unit ends is later history, so the unit cannot continue
+  // it. The unit goes to the tail and the page is put back in order afterwards.
+  const headIsLater = params.head.every(
+    ({ timelineCursor: position }) =>
+      position?.epoch === params.epoch && position.anchorSeq > seqEnd,
+  );
+  if (headIsLater) {
     return {
       tail: reduceStreamUpdate(params.tail, event, timestamp, {
         source: "canonical",
         timelineCursor,
+        // A later live row can hold the same message ID.
+        reservedItemIds: new Set(params.head.map((item) => item.id)),
       }),
       head: params.head,
       acknowledgedClientMessageIds: [],
@@ -1192,13 +1239,20 @@ function applyAcceptedForwardTimelineUnits(params: {
   currentTail: StreamItem[];
   currentHead: StreamItem[];
   currentEndSeq: number | undefined;
-}): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
+  pageEndSeq: number;
+}): {
+  tail: StreamItem[];
+  head: StreamItem[];
+  acknowledgedClientMessageIds: string[];
+  replacedEndSeq: number;
+} {
   const reconciled = reconcileOverlappingProjectedStreamItems({
     tail: params.currentTail,
     head: params.currentHead,
     units: params.units,
     epoch: params.epoch,
     currentEndSeq: params.currentEndSeq,
+    pageEndSeq: params.pageEndSeq,
   });
   let tail = reconciled.tail;
   let head = reconciled.head;
@@ -1226,6 +1280,7 @@ function applyAcceptedForwardTimelineUnits(params: {
   return {
     tail: finalizeActiveThoughts(ordered.tail),
     head: ordered.head,
+    replacedEndSeq: reconciled.replacedEndSeq,
     acknowledgedClientMessageIds: deriveCanonicalAcknowledgements({
       units: params.units,
       epoch: params.epoch,
@@ -1307,6 +1362,7 @@ function applyAcceptedTimelinePage(input: {
   tail: StreamItem[];
   head: StreamItem[];
   acknowledgedClientMessageIds: string[];
+  replacedEndSeq?: number;
 } {
   const { acceptedUnits, payload, currentTail, currentHead, currentCursor } = input;
   if (acceptedUnits.length === 0) {
@@ -1319,6 +1375,7 @@ function applyAcceptedTimelinePage(input: {
       currentTail,
       currentHead,
       currentEndSeq: currentCursor?.endSeq,
+      pageEndSeq: payload.endCursor?.seq ?? acceptedUnits.at(-1)?.seqEnd ?? 0,
     });
   }
   const olderTail = hydrateStreamState(
@@ -1343,16 +1400,6 @@ function applyAcceptedTimelinePage(input: {
     head: currentHead,
     acknowledgedClientMessageIds: [],
   };
-}
-
-function hasTextRowAcross(items: StreamItem[], epoch: string, seq: number): boolean {
-  return items.some(
-    ({ kind, timelineCursor }) =>
-      (kind === "assistant_message" || kind === "thought") &&
-      timelineCursor?.epoch === epoch &&
-      timelineCursor.anchorSeq <= seq &&
-      timelineCursor.seq > seq,
-  );
 }
 
 function applyTimelineIncrementalPath(args: {
@@ -1405,19 +1452,12 @@ function applyTimelineIncrementalPath(args: {
     currentCursor,
   });
 
-  // The page replaced a live reply or thought that already reached past it. Fetch the rest.
+  // A replaced row reached past the page, so the page's copy is shorter. Fetch the rest.
   // A page with more to come continues from its own end.
-  const overtakenEndSeq =
-    acceptedUnits.length > 0 && payload.direction !== "before" && !payload.hasNewer
-      ? cursor?.endSeq
-      : undefined;
-  if (
-    overtakenEndSeq !== undefined &&
-    hasTextRowAcross([...currentTail, ...currentHead], payload.epoch, overtakenEndSeq)
-  ) {
+  if (cursor && !payload.hasNewer && (applied.replacedEndSeq ?? 0) > cursor.endSeq) {
     sideEffects.push({
       type: "catch_up",
-      cursor: { epoch: payload.epoch, endSeq: overtakenEndSeq },
+      cursor: { epoch: payload.epoch, endSeq: cursor.endSeq },
     });
   }
 
