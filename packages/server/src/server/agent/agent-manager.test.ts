@@ -4638,6 +4638,7 @@ test("gates project-resource approval by trusted workspaceId across session boun
     providerHandleId: "imported-untrusted",
     cwd: workdir,
     workspaceId: "untrusted",
+    assertWorkspaceActive: async () => {},
   });
   expect(client.launchContexts[4]?.approveProjectResources).toBeUndefined();
 
@@ -6838,6 +6839,7 @@ test("importProviderSession reports the defaults the session launched with, not 
     providerHandleId: "thread-selected",
     cwd: workdir,
     workspaceId: "ws-imported",
+    assertWorkspaceActive: async () => {},
   });
 
   expect(imported.effectiveOptions).toEqual({ service_tier: "default" });
@@ -6875,6 +6877,7 @@ test("importProviderSession preserves the native model instead of applying the n
     providerHandleId: "native-session",
     cwd: workdir,
     workspaceId: "import-model",
+    assertWorkspaceActive: async () => {},
   });
   await manager.flush();
 
@@ -6983,6 +6986,7 @@ test("importProviderSession imports the selected session without listing and pub
     providerHandleId: "thread-selected",
     cwd: workdir,
     workspaceId: "ws-imported",
+    assertWorkspaceActive: async () => {},
   });
 
   expect(client.listCalls).toBe(0);
@@ -7079,6 +7083,7 @@ test.each([
       providerHandleId: id,
       cwd: workdir,
       workspaceId: "ws-codex-import",
+      assertWorkspaceActive: async () => {},
     });
     try {
       expect((await storage.get(imported.id))?.title).toBe(expected);
@@ -7136,6 +7141,7 @@ test.each([
         providerHandleId: sessionFile,
         cwd: workdir,
         workspaceId: "ws-pi-import-title",
+        assertWorkspaceActive: async () => {},
       });
       agentId = imported.id;
       expect((await storage.get(agentId))?.title).toBe(expectedTitle);
@@ -19498,6 +19504,7 @@ test("importProviderSession keeps the stats the provider reported with its histo
     providerHandleId: "thread-selected",
     cwd: workdir,
     workspaceId: "ws-imported",
+    assertWorkspaceActive: async () => {},
   });
 
   expect(imported.sessionMetrics).toEqual(sessionMetrics);
@@ -19646,6 +19653,7 @@ test("a wrapped open rejects on every path for a provider that does not apply wr
       providerHandleId: "native",
       cwd: workdir,
       workspaceId: "import",
+      assertWorkspaceActive: async () => {},
     }),
   ).rejects.toMatchObject(unsupported);
   await expect(manager.reloadAgentSession(created.id)).rejects.toMatchObject(unsupported);
