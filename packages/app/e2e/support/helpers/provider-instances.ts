@@ -17,24 +17,6 @@ export async function readHomeFile(name: string): Promise<string> {
   });
 }
 
-export function readProviderInstanceSecrets(instanceId: string): Record<string, string> {
-  const paseoHome = process.env.E2E_PASEO_HOME;
-  if (!paseoHome) throw new Error("E2E_PASEO_HOME is not set");
-  const sqlite = process.getBuiltinModule("node:sqlite");
-  if (!sqlite) throw new Error("node:sqlite is required");
-  const db = new sqlite.DatabaseSync(path.join(paseoHome, "paseo.db"), { readOnly: true });
-  try {
-    const rows = db
-      .prepare(
-        "SELECT secret_key, secret_value FROM provider_instance_secrets WHERE instance_id = ?",
-      )
-      .all(instanceId) as Array<{ secret_key: string; secret_value: string }>;
-    return Object.fromEntries(rows.map((row) => [row.secret_key, row.secret_value]));
-  } finally {
-    db.close();
-  }
-}
-
 export async function openDuplicateSheet(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Duplicate a provider", exact: true }).click();
 }

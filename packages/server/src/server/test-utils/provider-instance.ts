@@ -1,7 +1,8 @@
 import path from "node:path";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
+import { onTestFinished } from "vitest";
 
-import { openDaemonDatabase } from "../database/index.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   createInProcessInstancePort,
@@ -35,15 +36,22 @@ export const CODEX_AMBIENT_AUTH = [
   "CODEX_ACCESS_TOKEN",
 ];
 
+/** Open a provider-instance database for the current test and close it when the test finishes. */
+export function openProviderInstanceTestDatabase(dbPath = ":memory:"): DaemonDatabase {
+  const database = openDaemonDatabase({
+    path: dbPath,
+    modules: [providerInstancesSchema],
+    logger: createTestLogger(),
+  });
+  onTestFinished(() => database.close());
+  return database;
+}
+
 /** One configured instance of `baseProvider`, saved under a temporary Paseo home. */
 export async function createInstanceFixture(baseProvider: string) {
   const id = `${baseProvider}-work`;
   const home = await createTempDir(`${baseProvider}-instance-`);
-  const database = openDaemonDatabase({
-    path: ":memory:",
-    modules: [providerInstancesSchema],
-    logger: createTestLogger(),
-  });
+  const database = openProviderInstanceTestDatabase();
   const storage = createProviderInstanceStorage({ paseoHome: home, database });
   return {
     id,

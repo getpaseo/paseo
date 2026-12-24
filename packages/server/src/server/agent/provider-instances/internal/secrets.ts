@@ -56,8 +56,7 @@ interface OwnerRow {
 }
 
 interface FlagRow {
-  owns_directory?: number;
-  deletion_pending?: number;
+  value: number;
 }
 
 function readSecrets(sql: ReadSql, id: string): Record<string, string> {
@@ -117,18 +116,18 @@ export function createInstanceSecrets(database: DaemonDatabase): InstanceSecrets
     hasPendingDeletion: async (id) =>
       database.read((sql) => {
         const row = sql.get<FlagRow>(
-          "SELECT deletion_pending FROM provider_instances WHERE instance_id = ?",
+          "SELECT deletion_pending AS value FROM provider_instances WHERE instance_id = ?",
           id,
         );
-        return row?.deletion_pending === 1;
+        return row?.value === 1;
       }),
     ownsDirectory: async (id) =>
       database.read((sql) => {
         const row = sql.get<FlagRow>(
-          "SELECT owns_directory FROM provider_instances WHERE instance_id = ?",
+          "SELECT owns_directory AS value FROM provider_instances WHERE instance_id = ?",
           id,
         );
-        return row?.owns_directory === 1;
+        return row?.value === 1;
       }),
     recordDirectory: async (id) => {
       database.write((sql) => {

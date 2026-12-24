@@ -9,11 +9,9 @@ import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plug
 import { isPlatform } from "../../test-utils/platform.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
-import {
-  createProviderInstanceStorage,
-  providerInstancesSchema,
-} from "./provider-instances/index.js";
+import type { DaemonDatabase } from "../database/index.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
@@ -81,11 +79,7 @@ describe("provider snapshot manager instances", () => {
   beforeEach(async () => {
     vi.stubEnv("INSTANCE_AMBIENT", "ambient-login");
     home = await createTempDir("snapshot-instances-");
-    database = openDaemonDatabase({
-      path: path.join(home, "paseo.db"),
-      modules: [providerInstancesSchema],
-      logger: createTestLogger(),
-    });
+    database = openProviderInstanceTestDatabase(path.join(home, "paseo.db"));
     cleaned = [];
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
@@ -824,11 +818,7 @@ describe("built-in Claude and Codex instances", () => {
 
   beforeEach(async () => {
     home = await createTempDir("snapshot-builtin-instances-");
-    database = openDaemonDatabase({
-      path: path.join(home, "paseo.db"),
-      modules: [providerInstancesSchema],
-      logger: createTestLogger(),
-    });
+    database = openProviderInstanceTestDatabase(path.join(home, "paseo.db"));
     manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
       instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
@@ -907,17 +897,10 @@ describe("built-in Claude and Codex instances", () => {
       env: { ANTHROPIC_API_KEY: SECRET, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" },
     });
     expect(JSON.stringify([listed, manager.getSnapshot()])).not.toContain(SECRET);
-    const storedRows = database.read((sql) =>
-      sql.all<{ instance_id: string; secret_key: string; secret_value: string }>(
-        "SELECT instance_id, secret_key, secret_value FROM provider_instance_secrets",
-      ),
-    );
-    expect(storedRows).toEqual([
-      { instance_id: "claude-zai", secret_key: "apiKey", secret_value: SECRET },
-    ]);
     const files = await filesHoldingSecret();
     expect(files.length).toBeGreaterThan(0);
     expect(files.every((file) => file === "paseo.db" || file === "paseo.db-wal")).toBe(true);
+    expect(existsSync(path.join(home, "provider-secrets.json"))).toBe(false);
   });
 
   test("deleting instances removes their directories and keys", async () => {
@@ -934,12 +917,9 @@ describe("built-in Claude and Codex instances", () => {
       removeProviders: ["claude-work", "claude-zai", "codex-work"],
     });
 
-    const storedSecretIds = () =>
-      database.read((sql) => sql.all("SELECT instance_id FROM provider_instance_secrets"));
+    const hasZaiSecret = async () =>
+      (await storage.forInstance("claude-zai", "claude").secretStatus(["apiKey"])).apiKey;
     await expect.poll(existing, settles).toEqual([]);
-    await expect.poll(storedSecretIds, settles).toEqual([]);
-    expect(database.read((sql) => sql.all("SELECT instance_id FROM provider_instances"))).toEqual(
-      [],
-    );
+    await expect.poll(hasZaiSecret, settles).toBe(false);
   });
 });

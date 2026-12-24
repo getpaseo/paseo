@@ -8,21 +8,12 @@ import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { AgentClient } from "./agent-sdk-types.js";
-import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import {
   createProviderInstanceStorage,
-  providerInstancesSchema,
   type ProviderInstanceStorage,
 } from "./provider-instances/index.js";
 import { buildProviderRegistry } from "./provider-registry.js";
-
-function openTestDatabase(): DaemonDatabase {
-  return openDaemonDatabase({
-    path: ":memory:",
-    modules: [providerInstancesSchema],
-    logger: createTestLogger(),
-  });
-}
 
 const HOOKS: ProviderInstanceHooks = {
   instanceSettings: {
@@ -46,18 +37,18 @@ const HOOKS: ProviderInstanceHooks = {
 describe.each(["claude", "codex"] as const)("%s instances", (base) => {
   const instanceId = `${base}-work`;
   let home: string;
-  let database: DaemonDatabase;
   let storage: ProviderInstanceStorage;
 
   beforeEach(async () => {
     home = await createTempDir(`builtin-instances-${base}-`);
-    database = openTestDatabase();
-    storage = createProviderInstanceStorage({ paseoHome: home, database });
+    storage = createProviderInstanceStorage({
+      paseoHome: home,
+      database: openProviderInstanceTestDatabase(),
+    });
     vi.stubEnv("INSTANCE_AMBIENT", "ambient");
   });
 
   afterEach(() => {
-    database.close();
     vi.unstubAllEnvs();
   });
 
@@ -159,124 +150,118 @@ describe("native session stores", () => {
 
   test("an instance with its own directory never shares the default Codex session store", async () => {
     const home = await createTempDir("builtin-instances-store-");
-    const database = openTestDatabase();
-    try {
-      const registry = buildProviderRegistry(createTestLogger(), {
-        builtinInstanceHooks: { codex: codexHome },
-        instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
-        providerOverrides: {
-          "codex-work": {
-            extends: "codex",
-            label: "Work",
-            instanceSettings: { codexHome: { mode: "managed" } },
-          },
-          "codex-home": {
-            extends: "codex",
-            label: "Home",
-            instanceSettings: { codexHome: { mode: "managed" } },
-          },
-          "codex-shared": { extends: "codex", label: "Shared" },
-          "codex-invalid": {
-            extends: "codex",
-            label: "Invalid",
-            instanceSettings: { codexHome: { mode: "managed" } },
-            env: { CODEX_HOME: "" },
-          },
+    const registry = buildProviderRegistry(createTestLogger(), {
+      builtinInstanceHooks: { codex: codexHome },
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome: home,
+        database: openProviderInstanceTestDatabase(),
+      }),
+      providerOverrides: {
+        "codex-work": {
+          extends: "codex",
+          label: "Work",
+          instanceSettings: { codexHome: { mode: "managed" } },
         },
-      });
-      const storeKey = (id: string) => {
-        const fromDefinition = registry[id]!.nativeSessionStoreKey?.();
-        // AgentManager asks the client first and the definition when the provider is disabled.
-        expect(registry[id]!.createClient(createTestLogger()).nativeSessionStoreKey?.()).toBe(
-          fromDefinition,
-        );
-        return fromDefinition;
-      };
-
-      expect(storeKey("codex-shared")).toBe(storeKey("codex"));
-      expect(storeKey("codex-invalid")).toBe(storeKey("codex"));
-      await expect(registry["codex-invalid"]!.instancePort!.resolveRuntime()).rejects.toThrow(
-        "CODEX_HOME",
+        "codex-home": {
+          extends: "codex",
+          label: "Home",
+          instanceSettings: { codexHome: { mode: "managed" } },
+        },
+        "codex-shared": { extends: "codex", label: "Shared" },
+        "codex-invalid": {
+          extends: "codex",
+          label: "Invalid",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: { CODEX_HOME: "" },
+        },
+      },
+    });
+    const storeKey = (id: string) => {
+      const fromDefinition = registry[id]!.nativeSessionStoreKey?.();
+      // AgentManager asks the client first and the definition when the provider is disabled.
+      expect(registry[id]!.createClient(createTestLogger()).nativeSessionStoreKey?.()).toBe(
+        fromDefinition,
       );
-      expect(new Set(["codex", "codex-work", "codex-home"].map(storeKey)).size).toBe(3);
-    } finally {
-      database.close();
-    }
+      return fromDefinition;
+    };
+
+    expect(storeKey("codex-shared")).toBe(storeKey("codex"));
+    expect(storeKey("codex-invalid")).toBe(storeKey("codex"));
+    await expect(registry["codex-invalid"]!.instancePort!.resolveRuntime()).rejects.toThrow(
+      "CODEX_HOME",
+    );
+    expect(new Set(["codex", "codex-work", "codex-home"].map(storeKey)).size).toBe(3);
   });
 
   test("the user's own environment decides the store when it moves it, directory or not", async () => {
     const home = await createTempDir("builtin-instances-moved-store-");
     const moved = { CODEX_HOME: path.join(home, "one-codex-home") };
-    const database = openTestDatabase();
-    try {
-      const registry = buildProviderRegistry(createTestLogger(), {
-        builtinInstanceHooks: { codex: codexHome },
-        instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
-        providerOverrides: {
-          "codex-a": {
-            extends: "codex",
-            label: "A",
-            instanceSettings: { codexHome: { mode: "managed" } },
-            env: moved,
-          },
-          "codex-b": {
-            extends: "codex",
-            label: "B",
-            instanceSettings: { codexHome: { mode: "managed" } },
-            env: moved,
-          },
-          "codex-c": { extends: "codex", label: "C", env: moved },
-          custom: {
-            extends: "codex",
-            label: "Custom",
-            instanceSettings: { codexHome: { mode: "custom", path: moved.CODEX_HOME } },
-          },
-          "codex-keyed": {
-            extends: "codex",
-            label: "Keyed",
-            instanceSettings: { codexHome: { mode: "managed" } },
-            env: { OPENAI_API_KEY: "sk" },
-          },
+    const registry = buildProviderRegistry(createTestLogger(), {
+      builtinInstanceHooks: { codex: codexHome },
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome: home,
+        database: openProviderInstanceTestDatabase(),
+      }),
+      providerOverrides: {
+        "codex-a": {
+          extends: "codex",
+          label: "A",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: moved,
         },
-      });
-      const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();
+        "codex-b": {
+          extends: "codex",
+          label: "B",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: moved,
+        },
+        "codex-c": { extends: "codex", label: "C", env: moved },
+        custom: {
+          extends: "codex",
+          label: "Custom",
+          instanceSettings: { codexHome: { mode: "custom", path: moved.CODEX_HOME } },
+        },
+        "codex-keyed": {
+          extends: "codex",
+          label: "Keyed",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env: { OPENAI_API_KEY: "sk" },
+        },
+      },
+    });
+    const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();
 
-      expect(new Set(["codex-a", "codex-b", "codex-c", "custom"].map(storeKey)).size).toBe(1);
-      expect(storeKey("codex-keyed")).not.toBe(storeKey("codex"));
-    } finally {
-      database.close();
-    }
+    expect(new Set(["codex-a", "codex-b", "codex-c", "custom"].map(storeKey)).size).toBe(1);
+    expect(storeKey("codex-keyed")).not.toBe(storeKey("codex"));
   });
 
   test("a shared HOME does not merge instances whose own directories are their Codex homes", async () => {
     const home = await createTempDir("builtin-instances-shared-home-");
     vi.stubEnv("CODEX_HOME", undefined);
     const env = { HOME: path.join(home, "user"), USERPROFILE: path.join(home, "user") };
-    const database = openTestDatabase();
-    try {
-      const registry = buildProviderRegistry(createTestLogger(), {
-        builtinInstanceHooks: { codex: codexHome },
-        instanceStorage: createProviderInstanceStorage({ paseoHome: home, database }),
-        providerOverrides: {
-          "codex-a": {
-            extends: "codex",
-            label: "A",
-            instanceSettings: { codexHome: { mode: "managed" } },
-            env,
-          },
-          "codex-b": {
-            extends: "codex",
-            label: "B",
-            instanceSettings: { codexHome: { mode: "managed" } },
-            env,
-          },
+    const registry = buildProviderRegistry(createTestLogger(), {
+      builtinInstanceHooks: { codex: codexHome },
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome: home,
+        database: openProviderInstanceTestDatabase(),
+      }),
+      providerOverrides: {
+        "codex-a": {
+          extends: "codex",
+          label: "A",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env,
         },
-      });
-      const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();
+        "codex-b": {
+          extends: "codex",
+          label: "B",
+          instanceSettings: { codexHome: { mode: "managed" } },
+          env,
+        },
+      },
+    });
+    const storeKey = (id: string) => registry[id]!.nativeSessionStoreKey?.();
 
-      expect(storeKey("codex-a")).not.toBe(storeKey("codex-b"));
-    } finally {
-      database.close();
-    }
+    expect(storeKey("codex-a")).not.toBe(storeKey("codex-b"));
   });
 });

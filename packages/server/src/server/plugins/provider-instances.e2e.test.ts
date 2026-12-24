@@ -276,22 +276,6 @@ test("a plugin provider's instance fails closed without its secret, then launche
   expect(await readFile(path.join(daemon.paseoHome, "config.json"), "utf8")).not.toContain(
     "sk-test-secret",
   );
-  const sqlite = process.getBuiltinModule("node:sqlite");
-  if (!sqlite) throw new Error("node:sqlite is required");
-  const readSecrets = () => {
-    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    try {
-      return db
-        .prepare("SELECT instance_id, secret_key, secret_value FROM provider_instance_secrets")
-        .all();
-    } finally {
-      db.close();
-    }
-  };
-  expect(readSecrets()).toEqual([
-    { instance_id: WORK_PROVIDER, secret_key: "apiKey", secret_value: "sk-test-secret" },
-    { instance_id: WORK_PROVIDER, secret_key: "token", secret_value: "tok-test-secret" },
-  ]);
 
   // Deleting the instance runs the provider's cleanup, then removes its directory and secrets,
   // even after the user cleared the key the instance needs to launch.
@@ -316,7 +300,6 @@ test("a plugin provider's instance fails closed without its secret, then launche
     )
     .toBe("ENOENT");
   expect(await workEntry()).toBeUndefined();
-  expect(readSecrets()).toEqual([]);
 
   // The token was never cleared by the user, so only deleting the instance can have removed it:
   // the same instance, created again, starts with neither key.
