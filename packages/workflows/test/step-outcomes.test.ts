@@ -6,6 +6,7 @@ import {
   validateWorkflowIR,
   WorkflowValidationError,
   type AgentStepStartResult,
+  type CompleteStepAttemptInput,
   type WorkflowIntegration,
   type WorkflowIR,
   type WorkflowRunSnapshot,
@@ -37,6 +38,9 @@ function createAcme(outcomes: readonly string[] = ["found", "missing"]): Workflo
         outcomes: ["green"],
         async execute() {
           return { status: "suspended", waitKey: "key" };
+        },
+        async onEvent(event) {
+          return { status: "completed", outcome: String(event.payload["report"]) };
         },
       },
     },
@@ -243,6 +247,40 @@ describe("agent step outcomes", () => {
   });
 });
 
+describe("outcomes named like Object properties", () => {
+  const compile = (on: string) => () =>
+    compileWorkflowYaml(`
+id: inherited
+on: { manual.run: {} }
+initial: work
+states:
+  work:
+    kind: agent
+    prompt: work
+    outcomes: [constructor]
+    on: ${on}
+`);
+
+  it("needs a route like any other outcome", () => {
+    expect(issuesOf(compile("{}"))).toEqual([
+      'states.work.on: step "work": outcome "constructor" has no route',
+    ]);
+  });
+
+  it("routes through * like any other outcome", async () => {
+    const { engine } = createHost([compile('{ "*": cancelled }')()]);
+    const run = await engine.start({ workflowId: "inherited" });
+
+    const done = await engine.completeAgentStep({
+      runId: run.id,
+      executionId: lastAttempt(run).executionId,
+      outcome: "constructor",
+    });
+
+    expect(done.status).toBe("cancelled");
+  });
+});
+
 describe("integration step outcomes", () => {
   const checking = (report: string) =>
     defineWorkflow({
@@ -287,6 +325,58 @@ describe("integration step outcomes", () => {
     );
     expect(issuesOf(() => createHost([workflow]))).toEqual(expected);
     expect(issuesOf(() => validateWorkflowIR(workflow))).toEqual([]);
+  });
+
+  it("refuses two integrations with one id, as the engine does", () => {
+    const integrations = [createAcme(), createAcme()];
+
+    expect(() => validateWorkflowIR(checking("found"), { integrations })).toThrow(
+      'duplicate workflow integration id "acme"',
+    );
+  });
+});
+
+describe("a suspended integration that reports an outcome it does not list", () => {
+  const waiting = defineWorkflow({
+    id: "waiting",
+    on: { "manual.run": {} },
+    initial: "ci",
+    steps: { ci: step.integration("acme.wait", { on: { green: terminal.done() } }) },
+  });
+  const event = {
+    id: "evt-1",
+    type: "acme.ci",
+    connection: "acme",
+    actor: { id: "u1", login: "alice", isBot: false, isSelfApp: false },
+    payload: { report: "surprise" },
+    occurredAt: new Date("2026-01-01T00:00:00.000Z"),
+  };
+
+  it("fails a waiting run at once", async () => {
+    const { engine } = createHost([waiting]);
+    const run = await engine.start({ workflowId: "waiting" });
+
+    await engine.ingest(event);
+
+    const failed = (await engine.getRun(run.id))!;
+    expect(failed.status).toBe("failed");
+    expect(failed.terminalReason).toContain("outcome must be one of: green");
+    expect(lastAttempt(failed).status).toBe("failed");
+  });
+
+  it("fails a paused run when it resumes", async () => {
+    const { engine } = createHost([waiting]);
+    const run = await engine.start({ workflowId: "waiting" });
+    await engine.pause(run.id);
+
+    await engine.ingest(event);
+    const held = (await engine.getRun(run.id))!;
+    const resumed = await engine.resume(run.id);
+
+    expect(held.status).toBe("paused");
+    expect(lastAttempt(held).status).toBe("failed");
+    expect(resumed.status).toBe("failed");
+    expect(resumed.terminalReason).toContain("outcome must be one of: green");
   });
 });
 
@@ -431,13 +521,13 @@ describe("engine results", () => {
     runner.setHandler(() => ({ status: "completed", outcome: "again" }));
     const started = await engine.start({ workflowId: "loop" });
 
-    let run = started;
-    while (run.status === "waiting") {
+    // At most two sleeps come before the limit, and ticking a finished run does nothing.
+    for (let tick = 0; tick < 2; tick += 1) {
       clock.advance(60_000);
       await engine.tick();
-      run = (await engine.getRun(started.id))!;
     }
 
+    const run = (await engine.getRun(started.id))!;
     expect(run.terminalReason).toBe("limit");
     expect(runner.requests).toHaveLength(2);
   });
@@ -707,5 +797,95 @@ states:
         },
       }),
     ).toThrow('"merged" is not a declared outcome');
+  });
+});
+
+describe("steps that cannot time out", () => {
+  const file = (body: string) => () =>
+    compileWorkflowYaml(`
+id: untimed
+on: { manual.run: {} }
+initial: work
+states:
+  work:
+${body.replace(/^/gm, "    ")}
+`);
+
+  it.each([
+    ["agent", "on_timeout", "kind: agent\nprompt: work\non_timeout: failed"],
+    ["agent", "on_timeout", "kind: agent\nprompt: work\nonTimeout: failed"],
+    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: done }\non_timeout: failed"],
+    ["sleep", "on_timeout", "kind: sleep\nduration: 1m\non: { done: done }\nonTimeout: failed"],
+  ])("refuses a workflow file that sets %s %s", (kind, _field, body) => {
+    expect(file(body)).toThrow(
+      `cannot time out; on_timeout is for gate, integration and wait_workflow steps`,
+    );
+    expect(file(body)).toThrow(kind);
+  });
+
+  it("refuses a trigger file whose run sets on_timeout", () => {
+    expect(() =>
+      compileWorkflowYaml(`
+name: untimed
+on: { manual.run: {} }
+run:
+  prompt: work
+  on_timeout: failed
+`),
+    ).toThrow("an agent step cannot time out");
+  });
+
+  it("refuses an agent step that sets onTimeout in TypeScript", () => {
+    expect(() =>
+      defineTrigger({
+        name: "untimed",
+        on: { "manual.run": {} },
+        // @ts-expect-error an agent step cannot time out
+        run: { prompt: "work", onTimeout: terminal.failed() },
+      }),
+    ).toThrow("an agent step cannot time out; onTimeout is for gate, integration");
+  });
+
+  it("refuses a sleep step that sets onTimeout in TypeScript", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "untimed",
+        on: { "manual.run": {} },
+        initial: "nap",
+        steps: {
+          // @ts-expect-error a sleep step cannot time out
+          nap: step.sleep({ duration: "1m", on: { done: "done" }, onTimeout: "failed" }),
+        },
+      }),
+    ).toThrow("a sleep step cannot time out; onTimeout is for gate, integration");
+  });
+
+  it("refuses a compiled agent step that carries onTimeout", () => {
+    const compiled = file("kind: agent\nprompt: work\non: { ok: done }")();
+    const withTimeout = {
+      ...compiled,
+      states: { work: { ...compiled.states["work"], onTimeout: { terminal: "failed" } } },
+    };
+
+    expect(() => validateWorkflowIR(withTimeout)).toThrow(WorkflowValidationError);
+  });
+});
+
+describe("the attempt the engine writes", () => {
+  const ids = { runId: "run", attemptId: "attempt", now: new Date(0) };
+
+  it("types an outcome onto completed attempts only", () => {
+    const writes: CompleteStepAttemptInput[] = [
+      { ...ids, status: "completed", outcome: "ok" },
+      { ...ids, status: "timed_out" },
+      // @ts-expect-error a completed attempt has an outcome
+      { ...ids, status: "completed" },
+      // @ts-expect-error a timed out attempt has none
+      { ...ids, status: "timed_out", outcome: "ok" },
+      // @ts-expect-error a skipped attempt has none
+      { ...ids, status: "skipped", outcome: "ok" },
+    ];
+
+    expect(writes).toHaveLength(5);
   });
 });

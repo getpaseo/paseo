@@ -13,6 +13,7 @@ import {
   type JsonValue,
 } from "./internal/expression.js";
 import { isZodSchema, normalizeJsonSchema, zodToJsonSchema } from "./internal/json-schema.js";
+import { untimedStepRefusal } from "./internal/routes.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -33,6 +34,7 @@ import {
   type TransitionTargetIR,
   type TriggerBindingIR,
   type WaitWorkflowStepIR,
+  WorkflowValidationError,
   type WorkflowIR,
   type WorktreeTargetIR,
 } from "./ir.js";
@@ -333,6 +335,7 @@ function buildAgentBlueprint(config: AgentStepConfig): StepBlueprint {
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): AgentStepIR {
+      refuseTimeoutRoute(id, "agent", config);
       const compiled: {
         id: string;
         kind: "agent";
@@ -585,6 +588,7 @@ function buildSleepBlueprint(config: SleepStepConfig): StepBlueprint {
   return {
     __kind: "step_blueprint",
     compile(id, extraTransitions): SleepStepIR {
+      refuseTimeoutRoute(id, "sleep", config);
       const compiled: {
         id: string;
         kind: "sleep";
@@ -961,7 +965,8 @@ export function assembleWorkflowIR(parts: {
   ]) as unknown as WorkflowIR;
 }
 
-const ENGINE_ROUTE_KEYS = ["onMaxLoopsExceeded", "onTimeout", "onSkipped"];
+const ENGINE_ROUTE_KEYS = ["onMaxLoopsExceeded", "onSkipped"];
+const TIMED_ENGINE_ROUTE_KEYS = ["onMaxLoopsExceeded", "onTimeout", "onSkipped"];
 
 const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
   agent: [
@@ -999,7 +1004,7 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "auth",
     "timeoutMs",
     "on",
-    ...ENGINE_ROUTE_KEYS,
+    ...TIMED_ENGINE_ROUTE_KEYS,
   ],
   wait_workflow: [
     "id",
@@ -1012,7 +1017,7 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "inputs",
     "timeoutMs",
     "on",
-    ...ENGINE_ROUTE_KEYS,
+    ...TIMED_ENGINE_ROUTE_KEYS,
   ],
   gate: [
     "id",
@@ -1025,7 +1030,7 @@ const STEP_KEY_ORDER: Readonly<Record<StepIR["kind"], readonly string[]>> = {
     "choices",
     "timeoutMs",
     "on",
-    ...ENGINE_ROUTE_KEYS,
+    ...TIMED_ENGINE_ROUTE_KEYS,
   ],
   sleep: ["id", "kind", "when", "maxLoops", "durationMs", "until", "on", ...ENGINE_ROUTE_KEYS],
 };
@@ -1148,10 +1153,18 @@ function compileOutcomes(outcomes: readonly string[] | undefined): AgentStepIR["
   return outcomes?.length ? outcomes.map((id) => ({ id })) : undefined;
 }
 
+/** The types already say so; this is for a config built without them. */
+function refuseTimeoutRoute(id: string, kind: "agent" | "sleep", config: object): void {
+  if ("onTimeout" in config && config.onTimeout !== undefined) {
+    const message = `step "${id}": ${untimedStepRefusal(kind, "onTimeout")}`;
+    throw new WorkflowValidationError([{ path: `states.${id}.onTimeout`, message }]);
+  }
+}
+
 /** Absent routes stay `undefined`; `canonicalizeStep` drops them. */
 function compileEngineRoutes(
   config: TimedEngineRouteConfig,
-): Pick<StepIR, "onMaxLoopsExceeded" | "onTimeout" | "onSkipped"> {
+): Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout" | "onSkipped"> {
   const compile = (target: TransitionTargetInput | undefined): TransitionTargetIR | undefined =>
     target === undefined ? undefined : compileTransitionTarget(target);
   return {

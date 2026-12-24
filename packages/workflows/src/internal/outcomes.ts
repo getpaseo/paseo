@@ -1,5 +1,7 @@
 import type { IntegrationRegistry, IntegrationStepSpec, WorkflowIntegration } from "../index.js";
 import type { AgentStepIR, StepIR, WorkflowValidationIssue } from "../ir.js";
+import { createIntegrationRegistry } from "./integration-registry.js";
+import { outcomeRoute } from "./routes.js";
 
 export type IntegrationLookup = (integrationId: string) => WorkflowIntegration | undefined;
 
@@ -9,10 +11,8 @@ export function toIntegrationLookup(
   if (integrations === undefined) {
     return () => undefined;
   }
-  if ("get" in integrations) {
-    return (id) => integrations.get(id);
-  }
-  return (id) => integrations.find((integration) => integration.id === id);
+  const registry = "get" in integrations ? integrations : createIntegrationRegistry(integrations);
+  return (id) => registry.get(id);
 }
 
 function agentOutcomes(step: AgentStepIR): readonly string[] {
@@ -66,7 +66,7 @@ export function validateOutcomeRoutes(
     }
   }
   for (const outcome of outcomes) {
-    if (step.on[outcome] === undefined && step.on["*"] === undefined) {
+    if (outcomeRoute(step.on, outcome) === undefined) {
       report("on", `outcome "${outcome}" has no route`);
     }
   }
@@ -144,17 +144,17 @@ function validateOpenRoutes(step: StepIR): WorkflowValidationIssue[] {
     }));
 }
 
-const ENGINE_ROUTE_HINTS: Readonly<Record<string, string>> = {
-  timeout: "route a timeout with on_timeout",
-  skipped: "route a skipped step with on_skipped",
-  max_loops_exceeded: "route the loop limit with on_max_loops_exceeded",
-};
+const ENGINE_ROUTE_HINTS = new Map([
+  ["timeout", "route a timeout with on_timeout"],
+  ["skipped", "route a skipped step with on_skipped"],
+  ["max_loops_exceeded", "route the loop limit with on_max_loops_exceeded"],
+]);
 
 function engineRouteHint(step: StepIR, key: string): string {
   const canTimeOut = step.kind !== "agent" && step.kind !== "sleep";
   if (key === "timeout" && !canTimeOut) {
     return "";
   }
-  const hint = ENGINE_ROUTE_HINTS[key];
+  const hint = ENGINE_ROUTE_HINTS.get(key);
   return hint === undefined ? "" : `; ${hint}`;
 }

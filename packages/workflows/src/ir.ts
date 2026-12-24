@@ -125,8 +125,13 @@ export interface StepBaseIR {
   readonly on: Readonly<Record<string, TransitionTargetIR>>;
   /** Engine results. Each has only its own route: `on` and `*` never apply to them. */
   readonly onMaxLoopsExceeded?: TransitionTargetIR;
-  readonly onTimeout?: TransitionTargetIR;
   readonly onSkipped?: TransitionTargetIR;
+}
+
+/** A step that waits on something outside the run, and so can time out. */
+export interface TimedStepBaseIR extends StepBaseIR {
+  readonly timeoutMs?: number;
+  readonly onTimeout?: TransitionTargetIR;
 }
 
 export interface AgentStepIR extends StepBaseIR {
@@ -150,31 +155,28 @@ export interface AgentStepIR extends StepBaseIR {
   readonly allowOutputs?: Readonly<Record<string, AllowOutputIR>>;
 }
 
-export interface IntegrationStepIR extends StepBaseIR {
+export interface IntegrationStepIR extends TimedStepBaseIR {
   readonly kind: "integration";
   readonly integration: string;
   readonly step: string;
   readonly input: Readonly<Record<string, ExprNode>>;
   readonly auth?: Readonly<Record<string, AuthGrantIR>>;
-  readonly timeoutMs?: number;
 }
 
-export interface WaitWorkflowStepIR extends StepBaseIR {
+export interface WaitWorkflowStepIR extends TimedStepBaseIR {
   readonly kind: "wait_workflow";
   readonly workflow: string;
   readonly outputKey: ExprNode;
   readonly dispatchIfMissing?: boolean;
   readonly inputs?: Readonly<Record<string, ExprNode>>;
-  readonly timeoutMs?: number;
 }
 
-export interface GateStepIR extends StepBaseIR {
+export interface GateStepIR extends TimedStepBaseIR {
   readonly kind: "gate";
   readonly title: ExprNode;
   readonly summary?: ExprNode;
   readonly recommended?: string;
   readonly choices: readonly GateChoiceIR[];
-  readonly timeoutMs?: number;
 }
 
 export interface SleepStepIR extends StepBaseIR {
@@ -396,8 +398,13 @@ const StepBaseFields = {
   maxLoops: z.number().int().positive().optional(),
   on: z.record(z.string().min(1), TransitionTargetSchema),
   onMaxLoopsExceeded: TransitionTargetSchema.optional(),
-  onTimeout: TransitionTargetSchema.optional(),
   onSkipped: TransitionTargetSchema.optional(),
+};
+
+const TimedStepBaseFields = {
+  ...StepBaseFields,
+  timeoutMs: z.number().int().positive().optional(),
+  onTimeout: TransitionTargetSchema.optional(),
 };
 
 const AgentStepSchema = z
@@ -428,37 +435,34 @@ const AgentStepSchema = z
 
 const IntegrationStepSchema = z
   .object({
-    ...StepBaseFields,
+    ...TimedStepBaseFields,
     kind: z.literal("integration"),
     integration: z.string().min(1),
     step: z.string().min(1),
     input: z.record(z.string().min(1), ExprNodeSchema),
     auth: z.record(z.string().min(1), AuthGrantSchema).optional(),
-    timeoutMs: z.number().int().positive().optional(),
   })
   .strict();
 
 const WaitWorkflowStepSchema = z
   .object({
-    ...StepBaseFields,
+    ...TimedStepBaseFields,
     kind: z.literal("wait_workflow"),
     workflow: z.string().min(1),
     outputKey: ExprNodeSchema,
     dispatchIfMissing: z.boolean().optional(),
     inputs: z.record(z.string().min(1), ExprNodeSchema).optional(),
-    timeoutMs: z.number().int().positive().optional(),
   })
   .strict();
 
 const GateStepSchema = z
   .object({
-    ...StepBaseFields,
+    ...TimedStepBaseFields,
     kind: z.literal("gate"),
     title: ExprNodeSchema,
     summary: ExprNodeSchema.optional(),
     recommended: z.string().min(1).optional(),
     choices: z.array(GateChoiceSchema).min(1),
-    timeoutMs: z.number().int().positive().optional(),
   })
   .strict();
 

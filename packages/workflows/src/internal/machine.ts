@@ -1,5 +1,5 @@
 import type { StepIR, TransitionTargetIR, WorkflowValidationIssue } from "../ir.js";
-import { routesOf } from "./routes.js";
+import { outcomeRoute, routesOf, timeoutRoute } from "./routes.js";
 
 /**
  * Validate transition targets and bounded-cycle safety:
@@ -74,7 +74,7 @@ export type TransitionResolution =
   | { readonly kind: "unhandled"; readonly reason: string };
 
 /**
- * Pure transition resolver: an outcome routes through `on[outcome] ?? on["*"]`, an engine result
+ * Pure transition resolver: an outcome routes through its `on` key or `*`, an engine result
  * through its own field. If the target state would exceed its `maxLoops` budget, route through
  * the target's `onMaxLoopsExceeded`.
  */
@@ -95,11 +95,11 @@ export function resolveTransition(
 
 function routeFor(step: StepIR, ending: StepEnding): TransitionTargetIR | undefined {
   if ("outcome" in ending) {
-    return step.on[ending.outcome] ?? step.on["*"];
+    return outcomeRoute(step.on, ending.outcome);
   }
   switch (ending.engineResult) {
     case "timed_out":
-      return step.onTimeout;
+      return timeoutRoute(step);
     case "skipped":
       return step.onSkipped;
     case "max_loops_exceeded":

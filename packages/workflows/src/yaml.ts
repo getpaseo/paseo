@@ -13,6 +13,7 @@ import {
   type JsonValue,
 } from "./internal/expression.js";
 import { normalizeJsonSchema } from "./internal/json-schema.js";
+import { untimedStepRefusal } from "./internal/routes.js";
 import {
   validateWorkflowIR,
   type AgentSpecIR,
@@ -267,6 +268,7 @@ function parseAgentStep(
   path: string,
   isShorthand: boolean,
 ): AgentStepIR {
+  refuseTimeoutRoute("agent", raw, path);
   const titleRaw = readOptionalString(raw, "title", path);
   const autoArchiveKey = raw["auto_archive"] !== undefined ? "auto_archive" : "autoArchive";
   const allowOutputsRaw = raw["allow_outputs"] ?? raw["allowOutputs"] ?? raw["outputs"];
@@ -471,6 +473,7 @@ function parseGateStep(stateId: string, raw: Record<string, unknown>, path: stri
 }
 
 function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: string): SleepStepIR {
+  refuseTimeoutRoute("sleep", raw, path);
   const when = parseOptionalCondition(raw["when"] ?? raw["if"], `${path}.when`);
   const maxLoops = parseOptionalPositiveInt(
     raw["max_loops"] ?? raw["maxLoops"],
@@ -502,7 +505,18 @@ function parseSleepStep(stateId: string, raw: Record<string, unknown>, path: str
   return canonicalizeStep({ ...step, ...parseEngineRoutes(raw, path) }) as SleepStepIR;
 }
 
-type EngineRoutes = Pick<StepIR, "onMaxLoopsExceeded" | "onTimeout" | "onSkipped">;
+type EngineRoutes = Pick<GateStepIR, "onMaxLoopsExceeded" | "onTimeout" | "onSkipped">;
+
+function refuseTimeoutRoute(
+  kind: "agent" | "sleep",
+  raw: Record<string, unknown>,
+  path: string,
+): void {
+  const field = ["on_timeout", "onTimeout"].find((key) => raw[key] !== undefined);
+  if (field !== undefined) {
+    throw new WorkflowYamlError(`${path}.${field}`, untimedStepRefusal(kind, "on_timeout"));
+  }
+}
 
 function parseEngineRoutes(raw: Record<string, unknown>, path: string): EngineRoutes {
   return {

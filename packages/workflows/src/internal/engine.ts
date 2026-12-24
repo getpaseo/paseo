@@ -469,6 +469,37 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     return { done: false };
   };
 
+  /**
+   * Records a result whose outcome the caller has checked, then routes on it. An output that
+   * fails the step's schema fails the run instead.
+   */
+  const recordAgentResult = async (
+    workflow: WorkflowIR,
+    step: AgentStepIR,
+    attempt: StepAttemptRecord,
+    { outcome }: { readonly outcome: string },
+    output: JsonObject | undefined,
+  ): Promise<{ readonly done: boolean }> => {
+    const { runId } = attempt;
+    if (step.outputSchema !== undefined) {
+      const validation = validateAgainstSchema(step.outputSchema, output ?? {}, "output");
+      if (!validation.ok) {
+        const message = `agent output validation failed: ${validation.errors.join("; ")}`;
+        return failStep(workflow, runId, attempt.id, message);
+      }
+    }
+    await store.completeStepAttempt({
+      runId,
+      attemptId: attempt.id,
+      status: "completed",
+      outcome,
+      output,
+      now: clock.now(),
+    });
+    await transitionAfterStep(workflow, runId, step.id, { outcome });
+    return { done: true };
+  };
+
   /** Probes, mints and starts. Every way out is a launch result, a rejection included. */
   const launchAgent = async (
     authSpec: AgentStepIR["auth"],
@@ -546,25 +577,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return failStep(workflow, runId, attempt.id, message);
     }
 
-    const output = result.output;
-    if (step.outputSchema !== undefined) {
-      const validation = validateAgainstSchema(step.outputSchema, output ?? {}, "output");
-      if (!validation.ok) {
-        const message = `agent output validation failed: ${validation.errors.join("; ")}`;
-        return failStep(workflow, runId, attempt.id, message);
-      }
-    }
-
-    await store.completeStepAttempt({
-      runId,
-      attemptId: attempt.id,
-      status: "completed",
-      outcome: checked.outcome,
-      output,
-      now: clock.now(),
-    });
-    await transitionAfterStep(workflow, runId, step.id, checked);
-    return { done: true };
+    return recordAgentResult(workflow, step, attempt, checked, result.output);
   };
 
   const executeAgentStep = async (
@@ -1375,33 +1388,8 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
         throw new Error(checked.refusal);
       }
 
-      // Revoke minted leases regardless of schema errors.
       await revokeLeases(attempt.id, attempt.activeLeases);
-
-      if (step.outputSchema !== undefined) {
-        const validation = validateAgainstSchema(step.outputSchema, input.output ?? {}, "output");
-        if (!validation.ok) {
-          const message = `agent output validation failed: ${validation.errors.join("; ")}`;
-          await store.completeStepAttempt({
-            runId: run.id,
-            attemptId: attempt.id,
-            status: "failed",
-            error: message,
-            now: clock.now(),
-          });
-          return finalizeRunTerminal(workflow, run.id, "failed", message);
-        }
-      }
-
-      await store.completeStepAttempt({
-        runId: run.id,
-        attemptId: attempt.id,
-        status: "completed",
-        outcome: checked.outcome,
-        output: input.output,
-        now: clock.now(),
-      });
-      await transitionAfterStep(workflow, run.id, step.id, checked);
+      await recordAgentResult(workflow, step, attempt, checked, input.output);
       return advanceRun(run.id);
     },
 

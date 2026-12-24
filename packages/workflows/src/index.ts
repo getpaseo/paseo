@@ -40,6 +40,7 @@ export type {
   ValidateWorkflowOptions,
 } from "./ir.js";
 export { buildExpressionContext } from "./internal/expression-context.js";
+export { createIntegrationRegistry } from "./internal/integration-registry.js";
 
 export interface Clock {
   now(): Date;
@@ -197,26 +198,6 @@ export interface WorkflowIntegration {
 export interface IntegrationRegistry {
   get(id: string): WorkflowIntegration | undefined;
   list(): readonly WorkflowIntegration[];
-}
-
-export function createIntegrationRegistry(
-  integrations: readonly WorkflowIntegration[],
-): IntegrationRegistry {
-  const byId = new Map<string, WorkflowIntegration>();
-  for (const integration of integrations) {
-    if (byId.has(integration.id)) {
-      throw new Error(`duplicate workflow integration id "${integration.id}"`);
-    }
-    byId.set(integration.id, integration);
-  }
-  return {
-    get(id: string): WorkflowIntegration | undefined {
-      return byId.get(id);
-    },
-    list(): readonly WorkflowIntegration[] {
-      return [...byId.values()];
-    },
-  };
 }
 
 export interface ActiveAuthLease {
@@ -386,15 +367,20 @@ export interface BeginStepAttemptInput {
   readonly now: Date;
 }
 
-export interface CompleteStepAttemptInput {
+/** Only a completed attempt has an outcome. */
+export type CompleteStepAttemptInput = {
   readonly runId: string;
   readonly attemptId: string;
-  readonly status: "completed" | "failed" | "cancelled" | "skipped" | "timed_out";
-  readonly outcome?: string;
   readonly output?: JsonObject;
   readonly error?: string;
   readonly now: Date;
-}
+} & (
+  | { readonly status: "completed"; readonly outcome: string }
+  | {
+      readonly status: "failed" | "cancelled" | "skipped" | "timed_out";
+      readonly outcome?: never;
+    }
+);
 
 export interface TransitionRunInput {
   readonly runId: string;
