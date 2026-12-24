@@ -39,7 +39,11 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
-import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { openDaemonDatabase } from "../database/index.js";
+import {
+  createProviderInstanceStorage,
+  providerInstancesSchema,
+} from "./provider-instances/index.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
@@ -393,6 +397,11 @@ test("an instance of a plugin provider reports the capabilities its launching cl
   const paseoHome = createTempDirSync("plugin-instance-capabilities-");
   const logger = createTestLogger();
   const plugins = new PluginAgentClientRegistry(logger);
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [providerInstancesSchema],
+    logger,
+  });
   try {
     const harness = createProviderHarness();
     plugins.replace([harness.registration]);
@@ -401,7 +410,7 @@ test("an instance of a plugin provider reports the capabilities its launching cl
       providerOverrides: {
         work: { extends: harness.registration.id, label: "Work", instanceSettings: {} },
       },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({ paseoHome, database }),
     });
     const client = providers.work.createClient(logger);
     expect(client.capabilities.supportsDynamicModes).toBe(false);
@@ -417,6 +426,7 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     }
   } finally {
     await plugins.shutdown();
+    database.close();
   }
 });
 
@@ -424,6 +434,11 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
   const paseoHome = createTempDirSync("plugin-instance-rotation-");
   const logger = createTestLogger();
   const plugins = new PluginAgentClientRegistry(logger);
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [providerInstancesSchema],
+    logger,
+  });
   // Each client the registry builds connects on its own, so each gets its own provider process.
   const connections: ReturnType<typeof createProviderHarness>[] = [];
   const template = createProviderHarness().registration;
@@ -449,7 +464,7 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: { work: { extends: template.id, label: "Work" } },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({ paseoHome, database }),
     });
     const { instancePort, createClient } = providers.work;
     const client = createClient(logger);
@@ -467,6 +482,7 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
     await second.close();
   } finally {
     await plugins.shutdown();
+    database.close();
   }
 });
 

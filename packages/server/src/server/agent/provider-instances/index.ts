@@ -38,6 +38,7 @@ export { selectInstanceHome } from "./internal/home.js";
 
 export { linkStaticEntries, SymlinkUnavailableError } from "./internal/symlinks.js";
 export type { StaticEntryResult, StaticEntryStatus } from "./internal/symlinks.js";
+export { providerInstancesSchema } from "./internal/secrets.js";
 export { createProviderInstanceStorage, ProviderInstanceConfigurationError };
 export type { InstanceState, OwnedInstanceAccess, ProviderInstanceStorage };
 export type {

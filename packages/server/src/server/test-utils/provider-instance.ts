@@ -1,9 +1,12 @@
 import path from "node:path";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
+import { openDaemonDatabase } from "../database/index.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   createInProcessInstancePort,
   createProviderInstanceStorage,
+  providerInstancesSchema,
   type ProviderInstanceOverride,
   type ProviderInstancePort,
 } from "../agent/provider-instances/index.js";
@@ -36,7 +39,12 @@ export const CODEX_AMBIENT_AUTH = [
 export async function createInstanceFixture(baseProvider: string) {
   const id = `${baseProvider}-work`;
   const home = await createTempDir(`${baseProvider}-instance-`);
-  const storage = createProviderInstanceStorage({ paseoHome: home });
+  const database = openDaemonDatabase({
+    path: ":memory:",
+    modules: [providerInstancesSchema],
+    logger: createTestLogger(),
+  });
+  const storage = createProviderInstanceStorage({ paseoHome: home, database });
   return {
     id,
     home,

@@ -55,6 +55,7 @@ import {
   openDuplicateSheet,
   readConfiguredProvider,
   readHomeFile,
+  readProviderInstanceSecrets,
   saveProviderText,
 } from "../support/helpers/provider-instances";
 import {
@@ -534,7 +535,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
           },
         });
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
-      expect(await readHomeFile("provider-secrets.json")).toContain(INSTANCE_SECRET);
+      expect(readProviderInstanceSecrets(INSTANCE_ID)).toEqual({ apiKey: INSTANCE_SECRET });
       await page.getByRole("button", { name: "Managed", exact: true }).click();
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
@@ -558,7 +559,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         page.getByRole("button", { name: "Work account provider details", exact: true }),
       ).toHaveCount(0);
       expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
-      await expect.poll(() => readHomeFile("provider-secrets.json")).not.toContain(INSTANCE_SECRET);
+      await expect.poll(() => readProviderInstanceSecrets(INSTANCE_ID)).toEqual({});
     });
   } finally {
     await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] }).catch(() => undefined);
