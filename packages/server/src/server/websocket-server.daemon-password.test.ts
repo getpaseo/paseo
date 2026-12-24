@@ -92,13 +92,18 @@ function clientHoldingProof(input: {
   clientId: string;
   deviceKeyStore: DeviceKeyStore;
   password?: string;
+  /** A password on the upgrade alone, as a proxy that adds the header sends it. */
+  upgradePassword?: string;
 }) {
+  const { upgradePassword, ...device } = input;
   const proof = gate();
   const client = new SocketDaemonClient({
-    ...input,
+    ...device,
     reconnect: { enabled: false },
     webSocketFactory: (url) => {
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, {
+        headers: upgradePassword ? { Authorization: `Bearer ${upgradePassword}` } : {},
+      });
       const forward: WebSocketLike["send"] = ws.send.bind(ws);
       const holdProof: WebSocketLike["send"] = (data) => {
         if (typeof data !== "string" || JSON.parse(data).type !== "hello.proof") {
@@ -114,6 +119,27 @@ function clientHoldingProof(input: {
     },
   });
   return { client, proof };
+}
+
+/** Runs `whileHeld` with every client stopped at its proof, and reports how each sign-in ends. */
+async function signInWithProofHeld(
+  devices: ReturnType<typeof clientHoldingProof>[],
+  whileHeld: () => Promise<unknown>,
+): Promise<unknown[]> {
+  const signIns = devices.map(({ client }) =>
+    client.connect().then(
+      () => "connected",
+      (error: unknown) => error,
+    ),
+  );
+  await Promise.all(devices.map(({ proof }) => proof.entered));
+  await whileHeld();
+  for (const { proof } of devices) {
+    proof.release();
+  }
+  const outcomes = await Promise.all(signIns);
+  await Promise.all(devices.map(({ client }) => client.close()));
+  return outcomes;
 }
 
 describe("live daemon password management and session eviction", () => {
@@ -706,25 +732,13 @@ describe("live daemon password management and session eviction", () => {
       clientId: "stranger",
       deviceKeyStore: createMemoryDeviceKeyStore(),
     });
-    const phoneSignIn = phone.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
+    const [phoneSignIn, strangerSignIn] = await signInWithProofHeld([phone, stranger], () =>
+      admin.setDaemonPassword({ password: "owner-password" }),
     );
-    const strangerSignIn = stranger.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
-    );
-    await Promise.all([phone.proof.entered, stranger.proof.entered]);
 
-    await admin.setDaemonPassword({ password: "owner-password" });
-    phone.proof.release();
-    stranger.proof.release();
+    expect(phoneSignIn).toBe("connected");
+    expect(strangerSignIn).toMatchObject({ reason: "password_required" });
 
-    expect(await phoneSignIn).toBe("connected");
-    expect(await strangerSignIn).toMatchObject({ reason: "password_required" });
-
-    await phone.client.close();
-    await stranger.client.close();
     await admin.close();
   }, 20_000);
 
@@ -768,25 +782,67 @@ describe("live daemon password management and session eviction", () => {
       deviceKeyStore: createMemoryDeviceKeyStore(),
       password,
     });
-    const phoneSignIn = phone.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
+    const [phoneSignIn, strangerSignIn] = await signInWithProofHeld([phone, stranger], () =>
+      admin.setDaemonPassword({ password: "next-password" }),
     );
-    const strangerSignIn = stranger.client.connect().then(
-      () => "connected",
-      (error: unknown) => error,
+
+    expect(phoneSignIn).toBe("connected");
+    expect(strangerSignIn).toMatchObject({ reason: "incorrect_password" });
+
+    await admin.close();
+  }, 20_000);
+
+  test("keeps the upgrade's refusal when the saved sign-in is revoked during the handshake", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("correct-secret") },
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const password = "correct-secret";
+
+    const admin = new DaemonClient({
+      url,
+      clientId: "admin",
+      socketPath: testDaemon.ownerEndpoint,
+      reconnect: { enabled: false },
+    });
+    await admin.connect();
+    const enrolledKeys = createMemoryDeviceKeyStore();
+    const enrollment = new DaemonClient({
+      url,
+      clientId: "phone",
+      password,
+      deviceKeyStore: enrolledKeys,
+      reconnect: { enabled: false },
+    });
+    await enrollment.connect();
+    const credentialId = enrollment.getLastServerInfoMessage()?.currentCredentialId;
+    await enrollment.close();
+
+    const phone = clientHoldingProof({
+      url,
+      clientId: "phone",
+      deviceKeyStore: enrolledKeys,
+      password,
+      upgradePassword: "stale-secret",
+    });
+    const [phoneSignIn] = await signInWithProofHeld([phone], () =>
+      admin.revokeAccessCredential(credentialId!),
     );
-    await Promise.all([phone.proof.entered, stranger.proof.entered]);
 
-    await admin.setDaemonPassword({ password: "next-password" });
-    phone.proof.release();
-    stranger.proof.release();
+    expect(phoneSignIn).toMatchObject({ reason: "incorrect_password" });
+    // Nothing was enrolled for the key on the way: without a password it is still revoked.
+    const revoked = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore: enrolledKeys,
+      reconnect: { enabled: false },
+    });
+    await expect(revoked.connect()).rejects.toMatchObject({ reason: "credential_revoked" });
 
-    expect(await phoneSignIn).toBe("connected");
-    expect(await strangerSignIn).toMatchObject({ reason: "incorrect_password" });
-
-    await phone.client.close();
-    await stranger.client.close();
+    await revoked.close();
     await admin.close();
   }, 20_000);
 

@@ -16,7 +16,6 @@ import type {
   WSHelloMessage,
   AccessAccountUpdateRequest,
 } from "@getpaseo/protocol/messages";
-import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
@@ -88,7 +87,7 @@ export type AccessHttpAdmissionResult =
 export type AccessWsUpgradeResult =
   | { kind: "none" }
   | { kind: "admitted"; admission: AccessAdmission }
-  | { kind: "rejected"; closeCode: number; reason: string; throttled: boolean };
+  | { kind: "rejected"; reason: string; throttled: boolean };
 
 export type AccessHelloResolution =
   | { kind: "admitted"; admission: AccessAdmission }
@@ -491,12 +490,7 @@ export class AccessService {
     const passwordHash = passwordStore?.getPasswordHash();
     if (!passwordHash || !passwordStore) {
       if (this.isInviteMandatoryOn("direct")) {
-        return {
-          kind: "rejected",
-          closeCode: WS_CLOSE_DAEMON_AUTH_FAILED,
-          reason: "Authentication failed",
-          throttled: false,
-        };
+        return { kind: "rejected", reason: "Authentication failed", throttled: false };
       }
       return { kind: "none" };
     }
@@ -506,18 +500,12 @@ export class AccessService {
     if (!verification.ok) {
       return {
         kind: "rejected",
-        closeCode: verification.throttled ? 4408 : WS_CLOSE_DAEMON_AUTH_FAILED,
         reason: verification.throttled ? "Too many password attempts" : "Incorrect password",
         throttled: verification.throttled,
       };
     }
     if (passwordStore.getVersion() !== versionBefore && passwordStore.getPasswordHash()) {
-      return {
-        kind: "rejected",
-        closeCode: WS_CLOSE_DAEMON_AUTH_FAILED,
-        reason: "Incorrect password",
-        throttled: false,
-      };
+      return { kind: "rejected", reason: "Incorrect password", throttled: false };
     }
 
     return {

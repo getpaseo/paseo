@@ -328,9 +328,8 @@ interface SocketDetachDetails {
   error?: Error;
 }
 
-/** The close the upgrade's password check calls for. */
+/** Why the upgrade's password check refused the socket. */
 interface UpgradeRefusal {
-  closeCode: number;
   reason: string;
   throttled: boolean;
 }
@@ -1620,11 +1619,7 @@ export class VoiceAssistantWebSocketServer {
         bearerToken: token,
       });
       if (upgrade.kind === "rejected") {
-        return {
-          closeCode: upgrade.throttled ? WS_CLOSE_TRY_AGAIN_LATER : WS_CLOSE_DAEMON_AUTH_FAILED,
-          reason: upgrade.reason,
-          throttled: upgrade.throttled,
-        };
+        return { reason: upgrade.reason, throttled: upgrade.throttled };
       }
       return upgrade.kind === "admitted" ? upgrade.admission : null;
     }
@@ -2278,7 +2273,7 @@ export class VoiceAssistantWebSocketServer {
       admission: null,
       authenticating: false,
     };
-    if (upgrade && "closeCode" in upgrade) {
+    if (upgrade && "throttled" in upgrade) {
       pending.upgradeRefusal = upgrade;
     } else {
       pending.admission = upgrade;
@@ -2821,7 +2816,10 @@ export class VoiceAssistantWebSocketServer {
         : "Rejected WebSocket upgrade with invalid credentials",
     );
     try {
-      ws.close(refusal.closeCode, refusal.reason);
+      ws.close(
+        refusal.throttled ? WS_CLOSE_TRY_AGAIN_LATER : WS_CLOSE_DAEMON_AUTH_FAILED,
+        refusal.reason,
+      );
     } catch {
       // The transport may already be closed.
     }
@@ -3511,6 +3509,16 @@ export class VoiceAssistantWebSocketServer {
         message: "Device signature verification failed",
         authMethod: "device_key",
       });
+      return;
+    }
+
+    // Only a sign-in that still stands overrides the upgrade's refusal. One revoked while the proof
+    // was in flight must not fall through to a password.
+    if (
+      pending.upgradeRefusal &&
+      !accessService.hasSavedSignIn(challengeState.device.publicKeyB64)
+    ) {
+      this.refuseUpgrade(ws, pending, pending.upgradeRefusal);
       return;
     }
 
