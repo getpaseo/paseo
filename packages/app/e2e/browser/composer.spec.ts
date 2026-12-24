@@ -400,6 +400,42 @@ test.describe("Composer focus, paging, and paste", () => {
     }
   });
 
+  test("selecting a spoken reply stays out of the composer", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "spoken-selection-",
+      title: "Spoken selection",
+      initialPrompt: "Speak a short reply.",
+    });
+    try {
+      await agent.client.waitForFinish(agent.agentId, 15_000);
+      await openAgentRoute(page, agent);
+      await composerLocator(page).fill("Keep this draft");
+
+      const sentence = "Please review the changes.";
+      const reply = page.getByText(sentence, { exact: true });
+      await reply.hover();
+      const word = await reply.evaluate((element) => {
+        const text = element.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, "Please ".length);
+        range.setEnd(text, "Please review".length);
+        const { left, right, top, height } = range.getBoundingClientRect();
+        return { left, right, y: top + height / 2 };
+      });
+      await page.mouse.move(word.left, word.y);
+      await page.mouse.down();
+      await page.mouse.move(word.right, word.y, { steps: 10 });
+      await page.mouse.up();
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("review");
+
+      await reply.click({ clickCount: 3 });
+      expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(sentence);
+      await expectComposerText(page, "Keep this draft");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("focusing the feed preserves assistant text selection and code copy controls", async ({
     page,
     context,
