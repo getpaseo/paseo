@@ -437,8 +437,28 @@ interface EventIdentifiers {
   messageId: string | null;
 }
 
+type ForegroundTurnPhase = "launching" | "awaiting_pickup" | "active";
+
+interface ActiveForegroundTurn {
+  readonly id: string;
+  phase: ForegroundTurnPhase;
+  readonly sdkUserMessageId: string | null;
+  query: Query | null;
+  input: AsyncMessageInput<SDKUserMessage> | null;
+  abortLaunch: ((error: Error) => void) | null;
+  pickup: {
+    query: Query;
+    onConfirmed: () => Promise<void>;
+    resolve: (emission: Promise<void> | null) => void;
+    reject: (error: Error) => void;
+  } | null;
+  cancelPromise: Promise<void> | null;
+}
+
 interface AutonomousTurnState {
   id: string;
+  query: Query | null;
+  input: AsyncMessageInput<SDKUserMessage> | null;
 }
 
 interface AsyncMessageInput<T> {
@@ -2835,9 +2855,6 @@ class ClaudeAgentSession implements AgentSession {
   private readonly usageSessionKey = randomUUID();
   private childProcess: ChildProcess | null = null;
   private input: AsyncMessageInput<SDKUserMessage> | null = null;
-  /** The exact SDK query/input pair that owns the current foreground turn. */
-  private activeForegroundQuery: Query | null = null;
-  private activeForegroundInput: AsyncMessageInput<SDKUserMessage> | null = null;
   /**
    * Messages pushed into the live SDK input (steers, and a foreground turn's own prompt) whose
    * command_lifecycle has not reached "started". Interrupting has to withdraw them, or the SDK
@@ -2857,7 +2874,7 @@ class ClaudeAgentSession implements AgentSession {
   private toolUseInputBuffers = new Map<string, string>();
   private subagentHandbackIds = new Set<string>();
   private pendingPermissions = new Map<string, PendingPermission>();
-  private activeForegroundTurnId: string | null = null;
+  private foregroundTurn: ActiveForegroundTurn | null = null;
   private autonomousTurn: AutonomousTurnState | null = null;
   /**
    * The turn the last background task notification started. A notification that arrives while no
@@ -2918,18 +2935,7 @@ class ClaudeAgentSession implements AgentSession {
   private turnState: TurnState = "idle";
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
-  private cancelCurrentTurn: (() => Promise<void>) | null = null;
-  private foregroundTurnStarted = false;
-  /** Resolves once Claude confirms it picked up the current foreground prompt, or rejects on cancel. */
-  private pendingTurnPickup: {
-    turnId: string;
-    query: Query;
-    sdkUserMessageId: string | null;
-    onConfirmed?: () => void;
-    resolve: () => void;
-    reject: (error: Error) => void;
-  } | null = null;
-  /** Resolves when an interrupted query emits its terminal result or idle state. */
+  /** Resolves when an interrupted query emits its terminal result. */
   private interruptSettlementWaiter: {
     query: Query;
     resolve: () => void;
@@ -3105,6 +3111,20 @@ class ClaudeAgentSession implements AgentSession {
     return result;
   }
 
+  private get activeForegroundTurnId(): string | null {
+    return this.foregroundTurn?.id ?? null;
+  }
+
+  private set activeForegroundTurnId(value: string | null) {
+    if (value === null) {
+      this.foregroundTurn = null;
+    }
+  }
+
+  private get activeTurnQuery(): Query | null {
+    return this.foregroundTurn?.query ?? this.autonomousTurn?.query ?? null;
+  }
+
   async startTurn(
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
@@ -3113,14 +3133,23 @@ class ClaudeAgentSession implements AgentSession {
     if (this.closed) {
       throw new Error("Claude session is closed");
     }
-    if (this.activeForegroundTurnId) {
+    if (this.foregroundTurn) {
       throw new Error("A foreground turn is already active");
     }
 
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (slashCommand?.commandName === REWIND_COMMAND_NAME) {
       const turnId = this.createTurnId("foreground");
-      this.activeForegroundTurnId = turnId;
+      this.foregroundTurn = {
+        id: turnId,
+        phase: "active",
+        sdkUserMessageId: null,
+        query: this.query,
+        input: this.input,
+        abortLaunch: null,
+        pickup: null,
+        cancelPromise: null,
+      };
       this.transitionTurnState("foreground", "rewind command");
       void this.executeRewindTurn(turnId, slashCommand);
       return { turnId };
@@ -3135,8 +3164,17 @@ class ClaudeAgentSession implements AgentSession {
       typeof sdkMessage.uuid === "string" && sdkMessage.uuid.length > 0 ? sdkMessage.uuid : null;
     this.rememberRewindUserAnchor(sdkUserMessageId);
     const turnId = this.createTurnId("foreground");
-    this.activeForegroundTurnId = turnId;
-    this.foregroundTurnStarted = false;
+    const turn: ActiveForegroundTurn = {
+      id: turnId,
+      phase: "launching",
+      sdkUserMessageId,
+      query: null,
+      input: null,
+      abortLaunch: null,
+      pickup: null,
+      cancelPromise: null,
+    };
+    this.foregroundTurn = turn;
     this.notificationTurnId = null;
     this.foregroundHasVisibleActivity = false;
     this.activeTurnHasAssistantText = false;
@@ -3146,114 +3184,29 @@ class ClaudeAgentSession implements AgentSession {
     this.clearRecentStderr();
     if (sdkUserMessageId) this.unstartedMessages.set(sdkUserMessageId, "prompt");
 
-    let cancelIssued = false;
-    let promptPushed = false;
-    let cancelInFlight: Promise<void> | null = null;
-    let abortPrePushWait: (() => void) | null = null;
-
-    const clearPendingForegroundState = (reason: string) => {
-      this.clearPendingForegroundTurn(turnId, sdkUserMessageId, reason);
-    };
-
-    const requestCancel = (): Promise<void> => {
-      if (cancelInFlight) {
-        return cancelInFlight;
-      }
-      cancelIssued = true;
-      if (this.cancelCurrentTurn === requestCancel) {
-        this.cancelCurrentTurn = null;
-      }
-      this.rejectAllPendingPermissions(new Error("Permission request canceled"));
-
-      // Still waiting for ensureQuery() before pushing the prompt: cancel startTurn immediately
-      // without touching stdin or blocking on the booting Claude process.
-      if (!promptPushed) {
-        this.flushPendingToolCalls();
-        clearPendingForegroundState("foreground start canceled");
-        abortPrePushWait?.();
-        cancelInFlight = Promise.resolve();
-        return cancelInFlight;
-      }
-
-      const claudeStartedTurn =
-        this.mainTurnInFlight ||
-        (sdkUserMessageId !== null && !this.unstartedMessages.has(sdkUserMessageId));
-
-      // Prompt pushed to stdin, still awaiting Claude pickup: detach pickup immediately so a late
-      // init/started frame cannot confirm startTurn, withdraw or interrupt, then reject startTurn.
-      const pickup = this.pendingTurnPickup;
-      if (pickup && pickup.turnId === turnId) {
-        this.pendingTurnPickup = null;
-        this.flushPendingToolCalls();
-        cancelInFlight = this.interruptActiveTurn(claudeStartedTurn)
-          .catch((error) => {
-            this.logger.warn({ err: error }, "Failed to interrupt during cancel");
-          })
-          .finally(() => {
-            clearPendingForegroundState("foreground start canceled");
-            pickup.reject(new AgentTurnStartCanceledError());
-          });
-        return cancelInFlight;
-      }
-
-      // Active foreground turn (already picked up): await withdrawal/interrupt and bounded turn
-      // settlement before resolving interrupt() so a subsequent turn cannot collide with this one.
-      cancelInFlight = this.interruptActiveTurn(claudeStartedTurn)
-        .catch((error) => {
-          this.logger.warn({ err: error }, "Failed to interrupt during cancel");
-        })
-        .finally(() => {
-          if (this.activeForegroundTurnId === turnId) {
-            this.finishForegroundTurn({
-              type: "turn_canceled",
-              provider: "claude",
-              reason: "Interrupted",
-            });
-          }
-        });
-      return cancelInFlight;
-    };
-    this.cancelCurrentTurn = requestCancel;
-
     try {
-      const prePushCanceled = new Promise<never>((_resolve, reject) => {
-        abortPrePushWait = () => reject(new AgentTurnStartCanceledError());
-      });
-      // Prevent unhandled rejection if cancellation fires after ensureQuery() resolves.
-      prePushCanceled.catch(() => undefined);
-      const queryPromise = this.ensureQuery();
-      // Keep any background launch rejection observed if cancel wins the race.
-      queryPromise.catch(() => undefined);
-      const activeQuery = await Promise.race([queryPromise, prePushCanceled]);
-      abortPrePushWait = null;
-      if (cancelIssued) {
-        throw new AgentTurnStartCanceledError();
-      }
+      const activeQuery = await this.launchQueryForForegroundTurn(turn);
       // The query pump may have already failed and finalized this turn during launch
       // (for example, a missing resumed conversation result arriving immediately).
-      if (this.activeForegroundTurnId !== turnId) {
+      if (this.foregroundTurn !== turn) {
         if (sdkUserMessageId) this.unstartedMessages.delete(sdkUserMessageId);
         return { turnId };
       }
-      promptPushed = true;
-      await this.pushAndAwaitForegroundPickup({
+      await this.pushAndAwaitForegroundPickup(
+        turn,
         activeQuery,
         sdkMessage,
-        sdkUserMessageId,
-        turnId,
-        clientMessageId: options?.clientMessageId,
-      });
+        options?.clientMessageId,
+      );
     } catch (error) {
-      abortPrePushWait = null;
-      if (this.pendingTurnPickup?.turnId === turnId) {
-        this.pendingTurnPickup = null;
-      }
+      turn.abortLaunch = null;
+      turn.pickup = null;
       if (error instanceof AgentTurnStartCanceledError) {
-        clearPendingForegroundState("foreground start canceled");
+        this.clearForegroundTurn(turn, "foreground start canceled");
         throw error;
       }
       if (sdkUserMessageId) this.unstartedMessages.delete(sdkUserMessageId);
-      if (this.activeForegroundTurnId === turnId) {
+      if (this.foregroundTurn === turn) {
         this.finishForegroundTurn(
           this.buildTurnFailedEvent(
             error instanceof Error ? error.message : "Claude stream failed",
@@ -3265,60 +3218,121 @@ class ClaudeAgentSession implements AgentSession {
     return { turnId };
   }
 
-  private clearPendingForegroundTurn(
-    turnId: string,
-    sdkUserMessageId: string | null,
-    reason: string,
-  ): void {
-    if (sdkUserMessageId) this.unstartedMessages.delete(sdkUserMessageId);
-    if (this.activeForegroundTurnId !== turnId) return;
-    this.activeForegroundTurnId = null;
-    this.foregroundTurnStarted = false;
-    this.activeForegroundQuery = null;
-    this.activeForegroundInput = null;
+  private async launchQueryForForegroundTurn(turn: ActiveForegroundTurn): Promise<Query> {
+    const prePushCanceled = new Promise<never>((_resolve, reject) => {
+      turn.abortLaunch = (error: Error) => reject(error);
+    });
+    // Prevent unhandled rejection if cancellation fires after ensureQuery() resolves.
+    prePushCanceled.catch(() => undefined);
+    const queryPromise = this.ensureQuery();
+    // Keep any background launch rejection observed if cancel wins the race.
+    queryPromise.catch(() => undefined);
+    try {
+      const activeQuery = await Promise.race([queryPromise, prePushCanceled]);
+      if (turn.cancelPromise) {
+        throw new AgentTurnStartCanceledError();
+      }
+      return activeQuery;
+    } finally {
+      turn.abortLaunch = null;
+    }
+  }
+
+  private clearForegroundTurn(turn: ActiveForegroundTurn, reason: string): void {
+    if (turn.sdkUserMessageId) this.unstartedMessages.delete(turn.sdkUserMessageId);
+    if (this.foregroundTurn !== turn) return;
+    this.foregroundTurn = null;
     this.activeTurnHasAssistantText = false;
     this.compactionMarkerOpen = false;
     this.syncTurnState(reason);
   }
 
-  private async pushAndAwaitForegroundPickup(params: {
-    activeQuery: Query;
-    sdkMessage: SDKUserMessage;
-    sdkUserMessageId: string | null;
-    turnId: string;
-    clientMessageId?: string;
-  }): Promise<void> {
-    if (!this.input || this.query !== params.activeQuery) {
+  private cancelForegroundTurn(turn: ActiveForegroundTurn): Promise<void> {
+    if (turn.cancelPromise) {
+      return turn.cancelPromise;
+    }
+    this.rejectAllPendingPermissions(new Error("Permission request canceled"));
+
+    // Still waiting for ensureQuery() before pushing the prompt: cancel startTurn immediately
+    // without touching stdin or blocking on the booting Claude process.
+    if (turn.phase === "launching") {
+      this.flushPendingToolCalls();
+      const abortLaunch = turn.abortLaunch;
+      turn.abortLaunch = null;
+      const settled = Promise.resolve();
+      turn.cancelPromise = settled;
+      this.clearForegroundTurn(turn, "foreground start canceled");
+      abortLaunch?.(new AgentTurnStartCanceledError());
+      return settled;
+    }
+
+    const claudeStartedTurn =
+      this.mainTurnInFlight ||
+      (turn.sdkUserMessageId !== null && !this.unstartedMessages.has(turn.sdkUserMessageId));
+
+    // Prompt pushed to stdin, still awaiting Claude pickup: detach pickup immediately so a late
+    // init/started frame cannot confirm startTurn, withdraw or interrupt, then reject startTurn.
+    if (turn.phase === "awaiting_pickup") {
+      const pickup = turn.pickup;
+      turn.pickup = null;
+      this.flushPendingToolCalls();
+      turn.cancelPromise = this.interruptActiveTurn(claudeStartedTurn)
+        .catch((error) => {
+          this.logger.warn({ err: error }, "Failed to interrupt during cancel");
+        })
+        .finally(() => {
+          this.clearForegroundTurn(turn, "foreground start canceled");
+          pickup?.reject(new AgentTurnStartCanceledError());
+        });
+      return turn.cancelPromise;
+    }
+
+    // Active foreground turn (already picked up): await withdrawal/interrupt and bounded turn
+    // settlement before resolving interrupt() so a subsequent turn cannot collide with this one.
+    turn.cancelPromise = this.interruptActiveTurn(claudeStartedTurn)
+      .catch((error) => {
+        this.logger.warn({ err: error }, "Failed to interrupt during cancel");
+      })
+      .finally(() => {
+        if (this.foregroundTurn === turn) {
+          this.finishForegroundTurn({
+            type: "turn_canceled",
+            provider: "claude",
+            reason: "Interrupted",
+          });
+        }
+      });
+    return turn.cancelPromise;
+  }
+
+  private async pushAndAwaitForegroundPickup(
+    turn: ActiveForegroundTurn,
+    activeQuery: Query,
+    sdkMessage: SDKUserMessage,
+    clientMessageId?: string,
+  ): Promise<void> {
+    if (!this.input || this.query !== activeQuery) {
       throw new Error("Claude session input stream not initialized");
     }
-    this.activeForegroundQuery = params.activeQuery;
-    this.activeForegroundInput = this.input;
+    turn.query = activeQuery;
+    turn.input = this.input;
+    turn.phase = "awaiting_pickup";
     this.runtimeSafety.notePromptSent();
-    let resolvePickup!: () => void;
-    let rejectPickup!: (error: Error) => void;
-    const pickupPromise = new Promise<void>((resolve, reject) => {
-      resolvePickup = resolve;
-      rejectPickup = reject;
+    const pickupPromise = new Promise<Promise<void> | null>((resolve, reject) => {
+      turn.pickup = {
+        query: activeQuery,
+        onConfirmed: () =>
+          this.emitSubmittedUserMessage(sdkMessage, turn.id, clientMessageId).catch(
+            (error: unknown) => {
+              this.logger.warn({ err: error }, "Failed to emit submitted Claude message");
+            },
+          ),
+        resolve,
+        reject,
+      };
     });
-    let submittedPromptEmission: Promise<void> | null = null;
-    this.pendingTurnPickup = {
-      turnId: params.turnId,
-      query: params.activeQuery,
-      sdkUserMessageId: params.sdkUserMessageId,
-      onConfirmed: () => {
-        submittedPromptEmission = this.emitSubmittedUserMessage(
-          params.sdkMessage,
-          params.turnId,
-          params.clientMessageId,
-        ).catch((error: unknown) => {
-          this.logger.warn({ err: error }, "Failed to emit submitted Claude message");
-        });
-      },
-      resolve: resolvePickup,
-      reject: rejectPickup,
-    };
-    this.input.push(params.sdkMessage);
-    await pickupPromise;
+    this.input.push(sdkMessage);
+    const submittedPromptEmission = await pickupPromise;
     if (submittedPromptEmission) {
       await submittedPromptEmission;
     }
@@ -3331,27 +3345,29 @@ class ClaudeAgentSession implements AgentSession {
     if (this.resolveSlashCommandInvocation(prompt)) {
       return { status: "unavailable" };
     }
-    const activeTurnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id;
+    const activeTurn = this.foregroundTurn ?? this.autonomousTurn;
     // A compacting turn still takes a steer: Claude Code holds a `next` message until the
     // compaction finishes. Refusing it makes the manager replace the turn, and that interrupt
     // cancels the compaction.
-    if (activeTurnId !== options.expectedTurnId) {
+    if (!activeTurn || activeTurn.id !== options.expectedTurnId) {
       return { status: "unavailable" };
     }
 
     // Capture both ends of the live SDK stream before creating or delivering the message. There
     // is deliberately no await below: a finished A cannot make this input point at a later B.
-    const query = this.activeForegroundQuery;
-    const input = this.activeForegroundInput;
+    const query = activeTurn.query;
+    const input = activeTurn.input;
     if (!query || !input || this.query !== query || this.input !== input) {
       return { status: "unavailable" };
     }
     const message = this.toSdkUserMessage(prompt);
     message.priority = "next";
+    const currentTurn = this.foregroundTurn ?? this.autonomousTurn;
     if (
-      (this.activeForegroundTurnId ?? this.autonomousTurn?.id) !== options.expectedTurnId ||
-      this.activeForegroundQuery !== query ||
-      this.activeForegroundInput !== input ||
+      !currentTurn ||
+      currentTurn.id !== options.expectedTurnId ||
+      currentTurn.query !== query ||
+      currentTurn.input !== input ||
       this.query !== query ||
       this.input !== input
     ) {
@@ -3420,8 +3436,9 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async interrupt(): Promise<void> {
-    if (this.cancelCurrentTurn) {
-      await this.cancelCurrentTurn();
+    const turn = this.foregroundTurn;
+    if (turn) {
+      await this.cancelForegroundTurn(turn);
       return;
     }
 
@@ -3445,28 +3462,28 @@ class ClaudeAgentSession implements AgentSession {
     if (this.closed) return;
     this.rejectAllPendingPermissions(new Error("Permission request canceled"));
     this.flushPendingToolCalls();
-    const hadPendingPickup = Boolean(this.pendingTurnPickup);
-    const activeTurnId = this.activeForegroundTurnId;
-    this.cancelCurrentTurn = null;
+    const turn = this.foregroundTurn;
+    const wasPrePickup = turn !== null && turn.phase !== "active";
+    if (turn?.phase === "launching") {
+      const abortLaunch = turn.abortLaunch;
+      turn.abortLaunch = null;
+      abortLaunch?.(new AgentTurnStartCanceledError());
+    }
     this.abortForegroundPickup(new AgentTurnStartCanceledError());
     this.notifyInterruptSettled();
     await this.retireQuery();
-    if (!hadPendingPickup && activeTurnId && this.activeForegroundTurnId === activeTurnId) {
-      this.finishForegroundTurn({
-        type: "turn_canceled",
-        provider: "claude",
-        reason: "Interrupted",
-      });
+    if (turn && this.foregroundTurn === turn) {
+      if (wasPrePickup) {
+        this.clearForegroundTurn(turn, "force interrupt");
+      } else {
+        this.finishForegroundTurn({
+          type: "turn_canceled",
+          provider: "claude",
+          reason: "Interrupted",
+        });
+      }
     } else if (this.autonomousTurn) {
       this.completeAutonomousTurn();
-    } else if (activeTurnId && this.activeForegroundTurnId === activeTurnId) {
-      this.activeForegroundTurnId = null;
-      this.foregroundTurnStarted = false;
-      this.activeForegroundQuery = null;
-      this.activeForegroundInput = null;
-      this.activeTurnHasAssistantText = false;
-      this.compactionMarkerOpen = false;
-      this.syncTurnState("force interrupt");
     }
   }
 
@@ -3960,13 +3977,14 @@ class ClaudeAgentSession implements AgentSession {
     // without reporting this closure as an explicit turn cancellation.
     this.flushPendingToolCalls();
     this.subscribers.clear();
-    this.activeForegroundTurnId = null;
-    this.activeForegroundQuery = null;
-    this.activeForegroundInput = null;
+    const closingTurn = this.foregroundTurn;
+    this.abortForegroundPickup(new Error("Claude session is closed"));
+    closingTurn?.abortLaunch?.(new Error("Claude session is closed"));
+    if (closingTurn) {
+      this.clearForegroundTurn(closingTurn, "session closed");
+    }
     this.autonomousTurn = null;
     this.notificationTurnId = null;
-    this.cancelCurrentTurn = null;
-    this.abortForegroundPickup(new Error("Claude session is closed"));
     this.notifyInterruptSettled();
     this.turnState = "idle";
     this.sidechainTracker.clear();
@@ -4473,10 +4491,10 @@ class ClaudeAgentSession implements AgentSession {
     const detachedQuery = this.query;
     this.query = null;
     this.input = null;
-    if (detachedQuery && this.pendingTurnPickup?.query === detachedQuery) {
-      const pickup = this.pendingTurnPickup;
-      this.pendingTurnPickup = null;
-      pickup.resolve();
+    if (detachedQuery && this.foregroundTurn?.pickup?.query === detachedQuery) {
+      const pickup = this.foregroundTurn.pickup;
+      this.foregroundTurn.pickup = null;
+      pickup.reject(new Error("Claude query detached before prompt pickup"));
     }
     this.notifyInterruptSettled(detachedQuery);
     const server = this.activePaseoMcpServer;
@@ -4566,7 +4584,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       // Controls use the running turn's query. Pending launch settings take effect
       // after that turn finishes, when its active query handle has been cleared.
-      if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
+      if (this.query && (!this.queryRestartNeeded || this.activeTurnQuery === this.query)) {
         return this.query;
       }
 
@@ -5402,7 +5420,6 @@ class ClaudeAgentSession implements AgentSession {
     _turnId: string,
     invocation: SlashCommandInvocation,
   ): Promise<void> {
-    this.foregroundTurnStarted = true;
     this.notifySubscribers({ type: "turn_started", provider: "claude" });
     try {
       const rewindAttempt = await this.attemptRewind(invocation.args);
@@ -5453,19 +5470,22 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private confirmForegroundPickup(query: Query | null = this.query): void {
-    const pickup = this.pendingTurnPickup;
-    if (!pickup || (query && pickup.query !== query)) return;
-    this.pendingTurnPickup = null;
-    this.foregroundTurnStarted = true;
-    this.notifySubscribers({ type: "turn_started", provider: "claude" });
-    pickup.onConfirmed?.();
-    pickup.resolve();
+    const turn = this.foregroundTurn;
+    if (!turn || turn.phase !== "awaiting_pickup" || !turn.pickup) return;
+    if (query && turn.pickup.query !== query) return;
+    const pickup = turn.pickup;
+    turn.pickup = null;
+    turn.phase = "active";
+    this.notifySubscribers({ type: "turn_started", provider: "claude", turnId: turn.id });
+    const emission = pickup.onConfirmed();
+    pickup.resolve(emission);
   }
 
   private abortForegroundPickup(error: Error): void {
-    const pickup = this.pendingTurnPickup;
-    if (!pickup) return;
-    this.pendingTurnPickup = null;
+    const turn = this.foregroundTurn;
+    const pickup = turn?.pickup;
+    if (!turn || !pickup) return;
+    turn.pickup = null;
     pickup.reject(error);
   }
 
@@ -5479,29 +5499,26 @@ class ClaudeAgentSession implements AgentSession {
   private finishForegroundTurn(
     event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
   ): void {
-    const pendingPickup = this.pendingTurnPickup;
+    const turn = this.foregroundTurn;
+    if (!turn) {
+      this.notifySubscribers(event);
+      return;
+    }
+    const pendingPickup = turn.pickup;
     if (pendingPickup) {
-      this.pendingTurnPickup = null;
+      turn.pickup = null;
       if (event.type === "turn_completed") {
-        this.foregroundTurnStarted = true;
-        this.notifySubscribers({ type: "turn_started", provider: "claude" });
+        turn.phase = "active";
+        this.notifySubscribers({ type: "turn_started", provider: "claude", turnId: turn.id });
       }
     }
-    this.foregroundTurnStarted = true;
     if (event.type === "turn_failed" || event.type === "turn_canceled") {
       this.flushPendingToolCalls();
     }
-    this.notifySubscribers(event);
-    this.activeForegroundTurnId = null;
-    this.foregroundTurnStarted = false;
-    this.activeForegroundQuery = null;
-    this.activeForegroundInput = null;
-    this.cancelCurrentTurn = null;
-    this.activeTurnHasAssistantText = false;
-    this.compactionMarkerOpen = false;
-    this.syncTurnState("foreground turn terminal");
+    this.notifySubscribers({ ...event, turnId: turn.id });
+    this.clearForegroundTurn(turn, "foreground turn terminal");
     if (pendingPickup) {
-      pendingPickup.resolve();
+      pendingPickup.resolve(null);
     }
   }
 
@@ -5514,18 +5531,10 @@ class ClaudeAgentSession implements AgentSession {
 
     if (terminalSeen) {
       this.compactionMarkerOpen = false;
-      if (this.activeForegroundTurnId) {
-        this.activeForegroundTurnId = null;
-        this.foregroundTurnStarted = false;
-        this.activeForegroundQuery = null;
-        this.activeForegroundInput = null;
-        this.cancelCurrentTurn = null;
-        this.activeTurnHasAssistantText = false;
-        this.syncTurnState("foreground turn terminal");
+      if (this.foregroundTurn) {
+        this.clearForegroundTurn(this.foregroundTurn, "foreground turn terminal");
       } else if (this.autonomousTurn) {
         this.autonomousTurn = null;
-        this.activeForegroundQuery = null;
-        this.activeForegroundInput = null;
         this.activeTurnHasAssistantText = false;
         this.syncTurnState("autonomous turn terminal");
       }
@@ -5538,10 +5547,10 @@ class ClaudeAgentSession implements AgentSession {
     }
     this.autonomousTurn = {
       id: this.notificationTurnId ?? this.createTurnId("autonomous"),
+      query: this.query,
+      input: this.input,
     };
     this.notificationTurnId = null;
-    this.activeForegroundQuery = this.query;
-    this.activeForegroundInput = this.input;
     this.activeTurnHasAssistantText = false;
     this.contextUsage.beginTurn();
     this.notifySubscribers({ type: "turn_started", provider: "claude" });
@@ -5554,8 +5563,6 @@ class ClaudeAgentSession implements AgentSession {
     }
     this.notifySubscribers({ type: "turn_completed", provider: "claude" });
     this.autonomousTurn = null;
-    this.activeForegroundQuery = null;
-    this.activeForegroundInput = null;
     this.activeTurnHasAssistantText = false;
     this.compactionMarkerOpen = false;
     this.syncTurnState("autonomous turn completed");
@@ -5765,7 +5772,6 @@ class ClaudeAgentSession implements AgentSession {
     }
     if (message.state === "idle") {
       this.mainTurnInFlight = false;
-      this.notifyInterruptSettled();
       this.completeAutonomousTurn();
     }
     return true;
@@ -5849,31 +5855,28 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private confirmPickupFromMessage(message: SDKMessage): void {
-    if (!this.pendingTurnPickup || !this.activeForegroundTurnId) {
+    const turn = this.foregroundTurn;
+    if (!turn || turn.phase !== "awaiting_pickup" || !turn.pickup) {
       return;
     }
     const lifecycle = readClaudeCommandLifecycle(message);
     const pickedUpByLifecycle =
       lifecycle?.state === "started" &&
-      (!this.pendingTurnPickup.sdkUserMessageId ||
-        lifecycle.commandUuid === this.pendingTurnPickup.sdkUserMessageId);
+      (!turn.sdkUserMessageId || lifecycle.commandUuid === turn.sdkUserMessageId);
+    const pickedUpByCompaction =
+      message.type === "system" &&
+      "subtype" in message &&
+      message.subtype === "status" &&
+      "status" in message &&
+      message.status === "compacting";
     const pickedUpByMainFrame =
       isClaudeTurnInit(message) ||
+      pickedUpByCompaction ||
       (!readClaudeParentToolUseId(message) &&
         (message.type === "assistant" ||
           message.type === "stream_event" ||
           message.type === "result"));
     if (pickedUpByLifecycle || pickedUpByMainFrame) {
-      this.confirmForegroundPickup();
-    }
-  }
-
-  private confirmPickupIfMainSessionMessage(message: SDKMessage): void {
-    if (
-      this.pendingTurnPickup &&
-      this.activeForegroundTurnId &&
-      !readClaudeParentToolUseId(message)
-    ) {
       this.confirmForegroundPickup();
     }
   }
@@ -5920,7 +5923,6 @@ class ClaudeAgentSession implements AgentSession {
     if (events.length === 0) {
       return;
     }
-    this.confirmPickupIfMainSessionMessage(message);
     if (
       this.pendingInterruptAbort &&
       message.type === "result" &&
@@ -6076,10 +6078,11 @@ class ClaudeAgentSession implements AgentSession {
     this.cachedRuntimeInfo = null;
     this.queryRestartNeeded = false;
     this.autonomousTurn = null;
-    this.activeForegroundTurnId = null;
-    this.activeForegroundQuery = null;
-    this.activeForegroundInput = null;
-    this.syncTurnState("missing resumed conversation");
+    if (this.foregroundTurn) {
+      this.clearForegroundTurn(this.foregroundTurn, "missing resumed conversation");
+    } else {
+      this.syncTurnState("missing resumed conversation");
+    }
     return true;
   }
 
@@ -7148,10 +7151,10 @@ class ClaudeAgentSession implements AgentSession {
   };
 
   private notifySubscribers(event: AgentStreamEvent): void {
+    const activeForegroundId =
+      this.foregroundTurn?.phase === "active" ? this.foregroundTurn.id : null;
     const turnId =
-      getAgentStreamEventTurnId(event) ??
-      (this.foregroundTurnStarted ? this.activeForegroundTurnId : null) ??
-      this.autonomousTurn?.id;
+      getAgentStreamEventTurnId(event) ?? activeForegroundId ?? this.autonomousTurn?.id;
     if (turnId && this.isTerminalTurnEvent(event)) {
       for (const item of this.timelineAssembler.finishRun(turnId)) {
         this.notifySubscribers({ type: "timeline", provider: "claude", item, turnId });

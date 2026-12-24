@@ -24,6 +24,7 @@ import type { PaseoToolCatalog } from "../../tools/types.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import * as executableUtils from "../../../../executable-resolution/executable-resolution.js";
 import { buildAgentAttentionNotificationPayload } from "@getpaseo/protocol/agent-attention-notification";
+import { createAsyncQueue } from "./test-async-queue.js";
 import {
   ClaudeAgentClient,
   convertClaudeHistoryEntry,
@@ -680,105 +681,87 @@ describe("ClaudeAgentClient binary resolution", () => {
 describe("ClaudeAgentSession features", () => {
   const logger = createTestLogger();
 
-  function createStreamingQueryMock() {
-    const messages: SDKMessage[] = [];
-    let pending: ((result: IteratorResult<SDKMessage, void>) => void) | null = null;
-    let ended = false;
-    const finish = () => {
-      ended = true;
-      pending?.({ done: true, value: undefined });
-      pending = null;
-    };
+  function createStreamingQueryMock(options?: { acknowledgeForegroundPrompts?: boolean }) {
+    const acknowledgeForegroundPrompts = options?.acknowledgeForegroundPrompts ?? true;
+    const defaultOutput = createAsyncQueue<SDKMessage>();
+    const activeOutputs: Array<ReturnType<typeof createAsyncQueue<SDKMessage>>> = [];
     const push = (message: SDKMessage) => {
-      if (ended) return;
-      if (pending) {
-        pending({ done: false, value: message });
-        pending = null;
-      } else {
-        messages.push(message);
-      }
+      const target = activeOutputs.at(-1) ?? defaultOutput;
+      target.push(message);
     };
-    const queryReturn = vi.fn(async () => finish());
+    const queryReturn = vi.fn(async () => undefined);
+    const queryClose = vi.fn(() => undefined);
     const queryMock = {
-      close: vi.fn(finish),
-      return: queryReturn,
+      close: vi.fn(() => {
+        defaultOutput.end();
+        queryClose();
+      }),
+      return: vi.fn(async () => {
+        defaultOutput.end();
+        await queryReturn();
+      }),
       applyFlagSettings: vi.fn(async () => undefined),
       setModel: vi.fn(async () => undefined),
       getContextUsage: vi.fn(async () => undefined),
       supportedCommands: vi.fn(async () => []),
       [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
-        return {
-          next: async () => {
-            const message = messages.shift();
-            if (message) return { done: false, value: message };
-            if (ended) return { done: true, value: undefined };
-            return new Promise<IteratorResult<SDKMessage, void>>((resolve) => {
-              pending = resolve;
-            });
-          },
-        };
+        return defaultOutput;
       },
     };
     const launches: Array<{ options: Record<string, unknown>; prompt?: AsyncIterable<unknown> }> =
       [];
     const queryFactory = vi.fn(
       (input: { options: Record<string, unknown>; prompt?: AsyncIterable<SDKUserMessage> }) => {
+        const launchOutput = createAsyncQueue<SDKMessage>();
+        activeOutputs.push(launchOutput);
         if (input.prompt && typeof input.prompt[Symbol.asyncIterator] === "function") {
           const source = input.prompt;
-          const buffered: SDKUserMessage[] = [];
-          let promptWaiter: ((result: IteratorResult<SDKUserMessage, void>) => void) | null = null;
-          let promptDone = false;
+          const replayedPrompts = createAsyncQueue<SDKUserMessage>();
           void (async () => {
             try {
               for await (const message of source) {
-                if ((message as { priority?: unknown }).priority !== "next") {
-                  push({
+                if (
+                  acknowledgeForegroundPrompts &&
+                  (message as { priority?: unknown }).priority !== "next"
+                ) {
+                  launchOutput.push({
                     type: "command_lifecycle",
                     command_uuid: message.uuid,
                     state: "started",
                   } as unknown as SDKMessage);
                 }
-                if (promptWaiter) {
-                  const resolve = promptWaiter;
-                  promptWaiter = null;
-                  resolve({ done: false, value: message });
-                } else {
-                  buffered.push(message);
-                }
+                replayedPrompts.push(message);
               }
             } finally {
-              promptDone = true;
-              if (promptWaiter) {
-                const resolve = promptWaiter;
-                promptWaiter = null;
-                resolve({ done: true, value: undefined });
-              }
+              replayedPrompts.end();
             }
           })();
-          input.prompt = {
-            [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage, void> {
-              return {
-                next: async () => {
-                  const next = buffered.shift();
-                  if (next) return { done: false, value: next };
-                  if (promptDone) return { done: true, value: undefined };
-                  return new Promise<IteratorResult<SDKUserMessage, void>>((resolve) => {
-                    promptWaiter = resolve;
-                  });
-                },
-              };
-            },
-          };
+          input.prompt = replayedPrompts;
         }
         launches.push(input);
-        return queryMock;
+        return {
+          ...queryMock,
+          close: () => {
+            launchOutput.end();
+            queryMock.close();
+          },
+          return: async () => {
+            launchOutput.end();
+            await queryMock.return();
+          },
+          [Symbol.asyncIterator](): AsyncIterator<SDKMessage, void> {
+            return launchOutput;
+          },
+        };
       },
     );
     return { queryFactory, queryMock, launches, push };
   }
 
   function createQueryMock() {
-    const { queryFactory, queryMock, launches } = createStreamingQueryMock();
+    const { queryFactory, queryMock, launches } = createStreamingQueryMock({
+      acknowledgeForegroundPrompts: true,
+    });
     return { queryFactory, queryMock, launches };
   }
 
@@ -1413,7 +1396,8 @@ describe("ClaudeAgentSession features", () => {
       const fresh = await client.createSession(config, { paseoTools });
       try {
         await fresh.setModel?.("claude-sonnet-4-6");
-        await existing.setThinkingOption?.("low");
+        // Switching thinking off forces a real query relaunch on the existing session.
+        await existing.setThinkingOption?.("off");
         await existing.setModel?.("claude-sonnet-4-6");
 
         expect(launches.slice(-2).map(({ options }) => options.mcpServersDelivery)).toEqual([

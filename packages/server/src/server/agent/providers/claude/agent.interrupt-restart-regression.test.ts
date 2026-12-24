@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { createAsyncQueue } from "./test-async-queue.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
 
@@ -24,12 +25,6 @@ interface PromptRecord {
   uuid: string | null;
 }
 
-interface AsyncQueue<T> {
-  push: (value: T) => void;
-  next: () => Promise<IteratorResult<T, void>>;
-  end: () => void;
-}
-
 type ScriptedQuery = QueryMock & {
   emit: (message: Record<string, unknown>) => void;
   end: () => void;
@@ -43,45 +38,6 @@ type PromptHandler = (input: {
 }) => void | Promise<void>;
 
 const queryFactory = vi.fn();
-
-function createAsyncQueue<T>(): AsyncQueue<T> {
-  const items: T[] = [];
-  const resolvers: Array<(value: IteratorResult<T, void>) => void> = [];
-  let ended = false;
-
-  return {
-    push(value) {
-      if (ended) {
-        return;
-      }
-      const resolve = resolvers.shift();
-      if (resolve) {
-        resolve({ value, done: false });
-        return;
-      }
-      items.push(value);
-    },
-    async next() {
-      const value = items.shift();
-      if (value !== undefined) {
-        return { value, done: false };
-      }
-      if (ended) {
-        return { value: undefined, done: true };
-      }
-      return await new Promise<IteratorResult<T, void>>((resolve) => {
-        resolvers.push(resolve);
-      });
-    },
-    end() {
-      ended = true;
-      while (resolvers.length > 0) {
-        const resolve = resolvers.shift();
-        resolve?.({ value: undefined, done: true });
-      }
-    },
-  };
-}
 
 function buildUsage() {
   return {
@@ -164,8 +120,6 @@ function createScriptedQuery(params: {
     },
   } satisfies ScriptedQuery;
 
-  scriptedQuery.emit(buildTurnInit(params.sessionId));
-
   void (async () => {
     for await (const prompt of params.prompt) {
       const promptMessage = prompt as Record<string, unknown>;
@@ -174,6 +128,9 @@ function createScriptedQuery(params: {
         uuid: typeof promptMessage.uuid === "string" ? promptMessage.uuid : null,
       };
       prompts.push(promptRecord);
+      if (prompts.length === 1) {
+        scriptedQuery.emit(buildTurnInit(params.sessionId));
+      }
       await params.handlePrompt?.({
         prompt: promptMessage,
         promptRecord,
@@ -910,7 +867,6 @@ test("recovers when the query pump sees a single interrupt abort before the next
     } satisfies ScriptedQuery;
 
     queryRef = scriptedQuery;
-    scriptedQuery.emit(buildTurnInit("interrupt-abort-recovery-session"));
 
     void (async () => {
       for await (const promptMessage of prompt) {
@@ -920,6 +876,9 @@ test("recovers when the query pump sees a single interrupt abort before the next
           uuid: typeof record.uuid === "string" ? record.uuid : null,
         };
         prompts.push(promptRecord);
+        if (prompts.length === 1) {
+          scriptedQuery.emit(buildTurnInit("interrupt-abort-recovery-session"));
+        }
 
         if (promptRecord.text !== "second prompt") {
           continue;

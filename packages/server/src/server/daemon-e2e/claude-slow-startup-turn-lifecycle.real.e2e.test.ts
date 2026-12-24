@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import pino from "pino";
 
@@ -20,17 +20,27 @@ function sleep(ms: number): Promise<void> {
 
 function createSlowClaudeHarness(realClaudePath: string) {
   const dir = createTempDirSync("daemon-real-claude-slow-start-", { cleanup: "manual" });
-  const delayFile = path.join(dir, "delay.txt");
+  const gateFile = path.join(dir, "boot-gate.txt");
+  const enteredFile = path.join(dir, "boot-entered.txt");
   const wrapperPath = path.join(dir, "slow-claude.sh");
-  writeFileSync(delayFile, "0\n", "utf8");
+  let barrierEpoch = 0;
+  writeFileSync(gateFile, "open\n", "utf8");
+  writeFileSync(enteredFile, "0\n", "utf8");
   writeFileSync(
     wrapperPath,
     [
       "#!/bin/sh",
       'case "$*" in',
       "  *stream-json*)",
-      `    delay=$(cat "${delayFile}" 2>/dev/null || echo 0)`,
-      '    if [ -n "$delay" ] && [ "$delay" != "0" ]; then sleep "$delay"; fi',
+      `    gate=$(cat "${gateFile}" 2>/dev/null || echo open)`,
+      '    if [ "$gate" != "open" ]; then',
+      `      printf '%s\\n' "$gate" > "${enteredFile}"`,
+      "      i=0",
+      `      while [ "$(cat "${gateFile}" 2>/dev/null || echo open)" = "$gate" ] && [ "$i" -lt 600 ]; do`,
+      "        sleep 0.05",
+      "        i=$((i + 1))",
+      "      done",
+      "    fi",
       "    ;;",
       "esac",
       `exec "${realClaudePath}" "$@"`,
@@ -42,10 +52,28 @@ function createSlowClaudeHarness(realClaudePath: string) {
   return {
     dir,
     wrapperPath,
-    setDelaySeconds(seconds: number) {
-      writeFileSync(delayFile, `${seconds}\n`, "utf8");
+    armBootBarrier() {
+      barrierEpoch += 1;
+      writeFileSync(gateFile, `hold-${barrierEpoch}\n`, "utf8");
+    },
+    async waitForBootEntered(timeoutMs = 30_000) {
+      const expected = `hold-${barrierEpoch}`;
+      const deadline = Date.now() + timeoutMs;
+      while (readFileSync(enteredFile, "utf8").trim() !== expected) {
+        if (Date.now() > deadline) {
+          throw new Error("Timed out waiting for slow Claude wrapper to enter startup");
+        }
+        await sleep(25);
+      }
+    },
+    releaseBoot() {
+      writeFileSync(gateFile, "open\n", "utf8");
+    },
+    disarmBootBarrier() {
+      writeFileSync(gateFile, "open\n", "utf8");
     },
     cleanup() {
+      writeFileSync(gateFile, "open\n", "utf8");
       removeTempDirSync(dir);
     },
   };
@@ -67,8 +95,8 @@ function hasCompletedCompaction(items: TimelineItem[]): boolean {
   return items.some((item) => item.type === "compaction" && item.status === "completed");
 }
 
-function hasErrorText(items: TimelineItem[], pattern: RegExp): boolean {
-  return items.some((item) => item.type === "error" && pattern.test(item.message));
+function timelineErrors(items: TimelineItem[]): string[] {
+  return items.flatMap((item) => (item.type === "error" ? [item.message] : []));
 }
 
 async function waitForTimeline(
@@ -136,23 +164,28 @@ describe("daemon E2E (real claude) - slow startup turn lifecycle (#14636)", () =
       await client.fetchAgents({ subscribe: {} });
       const agentId = await createWarmClosedAgent(client, daemon, harness.dir, "slow-queue");
 
-      harness.setDelaySeconds(6);
+      harness.armBootBarrier();
       const firstSend = client.sendAgentMessage(agentId, "Reply with exactly: ALPHA_Q");
-      await sleep(1_500);
-      await client.sendAgentMessage(agentId, "Reply with exactly: BETA_Q", {
+      await harness.waitForBootEntered();
+      const secondSend = client.sendAgentMessage(agentId, "Reply with exactly: BETA_Q", {
         activeTurnBehavior: "queue",
       });
-      await firstSend;
+      harness.releaseBoot();
+      await Promise.all([firstSend, secondSend]);
 
-      const items = await waitForTimeline(
+      await waitForTimeline(
         client,
         agentId,
         (rows) => hasAssistantText(rows, "ALPHA_Q") && hasAssistantText(rows, "BETA_Q"),
         180_000,
         "both ALPHA_Q and BETA_Q answered",
       );
-      await client.waitForFinish(agentId, 120_000);
-      expect(hasErrorText(items, /prompt_check/i)).toBe(false);
+      const finish = await client.waitForFinish(agentId, 120_000);
+      expect(finish.status, finish.error).toBe("idle");
+      const finalItems = await timelineItems(client, agentId);
+      expect(hasAssistantText(finalItems, "ALPHA_Q")).toBe(true);
+      expect(hasAssistantText(finalItems, "BETA_Q")).toBe(true);
+      expect(timelineErrors(finalItems)).toEqual([]);
     } finally {
       await client.close().catch(() => undefined);
       await daemon.close().catch(() => undefined);
@@ -178,36 +211,42 @@ describe("daemon E2E (real claude) - slow startup turn lifecycle (#14636)", () =
       await client.fetchAgents({ subscribe: {} });
       const agentId = await createWarmClosedAgent(client, daemon, harness.dir, "slow-steer-plain");
 
-      harness.setDelaySeconds(6);
-      let firstSettledAt: number | null = null;
-      const startedAt = Date.now();
+      harness.armBootBarrier();
+      let firstSettled = false;
       const firstSend = client
         .sendAgentMessage(agentId, "Reply with exactly: ALPHA_STEER")
         .then((res) => {
-          firstSettledAt = Date.now() - startedAt;
+          firstSettled = true;
           return res;
         });
 
-      await sleep(1_500);
-      // Before the fix, firstSend already resolved in ~10ms while Claude was still sleeping.
-      expect(firstSettledAt).toBeNull();
+      await harness.waitForBootEntered();
+      // Before the fix, firstSend already resolved while Claude was still booting.
+      expect(firstSettled).toBe(false);
 
       const secondSend = client.sendAgentMessage(agentId, "Reply with exactly: BETA_STEER", {
         activeTurnBehavior: "steer",
       });
-      await Promise.all([firstSend, secondSend]);
-      expect(firstSettledAt).not.toBeNull();
-      expect(firstSettledAt!).toBeGreaterThanOrEqual(5_000);
+      await sleep(300);
+      expect(firstSettled).toBe(false);
 
-      const items = await waitForTimeline(
+      harness.releaseBoot();
+      await Promise.all([firstSend, secondSend]);
+      expect(firstSettled).toBe(true);
+
+      await waitForTimeline(
         client,
         agentId,
         (rows) => hasAssistantText(rows, "ALPHA_STEER") && hasAssistantText(rows, "BETA_STEER"),
         180_000,
         "both ALPHA_STEER and BETA_STEER answered",
       );
-      await client.waitForFinish(agentId, 120_000);
-      expect(hasErrorText(items, /prompt_check/i)).toBe(false);
+      const finish = await client.waitForFinish(agentId, 120_000);
+      expect(finish.status, finish.error).toBe("idle");
+      const finalItems = await timelineItems(client, agentId);
+      expect(hasAssistantText(finalItems, "ALPHA_STEER")).toBe(true);
+      expect(hasAssistantText(finalItems, "BETA_STEER")).toBe(true);
+      expect(timelineErrors(finalItems)).toEqual([]);
     } finally {
       await client.close().catch(() => undefined);
       await daemon.close().catch(() => undefined);
@@ -243,24 +282,29 @@ describe("daemon E2E (real claude) - slow startup turn lifecycle (#14636)", () =
         ...getRealProviderConfig("claude"),
       });
 
-      harness.setDelaySeconds(6);
+      harness.armBootBarrier();
       const firstSend = client.sendAgentMessage(agentId, "Reply with exactly: ALPHA_AGENT_COMPACT");
-      await sleep(1_500);
-      await client.sendAgentMessage(agentId, "/compact", {
+      await harness.waitForBootEntered();
+      const secondSend = client.sendAgentMessage(agentId, "/compact", {
         sourceAgentId: sender.id,
         activeTurnBehavior: "steer",
       });
-      await firstSend;
+      harness.releaseBoot();
+      await Promise.all([firstSend, secondSend]);
 
-      const items = await waitForTimeline(
+      await waitForTimeline(
         client,
         agentId,
         (rows) => hasAssistantText(rows, "ALPHA_AGENT_COMPACT") && hasCompletedCompaction(rows),
         240_000,
         "ALPHA_AGENT_COMPACT answered and /compact completed",
       );
-      await client.waitForFinish(agentId, 120_000);
-      expect(hasErrorText(items, /prompt_check/i)).toBe(false);
+      const finish = await client.waitForFinish(agentId, 120_000);
+      expect(finish.status, finish.error).toBe("idle");
+      const finalItems = await timelineItems(client, agentId);
+      expect(hasAssistantText(finalItems, "ALPHA_AGENT_COMPACT")).toBe(true);
+      expect(hasCompletedCompaction(finalItems)).toBe(true);
+      expect(timelineErrors(finalItems)).toEqual([]);
     } finally {
       await client.close().catch(() => undefined);
       await daemon.close().catch(() => undefined);
@@ -286,18 +330,22 @@ describe("daemon E2E (real claude) - slow startup turn lifecycle (#14636)", () =
       await client.fetchAgents({ subscribe: {} });
       const agentId = await createWarmClosedAgent(client, daemon, harness.dir, "slow-stop-boot");
 
-      harness.setDelaySeconds(8);
-      const firstSend = client.sendAgentMessage(
-        agentId,
-        "Remember the secret token STOP_SECRET_9876 and reply: STOP_SECRET_9876",
-      );
-      // Capture rejection immediately so Vitest does not flag an unhandled rejection.
-      const firstResult = firstSend.then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error: String(error) }),
-      );
+      harness.armBootBarrier();
+      const firstResult = client
+        .sendAgentMessage(
+          agentId,
+          "Remember the secret token STOP_SECRET_9876 and reply: STOP_SECRET_9876",
+        )
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({
+            ok: false as const,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
 
-      await sleep(1_500);
+      await harness.waitForBootEntered();
+      // Cancel while the boot barrier is still held — Stop must settle without waiting for release.
       const stopStartedAt = Date.now();
       await client.cancelAgent(agentId);
       const stopElapsedMs = Date.now() - stopStartedAt;
@@ -305,19 +353,24 @@ describe("daemon E2E (real claude) - slow startup turn lifecycle (#14636)", () =
 
       const outcome = await firstResult;
       expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.error).toMatch(
+          /run was canceled before its turn started; its prompt was not delivered/i,
+        );
+      }
 
-      // Next message succeeds cleanly and Claude never received STOP_SECRET_9876.
-      harness.setDelaySeconds(0);
+      // Release boot and confirm the next message succeeds cleanly and Claude never saw STOP_SECRET_9876.
+      harness.disarmBootBarrier();
       await client.sendAgentMessage(
         agentId,
         "Did I send you a secret token in this chat? Reply ONLY YES or NO.",
       );
       const finish = await client.waitForFinish(agentId, 120_000);
       expect(finish.status, finish.error).toBe("idle");
-      const items = await timelineItems(client, agentId);
-      expect(hasAssistantText(items, "STOP_SECRET_9876")).toBe(false);
-      expect(hasAssistantText(items, "NO")).toBe(true);
-      expect(hasErrorText(items, /prompt_check/i)).toBe(false);
+      const finalItems = await timelineItems(client, agentId);
+      expect(hasAssistantText(finalItems, "STOP_SECRET_9876")).toBe(false);
+      expect(hasAssistantText(finalItems, "NO")).toBe(true);
+      expect(timelineErrors(finalItems)).toEqual([]);
     } finally {
       await client.close().catch(() => undefined);
       await daemon.close().catch(() => undefined);
@@ -343,28 +396,38 @@ describe("daemon E2E (real claude) - slow startup turn lifecycle (#14636)", () =
       await client.fetchAgents({ subscribe: {} });
       const agentId = await createWarmClosedAgent(client, daemon, harness.dir, "slow-interrupt");
 
-      harness.setDelaySeconds(8);
+      harness.armBootBarrier();
       const firstResult = client
         .sendAgentMessage(agentId, "Reply with exactly: SHOULD_NOT_ACCEPT_14636")
         .then(
           () => ({ ok: true as const }),
-          (error: unknown) => ({ ok: false as const, error: String(error) }),
+          (error: unknown) => ({
+            ok: false as const,
+            error: error instanceof Error ? error.message : String(error),
+          }),
         );
 
-      await sleep(1_500);
-      // Direct send with omitted activeTurnBehavior defaults to interrupt; after 2s rescue window
-      // it cancels the starting first prompt cleanly and runs the replacement.
-      await client.sendAgentMessage(agentId, "Reply with exactly: SECOND_TURN_OK");
+      await harness.waitForBootEntered();
+      // Direct send with omitted activeTurnBehavior defaults to interrupt; after the 2s rescue
+      // window it cancels the starting first prompt cleanly and starts the replacement once boot releases.
+      const secondSend = client.sendAgentMessage(agentId, "Reply with exactly: SECOND_TURN_OK");
+      const firstOutcome = await firstResult;
+      expect(firstOutcome.ok).toBe(false);
+      if (!firstOutcome.ok) {
+        expect(firstOutcome.error).toMatch(
+          /run was canceled before its turn started; its prompt was not delivered/i,
+        );
+      }
+
+      harness.disarmBootBarrier();
+      await secondSend;
       const secondFinish = await client.waitForFinish(agentId, 120_000);
       expect(secondFinish.status, secondFinish.error).toBe("idle");
 
-      const firstOutcome = await firstResult;
-      expect(firstOutcome.ok).toBe(false);
-
-      const items = await timelineItems(client, agentId);
-      expect(hasAssistantText(items, "SECOND_TURN_OK")).toBe(true);
-      expect(hasAssistantText(items, "SHOULD_NOT_ACCEPT_14636")).toBe(false);
-      expect(hasErrorText(items, /prompt_check/i)).toBe(false);
+      const finalItems = await timelineItems(client, agentId);
+      expect(hasAssistantText(finalItems, "SECOND_TURN_OK")).toBe(true);
+      expect(hasAssistantText(finalItems, "SHOULD_NOT_ACCEPT_14636")).toBe(false);
+      expect(timelineErrors(finalItems)).toEqual([]);
     } finally {
       await client.close().catch(() => undefined);
       await daemon.close().catch(() => undefined);

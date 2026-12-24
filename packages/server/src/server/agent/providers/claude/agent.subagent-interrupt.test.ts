@@ -80,7 +80,20 @@ describe("subagent lifecycle across an interrupt", () => {
 
   async function startInterruptibleTurn(taskStarted: Record<string, unknown> = {}) {
     const channel = buildOpenQueryMock();
-    queryFactory.mockImplementation(() => channel.query);
+    queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      void (async () => {
+        for await (const _message of prompt) {
+          channel.push({
+            type: "system",
+            subtype: "init",
+            session_id: "bg-session",
+            permissionMode: "default",
+          });
+          break;
+        }
+      })();
+      return channel.query;
+    });
     const session = await new ClaudeAgentClient({
       logger: createTestLogger(),
       queryFactory,
@@ -92,14 +105,7 @@ describe("subagent lifecycle across an interrupt", () => {
       if (event.type === "provider_subagent") subagentEvents.push(event.event);
     });
 
-    const started = session.startTurn("delegate work");
-    channel.push({
-      type: "system",
-      subtype: "init",
-      session_id: "bg-session",
-      permissionMode: "default",
-    });
-    await started;
+    await session.startTurn("delegate work");
     channel.push({
       type: "system",
       subtype: "task_started",

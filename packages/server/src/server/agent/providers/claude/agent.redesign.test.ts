@@ -5,6 +5,7 @@ import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { asInternals } from "../../../test-utils/class-mocks.js";
 import { ClaudeAgentClient, readEventIdentifiers } from "./agent.js";
+import { createAsyncQueue } from "./test-async-queue.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 import {
   AgentTurnStartCanceledError,
@@ -1774,14 +1775,27 @@ test("a new turn clears an interrupt flag no result will consume", async () => {
   await session.close();
 });
 
-test("startTurn awaits query initializationResult and prompt pickup even without external MCP", async () => {
-  let resolveInit!: () => void;
-  const initPromise = new Promise<void>((resolve) => {
-    resolveInit = resolve;
-  });
-  const queryMock = Object.assign(createPendingQueryMock(), {
+interface ControlledQueryHarness {
+  query: InterruptibleQueryMock & {
+    initializationResult: ReturnType<typeof vi.fn>;
+  };
+  emit: (frame: Record<string, unknown>) => void;
+  endOutput: () => void;
+  prompts: Array<{ uuid: string; text: string }>;
+  waitForPromptCount: (count: number) => Promise<void>;
+}
+
+function createControlledQueryHarness(options?: {
+  initPromise?: Promise<void>;
+  onInitResolved?: () => void;
+}): ControlledQueryHarness {
+  const output = createAsyncQueue<Record<string, unknown>>();
+  const prompts: Array<{ uuid: string; text: string }> = [];
+  const query = Object.assign(createBaseQueryMock(vi.fn(() => output.next())), {
+    cancelAsyncMessage: vi.fn(async () => true),
     initializationResult: vi.fn(async () => {
-      await initPromise;
+      await options?.initPromise;
+      options?.onInitResolved?.();
       return {
         commands: [],
         models: [],
@@ -1791,14 +1805,70 @@ test("startTurn awaits query initializationResult and prompt pickup even without
       };
     }),
   });
-  let promptIterator: AsyncIterator<unknown> | null = null;
-  sdkQueryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
-    promptIterator = prompt[Symbol.asyncIterator]();
-    return queryMock;
+  query.return.mockImplementation(async () => {
+    output.end();
+  });
+  query.close.mockImplementation(() => {
+    output.end();
   });
 
+  return {
+    query,
+    emit(frame) {
+      output.push(frame);
+    },
+    endOutput() {
+      output.end();
+    },
+    prompts,
+    async waitForPromptCount(count) {
+      await vi.waitFor(() => expect(prompts.length).toBeGreaterThanOrEqual(count));
+    },
+  };
+}
+
+function extractPromptContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) =>
+      block && typeof block === "object" && "text" in block
+        ? String((block as { text?: unknown }).text ?? "")
+        : "",
+    )
+    .join("");
+}
+
+function attachControlledQueryFactory(harness: ControlledQueryHarness) {
+  return ({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    void (async () => {
+      for await (const raw of prompt) {
+        const record = raw as { uuid?: unknown; message?: { content?: unknown } };
+        harness.prompts.push({
+          uuid: typeof record.uuid === "string" ? record.uuid : "",
+          text: extractPromptContentText(record.message?.content),
+        });
+      }
+    })();
+    return harness.query;
+  };
+}
+
+test("startTurn awaits query initializationResult and prompt pickup even without external MCP", async () => {
+  let resolveInit!: () => void;
+  const initPromise = new Promise<void>((resolve) => {
+    resolveInit = resolve;
+  });
+  let promptsSeenWhenInitResolved = -1;
+  const harness = createControlledQueryHarness({
+    initPromise,
+    onInitResolved: () => {
+      promptsSeenWhenInitResolved = harness.prompts.length;
+    },
+  });
+  sdkQueryFactory.mockImplementation(attachControlledQueryFactory(harness));
+
   const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
 
@@ -1808,29 +1878,20 @@ test("startTurn awaits query initializationResult and prompt pickup even without
     return result;
   });
 
-  await vi.waitFor(() => expect(queryMock.initializationResult).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(harness.query.initializationResult).toHaveBeenCalledTimes(1));
   expect(startResolved).toBe(false);
   expect(events.filter((event) => event.type === "turn_started")).toHaveLength(0);
 
-  // Prompt must not be pushed to stdin before initializationResult() resolves.
-  let promptPushed = false;
-  const firstPromptRead = promptIterator!.next().then((next) => {
-    promptPushed = true;
-    return next;
-  });
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(promptPushed).toBe(false);
-
+  // Release initialization and verify zero prompts had been pushed before it resolved.
   resolveInit();
-  const pushed = await firstPromptRead;
-  const promptUuid = (pushed.value as { uuid?: string } | undefined)?.uuid ?? "";
+  await harness.waitForPromptCount(1);
+  expect(promptsSeenWhenInitResolved).toBe(0);
+  const promptUuid = harness.prompts[0]!.uuid;
   expect(promptUuid).not.toBe("");
-  // Still waiting for Claude to acknowledge pickup.
   expect(startResolved).toBe(false);
   expect(events.filter((event) => event.type === "turn_started")).toHaveLength(0);
 
-  await internal.routeSdkMessageFromPump(commandLifecycle(promptUuid, "started"), queryMock);
+  harness.emit(commandLifecycle(promptUuid, "started"));
   const { turnId } = await turnPromise;
   expect(turnId).toBeTruthy();
   expect(startResolved).toBe(true);
@@ -1844,138 +1905,196 @@ test("interrupt during Claude startup cancels startTurn immediately without push
   const initPromise = new Promise<void>((resolve) => {
     resolveInit = resolve;
   });
-  const queryMock = Object.assign(createInterruptibleQueryMock(), {
-    initializationResult: vi.fn(async () => {
-      await initPromise;
-      return {
-        commands: [],
-        models: [],
-        output_style: "default",
-        available_output_styles: [],
-        account: {},
-      };
-    }),
-  });
-  let promptPushed = false;
-  sdkQueryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
-    void (async () => {
-      for await (const _msg of prompt) {
-        promptPushed = true;
-      }
-    })();
-    return queryMock;
-  });
+  const harness = createControlledQueryHarness({ initPromise });
+  sdkQueryFactory.mockImplementation(attachControlledQueryFactory(harness));
 
   const session = await createSession();
-  const internal: InterruptInternals & { isRuntimeSafeToStop: () => boolean } =
-    asInternals(session);
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
 
   const firstTurn = session.startTurn("do not send");
-  await vi.waitFor(() => expect(queryMock.initializationResult).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(harness.query.initializationResult).toHaveBeenCalledTimes(1));
 
-  // Interrupt while initializationResult() is still blocked must settle immediately.
   const stopStartedAt = Date.now();
   await session.interrupt();
   expect(Date.now() - stopStartedAt).toBeLessThan(500);
   await expect(firstTurn).rejects.toBeInstanceOf(AgentTurnStartCanceledError);
-  expect(promptPushed).toBe(false);
-  expect(queryMock.interrupt).not.toHaveBeenCalled();
-  expect(queryMock.cancelAsyncMessage).not.toHaveBeenCalled();
+  expect(harness.prompts).toEqual([]);
+  expect(harness.query.interrupt).not.toHaveBeenCalled();
+  expect(harness.query.cancelAsyncMessage).not.toHaveBeenCalled();
   expect(events.filter((event) => event.type === "turn_started")).toHaveLength(0);
-  // Pre-push cancel must not mark a prompt as sent, preserving idle runtime cleanup (#11143).
-  expect(internal.isRuntimeSafeToStop()).toBe(true);
+  expect(session.isRuntimeSafeToStop()).toBe(true);
 
   // Once the booting query finishes initializing, the next turn reuses it cleanly.
   resolveInit();
   const secondTurn = session.startTurn("second turn");
-  await vi.waitFor(() => expect(promptPushed).toBe(true));
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
+  await harness.waitForPromptCount(1);
+  expect(harness.prompts.map((p) => p.text)).toEqual(["second turn"]);
+  harness.emit(claudeTurnInit());
   await expect(secondTurn).resolves.toMatchObject({ turnId: expect.any(String) });
 
   await session.close();
 });
 
-test("interrupt awaits a pre-init prompt_check result so the next turn is never poisoned", async () => {
-  const queryMock = createInterruptibleQueryMock();
-  queryMock.cancelAsyncMessage.mockResolvedValue(false);
-  sdkQueryFactory.mockImplementation(() => queryMock);
+test("background helper completion while a prompt awaits pickup does not acknowledge the turn", async () => {
+  const harness = createControlledQueryHarness();
+  sdkQueryFactory.mockImplementation(attachControlledQueryFactory(harness));
 
   const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+
+  // Complete a first turn that spawned a background helper.
+  const seedTurn = session.startTurn("spawn helper");
+  await harness.waitForPromptCount(1);
+  harness.emit(commandLifecycle(harness.prompts[0]!.uuid, "started"));
+  await seedTurn;
+  harness.emit(claudeTurnInit());
+  harness.emit(helperTaskStarted);
+  harness.emit(successResult());
+  await vi.waitFor(() =>
+    expect(events.filter((event) => event.type === "turn_completed")).toHaveLength(1),
+  );
+
+  // Send a second prompt, and deliver helper completion frames before Claude starts it.
+  const subagentEventsBefore = events.filter((event) => event.type === "provider_subagent").length;
+  let secondStarted = false;
+  const secondTurn = session.startTurn("next prompt").then((result) => {
+    secondStarted = true;
+    return result;
+  });
+  await harness.waitForPromptCount(2);
+  harness.emit(helperTaskProgress);
+  harness.emit(helperCompleted);
+  await vi.waitFor(() =>
+    expect(events.filter((event) => event.type === "provider_subagent").length).toBeGreaterThan(
+      subagentEventsBefore,
+    ),
+  );
+  // Helper frames must not confirm pickup for the unread foreground prompt.
+  expect(secondStarted).toBe(false);
+  expect(events.filter((event) => event.type === "turn_started")).toHaveLength(1);
+
+  // Explicit command start confirms pickup and announces the turn.
+  harness.emit(commandLifecycle(harness.prompts[1]!.uuid, "started"));
+  await secondTurn;
+  expect(secondStarted).toBe(true);
+  expect(events.filter((event) => event.type === "turn_started")).toHaveLength(2);
+
+  await session.close();
+});
+
+test("interrupt waits through trailing idle and pre-init prompt_check so the next turn is never poisoned", async () => {
+  const harness = createControlledQueryHarness();
+  harness.query.cancelAsyncMessage.mockResolvedValue(false);
+  sdkQueryFactory.mockImplementation(attachControlledQueryFactory(harness));
+
+  const session = await createSession();
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
 
   const firstTurn = session.startTurn("first prompt");
-  await vi.waitFor(() => expect(sdkQueryFactory).toHaveBeenCalledTimes(1));
-  await readFirstPromptUuid();
+  await harness.waitForPromptCount(1);
 
   let interruptSettled = false;
   const interruptPromise = session.interrupt().then(() => {
     interruptSettled = true;
     return undefined;
   });
-  await vi.waitFor(() => expect(queryMock.interrupt).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(harness.query.interrupt).toHaveBeenCalledTimes(1));
   expect(interruptSettled).toBe(false);
 
-  // Claude emits Turn 1's late system/init followed by its prompt_check abort result.
-  // Because interrupt() is still awaiting settlement, system/init must NOT clear
-  // pendingInterruptAbort and the prompt_check result must be swallowed cleanly.
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-  expect(internal.pendingInterruptAbort).toBe(true);
-  await internal.routeSdkMessageFromPump(
-    {
-      type: "result",
-      subtype: "error_during_execution",
-      errors: ["prompt_check: the turn was stopped before its prompt was checked"],
-      num_turns: 0,
-      is_error: true,
-      usage: buildUsage(),
-      total_cost_usd: 0,
-      session_id: "sess-1",
-    },
-    queryMock,
-  );
+  // A trailing idle from an earlier turn must NOT release interrupt() before the aborted result.
+  harness.emit(sessionState("idle"));
+  // Emit a late system/init and prompt_check result for Turn 1; because interrupt() did not
+  // release on the stale idle, the late init cannot clear pendingInterruptAbort and the
+  // prompt_check result is swallowed cleanly.
+  harness.emit(claudeTurnInit());
+  harness.emit({
+    type: "result",
+    subtype: "error_during_execution",
+    errors: ["prompt_check: the turn was stopped before its prompt was checked"],
+    num_turns: 0,
+    is_error: true,
+    usage: buildUsage(),
+    total_cost_usd: 0,
+    session_id: "sess-1",
+  });
 
   await interruptPromise;
   await expect(firstTurn).rejects.toBeInstanceOf(AgentTurnStartCanceledError);
   expect(events.filter((event) => event.type === "turn_failed")).toHaveLength(0);
+  expect(events.filter((event) => event.type === "turn_started")).toHaveLength(0);
 
-  // Turn 2 starts and completes cleanly with no leftover interrupt state.
+  // Turn 2 starts and completes cleanly on the same query with no leftover interrupt state.
   const secondTurn = session.startTurn("second prompt");
-  await vi.waitFor(() => expect(internal.activeForegroundTurnId).not.toBeNull());
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
+  await harness.waitForPromptCount(2);
+  harness.emit(claudeTurnInit());
   await secondTurn;
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  expect(events.filter((event) => event.type === "turn_completed")).toHaveLength(1);
+  harness.emit({
+    type: "assistant",
+    message: { content: "SECOND_OK" },
+    session_id: "sess-1",
+  });
+  harness.emit(successResult());
+  await vi.waitFor(() =>
+    expect(events.filter((event) => event.type === "turn_completed")).toHaveLength(1),
+  );
   expect(events.filter((event) => event.type === "turn_failed")).toHaveLength(0);
 
   await session.close();
 });
 
-test("forceInterrupt retires a wedged query during pickup and leaves session ready for next turn", async () => {
-  const firstQuery = createInterruptibleQueryMock();
-  const secondQuery = createInterruptibleQueryMock();
-  sdkQueryFactory
-    .mockImplementationOnce(() => firstQuery)
-    .mockImplementationOnce(() => secondQuery);
+test("repeat interrupt calls join the pending cancellation without interrupting twice", async () => {
+  const harness = createControlledQueryHarness();
+  let resolveWithdrawal!: (cancelled: boolean) => void;
+  harness.query.cancelAsyncMessage.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        resolveWithdrawal = resolve;
+      }),
+  );
+  sdkQueryFactory.mockImplementation(attachControlledQueryFactory(harness));
 
   const session = await createSession();
-  const internal: InterruptInternals = asInternals(session);
+  const firstTurn = session.startTurn("pending prompt");
+  await harness.waitForPromptCount(1);
 
+  const firstInterrupt = session.interrupt();
+  await vi.waitFor(() => expect(harness.query.cancelAsyncMessage).toHaveBeenCalledTimes(1));
+
+  // A second interrupt while the first cancellation is still pending joins the same promise.
+  const secondInterrupt = session.interrupt();
+  resolveWithdrawal(false);
+  await vi.waitFor(() => expect(harness.query.interrupt).toHaveBeenCalledTimes(1));
+  harness.emit(abortedResult());
+
+  await Promise.all([firstInterrupt, secondInterrupt]);
+  await expect(firstTurn).rejects.toBeInstanceOf(AgentTurnStartCanceledError);
+  expect(harness.query.cancelAsyncMessage).toHaveBeenCalledTimes(1);
+  expect(harness.query.interrupt).toHaveBeenCalledTimes(1);
+
+  await session.close();
+});
+
+test("forceInterrupt retires a wedged query during pickup and leaves session ready for next turn", async () => {
+  const firstHarness = createControlledQueryHarness();
+  const secondHarness = createControlledQueryHarness();
+  sdkQueryFactory
+    .mockImplementationOnce(attachControlledQueryFactory(firstHarness))
+    .mockImplementationOnce(attachControlledQueryFactory(secondHarness));
+
+  const session = await createSession();
   const firstTurn = session.startTurn("wedged prompt");
-  await vi.waitFor(() => expect(sdkQueryFactory).toHaveBeenCalledTimes(1));
-  await readFirstPromptUuid();
+  await firstHarness.waitForPromptCount(1);
 
   await session.forceInterrupt?.();
   await expect(firstTurn).rejects.toBeInstanceOf(AgentTurnStartCanceledError);
-  expect(firstQuery.return).toHaveBeenCalledTimes(1);
-  expect(internal.activeForegroundTurnId).toBeNull();
+  expect(firstHarness.query.return).toHaveBeenCalledTimes(1);
 
   const secondTurn = session.startTurn("fresh prompt");
-  await vi.waitFor(() => expect(sdkQueryFactory).toHaveBeenCalledTimes(2));
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), secondQuery);
+  await secondHarness.waitForPromptCount(1);
+  secondHarness.emit(claudeTurnInit());
   await expect(secondTurn).resolves.toMatchObject({ turnId: expect.any(String) });
 
   await session.close();
