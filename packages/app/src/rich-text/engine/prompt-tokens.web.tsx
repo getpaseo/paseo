@@ -20,6 +20,7 @@ import {
   tokenAttributes,
   tokenAttributesOf,
   tokenSource,
+  offsetOf,
   type TokenAttributes,
 } from "./prompt-document.web";
 
@@ -59,20 +60,11 @@ interface PlacedToken {
 /** The token nodes in `doc`, with their offsets in the prompt string. */
 function placedTokens(doc: Node): PlacedToken[] {
   const placed: PlacedToken[] = [];
-  let offset = 0;
-  doc.forEach((line, _position, index) => {
-    if (index > 0) offset += 1;
-    line.forEach((child) => {
-      if (child.isText) {
-        offset += child.text?.length ?? 0;
-        return;
-      }
-      if (!isTokenNode(child)) return;
-      const attributes = tokenAttributesOf(child);
-      const end = offset + attributes.source.length;
-      placed.push({ start: offset, end, attributes });
-      offset = end;
-    });
+  doc.descendants((child, position) => {
+    if (!isTokenNode(child)) return;
+    const attributes = tokenAttributesOf(child);
+    const start = offsetOf(doc, position);
+    placed.push({ start, end: start + attributes.source.length, attributes });
   });
   return placed;
 }
@@ -115,13 +107,19 @@ export function tokenizeTransaction(state: EditorState, read: TokenRead): Transa
   // tokens go first: afterwards no token node sits inside a range that becomes one.
   for (const placed of stale.toReversed()) {
     const position = positionAt(transaction.doc, { offset: placed.start, edge: "before" });
-    transaction.replaceWith(position, position + 1, schema.text(placed.attributes.source));
+    transaction.replaceWith(
+      position,
+      position + 1,
+      schema.text(placed.attributes.source, transaction.doc.nodeAt(position)?.marks),
+    );
   }
   for (const token of added.toReversed()) {
+    const from = positionOf(transaction.doc, token.start);
+    const marks = transaction.doc.nodeAt(from)?.marks ?? transaction.doc.resolve(from).marks();
     transaction.replaceWith(
-      positionOf(transaction.doc, token.start),
+      from,
       positionOf(transaction.doc, token.end),
-      schema.nodes[TOKEN_NODE].create(tokenAttributes(text, token)),
+      schema.nodes[TOKEN_NODE].create(tokenAttributes(text, token), null, marks),
     );
   }
   return transaction;
@@ -130,7 +128,12 @@ export function tokenizeTransaction(state: EditorState, read: TokenRead): Transa
 /** Reads the tokens of `state` with the host's tokenizer and makes them token nodes. */
 export function retokenize(host: TokenHost, state: EditorState): Transaction | null {
   const text = host.textOf(state.doc);
-  const tokens = host.tokenizer()?.(text) ?? [];
+  const tokens = (host.tokenizer()?.(text) ?? []).filter((token) => {
+    const position = positionOf(state.doc, token.start);
+    const parent = state.doc.resolve(position).parent;
+    const literalCode = state.doc.nodeAt(position)?.marks.some((mark) => mark.type.name === "code");
+    return parent.type.name !== "codeBlock" && !literalCode;
+  });
   return tokenizeTransaction(state, { text, tokens });
 }
 

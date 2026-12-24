@@ -9,6 +9,7 @@ import { getServerId } from "./server-id";
 import { waitForTabBar } from "./launcher";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { installComposerTextReader } from "../composer-text.mjs";
+import { installMarkdownComposerReader } from "../composer-markdown.mjs";
 
 export async function controlFileUploadCompletion(page: Page) {
   const gate = await installDaemonWebSocketGate(page);
@@ -110,6 +111,9 @@ declare global {
     __readComposerSelection?: (element: Element | null | undefined) => ComposerSelection | null;
     __selectComposerRange?: (element: Element, selection: ComposerSelection) => void;
     __typeInComposer?: (element: Element, edit: ComposerTypedEdit) => void;
+    __readMarkdownComposer: (element: Element) => string;
+    __selectMarkdownComposer: (element: Element, selection: ComposerSelection) => void;
+    __markdownComposerSelection: (element: Element) => ComposerSelection | null;
   }
 }
 
@@ -123,6 +127,7 @@ declare global {
  * runs.
  */
 export async function exposeComposerToPage(page: Page): Promise<void> {
+  await page.evaluate(installMarkdownComposerReader);
   await page.evaluate(installComposerTextReader);
   await page.evaluate(() => {
     const editorOf = (element: Element | null | undefined): HTMLElement | null =>
@@ -200,6 +205,10 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
     // makes the editor, and the app, see the edit in the same task.
     const announceSelection = () => document.dispatchEvent(new Event("selectionchange"));
     const select = (editor: HTMLElement, selection: { start: number; end: number }) => {
+      if (editor.dataset.promptFormat === "markdown") {
+        window.__selectMarkdownComposer(editor, selection);
+        return;
+      }
       const [anchorNode, anchorOffset] = pointAt(editor, selection.start);
       const [focusNode, focusOffset] = pointAt(editor, selection.end);
       document.getSelection()?.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
@@ -208,6 +217,8 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
 
     window.__readComposerSelection = (element) => {
       const editor = editorOf(element);
+      if (editor?.dataset.promptFormat === "markdown")
+        return window.__markdownComposerSelection(editor);
       const selection = document.getSelection();
       if (!editor || !selection?.anchorNode || !selection.focusNode) return null;
       if (!editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode))

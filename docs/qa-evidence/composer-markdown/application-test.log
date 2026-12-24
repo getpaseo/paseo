@@ -1,0 +1,142 @@
+
+> @getpaseo/app@0.22.4 test:e2e
+> playwright test --project=browser e2e/browser/composer.spec.ts --grep automatically formats Markdown|focuses composer on open and keeps focus across submit --workers=1
+
+[metro] Skipping web setup: EXPO_NO_WEB_SETUP is enabled.
+[metro] Using src/app as the root directory for Expo Router.
+[metro] Waiting on http://localhost:51686
+[metro] Logs for your project will appear below.
+[metro] Web Bundled 1362ms packages/app/index.ts (4506 modules)
+[metro] Web Bundled 62ms packages/client/dist/daemon-client-relay-e2ee-transport.js (1 module)
+[metro] Web Bundled 9ms packages/app/src/i18n/resources/ar.ts (1 module)
+[metro] Web Bundled 8ms packages/app/src/i18n/resources/es.ts (1 module)
+[metro] Web Bundled 8ms packages/app/src/i18n/resources/fr.ts (1 module)
+[metro] Web Bundled 10ms packages/app/src/i18n/resources/ja.ts (1 module)
+[metro] Web Bundled 14ms packages/app/src/i18n/resources/ko.ts (1 module)
+[metro] Web Bundled 7ms packages/app/src/i18n/resources/pt-BR.ts (1 module)
+[metro] Web Bundled 9ms packages/app/src/i18n/resources/ru.ts (1 module)
+[metro] Web Bundled 7ms packages/app/src/i18n/resources/zh-CN.ts (1 module)
+[metro] Web Bundled 209ms packages/app/src/plugins/lucide-catalog/catalog.ts (1864 modules)
+[metro] Web Bundled 33ms packages/app/src/desktop/attachments/desktop-attachment-store.ts (125 modules)
+[metro] Web Bundled 31ms packages/app/src/desktop/attachments/desktop-attachment-bridge.ts (1 module)
+[metro] Web Bundled 38ms packages/app/src/attachments/web/indexeddb-attachment-store.ts (61 modules)
+[metro] Web Bundled 37ms packages/app/src/attachments/native/native-file-attachment-store.ts (1 module)
+[metro] Web Bundled 20ms node_modules/katex/dist/katex.mjs (1 module)
+[metro] Web Bundled 11ms packages/highlight/dist/index.js (1 module)
+[metro] Web Bundled 12ms packages/app/src/components/markdown/fence/mermaid/runtime/html.gen.ts (1 module)
+[metro] Web Bundled 5ms packages/app/src/components/markdown/katex-styles.web.ts (1 module)
+[metro] Web Bundled 1051ms packages/app/src/agent-embed/index.tsx (3696 modules)
+[metro] Web Bundled 4ms packages/app/src/utils/thinking-tone.native-pcm.ts (1 module)
+[metro] Web Bundled 5ms node_modules/barcode-detector/dist/es/index.js (1 module)
+[metro] Web Bundled 654ms packages/app/src/components/terminal-pane.tsx (2614 modules)
+[metro] Web Bundled 614ms packages/app/src/file-pane/pane.tsx (2917 modules)
+[metro] Web Bundled 608ms packages/app/src/panels/pull-request/content.tsx (2928 modules)
+[metro] Web Bundled 523ms packages/app/src/panels/diff-panel-content.tsx (2973 modules)
+[metro] Web Bundled 518ms packages/app/src/plugins/gallery/plugins-screen.tsx (2861 modules)
+[metro] Web Bundled 554ms packages/app/src/plugins/gallery/plugin-screen.tsx (2914 modules)
+[metro] Web Bundled 812ms packages/app/src/screens/settings-screen.tsx (3529 modules)
+[e2e] Metro warmed on port 51686
+
+Running 2 tests using 1 worker
+
+(node:69830) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:69830) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[e2e] Worker 0 daemon started on port 52112, home: /var/folders/43/_m4fxt453t34tljydh3h374m0000gn/T/paseo-e2e-worker-0-4ABMCY
+[metro] Web Bundled 278ms packages/app/index.ts (1 module)
+[metro] Web Bundled 7ms packages/app/src/attachments/web/indexeddb-attachment-store.ts (1 module)
+[metro] Web  INFO  %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+[metro] Web  LOG  Running application "main" with appParams:
+[metro]  {"hydrate": undefined, "rootTag": "#root"} 
+[metro] Development-level warnings: ON.
+[metro] Performance optimizations: OFF.
+[metro] Web  WARN  props.pointerEvents is deprecated. Use style.pointerEvents
+[metro] Web  WARN  [Reanimated] Reading from `value` during component render. Please ensure that you don't access the `value` property nor use `get` method of a shared value while React is rendering a component.
+[metro] If you don't want to see this message, you can disable the `strict` mode. Refer to:
+[metro] https://docs.swmansion.com/react-native-reanimated/docs/debugging/logger-configuration for more details.
+[metro] Web  WARN  [Reanimated] Reading from `value` during component render. Please ensure that you don't access the `value` property nor use `get` method of a shared value while React is rendering a component.
+[metro] If you don't want to see this message, you can disable the `strict` mode. Refer to:
+[metro] https://docs.swmansion.com/react-native-reanimated/docs/debugging/logger-configuration for more details.
+[metro] Web  WARN  [Reanimated] Reading from `value` during component render. Please ensure that you don't access the `value` property nor use `get` method of a shared value while React is rendering a component.
+[metro] If you don't want to see this message, you can disable the `strict` mode. Refer to:
+[metro] https://docs.swmansion.com/react-native-reanimated/docs/debugging/logger-configuration for more details.
+[metro] Web  WARN  [Reanimated] Reading from `value` during component render. Please ensure that you don't access the `value` property nor use `get` method of a shared value while React is rendering a component.
+[metro] If you don't want to see this message, you can disable the `strict` mode. Refer to:
+[metro] https://docs.swmansion.com/react-native-reanimated/docs/debugging/logger-configuration for more details.
+[metro] Web  WARN  [Reanimated] Reading from `value` during component render. Please ensure that you don't access the `value` property nor use `get` method of a shared value while React is rendering a component.
+[metro] If you don't want to see this message, you can disable the `strict` mode. Refer to:
+[metro] https://docs.swmansion.com/react-native-reanimated/docs/debugging/logger-configuration for more details.
+[metro] Web Bundled 190ms packages/app/src/panels/diff-panel-content.tsx (1 module)
+[metro] Web  ERROR  
+[metro] Code: prompt-editor.web.tsx
+[metro] [0m [90m 26 |[39m   useImperativeHandle(props[33m.[39mref[33m,[39m () [33m=>[39m session[33m.[39mhandle[33m,[39m [session])[33m;[39m
+[metro]  [90m 27 |[39m
+[metro] [31m[1m>[22m[39m[90m 28 |[39m   [36mreturn[39m [33m<[39m[33mEditorContent[39m editor[33m=[39m{editor} style[33m=[39m{promptHostStyle(props)} [33m/[39m[33m>[39m[33m;[39m
+[metro]  [90m    |[39m          [31m[1m^[22m[39m
+[metro]  [90m 29 |[39m }
+[metro]  [90m 30 |[39m[0m
+[metro] Call Stack
+[metro]   EnginePromptEditor (packages/app/src/rich-text/engine/prompt-editor.web.tsx:28:10)
+[metro]   ComposerTextSurface (packages/app/src/composer/input/input.tsx:782:7)
+[metro]   useMemo$argument_0 (packages/app/src/composer/input/input.tsx:2175:11)
+[metro]   MessageInput (packages/app/src/composer/input/input.tsx:2172:32)
+[metro]   ComposerContentImpl (packages/app/src/composer/index.tsx:2412:7)
+[metro]   Composer (packages/app/src/composer/index.tsx:913:11)
+[metro]   AgentComposer (packages/app/src/panels/agent-panel.tsx:2152:7)
+[metro]   PaneAgentComposer (packages/app/src/panels/agent-panel.tsx:2253:5)
+[metro]   AgentComposerSection (packages/app/src/panels/agent-panel.tsx:2096:10)
+[metro]   ChatAgentReadyContent (packages/app/src/panels/agent-panel.tsx:1377:7)
+[metro]   ChatAgentContent (packages/app/src/panels/agent-panel.tsx:1188:5)
+[metro]   AgentPanelBody (packages/app/src/panels/agent-panel.tsx:764:5)
+[metro]   AgentPanelContent (packages/app/src/panels/agent-panel.tsx:611:5)
+[metro]   AgentConversationPanel (packages/app/src/panels/agent-panel.tsx:460:7)
+[metro]   useMemo$argument_0 (packages/app/src/screens/workspace/workspace-pane-content.tsx:156:31)
+[metro]   MountedTab (packages/app/src/screens/workspace/pane-host/mounted-panels.tsx:55:9)
+[metro]   mountedTabs.map$argument_0 (packages/app/src/screens/workspace/pane-host/mounted-panels.tsx:140:7)
+[metro]   WorkspacePanelHost (packages/app/src/screens/workspace/pane-host/mounted-panels.tsx:137:21)
+[metro]   SplitPaneHost (packages/app/src/screens/workspace/pane-host/split-pane-host.tsx:206:11)
+[metro]   PaneHost (packages/app/src/screens/workspace/pane-host/pane-host.tsx:15:12)
+[metro]   renderPane (packages/app/src/screens/workspace/body/split-panes.tsx:140:7)
+[metro]   SplitPaneSlot (packages/app/src/components/split-layout.tsx:78:10)
+[metro]   SplitNodeView (packages/app/src/components/split-layout.tsx:63:10)
+[metro]   groupChildren.map$argument_0 (packages/app/src/components/split-layout.tsx:249:15)
+[metro]   SplitGroupView (packages/app/src/components/split-layout.tsx:237:22)
+[metro]   SplitNodeView (packages/app/src/components/split-layout.tsx:61:12)
+[metro]   SplitLayout (packages/app/src/components/split-layout.tsx:52:10)
+[metro]   SplitPanes (packages/app/src/screens/workspace/body/split-panes.tsx:181:13)
+[metro]   WorkspaceBody (packages/app/src/screens/workspace/body/workspace-body.tsx:120:7)
+[metro]   WorkspaceCenter (packages/app/src/screens/workspace/shell/workspace-center.tsx:235:7)
+[metro]   WorkspaceShell (packages/app/src/screens/workspace/shell/workspace-shell.tsx:90:17)
+[metro]   WorkspaceScreenContent (packages/app/src/screens/workspace/workspace-screen.tsx:76:9)
+[metro]   WorkspaceScreen (packages/app/src/screens/workspace/workspace-screen.tsx:47:9)
+[metro]   useMemo$argument_0 (packages/app/src/app/h/[serverId]/workspace/[workspaceId]/index.tsx:183:7)
+[metro]   renderedEntries.map$argument_0 (packages/app/src/app/h/[serverId]/workspace/[workspaceId]/index.tsx:139:13)
+[metro]   WorkspaceDeck (packages/app/src/app/h/[serverId]/workspace/[workspaceId]/index.tsx:136:26)
+[metro]   HostWorkspaceRouteContent (packages/app/src/app/h/[serverId]/workspace/[workspaceId]/index.tsx:43:10)
+[metro]   HostWorkspaceIndexRoute (packages/app/src/app/h/[serverId]/workspace/[workspaceId]/index.tsx:30:7)
+[metro]   ThemedStackBase (packages/app/src/navigation/themed-stack.tsx:89:5)
+[metro]   KnownHostRoute (packages/app/src/app/h/[serverId]/_layout.tsx:39:5)
+[metro]   HostRouteLayout (packages/app/src/app/h/[serverId]/_layout.tsx:18:10)
+[metro]   ThemedStackBase (packages/app/src/navigation/themed-stack.tsx:89:5)
+[metro]   AppRootStack (packages/app/src/navigation/root-stack.tsx:91:5)
+[metro]   RootStack (packages/app/src/app/_layout.tsx:846:10)
+[metro]   AppShell (packages/app/src/app/_layout.tsx:887:13)
+[metro]   RootAppTree (packages/app/src/app/_layout.tsx:969:17)
+[metro]   RootLayout (packages/app/src/app/_layout.tsx:993:7)
+[metro]   RootRouter (packages/app/src/root-app.tsx:44:15)
+[metro]   RootApp (packages/app/src/root-app.tsx:22:9)
+  ✓  1 [browser] › e2e/browser/composer.spec.ts:440:7 › Composer focus, paging, and paste › automatically formats Markdown in the composer and sends Markdown without another editor (7.3s)
+[metro] Web Bundled 369ms packages/app/index.ts (1 module)
+[metro] Web Bundled 61ms packages/app/src/attachments/web/indexeddb-attachment-store.ts (1 module)
+[metro] Web  INFO  %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+[metro] Web  LOG  Running application "main" with appParams:
+[metro]  {"hydrate": undefined, "rootTag": "#root"} 
+[metro] Development-level warnings: ON.
+[metro] Performance optimizations: OFF.
+[metro] Web  WARN  props.pointerEvents is deprecated. Use style.pointerEvents
+  ✓  2 [browser] › e2e/browser/composer.spec.ts:511:7 › Composer focus, paging, and paste › focuses composer on open and keeps focus across submit, rich paste, and offline paste (13.7s)
+[e2e] Worker 0 daemon stopped
+[e2e] Metro stopped
+
+  2 passed (44.6s)

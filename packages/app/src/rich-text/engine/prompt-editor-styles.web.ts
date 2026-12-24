@@ -25,6 +25,37 @@ const STYLESHEET = `
   background-color: var(--paseo-prompt-selection);
 }
 
+.${PROMPT_EDITOR_CLASS} h1, .${PROMPT_EDITOR_CLASS} h2, .${PROMPT_EDITOR_CLASS} h3,
+.${PROMPT_EDITOR_CLASS} h4, .${PROMPT_EDITOR_CLASS} h5, .${PROMPT_EDITOR_CLASS} h6 {
+  margin: 12px 0 6px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.${PROMPT_EDITOR_CLASS} h1 { font-size: 1.4em; }
+.${PROMPT_EDITOR_CLASS} h2 { font-size: 1.25em; }
+.${PROMPT_EDITOR_CLASS} h3 { font-size: 1.1em; }
+.${PROMPT_EDITOR_CLASS} h4, .${PROMPT_EDITOR_CLASS} h5, .${PROMPT_EDITOR_CLASS} h6 { font-size: 1em; }
+.${PROMPT_EDITOR_CLASS} > :first-child { margin-top: 0; }
+.${PROMPT_EDITOR_CLASS} ul, .${PROMPT_EDITOR_CLASS} ol { margin: 6px 0; padding-left: 24px; }
+.${PROMPT_EDITOR_CLASS} li > p { margin: 0; }
+.${PROMPT_EDITOR_CLASS} blockquote {
+  margin: 8px 0; padding-left: 12px;
+  border-left: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+.${PROMPT_EDITOR_CLASS} code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.95em;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-radius: 4px; padding: 1px 4px;
+}
+.${PROMPT_EDITOR_CLASS} pre {
+  margin: 8px 0; padding: 12px; border-radius: 8px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  white-space: pre-wrap;
+}
+.${PROMPT_EDITOR_CLASS} pre code { background: none; padding: 0; }
+.${PROMPT_EDITOR_CLASS} a { color: inherit; text-decoration: underline; cursor: text; }
+
 /* The placeholder is not text, so the text box's content never includes it. */
 .${PROMPT_EDITOR_CLASS}[data-empty]::before {
   content: attr(aria-placeholder);
@@ -55,6 +86,7 @@ export function promptEditorStyle(layout: PromptEditorLayout): string {
   const { appearance } = layout;
   const declarations = [
     `color: ${appearance.textColor}`,
+    `--paseo-prompt-text: ${appearance.textColor}`,
     `font-family: ${appearance.fontFamily}`,
     `font-size: ${appearance.fontSize}px`,
     `line-height: ${appearance.lineHeight}px`,

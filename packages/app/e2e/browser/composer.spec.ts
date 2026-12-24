@@ -437,6 +437,77 @@ test.describe("Composer focus, paging, and paste", () => {
     }
   });
 
+  test("automatically formats Markdown in the composer and sends Markdown without another editor", async ({
+    page,
+  }, testInfo) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-markdown-",
+      title: "Markdown composer",
+      repo: {
+        files: [
+          { path: "my_file[1].md", content: "# File\n" },
+          { path: "README.md", content: "# Readme\n" },
+        ],
+      },
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expectComposerEditable(page);
+      await composerLocator(page).click();
+      await page.keyboard.type("@my_file[1]");
+      await expect(
+        autocompletePopover(page).getByText("my_file[1].md", { exact: true }),
+      ).toBeVisible();
+      await autocompletePopover(page).getByText("my_file[1].md", { exact: true }).click();
+      await expect(composerLocator(page).getByTestId("composer-token-pill")).toHaveText(
+        "my_file[1].md",
+      );
+      const text =
+        '# Review\n\nRead @"README.md" and **keep the source** with *emphasis*.\nUse `npm test` and [the docs](https://example.com).\n\n- Review the changes\n- Run the tests\n\n> Keep the current workflow.';
+      await fillComposerDraft(page, text);
+      const input = composerLocator(page);
+      await expect(input.locator("strong")).toHaveText("keep the source");
+      await expect(input.locator("h1")).toHaveText("Review");
+      await expect(input.locator("a")).toHaveText("the docs");
+      await expect(input.locator("code")).toHaveText("npm test");
+      await expect(input).not.toContainText("**");
+      await expect(input).not.toContainText("https://example.com");
+      await expect(input.getByTestId("composer-token-pill")).toBeVisible();
+      await expectComposerText(page, text);
+      await input.locator("strong").evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await pasteClipboardIntoComposer({ page, text: "updated source" });
+      await expect(input.locator("strong")).toHaveText("updated source");
+      await expectComposerText(page, text.replace("keep the source", "updated source"));
+      await undoComposerEdit(page);
+      await expect(input.locator("strong")).toHaveText("keep the source");
+      await expectComposerText(page, text);
+      await input.press("ArrowRight");
+      await page.screenshot({ path: testInfo.outputPath("markdown-composer-wide.png") });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(input.locator("h1")).toHaveText("Review");
+      await enterComposerFullscreen(page);
+      await expect(input.locator("strong")).toHaveText("keep the source");
+      await page.screenshot({ path: testInfo.outputPath("markdown-composer-compact.png") });
+      await exitComposerFullscreen(page);
+      await sendComposerWithButton(page);
+      await expect(input).toBeEmpty();
+      const reply = await session.client.waitForFinish(session.agentId, 15_000);
+      expect(reply.status).toBe("idle");
+      await expect(
+        page.getByTestId("user-message").filter({ hasText: "keep the source" }),
+      ).toContainText(text);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("focuses composer on open and keeps focus across submit, rich paste, and offline paste", async ({
     page,
   }) => {
@@ -527,7 +598,10 @@ test.describe("Composer focus, paging, and paste", () => {
         });
         await expectComposerText(page, "[Issue](https://example.com/)");
         await copyLatestTurnIntoComposer(page);
-        await expectComposerText(page, copiedTable);
+        await expectComposerText(
+          page,
+          copiedTable.replace("<https://example.com/a b>", "https://example.com/a%20b"),
+        );
         await expectComposerFocused(page);
       });
     } finally {

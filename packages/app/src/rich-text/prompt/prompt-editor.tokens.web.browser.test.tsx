@@ -16,16 +16,15 @@ import {
   type MountedEditor,
   mountEditor,
   pasteInto,
+  UNDO,
+  REDO,
+  SELECT_ALL,
 } from "./prompt-editor.browser-support";
 
 // Pills on the web: tokens in the prompt string show as pills, read back as their exact source
 // text, and behave as one character under the keyboard, the clipboard and undo.
 
 afterEach(cleanUpMountedEditors);
-
-const UNDO = "{Control>}z{/Control}";
-const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
-const SELECT_ALL = "{Control>}a{/Control}";
 
 const TOKENIZE = createPromptTokenizer({
   atStart: [
@@ -107,6 +106,83 @@ function clipboardEvent(element: HTMLElement, type: "copy" | "cut") {
 }
 
 describe("PromptEditor pills", () => {
+  it("keeps file pills and Markdown selection offsets inside rendered headings and lists", async () => {
+    const text = '# Read @"docs/read me.md"\n\n- **你好**';
+    const mounted = mountEditor({
+      initialText: text,
+      tokenize: TOKENIZE,
+      renderToken,
+      renderMarkdown: true,
+    });
+    await expectPills(mounted, ["file:read me.md"]);
+    expect(mounted.editor().querySelector("h1 [data-pill]")?.textContent).toBe("read me.md");
+    expect(mounted.editor().querySelector("li strong")?.textContent).toBe("你好");
+    expect(mounted.handle().getText()).toBe(text);
+    const start = text.indexOf("你好");
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start, end: start + 2 });
+    expect(window.getSelection()?.toString()).toBe("你好");
+    await composeText("世界");
+    await commitComposition("世界");
+    await expectText(mounted, text.replace("你好", "世界"));
+    await expectPills(mounted, ["file:read me.md"]);
+  });
+
+  it("leaves file references literal inside a rendered code block", async () => {
+    const text = '```\n@"README.md"\n```';
+    const mounted = mountEditor({
+      initialText: text,
+      tokenize: TOKENIZE,
+      renderToken,
+      renderMarkdown: true,
+    });
+    await expectText(mounted, text);
+    expect(mounted.editor().querySelector("pre")?.textContent).toBe('@"README.md"');
+    expect(pills(mounted)).toEqual([]);
+  });
+
+  it("preserves the formatting of a file pill at a mark boundary", async () => {
+    const text = 'read **@"a.ts"** and [@"b.ts"](https://example.com)';
+    const mounted = mountEditor({
+      initialText: text,
+      tokenize: TOKENIZE,
+      renderToken,
+      renderMarkdown: true,
+    });
+    await expectPills(mounted, ["file:a.ts", "file:b.ts"]);
+    expect(mounted.editor().querySelector("strong [data-pill]")?.textContent).toBe("a.ts");
+    expect(mounted.editor().querySelector("a [data-pill]")?.textContent).toBe("b.ts");
+    expect(mounted.handle().getText()).toBe(text);
+  });
+
+  it("preserves quote and backslash escapes in file pills inside rendered Markdown", async () => {
+    const path = 'say "hi"\\file.txt';
+    const mention = formatFileMention(path);
+    const source = `**Read ${mention}**`;
+    const mounted = mountEditor({
+      initialText: source,
+      tokenize: TOKENIZE,
+      renderToken,
+      renderMarkdown: true,
+    });
+    await expectPills(mounted, [`file:${path}`]);
+    expect(mounted.handle().getText()).toBe(source);
+    mounted.render({ documentKey: "reload", initialText: source });
+    await expectPills(mounted, [`file:${path}`]);
+    expect(mounted.handle().getText()).toBe(source);
+  });
+
+  it("preserves adjacent file pills and literal private-use characters in rendered Markdown", async () => {
+    const source = '\ue000 **@"a.ts"@"b.ts"**';
+    const mounted = mountEditor({
+      initialText: source,
+      tokenize: TOKENIZE,
+      renderToken,
+      renderMarkdown: true,
+    });
+    await expectPills(mounted, ["file:a.ts", "file:b.ts"]);
+    expect(mounted.handle().getText()).toBe(source);
+  });
   it("shows the tokens of a restored draft as pills and reads it back unchanged", async () => {
     const draft = '/compact keep @"src/app.ts"\n/review @"docs/read me.md" mail me@"x.y"';
     const mounted = mountWithPills(draft);

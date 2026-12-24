@@ -25,8 +25,10 @@ setActEnvironment(true);
 export const MIN_HEIGHT = 24;
 export const MAX_HEIGHT = 96;
 /** Undo and redo as a user presses them. */
-export const UNDO = "{Control>}z{/Control}";
-export const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
+const COMMAND_KEY = navigator.platform.includes("Mac") ? "Meta" : "Control";
+export const UNDO = `{${COMMAND_KEY}>}z{/${COMMAND_KEY}}`;
+export const REDO = `{${COMMAND_KEY}>}{Shift>}z{/Shift}{/${COMMAND_KEY}}`;
+export const SELECT_ALL = `{${COMMAND_KEY}>}a{/${COMMAND_KEY}}`;
 
 export const LINE_HEIGHT = 20;
 

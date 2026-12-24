@@ -782,6 +782,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
       <ThemedPromptEditor
         ref={props.editorRef}
         uniProps={props.monospace ? monoPromptAppearance : uiPromptAppearance}
+        renderMarkdown={!props.monospace}
         initialText={props.value}
         resetKey={props.resetKey}
         documentKey={props.documentKey}

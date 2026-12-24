@@ -1,0 +1,4 @@
+
+> @getpaseo/app@0.22.4 typecheck
+> tsgo --noEmit
+

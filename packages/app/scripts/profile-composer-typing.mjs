@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { chromium } from "playwright";
 import { installComposerTextReader } from "../e2e/support/composer-text.mjs";
+import { installMarkdownComposerReader } from "../e2e/support/composer-markdown.mjs";
 
 const baseUrl = process.env.PASEO_PROFILE_APP_URL ?? "http://localhost:19010";
 const cadenceMs = Number(process.env.PASEO_PROFILE_TYPING_CADENCE_MS ?? 16);
@@ -139,6 +140,7 @@ async function openComposer(page) {
 
 // The composer is an editable element with one paragraph per line; the control is a textarea.
 async function readTargetText(input) {
+  await input.page().evaluate(installMarkdownComposerReader);
   await input.page().evaluate(installComposerTextReader);
   return input.evaluate((element) => window.__readComposerText(element));
 }
@@ -175,6 +177,7 @@ async function prepareTextareaControl(page) {
 }
 
 async function installTypingProbe(page, target) {
+  await page.evaluate(installMarkdownComposerReader);
   await page.evaluate(installComposerTextReader);
   await page.evaluate((probeTarget) => {
     globalThis.__PASEO_TYPING_BENCHMARK_CLEANUP__?.();

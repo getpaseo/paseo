@@ -40,6 +40,7 @@ import {
   type PromptCommands,
 } from "@/composer/prompt-tokens";
 import type { PromptSelection, PromptTokenizer } from "@/rich-text";
+import { isWeb } from "@/constants/platform";
 
 interface UseAgentAutocompleteInput {
   userInput: string;
@@ -536,7 +537,10 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     [cursorIndex, userInput],
   );
   const showCommandAutocomplete = activeSlashCommand !== null;
-  const commandFilterQuery = activeSlashCommand?.query ?? "";
+  const commandSourceQuery = activeSlashCommand?.query ?? "";
+  const commandFilterQuery = isWeb
+    ? commandSourceQuery.replace(/\\([\\`*_[\]()<>])/g, "$1")
+    : commandSourceQuery;
 
   const activeFileMention = useMemo(
     () =>
@@ -547,7 +551,10 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     [cursorIndex, userInput],
   );
   const showFileAutocomplete = activeFileMention !== null;
-  const fileFilterQuery = activeFileMention?.query ?? "";
+  const fileSourceQuery = activeFileMention?.query ?? "";
+  const fileFilterQuery = isWeb
+    ? fileSourceQuery.replace(/\\([\\`*_[\]()<>])/g, "$1")
+    : fileSourceQuery;
   // A composer can move to another agent while mounted: the delayed query and the highlighted
   // choice belong to the agent they were made for.
   const targetKey = buildComposerTargetKey(serverId, agentId);

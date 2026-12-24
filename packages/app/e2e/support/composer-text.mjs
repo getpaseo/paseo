@@ -20,6 +20,7 @@ export function installComposerTextReader() {
   window.__readComposerText = (element) => {
     if (element instanceof HTMLTextAreaElement) return element.value;
     if (!(element instanceof HTMLElement) || !element.matches("[data-prompt-editor]")) return null;
+    if (element.dataset.promptFormat === "markdown") return window.__readMarkdownComposer(element);
     return Array.from(element.children, textOf).join("\n");
   };
 }

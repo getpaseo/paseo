@@ -3,6 +3,7 @@ import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import type { TextChange } from "../prompt/text-change";
 import type { PromptSelection, PromptToken } from "../prompt/types";
+import { markdownDocumentJSON, readMarkdown } from "./markdown-document.web";
 
 // The prompt document: one paragraph per line, holding text and token nodes. A token node is one
 // position wide in the document and its whole source text wide in the prompt string, so the
@@ -100,7 +101,12 @@ function lineJSON(input: LineJSONInput): JSONContent[] {
 }
 
 /** The document for `text`, with `tokens` (offsets into `text`) as token nodes. */
-export function promptDocumentJSON(text: string, tokens: readonly PromptToken[]): JSONContent {
+export function promptDocumentJSON(
+  text: string,
+  tokens: readonly PromptToken[],
+  renderMarkdown = false,
+): JSONContent {
+  if (renderMarkdown) return markdownDocumentJSON(text, tokens);
   const lines: JSONContent[] = [];
   let lineStart = 0;
   let remaining = tokens;
@@ -116,8 +122,13 @@ export function promptDocumentJSON(text: string, tokens: readonly PromptToken[])
   return { type: "doc", content: lines };
 }
 
-export function promptDocument(schema: Schema, text: string, tokens: readonly PromptToken[]): Node {
-  return schema.nodeFromJSON(promptDocumentJSON(text, tokens));
+export function promptDocument(
+  schema: Schema,
+  text: string,
+  tokens: readonly PromptToken[],
+  renderMarkdown = false,
+): Node {
+  return schema.nodeFromJSON(promptDocumentJSON(text, tokens, renderMarkdown));
 }
 
 /** A text node for `line`; an empty line has none. */
@@ -136,12 +147,14 @@ function paragraphs(schema: Schema, text: string): Node[] {
  * Text to put inside a paragraph. Each line break splits the paragraph it lands in. The text goes
  * in as text; the editor turns the tokens in it into token nodes afterwards.
  */
-export function promptSlice(schema: Schema, text: string): Slice {
+export function promptSlice(schema: Schema, text: string, renderMarkdown = false): Slice {
   if (text === "") return Slice.empty;
+  if (renderMarkdown) return Slice.maxOpen(promptDocument(schema, text, [], true).content);
   return new Slice(Fragment.from(paragraphs(schema, text)), 1, 1);
 }
 
 export function promptText(doc: Node): string {
+  if (doc.attrs.renderMarkdown) return readMarkdown(doc).text;
   return doc.textBetween(0, doc.content.size, LINE_BREAK);
 }
 
@@ -151,6 +164,8 @@ export function sliceText(slice: Slice): string {
 }
 
 export function textBetween(doc: Node, from: number, to: number): string {
+  if (doc.attrs.renderMarkdown)
+    return promptText(doc).slice(offsetOf(doc, from), offsetOf(doc, to));
   return doc.textBetween(from, to, LINE_BREAK);
 }
 
@@ -159,6 +174,7 @@ export function isEmptyPrompt(doc: Node): boolean {
 }
 
 export function offsetOf(doc: Node, position: number): number {
+  if (doc.attrs.renderMarkdown) return readMarkdown(doc).offsets[position] ?? 0;
   return doc.textBetween(0, position, LINE_BREAK).length;
 }
 
@@ -206,6 +222,12 @@ export function positionOf(doc: Node, offset: number): number {
 
 /** The document position of a text point, clamped to the text. */
 export function positionAt(doc: Node, point: TextPoint): number {
+  if (doc.attrs.renderMarkdown) {
+    const read = readMarkdown(doc);
+    const offset = Math.max(0, Math.min(point.offset, read.text.length));
+    const position = read.positions[offset] ?? doc.content.size - 1;
+    return TextSelection.near(doc.resolve(position), point.edge === "before" ? -1 : 1).from;
+  }
   let remaining = Math.max(0, point.offset);
   let position = 0;
   for (let index = 0; index < doc.childCount; index += 1) {

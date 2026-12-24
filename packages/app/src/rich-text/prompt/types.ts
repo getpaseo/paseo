@@ -117,6 +117,8 @@ interface PromptEditorBaseProps {
   /** Fills its container and ignores the height bounds. */
   fullscreen: boolean;
   appearance: PromptEditorAppearance;
+  /** Converts Markdown input into editable rich content; handles and callbacks return Markdown. */
+  renderMarkdown?: boolean;
   /**
    * Space kept clear at the end of every line for controls the caller draws over the editor.
    * A tap in that space still reaches the editor.

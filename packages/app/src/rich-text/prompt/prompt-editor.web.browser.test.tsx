@@ -28,6 +28,156 @@ import {
 
 afterEach(cleanUpMountedEditors);
 
+describe("PromptEditor automatic Markdown formatting", () => {
+  it("turns typed Markdown delimiters into editable formatted text", async () => {
+    const mounted = mountEditor({ renderMarkdown: true });
+    await focusEditor(mounted);
+    await userEvent.keyboard("**bold** and *italic* with `code`");
+    expect(mounted.editor().querySelector("strong")?.textContent).toBe("bold");
+    expect(mounted.editor().querySelector("em")?.textContent).toBe("italic");
+    expect(mounted.editor().querySelector("code")?.textContent).toBe("code");
+    expect(mounted.editor().textContent).toBe("bold and italic with code");
+    expect(mounted.handle().getText()).toBe("**bold** and *italic* with `code`");
+  });
+
+  it("turns typed heading and list prefixes into blocks and continues a list", async () => {
+    const mounted = mountEditor({ renderMarkdown: true });
+    await focusEditor(mounted);
+    await userEvent.keyboard("# Heading");
+    expect(mounted.editor().querySelector("h1")?.textContent).toBe("Heading");
+    mounted.handle().reset();
+    await userEvent.keyboard("- first{Shift>}{Enter}{/Shift}second");
+    expect(Array.from(mounted.editor().querySelectorAll("li"), (item) => item.textContent)).toEqual(
+      ["first", "second"],
+    );
+    expect(mounted.handle().getText()).toBe("- first\n- second");
+  });
+
+  it("renders pasted Markdown links, quotes and code blocks without syntax text", async () => {
+    const mounted = mountEditor({ renderMarkdown: true });
+    await focusEditor(mounted);
+    pasteInto(mounted.editor(), {
+      text: "[docs](https://example.com)\n\n> quote\n\n```ts\nconst x = 1;\n```",
+    });
+    expect(mounted.editor().querySelector("a")?.textContent).toBe("docs");
+    expect(mounted.editor().querySelector("a")?.getAttribute("href")).toBe("https://example.com");
+    expect(mounted.editor().querySelector("blockquote")?.textContent).toBe("quote");
+    expect(mounted.editor().querySelector("pre")?.textContent).toBe("const x = 1;");
+    expect(mounted.handle().getText()).toBe(
+      "[docs](https://example.com)\n\n> quote\n\n```ts\nconst x = 1;\n```",
+    );
+  });
+
+  it("maps Markdown selections to rendered text and keeps Chinese composition intact", async () => {
+    const mounted = mountEditor({
+      initialText: "**hello**",
+      renderMarkdown: true,
+      reserveEnter: true,
+    });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 2, end: 7 });
+    expect(window.getSelection()?.toString()).toBe("hello");
+    await composeText("你好");
+    await pressEnterWhileComposing();
+    await commitComposition("你好");
+    await expectText(mounted, "**你好**");
+    expect(mounted.editor().querySelector("strong")?.textContent).toBe("你好");
+    expect(mounted.recorded.keys).toEqual([]);
+    await userEvent.keyboard(UNDO);
+    await expectText(mounted, "**hello**");
+  });
+
+  it("keeps formatting through source replacement, draft switching and reset", () => {
+    const mounted = mountEditor({ initialText: "**old**", renderMarkdown: true });
+    mounted.handle().replaceText("*new*", { start: 1, end: 4 });
+    expect(mounted.editor().querySelector("em")?.textContent).toBe("new");
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "*new*",
+      selection: { start: 1, end: 4 },
+    });
+    mounted.render({ documentKey: "next", initialText: "## Next" });
+    expect(mounted.editor().querySelector("h2")?.textContent).toBe("Next");
+    mounted.handle().reset();
+    expect(mounted.handle().getText()).toBe("");
+    expect(mounted.editor().textContent).toBe("");
+    expect(mounted.recorded.changes).toEqual([]);
+  });
+
+  it("keeps literal Markdown punctuation literal after serialization and reload", () => {
+    const source = "\\*literal\\* and \\_text\\_\n\n\\# heading\n\n\\[x\\](url)";
+    const mounted = mountEditor({ initialText: source, renderMarkdown: true });
+    expect(mounted.editor().querySelector("em, h1, a")).toBe(null);
+    const text = mounted.handle().getText();
+    mounted.render({ documentKey: "reload", initialText: text });
+    expect(mounted.editor().querySelector("em, h1, a")).toBe(null);
+    expect(mounted.editor().textContent).toBe("*literal* and _text_# heading[x](url)");
+    expect(mounted.handle().getText()).toBe(text);
+  });
+
+  it("preserves nested code and separate paragraphs through Markdown reload", () => {
+    const source =
+      "> first\n>\n> second\n>\n> ```ts\n> const x = 1;\n> ```\n\n- first\n\n  second\n\n  ```\n  **literal**\n  ```";
+    const mounted = mountEditor({ initialText: source, renderMarkdown: true });
+    const before = mounted.editor().innerHTML;
+    const text = mounted.handle().getText();
+    mounted.render({ documentKey: "reload", initialText: text });
+    expect(mounted.editor().innerHTML).toBe(before);
+    expect(mounted.handle().getText()).toBe(text);
+  });
+
+  it("pastes literal text inside a rendered code block", async () => {
+    const mounted = mountEditor({ initialText: "```\ncode\n```", renderMarkdown: true });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 4, end: 8 });
+    pasteInto(mounted.editor(), { text: "**literal**\n- item" });
+    expect(mounted.editor().querySelector("pre")?.textContent).toBe("**literal**\n- item");
+    expect(mounted.handle().getText()).toBe("```\n**literal**\n- item\n```");
+  });
+
+  it("keeps the selected formatting when pasting ordinary text into it", async () => {
+    const mounted = mountEditor({ initialText: "**old**", renderMarkdown: true });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 2, end: 5 });
+    pasteInto(mounted.editor(), { text: "new" });
+    expect(mounted.editor().querySelector("strong")?.textContent).toBe("new");
+    expect(mounted.handle().getText()).toBe("**new**");
+    await userEvent.keyboard(UNDO);
+    await expectText(mounted, "**old**");
+  });
+
+  it("maps generated block syntax to valid editable selections", () => {
+    const mounted = mountEditor({ initialText: "one\n\ntwo", renderMarkdown: true });
+    for (const position of [0, 3, 4, 5, 8]) {
+      mounted.handle().setSelection({ start: position, end: position });
+      const snapshot = mounted.handle().getSnapshot();
+      expect(snapshot.text).toBe("one\n\ntwo");
+      expect([0, 3, 5, 8]).toContain(snapshot.selection.start);
+    }
+  });
+
+  it("copies selected rich text as Markdown and preserves a titled link", async () => {
+    const source = '**bold** and [docs](https://example.com "Title")';
+    const mounted = mountEditor({ initialText: source, renderMarkdown: true });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 2, end: 6 });
+    const event = clipboardEvent(mounted.editor(), "copy");
+    expect(event.clipboardData?.getData("text/plain")).toBe("**bold**");
+    expect(mounted.handle().getText()).toBe(source);
+  });
+
+  it("retains unsupported image source and reference definitions when sending Markdown", () => {
+    const source =
+      "![diagram](https://example.com/image.png)\n\n[docs][guide]\n\n[guide]: https://example.com";
+    const mounted = mountEditor({ initialText: source, renderMarkdown: true });
+    const text = mounted.handle().getText();
+    expect(text).toContain("![diagram](https://example.com/image.png)");
+    expect(text).toContain("[guide]: https://example.com");
+    expect(mounted.editor().textContent).toContain("[docs][guide]");
+    mounted.render({ documentKey: "reload", initialText: text });
+    expect(mounted.handle().getText()).toBe(text);
+  });
+});
+
 function clipboardEvent(element: HTMLElement, type: "copy" | "cut") {
   const event = new ClipboardEvent(type, {
     clipboardData: new DataTransfer(),

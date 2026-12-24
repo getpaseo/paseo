@@ -4,6 +4,8 @@ import type { Node } from "@tiptap/pm/model";
 import { EditorState, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { StarterKit } from "@tiptap/starter-kit";
+import { Mark, Node as EngineNode } from "@tiptap/core";
+import { splitListItem, liftListItem } from "@tiptap/pm/schema-list";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { findTextChange, normalizeLineBreaks, normalizeSelection } from "../prompt/text-change";
 import type {
@@ -44,6 +46,7 @@ const PROGRAMMATIC_META = "paseoProgrammatic";
 
 // Paragraphs of text and tokens, and undo history. Everything else the kit offers stays off.
 const PROMPT_KIT = StarterKit.configure({
+  document: false,
   blockquote: false,
   bold: false,
   bulletList: false,
@@ -64,9 +67,35 @@ const PROMPT_KIT = StarterKit.configure({
   underline: false,
 });
 
-function promptExtensions(host: TokenHost) {
+const PROMPT_DOCUMENT = EngineNode.create({
+  name: "doc",
+  topNode: true,
+  content: "block+",
+  addAttributes() {
+    return { renderMarkdown: { default: false } };
+  },
+});
+const MARKDOWN_KIT = StarterKit.configure({
+  document: false,
+  dropcursor: false,
+  gapcursor: false,
+  underline: false,
+  trailingNode: false,
+  strike: false,
+  link: { openOnClick: false, autolink: false, markdownLinks: true },
+});
+const MARKDOWN_SOURCE = Mark.create({
+  name: "markdownSource",
+  renderHTML() {
+    return ["span", 0];
+  },
+});
+
+function promptExtensions(host: TokenHost, renderMarkdown: boolean) {
   return [
-    PROMPT_KIT,
+    renderMarkdown ? MARKDOWN_KIT : PROMPT_KIT,
+    PROMPT_DOCUMENT,
+    MARKDOWN_SOURCE,
     EditGrouping,
     TokenNode.configure({ host }),
     TokenBehavior.configure({ host }),
@@ -106,6 +135,7 @@ function editorAttributes(props: PromptEditorProps): Record<string, string> {
     attributes.tabindex = "0";
   }
   if (props.testID) attributes["data-testid"] = props.testID;
+  if (props.renderMarkdown) attributes["data-prompt-format"] = "markdown";
   return attributes;
 }
 
@@ -186,9 +216,9 @@ export class PromptSession {
     this.tokenHost = tokenHost;
     const initialText = normalizeLineBreaks(props.initialText);
     this.editorOptions = {
-      extensions: promptExtensions(tokenHost),
-      content: promptDocumentJSON(initialText, this.tokensOf(initialText)),
-      enableInputRules: false,
+      extensions: promptExtensions(tokenHost, props.renderMarkdown === true),
+      content: promptDocumentJSON(initialText, this.tokensOf(initialText), props.renderMarkdown),
+      enableInputRules: props.renderMarkdown === true,
       enablePasteRules: false,
       editorProps: {
         attributes: (state) => this.attributesFor(state.doc),
@@ -390,6 +420,7 @@ export class PromptSession {
     if (!this.held.some((work) => work.replacesText)) this.report(view);
     this.runHeld(view);
     this.readTokens(view);
+    this.measureLines();
   };
 
   /** Runs what the token extensions asked to settle, reporting only the document it leaves. */
@@ -458,6 +489,16 @@ export class PromptSession {
     const text = normalizeLineBreaks(rawText);
     const selection = normalizeSelection(rawText, rawSelection);
     const current = this.textOf(state.doc);
+    if (state.doc.attrs.renderMarkdown) {
+      const doc = promptDocument(state.schema, text, this.tokensOf(text), true);
+      transaction.replaceWith(0, state.doc.content.size, doc.content);
+      transaction.setSelection(selectionAt(transaction.doc, selection));
+      if (undoable) markEdit(transaction, "replacing");
+      else transaction.setMeta("addToHistory", false);
+      this.dispatchProgrammatic(view, transaction);
+      this.readTokens(view);
+      return;
+    }
     const change = findTextChange(current, text);
     if (change) {
       const { from, to, insert } = documentChange({ doc: state.doc, text: current, change });
@@ -476,7 +517,12 @@ export class PromptSession {
   private load(view: EditorView, text: string): void {
     const { state } = view;
     const loaded = normalizeLineBreaks(text);
-    const doc = promptDocument(state.schema, loaded, this.tokensOf(loaded));
+    const doc = promptDocument(
+      state.schema,
+      loaded,
+      this.tokensOf(loaded),
+      this.props.renderMarkdown,
+    );
     view.updateState(
       EditorState.create({ doc, plugins: state.plugins, selection: TextSelection.atEnd(doc) }),
     );
@@ -527,6 +573,16 @@ export class PromptSession {
     const isEnterWithoutCommand = press.key === "Enter" && !hasCommandModifier(press);
     if (!isEnterWithoutCommand) return false;
     if (this.props.reserveEnter && !press.shiftKey) return true;
+    if (view.state.doc.attrs.renderMarkdown) {
+      if (view.state.selection.$from.parent.type.name === "codeBlock") {
+        view.dispatch(view.state.tr.insertText("\n").scrollIntoView());
+        return true;
+      }
+      const item = view.state.schema.nodes.listItem;
+      const dispatch = (transaction: Transaction) => view.dispatch(transaction.scrollIntoView());
+      if (splitListItem([item])(view.state, dispatch) || liftListItem([item])(view.state, dispatch))
+        return true;
+    }
     return splitBlock(view.state, (transaction) => view.dispatch(transaction.scrollIntoView()));
   }
 
@@ -558,7 +614,15 @@ export class PromptSession {
     event.preventDefault();
     const { state } = view;
     const transaction = state.tr.setSelection(targetSelection(view, event));
-    view.dispatch(transaction.replaceSelection(promptSlice(state.schema, text)).scrollIntoView());
+    if (transaction.selection.$from.parent.type.spec.code) {
+      view.dispatch(transaction.insertText(text).scrollIntoView());
+      return true;
+    }
+    view.dispatch(
+      transaction
+        .replaceSelection(promptSlice(state.schema, text, Boolean(state.doc.attrs.renderMarkdown)))
+        .scrollIntoView(),
+    );
     return true;
   }
 
@@ -577,8 +641,37 @@ export class PromptSession {
     event.preventDefault();
     if (!inserted) return true;
     const { state } = view;
+    if (state.selection.$from.parent.type.spec.code) {
+      view.dispatch(
+        markEdit(
+          state.tr.insertText(inserted).scrollIntoView().setMeta("uiEvent", "paste"),
+          "pasting",
+        ),
+      );
+      return true;
+    }
+    if (state.doc.attrs.renderMarkdown) {
+      const parsed = promptDocument(state.schema, inserted, [], true);
+      const paragraph = parsed.firstChild;
+      const plainParagraph = parsed.childCount === 1 && paragraph?.type.name === "paragraph";
+      let plainText = plainParagraph;
+      paragraph?.forEach((child) => {
+        if (!child.isText || child.marks.length) plainText = false;
+      });
+      if (plainText && paragraph) {
+        view.dispatch(
+          markEdit(
+            state.tr.insertText(paragraph.textContent).scrollIntoView().setMeta("uiEvent", "paste"),
+            "pasting",
+          ),
+        );
+        return true;
+      }
+    }
     const transaction = state.tr
-      .replaceSelection(promptSlice(state.schema, inserted))
+      .replaceSelection(
+        promptSlice(state.schema, inserted, Boolean(state.doc.attrs.renderMarkdown)),
+      )
       .scrollIntoView()
       .setMeta("uiEvent", "paste");
     view.dispatch(markEdit(transaction, "pasting"));
@@ -598,7 +691,7 @@ export class PromptSession {
     const { state } = view;
     const transaction = state.tr
       .setSelection(TextSelection.near(state.doc.resolve(target.pos)))
-      .replaceSelection(promptSlice(state.schema, text))
+      .replaceSelection(promptSlice(state.schema, text, Boolean(state.doc.attrs.renderMarkdown)))
       .scrollIntoView()
       .setMeta("uiEvent", "drop");
     // The browser drop is cancelled above, so nothing else moves focus to the editor.
@@ -612,7 +705,12 @@ export class PromptSession {
     if (!view) return false;
     const { selection, doc } = view.state;
     if (selection.empty || !event.clipboardData) return false;
-    event.clipboardData.setData("text/plain", textBetween(doc, selection.from, selection.to));
+    const copied = doc.attrs.renderMarkdown
+      ? this.textOf(
+          view.state.schema.nodes.doc.create({ renderMarkdown: true }, selection.content().content),
+        )
+      : textBetween(doc, selection.from, selection.to);
+    event.clipboardData.setData("text/plain", copied);
     event.preventDefault();
     if (cut && view.editable) {
       view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta("uiEvent", "cut"));
