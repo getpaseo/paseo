@@ -69,4 +69,38 @@ describe("containsUnsafeMermaidSource", () => {
     );
     expect(containsUnsafeMermaidSource("flowchart TD\n  A@{ shape: rect }")).toBe(true);
   });
+
+  it("allows Mermaid's own annotations in the diagram type that defines them", () => {
+    for (const name of ["interface", "abstract", "enumeration", "service", "Interface"]) {
+      expect(
+        containsUnsafeMermaidSource(`classDiagram\n  class Storage {\n    <<${name}>>\n  }`),
+      ).toBe(false);
+    }
+    for (const name of ["choice", "fork", "join"]) {
+      expect(containsUnsafeMermaidSource(`stateDiagram-v2\n  state verdict <<${name}>>`)).toBe(
+        false,
+      );
+    }
+    expect(
+      containsUnsafeMermaidSource(
+        "---\ntitle: Storage\n---\n%% note\nclassDiagram\n  <<interface>> Storage",
+      ),
+    ).toBe(false);
+  });
+
+  it("rejects other tags around, inside, or disguised as annotations", () => {
+    expect(containsUnsafeMermaidSource("flowchart TD\n  A[<<interface>>]")).toBe(true);
+    expect(containsUnsafeMermaidSource("classDiagram\n  <<choice>> A")).toBe(true);
+    expect(containsUnsafeMermaidSource("classDiagram\n  <<img>> A")).toBe(true);
+    expect(containsUnsafeMermaidSource("classDiagram\n  <<interface src=x>> A")).toBe(true);
+    expect(containsUnsafeMermaidSource("classDiagram\n  <<<interface>>> A")).toBe(true);
+    expect(containsUnsafeMermaidSource("classDiagram\n  <<interface>><img src=x> A")).toBe(true);
+    expect(containsUnsafeMermaidSource("classDiagram\n  <<<interface>>img src=x> A")).toBe(true);
+    expect(
+      containsUnsafeMermaidSource('classDiagram\n  <<interface>> A\n  A : "\\u003cimg src=x>"'),
+    ).toBe(true);
+    expect(
+      containsUnsafeMermaidSource('classDiagram\n  <<interface>> A\n  A@{ img: "https://x/y" }'),
+    ).toBe(true);
+  });
 });
