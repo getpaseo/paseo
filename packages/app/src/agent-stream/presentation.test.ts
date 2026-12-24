@@ -1192,3 +1192,53 @@ it("folds a completed turn whose plugin replaces every tool and reasoning row", 
     "assistant_message",
   ]);
 });
+
+it("folds a finished turn while the stream buffer still holds a row from it", () => {
+  const timestamp = new Date("2026-01-01T00:00:00.000Z");
+  const tail: StreamItem[] = [
+    { kind: "user_message", id: "prompt", text: "Research the retry limit", timestamp },
+    { kind: "assistant_message", id: "narration-1", text: "Checking the retry limit.", timestamp },
+    toolCall("one", "Bash"),
+    { kind: "assistant_message", id: "narration-2", text: "Reading the timeout.", timestamp },
+    toolCall("two", "Bash"),
+    { kind: "assistant_message", id: "reply", text: "Retries are capped at three.", timestamp },
+  ];
+  for (const item of tail) item.turnId = "turn-1";
+  const leftover: StreamItem = {
+    kind: "thought",
+    id: "late-thought",
+    turnId: "turn-1",
+    text: "Wrapping up",
+    status: "ready",
+    timestamp,
+  };
+  const present = createStreamPresentation();
+  const finished = present({
+    ...presentationOptions,
+    transform: undefined,
+    tail,
+    head: [leftover],
+    display: "collapseTurns",
+    isTurnActive: false,
+    activeTurnId: null,
+  });
+  expect(finished.tail.map((item) => item.id)).toEqual(["prompt", "turn-summary:prompt", "reply"]);
+
+  const live = present({
+    ...presentationOptions,
+    transform: undefined,
+    tail,
+    head: [leftover],
+    display: "collapseTurns",
+    isTurnActive: true,
+    activeTurnId: "turn-1",
+  });
+  expect(live.tail.map((item) => item.id)).toEqual([
+    "prompt",
+    "narration-1",
+    "tool-one",
+    "narration-2",
+    "tool-two",
+    "reply",
+  ]);
+});
