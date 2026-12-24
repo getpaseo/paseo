@@ -23124,3 +23124,185 @@ test("error attention first raised by a rename's state update is stored", async 
     attentionReason: "error",
   });
 });
+
+async function createEarlyPermissionLifecycleFixture(hookAnswer: "accept" | "reject" | null) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-early-permission-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const request: AgentPermissionRequest = {
+    id: "perm-early",
+    provider: "codex",
+    kind: "tool",
+    name: "Bash",
+  };
+  const attentionReasons: string[] = [];
+  const events: AgentManagerEvent[] = [];
+  const providerResponses: AgentPermissionResponse[] = [];
+  const firstResponseStarted = deferred<void>();
+  const rejectFirstResponse = deferred<void>();
+  let manager!: AgentManager;
+  let agentId = "";
+
+  class EarlyPermissionSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-early";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({ type: "permission_requested", provider: this.provider, request, turnId });
+      }, 0);
+      return { turnId };
+    }
+
+    override async respondToPermission(
+      requestId: string,
+      response: AgentPermissionResponse,
+    ): Promise<void> {
+      providerResponses.push(response);
+      if (hookAnswer === "reject" && providerResponses.length === 1) {
+        firstResponseStarted.resolve();
+        await rejectFirstResponse.promise;
+        return;
+      }
+      if (hookAnswer === "accept") {
+        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId: "turn-early" });
+        return;
+      }
+      this.pushEvent({
+        type: "permission_resolved",
+        provider: this.provider,
+        requestId,
+        resolution: response,
+        turnId: "turn-early",
+      });
+      this.pushEvent({ type: "turn_completed", provider: this.provider, turnId: "turn-early" });
+    }
+  }
+
+  const session = new EarlyPermissionSession({ provider: "codex", cwd: workdir });
+  class EarlyPermissionClient extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  }
+
+  const pluginLifecycle: PluginLifecycle | undefined =
+    hookAnswer === null
+      ? undefined
+      : {
+          before: async (_name, payload) => payload,
+          emit: () => {},
+          evaluatePermissionBefore: async () => {
+            void manager
+              .respondToPermission(agentId, request.id, {
+                behavior: "deny",
+                message: "Declined by plugin",
+              })
+              .catch(() => {});
+            return { type: "passthrough" as const };
+          },
+        };
+
+  manager = new AgentManager({
+    clients: { codex: new EarlyPermissionClient() },
+    registry: storage,
+    logger,
+    ...(pluginLifecycle ? { pluginLifecycle } : {}),
+    onAgentAttention: ({ reason }) => {
+      attentionReasons.push(reason);
+    },
+  });
+  manager.subscribe((event) => events.push(event), { replayState: false });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  agentId = agent.id;
+  onTestFinished(async () => {
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  return {
+    manager,
+    agentId,
+    request,
+    session,
+    events,
+    attentionReasons,
+    providerResponses,
+    firstResponseStarted,
+    rejectFirstResponse,
+  };
+}
+
+test("a hook answer sent before the request is pending suppresses the permission prompt", async () => {
+  const h = await createEarlyPermissionLifecycleFixture("accept");
+  const stream = h.manager.streamAgent(h.agentId, "Prompt");
+  const yielded: AgentStreamEvent[] = [];
+  for await (const event of stream) yielded.push(event);
+
+  expect(h.providerResponses).toEqual([{ behavior: "deny", message: "Declined by plugin" }]);
+  expect(yielded.filter((event) => event.type === "permission_requested")).toEqual([]);
+  expect(
+    h.events.some(
+      (event) => event.type === "agent_state" && event.agent.pendingPermissions.size > 0,
+    ),
+  ).toBe(false);
+  expect(h.attentionReasons).not.toContain("permission");
+  expect(h.manager.getAgent(h.agentId)?.pendingPermissions.size).toBe(0);
+});
+
+test("a rejected early permission response publishes the request for a client to answer", async () => {
+  const h = await createEarlyPermissionLifecycleFixture("reject");
+  const stream = h.manager.streamAgent(h.agentId, "Prompt");
+  await stream.next();
+  await h.firstResponseStarted.promise;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.manager.getAgent(h.agentId)?.pendingPermissions.size).toBe(0);
+
+  h.rejectFirstResponse.reject(new Error("provider rejected permission response"));
+  await expect
+    .poll(() => h.manager.getAgent(h.agentId)?.pendingPermissions.has(h.request.id), {
+      timeout: 2000,
+    })
+    .toBe(true);
+  expect(h.attentionReasons.filter((reason) => reason === "permission")).toHaveLength(1);
+  expect(
+    h.events.some(
+      (event) => event.type === "agent_state" && event.agent.pendingPermissions.has(h.request.id),
+    ),
+  ).toBe(true);
+  const restored = await stream.next();
+  expect(restored.value).toMatchObject({ type: "permission_requested", request: h.request });
+
+  await h.manager.respondToPermission(h.agentId, h.request.id, { behavior: "allow" });
+  for await (const _event of stream) {
+    // Drain the rest of the turn.
+  }
+  expect(h.manager.getAgent(h.agentId)?.pendingPermissions.size).toBe(0);
+  expect(h.providerResponses).toEqual([
+    { behavior: "deny", message: "Declined by plugin" },
+    { behavior: "allow" },
+  ]);
+});
+
+test("a client permission response keeps the pending request flow unchanged", async () => {
+  const h = await createEarlyPermissionLifecycleFixture(null);
+  const stream = h.manager.streamAgent(h.agentId, "Prompt");
+  await stream.next();
+  await expect
+    .poll(() => h.manager.getAgent(h.agentId)?.pendingPermissions.has(h.request.id), {
+      timeout: 2000,
+    })
+    .toBe(true);
+  expect(h.attentionReasons.filter((reason) => reason === "permission")).toHaveLength(1);
+  const requested = await stream.next();
+  expect(requested.value).toMatchObject({ type: "permission_requested", request: h.request });
+
+  await h.manager.respondToPermission(h.agentId, h.request.id, { behavior: "allow" });
+  for await (const _event of stream) {
+    // Drain the rest of the turn.
+  }
+  expect(h.manager.getAgent(h.agentId)?.pendingPermissions.size).toBe(0);
+  expect(h.providerResponses).toEqual([{ behavior: "allow" }]);
+  expect(h.attentionReasons.filter((reason) => reason === "permission")).toHaveLength(1);
+});
