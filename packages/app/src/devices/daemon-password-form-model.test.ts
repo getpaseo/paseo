@@ -4,6 +4,7 @@ import {
   DAEMON_PASSWORD_MIN_CHARS,
   daemonPasswordChange,
   openDaemonPasswordForm,
+  passwordStepCopy,
   shouldSyncHostProfilePassword,
 } from "./daemon-password-form-model";
 
@@ -248,4 +249,72 @@ describe("daemon password form model", () => {
       "new-password",
     ]);
   });
+});
+
+describe("password sheet copy", () => {
+  const coupled = { daemonAccounts: true };
+  const independent = { daemonAccounts: true, accessControlOffWithPassword: true };
+  const off = { mode: "open", relayRequiresAuth: false } as const;
+  const relayOnly = { mode: "open", relayRequiresAuth: true } as const;
+  const everywhere = { mode: "protected", relayRequiresAuth: true } as const;
+
+  test.each([
+    { policy: off, state: "noSignIn" },
+    { policy: relayOnly, state: "relayOnly" },
+    { policy: everywhere, state: "inviteRequired" },
+  ])("removing the password states who can connect afterwards: $state", ({ policy, state }) => {
+    expect(passwordStepCopy({ step: "remove", features: independent, policy })).toEqual({
+      titleKey: `devices.password.removeAfter.${state}.title`,
+      messageKey: `devices.password.removeAfter.${state}.body`,
+      showsRelayLatchWarning: false,
+    });
+  });
+
+  test("removing the password states nothing before the host's access state arrives", () => {
+    expect(
+      passwordStepCopy({ step: "remove", features: independent, policy: undefined }),
+    ).toBeNull();
+  });
+
+  test("setting a password claims nothing about access control", () => {
+    expect(passwordStepCopy({ step: "set", features: independent, policy: undefined })).toEqual({
+      messageKey: "devices.password.setInfoAccounts",
+      showsRelayLatchWarning: false,
+    });
+  });
+
+  test.each([
+    {
+      step: "set" as const,
+      features: coupled,
+      messageKey: "devices.password.setInfoAccessControl",
+      showsRelayLatchWarning: true,
+    },
+    {
+      step: "remove" as const,
+      features: coupled,
+      messageKey: "devices.password.removeWarningKeepsAccessControl",
+      showsRelayLatchWarning: false,
+    },
+    {
+      step: "set" as const,
+      features: {},
+      messageKey: "devices.password.setInfo",
+      showsRelayLatchWarning: false,
+    },
+    {
+      step: "remove" as const,
+      features: {},
+      messageKey: "devices.password.removeWarning",
+      showsRelayLatchWarning: false,
+    },
+  ])(
+    "a host where a password holds access control keeps its copy: $messageKey",
+    ({ step, features, messageKey, showsRelayLatchWarning }) => {
+      expect(passwordStepCopy({ step, features, policy: undefined })).toEqual({
+        messageKey,
+        showsRelayLatchWarning,
+      });
+    },
+  );
 });

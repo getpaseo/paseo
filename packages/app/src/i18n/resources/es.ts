@@ -2348,6 +2348,8 @@ export const es: TranslationResources = {
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán esta contraseña. Este dispositivo seguirá conectado.",
       setInfoAccessControl:
         "Una contraseña mantiene activado el control de acceso. Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la contraseña o una invitación. Este dispositivo seguirá conectado.",
+      setInfoAccounts:
+        "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la contraseña del host o una invitación. Este dispositivo seguirá conectado.",
       changeInfo:
         "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la nueva contraseña. Este dispositivo seguirá conectado.",
       changeInfoAccessControl:
@@ -2356,6 +2358,20 @@ export const es: TranslationResources = {
         "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
       removeWarningKeepsAccessControl:
         "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
+      removeAfter: {
+        noSignIn: {
+          title: "No se requiere iniciar sesión",
+          body: "Cualquiera que pueda llegar a este host puede conectarse",
+        },
+        relayOnly: {
+          title: "No se requiere iniciar sesión en las conexiones directas",
+          body: "Se requiere una invitación por relay",
+        },
+        inviteRequired: {
+          title: "Se requiere una invitación",
+          body: "Solo pueden conectarse las personas que invites",
+        },
+      },
       fields: {
         current: "Contraseña actual",
         new: "Nueva contraseña",

@@ -7,6 +7,7 @@ import { DaemonRpcError } from "@getpaseo/client";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Alert } from "@/components/ui/alert";
 import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
+import { useAccessPolicy } from "@/devices/access/use-access-policy";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -17,6 +18,8 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   openDaemonPasswordForm,
   daemonPasswordChange,
+  passwordStepCopy,
+  type PasswordStepCopy,
   type DaemonPasswordFieldErrorCode,
   type DaemonPasswordOperation,
   type DaemonPasswordFormModel,
@@ -109,47 +112,37 @@ function resolvePrimaryButtonLabel(
   return submitting ? t("devices.password.removing") : t("devices.password.removeAction");
 }
 
-// On a host with accounts, a password comes with access control, which outlives its removal.
-function removeWarningKey(hasAccounts: boolean) {
-  return hasAccounts
-    ? "devices.password.removeWarningKeepsAccessControl"
-    : "devices.password.removeWarning";
-}
-
-// On a host with accounts, enrolled devices keep their sessions through a password change.
-function changeInfoKey(hasAccounts: boolean) {
-  return hasAccounts ? "devices.password.changeInfoAccessControl" : "devices.password.changeInfo";
-}
-
 interface DaemonPasswordStepBannerProps {
   serverId: string;
   step: DaemonPasswordFormStep;
-  hasAccounts: boolean;
+  copy: PasswordStepCopy;
 }
 
-function stepBannerKey(input: Omit<DaemonPasswordStepBannerProps, "serverId">) {
-  if (input.step === "disableAccessControl") return "devices.access.disableRemovePasswordMessage";
-  if (input.step === "remove") return removeWarningKey(input.hasAccounts);
-  if (input.step === "change") return changeInfoKey(input.hasAccounts);
-  return input.hasAccounts ? "devices.password.setInfoAccessControl" : "devices.password.setInfo";
-}
-
-function DaemonPasswordStepBanner(props: DaemonPasswordStepBannerProps) {
+function DaemonPasswordStepBanner({ serverId, step, copy }: DaemonPasswordStepBannerProps) {
   const { t } = useTranslation();
-  const removing = removesPassword(props.step);
+  const removing = removesPassword(step);
   return (
     <>
       <Alert
         size="sm"
         variant={removing ? "warning" : "info"}
-        description={t(stepBannerKey(props))}
+        title={copy.titleKey ? t(copy.titleKey) : undefined}
+        description={t(copy.messageKey)}
         testID={removing ? "daemon-password-remove-warning" : "daemon-password-info"}
       />
-      {props.step === "set" && props.hasAccounts ? (
-        <RelayLatchWarning serverId={props.serverId} />
-      ) : null}
+      {copy.showsRelayLatchWarning ? <RelayLatchWarning serverId={serverId} /> : null}
     </>
   );
+}
+
+/** What the current step says, and what removing the password would say. */
+function usePasswordSheetCopy(serverId: string, step: DaemonPasswordFormStep) {
+  const features = useSessionStore((state) => state.sessions[serverId]?.serverInfo?.features);
+  const policy = useAccessPolicy(serverId, features?.accessControlOffWithPassword === true);
+  return {
+    stepCopy: passwordStepCopy({ step, features, policy }),
+    removeCopy: passwordStepCopy({ step: "remove", features, policy }),
+  };
 }
 
 interface PasswordInputFieldProps {
@@ -238,7 +231,6 @@ export function DaemonPasswordFormContent({
     [hosts, serverId],
   );
   const isLocalCredential = serverInfo?.localCredentialAuth === true;
-  const hasAccounts = serverInfo?.features?.daemonAccounts === true;
 
   const [internalModel] = useState(() =>
     openDaemonPasswordForm({
@@ -248,6 +240,7 @@ export function DaemonPasswordFormContent({
   );
   const model = externalModel ?? internalModel;
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
+  const { stepCopy, removeCopy } = usePasswordSheetCopy(serverId, state.step);
 
   const executeMutation = useCallback(
     async (
@@ -308,7 +301,7 @@ export function DaemonPasswordFormContent({
   }, [executeMutation, model, state.step]);
 
   const handleRequestRemove = useCallback(() => {
-    if (state.submitting) return;
+    if (state.submitting || !removeCopy) return;
     if (!state.isLocalCredential) {
       model.enterRemoveStep();
       return;
@@ -316,7 +309,9 @@ export function DaemonPasswordFormContent({
     void (async () => {
       const confirmed = await confirmDialog({
         title: t("devices.password.removeTitle"),
-        message: t(removeWarningKey(hasAccounts)),
+        message: [removeCopy.titleKey, removeCopy.messageKey]
+          .flatMap((key) => (key ? [t(key)] : []))
+          .join("\n"),
         confirmLabel: t("devices.password.removeAction"),
         cancelLabel: t("common.actions.cancel"),
         destructive: true,
@@ -327,7 +322,7 @@ export function DaemonPasswordFormContent({
       if (!attempt.valid) return;
       await executeMutation("remove", attempt.payload);
     })();
-  }, [executeMutation, hasAccounts, model, state.isLocalCredential, state.submitting, t]);
+  }, [executeMutation, model, removeCopy, state.isLocalCredential, state.submitting, t]);
 
   const removing = removesPassword(state.step);
   const showCurrentPassword = (state.step === "change" || removing) && !state.isLocalCredential;
@@ -335,7 +330,9 @@ export function DaemonPasswordFormContent({
 
   return (
     <View style={styles.form} testID={`daemon-password-form-${state.step}`}>
-      <DaemonPasswordStepBanner serverId={serverId} step={state.step} hasAccounts={hasAccounts} />
+      {stepCopy ? (
+        <DaemonPasswordStepBanner serverId={serverId} step={state.step} copy={stepCopy} />
+      ) : null}
 
       {showCurrentPassword ? (
         <PasswordInputField
@@ -414,7 +411,7 @@ export function DaemonPasswordFormContent({
           variant={removing ? "destructive" : "default"}
           style={FLEX_ONE_STYLE}
           loading={state.submitting}
-          disabled={state.submitting}
+          disabled={state.submitting || !stepCopy}
           onPress={handleSubmit}
           testID="daemon-password-submit-button"
         >
@@ -428,7 +425,7 @@ export function DaemonPasswordFormContent({
           <Button
             variant="ghost"
             onPress={handleRequestRemove}
-            disabled={state.submitting}
+            disabled={state.submitting || !removeCopy}
             textStyle={styles.removeButtonText}
             testID="daemon-password-remove-trigger"
           >

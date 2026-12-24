@@ -2320,6 +2320,8 @@ export const en = {
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
       setInfoAccessControl:
         "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
+      setInfoAccounts:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the host password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
       changeInfoAccessControl:
@@ -2327,6 +2329,20 @@ export const en = {
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
       removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
+      removeAfter: {
+        noSignIn: {
+          title: "No sign-in required",
+          body: "Anyone who can reach this host can connect",
+        },
+        relayOnly: {
+          title: "No sign-in required on direct connections",
+          body: "Invite required over the relay",
+        },
+        inviteRequired: {
+          title: "Invite required",
+          body: "Only people you invite can connect",
+        },
+      },
       fields: {
         current: "Current password",
         new: "New password",

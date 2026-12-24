@@ -1,4 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AccessPolicy } from "@getpaseo/protocol/access";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
 import { keepsSavedPassword } from "@/hosts/saved-password";
 import type { HostConnection } from "@/types/host-connection";
@@ -11,6 +12,59 @@ export type DaemonPasswordFormStep = "set" | "change" | "remove" | "disableAcces
 /** The steps that take the password away. They share its field and validation. */
 export function removesPassword(step: DaemonPasswordFormStep): boolean {
   return step === "remove" || step === "disableAccessControl";
+}
+
+/** What a step of the sheet says about the host. */
+export interface PasswordStepCopy {
+  /** Absent where the message stands alone. */
+  titleKey?: string;
+  messageKey: string;
+  showsRelayLatchWarning: boolean;
+}
+
+function accessStateAfterRemoval(policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth">) {
+  if (policy.mode === "protected") return "inviteRequired";
+  return policy.relayRequiresAuth ? "relayOnly" : "noSignIn";
+}
+
+/** `null` until there is a true statement to make: the host's access state has not arrived. */
+export function passwordStepCopy(input: {
+  step: DaemonPasswordFormStep;
+  features: { daemonAccounts?: boolean; accessControlOffWithPassword?: boolean } | undefined;
+  policy: Pick<AccessPolicy, "mode" | "relayRequiresAuth"> | undefined;
+}): PasswordStepCopy | null {
+  const { step, features, policy } = input;
+  const hasAccounts = features?.daemonAccounts === true;
+  // COMPAT(accessControlOffWithPassword): added in v0.23.0, remove gate after 2027-06-24. Without
+  // it, a password on a host with accounts holds access control on, and the copy says so.
+  const independent = features?.accessControlOffWithPassword === true;
+  const message = (key: string, showsRelayLatchWarning = false): PasswordStepCopy => ({
+    messageKey: `devices.${key}`,
+    showsRelayLatchWarning,
+  });
+
+  if (step === "disableAccessControl") return message("access.disableRemovePasswordMessage");
+  if (step === "set") {
+    if (!hasAccounts) return message("password.setInfo");
+    if (independent) return message("password.setInfoAccounts");
+    return message("password.setInfoAccessControl", true);
+  }
+  // On a host with accounts, enrolled devices keep their sessions through a password change.
+  if (step === "change") {
+    return message(hasAccounts ? "password.changeInfoAccessControl" : "password.changeInfo");
+  }
+  if (!independent) {
+    return message(
+      hasAccounts ? "password.removeWarningKeepsAccessControl" : "password.removeWarning",
+    );
+  }
+  if (!policy) return null;
+  const after = `devices.password.removeAfter.${accessStateAfterRemoval(policy)}`;
+  return {
+    titleKey: `${after}.title`,
+    messageKey: `${after}.body`,
+    showsRelayLatchWarning: false,
+  };
 }
 
 export type DaemonPasswordFieldErrorCode =

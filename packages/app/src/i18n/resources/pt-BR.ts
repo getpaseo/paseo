@@ -2332,6 +2332,8 @@ export const ptBR: TranslationResources = {
         "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
       setInfoAccessControl:
         "Uma senha mantém o controle de acesso ativado. Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
+      setInfoAccounts:
+        "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha do host ou de um convite. Este dispositivo permanece conectado.",
       changeInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
       changeInfoAccessControl:
@@ -2340,6 +2342,20 @@ export const ptBR: TranslationResources = {
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
       removeWarningKeepsAccessControl:
         "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
+      removeAfter: {
+        noSignIn: {
+          title: "Nenhum login necessário",
+          body: "Qualquer pessoa que alcance este host pode se conectar",
+        },
+        relayOnly: {
+          title: "Nenhum login necessário em conexões diretas",
+          body: "Convite necessário pelo relay",
+        },
+        inviteRequired: {
+          title: "Convite necessário",
+          body: "Somente as pessoas que você convidar podem se conectar",
+        },
+      },
       fields: {
         current: "Senha atual",
         new: "Nova senha",

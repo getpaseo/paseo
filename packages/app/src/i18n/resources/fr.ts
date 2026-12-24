@@ -2366,6 +2366,8 @@ export const fr: TranslationResources = {
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
       setInfoAccessControl:
         "Un mot de passe maintient le contrôle d'accès activé. Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le mot de passe ou une invitation. Cet appareil reste connecté.",
+      setInfoAccounts:
+        "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le mot de passe de l'hôte ou une invitation. Cet appareil reste connecté.",
       changeInfo:
         "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
       changeInfoAccessControl:
@@ -2374,6 +2376,20 @@ export const fr: TranslationResources = {
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
       removeWarningKeepsAccessControl:
         "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
+      removeAfter: {
+        noSignIn: {
+          title: "Aucune connexion au compte requise",
+          body: "Toute personne pouvant atteindre cet hôte peut se connecter",
+        },
+        relayOnly: {
+          title: "Aucune connexion au compte requise en direct",
+          body: "Invitation requise via le relais",
+        },
+        inviteRequired: {
+          title: "Invitation requise",
+          body: "Seules les personnes que vous invitez peuvent se connecter",
+        },
+      },
       fields: {
         current: "Mot de passe actuel",
         new: "Nouveau mot de passe",

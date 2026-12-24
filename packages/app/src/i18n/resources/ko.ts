@@ -2317,6 +2317,8 @@ export const ko: TranslationResources = {
         "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
       setInfoAccessControl:
         "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      setInfoAccounts:
+        "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 호스트 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
       changeInfo:
         "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
       changeInfoAccessControl:
@@ -2325,6 +2327,20 @@ export const ko: TranslationResources = {
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
       removeWarningKeepsAccessControl:
         "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
+      removeAfter: {
+        noSignIn: {
+          title: "로그인이 필요 없음",
+          body: "이 호스트에 접근할 수 있는 누구나 연결할 수 있습니다",
+        },
+        relayOnly: {
+          title: "직접 연결에는 로그인이 필요 없음",
+          body: "릴레이 연결에는 초대가 필요합니다",
+        },
+        inviteRequired: {
+          title: "초대 필요",
+          body: "초대한 사람만 연결할 수 있습니다",
+        },
+      },
       fields: {
         current: "현재 비밀번호",
         new: "새 비밀번호",
