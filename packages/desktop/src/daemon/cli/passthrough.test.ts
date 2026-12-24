@@ -1,30 +1,21 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  parsePassthroughCliArgs,
-  parsePassthroughCliArgsFromArgv,
-  runPassthroughCli,
-} from "./passthrough";
+import { tmpdir } from "node:os";
+import { describe, expect, it, vi } from "vitest";
+import { getDesktopLaunchArgs } from "../../desktop-launch-args";
+import { classifyDesktopLaunch } from "../../desktop-startup";
+import { resolvePassthroughCliArgs, runPassthroughCli } from "./passthrough";
 
-const originalDefaultApp = process.defaultApp;
-const originalDesktopCli = process.env.PASEO_DESKTOP_CLI;
-
-function setDefaultApp(value: boolean): void {
-  Object.defineProperty(process, "defaultApp", {
-    configurable: true,
-    value,
+function parsePassthroughCliArgs(input: {
+  argv: string[];
+  isDefaultApp: boolean;
+  forceCli: boolean;
+}): string[] | null {
+  return resolvePassthroughCliArgs({
+    launch: classifyDesktopLaunch({ launchArgs: getDesktopLaunchArgs(input), cwd: process.cwd() }),
+    forceCli: input.forceCli,
   });
 }
 
 describe("passthrough CLI", () => {
-  afterEach(() => {
-    setDefaultApp(originalDefaultApp);
-    if (originalDesktopCli === undefined) {
-      delete process.env.PASEO_DESKTOP_CLI;
-    } else {
-      process.env.PASEO_DESKTOP_CLI = originalDesktopCli;
-    }
-  });
-
   it("returns null when no CLI args are provided", () => {
     expect(
       parsePassthroughCliArgs({
@@ -140,14 +131,17 @@ describe("passthrough CLI", () => {
     ).toEqual([...command, ...keys]);
   });
 
-  it("passes --open-project through as a normal CLI arg", () => {
+  it.each([
+    ["a project folder", ["--open-project", tmpdir()]],
+    ["a paseo:// link", ["paseo://settings/general"]],
+  ])("leaves %s to the GUI, even from the shim", (_label, args) => {
     expect(
       parsePassthroughCliArgs({
-        argv: ["/Applications/Paseo.app/Contents/MacOS/Paseo", "--open-project", "/tmp/project"],
+        argv: ["/usr/bin/Paseo", ...args],
         isDefaultApp: false,
-        forceCli: false,
+        forceCli: true,
       }),
-    ).toEqual(["--open-project", "/tmp/project"]);
+    ).toBeNull();
   });
 
   it("forces CLI mode for shim launches even without args", () => {
@@ -158,19 +152,6 @@ describe("passthrough CLI", () => {
         forceCli: true,
       }),
     ).toEqual([]);
-  });
-
-  it("parses terminal args for direct app CLI passthrough", () => {
-    setDefaultApp(false);
-    delete process.env.PASEO_DESKTOP_CLI;
-
-    expect(
-      parsePassthroughCliArgsFromArgv([
-        "/Applications/Paseo.app/Contents/MacOS/Paseo",
-        "daemon",
-        "set-password",
-      ]),
-    ).toEqual(["daemon", "set-password"]);
   });
 
   it("runs passthrough CLI through the programmatic entrypoint", async () => {

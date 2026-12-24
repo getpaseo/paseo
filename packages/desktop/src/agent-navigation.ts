@@ -1,14 +1,4 @@
-import { parseInternalLink, type PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
-
-export function parseInternalLinkFromArgv(argv: string[]): PaseoInternalLinkTarget | null {
-  for (const arg of argv) {
-    const target = parseInternalLink(arg);
-    if (target) {
-      return target;
-    }
-  }
-  return null;
-}
+import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 
 export class InternalNavigationInbox<TTarget = PaseoInternalLinkTarget> {
   private readonly readyWindows = new Set<number>();

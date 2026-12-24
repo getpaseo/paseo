@@ -1,30 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+import { InternalNavigationInbox } from "./agent-navigation.js";
 
 describe("desktop internal navigation", () => {
-  it("finds navigable paseo:// links among Electron launch arguments", () => {
-    expect(
-      parseInternalLinkFromArgv([
-        "/Applications/Paseo.app/Contents/MacOS/Paseo",
-        "--no-sandbox",
-        "paseo://h/server-1/agent/agent-2",
-      ]),
-    ).toEqual({ kind: "agent", serverId: "server-1", agentId: "agent-2" });
-
-    expect(parseInternalLinkFromArgv(["paseo", "paseo://h/server-1/workspace/ws-3"])).toEqual({
-      kind: "workspace",
-      serverId: "server-1",
-      workspaceId: "ws-3",
-    });
-
-    expect(parseInternalLinkFromArgv(["paseo", "paseo://settings/general"])).toEqual({
-      kind: "route",
-      route: "/settings/general",
-    });
-
-    expect(parseInternalLinkFromArgv(["paseo", "paseo://pair#offer=secret"])).toBeNull();
-  });
-
   it("holds navigation until the existing renderer is ready", () => {
     const inbox = new InternalNavigationInbox();
     const target = { kind: "agent" as const, serverId: "server-1", agentId: "agent-2" };
