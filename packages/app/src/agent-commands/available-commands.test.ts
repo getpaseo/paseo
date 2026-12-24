@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentSlashCommand } from "@/agent-commands";
+import type { AgentSlashCommand } from "./use-query";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { availableCommandsOf, promptCommandsOf, type AvailableCommand } from "./available-commands";
 

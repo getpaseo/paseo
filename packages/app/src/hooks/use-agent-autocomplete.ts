@@ -5,8 +5,11 @@ import { useTranslation } from "react-i18next";
 import type { AutocompleteOption, AutocompleteStatus } from "@/components/ui/autocomplete";
 import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import {
+  availableCommandsOf,
   useAutocompleteCommands,
+  useCatalogPromptLanguage,
   type AgentSlashCommand,
+  type AvailableCommand,
   type DraftCommandConfig,
   type DraftCommandTarget,
 } from "@/agent-commands";
@@ -21,17 +24,10 @@ import { resolveProviderLabel } from "@/utils/provider-definitions";
 import type { ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { buildComposerTargetKey } from "@/composer/target-key";
-import {
-  availableCommandsOf,
-  promptCommandsOf,
-  type AvailableCommand,
-} from "@/composer/available-commands";
 import { filterAndRankCommandAutocompleteEntries } from "@/utils/agent-command-autocomplete";
 import {
-  createPromptLanguage,
   insertPromptCompletion,
   promptCompletion,
-  type PromptCommands,
   type PromptCompletion,
   type PromptSelection,
   type PromptLanguage,
@@ -746,9 +742,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
 
 const NO_PLUGIN_COMMANDS: readonly PluginClientSlashCommand[] = [];
 
-const NO_PROMPT_COMMANDS: PromptCommands = { atStart: [], inline: [] };
-
-export interface UsePromptLanguageInput {
+export interface UseComposerPromptLanguageInput {
   serverId: string;
   agentId: string;
   draft?: DraftCommandTarget;
@@ -757,11 +751,11 @@ export interface UsePromptLanguageInput {
 }
 
 /**
- * The prompt language that shows the agent's files, commands and skills as pills. It lists the
- * agent's commands only while `listCommands` is set, such as while the prompt holds a `/` that could be a
- * command, and changes identity only when the set of names changes.
+ * The prompt language that shows the agent's files, commands and skills as pills in a composer.
+ * Outside a live chat it lists the commands only while `listCommands` is set, such as while the
+ * prompt holds a `/` that could be a command.
  */
-export function usePromptLanguage(input: UsePromptLanguageInput): PromptLanguage {
+export function useComposerPromptLanguage(input: UseComposerPromptLanguageInput): PromptLanguage {
   const {
     serverId,
     agentId,
@@ -776,32 +770,13 @@ export function usePromptLanguage(input: UsePromptLanguageInput): PromptLanguage
     load: listCommands,
   });
   const hasCommands = canLoadCommands && canListCommands;
-  const commands = commandsQuery.commands;
-  const promptCommands = useMemo(
-    () =>
-      hasCommands
-        ? promptCommandsOf(
-            availableCommandsOf({
-              commands,
-              pluginCommands: pluginClientSlashCommands,
-              isDraftContext,
-            }),
-          )
-        : NO_PROMPT_COMMANDS,
-    [commands, hasCommands, isDraftContext, pluginClientSlashCommands],
+  return useCatalogPromptLanguage(
+    hasCommands
+      ? {
+          commands: commandsQuery.commands,
+          pluginCommands: pluginClientSlashCommands,
+          isDraftContext,
+        }
+      : null,
   );
-  return useLanguageFor(promptCommands);
-}
-
-/**
- * One language per distinct command list. A new list can hold the same names, so it is compared by
- * value: a new language makes the editor read its pills again.
- */
-function useLanguageFor(commands: PromptCommands): PromptLanguage {
-  const key = JSON.stringify(commands);
-  const [built, setBuilt] = useState(() => ({ key, language: createPromptLanguage(commands) }));
-  if (built.key === key) return built.language;
-  const next = { key, language: createPromptLanguage(commands) };
-  setBuilt(next);
-  return next.language;
 }

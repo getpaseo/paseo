@@ -1,4 +1,4 @@
-import type { AgentSlashCommand } from "@/agent-commands";
+import type { AgentSlashCommand } from "./use-query";
 import { CLIENT_SLASH_COMMANDS, type ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { mergeSlashCommandSources } from "@/plugins/client-slash-commands/model";
