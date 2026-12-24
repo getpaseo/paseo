@@ -31,8 +31,17 @@ export interface DeviceKey {
 
 export interface Credentials {
   password?: string;
+  /**
+   * The password sent as the socket opens, when it differs from the one in `hello`, as from a proxy
+   * that adds the header. The relay has no such place.
+   */
+  upgradePassword?: string;
+  /** A sign-in plugin's own credential, in place of a password. */
+  pluginAuth?: Record<string, unknown>;
   key?: DeviceKey;
   invite?: string;
+  /** Where a test holds the signed challenge, to change the host while the device is signing in. */
+  beforeProof?: () => Promise<void>;
 }
 
 export interface DaemonAddress {
@@ -91,7 +100,8 @@ export async function connectClient(
   credentials: Credentials,
 ): Promise<Connection> {
   connectionCounter += 1;
-  const { password, key, invite } = credentials;
+  const { password, upgradePassword = password, pluginAuth, key, invite } = credentials;
+  const { beforeProof = async () => {} } = credentials;
   let rejection: string | null = null;
   let closedAs: string | null = null;
   let serverInfo: Record<string, unknown> | null = null;
@@ -113,11 +123,12 @@ export async function connectClient(
           daemonPublicKeyB64: String(frame.daemonPublicKeyB64),
           nonce: String(frame.nonce),
         });
-        wire.send({
+        const proof = {
           type: "hello.proof",
           alg: "ed25519",
           signatureB64: Buffer.from(ed25519.sign(transcript, key.secretKey)).toString("base64"),
-        });
+        };
+        void beforeProof().then(() => wire.send(proof));
       } else if (frame.type === "session") {
         const message = frame.message as SessionMessage;
         const requestId = String(message.payload?.requestId);
@@ -146,7 +157,7 @@ export async function connectClient(
   wire =
     route === "relay"
       ? await openRelayWire(daemon, listener)
-      : await openSocketWire(daemon, route, password, listener);
+      : await openSocketWire(daemon, route, upgradePassword, listener);
   wire.send({
     type: "hello",
     clientId: `cid_admission_${connectionCounter}`,
@@ -154,6 +165,7 @@ export async function connectClient(
     protocolVersion: 1,
     appVersion: "0.22.4",
     ...(password ? { auth: { kind: "password", password } } : {}),
+    ...(pluginAuth ? { auth: { kind: "plugin", payload: pluginAuth } } : {}),
     ...(key ? { device: { alg: "ed25519", publicKeyB64: key.publicKeyB64 } } : {}),
     ...(invite ? { invite } : {}),
     capabilities: {
