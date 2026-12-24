@@ -872,6 +872,7 @@ test.describe("Workspace tab recovery", () => {
         title: "Picked Agent",
       });
       await openWorkspaceWithAgents(page, [linked, picked]);
+      await selectWorkspaceAgentTab(page, picked.id);
       await waitForWorkspaceInReplicaCache(page, workspace.workspaceId);
 
       await test.step("the link selects its agent before the host lists its workspaces", async () => {

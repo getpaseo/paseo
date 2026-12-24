@@ -2727,7 +2727,7 @@ interface PendingWorkspaceOpenReadiness {
   workspaceKey: string;
   hasHydratedWorkspaces: boolean;
   workspaceExists: boolean;
-  onOpened: (workspaceKey: string, tabId: string | null) => void;
+  onOpened: (workspaceKey: string, tabId: string) => void;
 }
 
 /** The tab asked for in this workspace, until the host confirms the workspace. */
@@ -2754,7 +2754,9 @@ export function useConsumePendingWorkspaceOpen({
       const tabId = useWorkspaceLayoutStore
         .getState()
         .consumePendingOpen(workspaceKey, { workspaceConfirmed: hasHydratedWorkspaces });
-      onOpened(workspaceKey, tabId);
+      if (tabId) {
+        onOpened(workspaceKey, tabId);
+      }
     }
   }, [workspaceKey, hasHydratedWorkspaces, workspaceExists, layoutHydrated, pending, onOpened]);
 }
