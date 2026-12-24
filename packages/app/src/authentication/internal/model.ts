@@ -17,8 +17,8 @@ export interface AuthenticationPorts {
   openUrl(url: string): Promise<void>;
   copy(value: string): Promise<boolean>;
 }
-/** The label the view shows while a command runs. Behavior below keys off these constants, never off literals. */
-const PENDING = {
+/** Stable command identifiers. The view translates their pending labels. */
+export const PENDING = {
   start: "Starting sign-in",
   submit: "Submitting answer",
   cancel: "Cancelling sign-in",
