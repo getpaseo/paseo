@@ -1,6 +1,6 @@
 
 > paseo@0.22.4 lint
-> oxlint packages/app/src/rich-text/engine/markdown-document.web.ts packages/app/src/rich-text/engine/prompt-document.web.ts packages/app/src/rich-text/engine/prompt-session.web.ts packages/app/src/rich-text/engine/prompt-tokens.web.tsx packages/app/src/rich-text/engine/prompt-editor-styles.web.ts packages/app/src/rich-text/prompt/types.ts packages/app/src/rich-text/prompt/prompt-editor.browser-support.tsx packages/app/src/rich-text/prompt/prompt-editor.web.browser.test.tsx packages/app/src/rich-text/prompt/prompt-editor.tokens.web.browser.test.tsx packages/app/src/hooks/use-agent-autocomplete.ts packages/app/src/composer/input/input.tsx packages/app/e2e/browser/composer.spec.ts packages/app/e2e/support/composer-markdown.mjs packages/app/e2e/support/composer-text.mjs packages/app/e2e/support/helpers/composer.ts packages/app/scripts/profile-composer-typing.mjs packages/desktop/e2e/support/composer.mjs
+> oxlint packages/app/src/rich-text packages/app/src/composer/input/input.tsx packages/app/src/hooks/use-agent-autocomplete.ts packages/app/e2e/browser/composer.spec.ts packages/app/e2e/support/composer-markdown.mjs packages/app/e2e/support/composer-text.mjs packages/app/e2e/support/helpers/composer.ts packages/app/scripts/profile-composer-typing.mjs packages/desktop/e2e/support/composer.mjs
 
 Found 0 warnings and 0 errors.
-Finished in 774ms on 17 files with 177 rules using 10 threads.
+Finished in 1.2s on 33 files with 177 rules using 10 threads.

@@ -7,7 +7,7 @@
 
 
  Test Files  2 passed (2)
-      Tests  82 passed (82)
-   Start at  12:55:12
-   Duration  5.13s (transform 0ms, setup 5ms, import 105ms, tests 3.45s, environment 0ms)
+      Tests  85 passed (85)
+   Start at  14:42:50
+   Duration  12.55s (transform 0ms, setup 120ms, import 666ms, tests 6.70s, environment 0ms)
 

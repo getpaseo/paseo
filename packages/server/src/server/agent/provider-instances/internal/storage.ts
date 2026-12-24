@@ -1,3 +1,4 @@
+import type { DaemonDatabase } from "../../../database/index.js";
 import { ProviderInstanceConfigurationError } from "./hook-adapter.js";
 import { createInstanceDirectories, type InstanceDirectories } from "./directories.js";
 import { createInstanceSecrets, type InstanceSecrets } from "./secrets.js";
@@ -45,7 +46,7 @@ export interface InstanceState {
   retire(work: (owned: OwnedInstanceAccess) => Promise<void>): Promise<void>;
 }
 
-/** The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. */
+/** The daemon-home state instances own: `providers/<id>/` and rows in `paseo.db`. */
 export interface ProviderInstanceStorage {
   /** The state of instance `id` when it runs as `baseProvider`. Throws on an invalid ID. */
   forInstance(id: string, baseProvider: string): InstanceState;
@@ -55,9 +56,11 @@ export interface ProviderInstanceStorage {
 
 export function createProviderInstanceStorage(options: {
   paseoHome: string;
+  /** Daemon database opened with `providerInstancesSchema`. */
+  database: DaemonDatabase;
   /** How instance directories are created and removed. Defaults to `providers/<id>/` under the home. */
   directories?: InstanceDirectories;
-  /** Where secrets and owners are kept. Defaults to `provider-secrets.json` under the home. */
+  /** Where secrets and owners are kept. Defaults to SQLite tables in `database`. */
   secrets?: InstanceSecrets;
 }): ProviderInstanceStorage {
   const queues = new Map<string, Promise<void>>();
@@ -78,7 +81,7 @@ export function createProviderInstanceStorage(options: {
   // IDs whose removal failed in this process: the next claim of one removes it first.
   const failed = new Set<string>();
   const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
-  const secrets = options.secrets ?? createInstanceSecrets(options.paseoHome);
+  const secrets = options.secrets ?? createInstanceSecrets(options.database);
 
   // Everything that deletes an ID's state runs here, one at a time per ID, so a claim and a
   // retirement of the same ID never interleave.

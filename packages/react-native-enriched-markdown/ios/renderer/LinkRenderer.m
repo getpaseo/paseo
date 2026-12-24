@@ -59,6 +59,22 @@ static NSRange ENRMCollapseLinkIntoPill(NSMutableAttributedString *output, NSRan
 }
 #endif
 
+/// Marks the link's text for UIKit, skipping attachments. When a press lands on a link, UIKit
+/// prepares a drag and removes each image and each link from one copy of the text. An image inside
+/// a longer link is removed twice, which raises NSRangeException. Presses on the attachment still
+/// find the link through `linkURL`.
+static void ENRMAddSystemLink(NSMutableAttributedString *output, NSRange range, NSString *url)
+{
+  [output enumerateAttribute:NSAttachmentAttributeName
+                     inRange:range
+                     options:0
+                  usingBlock:^(id attachment, NSRange subrange, BOOL *stop) {
+                    if (!attachment) {
+                      [output addAttribute:NSLinkAttributeName value:url range:subrange];
+                    }
+                  }];
+}
+
 @implementation LinkRenderer
 
 #pragma mark - Rendering
@@ -89,7 +105,7 @@ static NSRange ENRMCollapseLinkIntoPill(NSMutableAttributedString *output, NSRan
   NSNumber *underlineStyle = @(linkUnderline ? NSUnderlineStyleSingle : NSUnderlineStyleNone);
 
   // 3. Apply core link functionality (non-destructive)
-  [output addAttribute:NSLinkAttributeName value:url range:range];
+  ENRMAddSystemLink(output, range, url);
 
   // 4. Optimize visual attributes via enumeration to avoid redundant updates
   [output enumerateAttributesInRange:range

@@ -7,6 +7,7 @@ import { StarterKit } from "@tiptap/starter-kit";
 import { Mark, Node as EngineNode } from "@tiptap/core";
 import { splitListItem, liftListItem } from "@tiptap/pm/schema-list";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
+import { readPromptTokens, type PromptToken } from "../internal/prompt-text";
 import { findTextChange, normalizeLineBreaks, normalizeSelection } from "../prompt/text-change";
 import type {
   PromptEditorHandle,
@@ -15,7 +16,6 @@ import type {
   PromptPaste,
   PromptSelection,
   PromptSnapshot,
-  PromptToken,
 } from "../prompt/types";
 import { EditGrouping, markEdit } from "./edit-grouping.web";
 import {
@@ -97,7 +97,7 @@ function promptExtensions(host: TokenHost, renderMarkdown: boolean) {
     PROMPT_DOCUMENT,
     MARKDOWN_SOURCE,
     EditGrouping,
-    TokenNode.configure({ host }),
+    TokenNode,
     TokenBehavior.configure({ host }),
   ];
 }
@@ -205,8 +205,7 @@ export class PromptSession {
     this.attributes = editorAttributes(props);
     this.attributesKey = JSON.stringify(this.attributes);
     const tokenHost: TokenHost = {
-      tokenizer: () => this.props.tokenize,
-      renderToken: () => this.props.renderToken,
+      read: (text) => this.tokensOf(text),
       textOf: (doc) => this.textOf(doc),
       isComposing: () => this.view?.composing ?? false,
       afterComposition: (settle) => {
@@ -313,7 +312,7 @@ export class PromptSession {
     const { view } = editor;
     editor.on("transaction", this.handleTransaction);
     this.runHeld(view);
-    // The tokenizer may have changed while the editor was detached.
+    // The prompt language may have changed while the editor was detached.
     this.readTokens(view);
     // A screen shown again puts the caret back where the caller last saw it. Focusing reports the
     // engine's selection, so the caret is restored first.
@@ -361,16 +360,19 @@ export class PromptSession {
       this.renderedLines = null;
       this.measureLines();
     }
-    if (props.tokenize !== previous.tokenize) this.readTokens(view);
+    if (props.prompt !== previous.prompt) this.readTokens(view);
   }
 
   private tokensOf(text: string): readonly PromptToken[] {
-    return this.props.tokenize?.(text) ?? [];
+    const { prompt } = this.props;
+    if (!prompt) return [];
+    return readPromptTokens(prompt, text, "editing");
   }
 
   /**
-   * Reads the tokens again, as when the tokenizer changes or a composition ends. Pills come and go
-   * without an undo step of their own: undo still takes back the edit that last changed the text.
+   * Reads the tokens again, as when the prompt language changes or a composition ends. Pills come
+   * and go without an undo step of their own: undo still takes back the edit that last changed the
+   * text.
    */
   private readTokens(view: EditorView): void {
     if (view.composing) return;

@@ -1,6 +1,6 @@
 # Automatic Markdown editing QA
 
-Base: `40f36b5` on `main`, Paseo 0.22.4. Host: macOS arm64, Node 25.9.0, Playwright Chromium 145.0.7632.6.
+Base: `66c57b1` on `main`, Paseo 0.22.4. Host: macOS arm64, Node 25.9.0, Playwright Chromium 145.0.7632.6.
 
 The existing web prompt editor converts typed Markdown into editable bold, italic, links, headings, lists, quotes, and code. Completed syntax markers disappear from the visible text. Drafts and Send continue to use Markdown. Restored drafts, pastes, programmatic replacements, and copied selections use the same Markdown boundary.
 
@@ -10,7 +10,7 @@ The existing web prompt editor converts typed Markdown into editable bold, itali
 PLAYWRIGHT_BROWSERS_PATH=/private/tmp/paseo-pr-playwright npm run test:browser --workspace=@getpaseo/app -- src/rich-text/prompt/prompt-editor.web.browser.test.tsx src/rich-text/prompt/prompt-editor.tokens.web.browser.test.tsx --bail=1
 ```
 
-Two existing browser suites, **82 tests passed**. [Raw output](browser-tests.log). Added coverage includes live delimiter conversion, list continuation, Markdown paste, rendered selection mapped to Markdown offsets, CDP Chinese composition and composing Enter, Undo, reset/draft switching, escaped literal punctuation, nested quotes/lists/code, literal code paste, ordinary text pasted into formatting, copying rich selections as Markdown, titled links, unsupported-source retention, and formatted file pills including quote/backslash paths.
+Two existing browser suites, **85 tests passed**. [Raw output](browser-tests.log). Added coverage includes live delimiter conversion, list continuation, Markdown paste, rendered selection mapped to Markdown offsets, CDP Chinese composition and composing Enter, Undo, reset/draft switching, escaped literal punctuation, nested quotes/lists/code, literal code paste, ordinary text pasted into formatting, copying rich selections as Markdown, titled links, unsupported-source retention, and formatted file pills including quote/backslash paths.
 
 The shared browser shortcuts now use Meta on macOS for Undo/Redo/Select All, matching the editor's Mod bindings. This fixes the existing suites' hardcoded Control shortcuts on the tested host.
 
@@ -36,7 +36,7 @@ The shared E2E readers now serialize the rendered DOM and map its selection to s
 
 ## Typing sample
 
-The same isolated application flow was measured with rich Markdown disabled and enabled. It loads 60 Markdown list lines containing bold, italic, links, and file pills, then types 100 characters at 16ms cadence. A capture listener records `beforeinput` to the next animation frame.
+The same isolated application flow was measured with rich Markdown disabled and enabled on the original `40f36b5` base, before synchronizing the upstream prompt-language and shared-pill refactors. It loads 60 Markdown list lines containing bold, italic, links, and file pills, then types 100 characters at 16ms cadence. A capture listener records `beforeinput` to the next animation frame.
 
 | To next frame | Plain input | Rich Markdown |
 | ------------- | ----------- | ------------- |

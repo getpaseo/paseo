@@ -2,7 +2,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Nodes, PhrasingContent } from "mdast";
 import type { JSONContent } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
-import type { PromptToken } from "../prompt/types";
+import type { PromptToken } from "../internal/prompt-text";
 
 interface MarkdownRead {
   text: string;
