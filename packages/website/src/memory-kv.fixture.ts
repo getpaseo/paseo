@@ -1,15 +1,18 @@
-/** The slice of Workers KV the website cache uses, including expiry, held in memory. */
-export function memoryKv(): KVNamespace {
-  const entries = new Map<string, { value: string; expiresAt: number }>();
-  return {
-    async get(key: string) {
-      const entry = entries.get(key);
-      if (!entry || entry.expiresAt <= Date.now()) return null;
-      return JSON.parse(entry.value) as unknown;
+/** In-memory stand-in for the website KV namespace, covering the calls the website makes. */
+export function memoryKv(now = () => Date.now()): KVNamespace & { values: Map<string, string> } {
+  const values = new Map<string, string>();
+  const expiresAt = new Map<string, number>();
+  const kv = {
+    values,
+    get: async (key: string, options?: { type?: string }) => {
+      if (now() >= (expiresAt.get(key) ?? Infinity)) values.delete(key);
+      const value = values.get(key) ?? null;
+      return options?.type === "json" && value !== null ? JSON.parse(value) : value;
     },
-    async put(key: string, value: string, options?: { expirationTtl?: number }) {
-      const ttlMs = (options?.expirationTtl ?? Number.POSITIVE_INFINITY) * 1000;
-      entries.set(key, { value, expiresAt: Date.now() + ttlMs });
+    put: async (key: string, value: string, options?: { expirationTtl?: number }) => {
+      values.set(key, value);
+      expiresAt.set(key, options?.expirationTtl ? now() + options.expirationTtl * 1000 : Infinity);
     },
-  } as unknown as KVNamespace;
+  };
+  return kv as unknown as KVNamespace & { values: Map<string, string> };
 }

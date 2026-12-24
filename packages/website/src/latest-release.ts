@@ -73,13 +73,16 @@ function versionFromTag(tag: string): string {
   return tag.replace(/^v/, "");
 }
 
-async function fetchGitHubReleases(fetchGitHub: typeof fetch): Promise<GitHubRelease[]> {
+async function fetchGitHubReleases(
+  fetchGitHub: typeof fetch,
+  signal: AbortSignal,
+): Promise<GitHubRelease[]> {
   const response = await fetchGitHub(GITHUB_RELEASES_URL, {
     headers: {
       Accept: "application/vnd.github+json",
       "User-Agent": "paseo-website",
     },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal,
     cf: {
       cacheEverything: true,
       cacheTtl: 60,
@@ -115,9 +118,13 @@ export function selectStableRelease(releases: GitHubRelease[]): ReleaseInfo {
   return stable;
 }
 
-async function fetchNightlyRecordOrNull(version: string): Promise<NightlyRelease | null> {
+async function fetchNightlyRecordOrNull(
+  version: string,
+  fetchGitHub: typeof fetch,
+  signal: AbortSignal,
+): Promise<NightlyRelease | null> {
   try {
-    return await fetchNightlyRecordForVersion(version);
+    return await fetchNightlyRecordForVersion(version, fetchGitHub, signal);
   } catch (error) {
     console.warn("Nightly record unavailable", error);
     return null;
@@ -125,7 +132,9 @@ async function fetchNightlyRecordOrNull(version: string): Promise<NightlyRelease
 }
 
 async function fetchReleaseChannels(fetchGitHub: typeof fetch): Promise<ReleaseChannels> {
-  const releases = await fetchGitHubReleases(fetchGitHub);
+  // One deadline for both requests: a page on a cold cache waits this long at most.
+  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const releases = await fetchGitHubReleases(fetchGitHub, signal);
   const stable = selectStableRelease(releases);
   const baseNightly = selectNightlyRelease(releases);
   if (!baseNightly) {
@@ -138,7 +147,7 @@ async function fetchReleaseChannels(fetchGitHub: typeof fetch): Promise<ReleaseC
   );
   let record: NightlyRelease | null = null;
   if (hasRecord) {
-    record = await fetchNightlyRecordOrNull(baseNightly.newest);
+    record = await fetchNightlyRecordOrNull(baseNightly.newest, fetchGitHub, signal);
   }
   return { stable, nightly: selectNightlyRelease(releases, record) };
 }
@@ -157,7 +166,8 @@ export function getLatestAndroidVersionFromReleases(releases: GitHubRelease[]): 
 }
 
 async function fetchLatestAndroidVersion(): Promise<string> {
-  return getLatestAndroidVersionFromReleases(await fetchGitHubReleases(fetch));
+  const releases = await fetchGitHubReleases(fetch, AbortSignal.timeout(FETCH_TIMEOUT_MS));
+  return getLatestAndroidVersionFromReleases(releases);
 }
 
 function isAndroidVersion(value: unknown): value is string {

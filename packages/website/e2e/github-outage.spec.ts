@@ -4,7 +4,7 @@ import { startWebsiteDuringGitHubOutage } from "./github-outage";
 const LATEST_RELEASE = "https://github.com/getpaseo/paseo/releases/latest";
 
 function downloadLink(page: Page, name: string) {
-  return page.getByRole("link", { name, exact: true });
+  return page.getByRole("main").getByRole("link", { name, exact: true });
 }
 
 test("visitors can still browse and download while GitHub refuses requests", async ({ page }) => {
@@ -14,7 +14,7 @@ test("visitors can still browse and download while GitHub refuses requests", asy
       const response = await page.goto(`${website.origin}/download`);
 
       expect(response?.status()).toBe(200);
-      for (const name of ["Apple Silicon", "Intel", "AppImage", "DEB", "RPM", "APK"]) {
+      for (const name of ["Apple Silicon", "Intel", "Download", "AppImage", "DEB", "RPM", "APK"]) {
         await expect(downloadLink(page, name)).toHaveAttribute("href", LATEST_RELEASE);
       }
     });

@@ -16,14 +16,23 @@ const RELEASES = [
   },
 ];
 
-/** A GitHub that refuses or serves every request, and counts how often it is asked. */
+const NIGHTLY = "1.2.4-nightly.20261224.1";
+const NIGHTLY_WITH_RECORD = {
+  tag_name: `v${NIGHTLY}`,
+  prerelease: true,
+  draft: false,
+  assets: [{ name: `Paseo-${NIGHTLY}-android.apk` }, { name: "nightly.json" }],
+};
+
+/** A GitHub that refuses or serves every request, and remembers what it was asked. */
 function fakeGitHub() {
   const github = {
-    requests: 0,
-    respond: async (): Promise<Response> => new Response("rate limited", { status: 403 }),
-    fetch: (async () => {
-      github.requests += 1;
-      return github.respond();
+    requests: [] as { url: string; signal: AbortSignal | null | undefined }[],
+    respond: async (_url: string): Promise<Response> =>
+      new Response("rate limited", { status: 403 }),
+    fetch: (async (url: string, init?: RequestInit) => {
+      github.requests.push({ url, signal: init?.signal });
+      return github.respond(url);
     }) as typeof fetch,
   };
   return github;
@@ -65,14 +74,14 @@ describe("a cold cache while GitHub is unavailable", () => {
 
     await getReleaseChannels(context, github.fetch);
     await getReleaseChannels(context, github.fetch);
-    expect(github.requests).toBe(1);
+    expect(github.requests).toHaveLength(1);
 
     github.respond = async () => Response.json(RELEASES);
     vi.advanceTimersByTime(61_000);
 
     const channels = await getReleaseChannels(context, github.fetch);
     expect(channels?.stable.version).toBe("1.2.3");
-    expect(github.requests).toBe(2);
+    expect(github.requests).toHaveLength(2);
   });
 });
 
@@ -91,6 +100,24 @@ describe("an outdated release cache while GitHub is unavailable", () => {
       const channels = await getReleaseChannels(context, github.fetch);
       expect(channels?.stable.version).toBe("1.2.3");
     }
-    expect(github.requests).toBe(2);
+    expect(github.requests).toHaveLength(2);
+  });
+});
+
+describe("a nightly record that does not arrive", () => {
+  it("keeps the stable release, within the deadline of the release list", async () => {
+    const github = fakeGitHub();
+    github.respond = async (url) => {
+      if (url.endsWith("/nightly.json")) throw new DOMException("timed out", "TimeoutError");
+      return Response.json([NIGHTLY_WITH_RECORD, ...RELEASES]);
+    };
+
+    const channels = await getReleaseChannels(websiteCache(), github.fetch);
+
+    expect(channels?.stable.version).toBe("1.2.3");
+    expect(channels?.nightly?.android).toBe(NIGHTLY);
+    const [list, record] = github.requests;
+    expect(record.url).toContain(`/v${NIGHTLY}/nightly.json`);
+    expect(record.signal).toBe(list.signal);
   });
 });
