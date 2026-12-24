@@ -1,11 +1,24 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { collectStaticImportGraph } from "../../../scripts/test-support/static-import-graph.mts";
-import { runDesktopStartup } from "./desktop-startup";
+import { getDesktopLaunchArgs } from "./desktop-launch-args";
+import {
+  classifyDesktopLaunch,
+  classifySecondInstanceLaunch,
+  runDesktopStartup,
+} from "./desktop-startup";
 
 const desktopSrcDir = path.dirname(fileURLToPath(import.meta.url));
+
+function createTempDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "paseo-launch-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
 
 describe("desktop startup", () => {
   it("runs CLI passthrough before GUI login-shell env inheritance", async () => {
@@ -90,4 +103,177 @@ describe("desktop startup", () => {
       );
     expect(forbidden).toEqual([]);
   }, 30_000);
+});
+
+describe("classifyDesktopLaunch", () => {
+  const packaged = (args: string[], cwd = tmpdir()) =>
+    classifyDesktopLaunch({
+      launchArgs: getDesktopLaunchArgs({ argv: ["/usr/bin/Paseo", ...args], isDefaultApp: false }),
+      cwd,
+    });
+
+  it.each([
+    ["on its own", (dir: string) => [dir]],
+    [
+      "after switches Electron adds",
+      (dir: string) => ["--disable-gpu", "--use-gl=angle", "--enable-features=A,B", dir],
+    ],
+    ["after an unlisted Chromium switch", (dir: string) => ["--disable-dev-shm-usage", dir]],
+    [
+      "after an unlisted switch and --open-project",
+      (dir: string) => ["--disable-dev-shm-usage", "--open-project", dir],
+    ],
+    [
+      "after the display scale switch and --open-project",
+      (dir: string) => ["--force-device-scale-factor=1.5", "--open-project", dir],
+    ],
+    ["before a launcher switch", (dir: string) => [dir, "--no-sandbox"]],
+    [
+      "before a launcher switch with --open-project",
+      (dir: string) => ["--open-project", dir, "--no-sandbox"],
+    ],
+    ["dropped with a second folder", (dir: string) => [dir, tmpdir()]],
+  ])("opens a folder %s", (_label, buildArgs) => {
+    const project = createTempDir();
+
+    expect(packaged(buildArgs(project))).toEqual({ kind: "open-project", resolvedPath: project });
+  });
+
+  it("opens the working directory for a dot", () => {
+    const project = createTempDir();
+
+    expect(packaged(["--no-sandbox", "."], project)).toEqual({
+      kind: "open-project",
+      resolvedPath: project,
+    });
+  });
+
+  it("opens a project from the development app after switches around its entrypoint", () => {
+    const project = createTempDir();
+    const launchArgs = getDesktopLaunchArgs({
+      argv: ["/usr/bin/electron", "--inspect=0", "/checkout/packages/desktop", "--foo", project],
+      isDefaultApp: true,
+    });
+
+    expect(classifyDesktopLaunch({ launchArgs, cwd: tmpdir() })).toEqual({
+      kind: "open-project",
+      resolvedPath: project,
+    });
+  });
+
+  it("navigates to a paseo:// link among launch switches", () => {
+    expect(packaged(["--no-sandbox", "--foo", "paseo://h/server-1/agent/agent-2"])).toEqual({
+      kind: "internal-link",
+      target: { kind: "agent", serverId: "server-1", agentId: "agent-2" },
+    });
+  });
+
+  it.each([
+    ["daemon start --home <dir>", (dir: string) => ["daemon", "start", "--home", dir]],
+    ["--home <dir> daemon start", (dir: string) => ["--home", dir, "daemon", "start"]],
+    ["--home <dir>", (dir: string) => ["--home", dir]],
+    ["<dir> daemon", (dir: string) => [dir, "daemon"]],
+    [
+      "workspace create with a link title",
+      (dir: string) => ["workspace", "create", "--path", dir, "--title", "paseo://settings/about"],
+    ],
+    [
+      "switch-like operands after --",
+      () => ["terminal", "send-keys", "id", "--", "--disable-gpu", "Enter"],
+    ],
+  ])("hands %s to the CLI", (_label, buildArgs) => {
+    const args = buildArgs(createTempDir());
+
+    expect(packaged(["--no-sandbox", ...args])).toEqual({ kind: "cli", argv: args });
+  });
+});
+
+describe("classifySecondInstanceLaunch", () => {
+  it("prefers forwarded launchArgs over Chromium's reordered commandLine", () => {
+    const project = createTempDir();
+
+    expect(
+      classifySecondInstanceLaunch({
+        commandLine: ["Paseo.exe", "--allow-file-access-from-files", "paseo://settings/shortcuts"],
+        workingDirectory: project,
+        additionalData: { launchArgs: ["."] },
+      }),
+    ).toEqual({ kind: "open-project", resolvedPath: project });
+  });
+
+  it("falls back to commandLine for a legacy build opening a folder behind Chromium switches", () => {
+    const project = createTempDir();
+
+    expect(
+      classifySecondInstanceLaunch({
+        commandLine: [
+          "C:\\Program Files\\Paseo\\Paseo.exe",
+          "--allow-file-access-from-files",
+          "--secure-schemes=paseo",
+          "--user-data-dir=C:\\Users\\test\\AppData\\Roaming\\Paseo",
+          project,
+        ],
+        workingDirectory: tmpdir(),
+        additionalData: null,
+      }),
+    ).toEqual({ kind: "open-project", resolvedPath: project });
+  });
+
+  it("falls back to commandLine for a legacy build passing --open-project", () => {
+    const project = createTempDir();
+
+    expect(
+      classifySecondInstanceLaunch({
+        commandLine: [
+          "C:\\Program Files\\Paseo\\Paseo.exe",
+          "--allow-file-access-from-files",
+          "--open-project",
+          project,
+          "extra",
+        ],
+        workingDirectory: tmpdir(),
+        additionalData: null,
+      }),
+    ).toEqual({ kind: "open-project", resolvedPath: project });
+  });
+
+  it("falls back to commandLine for a legacy build opening a paseo:// deep link", () => {
+    expect(
+      classifySecondInstanceLaunch({
+        commandLine: [
+          "C:\\Program Files\\Paseo\\Paseo.exe",
+          "--allow-file-access-from-files",
+          "--original-process-start-time=12345",
+          "paseo://settings/shortcuts",
+        ],
+        workingDirectory: tmpdir(),
+        additionalData: null,
+      }),
+    ).toEqual({
+      kind: "internal-link",
+      target: { kind: "route", route: "/settings/shortcuts" },
+    });
+  });
+
+  it("handles a legacy bare relaunch with only Chromium switches without crashing", () => {
+    expect(
+      classifySecondInstanceLaunch({
+        commandLine: [
+          "C:\\Program Files\\Paseo\\Paseo.exe",
+          "--allow-file-access-from-files",
+          "--original-process-start-time=12345",
+        ],
+        workingDirectory: tmpdir(),
+        additionalData: null,
+      }),
+    ).toMatchObject({ kind: "cli" });
+
+    expect(
+      classifySecondInstanceLaunch({
+        commandLine: ["C:\\Program Files\\Paseo\\Paseo.exe"],
+        workingDirectory: tmpdir(),
+        additionalData: {},
+      }),
+    ).toMatchObject({ kind: "cli" });
+  });
 });
