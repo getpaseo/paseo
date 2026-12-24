@@ -36,7 +36,6 @@ import {
 import type { TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalSession } from "./terminal.js";
 import type { TerminalManager, TerminalsChangedEvent } from "./terminal-manager.js";
-import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import { applyTerminalSize } from "./terminal-size-ownership.js";
 import {
   applyTerminalPalette,
@@ -720,12 +719,7 @@ export class TerminalSessionController {
         { err: error, terminalId: msg.terminalId },
         "Failed to rename terminal",
       );
-      respond(
-        false,
-        error instanceof TerminalRenameUnsupportedError
-          ? error.message
-          : "Unable to rename terminal",
-      );
+      respond(false, "Unable to rename terminal");
     }
   }
 
