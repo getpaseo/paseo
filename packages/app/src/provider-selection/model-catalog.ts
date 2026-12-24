@@ -19,3 +19,24 @@ export function filterSelectableModels(
 ): AgentModelDefinition[] | null {
   return models?.filter((model) => model.isSelectable !== false) ?? null;
 }
+
+export interface ShortModelLabel {
+  prefix: string | null;
+  name: string;
+}
+
+/**
+ * Splits slash-qualified routing IDs (e.g. `openrouter/moonshotai/kimi-k3.1-pro`)
+ * into a quiet prefix and the model's short name so dense rows stay readable.
+ */
+export function formatShortModelLabel(modelIdOrLabel: string): ShortModelLabel {
+  const trimmed = modelIdOrLabel.trim();
+  const lastSlash = trimmed.lastIndexOf("/");
+  if (lastSlash <= 0 || lastSlash >= trimmed.length - 1) {
+    return { prefix: null, name: trimmed };
+  }
+  return {
+    prefix: trimmed.slice(0, lastSlash + 1),
+    name: trimmed.slice(lastSlash + 1),
+  };
+}

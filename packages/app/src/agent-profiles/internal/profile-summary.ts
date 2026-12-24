@@ -1,31 +1,11 @@
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
+import { formatShortModelLabel } from "@/provider-selection/model-catalog";
 
 export interface AgentProfileTag {
   id: string;
   label: string;
-}
-
-export interface ShortModelLabel {
-  prefix: string | null;
-  name: string;
-}
-
-/**
- * Splits slash-qualified routing IDs (e.g. `openrouter/moonshotai/kimi-k3.1-pro`)
- * into a quiet prefix and the model's short name so dense roster rows stay readable.
- */
-export function formatShortModelLabel(modelIdOrLabel: string): ShortModelLabel {
-  const trimmed = modelIdOrLabel.trim();
-  const lastSlash = trimmed.lastIndexOf("/");
-  if (lastSlash <= 0 || lastSlash >= trimmed.length - 1) {
-    return { prefix: null, name: trimmed };
-  }
-  return {
-    prefix: trimmed.slice(0, lastSlash + 1),
-    name: trimmed.slice(lastSlash + 1),
-  };
 }
 
 export interface AgentProfileRosterSummary {

@@ -38,6 +38,7 @@ import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-d
 import { formatDuration, formatMessageTimestamp } from "@/utils/time";
 import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import { useToolCallExpanded } from "@/tool-calls/expansion-context";
+import { useCreatedAgentModel } from "@/tool-calls/created-agent-model";
 import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
@@ -64,7 +65,7 @@ import Plus from "lucide-react-native/icons/plus";
 import Scissors from "lucide-react-native/icons/scissors";
 import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
 import XCircle from "lucide-react-native/icons/circle-x";
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType, ReactElement, ReactNode } from "react";
 import * as React from "react";
 import {
   createContext,
@@ -942,6 +943,12 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
     overflow: "hidden",
   },
+  // Only as wide as its text, so the trailing content follows it.
+  labelRowBeforeTrailing: {
+    flexGrow: 0,
+    flexShrink: 1,
+    flexBasis: "auto",
+  },
   iconBadge: {
     width: 22,
     height: 22,
@@ -1590,6 +1597,8 @@ export const TodoListCard = memo(function TodoListCard({
 interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
+  /** Follows the labels and keeps its width while they truncate. Memoize it. */
+  trailing?: ReactElement;
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1630,6 +1639,7 @@ interface ExpandableBadgeLabelRowProps {
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
+  hasTrailing: boolean;
   isLoading: boolean;
 }
 
@@ -1638,11 +1648,19 @@ function ExpandableBadgeLabelRow({
   labelStyle,
   secondaryLabel,
   secondaryLabelStyle,
+  hasTrailing,
   isLoading,
 }: ExpandableBadgeLabelRowProps) {
   const measuring = useLabelMeasurements(isLoading);
+  const rowStyle = useMemo(
+    () => [
+      expandableBadgeStylesheet.labelRow,
+      hasTrailing && expandableBadgeStylesheet.labelRowBeforeTrailing,
+    ],
+    [hasTrailing],
+  );
   return (
-    <View style={expandableBadgeStylesheet.labelRow} onLayout={measuring.onRowLayout}>
+    <View style={rowStyle} onLayout={measuring.onRowLayout}>
       <Text style={labelStyle} numberOfLines={1} onLayout={measuring.onLabelLayout}>
         {label}
       </Text>
@@ -1766,6 +1784,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
+  trailing,
   icon,
   isExpanded,
   onToggle,
@@ -1907,8 +1926,10 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
             secondaryLabelStyle={secondaryLabelStyle}
+            hasTrailing={trailing !== undefined}
             isLoading={isLoading}
           />
+          {trailing}
         </Pressable>
         {onOpenFile && isHovered ? (
           <Pressable
@@ -1940,6 +1961,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
   if (previous.secondaryLabel !== next.secondaryLabel) return false;
+  if (previous.trailing !== next.trailing) return false;
   if (previous.icon !== next.icon) return false;
   if (previous.isExpanded !== next.isExpanded) return false;
   if (previous.style !== next.style) return false;
@@ -2026,6 +2048,13 @@ export const ToolCall = memo(function ToolCall({
 
   const targetAgentTitle = useTargetAgentTitle({
     serverId,
+    toolName,
+    mcp,
+    detail: effectiveDetail,
+  });
+  const createdAgentModel = useCreatedAgentModel({
+    serverId,
+    cwd,
     toolName,
     mcp,
     detail: effectiveDetail,
@@ -2143,6 +2172,7 @@ export const ToolCall = memo(function ToolCall({
       testID="tool-call-badge"
       label={presentation.displayName}
       secondaryLabel={presentation.summary}
+      trailing={createdAgentModel}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}

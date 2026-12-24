@@ -10,6 +10,7 @@ import { ToolCallDetailsContent } from "@/components/tool-call-details";
 import { useToolCallSheet } from "@/components/tool-call-sheet";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useRevealedText } from "@/hooks/use-revealed-text";
+import { useCreatedAgentModel } from "@/tool-calls/created-agent-model";
 import { useToolCallExpanded, useToolCallExpansion } from "@/tool-calls/expansion-context";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
 import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
@@ -78,12 +79,14 @@ function resolveBadgeDisplay(input: {
   aggregateSummary: string;
   loneDescriptor: ReturnType<typeof getLoneItemDescriptor>;
   lonePresentation: ReturnType<typeof buildToolCallPresentation>;
+  loneCreatedAgentModel: ReturnType<typeof useCreatedAgentModel>;
 }) {
   if (input.group) {
     return {
       testID: "tool-call-group",
       label: input.aggregateSummary,
       secondaryLabel: undefined,
+      trailing: undefined,
       icon: Wrench,
       isLoading: input.group.isLoading,
       isError: false,
@@ -94,6 +97,7 @@ function resolveBadgeDisplay(input: {
     testID: "tool-call-badge",
     label: input.lonePresentation.displayName,
     secondaryLabel: input.lonePresentation.summary,
+    trailing: input.loneCreatedAgentModel,
     icon: input.lonePresentation.icon,
     isLoading:
       input.loneDescriptor.status === "running" || input.loneDescriptor.status === "executing",
@@ -123,6 +127,13 @@ function useToolCallRunPresentation(input: {
     mcp: loneDescriptor.mcp,
     detail: loneDescriptor.detail,
   });
+  const loneCreatedAgentModel = useCreatedAgentModel({
+    serverId,
+    cwd,
+    toolName: loneDescriptor.toolName,
+    mcp: loneDescriptor.mcp,
+    detail: loneDescriptor.detail,
+  });
   const lonePresentation = useMemo(
     () =>
       buildToolCallPresentation({
@@ -142,6 +153,7 @@ function useToolCallRunPresentation(input: {
   return {
     loneDescriptor,
     lonePresentation,
+    loneCreatedAgentModel,
     aggregateSummary,
   };
 }
@@ -175,12 +187,13 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     standalone: true,
   });
 
-  const { loneDescriptor, lonePresentation, aggregateSummary } = useToolCallRunPresentation({
-    item,
-    group,
-    cwd,
-    serverId,
-  });
+  const { loneDescriptor, lonePresentation, loneCreatedAgentModel, aggregateSummary } =
+    useToolCallRunPresentation({
+      item,
+      group,
+      cwd,
+      serverId,
+    });
 
   const isGrouped = group !== undefined;
   const isThoughtForceInline = !isGrouped && item.kind === "thought" && autoExpandReasoning;
@@ -298,6 +311,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     aggregateSummary,
     loneDescriptor,
     lonePresentation,
+    loneCreatedAgentModel,
   });
 
   return (
@@ -306,6 +320,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
         testID={badge.testID}
         label={badge.label}
         secondaryLabel={badge.secondaryLabel}
+        trailing={badge.trailing}
         icon={badge.icon}
         isLoading={badge.isLoading}
         isError={badge.isError}
