@@ -2272,8 +2272,7 @@ export const ru: TranslationResources = {
       sharedTitle: "Общий доступ",
       enableLabel: "Включить управление доступом",
       enableHint: "Подключаться могут только приглашённые аккаунты",
-      enableHintPassword: "Подключиться могут приглашённые аккаунты и все, кто знает пароль",
-      enableEnvHint: "Управляется переменной PASEO_PASSWORD",
+      enableLockedHint: "Всегда включено, пока у этого хоста есть пароль",
       relayUpgradeLabel: "Старые ссылки через relay всё ещё подключаются без приглашения.",
       relayUpgradeAction: "Требовать приглашение через relay",
       relayLatchWarning:
@@ -2299,9 +2298,6 @@ export const ru: TranslationResources = {
       disableMessage: "Любой в вашей сети сможет подключиться без приглашения.",
       disableRelayNote: "Для подключения через relay приглашение по-прежнему нужно.",
       disableConfirm: "Отключить",
-      disableRemovePasswordMessage:
-        "Любой в вашей сети сможет подключиться без приглашения, а пароль хоста будет удалён.",
-      disabling: "Отключение...",
       otherConnectionsTitle: "Другие подключения",
       revokeDeviceTitle: "Отозвать {{name}}?",
       revokeDeviceMessage: "Это устройство будет отключено и потеряет доступ.",

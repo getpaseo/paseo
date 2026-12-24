@@ -38,7 +38,7 @@ import {
   type AppDeviceKeyStore,
   type DeviceKeyStorage,
 } from "./device-key-store";
-import { daemonPasswordChange } from "./daemon-password-form-model";
+import { changeDaemonPassword } from "./daemon-password-form-model";
 
 const REGISTRY_KEY = "@paseo:daemon-registry";
 const LEGACY_KEY = "@paseo:device-keypair-v1";
@@ -228,12 +228,12 @@ async function changePasswordFromSheet(
   serverId: string,
   input: { password: string; currentPassword?: string },
 ): Promise<void> {
-  await daemonPasswordChange({
+  await changeDaemonPassword({
     client: await onlineClient(app, serverId),
     payload: input,
     connections: app.getHosts().find((host) => host.serverId === serverId)!.connections,
     saveHostPassword: (password) => app.setHostPassword(serverId, password),
-  }).apply();
+  });
 }
 
 async function bootPasswordDaemon(password: string) {

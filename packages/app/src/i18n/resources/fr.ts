@@ -2292,9 +2292,7 @@ export const fr: TranslationResources = {
       sharedTitle: "Accès partagé",
       enableLabel: "Activer le contrôle d'accès",
       enableHint: "Seuls les comptes invités peuvent se connecter",
-      enableHintPassword:
-        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter",
-      enableEnvHint: "Contrôlé par PASEO_PASSWORD",
+      enableLockedHint: "Toujours activé tant que cet hôte a un mot de passe",
       relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
       relayUpgradeAction: "Exiger une invitation via le relais",
       relayLatchWarning:
@@ -2318,9 +2316,6 @@ export const fr: TranslationResources = {
       disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
       disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
       disableConfirm: "Désactiver",
-      disableRemovePasswordMessage:
-        "Toute personne sur votre réseau pourra se connecter sans invitation, et le mot de passe de l'hôte sera supprimé.",
-      disabling: "Désactivation...",
       otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
