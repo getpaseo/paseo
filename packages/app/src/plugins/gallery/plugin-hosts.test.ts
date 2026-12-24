@@ -6,6 +6,7 @@ import {
   findCopy,
   hostsHaveSettled,
   installHostState,
+  pluginCopy,
   pluginExceptions,
   pluginHostActions,
   pluginsAcrossHosts,
@@ -238,5 +239,50 @@ describe("describeHostFailures", () => {
 
   it("leaves the host out when it is the only one shown", () => {
     expect(describeHostFailures(failures.slice(0, 1), [laptop])).toBe("Out of disk space");
+  });
+});
+
+describe("a host whose plugins this account cannot change", () => {
+  /** Its copy of a plugin that has a newer version, as this account reads it. */
+  const outdatedNotes = (canManage: boolean) =>
+    pluginCopy(listedPlugin("acme/notes"), [updateFor("acme/notes")], undefined, canManage);
+  const theirs = pluginHost("theirs", [outdatedNotes(false)], { canManage: false });
+  const mine = pluginHost("mine", [copyOf(listedPlugin("acme/timer"))]);
+
+  it("still lists its plugins, with no update to apply", () => {
+    const [notes] = pluginsAcrossHosts([theirs]);
+    expect(notes).toMatchObject({ id: "acme/notes", outdated: [] });
+  });
+
+  it("offers no change there", () => {
+    expect(pluginHostActions(plugin("acme/notes", [theirs, mine]), [theirs, mine])).toEqual({
+      install: [mine],
+      update: [],
+      turnOn: [],
+      turnOff: [],
+      remove: [],
+    });
+    expect(pluginsOnOtherHosts(pluginsAcrossHosts([theirs, mine]), theirs)).toEqual([]);
+  });
+
+  it("says an install is unavailable rather than asking for a host update", () => {
+    expect(installHostState(theirs, { source: "npm:timer" }, undefined)).toBe("unavailable");
+    expect(installHostState(mine, {}, undefined)).toBe("unavailable");
+  });
+
+  it("changes only the manageable copy of a plugin both hosts have", () => {
+    const both = [theirs, pluginHost("mine", [outdatedNotes(true)])];
+
+    const actions = pluginHostActions(plugin("acme/notes", both), both);
+
+    expect(copyNames(actions.update)).toEqual(["mine"]);
+    expect(copyNames(actions.turnOff)).toEqual(["mine"]);
+    expect(copyNames(actions.remove)).toEqual(["mine"]);
+  });
+
+  it("reads the directory through a host this account can manage, or through none", () => {
+    expect(directoryHost([theirs, mine], { kind: "all" })).toBe(mine);
+    expect(directoryHost([theirs, mine], { kind: "host", host: theirs })).toBe(mine);
+    expect(directoryHost([theirs], { kind: "host", host: theirs })).toBeUndefined();
   });
 });

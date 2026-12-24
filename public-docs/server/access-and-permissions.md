@@ -99,8 +99,8 @@ The daemon authorizes every account and service principal with explicit semantic
 
 | Permission          | Scope of authority                                                         |
 | ------------------- | -------------------------------------------------------------------------- |
-| `daemon.read`       | Daemon status, diagnostics, configuration reads, and provider metadata     |
-| `daemon.manage`     | Restart, updates, configuration edits, providers, skills, and plugins      |
+| `daemon.read`       | Daemon status, diagnostics, configuration, provider and plugin information |
+| `daemon.manage`     | Restart, updates, configuration edits, providers, skills, plugin changes   |
 | `tunnel.manage`     | Relay, Hub, connected hosts, service tunnels, and public endpoints         |
 | `access.manage`     | Pairing invitations, accounts, device credentials, grants, and revocation  |
 | `workspace.read`    | Projects, workspaces, agents, timelines, files, diffs, and terminal output |

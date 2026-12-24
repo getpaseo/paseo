@@ -34,9 +34,11 @@ export function PluginsOffAlert({ host }: { host: PluginHost }) {
         title={t("settings.plugins.gallery.off.title", { host: host.label })}
         testID="plugins-off"
       >
-        <Button variant="outline" onPress={turnOn} loading={turningOn}>
-          {t("settings.plugins.gallery.actions.turnOn")}
-        </Button>
+        {host.canManage ? (
+          <Button variant="outline" onPress={turnOn} loading={turningOn}>
+            {t("settings.plugins.gallery.actions.turnOn")}
+          </Button>
+        ) : null}
       </Alert>
     </View>
   );

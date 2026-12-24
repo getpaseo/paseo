@@ -101,7 +101,7 @@ function InstalledHostRow({
     <DropdownMenuCheckboxItem
       checked={plugin.enabled}
       onToggle={toggle}
-      disabled={running}
+      disabled={running || !host.canManage}
       leading={leading}
       trailing={trailing}
       accessibilityLabel={host.label}
@@ -135,9 +135,7 @@ function MissingHostRow({
   let action = t("settings.plugins.gallery.hosts.offline");
   if (retry) action = t("settings.plugins.gallery.actions.retry");
   else if (available) action = t("settings.plugins.gallery.actions.install");
-  // A local folder is on its host's disk only, so no host can install it.
-  else if (host.state === "ready" && !entry.source)
-    action = t("settings.plugins.gallery.hosts.notInstalled");
+  else if (state === "unavailable") action = t("settings.plugins.gallery.hosts.notInstalled");
   else if (state === "unsupported") action = t("settings.plugins.gallery.hosts.updateHost");
   const install = useCallback(() => onInstall([host]), [host, onInstall]);
   const trailing = useMemo(
@@ -175,7 +173,7 @@ function BulkItems({
   hosts: readonly PluginHost[];
   commands: PluginCommands;
   onInstall(hosts: readonly PluginHost[]): void;
-}): ReactElement {
+}): ReactElement | null {
   const { t } = useTranslation();
   const where = useWhere();
   const actions = pluginHostActions(entry, hosts);
@@ -189,6 +187,7 @@ function BulkItems({
   const canTurnOn = turnOn.length > 1;
   const canTurnOff = turnOff.length > 1;
   const changes = update.length > 0 || install.length > 0 || canTurnOn || canTurnOff;
+  if (!changes && remove.length === 0) return null;
   return (
     <>
       <DropdownMenuSeparator />
@@ -220,17 +219,19 @@ function BulkItems({
           {t("settings.plugins.gallery.hosts.turnOffMany", { count: turnOff.length })}
         </DropdownMenuItem>
       ) : null}
-      {changes ? <DropdownMenuSeparator /> : null}
-      <DropdownMenuItem
-        destructive
-        leading={removeIcon}
-        onSelect={onRemove}
-        testID="plugin-hosts-uninstall"
-      >
-        {remove.length === 1
-          ? t("settings.plugins.gallery.hosts.uninstallFrom", { host: remove[0]!.host.label })
-          : t("settings.plugins.gallery.hosts.uninstallFromMany", { count: remove.length })}
-      </DropdownMenuItem>
+      {changes && remove.length > 0 ? <DropdownMenuSeparator /> : null}
+      {remove.length > 0 ? (
+        <DropdownMenuItem
+          destructive
+          leading={removeIcon}
+          onSelect={onRemove}
+          testID="plugin-hosts-uninstall"
+        >
+          {remove.length === 1
+            ? t("settings.plugins.gallery.hosts.uninstallFrom", { host: remove[0]!.host.label })
+            : t("settings.plugins.gallery.hosts.uninstallFromMany", { count: remove.length })}
+        </DropdownMenuItem>
+      ) : null}
     </>
   );
 }
