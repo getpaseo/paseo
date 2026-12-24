@@ -12,6 +12,7 @@ import {
   normalizeHelloRejection,
   supportsUsageReports,
   type DaemonClientTrace,
+  type ConnectionState,
   type CreateAgentRequestOptions,
   type DaemonTransport,
   type Logger,
@@ -748,6 +749,16 @@ class FakeDaemon {
 
   daemonClosesWith(reason: string): void {
     this.onClose({ reason });
+  }
+
+  daemonEvicts(reason: string): void {
+    this.onClose({ code: 4401, reason });
+  }
+
+  daemonRefusesHello(rejection: { reason: string; closeReason: string }): void {
+    this.onOpen();
+    this.onMessage(JSON.stringify({ type: "hello.rejected", reason: rejection.reason }));
+    this.daemonEvicts(rejection.closeReason);
   }
 
   daemonSendsPong(): void {
@@ -3116,6 +3127,8 @@ test("foreground tears down a silently dead socket after two fresh five-second w
   first.openConnection();
   await connection;
 
+  const states: ConnectionState[] = [];
+  client.subscribeConnectionStatus((state) => states.push(state));
   client.ensureConnected({ verify: true });
   expect(first.pingTimestamps()).toEqual(["0s"]);
   await vi.advanceTimersByTimeAsync(5_000);
@@ -3128,6 +3141,7 @@ test("foreground tears down a silently dead socket after two fresh five-second w
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   // The reconnect is immediate: no 1.5s backoff after a foreground liveness teardown.
   expect(attempts).toBe(2);
+  expect(states).not.toContainEqual(expect.objectContaining({ nextRetryAt: expect.anything() }));
   second.openConnection();
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   // The replacement runs the normal heartbeat cadence.
@@ -3796,6 +3810,116 @@ test("the immediate reconnect after a foreground teardown backs off normally if 
   expect(attempts()).toBe(3);
   third.openConnection();
   expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
+function connectToEvictingDaemon(options?: { reconnect?: { enabled: boolean } }) {
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("eviction", [first, second], options);
+  const connection = client.connect();
+  void connection.catch(() => undefined);
+  return { client, attempts, connection, first, second };
+}
+
+test("an evicted session redials at once and reports only the daemon's refusal", async () => {
+  useHeartbeatClock();
+  const { client, attempts, connection, first, second } = connectToEvictingDaemon();
+  first.openConnection();
+  await connection;
+  const states: ConnectionState[] = [];
+  client.subscribeConnectionStatus((state) => states.push(state));
+  const inFlight = expect(client.fetchAgents()).rejects.toThrow("Connection lost");
+
+  first.daemonEvicts("Credential revoked");
+
+  await inFlight;
+  expect(attempts()).toBe(2);
+  expect(states).toStrictEqual([
+    { status: "connected" },
+    { status: "disconnected" },
+    { status: "connecting", attempt: 0 },
+  ]);
+  expect(client.lastError).toBeNull();
+
+  second.daemonRefusesHello({ reason: "credential_revoked", closeReason: "Device access revoked" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(attempts()).toBe(2);
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Device access revoked",
+  });
+  expect(client.lastError).toBe("Device access revoked");
+  expect(client.helloRejection).toEqual({ reason: "credential_revoked", accepts: [] });
+});
+
+test("a password change eviction reports its close reason and does not redial", async () => {
+  useHeartbeatClock();
+  const { client, attempts, connection, first } = connectToEvictingDaemon();
+  first.openConnection();
+  await connection;
+  const inFlight = expect(client.fetchAgents()).rejects.toThrow("Password required");
+
+  first.daemonEvicts("Password required");
+
+  await inFlight;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(attempts()).toBe(1);
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Password required",
+  });
+  expect(client.lastError).toBe("Password required");
+});
+
+test("a 4401 close before admission waits for the backoff", async () => {
+  useHeartbeatClock();
+  const { client, attempts, first } = connectToEvictingDaemon();
+
+  first.daemonEvicts("Credential revoked");
+
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Credential revoked",
+    nextRetryAt: new Date(Date.now() + 1_500).toISOString(),
+  });
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(2);
+});
+
+test("a redial that is closed with 4401 before admission backs off", async () => {
+  useHeartbeatClock();
+  const { attempts, connection, first, second } = connectToEvictingDaemon();
+  first.openConnection();
+  await connection;
+  first.daemonEvicts("Credential revoked");
+
+  second.daemonEvicts("Credential revoked");
+
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(3);
+});
+
+test("an evicted session stays disconnected when reconnect is disabled", async () => {
+  useHeartbeatClock();
+  const { client, attempts, connection, first } = connectToEvictingDaemon({
+    reconnect: { enabled: false },
+  });
+  first.openConnection();
+  await connection;
+
+  first.daemonEvicts("Credential revoked");
+
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(attempts()).toBe(1);
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Credential revoked",
+  });
+  expect(client.lastError).toBe("Credential revoked");
 });
 
 test("an obsolete heartbeat cannot close a replacement connection", async () => {

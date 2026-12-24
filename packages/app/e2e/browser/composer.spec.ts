@@ -63,6 +63,8 @@ import {
   selectComposerDraftRange,
   selectGithubOption,
   sendComposerWithButton,
+  composerError,
+  dismissComposerError,
   sendDraftToQueue,
   startRunningMockAgent,
   submitMessage,
@@ -868,6 +870,34 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
         await panVisibleViewport(page);
         await expectComposerFullscreenFitsVisibleViewport(page);
       });
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("a dismissed send error stays gone and the next rejection shows", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-dismiss-error-",
+      title: "Dismiss send error",
+      featureValues: { mockPromptRejections: 2 },
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await fillComposerDraft(page, "Rejected twice, then accepted.");
+
+      await sendComposerWithButton(page);
+      await expect(composerError(page)).toContainText("Requested mock prompt rejection");
+      await dismissComposerError(page);
+      await expectComposerText(page, "Rejected twice, then accepted.");
+
+      await sendComposerWithButton(page);
+      await expect(composerError(page)).toContainText("Requested mock prompt rejection");
+      await dismissComposerError(page);
+
+      await sendComposerWithButton(page);
+      await expectComposerText(page, "");
+      await expect(composerError(page)).toHaveCount(0);
     } finally {
       await agent.cleanup();
     }

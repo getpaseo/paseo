@@ -21,12 +21,11 @@ import { createTestLogger } from "../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import type { DaemonDatabase } from "./database/index.js";
 import type { SqliteWorkspaceRegistry } from "./sqlite-workspace-registry.js";
+import { interceptDatabase, type RecordedQuery } from "./test-utils/database.js";
 import {
   createTestWorkspaceRegistry,
   explainQuery,
-  interceptDatabase,
   openTestWorkspaceDatabase,
-  type RecordedQuery,
 } from "./test-utils/workspace-registry.js";
 import { findCheckoutWorkspace } from "./session/workspace-checkout/index.js";
 import {
@@ -1007,7 +1006,6 @@ describe("workspace registry in paseo.db", () => {
         peekNearDirectories: labelsById(registry.peekNearDirectories(directories) ?? []),
         listByDirectories: labelsById(await registry.listByDirectories(directories)),
         listActive: labelsById(await registry.listActive()),
-        listArchived: labelsById(await registry.listArchived({ limit: 5 })),
         listAll: labelsById(await registry.listAll()),
       };
     }
@@ -1019,7 +1017,6 @@ describe("workspace registry in paseo.db", () => {
         peekNearDirectories: both,
         listByDirectories: both,
         listActive: { wks_live: [live] },
-        listArchived: { wks_done: [done] },
         listAll: both,
       };
     }

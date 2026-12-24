@@ -391,12 +391,12 @@ impl Drop for MouseEncoder {
 impl Terminal {
     /// The bytes to send for pasted text: bracketed when the program asked for
     /// that, with control characters such as ESC replaced by spaces. Unbracketed
-    /// newlines become carriage returns.
+    /// newlines become carriage returns, one for each CRLF.
     pub fn encode_paste(&self, text: &str) -> Vec<u8> {
         let bracketed = self.input_modes().bracketed_paste;
         // The encoder rewrites its input, and rewriting it again changes
         // nothing, so a retry can reuse the copy.
-        let mut data = text.as_bytes().to_vec();
+        let mut data = text.replace("\r\n", "\n").into_bytes();
         encode(|buffer, len, written| {
             // SAFETY: both buffers are valid for the lengths passed.
             unsafe {

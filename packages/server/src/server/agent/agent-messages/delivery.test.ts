@@ -1144,6 +1144,9 @@ function createRecipient(
     refuseSteer?: boolean;
     outOfBand?: (prompt: AgentPromptInput) => boolean;
     store?: AgentMessageQueueStore;
+    onPrompt?: (recipientId: string) => boolean;
+    /** How long the daemon's callers wait for the provider to start a turn. */
+    awaitStart?: (recipientId: string, started: Promise<void>) => Promise<void>;
   } = {},
 ) {
   const clock = createClock();
@@ -1167,6 +1170,8 @@ function createRecipient(
     schedule: clock.schedule,
     isRunning: () => running,
     canSteer: () => options.canSteer ?? true,
+    onPrompt: options.onPrompt,
+    awaitStart: options.awaitStart,
     subscribe: (listener) => {
       settleListeners.add(listener);
       return () => settleListeners.delete(listener);
@@ -1793,6 +1798,67 @@ test("queued messages survive a person's prompt that fails to send", async () =>
   expect(recipient.delivery.hasPending("recipient")).toBe(true);
   await recipient.endTurn();
   expect(recipient.ids()).toEqual(["report"]);
+  await recipient.delivery.close();
+});
+
+test("only a prompt the recipient accepted takes it over", async () => {
+  const announced: string[] = [];
+  const memory = createMemoryAgentMessageQueueStore();
+  let full = true;
+  const recipient = createRecipient({
+    running: false,
+    onPrompt: (recipientId) => {
+      announced.push(recipientId);
+      return false;
+    },
+    store: {
+      ...memory,
+      enqueue: async (input) => (full ? { status: "full", limit: 100 } : memory.enqueue(input)),
+    },
+  });
+
+  await expect(
+    recipient.delivery.enqueue({ recipientId: "recipient", text: "one too many" }),
+  ).rejects.toThrow("already has 100 queued messages");
+  await recipient.person("refused", "person-1", { fail: new Error("provider refused") });
+  expect(announced).toEqual([]);
+
+  full = false;
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "agent-notification", agentId: "child", event: "finished" },
+    text: "a notice",
+  });
+  expect(announced).toEqual([]);
+  await recipient.endTurn();
+  await recipient.person("hello", "person-2");
+  await recipient.delivery.enqueue({ recipientId: "recipient", text: "and another" });
+
+  expect(announced).toEqual(["recipient", "recipient"]);
+  await recipient.delivery.close();
+});
+
+test("a prompt the provider accepts after the start-wait deadline takes the recipient over", async () => {
+  const announced: string[] = [];
+  let accept!: () => void;
+  const started = new Promise<void>((resolve) => {
+    accept = resolve;
+  });
+  const recipient = createRecipient({
+    running: false,
+    awaitStart: () => Promise.reject(new Error("timed out waiting for the start")),
+    onPrompt: (recipientId) => {
+      announced.push(recipientId);
+      return false;
+    },
+  });
+
+  await recipient.person("hello", "person-1", { started });
+  expect(announced).toEqual([]);
+
+  accept();
+  await recipient.settle();
+  expect(announced).toEqual(["recipient"]);
   await recipient.delivery.close();
 });
 

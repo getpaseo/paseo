@@ -400,33 +400,18 @@ test.skipIf(!endpoint || !markdownFixture)(
     const [match] = await driver.query("testID", "selection-md");
     const { x: left, y: top, height } = match!.frame;
     const at = (dx: number, dy: number) => ({ x: left + dx, y: top + dy });
-    const clipboard = async () =>
-      (await driver.request<{ text: string | null }>("clipboardText")).text;
     const copy = async () => {
       await driver.request("setClipboardText", { text: "" });
       await driver.pressKey("secondary-c");
       // An emptied clipboard reads back as null on X11.
-      await expect.poll(clipboard).toBeTruthy();
-      return clipboard();
+      await expect.poll(driver.clipboardText).toBeTruthy();
+      return driver.clipboardText();
     };
-    const releaseAt = async (point: { x: number; y: number }, button: "left" | "right" = "left") =>
-      driver.request("mouseUp", { ...point, button });
+    const releaseAt = async (point: { x: number; y: number }) => driver.request("mouseUp", point);
     const clickAt = async (point: { x: number; y: number }, clickCount: number) => {
       await driver.request("mouseDown", { ...point, clickCount });
       await releaseAt(point);
     };
-    const openMenu = async (point: { x: number; y: number }) => {
-      await driver.request("mouseDown", { ...point, button: "right" });
-      await releaseAt(point, "right");
-      const menu = async () =>
-        driver.request<{
-          open: boolean;
-          items?: { id: string; label: string; enabled: boolean }[];
-        }>("gpuiMenuState");
-      await expect.poll(async () => (await menu()).open).toBe(true);
-      return (await menu()).items!;
-    };
-    const chooseFromMenu = (id: string) => driver.request("selectGpuiMenuItem", { id });
     // Pixels that differ from a capture taken with nothing selected, so the checks
     // hold whatever color the highlight is.
     const changedSince = async (from: Raw, tag: number) =>
@@ -463,14 +448,14 @@ test.skipIf(!endpoint || !markdownFixture)(
     );
 
     // A right click keeps the selection and offers to copy it.
-    const [copyItem, selectAllItem] = await openMenu(at(14, 6));
+    const [copyItem, selectAllItem] = await driver.openContextMenu(at(14, 6));
     expect([copyItem, selectAllItem]).toMatchObject([
       { label: "Copy", enabled: true },
       { label: "Select All", enabled: true },
     ]);
     await driver.request("setClipboardText", { text: "" });
-    await chooseFromMenu(copyItem!.id);
-    await expect.poll(clipboard).toContain("Ada\tMaths");
+    await driver.chooseMenuItem(copyItem!.id);
+    await expect.poll(driver.clipboardText).toContain("Ada\tMaths");
 
     // A drag that starts on a link selects its text and does not follow it.
     const linkView = await nodeWithId("selection-link-md");
@@ -521,9 +506,9 @@ test.skipIf(!endpoint || !markdownFixture)(
 
     // With nothing selected the menu cannot copy, and its Select All takes the lot.
     await clickAt(at(14, 6), 1);
-    const [emptyCopy, emptySelectAll] = await openMenu(at(14, 6));
+    const [emptyCopy, emptySelectAll] = await driver.openContextMenu(at(14, 6));
     expect(emptyCopy).toMatchObject({ label: "Copy", enabled: false });
-    await chooseFromMenu(emptySelectAll!.id);
+    await driver.chooseMenuItem(emptySelectAll!.id);
     await expect.poll(() => changedSince(before, view.tag)).toBeGreaterThan(2000);
 
     // Pressing outside the view clears it.

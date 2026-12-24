@@ -1,6 +1,7 @@
 import { ActionCover } from "@/actions";
 import {
   createContext,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -50,7 +51,7 @@ import {
   SheetHandle,
 } from "@/components/adaptive-modal-sheet";
 import { SPACING, type Theme } from "@/styles/theme";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import { RetainedPanelActiveContext } from "@/components/retained-panel";
 import { useMenuContext, MenuContextProvider } from "./menu-context";
 import { MenuPage } from "./menu-item";
 import { currentPageId, isSubPageOpen } from "./menu-navigation";
@@ -164,9 +165,10 @@ export interface MenuSurfaceProps {
  */
 export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   const { presentation, open, setOpen, path, prunePages } = useMenuContext("MenuSurface");
-  const active = useRetainedPanelActive();
   const isSheet = presentation === "sheet";
-  const [sheetMounted, setSheetMounted] = useState(active && isSheet && open);
+  const [sheetMounted, setSheetMounted] = useState(isSheet && open);
+  // Keep listening through dismissal. A closed sheet has no portal to remove.
+  const active = !isSheet || open || sheetMounted ? use(RetainedPanelActiveContext) : true;
 
   if (active && isSheet && open && !sheetMounted) {
     setSheetMounted(true);

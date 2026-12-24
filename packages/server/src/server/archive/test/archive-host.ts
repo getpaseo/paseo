@@ -14,7 +14,11 @@ import type {
   ArchiveHeadMeta,
   SessionInboundMessage,
 } from "../../messages.js";
-import { AgentStorage, type StoredAgentRecord } from "../../agent/agent-storage.js";
+import {
+  AgentStorage,
+  agentStorageSchema,
+  type StoredAgentRecord,
+} from "../../agent/agent-storage.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
@@ -22,12 +26,12 @@ import {
   type ArchivedWorkspaceQuery,
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
-import type { DaemonDatabase } from "../../database/index.js";
-import type { SqliteWorkspaceRegistry } from "../../sqlite-workspace-registry.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import {
-  createTestWorkspaceRegistry,
-  openTestWorkspaceDatabase,
-} from "../../test-utils/workspace-registry.js";
+  workspaceRegistrySchema,
+  type SqliteWorkspaceRegistry,
+} from "../../sqlite-workspace-registry.js";
+import { createTestWorkspaceRegistry } from "../../test-utils/workspace-registry.js";
 import type { SyncBackend } from "../../sync/index.js";
 import {
   createSyncTestHost,
@@ -157,15 +161,23 @@ export async function archiveHost(
         reads += 1;
         return state.agents.listByWorkspaces(ids, filter);
       },
+      listHeadsByWorkspaces: (ids: Iterable<string>) => {
+        reads += 1;
+        return state.agents.listHeadsByWorkspaces(ids);
+      },
       onRecordChange: state.agents.onRecordChange.bind(state.agents),
     },
   });
 
   async function open(): Promise<HostState> {
-    const database = openTestWorkspaceDatabase(path.join(home, "paseo.db"));
+    const database = openDaemonDatabase({
+      path: path.join(home, "paseo.db"),
+      modules: [workspaceRegistrySchema, agentStorageSchema],
+      logger,
+    });
     const workspaces = createTestWorkspaceRegistry({ paseoHome: home, logger, database });
     const projects = new FileBackedProjectRegistry(path.join(home, "projects.json"), logger);
-    const agents = new AgentStorage(path.join(home, "agents"), logger);
+    const agents = new AgentStorage(path.join(home, "agents"), logger, { database });
     await Promise.all([workspaces.initialize(), projects.initialize(), agents.initialize()]);
     const heads = createArchiveHeads(counted({ workspaces, projects, agents }));
     return { database, workspaces, projects, agents, heads };

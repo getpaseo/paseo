@@ -62,9 +62,11 @@ import {
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
-import type { PluginAction } from "./actions";
-import { InstallPluginSheet } from "./install-sheet";
 import { pluginErrorText } from "./error-text";
+import { InstallPluginSheet } from "./install-sheet";
+import type { PluginChange, PluginOperationKind } from "./operations";
+import { readyHosts } from "./plugin-hosts";
+import type { PluginGallery } from "./use-plugin-gallery";
 
 const SUBMIT_PLUGIN_URL =
   "https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml";
@@ -156,13 +158,15 @@ function MenuTrigger({ label, testID }: { label: string; testID: string }) {
   );
 }
 
-/** The page's occasional actions: install from a source, turn plugins off, submit a plugin. */
-export function PluginGalleryMenu({ serverId }: { serverId: string }) {
+/** The screen's occasional actions: install from a source, turn plugins off, submit a plugin. */
+export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
   const { t } = useTranslation();
   const toast = useToast();
-  // COMPAT(pluginSourceInstallation): added in v0.8.0; remove gate after 2027-03-16.
-  const sourceInstallSupported = useHostFeature(serverId, "pluginSourceInstallation");
-  const { config, patchConfig } = useDaemonConfig(serverId);
+  const { scope, shown } = gallery;
+  const sourceInstallSupported = readyHosts(shown).some((host) => host.installs.sources);
+  // Turning every plugin off is a decision about one host.
+  const host = scope.kind === "host" ? scope.host : null;
+  const { config, patchConfig } = useDaemonConfig(host?.serverId ?? null);
   const [installing, setInstalling] = useState(false);
   const pluginsOn = config?.pluginsEnabled === true;
   const openInstall = useCallback(() => setInstalling(true), []);
@@ -192,18 +196,20 @@ export function PluginGalleryMenu({ serverId }: { serverId: string }) {
               {t("settings.plugins.gallery.actions.installFromSource")}
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={!config}>
-            {pluginsOn
-              ? t("settings.plugins.gallery.actions.turnOff")
-              : t("settings.plugins.gallery.actions.turnOnAll")}
-          </DropdownMenuItem>
+          {host ? (
+            <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={!config}>
+              {pluginsOn
+                ? t("settings.plugins.gallery.actions.turnOff")
+                : t("settings.plugins.gallery.actions.turnOnAll")}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem leading={linkIcon} onSelect={submit}>
             {t("settings.plugins.gallery.actions.submit")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {installing ? (
-        <InstallPluginSheet serverId={serverId} target={SOURCE_TARGET} onClose={closeInstall} />
+        <InstallPluginSheet gallery={gallery} target={SOURCE_TARGET} onClose={closeInstall} />
       ) : null}
     </>
   );
@@ -294,7 +300,7 @@ function InstalledMenuHeader({
   logsSupported: boolean;
   requiredSupported: boolean;
   clientDecision: PluginExecutionDecision | null;
-  pendingAction?: PluginAction;
+  pendingAction?: PluginOperationKind;
   hasListingLinks: boolean;
   onReload(): void;
   onOpenLogs(): void;
@@ -353,7 +359,7 @@ function InstalledMenuRemove({
   pendingAction,
   onRemove,
 }: {
-  pendingAction?: PluginAction;
+  pendingAction?: PluginOperationKind;
   onRemove(): void;
 }) {
   const { t } = useTranslation();
@@ -406,15 +412,17 @@ export function PluginActionsMenu({
   displayName,
   repositoryUrl,
   pendingAction,
-  onAction,
+  onChange,
+  onRemove,
 }: {
   serverId: string;
   plugin?: PluginListItem;
   listing?: PluginListing;
   displayName?: string;
   repositoryUrl?: string;
-  pendingAction?: PluginAction;
-  onAction?(action: PluginAction): void;
+  pendingAction?: PluginOperationKind;
+  onChange?(change: PluginChange): void;
+  onRemove?(): void;
 }) {
   const { t } = useTranslation();
   // COMPAT(pluginLogs): added in v0.4.0, remove gate after 2027-08-16.
@@ -424,11 +432,11 @@ export function PluginActionsMenu({
   const { decision: clientDecision, toggle: toggleClientExecution } =
     usePluginClientExecutionToggle(serverId, plugin);
   const [logsOpen, setLogsOpen] = useState(false);
-  const reload = useCallback(() => onAction?.("reload"), [onAction]);
-  const remove = useCallback(() => onAction?.("remove"), [onAction]);
+  const reload = useCallback(() => onChange?.("reload"), [onChange]);
+  const remove = useCallback(() => onRemove?.(), [onRemove]);
   const toggleRequired = useCallback(
-    () => onAction?.(plugin?.required ? "unrequire" : "require"),
-    [onAction, plugin?.required],
+    () => onChange?.(plugin?.required ? "unrequire" : "require"),
+    [onChange, plugin?.required],
   );
   const openLogs = useCallback(() => setLogsOpen(true), []);
   const closeLogs = useCallback(() => setLogsOpen(false), []);

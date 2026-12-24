@@ -8,6 +8,12 @@ export type ToolCall =
   | { kind: "read" | "write" | "shell"; detail: string }
   | { kind: "paseo"; label: string; detail?: string; host?: RemoteHostId };
 
+/** What the user says. With a `skill`, the message opens by invoking it. */
+export interface UserMessage {
+  skill?: string;
+  text: string;
+}
+
 /**
  * One step of a scripted scene. Beats play in order, each after the one before it ends.
  *
@@ -23,8 +29,8 @@ export type ToolCall =
 export type Beat<Mark extends string = string, Target extends string = string> =
   | { kind: "wait"; ms: number }
   | { kind: "click"; target: Target }
-  | { kind: "type"; text: string }
-  | { kind: "user"; text: string }
+  | ({ kind: "type" } & UserMessage)
+  | ({ kind: "user" } & UserMessage)
   | { kind: "agent"; text: string }
   | { kind: "tools"; calls: ToolCall[] }
   | { kind: "turnEnd"; worked?: string }
@@ -64,6 +70,8 @@ export const COMPOSER = "composer";
 export interface SceneScript {
   /** The length of the whole script. At this time the scene shows its finished state. */
   duration: number;
+  /** When the user's first message is sent, after the pointer and the typing that lead up to it. */
+  firstMessageAt: number;
   entries: TranscriptEntry[];
   /** What the user is typing: the text so far, until it is sent. */
   draft(ms: number): string;
@@ -99,6 +107,11 @@ const POINTER_APPROACH_MS = 900;
 const POINTER_PRESS_MS = 240;
 const POINTER_FADE_MS = 150;
 
+/** The message as the composer holds it, before it is sent. */
+function composed({ skill, text }: UserMessage): string {
+  return skill ? `/${skill} ${text}` : text;
+}
+
 function typingMs(text: string): number {
   return Math.max(SHORTEST_TYPING_MS, text.length * TYPING_MS_PER_CHARACTER);
 }
@@ -111,7 +124,7 @@ function beatMs(beat: Beat): number {
     case "click":
       return POINTER_APPROACH_MS + POINTER_PRESS_MS;
     case "type":
-      return typingMs(beat.text) + PAUSE_BEFORE_SEND_MS;
+      return typingMs(composed(beat)) + PAUSE_BEFORE_SEND_MS;
     case "user":
       return SEND_MS;
     case "agent":
@@ -211,7 +224,7 @@ export function script<Mark extends string, Target extends string>(
   });
   for (const { id, start, end, beat } of timed) {
     if (isTranscriptBeat(beat)) entries.push({ id, start, end, beat });
-    if (beat.kind === "type") typing.push({ start, end, text: beat.text });
+    if (beat.kind === "type") typing.push({ start, end, text: composed(beat) });
     if (beat.kind === "user") turns.push({ start, end: duration });
     if (beat.kind === "turnEnd") {
       const turn = turns.at(-1);
@@ -228,6 +241,7 @@ export function script<Mark extends string, Target extends string>(
 
   return {
     duration,
+    firstMessageAt: turns[0]?.start ?? 0,
     entries,
     draft(ms) {
       const beat = typing.find(({ start, end }) => ms >= start && ms < end);

@@ -1,22 +1,31 @@
+import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import {
   ACCESS_PERMISSION_PRESETS,
   type AccessInvitationRequest,
+  type AccessInvitationSummary,
   type AccessPermissionPreset,
 } from "@getpaseo/protocol/access";
 import { composeInviteLinks, type DirectEndpoint } from "@getpaseo/protocol/invite-links";
+import {
+  followInvite,
+  UNLISTED_INVITE,
+  type InviteEnding,
+  type InviteProgress,
+} from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
 import { messageOf } from "@/utils/message-of";
 
 /**
- * The `+ Pair or invite` form: who the invite is for, how they reach this host, and the link that
- * comes back. Plain data and commands with no React, so the whole flow is testable with a fake
- * `createInvitation`. See docs/forms.md.
+ * The `+ Pair or invite` form: who the invite is for, how they reach this host, the link that
+ * comes back and what became of it. Plain data and commands with no React, so the whole flow is
+ * testable with a fake `createInvitation`. See docs/forms.md.
  */
 
 export type InviteAudience = "self" | "other";
 export type InviteRole = AccessPermissionPreset;
 export type InviteConnection = "relay" | "direct" | "tailscale";
 export type InviteNameError = "required" | "tooLong";
+export type InviteStatus = "live" | InviteEnding;
 
 /** Short on purpose: the link is a credential that goes through a chat or a QR code. */
 export const INVITE_EXPIRES_IN_MS = 10 * 60_000;
@@ -65,7 +74,7 @@ export interface InviteFormSeed {
 export interface InviteFormDeps {
   createInvitation(
     request: AccessInvitationRequest,
-  ): Promise<{ token: string; invitation: { createdAt: string; expiresAt: string } }>;
+  ): Promise<{ token: string; invitation: AccessInvitationSummary }>;
   now?(): number;
 }
 
@@ -110,8 +119,8 @@ export type InviteFormState =
       linkKind: InviteLinkKind;
       /** Time left, counted from the clock as of the last `refresh`. */
       expiry: InviteExpiry;
-      /** The invite can no longer be used. */
-      expired: boolean;
+      /** Anything but `live` means the link can no longer be used. */
+      status: InviteStatus;
     });
 
 export interface InviteFormModel {
@@ -120,15 +129,17 @@ export interface InviteFormModel {
   /** Null when the host stops saying; the form goes back to loading. */
   applyCurrentAccount(accountId: string | null): void;
   applyEndpoints(endpoints: InviteEndpoints | null): void;
+  /** The host's accounts directory, each time it arrives. It tells what became of the invite. */
+  applyDirectory(directory: AccessAccountsSnapshot): void;
   setAudience(audience: InviteAudience): void;
   setName(name: string): void;
   setRole(role: InviteRole): void;
   setConnection(connection: InviteConnection): void;
   /** Creates the invite and moves to the share step. A failure stays on the form. */
   submit(): Promise<void>;
-  /** Re-reads the clock. Listeners hear about it only when the time left or `expired` changed. */
+  /** Re-reads the clock. Listeners hear about it only when the time left or `status` changed. */
   refresh(): void;
-  /** Leaves the share step for a fresh invite to the same person. */
+  /** Leaves the share step for a fresh invite, to the same person unless they already joined. */
   startOver(): void;
 }
 
@@ -150,6 +161,8 @@ type Phase =
       submitted: Submitted;
       link: ShareableLink;
       expiresAtMs: number;
+      invitation: AccessInvitationSummary;
+      progress: InviteProgress;
     };
 
 interface Inputs {
@@ -161,6 +174,8 @@ interface Inputs {
   shownConnection: InviteConnection | null;
   currentAccountId: string | null;
   endpoints: InviteEndpoints | null;
+  /** The last directory to arrive; it can list a new invite before the create request answers. */
+  directory: AccessAccountsSnapshot | null;
   phase: Phase;
   nameError: InviteNameError | null;
   submitError: InviteSubmitError | null;
@@ -270,6 +285,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     shownConnection: null,
     currentAccountId: seed.currentAccountId,
     endpoints: seed.endpoints,
+    directory: null,
     phase: { step: "form" },
     nameError: null,
     submitError: null,
@@ -352,7 +368,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       link: phase.link.url,
       linkKind: phase.link.kind,
       expiry: describeInviteExpiry(timeLeftMs),
-      expired: timeLeftMs <= 0,
+      status: phase.progress.ending ?? (timeLeftMs <= 0 ? "expired" : "live"),
     };
   }
 
@@ -428,13 +444,48 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       // whatever this device's clock says. It is counted from now, when the invite arrived.
       const lifetimeMs =
         Date.parse(created.invitation.expiresAt) - Date.parse(created.invitation.createdAt);
-      publish({ phase: { step: "share", submitted, link, expiresAtMs: now() + lifetimeMs } });
+      const { invitation } = created;
+      const progress = inputs.directory
+        ? followInvite(UNLISTED_INVITE, {
+            invitation,
+            directory: inputs.directory,
+            expired: false,
+          })
+        : UNLISTED_INVITE;
+      publish({
+        phase: {
+          step: "share",
+          submitted,
+          link,
+          expiresAtMs: now() + lifetimeMs,
+          invitation,
+          progress,
+        },
+      });
     } catch (error) {
       publish({
         phase: { step: "form" },
         submitError: { kind: "failed", message: messageOf(error) },
       });
     }
+  }
+
+  function applyDirectory(directory: AccessAccountsSnapshot): void {
+    inputs = { ...inputs, directory };
+    const { phase } = inputs;
+    if (phase.step !== "share") return;
+    const progress = followInvite(phase.progress, {
+      invitation: phase.invitation,
+      directory,
+      expired: now() >= phase.expiresAtMs,
+    });
+    const next: Phase = { ...phase, progress };
+    if (progress.ending === phase.progress.ending) {
+      // The screen reads the same; keep what the next directory is compared with.
+      inputs = { ...inputs, phase: next };
+      return;
+    }
+    publish({ phase: next });
   }
 
   /** Edits count only while the form is open; the creating and share steps describe what was sent. */
@@ -456,6 +507,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     applyEndpoints(endpoints) {
       if (!sameEndpoints(inputs.endpoints, endpoints)) publish({ endpoints });
     },
+    applyDirectory,
     setAudience: (audience) => editForm({ audience, nameError: null, submitError: null }),
     setName: (name) => editForm({ name, nameError: null, submitError: null }),
     setRole: (role) => editForm({ role }),
@@ -469,12 +521,15 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       if (inputs.phase.step !== "share" || state.step !== "share") return;
       const next = derive(inputs);
       if (next.step !== "share") return;
-      if (next.expired === state.expired && sameExpiry(next.expiry, state.expiry)) return;
+      if (next.status === state.status && sameExpiry(next.expiry, state.expiry)) return;
       publish({});
     },
     startOver() {
-      if (inputs.phase.step !== "share") return;
-      publish({ phase: { step: "form" }, submitError: null });
+      const { phase } = inputs;
+      if (phase.step !== "share") return;
+      // Inviting the same name again would create a second account for someone already in.
+      const name = phase.progress.ending === "joined" ? "" : inputs.name;
+      publish({ phase: { step: "form" }, name, submitError: null });
     },
   };
 }

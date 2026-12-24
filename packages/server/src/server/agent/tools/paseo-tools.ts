@@ -811,42 +811,28 @@ function createToolCatalog(
       throw new PaseoToolInputError("Agent ID cannot be empty");
     }
 
-    const liveAgents = agentManager.listAgents();
-    const liveExact = liveAgents.find((agent) => !agent.internal && agent.id === trimmed);
+    const liveAgents = agentManager.listAgents().filter((agent) => !agent.internal);
+    const liveExact = liveAgents.find((agent) => agent.id === trimmed);
     if (liveExact) {
       return liveExact.id;
     }
 
-    const storedRecords = await agentStorage.listActive({ includeArchived: true });
-    const knownIds = new Set<string>();
-    for (const agent of liveAgents) {
-      if (!agent.internal) {
-        knownIds.add(agent.id);
-      }
-    }
-    for (const record of storedRecords) {
-      if (!record.internal) {
-        knownIds.add(record.id);
-      }
-    }
-
-    if (knownIds.has(trimmed)) {
-      return trimmed;
-    }
-
     const normalized = trimmed.toLowerCase();
-    if (FULL_AGENT_UUID_PATTERN.test(trimmed)) {
-      for (const id of knownIds) {
-        if (id.toLowerCase() === normalized) {
-          return id;
-        }
-      }
+    const prefixMatches = Array.from(
+      new Set([
+        ...liveAgents
+          .map((agent) => agent.id)
+          .filter((id) => id.toLowerCase().startsWith(normalized)),
+        ...(await agentStorage.listIdsByPrefix(trimmed, { ignoreCase: true })),
+      ]),
+    );
+
+    if (prefixMatches.includes(trimmed)) {
       return trimmed;
     }
-
-    const prefixMatches = Array.from(knownIds).filter((id) =>
-      id.toLowerCase().startsWith(normalized),
-    );
+    if (FULL_AGENT_UUID_PATTERN.test(trimmed)) {
+      return prefixMatches.find((id) => id.toLowerCase() === normalized) ?? trimmed;
+    }
     if (prefixMatches.length === 1 && prefixMatches[0]) {
       return prefixMatches[0];
     }
@@ -1508,7 +1494,9 @@ function createToolCatalog(
       .min(1)
       .optional()
       .describe(
-        "Existing workspace id. Agent-scoped calls default to the caller workspace; top-level calls create a new local workspace when omitted.",
+        scope === "agent"
+          ? "Existing workspace id. Defaults to your workspace."
+          : "Existing workspace id. Creates a new local workspace when omitted.",
       ),
   };
   const agentToAgentInputSchema = {
@@ -2144,7 +2132,10 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false). Top-level creation without workspaceId creates a new local workspace. Requires a <provider>/<model> pair and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        (scope === "agent"
+          ? "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false)."
+          : "Create an agent. Top-level creation without workspaceId creates a new local workspace.") +
+        " Requires a <provider>/<model> pair and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2643,8 +2634,7 @@ function createToolCatalog(
       targetStatus === "running" ||
       targetStatus === "initializing" ||
       targetWaitingOn > 0 ||
-      agentManager.hasPendingWakeup(agentId) ||
-      agentManager.hasPendingPermissions(agentId) ||
+      agentManager.hasPendingActivity(agentId) ||
       (options.agentMessages?.().hasPending(agentId) ?? false)
     );
   }

@@ -10,7 +10,7 @@ import {
 import { z } from "zod";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import { relative } from "node:path";
@@ -399,7 +399,7 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: {
-        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+        work: { extends: harness.registration.id, label: "Work", instanceSettings: {} },
       },
       instanceStorage: createProviderInstanceStorage({ paseoHome }),
     });

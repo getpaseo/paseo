@@ -1,7 +1,9 @@
-import { writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 
 import { isPlatform } from "../../test-utils/platform.js";
@@ -10,6 +12,8 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
 import { catalogConnection } from "./test-utils/catalog-connection.js";
 
 describe("provider snapshot manager instances", () => {
@@ -20,8 +24,11 @@ describe("provider snapshot manager instances", () => {
   function hooks(overrides: Partial<ProviderInstanceHooks> = {}): ProviderInstanceHooks {
     return {
       instanceSettings: {
-        schema: z.object({}),
-        fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+        schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
+        fields: [
+          { type: "directory", key: "config", label: "Config" },
+          { type: "secret", key: "apiKey", label: "API key", required: true },
+        ],
       },
       resolveInstance: (ctx) => ({
         env: { INSTANCE_KEY: ctx.secrets.apiKey ?? "" },
@@ -51,12 +58,14 @@ describe("provider snapshot manager instances", () => {
 
   function useInstance(base = "inst", label = "Work") {
     manager.applyMutableProviderConfig({
-      work: { extends: base, label, instanceDir: true },
+      work: { extends: base, label, instanceSettings: { config: { mode: "managed" } } },
     });
   }
 
   const workEntry = async () =>
     (await manager.listProviders({ wait: true })).find((entry) => entry.provider === "work");
+
+  const environments = async () => (await manager.listUsageProviders()).environments;
 
   function publishedEntry(provider: string, snapshot = manager.getSnapshot()) {
     return snapshot.records.find((record) => record.entry.provider === provider)?.entry;
@@ -92,18 +101,18 @@ describe("provider snapshot manager instances", () => {
       error: expect.stringContaining("apiKey"),
       instanceSettings: { secretStatus: { apiKey: false } },
     });
-    expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["apiKey"]);
+    expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
   });
 
   test("usage discovery sees the instance's env, and skips an instance that cannot resolve", async () => {
     manager.replacePluginProviders([plugin("inst", hooks())]);
     useInstance();
 
-    expect(await manager.listProviderEnvironments()).toEqual([]);
+    expect(await environments()).toEqual([]);
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
 
     await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
-    const [environment] = await manager.listProviderEnvironments();
+    const [environment] = await environments();
 
     expect(environment).toMatchObject({ provider: "inst", env: { INSTANCE_KEY: "sk-work" } });
     expect(environment.env).not.toHaveProperty("INSTANCE_AMBIENT");
@@ -114,9 +123,59 @@ describe("provider snapshot manager instances", () => {
     manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work" } });
     await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
 
-    const [environment] = await manager.listProviderEnvironments();
+    const [environment] = await environments();
 
     expect(environment).toMatchObject({ env: { INSTANCE_KEY: "sk-work" } });
+  });
+
+  test("usage discovery learns which instance an environment belongs to, and follows a rename", async () => {
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
+
+    const [before] = await environments();
+    useInstance("inst", "Client");
+    const [renamed] = await environments();
+
+    expect(before).toMatchObject({
+      id: "work",
+      label: "Work",
+      managedDirPath: path.join(home, "providers", "work"),
+    });
+    expect(renamed).toMatchObject({ id: "work", label: "Client" });
+  });
+
+  test("only providers that launch with nothing of their own run on the host's logins", async () => {
+    manager.replacePluginProviders([
+      plugin(
+        "inst",
+        hooks({
+          instanceSettings: {
+            schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
+            fields: [{ type: "directory", key: "config", label: "Config" }],
+          },
+          resolveInstance: ({ directories: { config } }) => ({
+            env: config ? { INSTANCE_HOME: config.path } : {},
+          }),
+        }),
+      ),
+    ]);
+    manager.applyMutableProviderConfig({
+      preset: { extends: "inst", label: "Preset" },
+      folder: {
+        extends: "inst",
+        label: "Folder",
+        instanceSettings: { config: { mode: "managed" } },
+      },
+      keyed: { extends: "inst", label: "Keyed", env: { INSTANCE_KEY: "sk" } },
+    });
+
+    const { hostProviders } = await manager.listUsageProviders();
+
+    expect(hostProviders.filter((entry) => entry.provider === "inst")).toEqual([
+      { id: "inst", label: "inst", provider: "inst" },
+      { id: "preset", label: "Preset", provider: "inst" },
+    ]);
   });
 
   test("a locator the instance hook sets reaches a usage source that reads that locator", async () => {
@@ -126,7 +185,7 @@ describe("provider snapshot manager instances", () => {
     manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work" } });
     await manager.setInstanceSecrets("work", { apiKey: "sk" });
 
-    const [environment] = await manager.listProviderEnvironments();
+    const [environment] = await environments();
 
     expect(selectProviderUsageEnv(environment)).toMatchObject({ HOME: "/instance-home" });
   });
@@ -144,6 +203,8 @@ describe("provider snapshot manager instances", () => {
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
   });
 
+  type MutableProviders = Parameters<ProviderSnapshotManager["applyMutableProviderConfig"]>[0];
+
   /** An instance whose first launch waits in its prepare hook; `edit` swaps its env key mid-wait. */
   async function instanceWaitingToPrepare() {
     const preparing = Promise.withResolvers<void>();
@@ -159,14 +220,17 @@ describe("provider snapshot manager instances", () => {
         }),
       ),
     ]);
-    const configure = (env: Record<string, string>) =>
-      manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work", env } });
+    const configure = (env: Record<string, string>, added: MutableProviders = {}) =>
+      manager.applyMutableProviderConfig({
+        work: { extends: "inst", label: "Work", env },
+        ...added,
+      });
     configure({ OLD_KEY: "1" });
     await manager.setInstanceSecrets("work", { apiKey: "sk" });
     return {
       started: preparing.promise,
-      editAndResume: (env: Record<string, string>) => {
-        configure(env);
+      editAndResume: (env: Record<string, string>, added?: MutableProviders) => {
+        configure(env, added);
         finishPreparing.resolve();
       },
     };
@@ -188,15 +252,28 @@ describe("provider snapshot manager instances", () => {
 
   test("usage discovery across a config change skips the superseded entry, and the next call uses the new keys", async () => {
     const instance = await instanceWaitingToPrepare();
-    const discovery = manager.listProviderEnvironments();
+    const discovery = environments();
     await instance.started;
     instance.editAndResume({ NEW_KEY: "1" });
 
     await expect(discovery).resolves.toEqual([]);
-    const [next] = await manager.listProviderEnvironments();
+    const [next] = await environments();
     expect(next.configuredEnvKeys).toContain("NEW_KEY");
     expect(next.configuredEnvKeys).not.toContain("OLD_KEY");
     expect(next.env).toMatchObject({ NEW_KEY: "1" });
+  });
+
+  test("one usage read describes one configuration, even when it changes mid-read", async () => {
+    const instance = await instanceWaitingToPrepare();
+    const discovery = manager.listUsageProviders();
+    await instance.started;
+    instance.editAndResume({ NEW_KEY: "1" }, { later: { extends: "claude", label: "Later" } });
+
+    const { hostProviders } = await discovery;
+    const next = await manager.listUsageProviders();
+
+    expect(hostProviders.map((entry) => entry.id)).not.toContain("later");
+    expect(next.hostProviders.map((entry) => entry.id)).toContain("later");
   });
 
   test.skipIf(isPlatform("win32"))(
@@ -233,7 +310,7 @@ describe("provider snapshot manager instances", () => {
     await expect(client.checkAvailability?.()).resolves.toMatchObject({ status: "available" });
 
     manager.applyMutableProviderConfig({
-      work: { extends: "inst", label: "Work", instanceDir: true },
+      work: { extends: "inst", label: "Work", instanceSettings: { config: { mode: "managed" } } },
       other: { extends: "inst", label: "Other" },
     });
 
@@ -427,8 +504,8 @@ describe("provider snapshot manager instances", () => {
       if (publishedEntry("peer", current)?.status === "error") peerFailed.resolve();
     });
     manager.applyMutableProviderConfig({
-      work: { extends: "inst", label: "Work", instanceDir: true },
-      peer: { extends: "inst", label: "Peer", instanceDir: true },
+      work: { extends: "inst", label: "Work", instanceSettings: { config: { mode: "managed" } } },
+      peer: { extends: "inst", label: "Peer", instanceSettings: { config: { mode: "managed" } } },
     });
     const listed = workEntry();
 
@@ -496,6 +573,72 @@ describe("provider snapshot manager instances", () => {
     });
   });
 
+  const configurable = (): ProviderInstanceHooks =>
+    hooks({
+      instanceSettings: {
+        schema: z.object({ baseUrl: z.string().optional() }),
+        fields: [
+          { type: "secret", key: "apiKey", label: "API key", required: true },
+          { type: "text", key: "baseUrl", label: "Base URL" },
+        ],
+      },
+    });
+
+  /** The settings of `work` in every snapshot published while an edit is applied. */
+  async function settingsPublishedDuring(edit: () => void) {
+    const published: unknown[] = [];
+    manager.on("change", ({ current }) => {
+      published.push(publishedWorkEntry(current)?.instanceSettings);
+    });
+    edit();
+    published.push(publishedWorkEntry()?.instanceSettings);
+    await workEntry();
+    published.push(publishedWorkEntry()?.instanceSettings);
+    return published;
+  }
+
+  test("every snapshot published across a settings edit carries the saved settings", async () => {
+    manager.replacePluginProviders([plugin("inst", configurable())]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    await workEntry();
+
+    const published = await settingsPublishedDuring(() =>
+      manager.applyMutableProviderConfig({
+        work: {
+          extends: "inst",
+          label: "Work",
+          instanceSettings: { config: { mode: "managed" }, baseUrl: "https://llm.example.test" },
+        },
+      }),
+    );
+
+    expect(published.length).toBeGreaterThan(2);
+    for (const settings of published) {
+      expect(settings).toMatchObject({
+        values: { baseUrl: "https://llm.example.test" },
+        secretStatus: { apiKey: true },
+      });
+    }
+  });
+
+  test("an instance moved to another provider does not report the old provider's secrets", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", configurable()),
+      plugin("other", configurable()),
+    ]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    await workEntry();
+
+    const published = await settingsPublishedDuring(() => useInstance("other"));
+
+    expect(published).not.toContainEqual(
+      expect.objectContaining({ secretStatus: { apiKey: true } }),
+    );
+    expect(published.at(-1)).toMatchObject({ secretStatus: { apiKey: false } });
+  });
+
   test("built-in providers take their instance hooks from the manager's options", async () => {
     manager.destroy();
     manager = new ProviderSnapshotManager({
@@ -507,14 +650,16 @@ describe("provider snapshot manager instances", () => {
 
     const codex = (await manager.listProviders({ wait: true })).find((e) => e.provider === "codex");
 
-    expect(codex?.instanceSettings?.fields.map((field) => field.key)).toEqual(["apiKey"]);
+    expect(codex?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
   });
 
   test("an instance offers its sign-in command once it can resolve", async () => {
     manager.replacePluginProviders([
       plugin(
         "inst",
-        hooks({ signInCommand: (ctx) => [`TOOL_HOME=${ctx.instanceDir}`, "tool", "login"] }),
+        hooks({
+          signInCommand: (ctx) => [`TOOL_HOME=${ctx.directories.config?.path}`, "tool", "login"],
+        }),
       ),
     ]);
     useInstance();
@@ -550,8 +695,11 @@ describe("provider snapshot manager instances", () => {
         "inst",
         hooks({
           instanceSettings: {
-            schema: z.object({}),
-            fields: [{ type: "secret", key: "apiKey", label: "API key" }],
+            schema: z.object({ config: DirectoryFieldValueSchema.optional() }),
+            fields: [
+              { type: "directory", key: "config", label: "Config" },
+              { type: "secret", key: "apiKey", label: "API key" },
+            ],
           },
         }),
       ),
@@ -604,5 +752,157 @@ describe("provider snapshot manager instances", () => {
     configure({ EDIT: "2" });
 
     await expect.poll(() => closed, { timeout: 10_000 }).toContain("1");
+  });
+});
+
+describe("built-in Claude and Codex instances", () => {
+  const SECRET = "sk-zai-only-in-the-secrets-file";
+  let home: string;
+  let manager: ProviderSnapshotManager;
+
+  // No CLI is installed for these providers, so listing them starts no process.
+  const missing = () => ({ command: [path.join(home, "no-such-cli")] });
+  const configured = () => ({
+    claude: missing(),
+    codex: missing(),
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+    omp: { enabled: false },
+  });
+  const instances = () => ({
+    ...configured(),
+    "claude-work": {
+      extends: "claude",
+      label: "Claude (Work)",
+      instanceSettings: { configDir: { mode: "managed" } },
+    },
+    "claude-zai": {
+      extends: "claude",
+      label: "Claude (Z.AI)",
+      instanceSettings: { credentialSource: "api_key", baseUrl: "https://api.z.ai/api/anthropic" },
+    },
+    "codex-work": {
+      extends: "codex",
+      label: "Codex (Work)",
+      instanceSettings: { codexHome: { mode: "managed" } },
+    },
+  });
+
+  const settles = { timeout: 10_000 };
+
+  async function entries() {
+    const listed = await manager.listProviders({ wait: true });
+    return Object.fromEntries(listed.map((entry) => [entry.provider, entry]));
+  }
+
+  /** Every file under the daemon home that mentions the secret. */
+  async function filesHoldingSecret(): Promise<string[]> {
+    const found = await readdir(home, { recursive: true, withFileTypes: true });
+    const files = found.filter((entry) => entry.isFile());
+    const holding = await Promise.all(
+      files.map(async (entry) => {
+        const file = path.join(entry.parentPath, entry.name);
+        const content = await readFile(file, "utf8");
+        return content.includes(SECRET) ? path.relative(home, file) : null;
+      }),
+    );
+    return holding.filter((file): file is string => file !== null);
+  }
+
+  beforeEach(async () => {
+    home = await createTempDir("snapshot-builtin-instances-");
+    manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      instanceStorage: createProviderInstanceStorage({ paseoHome: home }),
+      builtinInstanceHooks: {
+        // Removing an instance on macOS would otherwise reach the developer's Keychain.
+        claude: createClaudeInstanceHooks({ runSecurity: async () => {} }),
+        codex: codexInstanceHooks,
+      },
+    });
+    manager.applyMutableProviderConfig(instances());
+  });
+
+  afterEach(async () => {
+    await manager.shutdown();
+  });
+
+  test("the default providers offer their settings and nothing to sign in", async () => {
+    const { claude, codex } = await entries();
+
+    expect(claude.instanceSettings).toMatchObject({
+      values: {},
+      secretStatus: { apiKey: false, oauthToken: false },
+    });
+    expect(claude.instanceSettings?.fields.map((field) => field.key)).toEqual([
+      "configDir",
+      "shareStaticConfig",
+      "credentialSource",
+      "apiKey",
+      "oauthToken",
+      "baseUrl",
+    ]);
+    expect(codex.instanceSettings).toMatchObject({ values: {}, secretStatus: { apiKey: false } });
+    expect(codex.instanceSettings?.fields.map((field) => field.key)).toEqual([
+      "codexHome",
+      "shareStaticConfig",
+      "credentialSource",
+      "apiKey",
+      "baseUrl",
+    ]);
+    expect(claude.signInCommand).toBeUndefined();
+    expect(codex.signInCommand).toBeUndefined();
+  });
+
+  test("accounts with their own directories run side by side, each with its own sign-in", async () => {
+    await entries();
+    await expect
+      .poll(async () => (await entries())["claude-work"].signInCommand, settles)
+      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("claude-work"));
+    await expect
+      .poll(async () => (await entries())["codex-work"].signInCommand, settles)
+      .toContain(createProviderInstanceStorage({ paseoHome: home }).directoryPath("codex-work"));
+
+    const { clients } = manager.getAgentManagerProviderState();
+    const workStore = clients["codex-work"].nativeSessionStoreKey?.();
+    const defaultStore = clients.codex.nativeSessionStoreKey?.();
+    expect(workStore).toEqual(expect.any(String));
+    expect(defaultStore).toEqual(expect.any(String));
+    expect(workStore).not.toBe(defaultStore);
+  });
+
+  test("a gateway key lives in the secrets file and nowhere a client can read", async () => {
+    await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
+    const listed = await entries();
+
+    expect(listed["claude-zai"].instanceSettings).toMatchObject({
+      values: { credentialSource: "api_key", baseUrl: "https://api.z.ai/api/anthropic" },
+      secretStatus: { apiKey: true },
+    });
+    const { clients } = manager.getAgentManagerProviderState();
+    await expect(clients["claude-zai"].resolveUsageLaunch?.()).resolves.toMatchObject({
+      env: { ANTHROPIC_API_KEY: SECRET, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic" },
+    });
+    expect(JSON.stringify([listed, manager.getSnapshot()])).not.toContain(SECRET);
+    await expect(filesHoldingSecret()).resolves.toEqual(["provider-secrets.json"]);
+  });
+
+  test("deleting instances removes their directories and keys", async () => {
+    await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
+    const { clients } = manager.getAgentManagerProviderState();
+    await clients["codex-work"].resolveUsageLaunch?.();
+    await clients["claude-work"].resolveUsageLaunch?.();
+    const storage = createProviderInstanceStorage({ paseoHome: home });
+    const directories = ["claude-work", "codex-work"].map((id) => storage.directoryPath(id));
+    const existing = () => directories.filter((directory) => existsSync(directory));
+    expect(existing()).toEqual(directories);
+
+    manager.applyMutableProviderConfig(configured(), {
+      removeProviders: ["claude-work", "claude-zai", "codex-work"],
+    });
+
+    await expect.poll(existing, settles).toEqual([]);
+    await expect.poll(filesHoldingSecret, settles).toEqual([]);
   });
 });
