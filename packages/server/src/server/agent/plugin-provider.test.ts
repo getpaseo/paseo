@@ -10,7 +10,7 @@ import {
 import { z } from "zod";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import { relative } from "node:path";
@@ -39,6 +39,7 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
@@ -312,7 +313,7 @@ test("a replaced instance client keeps running its sessions and is shut down whe
   });
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
   expect(harness.closeCount()).toBe(closedBefore);
 
   await session.close();
@@ -329,7 +330,7 @@ test("a replaced instance client with no sessions is shut down at once", async (
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
 
-  definition.retireClient!(replaced);
+  replaced.retire!();
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
 });
@@ -349,13 +350,44 @@ test("a replaced instance client is shut down when its only session fails to ope
   const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
   await replaced.isAvailable();
   const closedBefore = harness.closeCount();
-  retireWhileOpening = () => definition.retireClient!(replaced);
+  retireWhileOpening = () => replaced.retire!();
 
   await expect(
     replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
   ).rejects.toThrow("open failed");
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is released once, however often it is retired", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type === "session.open") retireWhileOpening();
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const shutdown = replaced.shutdown!.bind(replaced);
+  let stops = 0;
+  replaced.shutdown = () => {
+    stops += 1;
+    return shutdown();
+  };
+  retireWhileOpening = () => replaced.retire!();
+
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  expect(stops).toBe(0);
+  await session.close();
+  replaced.retire!();
+
+  expect(stops).toBe(1);
 });
 
 test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
@@ -368,9 +400,12 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: {
-        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+        work: { extends: harness.registration.id, label: "Work", instanceSettings: {} },
       },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const client = providers.work.createClient(logger);
     expect(client.capabilities.supportsDynamicModes).toBe(false);
@@ -418,7 +453,10 @@ test("a rotated key of an instance keeps the old plugin connection until its ses
     const providers = buildProviderRegistry(logger, {
       pluginProviders: plugins.definitions(),
       providerOverrides: { work: { extends: template.id, label: "Work" } },
-      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+      instanceStorage: createProviderInstanceStorage({
+        paseoHome,
+        database: openProviderInstanceTestDatabase(),
+      }),
     });
     const { instancePort, createClient } = providers.work;
     const client = createClient(logger);
@@ -1210,7 +1248,7 @@ test("a replaced instance client keeps its connection while a rewind of its only
     const rewind = session.revertConversation!({ messageId: "user-B" });
     await replayStarted.promise;
     // A key change replaces the client while the rewound session is between native bindings.
-    definition.retireClient!(client);
+    client.retire!();
     replayAllowed.resolve();
     await rewind;
 

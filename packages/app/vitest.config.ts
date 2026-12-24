@@ -183,6 +183,7 @@ export default defineConfig({
           include: [
             "src/**/*.{test,spec}.{ts,tsx}",
             "modules/**/*.{test,spec}.{ts,tsx}",
+            "bundler/**/*.{test,spec}.{ts,tsx}",
             "plugins/**/*.{test,spec}.{ts,tsx}",
             "native-release-version.test.ts",
             "app.config.test.ts",
@@ -301,6 +302,9 @@ export default defineConfig({
       "katex",
     ],
     exclude: [
+      // Native only, and faked by the one test that loads the native text input. Bundling it fails
+      // on its imports of React Native internals.
+      "@mattermost/react-native-paste-input",
       "react-native-enriched-markdown",
       "react-native-reanimated",
       "react-native-gesture-handler",

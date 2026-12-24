@@ -5,6 +5,9 @@ import {
   useShortcutKeys,
 } from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
+import { useKeyedState } from "@/hooks/use-keyed-state";
+import { useStableEvent } from "@/hooks/use-stable-event";
+import { buildComposerTargetKey } from "@/composer/target-key";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -79,7 +82,7 @@ import {
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
-import { getIsElectron, isWeb } from "@/constants/platform";
+import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { composerMinInputHeight } from "@/constants/presentation";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -94,12 +97,11 @@ import {
   type PromptEditorAppearance,
   type PromptEditorHandle,
   type PromptKeyEvent,
+  type PromptLanguage,
   type PromptPaste,
   type PromptReplaceOptions,
   type PromptSelection,
-  type PromptTokenizer,
 } from "@/rich-text";
-import { renderPromptToken } from "@/composer/token-pill";
 import { composerLineHeight } from "@/composer/line-height";
 import {
   resolveSendTooltipLabel,
@@ -116,6 +118,7 @@ import {
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolvePromptResetKey,
+  shouldResetPromptInput,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -226,8 +229,8 @@ export interface MessageInputProps {
   textReplacement: TextReplacement;
   /** Replaces the submit icon with this label, still inside the composer's own toolbar row. */
   submitLabel?: string;
-  /** Reads the files, commands and skills shown as pills. Omit to show the prompt as plain text. */
-  tokenize?: PromptTokenizer;
+  /** What shows as file, command and skill pills. Omit to show the prompt as plain text. */
+  prompt?: PromptLanguage;
 }
 
 export interface MessageInputRef {
@@ -708,6 +711,8 @@ const FULLSCREEN_GLYPH_INSET = 36;
 interface ComposerTextSurfaceProps {
   /** Changing it reloads `value` into the editor with a fresh undo history. */
   resetKey: string;
+  /** Changing it shows `value` as another draft's document. */
+  documentKey: string;
   readOnly: boolean;
   value: string;
   editorRef: React.Ref<PromptEditorHandle>;
@@ -732,7 +737,7 @@ interface ComposerTextSurfaceProps {
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
-  tokenize: PromptTokenizer | undefined;
+  prompt: PromptLanguage | undefined;
 }
 
 /**
@@ -778,6 +783,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         uniProps={props.monospace ? monoPromptAppearance : uiPromptAppearance}
         initialText={props.value}
         resetKey={props.resetKey}
+        documentKey={props.documentKey}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
         editable={props.editable}
@@ -795,8 +801,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onFocus={props.onFocus}
         onBlur={props.onBlur}
         onRenderedLinesChange={props.compact ? props.onRenderedLinesChange : undefined}
-        tokenize={props.tokenize}
-        renderToken={props.tokenize ? renderPromptToken : undefined}
+        prompt={props.prompt}
       />
       {shouldShowFocusHint ? (
         <Text
@@ -1189,7 +1194,7 @@ interface ResolvedMessageInputProps {
   readOnly: boolean;
   textReplacement: TextReplacement;
   submitLabel: string | undefined;
-  tokenize: PromptTokenizer | undefined;
+  prompt: PromptLanguage | undefined;
 }
 
 function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInputProps {
@@ -1239,7 +1244,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     readOnly: props.readOnly ?? false,
     textReplacement: props.textReplacement,
     submitLabel: props.submitLabel,
-    tokenize: props.tokenize,
+    prompt: props.prompt,
   };
 }
 
@@ -1323,7 +1328,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       readOnly,
       textReplacement,
       submitLabel,
-      tokenize,
+      prompt,
     } = resolveMessageInputProps(props);
     const { isPaneFocused } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
@@ -1332,7 +1337,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const { height: windowHeight } = useWindowDimensions();
     const editingSession = useComposerEditingSession(inputMode, props.editingSession);
     const isFullscreen = useComposerFullscreen(editingSession);
-    const [renderedLines, setRenderedLines] = useState(1);
     const maxInputHeight = resolveMaxInputHeight(windowHeight, isCompact);
     const controlSizing = controlSizingForLayout(isCompact);
     const toolbarGlyph = toolbarGlyphsFor(controlSizing).icon;
@@ -1362,6 +1366,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const [promptResetKey, setPromptResetKey] = useState(textReplacement.key);
     const nextPromptResetKey = resolvePromptResetKey(promptResetKey, textReplacement);
     if (nextPromptResetKey !== promptResetKey) setPromptResetKey(nextPromptResetKey);
+    // Counted per loaded text; the editor reports again for the next one.
+    const [renderedLines, setRenderedLines] = useKeyedState(promptResetKey, 1);
     const updateLiveTextPresence = useCallback((text: string) => {
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
@@ -1384,7 +1390,23 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // caret is placed now against the text on screen and again when the owner's
     // hydrated text arrives.
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
+    // A blurred or replaced input may never report the blur.
+    const forgetInputFocus = useStableEvent(() => {
+      isInputFocusedRef.current = false;
+      setIsInputFocused(false);
+      onFocusChange?.(false);
+    });
+    const boundSessionRef = useRef(editingSession);
     useLayoutEffect(() => {
+      // A mounted composer can move to another conversation. Focus and caret belong to the
+      // session it left, which recorded them just before this.
+      if (boundSessionRef.current !== editingSession) {
+        boundSessionRef.current = editingSession;
+        textInputRef.current?.blur();
+        forgetInputFocus();
+      }
+      focusIntentRef.current = false;
+      retainedSelectionRef.current = null;
       const retained = editingSession.takeEditor();
       if (retained) {
         const text = textInputRef.current?.getText() ?? valueRef.current;
@@ -1403,7 +1425,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           focused: isInputFocusedRef.current || focusIntentRef.current,
         });
       };
-    }, [editingSession, readInputSnapshot]);
+    }, [editingSession, forgetInputFocus, readInputSnapshot]);
 
     const exitFullscreen = useCallback(() => editingSession.setFullscreen(false), [editingSession]);
     const enterFullscreen = useCallback(() => editingSession.setFullscreen(true), [editingSession]);
@@ -1490,16 +1512,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ),
     );
 
-    useEffect(() => {
+    // Before paint: a composer that moved to another draft must not act on the last one's text.
+    useLayoutEffect(() => {
       if (appliedTextReplacementKeyRef.current === textReplacement.key) return;
       appliedTextReplacementKeyRef.current = textReplacement.key;
+      const resetInput = shouldResetPromptInput(valueRef.current, textReplacement, isNative);
       valueRef.current = textReplacement.text;
       updateLiveTextPresence(textReplacement.text);
       const retainedSelection =
-        textReplacement.kind === "hydrated" ? retainedSelectionRef.current : null;
-      retainedSelectionRef.current = null;
+        textReplacement.kind === "replace" ? null : retainedSelectionRef.current;
+      // Another draft's initial text is followed by its hydrated text, which needs the caret too.
+      if (textReplacement.kind !== "initial") retainedSelectionRef.current = null;
+      if (resetInput) {
+        textInputRef.current?.reset();
+      } else if (textReplacement.kind === "replace") {
+        textInputRef.current?.replaceText(textReplacement.text);
+      }
       if (textReplacement.kind !== "replace") {
-        // The editor already loaded this text, with a fresh history, when its reset key changed.
+        // The editor holds this text with a fresh history, from its keys or the reset above.
         const selection = retainedSelection
           ? resolveRetainedSelection(retainedSelection, textReplacement.text.length)
           : { start: textReplacement.text.length, end: textReplacement.text.length };
@@ -1507,12 +1537,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         if (retainedSelection && textReplacement.text !== "") {
           textInputRef.current?.setSelection(selection);
         }
-      }
-      if (textReplacement.text === "") {
-        // Clearing also lets the native input drop the sizing of its previous text.
-        textInputRef.current?.reset();
-      } else if (textReplacement.kind === "replace") {
-        textInputRef.current?.replaceText(textReplacement.text);
       }
     }, [textReplacement, updateLiveTextPresence]);
 
@@ -1583,6 +1607,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       disabled,
     );
 
+    const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
+    useLayoutEffect(() => {
+      sendAfterTranscriptRef.current = false;
+    }, [voiceTargetKey]);
+
     const {
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
@@ -1600,6 +1629,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       retryFailedDictation,
       discardFailedDictation,
     } = useDictation({
+      targetKey: voiceTargetKey,
       client,
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
@@ -2151,6 +2181,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                   )
             }
             resetKey={nextPromptResetKey}
+            documentKey={textReplacement.documentKey}
             editorRef={textInputRef}
             monospace={mode.isMonospace}
             minHeight={MIN_INPUT_HEIGHT}
@@ -2172,7 +2203,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             fullscreen={isFullscreen}
             compact={isCompact}
             onRenderedLinesChange={setRenderedLines}
-            tokenize={tokenize}
+            prompt={prompt}
             focusHintVisible={
               !isFullscreen &&
               supportsConfigurableComposerSendKeys &&
@@ -2215,7 +2246,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         hasLiveText,
         value,
         focusInputKeys,
-        tokenize,
+        prompt,
+        setRenderedLines,
       ],
     );
     const leadingEdge = resolveComposerLeadingEdge({

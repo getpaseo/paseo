@@ -321,6 +321,8 @@ export const ru: TranslationResources = {
         "В текущем буфере обмена нет изображения. Попробуйте вставить его с клавиатуры.",
       pasteImageFailed: "Не удалось вставить изображение",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
+      relayFileTooLarge:
+        "Файл {{fileName}} превышает лимит загрузки через relay ({{size}}). Для загрузки файлов большего размера используйте прямое подключение или Tailscale.",
     },
     providerSwitch: {
       switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",
@@ -2081,6 +2083,28 @@ export const ru: TranslationResources = {
     actions: {
       settings: "Настройки",
     },
+    install: {
+      npm: {
+        install: "Установите Paseo на компьютер",
+        start: "Запустите его",
+        getPairingLink: "Включите ретрансляцию, чтобы получить ссылку для сопряжения",
+        getQrCode: "Включите ретрансляцию, чтобы получить QR-код",
+      },
+      docker: {
+        run: "Задайте свой пароль и выполните",
+        connect: "Выберите «{{label}}» и введите этот пароль",
+        guide: "Руководство",
+      },
+      desktop: {
+        label: "Десктоп",
+        install: "Установите приложение на компьютер",
+        download: "Скачать",
+        openSettings: "Откройте настройки",
+        selectHost: "Выберите свой хост",
+        pairDevice: "Выберите «{{label}}»",
+      },
+    },
+    alreadyRunning: "Paseo уже запущен?",
   },
   modelSelector: {
     title: "Выберите провайдера",
@@ -2229,6 +2253,9 @@ export const ru: TranslationResources = {
       expiresDays: "Одноразовое · Истекает через {{count}} д",
       expired: "Срок приглашения истёк",
       createNew: "Создать новое приглашение",
+      joined: "{{name}}: приглашение принято",
+      devicePaired: "Устройство подключено",
+      noLongerActive: "Приглашение больше не действует",
       createFailed: "Не удалось создать приглашение",
       noLink: "Адрес хоста изменился во время создания приглашения. Повторите попытку.",
     },
@@ -2318,9 +2345,11 @@ export const ru: TranslationResources = {
       setInfo:
         "Другие удалённые устройства немедленно отключатся и потребуют этот пароль. Это устройство останется подключённым.",
       setInfoAccessControl:
-        "С паролем управление доступом остаётся включённым. Другие удалённые устройства немедленно отключатся, и им понадобится пароль или приглашение. Это устройство останется подключённым.",
+        "С паролем управление доступом остаётся включённым. Устройства с собственным доступом остаются подключёнными. Другие удалённые подключения немедленно разрываются, и для них нужен пароль или приглашение. Это устройство останется подключённым.",
       changeInfo:
         "Другие удалённые устройства немедленно отключатся и потребуют новый пароль. Это устройство останется подключённым.",
+      changeInfoAccessControl:
+        "Устройства с собственным доступом остаются подключёнными. Другие удалённые подключения немедленно разрываются, и для них нужен новый пароль или приглашение. Это устройство останется подключённым.",
       removeWarning:
         "Любой, у кого есть ссылка для сопряжения или доступ к сети, сможет подключаться без пароля.",
       removeWarningKeepsAccessControl:
@@ -2449,16 +2478,25 @@ export const ru: TranslationResources = {
     inviteRequired: {
       title: "Требуется приглашение",
       description:
-        "{{hostName}} принимает только приглашённые аккаунты. Попросите приглашение у владельца.",
+        "Пользоваться {{hostName}} могут только приглашённые аккаунты. Попросите приглашение у владельца.",
     },
     accessRevoked: {
       title: "Доступ отозван",
       description: "Владелец закрыл вам доступ к этому хосту. Попросите у него новое приглашение.",
     },
-    deviceNotRecognized: {
-      title: "Устройство не распознано",
+    deviceRevoked: {
+      title: "Доступ устройства отозван",
       description:
-        "{{hostName}} не распознаёт это устройство. Попросите у владельца новое приглашение.",
+        "У этого устройства больше нет доступа к {{hostName}}. Попросите у владельца новое приглашение.",
+    },
+    deviceNotVerified: {
+      title: "Не удалось проверить устройство",
+      description:
+        "Не удалось проверить это устройство на {{hostName}}. Попросите у владельца новое приглашение.",
+    },
+    inviteUsed: {
+      title: "Приглашение уже использовано",
+      description: "Это приглашение уже использовано или отменено. Попросите у владельца новое.",
     },
     inviteExpired: {
       title: "Приглашение истекло",
@@ -2499,6 +2537,7 @@ export const ru: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "этот хост",
     hostPassword: {
       title: "Пароль для {{host}}",
       label: "Пароль хоста",
@@ -2512,8 +2551,15 @@ export const ru: TranslationResources = {
       hostLabel: "Хост",
       fingerprintLabel: "Отпечаток ключа",
       relayLabel: "Реле",
+      addressLabel: "Адрес",
       connect: "Подключить",
       savedHostLabel: "Сохранённый хост",
+      replaceLogin: {
+        title: "Заменить ваш вход?",
+        description:
+          "В этой ссылке есть отдельный вход на «{{label}}». Если использовать её, вход, сохранённый на этом устройстве, будет заменён, и вы можете потерять имеющийся сейчас доступ.",
+        replace: "Заменить вход",
+      },
       keyChanged: {
         title: "Идентификатор хоста изменился",
         description:
@@ -2527,6 +2573,9 @@ export const ru: TranslationResources = {
     },
     connectionMethods: {
       title: "Добавить подключение",
+      manual: {
+        title: "Подключить вручную",
+      },
       direct: {
         title: "Прямое подключение",
         description: "Локальная сеть или VPN.",
@@ -2640,7 +2689,6 @@ export const ru: TranslationResources = {
       cameraPermissionBody:
         "Разрешите доступ к камере, чтобы отсканировать QR-код для сопряжения с вашим демоном.",
       grantPermission: "Предоставить разрешение",
-      pairing: "Сопряжение...",
       unableToPair: "Не удалось выполнить сопряжение с хостом",
       errorTitle: "Ошибка",
     },
@@ -3609,6 +3657,7 @@ export const ru: TranslationResources = {
         moveTabRight: "Переместить вкладку вправо",
         moveTabUp: "Переместить вкладку вверх",
         moveTabDown: "Переместить вкладку вниз",
+        toggleMaximizePane: "Развернуть или восстановить панель",
         closePane: "Закрыть панель",
         newTerminal: "Новый терминал",
         searchFiles: "Поиск файлов",
@@ -4033,6 +4082,12 @@ export const ru: TranslationResources = {
           errorMessage: "Не удалось удалить хост",
           localErrorMessage: "Не удалось удалить подключение к localhost",
         },
+        leave: {
+          title: "Покинуть хост",
+          hint: "Отзывает доступ этого устройства и удаляет сохранённые подключения к хосту",
+          confirmMessage:
+            "Покинуть {{name}}? Доступ этого устройства будет отозван, а сохранённые подключения удалены.",
+        },
       },
     },
     providers: {
@@ -4061,6 +4116,48 @@ export const ru: TranslationResources = {
       loading: "Загрузка...",
       addErrorTitle: "Не удалось добавить провайдера",
       updateErrorTitle: "Не удалось обновить провайдера",
+      instance: {
+        saveField: "Сохранить {{label}}",
+        clear: "Очистить",
+        clearField: "Очистить {{label}}",
+        secretSaved: "Сохранено",
+        notSet: "Не задано",
+        settings: "Настройки",
+        name: "Название",
+        description: "Описание",
+        optional: "Необязательно",
+        namePlaceholder: "например, {{baseLabel}} (Работа)",
+        defaultMode: "По умолчанию",
+        managedMode: "Управляемая",
+        customMode: "Своя",
+        managedHint: "Paseo управляет этой папкой и удаляет её вместе с провайдером.",
+        folderPath: "Путь к папке",
+        copyField: "Копировать {{label}}",
+        customHint: "Папки за пределами папки под управлением Paseo сохраняются.",
+        removeDirectory:
+          "Удаляет провайдера, его сохранённые ключи и все папки, которыми Paseo управляет для него. Остальные папки сохраняются.",
+        signInTitle: "Вход из терминала",
+        command: "команда",
+        copySignInCommand: "Копировать команду входа",
+        duplicate: "Дублировать",
+        duplicateHint: "Ещё одна копия со своими настройками и входом",
+        duplicateProvider: "Дублировать провайдера",
+        base: "Провайдер",
+        create: "Создать",
+        advanced: "Дополнительно",
+        advancedHint: "Читается из config.json",
+        launchCommand: "Команда запуска",
+        defaultValue: "По умолчанию",
+        environment: "Переменные окружения",
+        none: "Нет",
+        copyLabel: "Создать копию",
+        secretRequiredTitle: "Требуется: {{field}}",
+        secretRequiredDescription:
+          "Чтобы завершить настройку, укажите {{field}} в настройках ниже.",
+        removeHintWithoutFolder: "Удаляется вместе с сохранёнными ключами",
+        removeMessageWithoutFolder:
+          "Провайдер и сохранённые ключи будут удалены. Это нельзя отменить.",
+      },
       actions: {
         menu: "Действия с {{name}}",
         remove: "Удалить провайдера",

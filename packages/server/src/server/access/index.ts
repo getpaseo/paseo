@@ -16,6 +16,7 @@ import type {
   WSHelloMessage,
   AccessAccountUpdateRequest,
 } from "@getpaseo/protocol/messages";
+import { WS_CLOSE_DAEMON_AUTH_FAILED } from "@getpaseo/protocol/websocket-close-codes";
 import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import {
   assertPermissionsWithinCeiling,
@@ -262,11 +263,13 @@ export class AccessService {
         return ["password"];
       case "auth_required":
       case "invalid_credential":
+      case "credential_revoked":
         return passwordConfigured
           ? ["password", "device_auth", "invite"]
           : ["device_auth", "invite"];
       case "invalid_invite":
       case "invite_expired":
+      case "invite_used":
         return ["invite"];
       case "account_revoked":
         return ["device_auth", "invite"];
@@ -329,7 +332,7 @@ export class AccessService {
     if (input.credentialId && !this.store.isCredentialActive(input.credentialId)) {
       return {
         kind: "rejected",
-        reason: "invalid_credential",
+        reason: "credential_revoked",
         message: "Credential revoked",
         authMethod: input.authMethod,
       };
@@ -478,7 +481,7 @@ export class AccessService {
       if (this.policy.mode === "protected") {
         return {
           kind: "rejected",
-          closeCode: 4401,
+          closeCode: WS_CLOSE_DAEMON_AUTH_FAILED,
           reason: "Authentication failed",
           throttled: false,
         };
@@ -491,7 +494,7 @@ export class AccessService {
     if (!verification.ok) {
       return {
         kind: "rejected",
-        closeCode: verification.throttled ? 4408 : 4401,
+        closeCode: verification.throttled ? 4408 : WS_CLOSE_DAEMON_AUTH_FAILED,
         reason: verification.throttled ? "Too many password attempts" : "Incorrect password",
         throttled: verification.throttled,
       };
@@ -499,7 +502,7 @@ export class AccessService {
     if (passwordStore.getVersion() !== versionBefore && passwordStore.getPasswordHash()) {
       return {
         kind: "rejected",
-        closeCode: 4401,
+        closeCode: WS_CLOSE_DAEMON_AUTH_FAILED,
         reason: "Incorrect password",
         throttled: false,
       };
@@ -732,7 +735,7 @@ export class AccessService {
         }
       : {
           kind: "rejected",
-          reason: "invalid_credential",
+          reason: "credential_revoked",
           message: "Device credential has been revoked",
           authMethod: "device_key",
         };
@@ -791,6 +794,9 @@ export class AccessService {
         label: provenDevice.label,
         clientType: provenDevice.clientType,
       });
+      if (enrolled.replaced) {
+        this.emit({ kind: "credential_revoked", ...enrolled.replaced });
+      }
       this.emit({ kind: "accounts_changed" });
       return {
         kind: "admitted",

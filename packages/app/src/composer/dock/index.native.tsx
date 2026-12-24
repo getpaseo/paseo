@@ -7,7 +7,15 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { HEADER_INNER_HEIGHT } from "@/constants/layout";
 import { resolveContentMaxWidth, useAppSettings } from "@/hooks/use-settings";
 import { KeyboardTranslateView } from "@/keyboard/shift";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { View, type LayoutChangeEvent, type ViewProps, StyleSheet } from "react-native";
 import { StyleSheet as ThemedStyleSheet } from "react-native-unistyles";
 import Animated, {
@@ -184,17 +192,22 @@ function useCenteredClearance(safeAreaBottom: number, fullscreen: boolean) {
  * paint the conversation at a stale offset first.
  */
 function useInlineSlotReservation(fullscreen: boolean) {
-  const [height, setHeight] = useState(0);
+  // A ref, so measuring the slot never re-renders the dock. It holds still while fullscreen,
+  // which is the only time it is drawn.
+  const inlineHeight = useRef(0);
   const measureSlot = useCallback(
     (event: LayoutChangeEvent) => {
-      if (!fullscreen) setHeight(event.nativeEvent.layout.height);
+      if (!fullscreen) inlineHeight.current = event.nativeEvent.layout.height;
     },
     [fullscreen],
   );
-  const spacerStyle = useMemo(() => ({ height }), [height]);
+  const spacerStyle = useMemo(
+    () => (fullscreen ? { height: inlineHeight.current } : null),
+    [fullscreen],
+  );
   return {
     measureSlot,
-    spacer: fullscreen ? <View style={spacerStyle} /> : null,
+    spacer: spacerStyle ? <View style={spacerStyle} /> : null,
   };
 }
 

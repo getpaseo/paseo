@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, test, vi, onTestFinished } from "vitest";
 import { z } from "zod";
 import {
   DaemonAuthenticationError,
@@ -12,6 +12,7 @@ import {
   normalizeHelloRejection,
   supportsUsageReports,
   type DaemonClientTrace,
+  type ConnectionState,
   type CreateAgentRequestOptions,
   type DaemonTransport,
   type Logger,
@@ -243,7 +244,14 @@ test("traces WebSocket frames, message types, and JSON parse duration", async ()
           connectionAttempt: "1",
         },
       }),
-      expect.objectContaining({ name: "paseo.ws.json.parse" }),
+      expect.objectContaining({
+        name: "paseo.ws.json.parse",
+        args: {
+          size: expect.any(String),
+          sizeUnit: "utf16-code-units",
+          connectionAttempt: "1",
+        },
+      }),
       expect.objectContaining({ name: "paseo.ws.validate" }),
       expect.objectContaining({
         name: "paseo.ws.message.outbound",
@@ -748,6 +756,16 @@ class FakeDaemon {
 
   daemonClosesWith(reason: string): void {
     this.onClose({ reason });
+  }
+
+  daemonEvicts(reason: string): void {
+    this.onClose({ code: 4401, reason });
+  }
+
+  daemonRefusesHello(rejection: { reason: string; closeReason: string }): void {
+    this.onOpen();
+    this.onMessage(JSON.stringify({ type: "hello.rejected", reason: rejection.reason }));
+    this.daemonEvicts(rejection.closeReason);
   }
 
   daemonSendsPong(): void {
@@ -3116,6 +3134,8 @@ test("foreground tears down a silently dead socket after two fresh five-second w
   first.openConnection();
   await connection;
 
+  const states: ConnectionState[] = [];
+  client.subscribeConnectionStatus((state) => states.push(state));
   client.ensureConnected({ verify: true });
   expect(first.pingTimestamps()).toEqual(["0s"]);
   await vi.advanceTimersByTimeAsync(5_000);
@@ -3128,6 +3148,7 @@ test("foreground tears down a silently dead socket after two fresh five-second w
   expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
   // The reconnect is immediate: no 1.5s backoff after a foreground liveness teardown.
   expect(attempts).toBe(2);
+  expect(states).not.toContainEqual(expect.objectContaining({ nextRetryAt: expect.anything() }));
   second.openConnection();
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   // The replacement runs the normal heartbeat cadence.
@@ -3796,6 +3817,116 @@ test("the immediate reconnect after a foreground teardown backs off normally if 
   expect(attempts()).toBe(3);
   third.openConnection();
   expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
+function connectToEvictingDaemon(options?: { reconnect?: { enabled: boolean } }) {
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("eviction", [first, second], options);
+  const connection = client.connect();
+  void connection.catch(() => undefined);
+  return { client, attempts, connection, first, second };
+}
+
+test("an evicted session redials at once and reports only the daemon's refusal", async () => {
+  useHeartbeatClock();
+  const { client, attempts, connection, first, second } = connectToEvictingDaemon();
+  first.openConnection();
+  await connection;
+  const states: ConnectionState[] = [];
+  client.subscribeConnectionStatus((state) => states.push(state));
+  const inFlight = expect(client.fetchAgents()).rejects.toThrow("Connection lost");
+
+  first.daemonEvicts("Credential revoked");
+
+  await inFlight;
+  expect(attempts()).toBe(2);
+  expect(states).toStrictEqual([
+    { status: "connected" },
+    { status: "disconnected" },
+    { status: "connecting", attempt: 0 },
+  ]);
+  expect(client.lastError).toBeNull();
+
+  second.daemonRefusesHello({ reason: "credential_revoked", closeReason: "Device access revoked" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(attempts()).toBe(2);
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Device access revoked",
+  });
+  expect(client.lastError).toBe("Device access revoked");
+  expect(client.helloRejection).toEqual({ reason: "credential_revoked", accepts: [] });
+});
+
+test("a password change eviction reports its close reason and does not redial", async () => {
+  useHeartbeatClock();
+  const { client, attempts, connection, first } = connectToEvictingDaemon();
+  first.openConnection();
+  await connection;
+  const inFlight = expect(client.fetchAgents()).rejects.toThrow("Password required");
+
+  first.daemonEvicts("Password required");
+
+  await inFlight;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(attempts()).toBe(1);
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Password required",
+  });
+  expect(client.lastError).toBe("Password required");
+});
+
+test("a 4401 close before admission waits for the backoff", async () => {
+  useHeartbeatClock();
+  const { client, attempts, first } = connectToEvictingDaemon();
+
+  first.daemonEvicts("Credential revoked");
+
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Credential revoked",
+    nextRetryAt: new Date(Date.now() + 1_500).toISOString(),
+  });
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(2);
+});
+
+test("a redial that is closed with 4401 before admission backs off", async () => {
+  useHeartbeatClock();
+  const { attempts, connection, first, second } = connectToEvictingDaemon();
+  first.openConnection();
+  await connection;
+  first.daemonEvicts("Credential revoked");
+
+  second.daemonEvicts("Credential revoked");
+
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(3);
+});
+
+test("an evicted session stays disconnected when reconnect is disabled", async () => {
+  useHeartbeatClock();
+  const { client, attempts, connection, first } = connectToEvictingDaemon({
+    reconnect: { enabled: false },
+  });
+  first.openConnection();
+  await connection;
+
+  first.daemonEvicts("Credential revoked");
+
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(attempts()).toBe(1);
+  expect(client.getConnectionState()).toStrictEqual({
+    status: "disconnected",
+    reason: "Credential revoked",
+  });
+  expect(client.lastError).toBe("Credential revoked");
 });
 
 test("an obsolete heartbeat cannot close a replacement connection", async () => {
@@ -4482,7 +4613,7 @@ test("readFile resolves from binary file frames when the daemon supports them", 
 });
 
 test("readFileConditional sends ifRevision and handles notModified without binary bytes", async () => {
-  const { mock, client } = await connectFileClient("clsk_file_cond_hit");
+  const { mock, client } = await connectTestClient("clsk_file_cond_hit");
 
   const responsePromise = client.readFileConditional("/tmp/project", "logo.png", {
     ifRevision: "1:2:5:100",
@@ -4535,7 +4666,7 @@ test("readFileConditional sends ifRevision and handles notModified without binar
 });
 
 test("readFileConditional resolves modified bytes when changed or when old daemon ignores ifRevision", async () => {
-  const { mock, client } = await connectFileClient("clsk_file_cond_modified");
+  const { mock, client } = await connectTestClient("clsk_file_cond_modified");
 
   const responsePromise = client.readFileConditional("/tmp/project", "logo.png", {
     ifRevision: "old-rev",
@@ -4631,7 +4762,7 @@ test("readFile drops an old daemon's over-budget binary chunks and reports the r
   await expect(responsePromise).rejects.toThrow("File is too large to display");
 });
 
-async function connectFileClient(clientId: string) {
+async function connectTestClient(clientId: string) {
   const mock = createMockTransport();
   const client = new DaemonClient({
     url: "ws://test",
@@ -4678,7 +4809,7 @@ function sendBinaryFile(
 
 test("readFile with timeout 0 outlives the default request timeout", async () => {
   useHeartbeatClock();
-  const { mock, client } = await connectFileClient("clsk_file_no_timeout");
+  const { mock, client } = await connectTestClient("clsk_file_no_timeout");
 
   const responsePromise = client.readFile("/tmp/project", "slow.bin", "req-slow", undefined, 0);
   await vi.advanceTimersByTimeAsync(60_001);
@@ -4694,7 +4825,7 @@ test("readFile with timeout 0 outlives the default request timeout", async () =>
 });
 
 test("readFile rejects a binary transfer that ends before the announced size", async () => {
-  const { mock, client } = await connectFileClient("clsk_file_short");
+  const { mock, client } = await connectTestClient("clsk_file_short");
 
   const responsePromise = client.readFile("/tmp/project", "short.bin", "req-short");
   sendBinaryFile(mock, "req-short", 10, ["hello"]);
@@ -4708,7 +4839,7 @@ test("readFile rejects a binary transfer that ends before the announced size", a
 });
 
 test("readFile rejects a binary transfer that exceeds the announced size", async () => {
-  const { mock, client } = await connectFileClient("clsk_file_long");
+  const { mock, client } = await connectTestClient("clsk_file_long");
 
   const responsePromise = client.readFile("/tmp/project", "long.bin", "req-long");
   sendBinaryFile(mock, "req-long", 4, ["hel", "lo!"]);
@@ -4726,7 +4857,7 @@ test("readFile rejects a binary transfer that exceeds the announced size", async
 });
 
 test("readFile treats a zero byte limit as omitted", async () => {
-  const { mock, client } = await connectFileClient("clsk_zero_limit");
+  const { mock, client } = await connectTestClient("clsk_zero_limit");
   const read = client.readFile("/tmp/project", "file", "zero", 0);
   sendBinaryFile(mock, "zero", 2, ["ok"]);
   mock.triggerMessage(
@@ -4736,7 +4867,7 @@ test("readFile treats a zero byte limit as omitted", async () => {
 });
 
 test("readFile accepts empty chunks between data chunks", async () => {
-  const { mock, client } = await connectFileClient("clsk_empty");
+  const { mock, client } = await connectTestClient("clsk_empty");
   const read = client.readFile("/tmp/project", "file", "empty");
   sendBinaryFile(mock, "empty", 2, ["", "o", "", "k", ""]);
   mock.triggerMessage(
@@ -4746,7 +4877,7 @@ test("readFile accepts empty chunks between data chunks", async () => {
 });
 
 test("readFile rejects a 1 MiB chunk against a 10-byte announced size without waiting for FileEnd", async () => {
-  const { mock, client } = await connectFileClient("clsk_file_oversize_chunk");
+  const { mock, client } = await connectTestClient("clsk_file_oversize_chunk");
 
   const responsePromise = client.readFile("/tmp/project", "oversize.bin", "req-oversize");
   sendBinaryFile(mock, "req-oversize", 10, ["x".repeat(1024 * 1024)]);
@@ -4882,7 +5013,7 @@ test("uploadFile sends metadata request and file bytes as binary chunks", async 
 test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
   "uploadFile rejects invalid chunkSize %s without sending any frame",
   async (chunkSize) => {
-    const { mock, client } = await connectFileClient("clsk_upload_bad_chunk_size");
+    const { mock, client } = await connectTestClient("clsk_upload_bad_chunk_size");
 
     await expect(
       client.uploadFile({
@@ -8119,22 +8250,13 @@ test("preserves legacy listCommands options overload", async () => {
   });
 });
 
-test("emits output events for the active terminal stream", async () => {
-  const logger = createMockLogger();
-  const mock = createMockTransport();
-
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger,
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
+test.each([
+  ["Uint8Array", (bytes: Uint8Array) => bytes],
+  ["ArrayBuffer", (bytes: Uint8Array) => new Uint8Array(bytes).buffer],
+  // A relay peer without binary ciphertext decodes a UTF-8-valid binary frame to text.
+  ["string", (bytes: Uint8Array) => new TextDecoder().decode(bytes)],
+])("emits output events from a terminal frame delivered as %s", async (_kind, deliver) => {
+  const { client, mock } = await connectTestClient("clsk_unit_test");
 
   const seen: string[] = [];
   const unsubscribe = client.onTerminalStreamEvent((event) => {
@@ -8163,16 +8285,54 @@ test("emits output events for the active terminal stream", async () => {
   await subscribePromise;
 
   mock.triggerMessage(
-    encodeTerminalStreamFrame({
-      opcode: TerminalStreamOpcode.Output,
-      slot: 11,
-      payload: new TextEncoder().encode("hello"),
-    }),
+    deliver(
+      encodeTerminalStreamFrame({
+        opcode: TerminalStreamOpcode.Output,
+        slot: 11,
+        payload: "hello 界🙂",
+      }),
+    ),
   );
 
-  expect(seen).toEqual(["hello"]);
+  expect(seen).toEqual(["hello 界🙂"]);
   expect(mock.sent).toHaveLength(1);
   unsubscribe();
+});
+
+function emptyAgentsResponse(requestId: string): string {
+  return wrapSessionMessage({
+    type: "fetch_agents_response",
+    payload: {
+      requestId,
+      entries: [],
+      pageInfo: { nextCursor: "界🙂", prevCursor: null, hasMore: false },
+    },
+  });
+}
+
+test("parses a JSON text frame without encoding it to bytes", async () => {
+  const { client, mock } = await connectTestClient("clsk_unit_test");
+  const response = client.fetchAgents({ requestId: "text-frame", scope: "active" });
+  const frame = emptyAgentsResponse("text-frame");
+
+  const encode = vi.spyOn(TextEncoder.prototype, "encode");
+  onTestFinished(() => encode.mockRestore());
+  mock.triggerMessage(frame);
+
+  expect(encode.mock.calls.map(([input]) => input)).not.toContain(frame);
+  await expect(response).resolves.toMatchObject({ pageInfo: { nextCursor: "界🙂" } });
+});
+
+test.each([
+  ["Uint8Array", (bytes: Uint8Array) => bytes],
+  ["ArrayBuffer", (bytes: Uint8Array) => new Uint8Array(bytes).buffer],
+])("parses a JSON frame delivered as %s", async (_kind, deliver) => {
+  const { client, mock } = await connectTestClient("clsk_unit_test");
+  const response = client.fetchAgents({ requestId: "binary-json", scope: "active" });
+
+  mock.triggerMessage(deliver(new TextEncoder().encode(emptyAgentsResponse("binary-json"))));
+
+  await expect(response).resolves.toMatchObject({ pageInfo: { nextCursor: "界🙂" } });
 });
 
 test.each([5, 500, 10000])(
@@ -10429,15 +10589,17 @@ describe("agent sender active-turn behaviors", () => {
       activeTurnBehavior: "steer",
     });
     const request = respond(transport, {
-      deliveryStatus: "queued",
+      disposition: "steered",
       activeTurnBehavior: "steer",
-      guidance: "Steering the running turn.",
+      guidance:
+        "Steered the running turn. The agent reads your message at its next step and keeps working.",
     });
     expect(request.activeTurnBehavior).toBe("steer");
     await expect(send).resolves.toEqual({
-      deliveryStatus: "queued",
+      disposition: "steered",
       activeTurnBehavior: "steer",
-      guidance: "Steering the running turn.",
+      guidance:
+        "Steered the running turn. The agent reads your message at its next step and keeps working.",
     });
   });
 
@@ -10496,6 +10658,69 @@ describe("agent sender active-turn behaviors", () => {
     );
     expect(transport.sent).toHaveLength(0);
   });
+});
+
+test.each([
+  [
+    "sendAgentMessage queue",
+    (client: DaemonClient) =>
+      client.sendAgentMessage("agent", "hi", { activeTurnBehavior: "queue" }),
+  ],
+  [
+    "sendAgentMessage provenance",
+    (client: DaemonClient) => client.sendAgentMessage("agent", "hi", { sourceAgentId: "source" }),
+  ],
+  [
+    "switchAgentProvider",
+    (client: DaemonClient) =>
+      client.switchAgentProvider("agent", { provider: "codex", text: "hi" }),
+  ],
+  ["unarchiveAgent", (client: DaemonClient) => client.unarchiveAgent("agent")],
+  ["listHosts", (client: DaemonClient) => client.listHosts()],
+  ["fetchAgents", (client: DaemonClient) => client.fetchAgents()],
+  ["listPluginRegistry", (client: DaemonClient) => client.listPluginRegistry()],
+  ["setPluginRequired", (client: DaemonClient) => client.setPluginRequired("plugin", true)],
+  ["listUsageReports", (client: DaemonClient) => client.listUsageReports()],
+  [
+    "createWorkspace with a workspace ID",
+    (client: DaemonClient) =>
+      client.createWorkspace({
+        source: { kind: "directory", path: "/tmp" },
+        workspaceId: "wks_chosen",
+      }),
+  ],
+  [
+    "createAgent with an agent ID",
+    (client: DaemonClient) =>
+      client.createAgent({ provider: "codex", cwd: "/tmp", agentId: "agent_chosen" }),
+  ],
+])("%s on a closed client reports the closed client", async (_name, call) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "closed_client_unit_test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { ownedSubscriptions: true } });
+  await connectPromise;
+  await client.close();
+
+  await expect(async () => call(client)).rejects.toThrow("Daemon client is disposed");
+});
+
+test("connecting a closed client raises its closed message", async () => {
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "closed_client_unit_test",
+    transportFactory: () => createMockTransport().transport,
+    reconnect: { enabled: false },
+    closedMessage: "The call that owned this client has ended.",
+  });
+  await client.close();
+
+  await expect(client.connect()).rejects.toThrow("The call that owned this client has ended.");
 });
 
 test("measures an outbound message in UTF-8 bytes against the daemon's message limit", async () => {

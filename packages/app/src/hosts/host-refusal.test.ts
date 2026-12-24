@@ -4,6 +4,7 @@ import { en } from "@/i18n/resources/en";
 import {
   SUPPORTED_CREDENTIAL_KINDS,
   canRecoverWithPassword,
+  describePasswordRejection,
   getHostRefusalActionLabel,
   isPasswordRefusal,
   resolveHostRefusal,
@@ -278,7 +279,7 @@ describe("resolveHostRefusal", () => {
     it("asks for an invite when the host only accepts invited accounts", () => {
       expect(resolve("auth_required", ["device_auth", "invite"])).toEqual({
         title: "Invite required",
-        description: "devbox only accepts invited accounts. Ask an owner for an invite.",
+        description: "Only invited accounts can use devbox. Ask an owner for an invite.",
         hostMessage: null,
         shortStatus: "Invite required",
         primaryAction: { kind: "pair_link" },
@@ -307,8 +308,13 @@ describe("resolveHostRefusal", () => {
     it.each([
       [
         "invalid_credential",
-        "Device not recognized",
-        "devbox does not recognize this device. Ask an owner for a new invite.",
+        "Device verification failed",
+        "This device could not be verified by devbox. Ask an owner for a new invite.",
+      ],
+      [
+        "invite_used",
+        "Invite already used",
+        "This invite was already used or cancelled. Ask an owner for a new one.",
       ],
       [
         "invite_expired",
@@ -331,12 +337,25 @@ describe("resolveHostRefusal", () => {
       });
     });
 
+    it("says a revoked device had its access removed", () => {
+      expect(resolve("credential_revoked", ["device_auth", "invite"])).toEqual({
+        title: "Device access revoked",
+        description: "This device no longer has access to devbox. Ask an owner for a new invite.",
+        hostMessage: null,
+        shortStatus: "Access revoked",
+        primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
+      });
+    });
+
     it.each([
       "account_revoked",
       "auth_required",
       "invalid_credential",
       "invite_expired",
       "invalid_invite",
+      "invite_used",
+      "credential_revoked",
     ])("never asks to update Paseo for %s", (reason) => {
       const presentation = resolve(reason, ["device_auth", "invite", "password"]);
       expect(presentation.title).not.toBe("Update Paseo to connect");
@@ -349,6 +368,8 @@ describe("resolveHostRefusal", () => {
         "invalid_credential",
         "invite_expired",
         "invalid_invite",
+        "invite_used",
+        "credential_revoked",
       ]) {
         expect(isPasswordRefusal({ reason, accepts: ["invite", "password"] })).toBe(false);
         expect(isPasswordRefusal({ reason, accepts: ["password"] })).toBe(false);
@@ -475,6 +496,8 @@ describe("resolveHostRefusal", () => {
       "invalid_credential",
       "invite_expired",
       "invalid_invite",
+      "invite_used",
+      "credential_revoked",
       "password_required",
       "incorrect_password",
       "incompatible_protocol",
@@ -609,6 +632,45 @@ describe("resolveHostRefusal", () => {
     }
   });
 
+  describe("retry", () => {
+    const INVITE_ONLY = ["invite"];
+    const DEVICE = ["device_auth", "invite"];
+    const DEVICE_OR_PASSWORD = ["password", "device_auth", "invite"];
+
+    // Every reason the daemon sends, with the `accepts` lists it sends beside it.
+    it.each<[string, readonly string[], boolean]>([
+      ["password_required", ["password"], false],
+      ["incorrect_password", ["password"], false],
+      ["auth_required", DEVICE, false],
+      ["auth_required", DEVICE_OR_PASSWORD, false],
+      ["invalid_credential", DEVICE, false],
+      ["invalid_credential", DEVICE_OR_PASSWORD, false],
+      ["credential_revoked", DEVICE, false],
+      ["credential_revoked", DEVICE_OR_PASSWORD, false],
+      ["account_revoked", DEVICE, false],
+      ["invalid_invite", INVITE_ONLY, false],
+      ["invite_expired", INVITE_ONLY, false],
+      ["invite_used", INVITE_ONLY, false],
+      // The host or a plugin can change these answers without a new credential.
+      ["incompatible_protocol", [], true],
+      ["access_denied", [], true],
+      ["plugin_auth_required", [], true],
+      ["a_reason_from_a_newer_daemon", [], true],
+    ])("after %s accepting %j is offered: %s", (reason, accepts, offered) => {
+      for (const canScanQr of [false, true]) {
+        const { primaryAction, secondaryActions } = resolveHostRefusal({
+          rejection: { reason, accepts },
+          hostName: "devbox",
+          t,
+          canScanQr,
+        });
+        const actions = [primaryAction, ...secondaryActions];
+        if (offered) expect(actions).toContainEqual({ kind: "retry" });
+        else expect(actions).not.toContainEqual({ kind: "retry" });
+      }
+    });
+  });
+
   it("maps every HostRefusalAction to a localized label", () => {
     expect(getHostRefusalActionLabel({ kind: "open_url", url: "https://example.com" }, t)).toBe(
       "Sign in",
@@ -618,5 +680,29 @@ describe("resolveHostRefusal", () => {
     expect(getHostRefusalActionLabel({ kind: "scan_qr" }, t)).toBe("Scan QR code");
     expect(getHostRefusalActionLabel({ kind: "update_app" }, t)).toBe("Check for updates");
     expect(getHostRefusalActionLabel({ kind: "retry" }, t)).toBe("Retry");
+  });
+});
+
+describe("describePasswordRejection", () => {
+  const t = createTestT();
+
+  it.each([
+    ["incorrect_password", ["password"], "Incorrect password"],
+    ["auth_required", ["invite"], "Invite required"],
+    ["account_revoked", ["invite"], "Access revoked"],
+  ])("says why a password sign-in was refused with %s", (reason, accepts, expected) => {
+    expect(
+      describePasswordRejection({ rejection: { reason, accepts }, hostName: "Dev Box", t }),
+    ).toBe(expected);
+  });
+
+  it("passes on what the host said for a reason the app does not know", () => {
+    expect(
+      describePasswordRejection({
+        rejection: { reason: "on_holiday", accepts: [], message: "Back on Monday" },
+        hostName: "Dev Box",
+        t,
+      }),
+    ).toBe("Message from Dev Box: “Back on Monday”");
   });
 });

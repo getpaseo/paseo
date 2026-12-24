@@ -14,7 +14,9 @@ import {
 } from "@/shell-layout/provider";
 import { RegionSlot } from "@/shell-layout/region-slot";
 import type { ShellIntent } from "@/shell-layout/types";
-import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
+import { AddHostProvider, AddHostFlowHost, useOpenAddHost } from "@/hosts/add-host";
+import { onLinkOpened } from "@/hosts/opened-links";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
 import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -25,7 +27,6 @@ import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
-import * as Linking from "expo-linking";
 import { useNavigationContainerRef, useRouter } from "expo-router";
 import {
   createContext,
@@ -35,7 +36,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -91,7 +91,7 @@ import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { ToastProvider, useToast } from "@/contexts/toast-context";
+import { ToastProvider } from "@/contexts/toast-context";
 import { WorkspaceTabCloseErrorToasts } from "@/workspace-tabs/close";
 import { VoiceProvider } from "@/contexts/voice-context";
 import {
@@ -722,45 +722,19 @@ function DesktopWindowControlsSync() {
 
 function OfferLinkListener() {
   const router = useRouter();
-  // The toast API changes with the language, and the pairing link must not be read again for that.
-  const toast = useToast();
-  const toastRef = useRef(toast);
-  toastRef.current = toast;
+  const openAddHost = useOpenAddHost();
 
-  useEffect(() => {
-    let cancelled = false;
-    const handleUrl = async (url: string | null) => {
-      if (!url) return;
-      if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
-        return;
-      try {
-        const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
-        if (!cancelled && result.status === "connected") {
-          router.replace(buildNewWorkspaceRoute({ serverId: result.serverId }));
-        }
-      } catch (error) {
-        console.warn("[OfferLinkListener] Pairing link failed", error);
-        if (!cancelled) {
-          toastRef.current.error(
-            error instanceof Error ? error.message : "Could not open the pairing link",
-          );
-        }
-      }
-    };
-
-    void Linking.getInitialURL()
-      .then((url) => handleUrl(url))
-      .catch(() => undefined);
-
-    const subscription = Linking.addEventListener("url", (event) => {
-      void handleUrl(event.url);
-    });
-
-    return () => {
-      cancelled = true;
-      subscription.remove();
-    };
-  }, [router]);
+  useEffect(
+    () =>
+      onLinkOpened((url) => {
+        if (!isImportableConnectionLink(url)) return;
+        openAddHost({
+          openedLink: url,
+          onAdded: (serverId) => router.replace(buildNewWorkspaceRoute({ serverId })),
+        });
+      }),
+    [openAddHost, router],
+  );
 
   return null;
 }
@@ -891,7 +865,7 @@ function AppShell() {
   useEffect(() => {
     if (getDesktopHost()) void ensureOsNotificationPermission();
   }, []);
-  const { routeServerId, isNewOrSchedules, isSettings } = useAppChromeRouteSlice();
+  const { routeServerId, isAppWide, isSettings } = useAppChromeRouteSlice();
   const hosts = useHosts();
   const storeReady = useStoreReady();
   const isCompactLayout = useIsCompactFormFactor();
@@ -899,7 +873,7 @@ function AppShell() {
     routeServerId !== null && hosts.some((host) => host.serverId === routeServerId);
   const isCompactSettingsRoute = isCompactLayout && hosts.length > 0 && isSettings;
   const shouldShowAppChrome =
-    storeReady && (isNewOrSchedules || isCompactSettingsRoute || routeHasKnownHost);
+    storeReady && (isAppWide || isCompactSettingsRoute || routeHasKnownHost);
   return (
     <AppShellLayoutProvider chromeEnabled={shouldShowAppChrome}>
       <MobilePanelsProvider>

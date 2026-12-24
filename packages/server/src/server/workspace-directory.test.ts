@@ -9,7 +9,7 @@ import {
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentStorage } from "./agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "./test-utils/agent-storage.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
@@ -1393,7 +1393,7 @@ test("prompt recency reads archived records without projecting agents or exposin
       projectLive: unexpectedProjection,
       projectStored: unexpectedProjection,
       isProviderVisible: () => false,
-      isStoredProviderAvailable: () => false,
+      registeredProviders: () => [],
     });
     expect(await directory.workspaceLastUserMessageTimes()).toEqual(
       new Map([["w", "2026-03-04T00:00:00.000Z"]]),
@@ -1474,7 +1474,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
       },
       projectStored: (record) => projectTestStoredAgent(record, { validProviders: ["codex"] }),
       isProviderVisible: () => true,
-      isStoredProviderAvailable: () => true,
+      registeredProviders: () => ["codex"],
     });
     const directory = new WorkspaceDirectory({
       getArchivingAt: () => null,

@@ -125,7 +125,7 @@ export function SplitPaneHost({
               id: paneId,
               splitRight: focusModeEnabled ? undefined : handleSplitRight,
               splitDown: focusModeEnabled ? undefined : handleSplitDown,
-              toggleMaximized: canMaximize && !focusModeEnabled ? handleToggleMaximized : undefined,
+              toggleMaximized: canMaximize ? handleToggleMaximized : undefined,
               maximized,
             },
           }),
@@ -188,7 +188,7 @@ export function SplitPaneHost({
                       tabDropPreview?.paneId === paneId ? tabDropPreview.indicatorIndex : null
                     }
                     showPaneSplitActions={!focusModeEnabled}
-                    showPaneMaximizeAction={canMaximize && !focusModeEnabled}
+                    showPaneMaximizeAction={canMaximize}
                     paneMaximized={maximized}
                     onTogglePaneMaximized={handleToggleMaximized}
                     onSplitRight={handleSplitRight}

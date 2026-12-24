@@ -104,6 +104,17 @@ const ThemedSwitchTrack = withUnistyles(SwitchTrack, (theme: Theme) => ({
   thumbOnColor: theme.colors.accentForeground,
 }));
 
+function useSwitchGeometry(): SwitchGeometry {
+  const size = useContainedControlSize() ?? "md";
+  const isCompact = useIsCompactFormFactor();
+  return useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+}
+
+/** A switch's look on a row that is itself the control, such as a menu item that toggles. */
+export function SwitchIndicator({ value }: { value: boolean }) {
+  return <ThemedSwitchTrack value={value} geometry={useSwitchGeometry()} />;
+}
+
 export function Switch({
   value,
   onValueChange,
@@ -121,9 +132,7 @@ export function Switch({
     [disabled, onValueChange, value],
   );
 
-  const size = useContainedControlSize() ?? "md";
-  const isCompact = useIsCompactFormFactor();
-  const geometry = useMemo(() => switchGeometryForLayout(size, isCompact), [size, isCompact]);
+  const geometry = useSwitchGeometry();
 
   const accessibilityState = useMemo(
     () => ({ checked: value === true, disabled }),

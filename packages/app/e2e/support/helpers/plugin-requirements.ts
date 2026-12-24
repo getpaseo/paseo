@@ -7,13 +7,14 @@ import { expect, type Page } from "../fixtures";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { addConnectedHostAndReload } from "./hosts";
 import { gotoAppShell, openSettings } from "./app";
-import { openHostSection, selectSettingsHost } from "./settings";
+import { selectSettingsHost } from "./settings";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
   backToPlugins,
   expectPluginFailed,
   expectPluginHealthy,
+  openHostPlugins,
   openPluginPage,
   selectPluginPageAction,
 } from "./plugin-gallery";
@@ -103,7 +104,7 @@ export async function openRequirementHost(page: Page, host: { serverId: string; 
   await addConnectedHostAndReload(page, { ...host, label: "Plugin requirements" });
   await openSettings(page);
   await selectSettingsHost(page, host.serverId);
-  await openHostSection(page, host.serverId, "plugins");
+  await openHostPlugins(page);
 }
 
 export async function expectAppMismatch(page: Page) {

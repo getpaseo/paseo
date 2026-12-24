@@ -59,3 +59,30 @@ it("shows a replacement label as wide as the previous one", async () => {
   renderLabel("Opus 4.8", 400);
   await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Opus 4.8", visible: true }));
 });
+
+it("draws a text it has measured before on the first frame", async () => {
+  const width = 12 * 10;
+  renderLabel("Ten second replay", width);
+  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Ten second…", visible: true }));
+
+  act(() => root.unmount());
+  root = createRoot(host);
+  renderLabel("Ten second replay", width);
+
+  expect(shownLabel()).toEqual({ text: "Ten second…", visible: true });
+});
+
+// A model control swaps the raw model ID for the model's name once the models load.
+it("does not shorten a text it has measured before to fit the narrower one it replaces", async () => {
+  renderLabel("Claude Opus 4.6", 400);
+  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: true }));
+  act(() => root.unmount());
+  root = createRoot(host);
+  renderLabel("opus-4-6", 400);
+  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "opus-4-6", visible: true }));
+
+  renderLabel("Claude Opus 4.6", 400);
+
+  expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: false });
+  await vi.waitFor(() => expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: true }));
+});

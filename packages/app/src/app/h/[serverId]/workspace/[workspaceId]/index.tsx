@@ -134,9 +134,11 @@ function WorkspaceDeck({
     <RenderProfile id="WorkspaceDeck">
       <View style={styles.deck}>
         {renderedEntries.map(({ selection: workspace, active }) => {
+          const slotKey = slots.deckSlotKey(workspace);
           return (
             <WorkspaceDeckEntry
-              key={slots.deckSlotKey(workspace)}
+              key={slotKey}
+              slotKey={slotKey}
               workspace={workspace}
               model={models.get(workspace)}
               active={active}
@@ -150,11 +152,13 @@ function WorkspaceDeck({
 }
 
 function WorkspaceDeckEntry({
+  slotKey,
   workspace,
   model,
   active,
   onUnmountInactive,
 }: {
+  slotKey: string;
   workspace: WorkspaceRef;
   model: WorkspaceScreenModel;
   active: boolean;
@@ -175,8 +179,10 @@ function WorkspaceDeckEntry({
   }, [onUnmountInactive, workspace, shouldKeepMounted]);
 
   const workspaceScreen = useMemo(
-    () => <WorkspaceScreen workspace={workspace} model={model} isFocused={active} />,
-    [active, model, workspace],
+    () => (
+      <WorkspaceScreen slotKey={slotKey} workspace={workspace} model={model} isFocused={active} />
+    ),
+    [active, model, slotKey, workspace],
   );
 
   if (!shouldKeepMounted) {

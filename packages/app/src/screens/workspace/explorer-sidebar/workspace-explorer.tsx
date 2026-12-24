@@ -1,7 +1,7 @@
-import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
-import { useIsWorkspaceSwitchActive } from "@/mobile-panels/switch-cover";
+import { usePanelStore } from "@/stores/panel-store";
+import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import {
   findPaneById,
@@ -34,8 +34,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
 }: WorkspaceExplorerProps) {
   const { key: workspaceKey } = useWorkspaceRef();
   const isCompact = useIsCompactFormFactor();
-  const isSwitchActive = useIsWorkspaceSwitchActive();
-  const freezeHiddenExplorer = isNative && isCompact && isSwitchActive;
+  const requested = usePanelStore((state) => state.mobilePanel.target === "file-explorer");
   const { workspaceLayout: layout, uiTabs } = layoutTabs;
   const paneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
@@ -44,8 +43,7 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
     () => (layout && paneId ? findPaneById(layout.root, paneId) : null),
     [layout, paneId],
   );
-  const committedContentRef = useRef<ReactNode>(null);
-  const liveContent = pane ? (
+  const content = pane ? (
     <ExplorerFrame isWorkspaceActive={isFocused} persistenceKey={workspaceKey}>
       <ExplorerSidebarDock
         key={workspaceKey}
@@ -57,10 +55,10 @@ export const WorkspaceExplorer = memo(function WorkspaceExplorer({
       />
     </ExplorerFrame>
   ) : null;
-  useLayoutEffect(() => {
-    if (!freezeHiddenExplorer) {
-      committedContentRef.current = liveContent;
-    }
-  });
-  return freezeHiddenExplorer ? committedContentRef.current : liveContent;
+  // Old elements still read the new workspace context. Give each drawer its own mount gate.
+  return (
+    <AfterWorkspaceSwitch key={workspaceKey} needed={!isCompact || requested}>
+      {content}
+    </AfterWorkspaceSwitch>
+  );
 });

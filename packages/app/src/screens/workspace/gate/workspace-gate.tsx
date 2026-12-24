@@ -54,6 +54,7 @@ function SwitchLaidOutProbe({
     [isRouteFocused],
   );
   useLayoutEffect(() => {
+    if (isRouteFocused) destination?.measure?.("committed");
     if (destination && isRouteFocused && hasLaidOutRef.current) {
       destination.laidOut();
     }

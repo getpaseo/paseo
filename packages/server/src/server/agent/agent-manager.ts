@@ -52,6 +52,7 @@ import type { TerminalManager } from "../../terminal/terminal-manager.js";
 import {
   AgentTurnStartCanceledError,
   getAgentStreamEventTurnId,
+  type TurnTerminalEvent,
   isTurnTerminalEvent,
   type AgentCapabilityFlags,
   type AgentClient,
@@ -724,6 +725,27 @@ export type AgentRemovedCallback = (
 
 export type AgentDetachedCallback = (agentId: string) => Promise<void> | void;
 
+export interface PreClosureActiveState {
+  wasActive: boolean;
+  hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
+}
+
+export interface PendingResumeCancellation {
+  /** This call dropped the resume. False when an earlier one did and is still storing that. */
+  dropped: boolean;
+  persisted: Promise<void>;
+}
+
+/** Turns a daemon restart still owes agents that have not been resumed yet. */
+export interface PendingResumes {
+  /** The agent's resume has not been sent yet. */
+  hasPending(agentId: string): boolean;
+  /** A prompt reached the agent, so it no longer needs its resume. True if it still had one. */
+  supersedePending(agentId: string): boolean;
+  /** Drop the agent's resume. Null when it has none left and nothing is being stored. */
+  cancelPending(agentId: string): PendingResumeCancellation | null;
+}
+
 export interface ArchivedQueueBoundary {
   /** Message IDs currently queued or awaiting startup purge for `agentId`. */
   pendingIds(agentId: string): readonly string[];
@@ -947,6 +969,11 @@ interface StreamEventFlags {
 }
 
 type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
+
+interface TurnOutcome {
+  type: TurnTerminalEvent["type"];
+  turnId?: string;
+}
 
 /**
  * What `emitState` stores when its caller takes part in storing. Omitted, it stores the agent.
@@ -1594,6 +1621,7 @@ export class AgentManager {
   private readonly runs = new AgentRunState();
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
+  private pendingResumes: PendingResumes | null = null;
   private queuedFollowUpHook: {
     hasReadyFollowUp: (agentId: string) => boolean;
     onForegroundTurnFinalized: (agentId: string) => void;
@@ -2213,9 +2241,46 @@ export class AgentManager {
     );
   }
 
+  setPendingResumes(pendingResumes: PendingResumes): void {
+    this.pendingResumes = pendingResumes;
+  }
+
+  /** The agent still waits for its restart resume, so its work is unfinished. */
+  hasPendingResume(agentId: string): boolean {
+    return this.pendingResumes?.hasPending(agentId) ?? false;
+  }
+
+  /** A wakeup, a permission request or a restart resume will continue the agent's work. */
+  hasPendingActivity(agentId: string): boolean {
+    return (
+      this.hasPendingWakeup(agentId) ||
+      this.hasPendingPermissions(agentId) ||
+      this.hasPendingResume(agentId)
+    );
+  }
+
+  /** A prompt takes over an agent that still waits for its restart resume. */
+  supersedePendingResume(agentId: string): boolean {
+    return this.pendingResumes?.supersedePending(agentId) ?? false;
+  }
+
   /**
-   * Notify before a running turn is stopped with no prompt replacing it: Stop and `cancel_agent`,
-   * not a replacing prompt, a reload, or a rewind. Listeners run before the agent settles.
+   * Stop, archive or kill of an agent that still waits for its restart resume. Await it before
+   * writing the agent's record.
+   */
+  async stopPendingResume(agentId: string): Promise<void> {
+    const cancellation = this.pendingResumes?.cancelPending(agentId);
+    if (!cancellation) return;
+    if (cancellation.dropped) {
+      for (const listener of this.stopListeners) listener(agentId);
+    }
+    await cancellation.persisted;
+  }
+
+  /**
+   * Notify before a turn, running or still owed by a restart, is stopped with no prompt replacing
+   * it: Stop, `cancel_agent`, archive and kill, not a replacing prompt, a reload, or a rewind.
+   * Listeners run before the agent settles.
    */
   onStop(listener: (agentId: string) => void): () => void {
     this.stopListeners.add(listener);
@@ -4505,15 +4570,11 @@ export class AgentManager {
   }
 
   /** Captures whether an agent currently has active work before archive/delete tears it down. */
-  capturePreClosureActiveState(agentId: string): {
-    wasActive: boolean;
-    hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-  } {
+  capturePreClosureActiveState(agentId: string): PreClosureActiveState {
     const hasOwnNonQueueWork =
       this.hasInFlightRun(agentId) ||
       this.getAgentWaitingOn(agentId) > 0 ||
-      this.hasPendingWakeup(agentId) ||
-      this.hasPendingPermissions(agentId);
+      this.hasPendingActivity(agentId);
     const pendingSources = this.archivedQueueBoundary?.pendingSources?.(agentId) ?? [];
     const pendingIdCount = this.archivedQueueBoundary?.pendingIds(agentId).length ?? 0;
     const hasAnyQueue = pendingSources.length > 0 || pendingIdCount > 0;
@@ -4528,6 +4589,16 @@ export class AgentManager {
       hasQueuedMessageFrom: (subscriberAgentId: string) =>
         queuedMessageSenders.has(subscriberAgentId),
     };
+  }
+
+  /**
+   * The first step of an archive. State is read before the queued resume is dropped, since that
+   * resume is unfinished work. An outer archive step passes the result down instead.
+   */
+  private async captureAndStopPendingResume(agentId: string): Promise<PreClosureActiveState> {
+    const preClosure = this.capturePreClosureActiveState(agentId);
+    await this.stopPendingResume(agentId);
+    return preClosure;
   }
 
   async archiveAgent(
@@ -4548,6 +4619,8 @@ export class AgentManager {
       const preClosure = this.capturePreClosureActiveState(agentId);
       const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
       try {
+        // First, so the resume cannot start while the steps below wait.
+        await this.stopPendingResume(agentId);
         if (this.getAgent(agentId)) {
           if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
           await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
@@ -4583,13 +4656,10 @@ export class AgentManager {
     options?: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure?: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure?: PreClosureActiveState;
     },
   ): Promise<{ archivedAt: string }> {
-    const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
+    const preClosure = options?.preClosure ?? (await this.captureAndStopPendingResume(agentId));
     const agent = this.agents.get(agentId);
     if (!agent) {
       return this.archiveUnloadedAgentUnlocked(agentId, requestedArchivedAt, {
@@ -4651,10 +4721,7 @@ export class AgentManager {
     options: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure: PreClosureActiveState;
     },
   ): Promise<{ archivedAt: string }> {
     // A concurrent archive or runtime close may have retired or unloaded the live entry
@@ -4754,10 +4821,7 @@ export class AgentManager {
     options?: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure?: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure?: PreClosureActiveState;
     },
   ): Promise<ArchivedStoredAgentRecord> {
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(record.id);
@@ -5503,17 +5567,15 @@ export class AgentManager {
     options?: {
       actorAgentId?: string;
       caller?: DaemonCaller;
-      preClosure?: {
-        wasActive: boolean;
-        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
-      };
+      preClosure?: PreClosureActiveState;
     },
   ): Promise<StoredAgentRecord> {
+    const preClosure = options?.preClosure ?? (await this.captureAndStopPendingResume(agentId));
     const registry = this.requireRegistry();
     // A stored-only archive can have waited behind a persisted resume. Reuse the
     // live archive transition so its newly acquired runtime is closed as well.
     if (this.agents.has(agentId)) {
-      await this.archiveAgentUnlocked(agentId, archivedAt, options);
+      await this.archiveAgentUnlocked(agentId, archivedAt, { ...options, preClosure });
       const archivedRecord = await registry.get(agentId);
       if (!archivedRecord) throw new Error(`Agent not found: ${agentId}`);
       return archivedRecord;
@@ -5523,7 +5585,6 @@ export class AgentManager {
     if (!record) {
       throw new Error(`Agent not found: ${agentId}`);
     }
-    const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
 
     // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
     const nextRecord = await this.persistArchivedRecord(record, {
@@ -5608,12 +5669,9 @@ export class AgentManager {
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
     const registry = this.requireRegistry();
     // Restoring an archived provider session is an explicit recovery operation.
-    const records = await registry.listAll();
-    const matched = records.find(
-      (record) =>
-        record.persistence?.provider === handle.provider &&
-        record.persistence?.sessionId === handle.sessionId,
-    );
+    const records = await registry.listByProviderSession(handle.provider, handle.sessionId);
+    // That also matches native handles; only the session id restores an agent here.
+    const matched = records.find((record) => record.persistence?.sessionId === handle.sessionId);
     if (!matched) {
       return;
     }
@@ -6109,7 +6167,7 @@ export class AgentManager {
           { type: "turn_failed", provider: agent.provider, error: errorMsg },
           { notifyPlugins: providerDispatched },
         );
-        const wakeFollowUp = this.finalizeForegroundTurn(agent);
+        const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_failed" });
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
       } finally {
         // A steer waiting on this start is released only once the run is cleared.
@@ -6146,7 +6204,7 @@ export class AgentManager {
         provider: agent.provider,
         reason: "interrupted",
       });
-      const wakeFollowUp = this.finalizeForegroundTurn(agent);
+      const wakeFollowUp = this.finalizeForegroundTurn(agent, { type: "turn_canceled" });
       this.runs.settleForegroundRun(agentId, pendingRun.token);
       if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
     }
@@ -6487,7 +6545,8 @@ export class AgentManager {
   }
 
   /** Returns true when a ready queued follow-up should be woken after `turn_completed` broadcasts. */
-  private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string): boolean {
+  private finalizeForegroundTurn(agent: ActiveManagedAgent, outcome: TurnOutcome): boolean {
+    const { turnId } = outcome;
     const mutableAgent = agent;
     if (turnId) {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
@@ -6544,7 +6603,7 @@ export class AgentManager {
     );
     if (!mutableAgent.pendingTurnClaim) {
       this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent, { finishedTurnId: turnId });
+      this.emitState(mutableAgent, { outcome });
       return false;
     }
     return hasQueuedFollowUpClaim;
@@ -7291,7 +7350,7 @@ export class AgentManager {
     if (agent.pendingTurnClaim !== "replacement") {
       agent.lifecycle = "idle";
       this.touchUpdatedAt(agent);
-      this.emitState(agent);
+      this.emitState(agent, { outcome: { type: "turn_canceled" } });
     }
   }
 
@@ -8978,12 +9037,14 @@ export class AgentManager {
     return event;
   }
 
-  private finalizeStreamTurn(params: Omit<StreamEventDispatch, "flags">): boolean {
+  private finalizeStreamTurn(
+    params: Omit<StreamEventDispatch, "flags" | "event"> & { event: TurnTerminalEvent },
+  ): boolean {
     const { agent, event, options, isForegroundEvent, eventTurnId, terminalDisposition } = params;
     // Keep the idle transition next to its state emission. A runtime refresh during the
     // timeline write must not publish the finish before we can supply its turn ID.
     if (
-      event.type === "turn_completed" &&
+      (event.type === "turn_completed" || event.type === "turn_canceled") &&
       terminalDisposition !== "stale" &&
       !isForegroundEvent &&
       !agent.activeForegroundTurnId &&
@@ -9000,12 +9061,13 @@ export class AgentManager {
       agent.lastSettledTurnId = settledTurnId;
     }
     this.runs.settleTerminalRun(agent.id, eventTurnId, settledTurnId);
+    const outcome = { type: event.type, turnId: eventTurnId };
     if (isForegroundEvent) {
-      return this.finalizeForegroundTurn(agent, eventTurnId);
+      return this.finalizeForegroundTurn(agent, outcome);
     }
     if (terminalDisposition !== "stale" && !agent.activeForegroundTurnId) {
       // Publish autonomous readiness only after the tracked run has settled.
-      this.emitState(agent, { finishedTurnId: eventTurnId });
+      this.emitState(agent, { outcome });
     }
     return false;
   }
@@ -9205,7 +9267,6 @@ export class AgentManager {
           agent,
           event,
           eventTurnId,
-          isForegroundEvent,
           terminalDisposition,
           options,
         });
@@ -9346,7 +9407,6 @@ export class AgentManager {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "turn_canceled" }>;
     eventTurnId: string | undefined;
-    isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
     options:
       | {
@@ -9354,7 +9414,7 @@ export class AgentManager {
         }
       | undefined;
   }): void {
-    const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition, options } = params;
+    const { agent, event, eventTurnId, terminalDisposition, options } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -9368,13 +9428,6 @@ export class AgentManager {
       "agent.manager.turn.canceled",
     );
     if (terminalDisposition === "stale") return;
-    if (
-      !isForegroundEvent &&
-      !agent.activeForegroundTurnId &&
-      agent.pendingTurnClaim !== "replacement"
-    ) {
-      agent.lifecycle = agent.historySaveError ? "error" : "idle";
-    }
     agent.lastError = agent.historySaveError;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Interrupted");
   }
@@ -9942,10 +9995,10 @@ export class AgentManager {
 
   private emitState(
     agent: ManagedAgent,
-    options?: { persist?: EmitStatePersist; finishedTurnId?: string },
+    options?: { persist?: EmitStatePersist; outcome?: TurnOutcome },
   ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
-    const raisedAttention = this.checkAndSetAttention(agent, options?.finishedTurnId);
+    const raisedAttention = this.checkAndSetAttention(agent, options?.outcome);
     const controlsChanged = this.syncControls(agent);
     const shouldPersist =
       options?.persist === undefined ||
@@ -9987,7 +10040,7 @@ export class AgentManager {
   }
 
   /** Returns whether it raised attention on the agent. */
-  private checkAndSetAttention(agent: ManagedAgent, finishedTurnId?: string): boolean {
+  private checkAndSetAttention(agent: ManagedAgent, outcome?: TurnOutcome): boolean {
     const previousStatus = this.previousStatuses.get(agent.id);
     const currentStatus = agent.lifecycle;
 
@@ -10002,11 +10055,12 @@ export class AgentManager {
       return this.raiseErrorAttention(agent);
     }
 
-    const finished = previousStatus === "running" && currentStatus === "idle";
+    const finished =
+      previousStatus === "running" && currentStatus === "idle" && outcome?.type !== "turn_canceled";
     if (agent.attention.requiresAttention) {
       // The unread finish stays the same; the notifier knows whether the user was told about it.
       if (finished && agent.attention.attentionReason === "finished") {
-        this.broadcastAgentAttention(agent, "finished", finishedTurnId);
+        this.broadcastAgentAttention(agent, "finished", outcome?.turnId);
       }
       return false;
     }
@@ -10019,7 +10073,7 @@ export class AgentManager {
       attentionReason: "finished",
       attentionTimestamp: new Date(),
     };
-    this.broadcastAgentAttention(agent, "finished", finishedTurnId);
+    this.broadcastAgentAttention(agent, "finished", outcome?.turnId);
     return true;
   }
 

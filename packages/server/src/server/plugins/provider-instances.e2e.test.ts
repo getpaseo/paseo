@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -26,6 +27,7 @@ async function createInstanceFixturePlugin(root: string, logPath: string): Promi
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
 import type {
   ProviderEvent,
   ProviderInput,
@@ -45,8 +47,10 @@ const provider: ProviderRegistration = {
   instance: {
     instanceSettings: {
       // The schema, not the field descriptor, decides that an unset mode means API key.
-      schema: z.object({ mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
+      schema: z.object({ config: DirectoryFieldValueSchema.optional(), cache: DirectoryFieldValueSchema.optional(), mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
       fields: [
+        { type: "directory", key: "config", label: "Config" },
+        { type: "directory", key: "cache", label: "Cache" },
         {
           type: "select",
           key: "mode",
@@ -64,25 +68,26 @@ const provider: ProviderRegistration = {
           required: true,
           visibleWhen: { key: "mode", equals: "api_key" },
         },
-        { type: "secret", key: "token", label: "Token" },
+        { type: "secret", key: "token", label: "Token", required: true, visibleWhen: { key: "config", equals: { mode: "managed" } } },
       ],
     },
     resolveInstance: (ctx) => ({
       env: {
         FIXTURE_ID: ctx.id,
-        FIXTURE_DIR: ctx.instanceDir ?? "",
+        FIXTURE_CONFIG: ctx.directories.config?.path,
+        FIXTURE_CACHE: ctx.directories.cache?.path,
         FIXTURE_REGION: String(ctx.settings.region),
         FIXTURE_KEY: ctx.secrets.apiKey ?? "",
         FIXTURE_SHARED: "hook",
       },
       unsetEnv: ["FIXTURE_AMBIENT"],
-      args: ["--fixture-home", ctx.instanceDir ?? "none"],
+      args: ["--fixture-home", ctx.directories.config?.path ?? "none"],
     }),
     prepareInstance: async (ctx) => {
-      if (ctx.instanceDir) writeFileSync(path.join(ctx.instanceDir, "prepared"), "yes");
+      if (ctx.directories.config?.path) writeFileSync(path.join(ctx.directories.config?.path, "prepared"), "yes");
     },
     cleanupInstance: async (ctx) => {
-      log({ cleanup: ctx.id, dirExisted: ctx.instanceDir ? existsSync(ctx.instanceDir) : false });
+      log({ cleanup: ctx.id, managedDirPath: ctx.managedDirPath, dirExisted: ctx.managedDirPath ? existsSync(ctx.managedDirPath) : false });
     },
   },
   async connect(request) {
@@ -125,6 +130,7 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
 interface ConnectLog {
   connect?: { command: string; args: string[]; env: Record<string, string> };
   cleanup?: string;
+  managedDirPath?: string;
   dirExisted?: boolean;
 }
 
@@ -189,8 +195,11 @@ test("a plugin provider's instance fails closed without its secret, then launche
       [WORK_PROVIDER]: {
         extends: BASE_PROVIDER,
         label: "Instance fixture (Work)",
-        instanceDir: true,
-        instanceSettings: { region: "us" },
+        instanceSettings: {
+          region: "us",
+          config: { mode: "managed" },
+          cache: { mode: "custom", path: daemon.paseoHome },
+        },
         env: { FIXTURE_SHARED: "user" },
       },
     },
@@ -201,11 +210,15 @@ test("a plugin provider's instance fails closed without its secret, then launche
     status: "error",
     error: expect.stringContaining("apiKey"),
     instanceSettings: {
+      managedDirPath: path.join(daemon.paseoHome, "providers", WORK_PROVIDER),
       values: { region: "us" },
       secretStatus: { apiKey: false, token: false },
     },
   });
+  expect(failed?.error).toContain("token");
   expect(failed?.instanceSettings?.fields.map((field) => field.key)).toEqual([
+    "config",
+    "cache",
     "mode",
     "region",
     "apiKey",
@@ -240,24 +253,26 @@ test("a plugin provider's instance fails closed without its secret, then launche
   expect(ready?.instanceSettings?.secretStatus).toEqual({ apiKey: true, token: true });
   expect(JSON.stringify(ready)).not.toContain("sk-test-secret");
 
-  const instanceDir = path.join(daemon.paseoHome, "providers", WORK_PROVIDER);
-  if (isPosix) expect((await stat(instanceDir)).mode & 0o777).toBe(0o700);
-  expect(await readFile(path.join(instanceDir, "prepared"), "utf8")).toBe("yes");
+  const managedPath = path.join(daemon.paseoHome, "providers", WORK_PROVIDER);
+  if (isPosix) expect((await stat(managedPath)).mode & 0o777).toBe(0o700);
+  expect(await readFile(path.join(managedPath, "prepared"), "utf8")).toBe("yes");
   const launched = (await readLog(logPath)).find(
     (entry) => entry.connect?.env.FIXTURE_ID === WORK_PROVIDER,
   )?.connect;
-  expect(launched?.args).toEqual(["--fixture-home", instanceDir]);
+  expect(launched?.args).toEqual(["--fixture-home", managedPath]);
   expect(launched?.env).toMatchObject({
-    FIXTURE_DIR: instanceDir,
+    FIXTURE_CONFIG: managedPath,
+    FIXTURE_CACHE: daemon.paseoHome,
     FIXTURE_REGION: "us",
     FIXTURE_KEY: "sk-test-secret",
     FIXTURE_SHARED: "user",
   });
   expect(launched?.env).not.toHaveProperty("FIXTURE_AMBIENT");
 
-  // The secret lives in its own private file, never in config.json.
-  const secretsPath = path.join(daemon.paseoHome, "provider-secrets.json");
-  if (isPosix) expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
+  // The secret lives in the private SQLite database, never in config.json or provider-secrets.json.
+  const dbPath = path.join(daemon.paseoHome, "paseo.db");
+  if (isPosix) expect((await stat(dbPath)).mode & 0o777).toBe(0o600);
+  expect(existsSync(path.join(daemon.paseoHome, "provider-secrets.json"))).toBe(false);
   expect(await readFile(path.join(daemon.paseoHome, "config.json"), "utf8")).not.toContain(
     "sk-test-secret",
   );
@@ -273,11 +288,11 @@ test("a plugin provider's instance fails closed without its secret, then launche
     .poll(async () => (await readLog(logPath)).find((entry) => entry.cleanup === WORK_PROVIDER), {
       timeout: 20_000,
     })
-    .toEqual({ cleanup: WORK_PROVIDER, dirExisted: true });
+    .toEqual({ cleanup: WORK_PROVIDER, managedDirPath: managedPath, dirExisted: true });
   await expect
     .poll(
       async () =>
-        stat(instanceDir).then(
+        stat(managedPath).then(
           () => "present",
           (error: NodeJS.ErrnoException) => error.code,
         ),

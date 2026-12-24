@@ -5,10 +5,10 @@ import {
 import pino from "pino";
 import { randomUUID } from "node:crypto";
 import { afterEach, vi } from "vitest";
-import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CreationService } from "../creation/index.js";
+import { closeAfterTest, openTestReceiptDatabase } from "./receipt-stores.js";
 import { FileObserver } from "../file-explorer/observer.js";
 import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
 
@@ -84,7 +84,10 @@ export function asAgentStorage(stub: {
       );
     },
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
+    listIdsByPrefix: async () => [],
+    listIdsByTitle: async () => [],
     listByProviderSession: async () => [],
+    readImportHoldings: async () => ({ sessions: [], restorableAgentIds: new Set<string>() }),
     listByWorkspace: async () => [],
     onRecordChange: () => () => {},
     ...stub,
@@ -374,7 +377,6 @@ export function createProviderSnapshot(
   };
 }
 
-const creationDirectories: string[] = [];
 const projectConfigResources: Array<{
   workspaceFileObserver: FileObserver;
   projectConfigStore: ProjectConfigStore;
@@ -384,11 +386,6 @@ afterEach(async () => {
     resource.projectConfigStore.dispose();
     resource.workspaceFileObserver.dispose();
   }
-  await Promise.all(
-    creationDirectories
-      .splice(0)
-      .map((directory) => rm(directory, { recursive: true, force: true })),
-  );
 });
 
 export function createTestProjectConfigResources(): {
@@ -402,9 +399,20 @@ export function createTestProjectConfigResources(): {
   return resource;
 }
 export function createTestCreationService(): SessionOptions["creationService"] {
-  const directory = join(tmpdir(), `session-creation-${randomUUID()}`);
-  creationDirectories.push(directory);
-  return new CreationService(directory, pino({ level: "silent" }));
+  return closeAfterTest(
+    new CreationService({
+      database: openTestReceiptDatabase(),
+      // Never created: a fresh home has no JSON receipts to import.
+      legacyDirectory: join(tmpdir(), `session-creation-${randomUUID()}`),
+      logger: pino({ level: "silent" }),
+      findLegacyAgentCreation: async () => null,
+    }),
+  );
+}
+
+/** The host resources `VoiceAssistantWebSocketServer` takes in its config. */
+export function createTestServerResources() {
+  return { ...createTestProjectConfigResources(), database: openTestReceiptDatabase() };
 }
 
 /** Session fixtures without agent-originated sends still own the delivery lifetime. */

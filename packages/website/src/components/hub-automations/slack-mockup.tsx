@@ -145,7 +145,7 @@ function SlackSidebar() {
             {t("hub.demo.slack.apps")}
           </p>
           <div className="flex items-center gap-2 rounded-[6px] px-2 py-1 text-[#D1D2D3]">
-            <span className="relative flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#101615] ring-1 ring-white/15">
+            <span className="relative flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-black ring-1 ring-white/15">
               <PaseoMark className="h-2.5 w-2.5 text-white" />
               <span className="absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full bg-[#2BAC76] ring-1 ring-[#19171D]" />
             </span>
@@ -177,7 +177,7 @@ function SlackChannelHeader() {
       >
         <div className="flex -space-x-1">
           <MoAvatar size="xs" rounded="rounded-[3px]" className="ring-1 ring-[#1A1D21]" />
-          <span className="flex h-4 w-4 items-center justify-center rounded-[3px] bg-[#101615] ring-1 ring-[#1A1D21]">
+          <span className="flex h-4 w-4 items-center justify-center rounded-[3px] bg-black ring-1 ring-[#1A1D21]">
             <PaseoMark className="h-2.5 w-2.5 text-white" />
           </span>
         </div>
