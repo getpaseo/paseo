@@ -29,6 +29,7 @@ it("shows the prompt as written, as selectable message text", () => {
   expect(body.childNodes).toHaveLength(1);
   expect(body.textContent).toBe(source);
   expect(body.dataset.messageText).toBe("true");
+  expect(getComputedStyle(body).userSelect).toBe("text");
   act(() => root.unmount());
   container.remove();
 });

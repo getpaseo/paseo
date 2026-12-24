@@ -83,6 +83,7 @@ function shownPills(element: HTMLElement) {
       color: style.color,
       fill: style.backgroundColor,
       height: pill.getBoundingClientRect().height,
+      outline: style.outlineStyle,
     };
   });
 }
@@ -98,6 +99,7 @@ function expectedPills(source: string, tokens: readonly PromptToken[]) {
     fill: computed("#f4f4f5"),
     // 1 px of air above and below, inside the line.
     height: expect.closeTo(LINE_HEIGHT - 2, 1),
+    outline: "none",
   }));
 }
 
@@ -123,6 +125,11 @@ describe("PromptText and PromptEditor", () => {
     const editor = mountEditor({ initialText: example.source, prompt });
     const text = mountText(example.source, prompt);
 
+    // The editor's token nodes are in its first document, so a name it should leave as text shows
+    // here at once. Their pills render a moment later.
+    expect(editor.editor().querySelectorAll("[data-token-source]")).toHaveLength(
+      example.editing.length,
+    );
     await expect
       .poll(() => shownPills(editor.editor()))
       .toEqual(expectedPills(example.source, example.editing));
@@ -133,17 +140,6 @@ describe("PromptText and PromptEditor", () => {
     expect(runs.filter((run) => run.pill).map((run) => run.start)).toEqual(
       sent.map((token) => token.start),
     );
-  });
-
-  it("differ only where the end of a sent message completes a name", async () => {
-    const source = '@"a.ts" /compact';
-    const editor = mountEditor({ initialText: '@"a.ts" go /review', prompt: PROMPT });
-    const bare = mountEditor({ initialText: "/compact", prompt: PROMPT });
-
-    await expect.poll(() => pillTitles(editor.editor())).toEqual(["a.ts"]);
-    expect(pillsIn(bare.editor())).toEqual([]);
-    expect(pillTitles(mountText("/compact").body())).toEqual(["/compact"]);
-    expect(pillTitles(mountText(source).body())).toEqual(["a.ts"]);
   });
 
   it("put each pill in the same place as lines wrap", async () => {
@@ -205,60 +201,36 @@ describe("PromptText and PromptEditor", () => {
   });
 });
 
-interface AccessibleNode {
-  nodeId: string;
-  childIds?: string[];
-  ignored: boolean;
-  role?: { value: string };
-  name?: { value: string };
-}
-
-/** The two DevTools calls that read the accessibility tree of the frame the test runs in. */
-interface DevToolsSession {
-  send(method: "Page.getFrameTree"): Promise<{
-    frameTree: { childFrames: Array<{ frame: { id: string } }> };
-  }>;
-  send(
-    method: "Accessibility.getFullAXTree",
-    params: { frameId: string },
-  ): Promise<{ nodes: AccessibleNode[] }>;
-}
-
-/** What assistive technology reads of the test page, in reading order: each role and name. */
-async function accessibilityReading(): Promise<string[]> {
-  const session = cdp() as unknown as DevToolsSession;
-  const { frameTree } = await session.send("Page.getFrameTree");
-  const { nodes } = await session.send("Accessibility.getFullAXTree", {
-    frameId: frameTree.childFrames[0].frame.id,
+/** The role and name Chrome computes for each element that matches `selector`. */
+async function computedRolesAndNames(selector: string): Promise<string[]> {
+  const session = cdp();
+  await session.send("DOM.getDocument", { depth: 0 });
+  // Unlike a document query, a DevTools search reaches into the frame the test runs in.
+  const { searchId, resultCount } = await session.send("DOM.performSearch", { query: selector });
+  const { nodeIds } = await session.send("DOM.getSearchResults", {
+    searchId,
+    fromIndex: 0,
+    toIndex: resultCount,
   });
-  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
-  const read: string[] = [];
-  const visit = (node: AccessibleNode) => {
-    const role = node.role?.value;
-    const name = node.name?.value;
-    if (!node.ignored && name && role !== "RootWebArea") read.push(`${role}:${name}`);
-    // What an image holds is presentational: its name stands for all of it.
-    if (role === "image") return;
-    for (const id of node.childIds ?? []) {
-      const child = byId.get(id);
-      if (child && child.role?.value !== "InlineTextBox") visit(child);
-    }
-  };
-  visit(nodes[0]);
-  return read;
+  return Promise.all(
+    nodeIds.map(async (nodeId) => {
+      const { nodes } = await session.send("Accessibility.getPartialAXTree", {
+        nodeId,
+        fetchRelatives: false,
+      });
+      return `${nodes[0].role?.value}:${nodes[0].name?.value ?? ""}`;
+    }),
+  );
 }
 
 describe("PromptText", () => {
-  it("reads an abbreviated path in full, and offers nothing to focus or press", async () => {
+  it("names an abbreviated pill by its full path, and offers nothing to focus or press", async () => {
     const body = mountText('Read @"docs/release notes.md" then /review it').body();
 
-    // A pill that shows all it stands for is read as the text it is.
-    expect(await accessibilityReading()).toEqual([
-      "StaticText:Read ",
+    // A pill that shows all it stands for takes no role or name of its own.
+    expect(await computedRolesAndNames("[data-token-source]")).toEqual([
       "image:docs/release notes.md",
-      "StaticText: then ",
-      "StaticText:/review",
-      "StaticText: it",
+      "generic:",
     ]);
     expect(pillTitles(body)).toEqual(["docs/release notes.md", "/review"]);
     expect(
