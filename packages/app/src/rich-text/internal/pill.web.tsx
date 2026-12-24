@@ -94,6 +94,9 @@ function editorPillStyle(appearance: PillAppearance, pill: Pill, selected: boole
   };
 }
 
+/** Finds the pills of read-only text. Only there does one element carry both attributes. */
+export const TEXT_PILL_SELECTOR = "[data-token-kind][data-token-source]";
+
 /** What a pill in read-only text says beyond what it shows. */
 function textPillAttributes(pill: Pill) {
   const attributes = { "data-token-source": pill.source };

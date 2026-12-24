@@ -3,8 +3,15 @@ import { createRoot } from "react-dom/client";
 import type { TextStyle } from "react-native";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
+import { seedClipboard } from "@/assistant-selection-copy/clipboard.browser-support";
+import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
 import { lightTheme } from "@/styles/theme";
-import { createPromptLanguage, PromptText, type PromptLanguage } from "@/rich-text";
+import {
+  createPromptLanguage,
+  PromptText,
+  selectedPromptPills,
+  type PromptLanguage,
+} from "@/rich-text";
 import { CORPUS_COMMANDS, PROMPT_CORPUS } from "../internal/fixtures/prompt-corpus";
 import type { PromptToken } from "../internal/grammar";
 import {
@@ -301,5 +308,162 @@ describe("PromptText", () => {
     // Each pill is its own span, a label and at most an icon and its drawing.
     const elements = body.querySelectorAll("*:not(svg *)").length;
     expect(elements).toBeLessThanOrEqual(lines * 2 * 4);
+  });
+});
+
+/** A place in a mounted body, as a selection boundary names it. */
+type Point = [node: Node, offset: number];
+
+/**
+ * The places in a body, by name: `text(i, n)` is `n` characters into its `i`th run of plain text,
+ * `label(i, n)` the same in the label of its `i`th pill, and `before` and `after` are the two sides
+ * of that pill among the body's children.
+ */
+function placesIn(body: HTMLElement) {
+  const textRuns = () => Array.from(body.childNodes).filter((node) => node instanceof Text);
+  const pill = (index: number) => pillsIn(body)[index];
+  const childIndex = (node: Node) => Array.from(body.childNodes).indexOf(node as ChildNode);
+  return {
+    pill,
+    text: (index: number, offset: number): Point => [textRuns()[index], offset],
+    label: (index: number, offset: number): Point => [
+      pill(index).lastElementChild!.firstChild!,
+      offset,
+    ],
+    icon: (index: number) => pill(index).firstElementChild!,
+    before: (index: number): Point => [body, childIndex(pill(index))],
+    after: (index: number): Point => [body, childIndex(pill(index)) + 1],
+  };
+}
+
+type Places = ReturnType<typeof placesIn>;
+
+function rangeBetween(start: Point, end: Point): Range {
+  const range = document.createRange();
+  range.setStart(...start);
+  range.setEnd(...end);
+  return range;
+}
+
+/** What `range` takes of each pill it reaches, in order. */
+function takenOfPills(range: Range): string[] | null {
+  const pills = selectedPromptPills(range);
+  return pills && Array.from(pills.values());
+}
+
+describe("selectedPromptPills", () => {
+  const SOURCE = 'Read @"docs/release notes.md" then /review it';
+  const FILE = '@"docs/release notes.md"';
+
+  function mounted(source = SOURCE) {
+    return placesIn(mountText(source).body());
+  }
+
+  it("takes a pill whose icon alone is selected", () => {
+    const at = mounted();
+    const range = document.createRange();
+    range.selectNode(at.icon(0));
+
+    expect(takenOfPills(range)).toEqual([FILE]);
+  });
+
+  it("takes the whole source of a pill selected inside its label", () => {
+    const at = mounted();
+
+    expect(takenOfPills(rangeBetween(at.label(0, 2), at.label(0, 5)))).toEqual([FILE]);
+    expect(takenOfPills(rangeBetween(at.label(1, 1), at.label(1, 2)))).toEqual(["/review"]);
+  });
+
+  it("is keyed by the pill elements the range reaches", () => {
+    const at = mounted();
+    const pills = selectedPromptPills(rangeBetween(at.text(0, 0), at.text(2, 3)));
+
+    expect(Array.from(pills!.keys())).toEqual([at.pill(0), at.pill(1)]);
+    expect(Array.from(pills!.values())).toEqual([FILE, "/review"]);
+  });
+
+  it("takes a file pill whose icon the selection covers, up to the start of its label", () => {
+    const at = mounted();
+
+    expect(takenOfPills(rangeBetween(at.text(0, 0), at.label(0, 0)))).toEqual([FILE]);
+  });
+
+  it.each([
+    ["ends in the text before it", (at: Places) => [at.text(0, 0), at.text(0, 5)]],
+    ["ends just before it", (at: Places) => [at.text(0, 0), at.before(0)]],
+    ["ends at its own start", (at: Places) => [at.text(0, 0), [at.pill(0), 0] as Point]],
+    ["starts just after it", (at: Places) => [at.after(0), at.text(1, 5)]],
+    ["starts in the text after it", (at: Places) => [at.text(1, 0), at.text(1, 5)]],
+    ["starts at the end of its label", (at: Places) => [at.label(0, 16), at.text(1, 5)]],
+    ["ends at the start of an iconless label", (at: Places) => [at.text(1, 0), at.label(1, 0)]],
+  ])("takes nothing of a pill when the selection %s", (_, ends) => {
+    const [start, end] = ends(mounted());
+
+    expect(selectedPromptPills(rangeBetween(start, end))).toBeNull();
+  });
+
+  it("gives a pill the selection only touches as empty while taking another", () => {
+    const at = mounted();
+
+    expect(takenOfPills(rangeBetween(at.label(0, 1), at.label(1, 0)))).toEqual([FILE, ""]);
+    expect(takenOfPills(rangeBetween(at.label(0, 16), at.label(1, 1)))).toEqual(["", "/review"]);
+  });
+
+  it("returns null for a collapsed range and for text without pills", () => {
+    const at = mounted();
+    const plain = mountText("no pills here").body();
+
+    expect(selectedPromptPills(rangeBetween(at.label(0, 3), at.label(0, 3)))).toBeNull();
+    expect(
+      selectedPromptPills(rangeBetween([plain.firstChild!, 0], [plain.firstChild!, 4])),
+    ).toBeNull();
+  });
+
+  it("tells adjacent pills apart", () => {
+    const at = mounted('@"a.ts"@"b.ts"');
+
+    expect(takenOfPills(rangeBetween(at.label(0, 0), at.label(0, 4)))).toEqual(['@"a.ts"']);
+    expect(takenOfPills(rangeBetween(at.label(0, 4), at.label(1, 1)))).toEqual(["", '@"b.ts"']);
+    expect(takenOfPills(rangeBetween(at.label(0, 3), at.label(1, 1)))).toEqual([
+      '@"a.ts"',
+      '@"b.ts"',
+    ]);
+  });
+});
+
+/** A prompt inside the transcript's copy surface. */
+function mountInCopySurface(source: string): HTMLElement {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  onCleanup(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  act(() => {
+    root.render(
+      <AssistantSelectionCopySurface>
+        <PromptText testID="prompt-text" source={source} prompt={PROMPT} />
+      </AssistantSelectionCopySurface>,
+    );
+  });
+  return container.querySelector<HTMLElement>('[data-testid="prompt-text"]')!;
+}
+
+describe("a prompt copied from the transcript", () => {
+  it("pastes into the composer as the same prompt", async () => {
+    const source = 'Read @"docs/release notes.md" then /review it';
+    const body = mountInCopySurface(source);
+    const composer = mountEditor({ prompt: PROMPT });
+    await seedClipboard("nothing copied");
+
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    await userEvent.copy();
+    await userEvent.click(composer.editor());
+    await userEvent.paste();
+
+    await expect.poll(() => composer.handle().getSnapshot().text).toBe(source);
   });
 });
