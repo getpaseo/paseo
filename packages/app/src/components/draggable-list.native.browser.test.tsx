@@ -55,15 +55,19 @@ it("follows its retained host through hide, show and hide without redrawing rows
   expect(host.textContent).toBe("firstsecondthird");
   drawn.length = 0;
   const disabledGesture = vi.spyOn(Gesture, "Manual");
+  // A gesture has a positive handler tag only once a detector has received it.
+  const lastHandlerTag = () => disabledGesture.mock.results.at(-1)?.value.handlerTag;
 
   // While hidden, the patched detector pairs the drag with a disabled gesture. The changed count
   // makes native handlers reattach. A second hide only reaches the detector if the show did.
   await render(false);
   expect(disabledGesture).toHaveBeenCalledTimes(1);
+  expect(lastHandlerTag()).toBeGreaterThan(0);
   await render(true);
   expect(disabledGesture).toHaveBeenCalledTimes(1);
   await render(false);
   expect(disabledGesture).toHaveBeenCalledTimes(2);
+  expect(lastHandlerTag()).toBeGreaterThan(0);
 
   expect(drawn).toEqual([]);
 });
