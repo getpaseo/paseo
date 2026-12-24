@@ -1,3 +1,4 @@
+import { SidebarWorkspaceImportProvider } from "@/components/sidebar/sidebar-workspace-menu";
 import { useCallback, useEffect, useMemo, type MutableRefObject, type ReactNode } from "react";
 import { View } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
@@ -100,22 +101,24 @@ export function SidebarWorkspaceList({
 
   return (
     <SidebarWorkspaceSwitchProvider>
-      <View style={styles.container}>
-        <View style={styles.listArea}>
-          <SidebarListScroll
-            leading={leading}
-            testID={projection.scrollTestID}
-            scrollResetKey={scrollResetVersion}
-          >
-            {projection.sections.map((section) => (
-              <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
-            ))}
-          </SidebarListScroll>
+      <SidebarWorkspaceImportProvider>
+        <View style={styles.container}>
+          <View style={styles.listArea}>
+            <SidebarListScroll
+              leading={leading}
+              testID={projection.scrollTestID}
+              scrollResetKey={scrollResetVersion}
+            >
+              {projection.sections.map((section) => (
+                <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
+              ))}
+            </SidebarListScroll>
+          </View>
+          <View style={toastAreaStyle} pointerEvents="box-none">
+            <SidebarToastStage />
+          </View>
         </View>
-        <View style={toastAreaStyle} pointerEvents="box-none">
-          <SidebarToastStage />
-        </View>
-      </View>
+      </SidebarWorkspaceImportProvider>
     </SidebarWorkspaceSwitchProvider>
   );
 }
