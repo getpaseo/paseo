@@ -139,7 +139,9 @@ export function paintTestColors(colors: Theme["colors"]): () => void {
   return () => paint(previous);
 }
 
-type StyleFactory<T> = (theme: typeof testTheme) => T;
+const testRuntime = { insets: { top: 0, right: 0, bottom: 0, left: 0 } };
+
+type StyleFactory<T> = (theme: typeof testTheme, runtime: typeof testRuntime) => T;
 
 function isStyleFactory<T>(styles: T | StyleFactory<T>): styles is StyleFactory<T> {
   return typeof styles === "function";
@@ -195,12 +197,12 @@ function resolveStyles<T>(styles: T): T {
  * the values it was read with. Nothing repaints an object a component holds on to.
  */
 function createThemedStyles<T>(factory: StyleFactory<T>): T {
-  const initial = resolveStyles(factory(testTheme));
+  const initial = resolveStyles(factory(testTheme, testRuntime));
   const snapshots = new WeakMap<typeof testTheme, T>([[testTheme, initial]]);
   const snapshot = () => {
     const known = snapshots.get(activeTheme);
     if (known) return known;
-    const next = resolveStyles(factory(activeTheme));
+    const next = resolveStyles(factory(activeTheme, testRuntime));
     snapshots.set(activeTheme, next);
     return next;
   };
