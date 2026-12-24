@@ -1276,33 +1276,42 @@ describe("home-tree scan cost", () => {
       ));
       process.stdout.write(JSON.stringify(results));
     `;
-    await expectEmptySearchesWithinHeap(source, 14);
+    expect(await runWithinHeap(source)).toEqual(Array.from({ length: 14 }, () => []));
   }, 120_000);
 
   it("scans a wide file listing for nested suffixes within a bounded heap", async () => {
     const moduleUrl = new URL("./directory-suggestions.ts", import.meta.url).href;
-    await expectEmptySearchesWithinHeap(
+    const root = path.join(scanRoot, "wide");
+    const lib = path.join(root, "repo", "lib");
+    mkdirSync(lib, { recursive: true });
+    writeFileSync(path.join(lib, "zz-target.ts"), "");
+    const result = await runWithinHeap(
       `
       const { searchDirectoryEntries } = await import(${JSON.stringify(moduleUrl)});
       const files = Array.from({ length: 180000 }, (_, i) => ({ name: i + ".ts", kind: "file" }));
+      const { readdir } = await import("node:fs/promises");
       const result = await searchDirectoryEntries({
-        root: ${JSON.stringify(scanRoot)},
-        query: "lib/missing.ts",
+        root: ${JSON.stringify(root)},
+        query: "lib/zz-target.ts",
         pathFormat: "relative",
         includeFiles: true,
         includeDirectories: false,
         matchMode: "suffix",
         pathQueryPolicy: "slashes",
         deadlineMs: 15000,
-        readDirectory: async () => files,
+        readDirectory: async directory => {
+          const children = await readdir(directory, { withFileTypes: true });
+          const entries = children.map(child => ({ name: child.name, kind: child.isDirectory() ? "directory" : "file" }));
+          return directory === ${JSON.stringify(lib)} ? files.concat(entries) : entries;
+        },
       });
-      process.stdout.write(JSON.stringify([result]));
+      process.stdout.write(JSON.stringify(result));
     `,
-      1,
     );
+    expect(result).toEqual([{ path: "repo/lib/zz-target.ts", kind: "file" }]);
   }, 30000);
 
-  async function expectEmptySearchesWithinHeap(source: string, count: number) {
+  async function runWithinHeap(source: string): Promise<unknown> {
     const child = spawn(
       process.execPath,
       [
@@ -1337,7 +1346,7 @@ describe("home-tree scan cost", () => {
       signal: null,
       outOfMemory: false,
     });
-    expect(JSON.parse(stdout)).toEqual(Array.from({ length: count }, () => []));
+    return JSON.parse(stdout);
   }
 
   it("derives no containment for a tree that cannot leave the root", async () => {
