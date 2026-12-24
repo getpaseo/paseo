@@ -103,7 +103,7 @@ describe("password changes", () => {
       "Nightly first sign-in": OPEN,
       "Owner device": OPEN,
       "local socket": OPEN,
-      "old password again": PASSWORD_WRONG,
+      "old password again": `refused incorrect_password [password], ${PASSWORD_WRONG}`,
       "new password": "owner",
       "old password's key": "owner + device credential",
     });
@@ -129,7 +129,8 @@ describe("password changes", () => {
       "Nightly first sign-in": OPEN,
       // T2: with no password and access never turned on, this host is open again.
       "no credential": AUTH_REQUIRED,
-      "saved password": "closed 4401 Authentication failed",
+      // The password this host no longer has counts as none.
+      "saved password": AUTH_REQUIRED,
       "minted key": "owner + device credential",
     });
   });

@@ -61,6 +61,7 @@ interface PluginRuntimePort {
   emit?: PluginLifecycle["emit"];
   hasHook?: (name: string) => boolean;
   authenticateAccess?: PluginRuntime["authenticateAccess"];
+  hasAccessAuthenticator?: PluginRuntime["hasAccessAuthenticator"];
   checkAccessAdmitBefore?: PluginLifecycle["checkAccessAdmitBefore"];
   checkAccessPolicyBefore?: PluginLifecycle["checkAccessPolicyBefore"];
   checkAccessInvitationBefore?: PluginLifecycle["checkAccessInvitationBefore"];
@@ -238,6 +239,11 @@ export class PluginService {
       this.requiredFailureReported
     );
   }
+
+  readonly hasAccessAuthenticator = async (): Promise<boolean> => {
+    await this.waitForRequiredPluginsReady();
+    return this.runtime.hasAccessAuthenticator?.() ?? false;
+  };
 
   readonly authenticateAccess: PluginRuntime["authenticateAccess"] = async (connection) => {
     await this.waitForRequiredPluginsReady();

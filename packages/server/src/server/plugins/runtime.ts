@@ -1138,6 +1138,10 @@ export class PluginRuntime {
     return false;
   }
 
+  hasAccessAuthenticator(): boolean {
+    return [...this.plugins.values()].some((loaded) => loaded.accessAuthenticators.length > 0);
+  }
+
   /**
    * Invokes registered access authenticators in deterministic `(pluginId, authenticatorId)` order.
    * Returns the first non-`abstain` result. Required plugin errors fail closed; optional plugins

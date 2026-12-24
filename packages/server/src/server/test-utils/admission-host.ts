@@ -85,6 +85,7 @@ export interface SeededHome {
   teammate: SignedIn;
   /** One unused collaborator invitation per route, because redeeming consumes it. */
   invitations: Record<Route, string>;
+  invitationsBesideWrongPassword: Record<Route, string>;
 }
 
 export interface SignedIn {
@@ -349,11 +350,13 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
 
   const revoked = await revokedDevices();
   const revokedForPasswordSignIn = await revokedDevices();
-  const invitations = {
+  const unusedInvitations = async () => ({
     socket: await unusedInvitation(),
     direct: await unusedInvitation(),
     relay: await unusedInvitation(),
-  };
+  });
+  const invitations = await unusedInvitations();
+  const invitationsBesideWrongPassword = await unusedInvitations();
 
   if (stored !== "off") {
     await operator.setAccessPolicy(STORED_ACCESS_PATCH[stored]);
@@ -363,5 +366,6 @@ async function seedDevices(host: RunningHost, stored: StoredAccess): Promise<See
     devices: { owner: owner.key, teammate: teammate.key, revoked, revokedForPasswordSignIn },
     teammate: { accountId: teammate.accountId, credentialId: teammate.credentialId },
     invitations,
+    invitationsBesideWrongPassword,
   };
 }

@@ -1307,36 +1307,22 @@ describe("AccessService", () => {
     });
   });
 
-  test("a hello with the password and a device key outranks a bearer upgrade, and only that", async () => {
+  test("a socket admitted on open is answered at once, whatever its hello brings", async () => {
     const { service } = await createHarness({ password: "secret-pass" });
-    const hello = {
-      type: "hello" as const,
-      protocolVersion: 1,
-      clientId: "cid-browser",
-      clientType: "browser" as const,
-    };
-    const auth = { kind: "password" as const, password: "secret-pass" };
-    const device = { alg: "ed25519" as const, publicKeyB64: makeDeviceKeyPair().publicKeyB64 };
-    const capabilities = { device_auth: true };
-    const bearer = { authMethod: "header_bearer" as const };
     const local = { authMethod: "local_credential" as const };
 
     expect(
-      await service.resolveHello({
-        hello: { ...hello, auth, device, capabilities },
-        admittedOnOpen: bearer,
-      }),
-    ).toMatchObject({ kind: "challenge" });
-    expect(service.resolveHello({ hello: { ...hello, auth }, admittedOnOpen: bearer })).toEqual({
-      kind: "admitted",
-      admission: bearer,
-    });
-    expect(
-      service.resolveHello({ hello: { ...hello, device, capabilities }, admittedOnOpen: bearer }),
-    ).toEqual({ kind: "admitted", admission: bearer });
-    expect(
       service.resolveHello({
-        hello: { ...hello, auth, device, capabilities },
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: "cid-desktop",
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          auth: { kind: "password", password: "wrong-pass" },
+          device: { alg: "ed25519", publicKeyB64: makeDeviceKeyPair().publicKeyB64 },
+        },
+        passwordOnOpen: "wrong-pass",
         admittedOnOpen: local,
       }),
     ).toEqual({ kind: "admitted", admission: local });
@@ -1377,17 +1363,22 @@ describe("AccessService", () => {
       clientId: "cid-browser",
       clientType: "browser" as const,
     };
-    const askPlugin = async ({ requireMatch }: { requireMatch: boolean }) =>
-      requireMatch
-        ? { kind: "rejected" as const, reason: "auth_required" }
-        : { kind: "abstain" as const };
+    const signInPlugins = {
+      areInstalled: async () => true,
+      authenticate: async ({ requireMatch }: { requireMatch: boolean }) =>
+        requireMatch
+          ? { kind: "rejected" as const, reason: "auth_required" }
+          : { kind: "abstain" as const },
+    };
     const auth = { kind: "plugin" as const, pluginId: "sso" };
 
-    expect(await service.resolveHello({ hello: { ...hello, auth }, askPlugin })).toMatchObject({
+    expect(await service.resolveHello({ hello: { ...hello, auth }, signInPlugins })).toMatchObject({
       kind: "rejected",
       reason: "auth_required",
     });
-    expect(await service.resolveHello({ hello, askPlugin })).toMatchObject({ kind: "admitted" });
+    expect(await service.resolveHello({ hello, signInPlugins })).toMatchObject({
+      kind: "admitted",
+    });
   });
 
   test("PASEO_PASSWORD locks access control on without changing what is stored", async () => {

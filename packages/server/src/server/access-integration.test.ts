@@ -489,6 +489,17 @@ describe("daemon accounts & admission integration", () => {
 
     // Remote WS bearer fails with 4401 on protected passwordless daemon
     const bearerWs = new WebSocket(wsUrl, ["paseo.bearer.not-valid"]);
+    bearerWs.once("open", () =>
+      bearerWs.send(
+        JSON.stringify({
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_bearer",
+          clientType: "browser",
+          capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
+        }),
+      ),
+    );
     const bearerClose = await new Promise<{ code: number }>((resolve) => {
       bearerWs.once("close", (code) => resolve({ code }));
     });
