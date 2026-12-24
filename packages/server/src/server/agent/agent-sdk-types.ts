@@ -971,6 +971,11 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
+  /**
+   * Settles once the provider picks up the running turn's prompt, or that turn ends; null when
+   * nothing is waiting. An interrupt before then discards the prompt, so only Stop may send one.
+   */
+  pendingPromptPickup?(): Promise<void> | null;
   subscribe(
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     /** Only the timeline owner can decide and acknowledge delivery. */

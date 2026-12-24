@@ -2918,6 +2918,8 @@ class ClaudeAgentSession implements AgentSession {
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
   private cancelCurrentTurn: (() => void) | null = null;
+  /** Held from a foreground prompt's submission until Claude opens its turn. */
+  private promptPickup: { uuid: string; promise: Promise<void>; settle: () => void } | null = null;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
@@ -3126,7 +3128,10 @@ class ClaudeAgentSession implements AgentSession {
     this.contextUsage.beginTurn();
     this.transitionTurnState("foreground", "foreground turn started");
     this.clearRecentStderr();
-    if (sdkUserMessageId) this.unstartedMessages.set(sdkUserMessageId, "prompt");
+    if (sdkUserMessageId) {
+      this.unstartedMessages.set(sdkUserMessageId, "prompt");
+      this.promptPickup = createPromptPickup(sdkUserMessageId);
+    }
 
     let cancelIssued = false;
     const requestCancel = () => {
@@ -3187,6 +3192,15 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     return { turnId };
+  }
+
+  pendingPromptPickup(): Promise<void> | null {
+    return this.promptPickup?.promise ?? null;
+  }
+
+  private settlePromptPickup(): void {
+    this.promptPickup?.settle();
+    this.promptPickup = null;
   }
 
   async steerActiveTurn(
@@ -3795,6 +3809,7 @@ class ClaudeAgentSession implements AgentSession {
     this.autonomousTurn = null;
     this.notificationTurnId = null;
     this.cancelCurrentTurn = null;
+    this.settlePromptPickup();
     this.turnState = "idle";
     this.sidechainTracker.clear();
     this.settledSubagentToolCalls.clear();
@@ -5079,6 +5094,7 @@ class ClaudeAgentSession implements AgentSession {
       this.transitionTurnState("foreground", reason);
       return;
     }
+    this.settlePromptPickup();
     if (this.autonomousTurn) {
       this.transitionTurnState("autonomous", reason);
       return;
@@ -5563,6 +5579,20 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   /**
+   * An init, not "started", ends the wait: interrupting between the two lets the init arrive after
+   * the interrupt and clear pendingInterruptAbort. A compaction runs before its init, and stays
+   * interruptible.
+   */
+  private observePromptPickup(message: SDKMessage): void {
+    const isCompacting =
+      message.type === "system" && message.subtype === "status" && message.status === "compacting";
+    const lifecycle = readClaudeCommandLifecycle(message);
+    const isDropped =
+      lifecycle?.state === "cancelled" && lifecycle.commandUuid === this.promptPickup?.uuid;
+    if (isClaudeTurnInit(message) || isCompacting || isDropped) this.settlePromptPickup();
+  }
+
+  /**
    * Tracks notificationTurnId from the starts Claude announces between turns. A task a subagent
    * started reports to that subagent, so its notification starts no main-session turn.
    */
@@ -5623,6 +5653,7 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
     this.observeMainTurnBracket(message);
+    this.observePromptPickup(message);
     this.observeNotificationTurn(message);
     if (this.shouldSuppressStaleResult(message)) {
       return;
@@ -8821,6 +8852,14 @@ function readClaudeCommandLifecycle(message: unknown): ClaudeCommandLifecycle | 
     commandUuid: record.command_uuid,
     state: record.state as ClaudeCommandLifecycle["state"],
   };
+}
+
+function createPromptPickup(uuid: string) {
+  let settle!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  return { uuid, promise, settle };
 }
 
 async function transcriptExists(file: string): Promise<boolean> {

@@ -1,9 +1,11 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
+import { AgentManager } from "../../agent-manager.js";
+import { startAgentRun, type StartAgentRunOptions } from "../../agent-prompt.js";
 
 interface QueryMock {
   next: ReturnType<typeof vi.fn>;
@@ -1287,4 +1289,229 @@ test.each([
   } finally {
     await session.close();
   }
+});
+
+/**
+ * A Claude Code process that is still booting. It accepts messages on stdin and takes none into the
+ * conversation until `boot()`, and it drops one withdrawn before that.
+ */
+function createBootingClaudeCode(prompt: AsyncIterable<unknown>) {
+  const sessionId = "booting-session";
+  const output = createAsyncQueue<Record<string, unknown>>();
+  const queued: PromptRecord[] = [];
+  const conversation: string[] = [];
+  let booted = false;
+  let running: string | null = null;
+  let finishBoot!: () => void;
+  const initialized = new Promise<void>((resolve) => {
+    finishBoot = resolve;
+  });
+
+  const takeNext = () => {
+    if (!booted || running) return;
+    const next = queued.shift();
+    if (!next) return;
+    running = next.uuid;
+    conversation.push(next.text);
+    output.push(buildCommandLifecycle(next.uuid, "started"));
+    output.push(buildTurnInit(sessionId));
+  };
+  const endTurn = (result: Record<string, unknown>, state: string) => {
+    if (!running) return;
+    output.push(result);
+    output.push(buildCommandLifecycle(running, state));
+    running = null;
+    takeNext();
+  };
+
+  void (async () => {
+    for await (const message of prompt) {
+      const record = message as Record<string, unknown>;
+      queued.push({ text: extractPromptText(record), uuid: record.uuid as string });
+      takeNext();
+    }
+  })();
+
+  return {
+    next: () => output.next(),
+    initializationResult: async () => {
+      await initialized;
+      return {};
+    },
+    interrupt: async () => endTurn(buildAbortedResult(sessionId), "cancelled"),
+    // The real CLI answers false here and still cancels the message.
+    cancelAsyncMessage: async (uuid: string) => {
+      const index = queued.findIndex((message) => message.uuid === uuid);
+      if (index >= 0) queued.splice(index, 1);
+      return false;
+    },
+    return: async () => output.end(),
+    close: () => output.end(),
+    setPermissionMode: async () => undefined,
+    setModel: async () => undefined,
+    supportedModels: async () => [{ value: "opus", displayName: "Opus" }],
+    supportedCommands: async () => [],
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+    conversation,
+    boot() {
+      booted = true;
+      finishBoot();
+      takeNext();
+    },
+    completeTurn: () => endTurn(buildSuccessResult(sessionId), "completed"),
+    dropPrompt() {
+      const next = queued.shift();
+      if (next) output.push(buildCommandLifecycle(next.uuid, "cancelled"));
+    },
+  };
+}
+
+type BootingClaudeCode = ReturnType<typeof createBootingClaudeCode>;
+
+/**
+ * Paseo waits for Claude Code to initialize only when external MCP servers are configured.
+ * Without them the prompt is written to stdin while Claude Code is still booting.
+ */
+const startups = {
+  "prompt written to a booting Claude Code": {},
+  "Paseo waiting for Claude Code to initialize": {
+    mcpServers: { external: { type: "stdio" as const, command: "external-mcp" } },
+  },
+};
+
+async function startBootingAgent(startup: keyof typeof startups) {
+  let claude: BootingClaudeCode | null = null;
+  queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    claude = createBootingClaudeCode(prompt);
+    return claude;
+  });
+  const logger = createTestLogger();
+  const manager = new AgentManager({
+    clients: {
+      claude: new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      }),
+    },
+    logger,
+    // Shorter than the boot below, as two seconds is shorter than a slow real one.
+    rescueTimeouts: { interruptSessionMs: 10 },
+  });
+  const { id } = await manager.createAgent(
+    { provider: "claude", cwd: process.cwd(), ...startups[startup] },
+    undefined,
+    { workspaceId: undefined },
+  );
+
+  const send = (text: string, activeTurnBehavior?: StartAgentRunOptions["activeTurnBehavior"]) =>
+    startAgentRun(manager, id, text, logger, {
+      replaceRunning: true,
+      activeTurnBehavior,
+      runOptions: { clientMessageId: `client-${text}` },
+    });
+
+  /** Lets every send get as far as it can without Claude Code. */
+  const settleSends = async () => {
+    await waitFor(() => claude !== null);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  };
+
+  return {
+    manager,
+    id,
+    send,
+    claude: () => claude,
+    settleSends,
+    async boot() {
+      await settleSends();
+      claude?.boot();
+    },
+    async deliveredPrompts() {
+      const { rows } = await manager.fetchTimeline(id, { limit: 0 });
+      return rows.flatMap((row) => (row.item.type === "user_message" ? [row.item.text] : []));
+    },
+    close: () => manager.closeAgent(id),
+  };
+}
+
+describe.each(Object.keys(startups) as Array<keyof typeof startups>)("%s", (startup) => {
+  test.each([
+    { followUp: "/compact", behavior: "steer" as const },
+    { followUp: "BRAVO", behavior: "interrupt" as const },
+  ])("$followUp sent with $behavior keeps the first prompt", async ({ followUp, behavior }) => {
+    const agent = await startBootingAgent(startup);
+    await agent.send("ALPHA", "steer");
+
+    const second = agent.send(followUp, behavior);
+    await agent.boot();
+    await second;
+
+    await waitFor(() => agent.claude()?.conversation.length === 2);
+    expect(agent.claude()?.conversation).toEqual(["ALPHA", followUp]);
+    expect(await agent.deliveredPrompts()).toEqual(["ALPHA", followUp]);
+    await agent.close();
+  });
+
+  test("sends made during startup reach Claude in the order they were sent", async () => {
+    const agent = await startBootingAgent(startup);
+    await agent.send("ALPHA", "steer");
+
+    const second = agent.send("/compact", "steer");
+    const third = agent.send("CHARLIE", "steer");
+    await agent.boot();
+    await Promise.all([second, third]);
+
+    // The steer joins the /compact turn, so Claude reads it once that turn ends.
+    await waitFor(() => agent.claude()?.conversation.length === 2);
+    agent.claude()?.completeTurn();
+    await waitFor(() => agent.claude()?.conversation.length === 3);
+    expect(agent.claude()?.conversation).toEqual(["ALPHA", "/compact", "CHARLIE"]);
+    await agent.close();
+  });
+
+  test("Stop during startup discards the prompt", async () => {
+    const agent = await startBootingAgent(startup);
+    await agent.send("ALPHA", "steer");
+    await waitFor(() => agent.claude() !== null);
+
+    await agent.manager.cancelAgentRun(agent.id);
+    await agent.boot();
+
+    await waitFor(() => agent.manager.getAgent(agent.id)?.lifecycle === "idle");
+    expect(agent.claude()?.conversation).toEqual([]);
+    await agent.close();
+  });
+
+  test("Stop releases a send waiting on startup and still discards the first prompt", async () => {
+    const agent = await startBootingAgent(startup);
+    await agent.send("ALPHA", "steer");
+    const second = agent.send("BRAVO", "interrupt");
+    await agent.settleSends();
+
+    await agent.manager.cancelAgentRun(agent.id);
+    await agent.boot();
+    await second;
+
+    await waitFor(() => agent.claude()?.conversation.length === 1);
+    expect(agent.claude()?.conversation).toEqual(["BRAVO"]);
+    await agent.close();
+  });
+});
+
+test("a prompt Claude drops without opening a turn does not hold later sends", async () => {
+  const agent = await startBootingAgent("prompt written to a booting Claude Code");
+  await agent.send("ALPHA", "steer");
+
+  const second = agent.send("BRAVO", "interrupt");
+  await agent.settleSends();
+  agent.claude()?.dropPrompt();
+  await second;
+  await agent.boot();
+
+  await waitFor(() => agent.claude()?.conversation.length === 1);
+  expect(agent.claude()?.conversation).toEqual(["BRAVO"]);
+  await agent.close();
 });

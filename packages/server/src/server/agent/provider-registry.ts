@@ -533,6 +533,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get steerActiveTurn() {
       return inner.steerActiveTurn?.bind(inner);
     },
+    pendingPromptPickup: inner.pendingPromptPickup?.bind(inner),
     subscribe: (callback, options) =>
       inner.subscribe(
         (event, delivery) => callback(mapStreamEvent(provider, event), delivery),

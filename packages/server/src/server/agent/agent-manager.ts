@@ -1611,6 +1611,7 @@ export class AgentManager {
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
+  private readonly steerDispatchTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly stopListeners = new Set<(agentId: string) => void>();
@@ -4429,6 +4430,7 @@ export class AgentManager {
       (this.collectingRuntimes.has(agent.id) || !this.lifecycleMutationTails.has(agent.id)) &&
       !this.foregroundMutationTails.has(agent.id) &&
       !this.replacementMutationTails.has(agent.id) &&
+      !this.steerDispatchTails.has(agent.id) &&
       !this.sessionEventTails.has(agent.id) &&
       !this.runningProviderSubagents.has(agent.id)
     );
@@ -6671,6 +6673,20 @@ export class AgentManager {
     options?: AgentPromptSteerOptions,
     promptStart?: ForegroundPromptStart,
   ): Promise<ActiveTurnSteerDispatchResult> {
+    // One at a time, behind any replacement sent earlier: a steer that overtook a replacement
+    // would join the turn about to be interrupted, and be discarded with it.
+    return this.runQueuedMutation(this.steerDispatchTails, agentId, async () => {
+      await this.replacementMutationTails.get(agentId);
+      return this.steerOrReplaceActiveTurnNow(agentId, prompt, options, promptStart);
+    });
+  }
+
+  private async steerOrReplaceActiveTurnNow(
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentPromptSteerOptions,
+    promptStart?: ForegroundPromptStart,
+  ): Promise<ActiveTurnSteerDispatchResult> {
     const allowReplace = options?.allowReplace ?? true;
     // A turn that is still starting has no id to steer yet. Replacing it would drop its
     // prompt, so wait until it is accepted (or fails) and steer the turn it became.
@@ -6843,6 +6859,11 @@ export class AgentManager {
         if (starting && starting.start.status !== "started" && starting !== stalledStart) {
           return { status: "starting" as const, run: starting };
         }
+        // Interrupting a prompt the provider has not picked up would discard it. Only Stop may.
+        const pickup = agent.session.pendingPromptPickup?.();
+        if (pickup) {
+          return { status: "unread" as const, pickup };
+        }
         assertAdmission?.(agent);
         if (!this.hasInFlightRun(agent.id)) {
           return {
@@ -6870,6 +6891,10 @@ export class AgentManager {
       });
       if (admission.status === "reserved") {
         return admission.iterator;
+      }
+      if (admission.status === "unread") {
+        await admission.pickup;
+        continue;
       }
       const started = await this.waitWithTimeout({
         operation: Promise.race([admission.run.turnStartedPromise, admission.run.settledPromise]),
