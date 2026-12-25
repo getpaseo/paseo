@@ -57,3 +57,8 @@ export function useKeyboardShift(): KeyboardShiftContextValue {
   }
   return context;
 }
+
+/** Whether the nearest KeyboardTranslateView already moves this content above the keyboard. */
+export function useIsKeyboardTranslated(): boolean {
+  return useContext(KeyboardTranslationContext).translation.enabled;
+}

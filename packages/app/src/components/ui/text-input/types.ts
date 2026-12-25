@@ -36,5 +36,5 @@ export interface EditingTextInputProps extends Omit<
   onChangeText?: (text: string) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   onPasteError?: (message: string) => void;
-  variant?: "default" | "bottom-sheet";
+  variant?: "default" | "sheet-registered";
 }
