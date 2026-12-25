@@ -14,31 +14,34 @@ import {
   runStatusCommand,
 } from "./commands.js";
 
+interface Policy {
+  mode: AccessPolicy["mode"];
+  relayRequiresAuth: boolean;
+}
+
 interface HostState {
   independentHostPassword: boolean;
   passwordConfigured: boolean;
-  mode: AccessPolicy["mode"];
-  relayRequiresAuth: boolean;
+  policy: Policy;
+  /** What the host answers a policy change with, and reports from then on. */
+  policyAfterChange?: Policy;
 }
 
 const UPDATED_AT = "2026-01-01T00:00:00.000Z";
 const OWNER = { id: "owner", service: false, label: "Owner" };
 const DISCONNECTED = 2;
 
-/** A running host, in any state, that answers what the access policy commands ask. */
+/** A running host that answers the access policy commands with the policies it is given. */
 async function startFakeHost(state: HostState) {
   const server = new WebSocketServer({ port: 0, host: "127.0.0.1", path: "/ws" });
   await once(server, "listening");
+  let policy = state.policy;
+  const changeRequests: unknown[] = [];
   server.on("connection", (socket) => {
     socket.on("message", (raw) => {
       const frame = JSON.parse(raw.toString()) as {
         type: string;
-        message?: {
-          type?: string;
-          requestId?: string;
-          mode?: AccessPolicy["mode"];
-          relayRequiresAuth?: boolean;
-        };
+        message?: { type?: string; requestId?: string };
       };
       const reply = (message: unknown) => socket.send(JSON.stringify({ type: "session", message }));
       if (frame.type === "hello") {
@@ -59,23 +62,19 @@ async function startFakeHost(state: HostState) {
           type: "access.status.get.response",
           payload: {
             requestId: frame.message.requestId,
-            policy: policyOf(state),
+            policy: { ...policy, updatedAt: UPDATED_AT },
             currentAccount: { ...OWNER, avatarRevision: null, permissions: [] },
           },
         });
       } else if (frame.message?.type === "access.policy.set.request") {
-        const { requestId, mode, relayRequiresAuth } = frame.message;
-        // Turning access control on also makes the relay invite-only, as on a real host.
-        const after = {
-          ...state,
-          ...definedOnly({ mode, relayRequiresAuth }),
-          ...(mode === "protected" ? { relayRequiresAuth: true } : {}),
-        };
+        const { type: _type, requestId, ...change } = frame.message;
+        changeRequests.push(change);
+        policy = state.policyAfterChange ?? policy;
         reply({
           type: "access.policy.set.response",
           payload: {
             requestId,
-            policy: policyOf(after),
+            policy: { ...policy, updatedAt: UPDATED_AT },
             disconnectedSessionCount: DISCONNECTED,
           },
         });
@@ -86,16 +85,9 @@ async function startFakeHost(state: HostState) {
   if (!address || typeof address === "string") throw new Error("fake host has no port");
   return {
     host: `127.0.0.1:${address.port}`,
+    changeRequests,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
-}
-
-function policyOf({ mode, relayRequiresAuth }: HostState): AccessPolicy {
-  return { mode, relayRequiresAuth, updatedAt: UPDATED_AT };
-}
-
-function definedOnly(change: Partial<HostState>): Partial<HostState> {
-  return Object.fromEntries(Object.entries(change).filter(([, value]) => value !== undefined));
 }
 
 const PASSWORD_NOTE =
@@ -119,54 +111,69 @@ const INVITE = "(invite required: only people you invite can connect)";
 const RELAY_ONLY = "(no sign-in required on direct connections: invite required over the relay)";
 const ANYONE = "(no sign-in required: anyone who can reach this host can connect)";
 
-/** [host password set, access control, invites required over relay, "Access control:" text] */
-type Row = [boolean, AccessPolicy["mode"], boolean, string];
+const OPEN: Policy = { mode: "open", relayRequiresAuth: false };
+const OPEN_RELAY_INVITES: Policy = { mode: "open", relayRequiresAuth: true };
+const PROTECTED: Policy = { mode: "protected", relayRequiresAuth: true };
+const PROTECTED_WITHOUT_RELAY_INVITES: Policy = { mode: "protected", relayRequiresAuth: false };
 
-const hostsThatKeepThemApart: Row[] = [
-  [false, "open", false, `off ${ANYONE}`],
-  [false, "open", true, `off ${RELAY_ONLY}`],
-  [false, "protected", false, `on ${INVITE}`],
-  [false, "protected", true, `on ${INVITE}`],
-  [true, "open", false, `off ${EITHER}`],
-  [true, "open", true, `off ${EITHER}`],
-  [true, "protected", false, `on ${EITHER}`],
-  [true, "protected", true, `on ${EITHER}`],
+/** [host password set, the host's policy, "Access control:" text] */
+type StatusRow = [boolean, Policy, string];
+
+const statusOnHostsThatKeepThemApart: StatusRow[] = [
+  [false, OPEN, `off ${ANYONE}`],
+  [false, OPEN_RELAY_INVITES, `off ${RELAY_ONLY}`],
+  [false, PROTECTED_WITHOUT_RELAY_INVITES, `on ${INVITE}`],
+  [false, PROTECTED, `on ${INVITE}`],
+  [true, OPEN, `off ${EITHER}`],
+  [true, OPEN_RELAY_INVITES, `off ${EITHER}`],
+  [true, PROTECTED_WITHOUT_RELAY_INVITES, `on ${EITHER}`],
+  [true, PROTECTED, `on ${EITHER}`],
 ];
 
-const hostsThatTieThem: Row[] = [
-  [false, "open", false, OFF_TIED],
-  [false, "open", true, OFF_RELAY_TIED],
-  [false, "protected", false, ON_TIED],
-  [false, "protected", true, ON_TIED],
-  [true, "open", false, OFF_TIED],
-  [true, "open", true, OFF_RELAY_TIED],
-  [true, "protected", false, ON_TIED],
-  [true, "protected", true, ON_TIED],
+const statusOnHostsThatTieThem: StatusRow[] = [
+  [false, OPEN, OFF_TIED],
+  [false, OPEN_RELAY_INVITES, OFF_RELAY_TIED],
+  [false, PROTECTED_WITHOUT_RELAY_INVITES, ON_TIED],
+  [false, PROTECTED, ON_TIED],
+  [true, OPEN, OFF_TIED],
+  [true, OPEN_RELAY_INVITES, OFF_RELAY_TIED],
+  [true, PROTECTED_WITHOUT_RELAY_INVITES, ON_TIED],
+  [true, PROTECTED, ON_TIED],
 ];
 
-type Policy = Pick<HostState, "mode" | "relayRequiresAuth">;
-
-/** What each command leaves the host's policy as. Only the ones that change it report sessions. */
-const COMMANDS = {
-  status: { run: runStatusCommand, changes: null },
-  enable: { run: runEnableCommand, changes: { mode: "protected", relayRequiresAuth: true } },
-  disable: { run: runDisableCommand, changes: { mode: "open" } },
+/** Each command that changes the policy, what it asks the host, and what the host answers. */
+const CHANGES = {
+  enable: {
+    run: runEnableCommand,
+    request: { mode: "protected" },
+    before: OPEN,
+    after: PROTECTED,
+  },
+  disable: {
+    run: runDisableCommand,
+    request: { mode: "open" },
+    before: PROTECTED,
+    after: OPEN_RELAY_INVITES,
+  },
   "require-relay-invites": {
     run: runRequireRelayInvitesCommand,
-    changes: { relayRequiresAuth: true },
+    request: { relayRequiresAuth: true },
+    before: OPEN,
+    after: OPEN_RELAY_INVITES,
   },
-} satisfies Record<string, { run: typeof runStatusCommand; changes: Partial<Policy> | null }>;
+};
 
-function accessLine(rows: Row[], passwordConfigured: boolean, policy: Policy): string {
-  const row = rows.find(
-    ([password, mode, relay]) =>
-      password === passwordConfigured && mode === policy.mode && relay === policy.relayRequiresAuth,
-  );
-  if (!row) throw new Error("no row for this state");
-  return row[3];
-}
+/** [command, host password set, text on a host keeping them apart, on a host tying them] */
+const changeRows: Array<[keyof typeof CHANGES, boolean, string, string]> = [
+  ["enable", false, `on ${INVITE}`, ON_TIED],
+  ["enable", true, `on ${EITHER}`, ON_TIED],
+  ["disable", false, `off ${RELAY_ONLY}`, OFF_RELAY_TIED],
+  ["disable", true, `off ${EITHER}`, OFF_RELAY_TIED],
+  ["require-relay-invites", false, `off ${RELAY_ONLY}`, OFF_RELAY_TIED],
+  ["require-relay-invites", true, `off ${EITHER}`, OFF_RELAY_TIED],
+];
 
-describe.each(Object.entries(COMMANDS))("access %s command", (_name, command) => {
+describe("access policy commands", () => {
   let home: string;
   let fakeHost: Awaited<ReturnType<typeof startFakeHost>> | null = null;
 
@@ -183,64 +190,92 @@ describe.each(Object.entries(COMMANDS))("access %s command", (_name, command) =>
     await rm(home, { recursive: true, force: true });
   });
 
-  async function runAgainst(state: HostState) {
+  async function runAgainst(command: typeof runStatusCommand, state: HostState) {
     fakeHost = await startFakeHost(state);
-    const result = await command.run(
+    const result = await command(
       { daemonTarget: { kind: "endpoint", host: fakeHost.host } },
       new Command(),
     );
     return {
       human: render(result, { format: "table" }),
       json: JSON.parse(render(result, { format: "json" })) as unknown,
+      changeRequests: fakeHost.changeRequests,
     };
   }
 
-  /** The output for a host that ends up with `policy`: the access line, then `notes`. */
-  function expected(accessControl: string, policy: Policy, notes: string[]) {
-    const disconnected = command.changes ? [`Disconnected ${DISCONNECTED} other session(s).`] : [];
-    return {
-      human: statusText(accessControl, ...notes, ...disconnected),
-      json: {
-        ...policy,
-        updatedAt: UPDATED_AT,
-        account: OWNER,
-        offline: false,
-        ...(command.changes ? { disconnectedSessionCount: DISCONNECTED } : {}),
-      },
-    };
+  function statusData(policy: Policy) {
+    return { ...policy, updatedAt: UPDATED_AT, account: OWNER, offline: false };
   }
 
-  test.each(hostsThatKeepThemApart)(
-    "on a host keeping them apart: password %s, access %s, relay invites %s",
-    async (passwordConfigured, mode, relayRequiresAuth) => {
-      const after = { mode, relayRequiresAuth, ...command.changes };
-
-      const output = await runAgainst({
+  test.each(statusOnHostsThatKeepThemApart)(
+    "status on a host keeping them apart: password %s, %o",
+    async (passwordConfigured, policy, accessControl) => {
+      const output = await runAgainst(runStatusCommand, {
         independentHostPassword: true,
         passwordConfigured,
-        mode,
-        relayRequiresAuth,
+        policy,
       });
 
-      const line = accessLine(hostsThatKeepThemApart, passwordConfigured, after);
-      expect(output).toEqual(expected(line, after, []));
+      expect(output.human).toBe(statusText(accessControl));
+      expect(output.json).toEqual(statusData(policy));
     },
   );
 
-  test.each(hostsThatTieThem)(
-    "on a host tying them together: password %s, access %s, relay invites %s",
-    async (passwordConfigured, mode, relayRequiresAuth) => {
-      const after = { mode, relayRequiresAuth, ...command.changes };
-
-      const output = await runAgainst({
+  test.each(statusOnHostsThatTieThem)(
+    "status on a host tying them together: password %s, %o",
+    async (passwordConfigured, policy, accessControl) => {
+      const output = await runAgainst(runStatusCommand, {
         independentHostPassword: false,
         passwordConfigured,
-        mode,
-        relayRequiresAuth,
+        policy,
       });
 
-      const line = accessLine(hostsThatTieThem, passwordConfigured, after);
-      expect(output).toEqual(expected(line, after, [PASSWORD_NOTE]));
+      expect(output.human).toBe(statusText(accessControl, PASSWORD_NOTE));
+      expect(output.json).toEqual(statusData(policy));
+    },
+  );
+
+  const disconnected = `Disconnected ${DISCONNECTED} other session(s).`;
+
+  test.each(changeRows)(
+    "%s on a host keeping them apart: password %s",
+    async (name, passwordConfigured, accessControl) => {
+      const { run, request, before, after } = CHANGES[name];
+
+      const output = await runAgainst(run, {
+        independentHostPassword: true,
+        passwordConfigured,
+        policy: before,
+        policyAfterChange: after,
+      });
+
+      expect(output.changeRequests).toEqual([request]);
+      expect(output.human).toBe(statusText(accessControl, disconnected));
+      expect(output.json).toEqual({
+        ...statusData(after),
+        disconnectedSessionCount: DISCONNECTED,
+      });
+    },
+  );
+
+  test.each(changeRows)(
+    "%s on a host tying them together: password %s",
+    async (name, passwordConfigured, _apart, accessControl) => {
+      const { run, request, before, after } = CHANGES[name];
+
+      const output = await runAgainst(run, {
+        independentHostPassword: false,
+        passwordConfigured,
+        policy: before,
+        policyAfterChange: after,
+      });
+
+      expect(output.changeRequests).toEqual([request]);
+      expect(output.human).toBe(statusText(accessControl, PASSWORD_NOTE, disconnected));
+      expect(output.json).toEqual({
+        ...statusData(after),
+        disconnectedSessionCount: DISCONNECTED,
+      });
     },
   );
 });
