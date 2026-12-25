@@ -1,5 +1,5 @@
 export {
-  AddProviderHeaderAction,
+  ProvidersListAndItem,
   useAddProvider,
   type AddProvider,
 } from "./internal/add-provider-action";

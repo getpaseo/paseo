@@ -3,9 +3,11 @@ import { expectAppRoute } from "../support/helpers/route-assertions";
 import { getServerId } from "../support/helpers/server-id";
 import { chooseProviderAction } from "../support/helpers/provider-header";
 import {
+  addProviderEntry,
   gotoProviderPage,
   leaveProviderDetail,
   closeAddProvider,
+  openAddProvider,
   openProviderDetail,
   openProviderRegistry,
 } from "../support/helpers/settings";
@@ -58,6 +60,25 @@ test.describe("a provider opened from the Providers list", () => {
 
     await page.goBack();
     await expect(page).not.toHaveURL(/\/providers(\/|$)/);
+  });
+
+  test("shows Add provider as its icon while the list is a column", async ({ page }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+    const addProvider = addProviderEntry(page, "header");
+    await expect(addProvider).toHaveText("Add provider");
+
+    await openProviderDetail(page, CLAUDE.name);
+    await expectProviderBesideList(page, CLAUDE);
+    await expect(addProvider).toHaveText("");
+    await expect(addProvider).toHaveAccessibleName("Add provider");
+    await addProvider.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Add provider");
+    await openAddProvider(page, "header");
+    await closeAddProvider(page);
+
+    await leaveProviderDetail(page);
+    await expect(addProvider).toHaveText("Add provider");
   });
 
   test("reloads on its own URL beside the list", async ({ page }) => {

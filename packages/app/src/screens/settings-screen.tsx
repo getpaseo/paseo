@@ -53,11 +53,7 @@ import {
   SettingsSection,
   SettingsSwitch,
 } from "@/components/settings";
-import {
-  SettingsListAndItem,
-  useIsSettingsSplit,
-  type SettingsListAndItemProps,
-} from "@/components/settings/list-and-item";
+import { useIsSettingsSplit } from "@/components/settings/list-and-item";
 import { SettingsLeaveGuard, useSettingsLeave } from "@/components/settings/unsaved-changes";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
@@ -142,7 +138,7 @@ import {
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import { AddProviderHeaderAction, ProviderDetailPage, useAddProvider } from "@/provider-settings";
+import { ProviderDetailPage, ProvidersListAndItem, useAddProvider } from "@/provider-settings";
 import {
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
@@ -1361,7 +1357,7 @@ function SettingsDetailPane({
   onBack: () => void;
   content: React.ReactNode;
   /** A section with item pages lays itself out; `content` covers every other page. */
-  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "listActions" | "item"> | null;
+  listAndItem: React.ReactNode;
 }) {
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
   const pageTitle =
@@ -1378,7 +1374,7 @@ function SettingsDetailPane({
       />
     );
   } else if (listAndItem) {
-    page = <SettingsListAndItem {...listAndItem} title={detailTitle ?? ""} onBack={onBack} />;
+    page = listAndItem;
   } else {
     page = (
       <PageLayout
@@ -1746,16 +1742,14 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     return null;
   })();
 
-  const listAndItem = ((): Pick<
-    SettingsListAndItemProps,
-    "listKey" | "list" | "listActions" | "item"
-  > | null => {
+  const listAndItem = (() => {
     const isProviderList = view.kind === "host" && view.section === "providers";
     if (!isProviderList && view.kind !== "provider") return null;
     const openProviderId = view.kind === "provider" ? view.providerId : null;
-    return {
+    const layout = {
       listKey: `providers:${view.serverId}`,
-      listActions: <AddProviderHeaderAction serverId={view.serverId} addProvider={addProvider} />,
+      title: detailTitle ?? "",
+      onBack: handleBackFromDetail,
       list: (
         <HostProvidersPage
           serverId={view.serverId}
@@ -1780,6 +1774,7 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
               ),
             },
     };
+    return <ProvidersListAndItem {...layout} serverId={view.serverId} addProvider={addProvider} />;
   })();
 
   if (settingsLoading) {

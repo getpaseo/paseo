@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildCreateAgentPreferences, buildSeededHost, TEST_HOST_LABEL } from "./daemon-registry";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
@@ -655,10 +655,15 @@ const ADD_PROVIDER_ENTRY_TEST_ID: Record<AddProviderEntry, string> = {
   list: "provider-list-add-row",
 };
 
+/** The Add provider control on screen. */
+export function addProviderEntry(page: Page, entry: AddProviderEntry): Locator {
+  // The list screen stays mounted under an open provider, so only one of the two is on screen.
+  return page.getByTestId(ADD_PROVIDER_ENTRY_TEST_ID[entry]).filter({ visible: true });
+}
+
 /** Presses Add provider, which first asks what to add. */
 export async function openAddProvider(page: Page, entry: AddProviderEntry): Promise<void> {
-  // The list screen stays mounted under an open provider, so only one of the two is on screen.
-  await page.getByTestId(ADD_PROVIDER_ENTRY_TEST_ID[entry]).filter({ visible: true }).click();
+  await addProviderEntry(page, entry).click();
   await expect(page.getByRole("button", { name: "From the registry", exact: true })).toBeVisible();
 }
 
