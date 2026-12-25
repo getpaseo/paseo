@@ -3534,7 +3534,7 @@ export const ru: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "Абсолютно чёрная",
-          auto: "Системная",
+          system: "Системная",
         },
       },
       detailLevel: {

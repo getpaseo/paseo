@@ -3502,7 +3502,7 @@ export const ko: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "순수 검정",
-          auto: "시스템",
+          system: "시스템",
         },
       },
       detailLevel: {

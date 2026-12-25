@@ -3494,7 +3494,7 @@ export const es: TranslationResources = {
           ghostty: "fantasmal",
           nikus: "Nikus",
           pureBlack: "Negro puro",
-          auto: "Sistema",
+          system: "Sistema",
         },
       },
       detailLevel: {

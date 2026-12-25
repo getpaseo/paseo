@@ -3431,7 +3431,7 @@ export const zhCN: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "纯黑",
-          auto: "系统",
+          system: "系统",
         },
       },
       detailLevel: {

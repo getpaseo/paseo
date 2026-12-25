@@ -8,12 +8,7 @@ import {
   useState,
 } from "react";
 import { UnistylesRuntime } from "react-native-unistyles";
-import {
-  DEFAULT_THEME_PREFERENCE,
-  resolveContentMaxWidth,
-  useAppSettings,
-  type AppSettings,
-} from "@/hooks/use-settings";
+import { resolveContentMaxWidth, useAppSettings, type AppSettings } from "@/hooks/use-settings";
 import { usePluginCatalogStatus } from "@/plugins/registry";
 import {
   pluginThemeOption,
@@ -24,7 +19,14 @@ import {
   type PluginThemeOption,
 } from "@/plugins/themes";
 import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
-import { PLUGIN_THEME_NAMES, PLUGIN_THEME_PREFERENCE, THEME_TO_UNISTYLES } from "@/styles/theme";
+import {
+  DEFAULT_THEME_PREFERENCE,
+  isSystemThemePreference,
+  PLUGIN_THEME_NAMES,
+  PLUGIN_THEME_PREFERENCE,
+  SYSTEM_DARK_THEMES,
+  THEME_TO_UNISTYLES,
+} from "@/styles/theme";
 import { applyAppearance } from "./apply";
 import { AppearanceSystemBars } from "./system-bars";
 
@@ -52,7 +54,8 @@ function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
 
   const builtInPreference =
     preference === PLUGIN_THEME_PREFERENCE ? DEFAULT_THEME_PREFERENCE : preference;
-  if (builtInPreference === "auto") {
+  if (isSystemThemePreference(builtInPreference)) {
+    UnistylesRuntime.updateTheme("dark", () => SYSTEM_DARK_THEMES[builtInPreference]);
     UnistylesRuntime.setAdaptiveThemes(true);
     return;
   }

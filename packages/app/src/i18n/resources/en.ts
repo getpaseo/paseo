@@ -3584,7 +3584,7 @@ export const en = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "Pure black",
-          auto: "System",
+          system: "System",
         },
       },
       detailLevel: {
