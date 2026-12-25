@@ -573,9 +573,7 @@ test.describe("registry fixture layout", () => {
   test("serves card thumbnail URLs from the thumbnail route", async ({ request }) => {
     const plugin = registry.plugins.find((entry) => entry.id === "omercnet/dracula")!;
     const video = plugin.media[1];
-    const response = await request.get(
-      `/plugins/thumb/592/${encodeURIComponent(video)}?plugin=${encodeURIComponent(plugin.id)}`,
-    );
+    const response = await request.get(thumbnailPath(592, video, plugin.id));
     expect(response.status()).toBe(404);
     expect(await response.text()).toBe("Screenshot not found");
   });
@@ -724,13 +722,20 @@ function isPaused(video: HTMLVideoElement) {
   return video.paused;
 }
 
+// Written out here, not imported from the site, so a change to the URL the site emits fails.
+function thumbnailPath(width: number, source: string, id: string) {
+  return `/plugins/thumb/${width}/${encodeURIComponent(source)}?plugin=${encodeURIComponent(id)}`;
+}
+
 async function expectThumbnailCard(card: Locator, source: string, id: string) {
   // Card screenshots are decorative and hidden from the accessibility tree.
   const image = card.locator("img").first();
-  const path = (width: number) =>
-    `/plugins/thumb/${width}/${encodeURIComponent(source)}?plugin=${encodeURIComponent(id)}`;
-  await expect(image).toHaveAttribute("src", path(592));
-  await expect(image).toHaveAttribute("srcset", `${path(592)} 1x, ${path(1184)} 2x`);
+  const small = thumbnailPath(592, source, id);
+  await expect(image).toHaveAttribute("src", small);
+  await expect(image).toHaveAttribute(
+    "srcset",
+    `${small} 1x, ${thumbnailPath(1184, source, id)} 2x`,
+  );
   await expect(image).toHaveAttribute("loading", "lazy");
   await expect(image).toHaveAttribute("decoding", "async");
   await image.scrollIntoViewIfNeeded();
