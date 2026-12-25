@@ -271,7 +271,7 @@ export function buildProviderDefinitionMapForStatuses(args: {
 
   const matchingProviders = new Set(
     args.snapshotEntries
-      .filter((entry) => args.statuses.has(entry.status) && entry.enabled)
+      .filter((entry) => args.statuses.has(entry.status) && entry.enabled && !entry.importOnly)
       .map((entry) => entry.provider),
   );
 

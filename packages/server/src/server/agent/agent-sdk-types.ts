@@ -172,6 +172,8 @@ export interface ProviderSnapshotEntry {
   iconSvg?: string;
   /** The page that helps users set up and troubleshoot this provider. */
   docsUrl?: string;
+  /** Omit from new chat model choices while allowing session import and resume. */
+  importOnly?: boolean;
   defaultModeId?: string | null;
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */

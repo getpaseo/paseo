@@ -1271,6 +1271,7 @@ function createPluginProviderDefinition(
     description: registration.description ?? `Plugin provider ${registration.label}`,
     iconSvg: registration.icon,
     docsUrl: registration.docsUrl,
+    importOnly: registration.importOnly,
     requiresConfiguration: registration.requiresConfiguration,
     catalogRefresh: registration.catalogRefresh,
     authentication: registration.authentication,

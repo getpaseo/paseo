@@ -22,7 +22,7 @@ If `agy` is outside your daemon PATH, use a [command override](/docs/providers/c
 
 ## Permissions
 
-Paseo connects to `agy acp` and shows the permission modes that the CLI provides. **Full access** is the default mode.
+Paseo connects to `agy acp` and shows the permission modes that the CLI provides. **Antigravity** starts in **Full access** mode. **Antigravity Desktop** starts in **Default** mode.
 
 | Mode         | Effect                                                                                                                  |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------- |
@@ -49,7 +49,8 @@ API-key authentication has no subscription quota, so with an API key the Antigra
 
 ## Sessions and tools
 
-- Paseo can import CLI sessions and restore conversation history when it reopens a chat.
+In the session import picker, choose **Antigravity** for CLI sessions or **Antigravity Desktop** for chats from the desktop app on the same host. The desktop provider runs `agy acp --app-data-dir antigravity` to access the desktop history. The desktop provider stays out of the new chat model picker. When you reopen an imported desktop chat, you can still select its models.
+
 - Antigravity publishes slash commands and skills, accepts image attachments, and receives the MCP servers configured for the agent.
 - Send a follow-up after the current turn finishes, or interrupt the turn to change direction.
 - Local Antigravity sessions surface spawned subagents (including nested subagents) in Paseo's **Subagents** track from `agy`'s local transcripts. Wrapped or `--remote-agent` sessions show subagent calls inline.

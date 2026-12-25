@@ -53,6 +53,20 @@ describe("combined model selector data", () => {
     };
   }
 
+  it("only shows an import-only provider when it owns the current session", () => {
+    const entries = [
+      snapshotEntry({ provider: "cli" }),
+      snapshotEntry({ provider: "desktop", importOnly: true }),
+    ];
+    const ids = (selectedProvider: string | null) =>
+      buildSelectableProviderSelectorProviders(entries, { selectedProvider }).map(
+        (entry) => entry.id,
+      );
+    expect(ids(null)).toEqual(["cli"]);
+    expect(ids("cli")).toEqual(["cli"]);
+    expect(ids("desktop")).toEqual(["cli", "desktop"]);
+  });
+
   it("builds selector providers from ready enabled snapshot entries", () => {
     expect(
       buildSelectableProviderSelectorProviders(

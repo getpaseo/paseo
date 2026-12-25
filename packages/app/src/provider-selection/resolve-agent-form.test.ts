@@ -1289,6 +1289,25 @@ describe("resolveAgentForm", () => {
       expect([...map.keys()]).toEqual(["codex"]);
     });
 
+    it("excludes import-only providers from new chat defaults", () => {
+      const map = buildProviderDefinitionMapForStatuses({
+        snapshotEntries: [
+          {
+            provider: "codex",
+            status: "ready",
+            enabled: true,
+            importOnly: true,
+            label: "Codex",
+            description: "",
+            defaultModeId: null,
+            modes: [],
+          },
+        ],
+        providerDefinitions: [TEST_CODEX_DEFINITION],
+        statuses: new Set(["ready"]),
+      });
+      expect(map.size).toBe(0);
+    });
     it("filters to only matching-status enabled providers", () => {
       const entries: ProviderSnapshotEntry[] = [
         {

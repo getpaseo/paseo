@@ -526,6 +526,7 @@ export function createPluginWorker(options: {
       docsUrl: provider.docsUrl,
       requiresConfiguration: provider.requiresConfiguration,
       catalogRefresh: provider.catalogRefresh,
+      importOnly: provider.importOnly,
       hasCatalogCacheKey: provider.getCatalogCacheKey !== undefined,
       hasStatus: provider.status !== undefined,
       ...instanceLaunchMetadata(provider),

@@ -31,6 +31,8 @@ export interface AgentProviderDefinition {
   description: string;
   /** The page that helps users set up and troubleshoot this provider. */
   docsUrl?: string;
+  /** Omit from new chat model choices while allowing session import and resume. */
+  importOnly?: boolean;
   enabledByDefault?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
   defaultModeId: string | null;

@@ -89,6 +89,7 @@ export function buildContractPermissionsMap(
 interface PluginProviderMetadataBase {
   requiresConfiguration?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
+  importOnly?: boolean;
   authentication?: { sourceId: string; credentialType?: string };
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
@@ -486,6 +487,7 @@ const providerMetadataFields = {
   docsUrl: z.string().optional(),
   requiresConfiguration: z.boolean().optional(),
   catalogRefresh: ProviderCatalogRefreshModeSchema.optional(),
+  importOnly: z.boolean().optional(),
   authentication: AuthenticationLinkSchema.optional(),
   hasCatalogCacheKey: z.boolean().optional(),
   hasStatus: z.boolean().optional(),

@@ -49,6 +49,10 @@ function settled(
 }
 
 describe("resolveProvidersToFetch", () => {
+  it("keeps enabled import-only providers in session discovery", () => {
+    const entries = [{ provider: "desktop", enabled: true, importOnly: true }];
+    expect(resolveProvidersToFetch(true, entries)).toEqual(["desktop"]);
+  });
   it("returns null when the daemon does not support provider snapshots", () => {
     expect(resolveProvidersToFetch(false, [{ provider: "claude" }])).toBeNull();
   });
