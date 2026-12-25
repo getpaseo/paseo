@@ -4031,7 +4031,6 @@ export const ja: TranslationResources = {
         saveField: "{{label}}を保存",
         clear: "消去",
         clearField: "{{label}}を消去",
-        secretSaved: "保存済み",
         notSet: "未設定",
         settings: "設定",
         name: "名前",

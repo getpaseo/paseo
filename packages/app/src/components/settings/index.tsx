@@ -44,7 +44,7 @@ export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
-export type SettingsRowControlLayout = "intrinsic" | "fill" | "stacked";
+export type SettingsRowControlLayout = "intrinsic" | "fill" | "paired" | "stacked";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -61,6 +61,10 @@ interface AppRowExtras {
    * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
    * - `"fill"`: holds a compact inline width via a 999:1 flex ratio with the label and stretches
    *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
+   * - `"paired"`: like `"fill"`, with a column wide enough for a select and a text field beside
+   *   it. The column keeps its width whatever it holds, so the select's left edge never moves.
+   *   Its error takes a line under the whole row, so a failure never moves the label off the
+   *   select's line.
    * - `"stacked"`: always takes its own line under the label, at the row's full inner width (for
    *   values too long to read beside it, with their actions).
    */
@@ -130,8 +134,19 @@ export function SettingsRow({
   const controlStyle = {
     intrinsic: styles.control,
     fill: styles.controlFluid,
+    paired: styles.controlPaired,
     stacked: styles.controlStacked,
   }[controlLayout];
+  const errorBelow = controlLayout === "paired";
+  const errorLine = error ? (
+    <Text
+      accessibilityRole="alert"
+      style={errorBelow ? styles.errorBelow : settingsStyles.rowError}
+      testID={errorTestID}
+    >
+      {error}
+    </Text>
+  ) : null;
 
   return (
     <View style={rowStyle} testID={testID}>
@@ -147,11 +162,7 @@ export function SettingsRow({
               ))}
             </View>
           ) : null}
-          {error ? (
-            <Text accessibilityRole="alert" style={settingsStyles.rowError} testID={errorTestID}>
-              {error}
-            </Text>
-          ) : null}
+          {errorBelow ? null : errorLine}
         </View>
       </View>
       {children ? (
@@ -159,6 +170,7 @@ export function SettingsRow({
           <ControlSizeProvider size={layout.controlSize}>{children}</ControlSizeProvider>
         </View>
       ) : null}
+      {errorBelow ? errorLine : null}
     </View>
   );
 }
@@ -244,36 +256,53 @@ export function SettingsSelect<Value extends string>({
   onValueChange,
   disabled,
   placeholder,
+  beside,
   ...row
 }: Omit<SettingsSelectProps<Value>, "value"> &
   AppRowExtras & {
     /** Undefined while nothing is chosen, which no option stands for. */
     value: Value | undefined;
     placeholder?: string;
+    /**
+     * A control on the select's own line, such as the key a chosen option needs. Drawn in the
+     * `"paired"` layout, which keeps the line while there is nothing beside the select.
+     */
+    beside?: ReactNode;
   }) {
   const selectedLabel =
     options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
+  const paired = row.controlLayout === "paired";
+  const menu = (
+    <DropdownMenu>
+      <DropdownTrigger
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={`${row.label}: ${selectedLabel}`}
+      >
+        {selectedLabel}
+      </DropdownTrigger>
+      <DropdownMenuContent side="bottom" align={paired ? "start" : "end"} width={220} scrollable>
+        {options.map((option) => (
+          <SettingsOption
+            key={option.value}
+            option={option}
+            selected={option.value === value}
+            onValueChange={onValueChange}
+          />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  if (!paired) {
+    return <SettingsRow {...row}>{menu}</SettingsRow>;
+  }
   return (
     <SettingsRow {...row}>
-      <DropdownMenu>
-        <DropdownTrigger
-          disabled={disabled}
-          accessibilityRole="button"
-          accessibilityLabel={`${row.label}: ${selectedLabel}`}
-        >
-          {selectedLabel}
-        </DropdownTrigger>
-        <DropdownMenuContent side="bottom" align="end" width={220} scrollable>
-          {options.map((option) => (
-            <SettingsOption
-              key={option.value}
-              option={option}
-              selected={option.value === value}
-              onValueChange={onValueChange}
-            />
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <View style={styles.pairedLine}>
+        {/* Alone, the select fills the line; with a control beside it, it keeps to its label. */}
+        <View style={beside ? undefined : styles.pairedSelectAlone}>{menu}</View>
+        {beside}
+      </View>
     </SettingsRow>
   );
 }
@@ -380,5 +409,26 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     maxWidth: "100%",
   },
+  controlPaired: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 480,
+    minWidth: 0,
+    maxWidth: "100%",
+  },
   controlStacked: { flexGrow: 1, flexBasis: "100%", minWidth: 0 },
+  pairedLine: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  pairedSelectAlone: { flexGrow: 1 },
+  errorBelow: {
+    flexBasis: "100%",
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.sm,
+    // Pulls the sentence back up toward the control the row's wrap gap pushed it from.
+    marginTop: -theme.spacing[2],
+  },
 }));

@@ -4056,7 +4056,6 @@ export const ar: TranslationResources = {
         saveField: "حفظ {{label}}",
         clear: "مسح",
         clearField: "مسح {{label}}",
-        secretSaved: "محفوظ",
         notSet: "غير معيّن",
         settings: "الإعدادات",
         name: "الاسم",

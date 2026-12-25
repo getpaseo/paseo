@@ -4067,7 +4067,6 @@ export const es: TranslationResources = {
         saveField: "Guardar {{label}}",
         clear: "Borrar",
         clearField: "Borrar {{label}}",
-        secretSaved: "Guardado",
         notSet: "Sin definir",
         settings: "Ajustes",
         name: "Nombre",
