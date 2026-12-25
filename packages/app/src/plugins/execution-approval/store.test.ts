@@ -634,6 +634,10 @@ describe("PluginExecutionApprovals bound to plugin code", () => {
     const approvals = await loadApprovals(storage);
 
     approvals.clearPlugin("host-a", "alpha");
+    expect(await savedBy(approvals, storage)).toEqual({
+      "host-a": { beta: boundTo("hash-1"), gamma: boundTo("hash-1") },
+      "host-b": { alpha: boundTo("hash-1") },
+    });
     approvals.pruneHostPlugins("host-a", ["gamma"]);
     expect(await savedBy(approvals, storage)).toEqual({
       "host-a": { gamma: boundTo("hash-1") },
