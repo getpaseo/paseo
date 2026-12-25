@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { PluginComposer } from "@getpaseo/plugin/client";
 import type { JsonValue, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { UserComposerAttachment } from "@/attachments/types";
 
@@ -40,6 +41,7 @@ export interface ComposerModel {
   changeAttachments(updater: (current: UserComposerAttachment[]) => UserComposerAttachment[]): void;
   setProvider(provider: string): Promise<void>;
   setModel(modelId: string): Promise<void>;
+  registerModelAvailability?: PluginComposer["registerModelAvailability"];
   setMode(modeId: string): Promise<void>;
   setThinking(thinkingOptionId: string): Promise<void>;
   /** Top-level keys replace; `null` removes the agent's own value. */

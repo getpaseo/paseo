@@ -4748,6 +4748,15 @@ export default function contribute(client: PluginClientContext) {
 | `setProvider`, `setModel`, `setMode`, `setThinking` | Return promises. `setProvider` resets the model like the provider picker. It rejects on `context: "agent"`, which keeps its provider, and for a provider the host does not offer. `setModel` and `setThinking` pass the value on as given; on a running agent the provider's refusal rejects the promise. |
 | `setOptions(patch)`, `setMetadata(patch)`           | Top-level keys replace; `null` removes the key. Metadata set in a draft is sent when the agent is created and cleared once the prompt is sent.                                                                                                                                                            |
 
+A composer item can register a non-visual `ModelAvailability` component alongside its `Component`.
+Paseo mounts it for drafts, including New workspace, independently of the toolbar or overflow sheet.
+Inside it, call `useComposer()` and use an effect to call
+`composer.registerModelAvailability?.({ provider, modelIds })` once the selected account's model IDs
+are known. Return the cleanup function from the effect so a change of account removes the old filter.
+Paseo intersects this list with the provider catalog and applies it to model-specific profiles.
+If a filter excludes the draft's current model, Paseo prompts the user to select a model without
+changing the draft. A plugin that also routes sessions should validate the final account at launch.
+
 The same call does the same thing in every composer; a plugin does not choose a composer's
 implementation. `setMetadata` on a running agent needs a host that supports metadata. On an older
 host the promise rejects with "Update the host to use metadata."

@@ -22,6 +22,12 @@ export interface PluginComposerFocusOptions {
   selection?: { start: number; end: number };
 }
 
+/** Available model IDs from a plugin's selected account, scoped to one provider. */
+export interface PluginComposerModelAvailability {
+  readonly provider: string;
+  readonly modelIds: readonly string[];
+}
+
 /**
  * The composer the item sits in: the prompt, the attachments and the agent being configured.
  * The commands behave the same in every composer. `context` says where the composer is; it does
@@ -56,6 +62,12 @@ export interface PluginComposer {
   setProvider(provider: string): Promise<void>;
   /** On a running agent, rejects with the provider's message when it refuses the model. */
   setModel(modelId: string): Promise<void>;
+  /**
+   * Narrows this draft's model picker and model-specific profiles to IDs in the provider catalog.
+   * Call when account availability is known and dispose when the account changes or the item
+   * unmounts. If several items register, all of their restrictions apply.
+   */
+  registerModelAvailability?(availability: PluginComposerModelAvailability): () => void;
   setMode(modeId: string): Promise<void>;
   setThinking(thinkingOptionId: string): Promise<void>;
   /** Top-level keys replace; `null` removes the agent's own value. */
@@ -69,6 +81,8 @@ export interface PluginComposerItemProps extends PluginHostProps {}
 export interface PluginComposerItemContribution {
   id: string;
   Component: ComponentType<PluginComposerItemProps>;
+  /** A non-visual component for draft model constraints, mounted independently of the item UI. */
+  ModelAvailability?: ComponentType<PluginComposerItemProps>;
 }
 
 const PluginComposerContext = createContext<PluginComposer | null>(null);

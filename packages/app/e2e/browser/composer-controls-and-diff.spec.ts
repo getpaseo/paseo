@@ -47,6 +47,8 @@ import {
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
+import { withInstalledDirectoryPlugins } from "../support/helpers/plugin-fixture";
 import { swipeTouchHorizontal } from "../support/helpers/settings";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { seedSubagent } from "../support/helpers/subagents";
@@ -1509,4 +1511,92 @@ test.describe("Touch composer tracks", () => {
       await workspace.cleanup();
     }
   });
+});
+
+test("the draft model picker follows composer plugin account availability", async ({ page }) => {
+  const pluginId = "draft-model-availability";
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await withInstalledDirectoryPlugins(
+    [
+      {
+        id: pluginId,
+        source: `
+        import { useEffect } from "react";
+        import { useComposer } from "@getpaseo/plugin/client";
+        import { Action } from "@getpaseo/plugin/client/ui";
+
+        const accountKey = "draft-model-availability.account";
+
+        function Account() {
+          const composer = useComposer();
+          const limited = composer.agent.metadata[accountKey] === "limited";
+          return <Action
+            title={limited ? "Use primary account" : "Use limited account"}
+            icon="User"
+            onPress={() => composer.setMetadata({ [accountKey]: limited ? null : "limited" })}
+          />;
+        }
+
+        function Availability() {
+          const composer = useComposer();
+          const limited = composer.agent.metadata[accountKey] === "limited";
+          const register = composer.registerModelAvailability;
+          useEffect(() => {
+            if (limited) return register?.({ provider: "mock", modelIds: ["ten-second-stream"] });
+          }, [limited, register]);
+          return null;
+        }
+
+        export default function contribute(client) {
+          return client.addComposerItem({ id: "account", Component: Account, ModelAvailability: Availability });
+        }
+      `,
+      },
+    ],
+    async () => {
+      const workspace = await seedWorkspace({ repoPrefix: "model-availability-" });
+      try {
+        await page.goto("/");
+        await approveClientPluginsInUi(page, [pluginId]);
+        await gotoWorkspace(page, workspace.workspaceId);
+        await clickNewChat(page);
+
+        const picker = page
+          .getByRole("button", { name: /^Select model/ })
+          .filter({ visible: true });
+        const search = page.getByPlaceholder(/Search (all )?models/).filter({ visible: true });
+        const allowed = page
+          .getByTestId("model-row-mock-ten-second-stream")
+          .filter({ visible: true });
+        const other = page
+          .getByTestId("model-row-mock-thirty-minute-stream")
+          .filter({ visible: true });
+        const showModels = async () => {
+          await picker.click();
+          await search.fill("stream");
+          await expect(allowed).toBeVisible();
+        };
+
+        await showModels();
+        await expect(other).toBeVisible();
+        await other.click();
+        await expect(picker).toHaveAccessibleName("Select model (Thirty minute stream)");
+
+        await page.getByRole("button", { name: "Use limited account", exact: true }).click();
+        await expect(
+          page.getByText("Choose a model available for the current configuration."),
+        ).toBeVisible();
+        await showModels();
+        await expect(other).toHaveCount(0);
+        await allowed.click();
+        await expect(picker).toHaveAccessibleName("Select model (Ten second stream)");
+
+        await page.getByRole("button", { name: "Use primary account", exact: true }).click();
+        await showModels();
+        await expect(other).toBeVisible();
+      } finally {
+        await workspace.cleanup();
+      }
+    },
+  );
 });

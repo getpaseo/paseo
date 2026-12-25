@@ -472,10 +472,20 @@ export function runPluginClientBundle(
       if (!isComponentType(contribution.Component)) {
         throw new Error(`Composer item ${normalizedId} is not a component`);
       }
+      if (
+        contribution.ModelAvailability !== undefined &&
+        !isComponentType(contribution.ModelAvailability)
+      ) {
+        throw new Error(`Composer model availability ${normalizedId} is not a component`);
+      }
       composerItemIds.add(normalizedId);
       return register(
         collector.composerItems,
-        { id: normalizedId, Component: contribution.Component },
+        {
+          id: normalizedId,
+          Component: contribution.Component,
+          ModelAvailability: contribution.ModelAvailability,
+        },
         () => composerItemIds.delete(normalizedId),
       );
     },

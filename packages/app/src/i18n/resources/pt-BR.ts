@@ -2094,6 +2094,7 @@ export const ptBR: TranslationResources = {
     alreadyRunning: "Já está com o Paseo rodando?",
   },
   modelSelector: {
+    selectedModelUnavailable: "Escolha um modelo disponível para a configuração atual.",
     title: "Selecionar provedor",
     selectModel: "Selecionar modelo",
     selectedModel: "Selecionar modelo ({{model}})",

@@ -2091,6 +2091,7 @@ export const ar: TranslationResources = {
     alreadyRunning: "هل يعمل Paseo لديك بالفعل؟",
   },
   modelSelector: {
+    selectedModelUnavailable: "اختر نموذجًا متاحًا للإعدادات الحالية.",
     title: "حدد المزود",
     selectModel: "حدد النموذج",
     selectedModel: "اختر الموديل ({{model}})",

@@ -2054,6 +2054,7 @@ export const zhCN: TranslationResources = {
     alreadyRunning: "已经在运行 Paseo？",
   },
   modelSelector: {
+    selectedModelUnavailable: "请选择当前配置下可用的模型。",
     title: "选择提供商",
     selectModel: "选择模型",
     selectedModel: "选择模型（{{model}}）",
