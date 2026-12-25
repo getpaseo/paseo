@@ -558,6 +558,13 @@ async function resolveRunWorkspace(
   }
 
   if (!newWorkspace && callerAgentId) {
+    if (options.cwd !== undefined) {
+      throw {
+        code: "INVALID_OPTIONS",
+        message: "An agent-scoped run inherits the caller's workspace and cannot use --cwd alone.",
+        details: "Use --new-workspace local --cwd <path> to run in the requested directory.",
+      } satisfies CommandError;
+    }
     return { cwd };
   }
 
