@@ -67,6 +67,7 @@ function installationHost() {
     observeProviderUpdates: () => ({
       subscriptionId: null,
       ready: new Promise<never>(() => {}),
+      closed: new Promise<void>(() => {}),
       subscribe: (observer) => {
         observers.add(observer);
         return () => observers.delete(observer);

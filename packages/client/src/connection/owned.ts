@@ -14,8 +14,55 @@ export interface SubscriptionObserver<T> {
 export interface OwnedSubscription<T> {
   readonly subscriptionId: string | null;
   readonly ready: Promise<SubscriptionSnapshot<T>>;
+  /**
+   * Settles once it has ended and its teardown has finished: released, aborted or failed. Never
+   * rejects, also when the release itself failed.
+   */
+  readonly closed: Promise<void>;
   subscribe(observer: SubscriptionObserver<SubscriptionSnapshot<T>>): () => void;
   release(): Promise<void>;
+}
+
+/** Something an API releases on dispose(), unless it has closed first. */
+export interface OwnedResource<Handle> {
+  /** What the caller of the API holds. */
+  handle: Handle;
+  release(): Promise<void>;
+  closed: Promise<void>;
+}
+
+export type Own = <Handle>(create: () => OwnedResource<Handle>) => Handle;
+
+/** An observation is its own handle. */
+export function observationResource<T extends OwnedSubscription<unknown>>(
+  observation: T,
+): OwnedResource<T> {
+  return {
+    handle: observation,
+    release: () => observation.release(),
+    closed: observation.closed,
+  };
+}
+
+/**
+ * Gives a `closed` signal to something that has none: it closes on release or on `close()`. The
+ * handle is the release itself.
+ */
+export function closable(
+  release: () => void | Promise<void>,
+): OwnedResource<() => Promise<void>> & { close(): void } {
+  let close!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    close = resolve;
+  });
+  const releaseThenClose = async () => {
+    try {
+      await release();
+    } finally {
+      close();
+    }
+  };
+  return { handle: releaseThenClose, release: releaseThenClose, close, closed };
 }
 
 interface Registration {
@@ -64,6 +111,10 @@ export class OwnedSubscriptions {
       reject = fail;
     });
     void ready.catch(() => {});
+    let settleClosed!: () => void;
+    const closed = new Promise<void>((accept) => {
+      settleClosed = accept;
+    });
 
     const deliver = (observer: SubscriptionObserver<SubscriptionSnapshot<T>>, update?: Update) => {
       try {
@@ -158,9 +209,13 @@ export class OwnedSubscriptions {
         if (snapshot) resolve(snapshot);
         else reject(new Error("Subscription released"));
         teardown = (async () => {
-          await pending;
-          await releaseId();
-          this.registrations.delete(registration);
+          try {
+            await pending;
+            await releaseId();
+          } finally {
+            this.registrations.delete(registration);
+            settleClosed();
+          }
         })();
         return teardown;
       },
@@ -173,6 +228,7 @@ export class OwnedSubscriptions {
         return id;
       },
       ready,
+      closed,
       release: registration.release,
       subscribe: (observer) => {
         if (disposed) throw new Error("Subscription released");

@@ -1456,6 +1456,7 @@ export interface RenameTerminalInput {
   terminalId: string;
   title: string;
   requestId?: string;
+  timeout?: number;
 }
 type OpenProjectPayload = OpenProjectResponseMessage["payload"];
 type ProjectAddPayload = ProjectAddResponse["payload"];
@@ -8986,6 +8987,7 @@ export class DaemonClientCore {
   async renameTerminal(input: RenameTerminalInput): Promise<RenameTerminalResult> {
     return this.sendCorrelatedSessionRequest({
       requestId: input.requestId,
+      timeout: input.timeout,
       message: {
         type: "terminal.rename.request",
         terminalId: input.terminalId,
@@ -9025,13 +9027,13 @@ export class DaemonClientCore {
     const release = () => {
       released = true;
       detach();
-      options?.signal?.removeEventListener("abort", abort);
       return observation.release();
     };
     const abort = () => {
       void release().catch((error) => this.logger.error({ err: error }, "Terminal release failed"));
     };
     options?.signal?.addEventListener("abort", abort, { once: true });
+    void observation.closed.then(() => options?.signal?.removeEventListener("abort", abort));
     observation.subscribe({
       snapshot: (payload) => {
         detach();
@@ -9061,6 +9063,7 @@ export class DaemonClientCore {
         return observation.subscriptionId;
       },
       ready: observation.ready,
+      closed: observation.closed,
       subscribe: observation.subscribe,
       release,
     };

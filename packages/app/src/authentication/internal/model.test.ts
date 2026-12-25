@@ -63,6 +63,7 @@ function harness() {
           subscriptionId: "sources",
           sources: [source],
         }),
+        closed: new Promise<void>(() => {}),
         subscribe(listener) {
           sourceObserver = listener;
           return () => {
@@ -76,6 +77,7 @@ function harness() {
         return {
           subscriptionId: "attempts",
           ready: attemptReady.promise,
+          closed: new Promise<void>(() => {}),
           subscribe(listener) {
             attemptObserver = listener;
             return () => {

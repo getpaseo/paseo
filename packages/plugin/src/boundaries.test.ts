@@ -2664,3 +2664,57 @@ describe("plugin workspace management SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("plugin terminal stream SDK boundary", () => {
+  it("types terminal rename and streaming for client and server plugins without the wire slot", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoApi,
+        PaseoTerminalStreamEvent,
+        PaseoTerminalSubscription,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      // Collected per variant: a key on any one member of the union is a leak.
+      type Leaked<U, K extends PropertyKey> = U extends unknown ? Extract<keyof U, K> : never;
+      type WireField = "slot" | "subscriptionId" | "terminalId" | "opcode" | "payload";
+      const eventIsWireFree: [Leaked<PaseoTerminalStreamEvent, WireField>] extends [never]
+        ? true
+        : false = true;
+      type ReplayEvent = Extract<PaseoTerminalStreamEvent, { type: "replay" }>["replay"];
+      const replayIsWireFree: [Leaked<ReplayEvent, WireField>] extends [never] ? true : false = true;
+      // @ts-expect-error control: only one variant has this key, and the check still sees it
+      const control: [Leaked<PaseoTerminalStreamEvent, "data">] extends [never] ? true : false = true;
+
+      async function drive(paseo: PaseoApi) {
+        const terminal = paseo.terminals.ref("term");
+        await terminal.rename("build", { requestId: "rename", timeoutMs: 1_000 });
+        const title: string | undefined = terminal.current()?.title;
+        const stream: PaseoTerminalSubscription = terminal.subscribe(
+          (event) => {
+            if (event.type === "output") {
+              const bytes: Uint8Array = event.data;
+              // @ts-expect-error the stream slot stays inside the client
+              event.slot;
+              return bytes;
+            }
+            if (event.type === "replay") return event.replay.type;
+            return event.error;
+          },
+          { restore: { mode: "live" }, signal: new AbortController().signal, requestId: "stream" },
+        );
+        await stream.ready;
+        await stream.release();
+        stream();
+        return title;
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [drive(server.paseo), drive(context.paseo), drive(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});

@@ -873,17 +873,8 @@ test("keeps reload and enable responsive while compiling a real plugin", async (
   for (const result of results) expect(result.blockingMs).toBeLessThan(20);
 });
 
-test("a server plugin manages scripts, labels, attention and recovery of a workspace", async () => {
-  const source = `import { defineRpc } from "@getpaseo/plugin";
-import { z } from "zod";
-
-const run = defineRpc({
-  name: "run",
-  input: z.object({ workspaceId: z.string(), agentId: z.string() }),
-  output: z.json(),
-});
-
-/** Waits for an event that is already being recorded; a missing one is reported by name. */
+/** Plugin source for waiting on an event without polling. */
+const WITHIN_SOURCE = `/** Waits for an event that is already being recorded; a missing one is reported by name. */
 async function within(arrival, name) {
   let timer;
   const missing = new Promise((_, fail) => {
@@ -894,7 +885,19 @@ async function within(arrival, name) {
   } finally {
     clearTimeout(timer);
   }
-}
+}`;
+
+test("a server plugin manages scripts, labels, attention and recovery of a workspace", async () => {
+  const source = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const run = defineRpc({
+  name: "run",
+  input: z.object({ workspaceId: z.string(), agentId: z.string() }),
+  output: z.json(),
+});
+
+${WITHIN_SOURCE}
 
 export default function contribute(server) {
   server.handle(run, async ({ workspaceId, agentId }, { paseo }) => {
@@ -999,6 +1002,102 @@ export default function contribute(server) {
     expect((await client.fetchWorkspaces()).entries.map((entry) => entry.id)).toContain(
       workspaceId,
     );
+  } finally {
+    await close();
+  }
+}, 60_000);
+
+test("a server plugin renames a terminal and streams its output until it exits", async () => {
+  // Answers one line of input, then stays alive until it is killed.
+  const program = `process.stdin.once("data", (line) => process.stdout.write("echo:" + String(line).trim()));
+setInterval(() => {}, 1000);`;
+  const source = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const run = defineRpc({
+  name: "run",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.json(),
+});
+
+${WITHIN_SOURCE}
+
+function follow(terminal, options) {
+  const events = [];
+  const decoder = new TextDecoder();
+  let text = "";
+  let onEcho;
+  let onExit;
+  const echoed = new Promise((resolve) => {
+    onEcho = resolve;
+  });
+  const exited = new Promise((resolve) => {
+    onExit = resolve;
+  });
+  const stream = terminal.subscribe((event) => {
+    events.push(event);
+    if (event.type === "exit") onExit();
+    const bytes = event.type === "replay" ? event.replay.data : event.data;
+    if (!bytes) return;
+    text += decoder.decode(bytes, { stream: true });
+    if (text.includes("echo:hello")) onEcho();
+  }, options);
+  return { events, stream, echoed, exited };
+}
+
+export default function contribute(server) {
+  server.handle(run, async ({ workspaceId }, { paseo }) => {
+    const terminal = await paseo.terminals.create({
+      workspaceId,
+      command: process.execPath,
+      args: ["-e", ${JSON.stringify(program)}],
+    });
+    await terminal.rename("  build  ");
+    const renamed = terminal.current()?.title;
+    const listed = (await terminal.refresh())?.title;
+
+    const live = follow(terminal, { restore: { mode: "live" } });
+    await live.stream.ready;
+    terminal.write("hello\\r");
+    await within(live.echoed, "the live output");
+
+    const restored = follow(terminal);
+    await within(restored.echoed, "the replayed output");
+
+    await terminal.kill();
+    await within(Promise.all([live.exited, restored.exited]), "the terminal exit");
+    await live.stream.release();
+    await restored.stream.release();
+
+    return {
+      titles: { renamed, listed },
+      live: {
+        types: [...new Set(live.events.map((event) => event.type))],
+        keys: [...new Set(live.events.flatMap((event) => Object.keys(event)))].sort(),
+      },
+      restored: {
+        replayed: restored.events.some((event) => event.type === "replay"),
+        last: restored.events.at(-1),
+      },
+    };
+  });
+  return () => {};
+}`;
+
+  const directory = await createTempDir("terminal-sdk-directory-");
+  const { client, close } = await installServerPlugin({ id: "terminal-sdk", source });
+  try {
+    const created = await client.createWorkspace({
+      source: { kind: "directory", path: directory },
+    });
+
+    await expect(
+      client.invokePluginRpc("terminal-sdk", "run", { workspaceId: created.workspace!.id }),
+    ).resolves.toEqual({
+      titles: { renamed: "build", listed: "build" },
+      live: { types: ["output", "exit"], keys: ["data", "type"] },
+      restored: { replayed: true, last: { type: "exit" } },
+    });
   } finally {
     await close();
   }

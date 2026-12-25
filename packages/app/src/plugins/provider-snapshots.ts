@@ -61,6 +61,7 @@ export function decodeProviderSnapshotUpdates<T>(
       return source.subscriptionId;
     },
     ready: source.ready,
+    closed: source.closed,
     release: () => source.release(),
     subscribe(observer) {
       // Decoding may need a download. A newer update of the same directory replaces one under way.

@@ -110,6 +110,10 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
   ): OwnedSubscription<T> {
     const observers = new Set<SubscriptionObserver<T>>();
     let active = true;
+    let settleClosed!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      settleClosed = resolve;
+    });
     const cleanups = types.map((type) =>
       on(type, (message) => {
         if (!matches(message)) return;
@@ -123,6 +127,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
     return {
       subscriptionId: snapshot.subscriptionId,
       ready: Promise.resolve(snapshot),
+      closed,
       subscribe: (observer) => {
         observers.add(observer);
         observer.snapshot(snapshot);
@@ -136,6 +141,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
         cleanups.forEach((cleanup) => cleanup());
         observers.clear();
         released();
+        settleClosed();
       },
     };
   }
@@ -248,6 +254,7 @@ function createDiffStreamClient() {
   const noSubscription = {
     subscriptionId: "none",
     ready: Promise.resolve(undefined as never),
+    closed: new Promise<void>(() => {}),
     subscribe: () => () => {},
     release: async () => {},
   };
@@ -270,6 +277,7 @@ function createDiffStreamClient() {
       return {
         subscriptionId,
         ready: new Promise<never>(() => {}),
+        closed: new Promise<void>(() => {}),
         subscribe: (observer: SubscriptionObserver<SubscribedDiffState>) => {
           observers.add(observer);
           return () => observers.delete(observer);

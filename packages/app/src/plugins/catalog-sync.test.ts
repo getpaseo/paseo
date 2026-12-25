@@ -84,6 +84,7 @@ class FakeDaemonClient extends DaemonClient {
     return {
       subscriptionId: snapshot.subscriptionId,
       ready: Promise.resolve(snapshot),
+      closed: new Promise<void>(() => {}),
       subscribe: (observer) => {
         subscribers.add(observer);
         this.observers.add(observer);

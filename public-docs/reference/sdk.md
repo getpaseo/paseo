@@ -261,24 +261,68 @@ Creation options:
 | `size`            | Optional initial viewport: `{ rows, cols }`.                                                                             |
 | `requestId`       | Optional request correlation ID.                                                                                         |
 
-List options are `workspaceId`, `cwd`, and `requestId`. `workspaceId` selects ownership, including terminals started outside the workspace directory. When it is present, `cwd` does not restrict the results. Without an ID, `cwd` filters by workspace root directory. Each entry contains `id`, `workspaceId`, `cwd`, and `name`; `cwd` is the terminal's actual starting directory.
+List options are `workspaceId`, `cwd`, and `requestId`. `workspaceId` selects ownership, including terminals started outside the workspace directory. When it is present, `cwd` does not restrict the results. Without an ID, `cwd` filters by workspace root directory. Each entry contains `id`, `workspaceId`, `cwd`, `name`, and, when one is set, `title`; `cwd` is the terminal's actual starting directory and `title` is the manual or shell-reported title.
 
 Terminal handles expose:
 
-| Method              | Result                                | Behavior                                                                                         |
-| ------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `current()`         | `PaseoTerminal \| null`               | Last snapshot from creation, `ref(snapshot)`, or refresh. A handle made from an ID starts empty. |
-| `refresh(options?)` | `Promise<PaseoTerminal \| null>`      | Fetches the terminal snapshot, or `null` when it no longer exists. Accepts `requestId`.          |
-| `write(data)`       | `number`                              | Sends literal text without interpreting key names. Returns the input's UTF-16 length.            |
-| `sendKeys(keys)`    | `number`                              | Expands key tokens and sends the combined input. Returns its UTF-16 length.                      |
-| `capture(options?)` | `Promise<PaseoTerminalCaptureResult>` | Returns `{ terminalId, lines, totalLines, requestId }`.                                          |
-| `kill(requestId?)`  | `Promise<void>`                       | Waits for terminal teardown. Killing an already-removed terminal succeeds.                       |
+| Method                          | Result                                | Behavior                                                                                         |
+| ------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `current()`                     | `PaseoTerminal \| null`               | Last snapshot from creation, `ref(snapshot)`, or refresh. A handle made from an ID starts empty. |
+| `refresh(options?)`             | `Promise<PaseoTerminal \| null>`      | Fetches the terminal snapshot, or `null` when it no longer exists. Accepts `requestId`.          |
+| `write(data)`                   | `number`                              | Sends literal text without interpreting key names. Returns the input's UTF-16 length.            |
+| `sendKeys(keys)`                | `number`                              | Expands key tokens and sends the combined input. Returns its UTF-16 length.                      |
+| `capture(options?)`             | `Promise<PaseoTerminalCaptureResult>` | Returns `{ terminalId, lines, totalLines, requestId }`.                                          |
+| `kill(requestId?)`              | `Promise<void>`                       | Waits for terminal teardown. Killing an already-removed terminal succeeds.                       |
+| `rename(title, options?)`       | `Promise<void>`                       | Sets the title, trimmed, up to 200 characters. Accepts `requestId` and `timeoutMs`.              |
+| `subscribe(listener, options?)` | `PaseoTerminalSubscription`           | Streams the screen and then live output. See [terminal streaming](#terminal-streaming).          |
 
 `sendKeys()` recognizes `Enter`, `Tab`, `Escape`, `Space`, `BSpace`, `C-c`, `C-d`, `C-z`, `C-l`, `C-a`, and `C-e`. Other strings pass through literally. Input methods send without waiting for command execution or acknowledging that the terminal consumed the input.
 
 Capture accepts optional `start`, `end`, `stripAnsi`, and `requestId`. Line bounds are zero-based and inclusive across scrollback and the viewport. Negative bounds count from the end; omitted bounds capture all lines. `stripAnsi` defaults to `true`. A missing terminal returns empty lines.
 
 Use `workspace.terminals.create(options?)` and `workspace.terminals.list(options?)` to supply the workspace ID from a handle. Creation accepts the same options except `workspaceId`; listing accepts only `requestId`. Plugins get these methods through `usePaseo()` and the handler's `paseo` context.
+
+### Terminal streaming {#terminal-streaming}
+
+`subscribe(listener, options?)` returns a subscription. Call it, or `release()`, to stop. Await `ready` before you write input whose output you need.
+
+```ts
+const terminal = client.terminals.ref(terminalId);
+let finish = () => {};
+const finished = new Promise<void>((resolve) => {
+  finish = resolve;
+});
+
+const stream = terminal.subscribe((event) => {
+  if (event.type === "output") process.stdout.write(event.data);
+  if (event.type === "replay" && event.replay.type === "data") {
+    process.stdout.write(event.replay.data);
+  }
+  if (event.type === "exit" || event.type === "error") finish();
+});
+
+await stream.ready;
+terminal.write("npm test; exit\r");
+await finished;
+await stream.release();
+```
+
+| Event                        | Meaning                                                                                                   |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `{ type: "output", data }`   | Live PTY bytes as a `Uint8Array`.                                                                         |
+| `{ type: "replay", replay }` | Current screen contents: `replay.type` is `begin`, then `data` chunks, then `end`.                        |
+| `{ type: "exit", error? }`   | The stream ended. `error` means the host could not keep streaming; the terminal did not necessarily exit. |
+| `{ type: "error", error }`   | The host refused the subscription or it failed. `ready` rejects when it was refused.                      |
+
+`exit` and `error` release the subscription. A new replay can start at any time, for example after a reconnect, so clear your screen on `begin`. `begin` can carry `rows`, `cols`, and `retainedHistoryLines`.
+
+| Option      | Meaning                                                                                                                                                    |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `restore`   | `{ mode, scrollbackLines? }`. `full-snapshot` (default) replays the screen and scrollback, `visible-snapshot` the screen and recent lines, `live` nothing. |
+| `signal`    | Aborting it releases the subscription. An already-aborted signal throws.                                                                                   |
+| `requestId` | Request correlation ID.                                                                                                                                    |
+
+`subscribe` throws when the client is disconnected or the host does not support workspace terminals. `paseo.dispose()` and closing the client end every subscription.
 
 ## `client.providers` {#clientproviders}
 

@@ -1302,6 +1302,7 @@ describe("AgentStreamView history row renders", () => {
       return {
         subscriptionId,
         ready,
+        closed: new Promise<void>(() => {}),
         subscribe: () => () => {},
         release: async () => {
           publishAccounts = null;

@@ -11,6 +11,10 @@ export function subscriptionFixture<T>(
   const updates: SessionOutboundMessage[] = [];
   let current: (T & { subscriptionId: string }) | undefined;
   let released = false;
+  let settleClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    settleClosed = resolve;
+  });
   const stop = listen((message) => {
     if (!current) updates.push(message);
     else for (const observer of observers) observer.update(message);
@@ -28,6 +32,7 @@ export function subscriptionFixture<T>(
   return {
     subscriptionId,
     ready,
+    closed,
     subscribe(observer) {
       if (released) return () => {};
       observers.add(observer);
@@ -38,6 +43,7 @@ export function subscriptionFixture<T>(
       released = true;
       observers.clear();
       stop();
+      settleClosed();
     },
   };
 }

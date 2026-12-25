@@ -86,6 +86,10 @@ export class DiffStreamRouter {
     const ready = new Promise<DiffState & { subscriptionId: string }>((accept) => {
       resolve = accept;
     });
+    let settleClosed!: () => void;
+    const closed = new Promise<void>((accept) => {
+      settleClosed = accept;
+    });
     const publish = (value: DiffState) => {
       if (released) return;
       state = { ...value, subscriptionId: backend?.subscriptionId ?? "" };
@@ -212,8 +216,12 @@ export class DiffStreamRouter {
         generation++;
         detach();
         this.registrations.delete(registration);
-        await backend?.release();
-        observers.clear();
+        try {
+          await backend?.release();
+          observers.clear();
+        } finally {
+          settleClosed();
+        }
       },
     };
     this.registrations.add(registration);
@@ -223,6 +231,7 @@ export class DiffStreamRouter {
         return backend?.subscriptionId ?? null;
       },
       ready,
+      closed,
       subscribe: (observer) => {
         observers.add(observer);
         if (state) observer.snapshot(state);

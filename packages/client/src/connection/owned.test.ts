@@ -147,3 +147,40 @@ test("a late listener after bounded replay overflow gets a fresh snapshot", asyn
   expect(late).toEqual(["fresh", "update"]);
   await handle.release();
 });
+
+test.each(["release", "abort", "refusal"])("closed settles once %s ends it", async (ending) => {
+  const c = connection();
+  const controller = new AbortController();
+  const subscription =
+    ending === "refusal"
+      ? c.subscriptions.observe<Snapshot>(async () => {
+          throw new Error("Refused");
+        })
+      : c.observe(controller.signal);
+
+  if (ending === "release") void subscription.release();
+  if (ending === "abort") controller.abort();
+  if (ending !== "refusal") c.requests[0]!("a");
+
+  await expect(subscription.closed).resolves.toBeUndefined();
+  expect(c.released).toEqual(ending === "refusal" ? [] : ["a"]);
+});
+
+test("closed settles even when the host refuses the release", async () => {
+  const subscriptions = new OwnedSubscriptions({
+    release: async () => {
+      throw new Error("Release refused");
+    },
+    failed: () => {},
+  });
+  subscriptions.restore();
+  const subscription = subscriptions.observe<Snapshot>(async (accept) => {
+    const snapshot = { subscriptionId: "a", requestId: "r" };
+    accept(snapshot);
+    return snapshot;
+  });
+  await subscription.ready;
+
+  await expect(subscription.release()).rejects.toThrow("Release refused");
+  await expect(subscription.closed).resolves.toBeUndefined();
+});

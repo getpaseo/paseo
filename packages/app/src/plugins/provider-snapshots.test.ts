@@ -44,6 +44,7 @@ function wireHost(serverId: string) {
     observeEvents: (events, options) => ({
       subscriptionId: "events",
       ready: Promise.resolve({ requestId: "events", subscriptionId: "events" }),
+      closed: new Promise<void>(() => {}),
       subscribe: (observer) => {
         const { signal } = options ?? {};
         if (signal?.aborted || !events.includes("providers_snapshot_update")) return () => {};

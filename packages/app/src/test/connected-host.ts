@@ -15,6 +15,7 @@ function observe<T>(subscriptionId: string, snapshot: T) {
   return () => ({
     subscriptionId,
     ready: Promise.resolve({ subscriptionId, ...snapshot }),
+    closed: new Promise<void>(() => {}),
     subscribe: () => noop,
     release: async () => {},
   });

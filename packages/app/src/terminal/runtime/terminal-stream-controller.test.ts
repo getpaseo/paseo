@@ -61,6 +61,7 @@ class FakeTerminalStreamClient implements TerminalStreamControllerClient {
     return {
       subscriptionId,
       ready,
+      closed: new Promise<void>(() => {}),
       subscribe: (observer) => {
         this.updates.add(observer.update);
         return () => {

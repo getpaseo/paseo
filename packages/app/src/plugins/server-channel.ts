@@ -162,6 +162,10 @@ export function observeOnServerChannel<T>(
     rejectReadyFn = reject;
   });
   void ready.catch(() => {});
+  let settleClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    settleClosed = resolve;
+  });
 
   const resolveReady = (snapshot: SubscriptionSnapshot<T>) => {
     if (readySettled) return;
@@ -298,6 +302,7 @@ export function observeOnServerChannel<T>(
     prevUnsub?.();
     prevController?.abort();
     teardown = prevSub ? prevSub.release() : Promise.resolve();
+    void teardown.then(settleClosed, settleClosed);
     return teardown;
   };
 
@@ -314,6 +319,7 @@ export function observeOnServerChannel<T>(
       return activeSub?.subscriptionId ?? null;
     },
     ready,
+    closed,
     subscribe(observer) {
       if (disposed) throw new Error("Subscription released");
       observers.add(observer);
@@ -527,11 +533,7 @@ export function createServerPaseoApi(input: {
     if (requireOnline) resolveClient();
     const linked = linkSignals(lifetime.signal, callerSignal);
     const sub = observeOnServerChannel(channel, open, { signal: linked.signal });
-    const release = sub.release;
-    sub.release = () => {
-      linked.cleanup();
-      return release();
-    };
+    void sub.closed.then(linked.cleanup);
     return sub;
   };
 
@@ -589,6 +591,21 @@ export function createServerPaseoApi(input: {
           observeBound(
             (client, attachmentSignal) =>
               client.observeWorkspaceLabels({ ...options, signal: attachmentSignal }),
+            options?.signal,
+          );
+      }
+      if (key === "observeTerminal") {
+        return (
+          terminalId: Parameters<DaemonClient["observeTerminal"]>[0],
+          receive: Parameters<DaemonClient["observeTerminal"]>[1],
+          options?: Parameters<DaemonClient["observeTerminal"]>[2],
+        ) =>
+          observeBound(
+            (client, attachmentSignal) =>
+              client.observeTerminal(terminalId, receive, {
+                ...options,
+                signal: attachmentSignal,
+              }),
             options?.signal,
           );
       }

@@ -7,6 +7,10 @@ import {
   createPaseoClient,
   HostFeatureUnsupportedError,
 } from "./index.js";
+import {
+  encodeTerminalStreamFrame,
+  TerminalStreamOpcode,
+} from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
 import type {
@@ -14,6 +18,7 @@ import type {
   PaseoAgentHandle,
   PaseoClient,
   PaseoClientConfig,
+  PaseoTerminalStreamEvent,
   PaseoWorkspace,
   PaseoWorkspaceLabelUpdate,
 } from "./index.js";
@@ -25,6 +30,8 @@ class FakeWebSocket {
 
   readyState = 1;
   sent: Array<string | ArrayBuffer | Uint8Array> = [];
+  /** Set to make the host refuse subscription releases. */
+  releaseError: string | null = null;
   onopen: FakeWebSocketHandler | null = null;
   onmessage: FakeWebSocketHandler | null = null;
   onclose: FakeWebSocketHandler | null = null;
@@ -40,7 +47,19 @@ class FakeWebSocket {
   send(data: string | ArrayBuffer | Uint8Array): void {
     this.sent.push(data);
     const frame = JSON.parse(String(data));
-    if (frame.message?.type === "subscription.release.request")
+    if (frame.message?.type !== "subscription.release.request") return;
+    if (this.releaseError) {
+      this.message(
+        sessionMessage({
+          type: "rpc_error",
+          payload: {
+            requestId: frame.message.requestId,
+            requestType: frame.message.type,
+            error: this.releaseError,
+          },
+        }),
+      );
+    } else {
       this.message(
         sessionMessage({
           type: "subscription.release.response",
@@ -50,6 +69,7 @@ class FakeWebSocket {
           },
         }),
       );
+    }
   }
 
   close(): void {
@@ -3165,8 +3185,8 @@ interface RequestCall extends GatedSdkCall {
   call: (client: PaseoClient, options?: { timeoutMs: number }) => Promise<unknown>;
 }
 
-/** Workspace calls that take request options. Each is checked for its gate and its `timeoutMs`. */
-const workspaceRequestCalls: Record<string, RequestCall> = {
+/** Calls that take request options. Each is checked for its gate and its `timeoutMs`. */
+const requestOptionCalls: Record<string, RequestCall> = {
   "workspace.clearAttention": { call: (c, o) => c.workspaces.ref("w").clearAttention(o) },
   "workspace.markUnread": {
     feature: "workspaceMarkUnread",
@@ -3211,6 +3231,10 @@ const workspaceRequestCalls: Record<string, RequestCall> = {
   "workspaces.labels.delete": {
     feature: "workspaceLabels",
     call: (c, o) => c.workspaces.labels.delete("x", o),
+  },
+  "terminal.rename": {
+    feature: "workspaceTerminals",
+    call: (c, o) => c.terminals.ref("t").rename("Build", o),
   },
 };
 
@@ -3264,8 +3288,12 @@ const gatedSdkCalls: Record<string, GatedSdkCall> = {
   "terminal.write": { call: (c) => c.terminals.ref("t").write("text") },
   "terminal.capture": { call: (c) => c.terminals.ref("t").capture() },
   "terminal.kill": { call: (c) => c.terminals.ref("t").kill() },
+  "terminal.subscribe": {
+    feature: "workspaceTerminals",
+    call: (c) => c.terminals.ref("t").subscribe(() => {}),
+  },
   "providers.listUsage": { call: (c) => c.providers.listUsage() },
-  ...workspaceRequestCalls,
+  ...requestOptionCalls,
   "workspaces.listArchived before": {
     feature: "archiveHeads",
     call: (c) =>
@@ -3600,6 +3628,7 @@ test("provider subagent methods name the host feature an older daemon lacks", as
 
 const WORKSPACE_FEATURES = {
   ownedSubscriptions: true,
+  workspaceTerminals: true,
   workspaceLabels: true,
   workspaceMarkUnread: true,
   workspaceRecovery: true,
@@ -3964,7 +3993,7 @@ test("workspace scripts are listed, started and stopped", async () => {
   await client.close();
 });
 
-test.each(Object.entries(workspaceRequestCalls))(
+test.each(Object.entries(requestOptionCalls))(
   "%s waits for the host as long as timeoutMs",
   async (_name, { call }) => {
     const { client } = await connectClient(WORKSPACE_FEATURES);
@@ -4001,5 +4030,245 @@ test("workspace restore without timeoutMs waits until the host answers", async (
   } finally {
     vi.useRealTimers();
   }
+  await client.close();
+});
+
+const TERMINAL_SNAPSHOT = {
+  id: "terminal_sdk",
+  workspaceId: "workspace_sdk",
+  cwd: "/repo/sdk",
+  name: "Terminal 1",
+};
+
+function answerTerminalSubscription(ws: FakeWebSocket, subscriptionId: string, slot: number): void {
+  answer(ws, "subscribe_terminal_response", {
+    terminalId: TERMINAL_SNAPSHOT.id,
+    slot,
+    subscriptionId,
+    error: null,
+  });
+}
+
+function sendTerminalFrame(
+  ws: FakeWebSocket,
+  opcode: TerminalStreamOpcode,
+  slot: number,
+  payload = "",
+): void {
+  ws.onmessage?.({ data: encodeTerminalStreamFrame({ opcode, slot, payload }) });
+}
+
+function sendTerminalExit(ws: FakeWebSocket, subscriptionId: string, error?: string): void {
+  ws.message(
+    sessionMessage({
+      type: "terminal_stream_exit",
+      payload: {
+        terminalId: TERMINAL_SNAPSHOT.id,
+        subscriptionId,
+        ...(error ? { error } : {}),
+      },
+    }),
+  );
+}
+
+async function subscribeTerminal(options?: { signal?: AbortSignal }) {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const events: PaseoTerminalStreamEvent[] = [];
+  const subscription = client.terminals
+    .ref(TERMINAL_SNAPSHOT.id)
+    .subscribe((event) => events.push(event), options);
+  answerTerminalSubscription(ws, "stream-1", 7);
+  await subscription.ready;
+  return { client, ws, events, subscription };
+}
+
+function releaseRequests(ws: FakeWebSocket): unknown[] {
+  return ws.sent
+    .map((frame) => parseSentSessionMessage(frame))
+    .filter((message) => message?.type === "subscription.release.request");
+}
+
+/** Waits until the client has asked the host to release, and has handled the answer. */
+async function released(ws: FakeWebSocket): Promise<void> {
+  await vi.waitFor(() => expect(releaseRequests(ws)).toHaveLength(1));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+test("a terminal subscription streams replay then live bytes, without wire slots, until exit", async () => {
+  const { client, ws, events } = await subscribeTerminal();
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "subscribe_terminal_request",
+    terminalId: "terminal_sdk",
+    restore: { mode: "full-snapshot" },
+  });
+
+  const size = { rows: 24, cols: 80, retainedHistoryLines: 3 };
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayBegin, 7, JSON.stringify(size));
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayData, 7, "history");
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayEnd, 7);
+  sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "live");
+  sendTerminalExit(ws, "stream-1");
+  await released(ws);
+  sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "late");
+
+  expect(events).toStrictEqual([
+    { type: "replay", replay: { type: "begin", ...size } },
+    { type: "replay", replay: { type: "data", data: bytes("history") } },
+    { type: "replay", replay: { type: "end" } },
+    { type: "output", data: bytes("live") },
+    { type: "exit" },
+  ]);
+  expect(releaseRequests(ws)).toMatchObject([{ subscriptionId: "stream-1" }]);
+  await client.close();
+});
+
+test("a failed terminal observation ends the stream with its reason", async () => {
+  const { client, ws, events } = await subscribeTerminal();
+
+  sendTerminalExit(ws, "stream-1", "Terminal snapshot failed");
+  await released(ws);
+
+  expect(events).toStrictEqual([{ type: "exit", error: "Terminal snapshot failed" }]);
+  await client.close();
+});
+
+test("a refused terminal subscription rejects ready and delivers an error", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const events: PaseoTerminalStreamEvent[] = [];
+  const subscription = client.terminals
+    .ref("terminal_gone")
+    .subscribe((event) => events.push(event), {
+      restore: { mode: "live" },
+      requestId: "subscribe-1",
+    });
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "subscribe_terminal_request",
+    requestId: "subscribe-1",
+    restore: { mode: "live" },
+  });
+
+  answer(ws, "subscribe_terminal_response", {
+    terminalId: "terminal_gone",
+    error: "Terminal not found",
+  });
+
+  await expect(subscription.ready).rejects.toThrow("Terminal not found");
+  expect(events).toStrictEqual([
+    { type: "error", error: expect.stringContaining("Terminal not found") },
+  ]);
+  await client.close();
+});
+
+test.each(["unsubscribe", "release", "abort", "dispose"])(
+  "%s stops a terminal subscription silently and releases its slot",
+  async (ending) => {
+    const controller = new AbortController();
+    const { client, ws, events, subscription } = await subscribeTerminal({
+      signal: controller.signal,
+    });
+
+    if (ending === "unsubscribe") subscription();
+    else if (ending === "release") await subscription.release();
+    else if (ending === "abort") controller.abort();
+    else await client.dispose();
+    await released(ws);
+    sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "late");
+
+    expect(events).toStrictEqual([]);
+    expect(releaseRequests(ws)).toMatchObject([{ subscriptionId: "stream-1" }]);
+    await client.close();
+  },
+);
+
+test.each(["release", "abort", "dispose"])(
+  "%s before the host answers a terminal subscription reports no error",
+  async (ending) => {
+    const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+    const controller = new AbortController();
+    const events: PaseoTerminalStreamEvent[] = [];
+    const subscription = client.terminals
+      .ref("terminal_sdk")
+      .subscribe((event) => events.push(event), { signal: controller.signal });
+
+    let ended: Promise<void> | undefined;
+    if (ending === "release") ended = subscription.release();
+    else if (ending === "abort") controller.abort();
+    else ended = client.dispose();
+    answerTerminalSubscription(ws, "stream-1", 7);
+    await ended;
+    await released(ws);
+
+    await expect(subscription.ready).rejects.toThrow("Subscription released");
+    expect(events).toStrictEqual([]);
+    expect(releaseRequests(ws)).toMatchObject([{ subscriptionId: "stream-1" }]);
+    await client.close();
+  },
+);
+
+test.each(["release", "exit", "abort"])(
+  "after %s the API forgets a terminal subscription even when the host refuses the release",
+  async (ending) => {
+    const controller = new AbortController();
+    const { client, ws, subscription } = await subscribeTerminal({ signal: controller.signal });
+    ws.releaseError = "Release refused";
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    if (ending === "release")
+      await expect(subscription.release()).rejects.toThrow("Release refused");
+    else if (ending === "exit") sendTerminalExit(ws, "stream-1");
+    else controller.abort();
+    await released(ws);
+
+    await expect(client.dispose()).resolves.toBeUndefined();
+    logged.mockRestore();
+    await client.close();
+  },
+);
+
+test("a terminal subscription gets a fresh stream after a reconnect", async () => {
+  const { client, ws, events } = await subscribeTerminal();
+
+  const next = await reconnect(client, ws, WORKSPACE_FEATURES, "subscribe_terminal_request");
+  answerTerminalSubscription(next, "stream-2", 9);
+  await vi.waitFor(() => {
+    sendTerminalFrame(next, TerminalStreamOpcode.Output, 9, "again");
+    expect(events.at(-1)).toStrictEqual({ type: "output", data: bytes("again") });
+  });
+  await client.close();
+});
+
+test("renaming a terminal updates its cached title", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const terminal = client.terminals.ref(TERMINAL_SNAPSHOT);
+
+  const renamed = terminal.rename("  Build  ", { requestId: "rename-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "terminal.rename.request",
+    terminalId: "terminal_sdk",
+    title: "  Build  ",
+    requestId: "rename-1",
+  });
+  answer(ws, "terminal.rename.response", { success: true, error: null });
+  await expect(renamed).resolves.toBeUndefined();
+  expect(terminal.current()).toStrictEqual({ ...TERMINAL_SNAPSHOT, title: "Build" });
+
+  const refused = terminal.rename("   ");
+  answer(ws, "terminal.rename.response", { success: false, error: "Title is required" });
+  await expect(refused).rejects.toThrow("Title is required");
+  expect(terminal.current()?.title).toBe("Build");
+  await client.close();
+});
+
+test("listed terminals carry their titles", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+
+  const listed = client.terminals.list();
+  answer(ws, "list_terminals_response", {
+    terminals: [{ ...TERMINAL_SNAPSHOT, title: "vim" }],
+  });
+
+  await expect(listed).resolves.toMatchObject({ entries: [{ title: "vim" }] });
   await client.close();
 });

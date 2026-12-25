@@ -1,5 +1,13 @@
-import type { PaseoProviderSubagentEvent, PaseoWorkspaceLabelUpdate } from "@getpaseo/client";
+import type {
+  PaseoProviderSubagentEvent,
+  PaseoTerminalStreamEvent,
+  PaseoWorkspaceLabelUpdate,
+} from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import {
+  encodeTerminalStreamFrame,
+  TerminalStreamOpcode,
+} from "@getpaseo/protocol/binary-frames/terminal";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMutableServerChannel, createServerPaseoApi } from "./server-channel";
 
@@ -60,6 +68,18 @@ async function connectHost(subscriptionId: string, labels: object[] = []) {
             },
           });
         }
+        if (message.type === "subscribe_terminal_request") {
+          emit({
+            type: "subscribe_terminal_response",
+            payload: {
+              requestId: message.requestId,
+              terminalId: "terminal-a",
+              slot: 1,
+              subscriptionId,
+              error: null,
+            },
+          });
+        }
         if (message.type === "subscription.release.request") {
           reply("subscription.release.response", message.requestId);
         }
@@ -85,7 +105,12 @@ async function connectHost(subscriptionId: string, labels: object[] = []) {
     payload: {
       status: "server_info",
       serverId: "host-a",
-      features: { ownedSubscriptions: true, providerSubagents: true, workspaceLabels: true },
+      features: {
+        ownedSubscriptions: true,
+        providerSubagents: true,
+        workspaceLabels: true,
+        workspaceTerminals: true,
+      },
     },
   });
   await connecting;
@@ -96,6 +121,16 @@ async function connectHost(subscriptionId: string, labels: object[] = []) {
       emit({
         type: "agent.provider_subagents.update",
         payload: { subscriptionId, kind: "upsert", subagent: { ...SUBAGENT, title } },
+      });
+    },
+    print(text: string) {
+      const frame = { opcode: TerminalStreamOpcode.Output, slot: 1, payload: text };
+      receive(encodeTerminalStreamFrame(frame), true);
+    },
+    exitTerminal() {
+      emit({
+        type: "terminal_stream_exit",
+        payload: { terminalId: "terminal-a", subscriptionId },
       });
     },
     removeLabel(name: string) {
@@ -173,4 +208,49 @@ it("moves a workspace label subscription to the replacement client", async () =>
     { type: "subscription_restored", labels: [{ name: "Missed", color: "teal" }] },
     { type: "remove", name: "Missed" },
   ]);
+});
+
+function followTerminal(client: DaemonClient) {
+  const channel = createMutableServerChannel("host-a", client);
+  const lifetime = new AbortController();
+  lifetimes.push(lifetime);
+  const paseo = createServerPaseoApi({ channel, signal: lifetime.signal });
+  const events: string[] = [];
+  const record = (event: PaseoTerminalStreamEvent) =>
+    events.push(event.type === "output" ? new TextDecoder().decode(event.data) : event.type);
+  const subscription = paseo.terminals.ref("terminal-a").subscribe(record);
+  return { channel, events, subscription };
+}
+
+const sentTypes = (host: { sent: SentMessage[] }) => host.sent.map((message) => message.type);
+
+it("moves a terminal stream to the replacement client", async () => {
+  const c1 = await connectHost("c1");
+  const c2 = await connectHost("c2");
+  const { channel, events, subscription } = followTerminal(c1.client);
+  await subscription.ready;
+  c1.print("from c1");
+
+  channel.setClient(c2.client);
+  await vi.waitFor(() => expect(sentTypes(c1)).toContain("subscription.release.request"));
+  await vi.waitFor(() => expect(sentTypes(c2)).toContain("subscribe_terminal_request"));
+  c1.print("stale c1");
+  c2.print("from c2");
+
+  expect(events).toEqual(["from c1", "from c2"]);
+});
+
+it("does not follow an exited terminal to the replacement client", async () => {
+  const c1 = await connectHost("c1");
+  const c2 = await connectHost("c2");
+  const { channel, events, subscription } = followTerminal(c1.client);
+  await subscription.ready;
+
+  c1.exitTerminal();
+  await vi.waitFor(() => expect(sentTypes(c1)).toContain("subscription.release.request"));
+  channel.setClient(c2.client);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(events).toEqual(["exit"]);
+  expect(sentTypes(c2)).not.toContain("subscribe_terminal_request");
 });

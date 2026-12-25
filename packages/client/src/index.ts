@@ -73,7 +73,14 @@ export type {
   HelloClientPlatform,
   WSClientType,
 };
-import type { OwnedSubscription } from "./connection/index.js";
+import {
+  closable,
+  observationResource,
+  type Own,
+  type OwnedResource,
+  type OwnedSubscription,
+} from "./connection/index.js";
+import { ownableTimeline } from "./timeline-subscription/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
 export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
@@ -225,6 +232,9 @@ export type {
   PaseoTerminalCaptureOptions,
   PaseoTerminalCaptureResult,
   PaseoWorkspaceTerminalActions,
+  PaseoTerminalStreamEvent,
+  PaseoTerminalSubscribeOptions,
+  PaseoTerminalSubscription,
 } from "./terminals/index.js";
 import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
@@ -1143,7 +1153,7 @@ export function createPaseoApi(
   daemonClient: DaemonClient,
   scopeOptions?: { signal?: AbortSignal },
 ): PaseoApi {
-  const handles = new Set<{ release(): Promise<void> }>();
+  const resources = new Set<OwnedResource<unknown>>();
   const agentListeners = new Set<PaseoAgentUpdateHandler>();
   const workspaceListeners = new Set<PaseoWorkspaceUpdateHandler>();
   const lifetime = new AbortController();
@@ -1153,17 +1163,16 @@ export function createPaseoApi(
     daemonClient.assertOpen();
     throw new Error("Paseo API is disposed");
   };
-  const own = <T extends { release(): Promise<void> }>(create: () => T): T => {
+  // dispose() releases what is still open. `closed` forgets the rest, however each one ended.
+  const own: Own = (create) => {
     assertActive();
-    const handle = create();
-    handles.add(handle);
-    const release = handle.release.bind(handle);
-    handle.release = async () => {
-      await release();
-      handles.delete(handle);
-    };
-    return handle;
+    const resource = create();
+    resources.add(resource);
+    void resource.closed.then(() => resources.delete(resource));
+    return resource.handle;
   };
+  const ownObservation = <T extends OwnedSubscription<unknown>>(create: () => T): T =>
+    own(() => observationResource(create()));
   const listenAgents = (handler: PaseoAgentUpdateHandler) => {
     assertActive();
     agentListeners.add(handler);
@@ -1181,8 +1190,15 @@ export function createPaseoApi(
   const createAgentHandle = createAgentHandleFactory(
     daemonClient,
     listenAgents,
-    (agentId, handler) => own(() => daemonClient.subscribeAgentTimeline(agentId, handler)),
-    () => own(() => daemonClient.observeAgentBackgroundWork()),
+    (agentId, handler) =>
+      own(() =>
+        ownableTimeline(
+          (receive) => daemonClient.subscribeAgentTimeline(agentId, receive),
+          handler,
+          (error) => console.error("Timeline subscription cleanup failed", error),
+        ),
+      ),
+    () => ownObservation(() => daemonClient.observeAgentBackgroundWork()),
     own,
   );
   const createAgent = async (
@@ -1200,13 +1216,17 @@ export function createPaseoApi(
     );
     return createAgentHandle(agent);
   };
-  const terminals = createTerminalActions(daemonClient, async (workspaceId) => {
-    const workspace = await createWorkspaceHandle(workspaceId).refresh();
-    if (!workspace?.workspaceDirectory) {
-      throw new Error(`Workspace ${workspaceId} is not active or has no available directory`);
-    }
-    return workspace.workspaceDirectory;
-  });
+  const terminals = createTerminalActions(
+    daemonClient,
+    async (workspaceId) => {
+      const workspace = await createWorkspaceHandle(workspaceId).refresh();
+      if (!workspace?.workspaceDirectory) {
+        throw new Error(`Workspace ${workspaceId} is not active or has no available directory`);
+      }
+      return workspace.workspaceDirectory;
+    },
+    own,
+  );
   const createWorkspaceHandle = createWorkspaceHandleFactory(
     daemonClient,
     createAgent,
@@ -1221,9 +1241,9 @@ export function createPaseoApi(
     scopeOptions?.signal?.removeEventListener("abort", abort);
     agentListeners.clear();
     workspaceListeners.clear();
-    disposal = Promise.allSettled([...handles].map((handle) => handle.release())).then(
+    disposal = Promise.allSettled([...resources].map((resource) => resource.release())).then(
       (results) => {
-        handles.clear();
+        resources.clear();
         const failures = results.flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [],
         );
@@ -1241,7 +1261,7 @@ export function createPaseoApi(
   else scopeOptions?.signal?.addEventListener("abort", abort, { once: true });
 
   const observeEvents: DaemonClient["observeEvents"] = (events, options) =>
-    own(() => daemonClient.observeEvents(events, options));
+    ownObservation(() => daemonClient.observeEvents(events, options));
 
   const subscribeEvent = (
     event: "project.update" | "providers_snapshot_update",
@@ -1269,7 +1289,7 @@ export function createPaseoApi(
     if (!options?.subscribe) return daemonClient.fetchWorkspaces(options);
     if (options.subscribe.subscriptionId !== undefined)
       throw new Error("Subscription IDs are assigned by the host");
-    const subscription = own(() => daemonClient.observeWorkspaces(options));
+    const subscription = ownObservation(() => daemonClient.observeWorkspaces(options));
     subscription.subscribe({
       snapshot: () => {},
       update: (message) => {
@@ -1291,7 +1311,7 @@ export function createPaseoApi(
     if (!options?.subscribe) return daemonClient.fetchAgents(options);
     if (options.subscribe.subscriptionId !== undefined)
       throw new Error("Subscription IDs are assigned by the host");
-    const subscription = own(() => daemonClient.observeAgents(options));
+    const subscription = ownObservation(() => daemonClient.observeAgents(options));
     subscription.subscribe({
       snapshot: () => {},
       update: (message) => {
@@ -1363,7 +1383,7 @@ export function createPaseoApi(
     authentication: {
       ...daemonClient.authentication,
       observeSources: (options) =>
-        own(() =>
+        ownObservation(() =>
           daemonClient.authentication.observeSources({
             signal: options?.signal
               ? AbortSignal.any([lifetime.signal, options.signal])
@@ -1371,7 +1391,7 @@ export function createPaseoApi(
           }),
         ),
       observeAttempt: (id, options) =>
-        own(() =>
+        ownObservation(() =>
           daemonClient.authentication.observeAttempt(id, {
             signal: options?.signal
               ? AbortSignal.any([lifetime.signal, options.signal])
@@ -1421,7 +1441,7 @@ export function createPaseoApi(
       accounts: {
         list: () => daemonClient.listAccessAccounts(),
         observe: (listener) => {
-          const subscription = own(() => daemonClient.observeAccessAccounts());
+          const subscription = ownObservation(() => daemonClient.observeAccessAccounts());
           attachAccessAccountsListener(subscription, listener);
           return () => {
             void subscription
@@ -1633,7 +1653,7 @@ function createAgentHandleFactory(
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
   subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
-  own: <T extends { release(): Promise<void> }>(create: () => T) => T,
+  own: Own,
 ): AgentHandleFactory {
   return (agent) => {
     const id = typeof agent === "string" ? agent : agent.id;
@@ -1762,13 +1782,10 @@ function createAgentHandleFactory(
             lastDelivered = snapshot.data;
             listener({ held: snapshot.data.meta.held, items: [...snapshot.data.items] });
           };
-          const subscription = own(() => {
-            const unsubscribe = store.subscribe(deliver);
-            return { release: async () => unsubscribe() };
-          });
+          const release = own(() => closable(store.subscribe(deliver)));
           deliver();
           return () => {
-            void subscription.release();
+            void release();
           };
         },
       },
