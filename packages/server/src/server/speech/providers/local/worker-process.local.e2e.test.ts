@@ -21,11 +21,23 @@ const modelsDir =
   process.env.PASEO_LOCAL_MODELS_DIR ?? path.join(homedir(), ".paseo", "models", "local-speech");
 const shouldDownload = process.env.PASEO_SPEECH_E2E_DOWNLOAD === "1";
 const workerSpeechTest = hasParakeetModel(modelsDir) || shouldDownload ? test : test.skip;
+const dolphinSpeechTest = hasDolphinModel(modelsDir) || shouldDownload ? test : test.skip;
 
 function hasParakeetModel(dir: string): boolean {
   return (
     existsSync(path.join(dir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "encoder.int8.onnx")) &&
     existsSync(path.join(dir, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "tokens.txt"))
+  );
+}
+
+function hasDolphinModel(dir: string): boolean {
+  return (
+    existsSync(
+      path.join(dir, "sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02", "model.int8.onnx"),
+    ) &&
+    existsSync(
+      path.join(dir, "sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02", "tokens.txt"),
+    )
   );
 }
 
@@ -152,6 +164,100 @@ workerSpeechTest(
     const finalTranscript = await waitForFinalTranscript(worker, messages, sessionId, stderr);
     const baseline = await readFile(fixturePath("recording.baseline.txt"), "utf8");
     expect(wordSimilarity(finalTranscript, baseline)).toBeGreaterThan(0.45);
+  },
+  120_000,
+);
+
+dolphinSpeechTest(
+  "survives 30 ms initial chunks and short final commits on Dolphin dictation in the real worker",
+  async () => {
+    if (!hasDolphinModel(modelsDir)) {
+      await ensureSherpaOnnxModels({
+        modelsDir,
+        modelIds: ["dolphin-base-int8"],
+      });
+    }
+
+    const worker = forkWorker();
+    let stderr = "";
+    worker.stderr?.on("data", (chunk) => {
+      stderr += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+    });
+
+    const messages: LocalSpeechWorkerToParentMessage[] = [];
+    worker.on("message", (message: LocalSpeechWorkerToParentMessage) => {
+      messages.push(message);
+    });
+
+    const config: LocalSpeechWorkerConfig = {
+      modelsDir,
+      voiceSttModel: "dolphin-base-int8",
+      dictationSttModel: "dolphin-base-int8",
+      voiceTtsModel: "kokoro-en-v0_19",
+    };
+
+    // 1. Short final clip path: 30 ms (480 samples = 960 bytes) append + immediate commit.
+    const shortSessionId = randomUUID();
+    await sendRequest(
+      worker,
+      messages,
+      { type: "session.create", config, sessionId: shortSessionId, kind: "dictationStt" },
+      () => stderr,
+    );
+    const shortSamples = new Int16Array(480);
+    shortSamples.fill(8000);
+    await sendRequest(
+      worker,
+      messages,
+      {
+        type: "session.append",
+        sessionId: shortSessionId,
+        audio: bufferToWorkerBytes(Buffer.from(shortSamples.buffer)),
+      },
+      () => stderr,
+    );
+    await sendRequest(
+      worker,
+      messages,
+      { type: "session.commit", sessionId: shortSessionId },
+      () => stderr,
+    );
+    const shortFinal = await waitForFinalTranscript(worker, messages, shortSessionId, stderr);
+    expect(typeof shortFinal).toBe("string");
+
+    // 2. Streaming 30 ms chunks path: stream recording.wav in 30 ms (960-byte) frames.
+    const streamSessionId = randomUUID();
+    await sendRequest(
+      worker,
+      messages,
+      { type: "session.create", config, sessionId: streamSessionId, kind: "dictationStt" },
+      () => stderr,
+    );
+    const wav = await readFile(fixturePath("recording.wav"));
+    const { pcm16 } = parsePcm16MonoWav(wav);
+    const frameBytes = 960;
+    for (let offset = 0; offset < pcm16.length; offset += frameBytes) {
+      const frame = pcm16.subarray(offset, Math.min(pcm16.length, offset + frameBytes));
+      await sendRequest(
+        worker,
+        messages,
+        {
+          type: "session.append",
+          sessionId: streamSessionId,
+          audio: bufferToWorkerBytes(frame),
+        },
+        () => stderr,
+      );
+    }
+    await sendRequest(
+      worker,
+      messages,
+      { type: "session.commit", sessionId: streamSessionId },
+      () => stderr,
+    );
+    const streamedFinal = await waitForFinalTranscript(worker, messages, streamSessionId, stderr);
+    expect(streamedFinal.length).toBeGreaterThan(0);
+    expect(worker.exitCode).toBeNull();
   },
   120_000,
 );

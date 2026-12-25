@@ -46,7 +46,9 @@ export class SherpaParakeetRealtimeTranscriptionSession
 
     try {
       this.pcm16 = this.pcm16.length === 0 ? chunk : Buffer.concat([this.pcm16, chunk]);
-      void this.maybeDecode(false);
+      void this.maybeDecode(false).catch((err) => {
+        this.emit("error", err instanceof Error ? err : new Error(String(err)));
+      });
     } catch (err) {
       this.emit("error", err instanceof Error ? err : new Error(String(err)));
     }
@@ -94,6 +96,10 @@ export class SherpaParakeetRealtimeTranscriptionSession
 
   private async maybeDecode(force: boolean): Promise<void> {
     if (!this.connected || !this.currentSegmentId) {
+      return;
+    }
+
+    if (this.pcm16.length < this.engine.minDecodeSamples * 2) {
       return;
     }
 
