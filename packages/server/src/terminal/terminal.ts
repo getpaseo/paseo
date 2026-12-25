@@ -76,7 +76,7 @@ export class TerminalCommandNotFoundError extends Error {
 }
 
 export type ClientMessage =
-  | { type: "input"; data: string }
+  | { type: "input"; data: string; script?: boolean }
   | { type: "resize"; rows: number; cols: number }
   | { type: "mouse"; row: number; col: number; button: number; action: "down" | "up" | "move" }
   | { type: "palette"; defaultColors: TerminalDefaultColors };
@@ -341,6 +341,17 @@ function resolveZshShellIntegrationRuntimeDir(): string {
     // keep fallback
   }
   return join(tmpdir(), `${username}-paseo-zsh-${process.pid}`);
+}
+
+// bash has no ZDOTDIR. Its --rcfile replaces ~/.bashrc, which the integration loads first.
+function withBashShellIntegration(shell: string, args: string | string[]): string | string[] {
+  if (basename(shell) !== "bash" || args.length > 0) {
+    return args;
+  }
+  const rcfile = fileURLToPath(
+    new URL("./shell-integration/bash/paseo-integration.bash", import.meta.url),
+  );
+  return ["--rcfile", resolveExternalProcessPath(rcfile)];
 }
 
 function prepareZshShellIntegrationRuntimeDir(sourceDir = resolveZshShellIntegrationDir()): string {
@@ -739,7 +750,7 @@ export async function createTerminal(
 
   let ptyProcess: pty.IPty;
   try {
-    ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
+    ptyProcess = pty.spawn(spawnCommand, withBashShellIntegration(spawnCommand, spawnArgs), {
       name: "xterm-256color",
       cols,
       rows,
@@ -1028,7 +1039,13 @@ export async function createTerminal(
         if (isTerminalActivityInterruptInput(msg.data)) {
           activityTracker.interrupt();
         }
-        pendingInput += msg.data;
+        // Bash prompts after each complete line. A brace group keeps the script in
+        // the current shell and reports just its final status.
+        if (msg.script && basename(spawnCommand) === "bash" && msg.data.includes("\n")) {
+          pendingInput += `{\n${msg.data.trimEnd()}\n}\r`;
+        } else {
+          pendingInput += msg.data;
+        }
         scheduleInputFlush();
         break;
       }

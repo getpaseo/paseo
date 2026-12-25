@@ -28,8 +28,8 @@ describe("classifyTerminalWorkerProtocol", () => {
   });
 });
 
-it("drains v7 terminals while v8 retains manual titles", () => {
-  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(8);
-  expect(classifyTerminalWorkerProtocol(7)).toBe("previous");
-  expect(classifyTerminalWorkerProtocol(6)).toBe("obsolete");
+it("drains v8 terminals while v9 handles Bash script completion", () => {
+  expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(9);
+  expect(classifyTerminalWorkerProtocol(8)).toBe("previous");
+  expect(classifyTerminalWorkerProtocol(7)).toBe("obsolete");
 });

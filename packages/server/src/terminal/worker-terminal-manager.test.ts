@@ -1915,16 +1915,13 @@ async function leaveWorkerWithTerminal(
   };
 }
 
-it("keeps protocol 7 terminals usable while declining unsupported persistent renames", async () => {
+it("drains protocol 8 terminals and creates new terminals on protocol 9", async () => {
   const paseoHome = createTemporaryHome();
-  const old = await leaveWorkerWithTerminal(paseoHome, 7);
+  const old = await leaveWorkerWithTerminal(paseoHome, 8);
   manager = await startRealWorkerManager({ paseoHome });
   const terminal = manager.getTerminal(old.terminalId);
   if (!terminal) throw new Error("Previous worker terminal was not adopted");
-  const originalTitle = terminal.getTitle();
-  const rename = Promise.resolve().then(() => manager!.setTerminalTitle(terminal.id, "User title"));
-  await expect(rename).rejects.toThrow("Open a new terminal");
-  expect(terminal.getTitle()).toBe(originalTitle);
+  expect(await manager.setTerminalTitle(terminal.id, "User title")).toBe(true);
   terminal.send({ type: "resize", rows: 6, cols: 40 });
   expect(await readReplay(manager, terminal.id)).toMatchObject({ state: { rows: 6, cols: 40 } });
 
@@ -1946,8 +1943,8 @@ it("keeps protocol 7 terminals usable while declining unsupported persistent ren
     })),
   ).toEqual(
     expect.arrayContaining([
-      { protocolVersion: 7, terminalIds: [old.terminalId] },
-      { protocolVersion: 8, terminalIds: [current.id] },
+      { protocolVersion: 8, terminalIds: [old.terminalId] },
+      { protocolVersion: 9, terminalIds: [current.id] },
     ]),
   );
   await manager.killTerminalAndWait(old.terminalId);
@@ -1959,7 +1956,7 @@ it("keeps protocol 7 terminals usable while declining unsupported persistent ren
   expect(manager.getTerminal(current.id)?.getTitle()).toBe("Current renamed");
 });
 
-it.each([1, 4, 5, 6])(
+it.each([1, 4, 5, 6, 7])(
   "hard cuts obsolete worker protocol %s, closing its terminals",
   async (version) => {
     const paseoHome = createTemporaryHome();
@@ -1985,7 +1982,7 @@ it.each([1, 4, 5, 6])(
 
 it("preserves palettes on draining and current terminal workers", async () => {
   const paseoHome = createTemporaryHome();
-  const draining = await leaveWorkerWithTerminal(paseoHome, 7);
+  const draining = await leaveWorkerWithTerminal(paseoHome, 8);
   const light = { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" };
   const dark = { foreground: "#fafafa", background: "#181b1a", cursor: "#fafafa" };
 
@@ -2016,7 +2013,7 @@ it("preserves palettes on draining and current terminal workers", async () => {
   expect(manager.getTerminal(draining.terminalId)?.getDefaultColors?.()).toEqual(light);
 
   const workers = await workerRecords(paseoHome);
-  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([7, 8]);
+  expect(workers.map((record) => record.protocolVersion).sort()).toEqual([8, 9]);
 }, 30000);
 
 it("leaves a worker from a newer Paseo running, reports it incompatible, and closes it on a kill stop", async () => {

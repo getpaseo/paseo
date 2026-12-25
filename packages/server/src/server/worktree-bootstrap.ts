@@ -635,7 +635,7 @@ export async function spawnWorkspaceScript(
     if (!reusableTerminal) {
       await waitForTerminalBootstrapReadiness(terminal);
     }
-    terminal.send({ type: "input", data: `${config.command}\r` });
+    terminal.send({ type: "input", script: !serviceScript, data: `${config.command}\r` });
 
     logger?.info(
       {

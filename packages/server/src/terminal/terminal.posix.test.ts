@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { tmpdir, userInfo } from "node:os";
 
 const hasZsh = existsSync("/bin/zsh");
+const hasBash = existsSync("/bin/bash");
 
 if (isPlatform("win32") && !process.env.ComSpec && !process.env.COMSPEC) {
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
@@ -744,6 +745,40 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       expect(result.status).toBe(0);
       expect(result.stdout.split(/\r?\n/)).toContain("PASEO_CUSTOM_PROMPT> ");
+    });
+
+    it.skipIf(!hasBash)("emits bash command completion with the user's own .bashrc", async () => {
+      const homeDir = mkdtempSync(join(tmpdir(), "terminal-bash-command-finished-home-"));
+      temporaryDirs.push(homeDir);
+      writeFileSync(
+        join(homeDir, ".bashrc"),
+        `PS1='$ '\nPROMPT_COMMAND='printf "[status %s] " "$?"'\n`,
+      );
+
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: homeDir,
+          shell: "/bin/bash",
+          env: { HOME: homeDir, BASH_SILENCE_DEPRECATION_WARNING: "1" },
+        }),
+      );
+      const commandCompletions: Array<number | null> = [];
+      const unsubscribeCommandFinished = session.onCommandFinished((info) => {
+        commandCompletions.push(info.exitCode);
+      });
+
+      await waitForLines(session, ["[status 0] $"]);
+      session.send({ type: "input", data: "(exit 3)\r" });
+
+      await waitForOutputLine(session, "[status 3] $");
+      expect(commandCompletions).toEqual([3]);
+
+      session.send({ type: "input", script: true, data: "true\nsleep 0.1; (exit 4)\r" });
+      await waitForOutputLine(session, "[status 4] $");
+      expect(commandCompletions).toEqual([3, 4]);
+
+      unsubscribeCommandFinished();
     });
 
     it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
