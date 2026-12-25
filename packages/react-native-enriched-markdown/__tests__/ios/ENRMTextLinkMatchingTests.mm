@@ -2,6 +2,10 @@
 #import "../../ios/utils/ENRMLinkRegexConfig.h"
 #import <XCTest/XCTest.h>
 
+// No Xcode target builds this directory. To run it, compile it into an XCTest bundle with ios/parser,
+// ios/utils/ENRMLinkRegexConfig.mm, cpp/parser, cpp/md4c (-DMD4C_USE_UTF8=1) and a stub <React/RCTLog.h>,
+// then run that bundle with xctest on a simulator.
+
 // Records what the parser hands to the regex engine.
 @interface ENRMRecordingRegex : NSRegularExpression
 @property (nonatomic, readonly) NSMutableArray<NSString *> *strings;
@@ -35,31 +39,34 @@
 
 @end
 
+static ENRMRecordingRegex *ENRMRecorder(NSRegularExpression *regex)
+{
+  return [[ENRMRecordingRegex alloc] initWithPattern:regex.pattern options:regex.options error:nil];
+}
+
+// The production config, with each of its regexes recording what it is given.
 @interface ENRMRecordingConfig : ENRMLinkRegexConfig
-@property (nonatomic, strong) ENRMRecordingRegex *recorder;
 @end
 
-@implementation ENRMRecordingConfig
-
-+ (instancetype)config
-{
-  ENRMRecordingConfig *config = [[self alloc] initWithPattern:@"ENG-[0-9]+"
-                                              caseInsensitive:NO
-                                                       dotAll:NO
-                                                   isDisabled:NO
-                                                    isDefault:NO];
-  config.recorder = [[ENRMRecordingRegex alloc] initWithPattern:config.pattern options:0 error:nil];
-  return config;
+@implementation ENRMRecordingConfig {
+  ENRMRecordingRegex *_textRecorder;
+  ENRMRecordingRegex *_wholeSpanRecorder;
 }
 
-- (NSRegularExpression *)parsedRegex
+- (ENRMRecordingRegex *)parsedRegex
 {
-  return self.recorder;
+  if (!_textRecorder) {
+    _textRecorder = ENRMRecorder(super.parsedRegex);
+  }
+  return _textRecorder;
 }
 
-- (NSRegularExpression *)parsedWholeSpanRegex
+- (ENRMRecordingRegex *)parsedWholeSpanRegex
 {
-  return self.recorder;
+  if (!_wholeSpanRecorder) {
+    _wholeSpanRecorder = ENRMRecorder(super.parsedWholeSpanRegex);
+  }
+  return _wholeSpanRecorder;
 }
 
 @end
@@ -74,14 +81,13 @@ static void ENRMCollectLinks(MarkdownASTNode *node, NSMutableArray<NSString *> *
   }
 }
 
-static NSArray<NSString *> *ENRMRecognizedLinks(NSString *markdown, ENRMRecordingConfig *text,
-                                                ENRMRecordingConfig *code)
+static NSArray<NSString *> *ENRMRecognizedLinks(NSString *markdown, ENRMLinkRegexConfig *config)
 {
   MarkdownASTNode *root = [[[ENRMMarkdownParser alloc] init] parseMarkdown:markdown
                                                                      flags:[ENRMMd4cFlags defaultFlags]
                                                                      isGFM:YES
-                                                                 linkRegex:text
-                                                       inlineCodeLinkRegex:code];
+                                                                 linkRegex:config
+                                                       inlineCodeLinkRegex:config];
   NSMutableArray<NSString *> *urls = [NSMutableArray array];
   ENRMCollectLinks(root, urls);
   return urls;
@@ -95,24 +101,31 @@ static NSArray<NSString *> *ENRMRecognizedLinks(NSString *markdown, ENRMRecordin
 // ICU runs lookbehinds many times slower over the 8-bit storage Foundation picks for ASCII.
 - (void)testMatchesTextAndInlineCodeInSixteenBitStorage
 {
-  ENRMRecordingConfig *text = [ENRMRecordingConfig config];
-  ENRMRecordingConfig *code = [ENRMRecordingConfig config];
-  ENRMRecognizedLinks(@"A paragraph that mentions ENG-412 in plain words, then `ENG-413`.", text, code);
+  ENRMRecordingConfig *config = [[ENRMRecordingConfig alloc] initWithPattern:@"ENG-[0-9]+"
+                                                             caseInsensitive:NO
+                                                                      dotAll:NO
+                                                                  isDisabled:NO
+                                                                   isDefault:NO];
+  ENRMRecognizedLinks(@"A paragraph that mentions ENG-412 in plain words, then `ENG-413`.", config);
 
-  NSArray<NSString *> *strings = [text.recorder.strings arrayByAddingObjectsFromArray:code.recorder.strings];
-  XCTAssertGreaterThan(text.recorder.strings.count, 0u);
-  XCTAssertGreaterThan(code.recorder.strings.count, 0u);
-  for (NSString *string in strings) {
+  NSArray<NSString *> *text = ((ENRMRecordingRegex *)config.parsedRegex).strings;
+  NSArray<NSString *> *code = ((ENRMRecordingRegex *)config.parsedWholeSpanRegex).strings;
+  XCTAssertGreaterThan(text.count, 0u);
+  XCTAssertGreaterThan(code.count, 0u);
+  for (NSString *string in [text arrayByAddingObjectsFromArray:code]) {
     XCTAssertTrue(CFStringGetCharactersPtr((__bridge CFStringRef)string) != NULL, @"8-bit storage: %@", string);
   }
 }
 
-- (void)testFindsTheSameTextAroundNonASCIICharacters
+- (void)testFindsTheSameLinksAroundNonASCIICharacters
 {
-  NSArray<NSString *> *links = ENRMRecognizedLinks(@"café ENG-1, 한글 ENG-2, 😀!ENG-3", [ENRMRecordingConfig config],
-                                                   [ENRMRecordingConfig config]);
+  ENRMLinkRegexConfig *config = [ENRMLinkRegexConfig cachedConfigWithPattern:@"ENG-[0-9]+"
+                                                             caseInsensitive:NO
+                                                                      dotAll:NO];
 
-  XCTAssertEqualObjects(links, (@[ @"ENG-1", @"ENG-2", @"ENG-3" ]));
+  NSArray<NSString *> *links = ENRMRecognizedLinks(@"café ENG-1, 한글 ENG-2, 😀!ENG-3, `ENG-4`", config);
+
+  XCTAssertEqualObjects(links, (@[ @"ENG-1", @"ENG-2", @"ENG-3", @"ENG-4" ]));
 }
 
 @end
