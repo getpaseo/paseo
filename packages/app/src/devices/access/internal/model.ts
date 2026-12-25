@@ -8,7 +8,12 @@ import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
 import { partitionSessions, type LiveClients } from "@/devices/live-clients";
-import { describeSignIn, findOpenRoutes, signInRulesOf, type SignInStatus } from "./sign-in-status";
+import {
+  describeSignIn,
+  findOpenRoutes,
+  signInRulesOf,
+  type SignInStatus,
+} from "@getpaseo/protocol/sign-in-status";
 
 /**
  * What the Devices screen shows for a host with accounts. Plain data in, plain data out: the host's
