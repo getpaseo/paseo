@@ -197,6 +197,21 @@ it("collapses to summary when the row narrows and expands back to chips when wid
   await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
 });
 
+// Nothing waits here: what is on screen when the mount returns is what the first frame paints.
+it("shows chips that fit on the first frame", () => {
+  mount(inRow(800, <CompactAttachments entries={pair} />));
+
+  expect(isCollapsed()).toBe(false);
+  expect(getComputedStyle(find("entry-a-report.csv")).visibility).toBe("visible");
+});
+
+it("shows the summary, and no chip, on the first frame when the chips do not fit", () => {
+  mount(inRow(NARROW, <CompactAttachments entries={pair} />));
+
+  expect(isCollapsed()).toBe(true);
+  expect(document.querySelector('[data-testid="entry-a-report.csv"]')).toBeNull();
+});
+
 it("opens the list as a popover anchored to the summary on a wide screen", async () => {
   await page.viewport(1000, 852);
   await expect.poll(() => Dimensions.get("window").width).toBe(1000);

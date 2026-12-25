@@ -766,7 +766,7 @@ index eeb3fb0..97c6e48 100644
 +var RevealedLayoutView = function RevealedLayoutView2({ freshDataTransitionEpoch, suppressInitialHide, style, ...rest }) {
 +  const [readyToRender] = useArr$(["readyToRender"]);
 +  const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch, suppressInitialHide);
-+  return /* @__PURE__ */ React2__namespace.createElement(LayoutView, { ...rest, pointerEvents: isVisible ? "auto" : "none", style: isVisible ? style : [style, { opacity: 0 }] });
++  return /* @__PURE__ */ React2__namespace.createElement(LayoutView, { ...rest, collapsable: false, pointerEvents: isVisible ? "auto" : "none", style: isVisible ? style : [style, { opacity: 0 }] });
 +};
  var ListComponent = typedMemo(function ListComponent2({
    canRender,
@@ -1628,7 +1628,7 @@ index fe5f415..7260095 100644
 +var RevealedLayoutView = function RevealedLayoutView2({ freshDataTransitionEpoch, suppressInitialHide, style, ...rest }) {
 +  const [readyToRender] = useArr$(["readyToRender"]);
 +  const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch, suppressInitialHide);
-+  return /* @__PURE__ */ React2.createElement(LayoutView, { ...rest, pointerEvents: isVisible ? "auto" : "none", style: isVisible ? style : [style, { opacity: 0 }] });
++  return /* @__PURE__ */ React2.createElement(LayoutView, { ...rest, collapsable: false, pointerEvents: isVisible ? "auto" : "none", style: isVisible ? style : [style, { opacity: 0 }] });
 +};
  var ListComponent = typedMemo(function ListComponent2({
    canRender,

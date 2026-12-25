@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Children, useCallback } from "react";
+import { Children, useCallback, useRef } from "react";
 import { View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { useSharedValue } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
@@ -37,7 +37,8 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
   const { width: viewportWidth } = useWindowDimensions();
   // The container resizes on every step of a sidebar drag. The rail re-renders only when that
   // changes the width it shows.
-  const measuredContainer = useMeasuredWidth(viewportWidth);
+  const containerRef = useRef<View>(null);
+  const measuredContainer = useMeasuredWidth(containerRef, viewportWidth);
   const containerWidth = useSharedValue(viewportWidth);
   const visibleWidth = measuredContainer.useSelection((measured) =>
     resolveVisibleTreeRailWidth(requestedWidth, measured ?? viewportWidth, minimumWidth),
@@ -56,20 +57,20 @@ export function TreeRail({ children, testID, width, onWidthChange, minimumWidth 
     clampWidth: clampRailWidth,
     onResize: onWidthChange ?? setSharedWidth,
   });
+  const handleMeasuredLayout = measuredContainer.onLayout;
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      const next = acceptTreeRailContainerMeasurement(
+      containerWidth.value = acceptTreeRailContainerMeasurement(
         containerWidth.value,
         event.nativeEvent.layout.width,
       );
-      containerWidth.value = next;
-      measuredContainer.set(next);
+      handleMeasuredLayout(event);
     },
-    [containerWidth, measuredContainer],
+    [containerWidth, handleMeasuredLayout],
   );
 
   return (
-    <View style={styles.container} testID={testID} onLayout={handleLayout}>
+    <View ref={containerRef} style={styles.container} testID={testID} onLayout={handleLayout}>
       <View style={styles.content} testID={testID ? `${testID}-content` : undefined}>
         {content}
       </View>

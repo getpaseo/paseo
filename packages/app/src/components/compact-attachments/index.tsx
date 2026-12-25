@@ -162,12 +162,8 @@ type SeveralAttachmentsProps = Omit<
 
 /** Several attachments on a line as wide as its parent, which is the room it has. */
 function SeveralInParentWidth(props: SeveralAttachmentsProps) {
-  const lineWidth = useMeasuredWidth();
-  const handleLineLayout = useCallback(
-    (event: LayoutChangeEvent) => lineWidth.set(event.nativeEvent.layout.width),
-    [lineWidth],
-  );
-  return <SeveralAttachments {...props} room={lineWidth} onLineLayout={handleLineLayout} />;
+  const lineWidth = useMeasuredWidth(props.lineRef);
+  return <SeveralAttachments {...props} room={lineWidth} onLineLayout={lineWidth.onLayout} />;
 }
 
 /**
@@ -175,11 +171,11 @@ function SeveralInParentWidth(props: SeveralAttachmentsProps) {
  * always laid out at their natural width, one row, and that width is compared with the room the
  * line has. They fit when it is no greater, so chips that exactly fill the line stay chips.
  *
- * Until both are measured, one frame, the line shows nothing, so a set that does not fit never
- * paints as chips. When an attachment is added the chips are wider before the line has measured
- * them again, so the line always cuts off what overflows rather than letting it show. While the summary is shown the chips stay laid out, unseen, so the line learns
- * when they fit again. The component exists only while there are several attachments, so the
- * list's open state ends with them rather than reopening when more arrive.
+ * Both are measured before the first frame, so a set that does not fit never paints as chips. A
+ * resize is measured only after it is painted, so the line always cuts off what overflows rather
+ * than letting it show. While the summary is shown the chips stay laid out, unseen, so the line
+ * learns when they fit again. The component exists only while there are several attachments, so
+ * the list's open state ends with them rather than reopening when more arrive.
  */
 function SeveralAttachments({
   entries,
@@ -203,11 +199,13 @@ function SeveralAttachments({
   onViewImage: (metadata: AttachmentMetadata) => void;
 }) {
   const { t } = useTranslation();
-  const [chipsWidth, setChipsWidth] = useState<number | null>(null);
+  const chipsRef = useRef<View>(null);
+  const chips = useMeasuredWidth(chipsRef);
+  const chipsWidth = chips.useSelection((width) => width);
   const [isListOpen, setIsListOpen] = useState(false);
   // Only the answer is state: a resize that does not change it renders nothing.
-  const fits = room.useSelection((width) =>
-    chipsWidth === null || width === null ? null : chipsWidth <= width + FIT_TOLERANCE,
+  const fits = room.useSelection(
+    (width) => chipsWidth === null || width === null || chipsWidth <= width + FIT_TOLERANCE,
   );
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(
@@ -215,9 +213,6 @@ function SeveralAttachments({
     [entries, t],
   );
 
-  const handleChipsLayout = useCallback((event: LayoutChangeEvent) => {
-    setChipsWidth(event.nativeEvent.layout.width);
-  }, []);
   const closeList = useCallback(() => setIsListOpen(false), []);
   const openList = useCallback(() => setIsListOpen(true), []);
   const openEntry = useCallback(
@@ -234,11 +229,12 @@ function SeveralAttachments({
         entries={entries}
         disabled={disabled}
         onOpen={onOpenChip}
-        onLayout={handleChipsLayout}
+        rowRef={chipsRef}
+        onLayout={chips.onLayout}
         natural
-        hidden={fits !== true}
+        hidden={!fits}
       />
-      {fits === false ? (
+      {fits ? null : (
         <View style={styles.summarySlot}>
           <AttachmentSummary
             entries={entries}
@@ -257,7 +253,7 @@ function SeveralAttachments({
             placement={listPlacement}
           />
         </View>
-      ) : null}
+      )}
     </AttachmentLine>
   );
 }

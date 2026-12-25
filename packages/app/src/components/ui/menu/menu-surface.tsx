@@ -904,7 +904,13 @@ function MenuSheetCanvasBody({
             <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
           </View>
         ) : null}
-        <View ref={bodyRef} onLayout={handleBodyLayout} style={bodyContainerStyle}>
+        {/* Clips or not depending on what the plugin mounts inside it, so it stays a native view. */}
+        <View
+          ref={bodyRef}
+          collapsable={false}
+          onLayout={handleBodyLayout}
+          style={bodyContainerStyle}
+        >
           <View
             onLayout={useIntrinsicMeasure ? handleStaticLayout : undefined}
             style={staticMeasureStyle}

@@ -456,31 +456,36 @@ function isDrawn(testID: string): boolean {
   return true;
 }
 
-function mountTrigger(modelLabel: string) {
-  act(() => root?.unmount());
-  container?.remove();
-  queryClient?.clear();
-  mount(<FoldedHarness providers={labelledProviders(modelLabel)} />);
-}
-
-async function waitForLabels() {
-  await expect.poll(() => isDrawn("combined-model-selector-model-label")).toBe(true);
+function drawnLabels() {
+  const thinking = queryTestId("combined-model-selector-thinking-label");
+  return {
+    model: isDrawn("combined-model-selector-model-label")
+      ? requireTestId("combined-model-selector-model-label").textContent
+      : null,
+    thinking: thinking?.textContent ?? null,
+  };
 }
 
 const settleLayout = () => act(() => layoutDelivery(container!));
 
-describe("folded model trigger widths", () => {
-  it("draws a label it has measured before on the first frame", async () => {
-    mountTrigger("Seen Before");
-    expect(isDrawn("combined-model-selector-model-label")).toBe(false);
-    await waitForLabels();
-    // The other widths arrive in their own callbacks, after the first label is drawn.
-    await settleLayout();
+// Nothing waits here: what is on screen when the mount returns is what the first frame paints.
+describe("folded model trigger on its first frame", () => {
+  it("draws both labels when they fit", async () => {
+    mount(<FoldedHarness providers={labelledProviders("Fits")} />);
+    expect(drawnLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
 
-    mountTrigger("Seen Before");
-    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
-    expect(queryTestId("combined-model-selector-thinking-label")).not.toBeNull();
     await settleLayout();
-    expect(isDrawn("combined-model-selector-model-label")).toBe(true);
+    expect(drawnLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
+  });
+
+  it("draws the model label alone, shortened at a word, when both do not fit", async () => {
+    const label = "Reasoning Preview With A Name Much Longer Than The Toolbar Has Room For";
+    mount(<FoldedHarness providers={labelledProviders(label)} />);
+    const first = drawnLabels();
+    expect(first.thinking).toBeNull();
+    expect(first.model).toMatch(/^Reasoning Preview .*\w…$/);
+
+    await settleLayout();
+    expect(drawnLabels()).toEqual(first);
   });
 });

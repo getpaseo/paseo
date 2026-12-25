@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type RefObject } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
@@ -19,6 +19,7 @@ export function AttachmentChips({
   onOpen,
   natural = false,
   hidden = false,
+  rowRef,
   onLayout,
 }: {
   entries: readonly AttachmentEntry[];
@@ -26,11 +27,13 @@ export function AttachmentChips({
   onOpen: (entry: AttachmentEntry) => void;
   natural?: boolean;
   hidden?: boolean;
+  rowRef?: RefObject<View | null>;
   onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   const named = useMemo(() => chipNames(entries), [entries]);
   return (
     <View
+      ref={rowRef}
       style={rowStyle(natural, hidden)}
       onLayout={onLayout}
       pointerEvents={hidden ? "none" : "auto"}
