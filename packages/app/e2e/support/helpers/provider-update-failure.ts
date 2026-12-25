@@ -1,11 +1,8 @@
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { expect, test as base, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
-import { connectDaemonClient } from "./daemon-client-loader";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
+import { withInstalledExampleVariant } from "./plugin-fixture";
 import { getServerId } from "./server-id";
 import { leaveProviderDetail, openSettingsHostSection } from "./settings";
 
@@ -37,16 +34,7 @@ export default function contribute(server: PluginServerContext) {
 }
 `;
 
-type ObserverClient = Pick<
-  InternalDaemonClient,
-  | "close"
-  | "connect"
-  | "getDaemonConfig"
-  | "inspectProviderInstallation"
-  | "installDirectoryPlugin"
-  | "patchDaemonConfig"
-  | "removePlugin"
->;
+type ObserverClient = Pick<InternalDaemonClient, "inspectProviderInstallation">;
 
 interface ProviderUpdateFailure {
   page: Page;
@@ -56,32 +44,12 @@ interface ProviderUpdateFailure {
 
 export const updateFailureTest = base.extend<{ providerUpdateFailure: ProviderUpdateFailure }>({
   providerUpdateFailure: async ({ page }, provide) => {
-    const client = await connectDaemonClient<ObserverClient>({
-      clientIdPrefix: "app-e2e-provider-update-failure",
-    });
-    const plugin = await copyPluginExample("provider-direct");
-    try {
-      const previous = await client.getDaemonConfig();
-      await writeFile(
-        path.join(plugin.directory, "paseo-plugin.json"),
-        JSON.stringify({ id: PLUGIN_ID, requirements: pluginRequirements }),
-      );
-      await writeFile(path.join(plugin.directory, "index.server.ts"), SERVER_SOURCE);
-      try {
-        await client.patchDaemonConfig({ pluginsEnabled: true });
-        await client.installDirectoryPlugin(plugin.directory);
+    await withInstalledExampleVariant(
+      { example: "provider-direct", id: PLUGIN_ID, serverSource: SERVER_SOURCE },
+      async ({ client }) => {
         await provide({ page, otherClient: client });
-      } finally {
-        try {
-          await client.removePlugin(PLUGIN_ID);
-        } finally {
-          await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
-        }
-      }
-    } finally {
-      await plugin.cleanup();
-      await client.close();
-    }
+      },
+    );
   },
 });
 

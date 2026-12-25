@@ -59,6 +59,24 @@ export async function withInstalledPreparedPlugins(
   }
 }
 
+/** Runs with a copy of a plugin example installed, its manifest and server entry replaced. */
+export async function withInstalledExampleVariant(
+  variant: { example: string; id: string; serverSource: string },
+  run: (controls: InstalledPluginControls) => Promise<void>,
+): Promise<void> {
+  const plugin = await copyPluginExample(variant.example);
+  try {
+    await writeFile(
+      path.join(plugin.directory, "paseo-plugin.json"),
+      JSON.stringify({ id: variant.id, requirements: pluginRequirements }),
+    );
+    await writeFile(path.join(plugin.directory, "index.server.ts"), variant.serverSource);
+    await withInstalledPreparedPlugins([{ id: variant.id, directory: plugin.directory }], run);
+  } finally {
+    await plugin.cleanup();
+  }
+}
+
 export async function withInstalledDirectoryPlugins(
   plugins: ReadonlyArray<DirectoryPluginDefinition>,
   run: (controls: InstalledPluginControls) => Promise<void>,

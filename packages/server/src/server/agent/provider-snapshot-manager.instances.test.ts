@@ -155,6 +155,30 @@ describe("provider snapshot manager instances", () => {
     await expect(inspection()).resolves.toMatchObject({ version: "configured launch" });
   });
 
+  // The installed version stays put, so only dropping the answer makes the host ask again.
+  test("saving or clearing a secret drops the update check read before it", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks(), {
+        installation: {
+          inspect: async () => ({ status: "installed", version: "1.0.0" }),
+          checkForUpdates: async ({ launch }) => ({
+            status: "unknown",
+            message: launch?.env.INSTANCE_KEY ?? "configured launch",
+          }),
+        },
+      }),
+    ]);
+    useInstance();
+    const updateCheck = () => manager.installations.checkForUpdates("work");
+    await updateCheck();
+
+    await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
+    await expect(updateCheck()).resolves.toMatchObject({ message: "sk-work" });
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(updateCheck()).resolves.toMatchObject({ message: "configured launch" });
+  });
+
   test("usage discovery sees the instance's env, and skips an instance that cannot resolve", async () => {
     manager.replacePluginProviders([plugin("inst", hooks())]);
     useInstance();

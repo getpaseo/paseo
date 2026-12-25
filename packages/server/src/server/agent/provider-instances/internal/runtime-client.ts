@@ -94,7 +94,10 @@ const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
 
 export interface InstanceRuntimeClientOptions {
   port: ProviderInstancePort;
-  /** Build the provider's client; `undefined` builds the one that only answers static questions. */
+  /**
+   * Build the provider's client. `undefined` builds the one without the instance's contribution,
+   * which answers static questions, and the installation while a secret is missing.
+   */
   createClient: (runtime: ProviderInstanceRuntime | undefined) => AgentClient;
 }
 

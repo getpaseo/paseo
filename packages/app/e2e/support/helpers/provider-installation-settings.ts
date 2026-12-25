@@ -1,11 +1,7 @@
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { expect, test as base, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
-import { connectDaemonClient } from "./daemon-client-loader";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
+import { withInstalledExampleVariant } from "./plugin-fixture";
 import { getServerId } from "./server-id";
 import { openProviderDetail, openSettingsHostSection } from "./settings";
 
@@ -71,36 +67,19 @@ export default function contribute(server: PluginServerContext) {
 export const installationSettingsTest = base.extend<{ providerInstance: void }>({
   providerInstance: [
     async ({ page: _page }, provide) => {
-      const client = await connectDaemonClient<DaemonClient>({
-        clientIdPrefix: "app-e2e-provider-installation-settings",
-      });
-      const plugin = await copyPluginExample("provider-direct");
-      try {
-        const previous = await client.getDaemonConfig();
-        await writeFile(
-          path.join(plugin.directory, "paseo-plugin.json"),
-          JSON.stringify({ id: PLUGIN_ID, requirements: pluginRequirements }),
-        );
-        await writeFile(path.join(plugin.directory, "index.server.ts"), SERVER_SOURCE);
-        try {
-          await client.patchDaemonConfig({ pluginsEnabled: true });
-          await client.installDirectoryPlugin(plugin.directory);
+      await withInstalledExampleVariant(
+        { example: "provider-direct", id: PLUGIN_ID, serverSource: SERVER_SOURCE },
+        async ({ client }) => {
           await client.patchDaemonConfig({
             providers: { [INSTANCE_ID]: { extends: PROVIDER_ID, label: INSTANCE_NAME } },
           });
-          await provide();
-        } finally {
           try {
-            await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] });
-            await client.removePlugin(PLUGIN_ID);
+            await provide();
           } finally {
-            await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
+            await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] });
           }
-        }
-      } finally {
-        await plugin.cleanup();
-        await client.close();
-      }
+        },
+      );
     },
     { auto: true },
   ],
@@ -116,6 +95,8 @@ export async function openInstanceInstallation(page: Page): Promise<void> {
 
 /** The Installation section is on screen and reads the answer for this configuration. */
 export async function expectInstalledVersion(page: Page, version: string): Promise<void> {
-  await expect(page.getByTestId("provider-installation-version")).toHaveText(version);
+  const shown = page.getByTestId("provider-installation-version");
+  await expect(shown).toBeVisible();
+  await expect(shown).toHaveText(version);
   await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
 }
