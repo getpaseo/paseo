@@ -36,9 +36,10 @@ export type PasswordChangeSentence =
   | "set_holds_access_control"
   | "change"
   | "change_keeps_signed_in_devices"
-  | "remove_signs_in"
   | "remove_signs_out"
   | "remove_signs_out_and_in"
+  | "remove_signs_out_relay"
+  | "remove_signs_out_relay_and_in"
   | "remove_keeps_access_control"
   | "remove_keeps_access_control_and_signs_in";
 
@@ -113,6 +114,7 @@ function describeRemoval(
   };
 }
 
+/** Names who loses access: those using the password on a route that needs an invite without it. */
 function removalSentence(
   accounts: PasswordHostAccounts,
   signsIn: boolean,
@@ -120,10 +122,11 @@ function removalSentence(
   if (!accounts.independentHostPassword) {
     return signsIn ? "remove_keeps_access_control_and_signs_in" : "remove_keeps_access_control";
   }
-  if (accounts.policy?.mode === "protected") {
-    return signsIn ? "remove_signs_out_and_in" : "remove_signs_out";
-  }
-  return signsIn ? "remove_signs_in" : null;
+  if (!accounts.policy) return null;
+  const open = findOpenRoutes(signInRulesOf(accounts.policy, false));
+  if (!open.direct) return signsIn ? "remove_signs_out_and_in" : "remove_signs_out";
+  if (!open.relay) return signsIn ? "remove_signs_out_relay_and_in" : "remove_signs_out_relay";
+  return null;
 }
 
 /** Removing the password signs this device in if any route will need an invite. */

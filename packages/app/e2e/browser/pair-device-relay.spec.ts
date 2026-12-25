@@ -260,6 +260,10 @@ test("requires relay invites once, and a password leaves access control as it wa
     await test.step("Removing it says what a new device needs afterwards", async () => {
       await openHostPasswordSheet(page);
       await startRemovingHostPassword(page);
+      await expectPasswordSheetSays(
+        page,
+        "Everyone using the password over the relay is signed out. You stay signed in.",
+      );
       await expectSignInAfterRemoval(page, "No sign-in required on direct connections");
       await confirmHostPasswordRemoval(page, "wrong");
       await expectWrongHostPassword(page);
@@ -537,9 +541,12 @@ test("leaves access control to the owner on a host with a password", async ({ pa
       await cancelHostPasswordSheet(page);
     });
 
-    await test.step("Turning it on says nothing about a relay that needs the password", async () => {
+    await test.step("Turning it on says the relay stays invite-only", async () => {
       await openEnableAccessControl(page);
-      await expectAccessControlSheetSays(page, "This device signs in as Owner.");
+      await expectAccessControlSheetSays(
+        page,
+        "This device signs in as Owner. If you turn access control off and remove the host password later, relay connections will still need an invite.",
+      );
       await expectSignInAfterChange(page, "Host password or invite required");
       await confirmEnableAccessControl(page);
     });

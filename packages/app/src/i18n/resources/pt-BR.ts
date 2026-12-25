@@ -2316,9 +2316,13 @@ export const ptBR: TranslationResources = {
         turnOnSignsIn: "Este dispositivo entra como {{name}}.",
         turnOnSignsInAndClosesRelay:
           "Este dispositivo entra como {{name}}. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "Este dispositivo entra como {{name}}. Se você desativar o controle de acesso e remover a senha do host depois, as conexões pelo relay continuarão exigindo convite.",
         turnOnStaysSignedIn: "Você continua conectado.",
         turnOnStaysSignedInAndClosesRelay:
           "Você continua conectado. Se você desativar o controle de acesso depois, as conexões pelo relay continuarão exigindo convite.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "Você continua conectado. Se você desativar o controle de acesso e remover a senha do host depois, as conexões pelo relay continuarão exigindo convite.",
         turnOff: "Todos continuam conectados.",
         relaySignsIn: "Isso não pode ser desfeito. Este dispositivo entra como {{name}}.",
         relayStaysSignedIn: "Isso não pode ser desfeito. Você continua conectado.",
@@ -2351,10 +2355,13 @@ export const ptBR: TranslationResources = {
         change: "Todos que usam a senha atual são desconectados. Você continua conectado.",
         changeKeepsSignedInDevices:
           "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
-        removeSignsIn: "Este dispositivo entra como {{name}}.",
         removeSignsOut: "Todos que usam a senha são desconectados. Você continua conectado.",
         removeSignsOutAndIn:
           "Todos que usam a senha são desconectados. Este dispositivo entra como {{name}}.",
+        removeSignsOutRelay:
+          "Todos que usam a senha pelo relay são desconectados. Você continua conectado.",
+        removeSignsOutRelayAndIn:
+          "Todos que usam a senha pelo relay são desconectados. Este dispositivo entra como {{name}}.",
         removeKeepsAccessControl:
           "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
         removeKeepsAccessControlAndSignsIn:

@@ -163,14 +163,16 @@ describe("removing the host password", () => {
     });
   });
 
-  test("this device signs in when the relay will need an invite", () => {
-    expect(
-      describePasswordChange("remove", independent({ policy: RELAY_INVITE_ONLY })),
-    ).toMatchObject({
-      sentence: "remove_signs_in",
+  test("with only the relay needing an invite, those using the password over it are signed out", () => {
+    const policy = RELAY_INVITE_ONLY;
+    expect(describePasswordChange("remove", independent({ policy }))).toMatchObject({
+      sentence: "remove_signs_out_relay_and_in",
       accountName: "Mo",
       signInAfter: "not_required_on_direct",
     });
+    expect(
+      describePasswordChange("remove", independent({ policy, currentCredentialId: "cred" })),
+    ).toMatchObject({ sentence: "remove_signs_out_relay", accountName: null });
   });
 
   test("with access control on, everyone using the password is signed out", () => {

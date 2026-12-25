@@ -2350,9 +2350,13 @@ export const fr: TranslationResources = {
         turnOnSignsIn: "Cet appareil se connecte en tant que {{name}}.",
         turnOnSignsInAndClosesRelay:
           "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès et supprimez le mot de passe de l’hôte plus tard, les connexions via le relais exigeront toujours une invitation.",
         turnOnStaysSignedIn: "Vous restez connecté.",
         turnOnStaysSignedInAndClosesRelay:
           "Vous restez connecté. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "Vous restez connecté. Si vous désactivez le contrôle d'accès et supprimez le mot de passe de l’hôte plus tard, les connexions via le relais exigeront toujours une invitation.",
         turnOff: "Tout le monde reste connecté.",
         relaySignsIn:
           "Cette action est irréversible. Cet appareil se connecte en tant que {{name}}.",
@@ -2387,11 +2391,14 @@ export const fr: TranslationResources = {
           "Toutes les personnes utilisant le mot de passe actuel sont déconnectées. Vous restez connecté.",
         changeKeepsSignedInDevices:
           "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
-        removeSignsIn: "Cet appareil se connecte en tant que {{name}}.",
         removeSignsOut:
           "Toutes les personnes utilisant le mot de passe sont déconnectées. Vous restez connecté.",
         removeSignsOutAndIn:
           "Toutes les personnes utilisant le mot de passe sont déconnectées. Cet appareil se connecte en tant que {{name}}.",
+        removeSignsOutRelay:
+          "Toutes les personnes utilisant le mot de passe via le relais sont déconnectées. Vous restez connecté.",
+        removeSignsOutRelayAndIn:
+          "Toutes les personnes utilisant le mot de passe via le relais sont déconnectées. Cet appareil se connecte en tant que {{name}}.",
         removeKeepsAccessControl:
           "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
         removeKeepsAccessControlAndSignsIn:

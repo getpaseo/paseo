@@ -2306,9 +2306,13 @@ export const en = {
         turnOnSignsIn: "This device signs in as {{name}}.",
         turnOnSignsInAndClosesRelay:
           "This device signs in as {{name}}. If you turn access control off later, relay connections will still need an invite.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "This device signs in as {{name}}. If you turn access control off and remove the host password later, relay connections will still need an invite.",
         turnOnStaysSignedIn: "You stay signed in.",
         turnOnStaysSignedInAndClosesRelay:
           "You stay signed in. If you turn access control off later, relay connections will still need an invite.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "You stay signed in. If you turn access control off and remove the host password later, relay connections will still need an invite.",
         turnOff: "Everyone stays signed in.",
         relaySignsIn: "This can't be undone. This device signs in as {{name}}.",
         relayStaysSignedIn: "This can't be undone. You stay signed in.",
@@ -2339,10 +2343,13 @@ export const en = {
         change: "Everyone using the current password is signed out. You stay signed in.",
         changeKeepsSignedInDevices:
           "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
-        removeSignsIn: "This device signs in as {{name}}.",
         removeSignsOut: "Everyone using the password is signed out. You stay signed in.",
         removeSignsOutAndIn:
           "Everyone using the password is signed out. This device signs in as {{name}}.",
+        removeSignsOutRelay:
+          "Everyone using the password over the relay is signed out. You stay signed in.",
+        removeSignsOutRelayAndIn:
+          "Everyone using the password over the relay is signed out. This device signs in as {{name}}.",
         removeKeepsAccessControl: "Access control stays on. New devices will need an invite.",
         removeKeepsAccessControlAndSignsIn:
           "Access control stays on. New devices will need an invite. This device signs in as {{name}}.",
