@@ -18,6 +18,7 @@ import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import { useWorkspaceGate } from "./gate";
 import { deriveWorkspaceHeaderFields } from "./header";
 import { useWorkspaceTerminals } from "./terminals/use-workspace-terminals";
+import { useWaitBeforeChatReads } from "./use-wait-before-chat-reads";
 import { useWorkspaceCheckoutStatus } from "./use-workspace-checkout-status";
 import { deriveWorkspacePaneState } from "./workspace-pane-state";
 import {
@@ -49,6 +50,22 @@ export function useWorkspaceScreenState(isFocused: boolean) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const workspaceDirectory = getWorkspaceDirectory(descriptor);
 
+  const focusedPaneOrParkedId = useWorkspaceLayoutStore((state) =>
+    selectFocusedPaneId(state, workspaceKey),
+  );
+  const { workspaceLayout, uiTabs } = layoutTabs;
+  const focusedPane = useMemo(
+    () =>
+      deriveWorkspacePaneState({
+        layout: workspaceLayout,
+        tabs: uiTabs,
+        paneId: focusedPaneOrParkedId,
+      }),
+    [uiTabs, workspaceLayout, focusedPaneOrParkedId],
+  );
+
+  const waitBeforeChatReads = useWaitBeforeChatReads(focusedPane);
+
   const scriptOperations = useSyncExternalStore(scripts.subscribe, scripts.getSnapshot);
   const terminals = useWorkspaceTerminals({
     client,
@@ -59,6 +76,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     workspaceDirectory,
     workspaceScripts: getWorkspaceScripts(descriptor),
     pendingScriptTerminalIds: scriptOperations.pendingTerminalIds,
+    beforeRead: waitBeforeChatReads,
   });
   const terminalCreate = useSyncExternalStore(terminalQueue.subscribe, terminalQueue.getSnapshot);
 
@@ -69,6 +87,7 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     normalizedServerId: serverId,
     normalizedWorkspaceId: workspaceId,
     workspaceDirectory,
+    beforeRefresh: waitBeforeChatReads,
   });
   const agentsHydrated = useAgentsHydratedForTabs(workspace);
   const layoutMode = resolveWorkspaceLayoutMode({ canDockSidebars: !isCompact });
@@ -93,20 +112,6 @@ export function useWorkspaceScreenState(isFocused: boolean) {
     layoutMode,
     explorerOpen: useIsExplorerSidebarOpen({ isCompact, workspaceKey }),
   });
-
-  const focusedPaneOrParkedId = useWorkspaceLayoutStore((state) =>
-    selectFocusedPaneId(state, workspaceKey),
-  );
-  const { workspaceLayout, uiTabs } = layoutTabs;
-  const focusedPane = useMemo(
-    () =>
-      deriveWorkspacePaneState({
-        layout: workspaceLayout,
-        tabs: uiTabs,
-        paneId: focusedPaneOrParkedId,
-      }),
-    [uiTabs, workspaceLayout, focusedPaneOrParkedId],
-  );
 
   const supportsSetupObservation = useHostFeature(serverId, "workspaceSetupObservation");
   const showWorkspaceSetup = shouldShowWorkspaceSetup(

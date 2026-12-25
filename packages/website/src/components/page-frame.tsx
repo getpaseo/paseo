@@ -1,4 +1,3 @@
-import { ExternalLink } from "lucide-react";
 import type * as React from "react";
 import { SiteHeader } from "~/components/site-header";
 
@@ -29,11 +28,9 @@ export function PageHeaderBand({ framed = false }: { framed?: boolean }) {
 }
 
 const BAND_PADDING = {
-  chapter: "py-16 md:py-24",
   section: "py-14 md:py-20",
   compact: "py-12 md:py-16",
   hero: "pt-12 pb-14 md:pt-16 md:pb-20",
-  none: "",
 } as const;
 
 /**
@@ -42,34 +39,27 @@ const BAND_PADDING = {
  */
 export function ChapterBand({
   children,
-  spacing = "chapter",
+  spacing,
   ruled = true,
-  ticks = true,
   framed = true,
   tint = "none",
-  className = "",
-  id,
 }: {
   children: React.ReactNode;
-  spacing?: keyof typeof BAND_PADDING;
+  spacing: keyof typeof BAND_PADDING;
   ruled?: boolean;
-  ticks?: boolean;
   framed?: boolean;
   tint?: "none" | "subtle";
-  className?: string;
-  id?: string;
 }) {
   return (
     <div
-      id={id}
       className={`overflow-x-clip ${ruled ? "border-t border-hairline" : ""} ${
         tint === "subtle" ? "bg-surface-subtle" : ""
-      } ${className}`}
+      }`}
     >
       <div
         className={`relative ${framed ? PAGE_RAIL_CLASS : PAGE_CONTAINER_CLASS} ${PAGE_INSET_CLASS} ${BAND_PADDING[spacing]}`}
       >
-        {ruled && ticks && framed ? <RailIntersectionTicks /> : null}
+        {ruled && framed ? <RailIntersectionTicks /> : null}
         {children}
       </div>
     </div>
@@ -98,103 +88,38 @@ function RailIntersectionTicks() {
   );
 }
 
-/** Internal sub-section divider inside a multi-part chapter, staying inside the frame rails. */
-export function ChapterDivider({ className = "" }: { className?: string }) {
-  return (
-    <div
-      aria-hidden="true"
-      className={`-mx-5 border-t border-hairline sm:-mx-8 md:-mx-14 ${className}`}
-    />
-  );
-}
-
-/**
- * Unified section opener used across `/` and `/hub`:
- * mono uppercase green eyebrow -> commanding 44px H2 -> concise lede + optional external links.
- */
+/** Section opener on `/hub`: an optional mono eyebrow, a commanding title and a short lede. */
 export function SectionOpener({
   eyebrow,
   title,
-  mutedLead,
   description,
   headingId,
-  badge,
-  links,
-  actions,
-  align = "left",
   className = "mb-10 md:mb-12",
 }: {
   eyebrow?: string;
   title: React.ReactNode;
-  mutedLead?: string;
   description?: React.ReactNode;
   headingId?: string;
-  badge?: string;
-  links?: ReadonlyArray<{ href: string; label: string }>;
-  actions?: React.ReactNode;
-  align?: "left" | "center";
   className?: string;
 }) {
-  const centered = align === "center";
   return (
-    <div
-      className={`${className} ${
-        centered
-          ? "mx-auto max-w-2xl text-center"
-          : "flex flex-col gap-5 md:flex-row md:items-end md:justify-between"
-      }`}
-    >
-      <div className={`space-y-3 ${centered ? "" : "max-w-2xl"}`}>
-        {eyebrow ? (
-          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-accent-text">
-            {eyebrow}
-          </p>
-        ) : null}
-        <div className={`flex flex-wrap items-center gap-3 ${centered ? "justify-center" : ""}`}>
-          <h2
-            id={headingId}
-            className="font-display text-3xl font-semibold tracking-[-0.025em] leading-[1.1] text-foreground sm:text-4xl md:text-[42px]"
-          >
-            {mutedLead ? (
-              <>
-                <span className="text-muted-foreground">{mutedLead}</span>{" "}
-              </>
-            ) : null}
-            {title}
-          </h2>
-          {badge ? (
-            <span className="rounded-full border border-brand-green/40 bg-brand-green/20 px-2.5 py-0.5 text-xs text-accent-text">
-              {badge}
-            </span>
-          ) : null}
-        </div>
-        {description ? (
-          <p
-            className={`text-base leading-relaxed text-pretty text-muted-foreground ${
-              centered ? "mx-auto max-w-lg" : "max-w-xl"
-            }`}
-          >
-            {description}
-          </p>
-        ) : null}
-        {links && links.length > 0 ? (
-          <div className="flex flex-wrap gap-x-5 gap-y-1.5 pt-1 text-xs">
-            {links.map((link) => (
-              <a
-                key={link.href}
-                href={link.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-mono text-muted-foreground transition-colors hover:text-accent-text"
-              >
-                {link.label}
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            ))}
-          </div>
-        ) : null}
-      </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-3">{actions}</div> : null}
+    <div className={`max-w-2xl space-y-3 ${className}`}>
+      {eyebrow ? (
+        <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-accent-text">
+          {eyebrow}
+        </p>
+      ) : null}
+      <h2
+        id={headingId}
+        className="font-display text-3xl font-semibold tracking-[-0.025em] leading-[1.1] text-foreground sm:text-4xl md:text-[42px]"
+      >
+        {title}
+      </h2>
+      {description ? (
+        <p className="max-w-xl text-base leading-relaxed text-pretty text-muted-foreground">
+          {description}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -202,8 +127,6 @@ export function SectionOpener({
 const GRID_COLUMNS = {
   "2": "grid-cols-1 lg:grid-cols-2",
   "3": "grid-cols-1 md:grid-cols-3",
-  "2-5": "grid-cols-2 lg:grid-cols-5",
-  "4": "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4",
 } as const;
 
 /**

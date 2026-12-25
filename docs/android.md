@@ -123,9 +123,16 @@ npm run dev:ios         # Build/install the iOS development app
 `artifacts/paseo-dogfood-arm64.apk`. Neither command launches or installs on a device. Both enable
 `PASEO_WATCHDOG_BUILD=1`, the production React profiling renderer, and Android's shell-profileable
 flag. These builds keep the production package ID (`sh.paseo`) and release optimizations. Use this APK for
-personal dogfooding. Android system-trace spans require the separate `PASEO_PROFILE_BUILD=1` flag;
+personal dogfooding. Set `PASEO_REACT_PROFILING=0` to ship the standard React renderer and keep the
+rest of the diagnostics; the recording then has no React commit timings. Android system-trace spans
+require the separate `PASEO_PROFILE_BUILD=1` flag;
 watchdog recording does not send duplicate spans to that sink by default. Normal store/release
 workflows leave diagnostics disabled.
+
+Recordings place `android.frame.metrics` on the native `monoMs` clock and JS events on `jsMonoMs`. Each
+`workspace.switch.press` carries one instant on both, so
+`monoMs = jsMonoMs - clockJsMonoMs + clockMonoMs`. Garbage-collection deltas on a frame are
+process-wide and cover everything since the previous logged frame.
 
 The older `android`, `android:development`, and `ios` commands remain aliases for development.
 `android:production` still builds and installs a release through Expo; use `build:apk` when you

@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { openSettings } from "./app";
 import { clickSettingsBackToWorkspace, openSettingsSection } from "./settings";
 import { expectFooterActionsInline } from "./sidebar-footer-overflow";
+import { expectDomTestIdOrder } from "./sidebar";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 
@@ -151,24 +152,7 @@ export async function expectStoredSidebarNav(
 
 async function expectTestIdOrder(page: Page, testIDs: string[], subject: string): Promise<void> {
   const selector = testIDs.map((testID) => `[data-testid="${testID}"]:visible`).join(",");
-  await expect
-    .poll(
-      () =>
-        page.locator(selector).evaluateAll((elements) => {
-          const seen = new Set<string>();
-          const ordered: string[] = [];
-          for (const element of elements) {
-            const testID = element.getAttribute("data-testid");
-            if (testID && !seen.has(testID)) {
-              seen.add(testID);
-              ordered.push(testID);
-            }
-          }
-          return ordered;
-        }),
-      { message: `Expected ${subject} in order`, timeout: 15_000 },
-    )
-    .toEqual(testIDs);
+  await expectDomTestIdOrder(page, selector, testIDs, { subject, dedupe: true });
 }
 
 /** Persisted footer row key -> the testID the app shell renders that row with. */
@@ -240,13 +224,14 @@ const FOOTER_ICON_TEST_IDS = [
   "sidebar-hosts-trigger",
   "sidebar-schedules",
   "sidebar-archived",
+  "sidebar-plugins",
   "sidebar-help",
   "sidebar-settings",
 ];
 
 /**
  * One line of icons inside the footer row: Add project, Usage (when the Usage item is off),
- * Hosts, Schedules, Archived, Help, and Settings in order.
+ * Hosts, Schedules, Archived, Plugins, Help, and Settings in order.
  */
 export async function expectFooterIconRow(
   page: Page,

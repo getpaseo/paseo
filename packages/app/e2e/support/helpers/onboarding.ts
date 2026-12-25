@@ -11,6 +11,7 @@ import type {
 import { addProjectFlow, addProjectFlowInput, expectAddProjectTab } from "./add-project-flow";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
+import { blockDeveloperDaemon } from "./developer-daemon";
 import { startIsolatedHostDaemon, type IsolatedHostDaemonOptions } from "./isolated-host-daemon";
 
 /** Points a fresh browser profile at one host, with no first-run record and no app settings. */
@@ -23,10 +24,7 @@ export async function openAppAsNewUser(
     endpoint: `127.0.0.1:${host.port}`,
     nowIso: new Date().toISOString(),
   });
-  await page.route(/:6767\b/, (route) => route.abort());
-  await page.routeWebSocket(/:6767\b/, async (webSocket) => {
-    await webSocket.close({ code: 1008, reason: "Blocked developer daemon during e2e." });
-  });
+  await blockDeveloperDaemon(page);
   await page.addInitScript(
     ({ registryHost, preferences }) => {
       localStorage.setItem("@paseo:e2e", "1");

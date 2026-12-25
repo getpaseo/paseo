@@ -4,6 +4,7 @@ import {
   indexedDB as fakeIndexedDb,
 } from "fake-indexeddb";
 import { expect, it, vi } from "vitest";
+import type { ReplicaRow } from "./row-store";
 import { runReplicaRowStoreContract } from "./row-store.contract";
 import { createIndexedDbReplicaRowStore } from "./row-store.web";
 
@@ -74,4 +75,36 @@ it("drops rows stored before payload sizes were indexed, so none escape the budg
 
   expect(await store.readIndex()).toEqual([]);
   expect(await store.read("server-a", ["timeline"])).toEqual([]);
+});
+
+it("saves accounts from a tab whose directory another tab has replaced", async () => {
+  const databaseName = `replica-row-store-tabs-${databaseSequence++}`;
+  const openTab = async () => {
+    const tab = createIndexedDbReplicaRowStore({ databaseName, schemaVersion: 1 });
+    await tab.open();
+    return tab;
+  };
+  const row = (kind: ReplicaRow["kind"], id: string, payload: string): ReplicaRow => ({
+    serverId: "server-a",
+    kind,
+    id,
+    payload,
+  });
+  const [staleTab, otherTab] = [await openTab(), await openTab()];
+  await otherTab.apply(
+    { upserts: [row("checkpoint", "singleton", "new")], deletes: [] },
+    { directoryBaselines: new Set(["server-a"]) },
+  );
+
+  await staleTab.apply(
+    {
+      upserts: [row("agent", "agent-1", "stale"), row("accounts", "singleton", "current")],
+      deletes: [],
+    },
+    { directoryBaselines: new Set() },
+  );
+
+  expect(await staleTab.read("server-a", ["accounts", "agent"])).toEqual([
+    row("accounts", "singleton", "current"),
+  ]);
 });

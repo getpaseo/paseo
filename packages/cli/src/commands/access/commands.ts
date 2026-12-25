@@ -7,6 +7,11 @@ import {
   type AccessPolicy,
 } from "@getpaseo/protocol/access";
 import { composeInviteLinks, type InviteLinks } from "@getpaseo/protocol/invite-links";
+import {
+  describeSignIn,
+  signInRulesOf,
+  type SignInStatus,
+} from "@getpaseo/protocol/sign-in-status";
 import type {
   CommandError,
   CommandOptions,
@@ -52,46 +57,72 @@ export interface AccessPolicyView {
   account: AccessStatus["account"];
   /** The daemon is stopped; the policy was read or written in `paseo.db`. */
   offline: boolean;
-  /** Remote sessions closed because the policy changed. Only set by `protect`. */
+  /** Remote sessions closed because the policy changed. Set by commands that change it. */
   disconnectedSessionCount?: number;
 }
 
 function describePolicy(view: AccessPolicyView): string {
   if (view.mode === "protected") {
-    return "protected (clients must be paired devices or hold an invitation)";
+    return "on (clients must be paired devices or hold an invitation)";
   }
   return view.relayRequiresAuth
-    ? "open on your network, paired devices only through the relay"
-    : "open (no pairing required)";
+    ? "off for direct connections, the relay requires an invitation"
+    : "off (no pairing required)";
 }
 
-// The password is a separate way in. Turning protection on or off leaves it as it is.
-const PASSWORD_NOTE =
-  "A daemon password, if one is set, still admits its holder. Manage it with: paseo daemon set-password";
-
-const policySchema: OutputSchema<AccessPolicyView> = {
-  idField: "mode",
-  columns: [
-    { header: "MODE", field: "mode" },
-    { header: "RELAY AUTH", field: (view) => (view.relayRequiresAuth ? "required" : "off") },
-    { header: "ACCOUNT", field: (view) => view.account.label },
-  ],
-  renderHuman: (result) => {
-    const view = result.data as AccessPolicyView;
-    const lines = [
-      `Access:  ${describePolicy(view)}`,
-      `Account: ${view.account.label} (${view.account.id})`,
-      view.offline
-        ? "Daemon:  stopped, editing paseo.db directly; the next start picks this up"
-        : "Daemon:  running",
-      PASSWORD_NOTE,
-    ];
-    if (view.disconnectedSessionCount) {
-      lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);
-    }
-    return lines.join("\n");
-  },
+/** Who can connect, in the words of the app's Devices page (`devices.signIn.*`). */
+const SIGN_IN_TEXT: Record<SignInStatus, string> = {
+  password_or_invite_required: "host password or invite required: anyone with either can connect",
+  invite_required: "invite required: only people you invite can connect",
+  not_required_on_direct:
+    "no sign-in required on direct connections: invite required over the relay",
+  not_required: "no sign-in required: anyone who can reach this host can connect",
 };
+
+function describeAccessControl(view: AccessPolicyView, hostPasswordConfigured: boolean): string {
+  const status = describeSignIn(signInRulesOf(view, hostPasswordConfigured));
+  return `${view.mode === "protected" ? "on" : "off"} (${SIGN_IN_TEXT[status]})`;
+}
+
+const PASSWORD_NOTE =
+  "A daemon password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
+
+/** The host's answer words the output without being part of it: `--json` is the same on every host. */
+function policySchema(
+  independentHostPassword: AccessStatus["independentHostPassword"],
+): OutputSchema<AccessPolicyView> {
+  return {
+    idField: "mode",
+    columns: [
+      { header: "ACCESS CONTROL", field: (view) => (view.mode === "protected" ? "on" : "off") },
+      {
+        header: "RELAY INVITES",
+        field: (view) => (view.relayRequiresAuth ? "required" : "not required"),
+      },
+      { header: "ACCOUNT", field: (view) => view.account.label },
+    ],
+    renderHuman: (result) => {
+      const view = result.data as AccessPolicyView;
+      const accessControl = independentHostPassword
+        ? describeAccessControl(view, independentHostPassword.configured)
+        : describePolicy(view);
+      const lines = [
+        `Access control: ${accessControl}`,
+        `Account:        ${view.account.label} (${view.account.id})`,
+        view.offline
+          ? "Daemon:         stopped, editing paseo.db directly; the next start picks this up"
+          : "Daemon:         running",
+      ];
+      if (!independentHostPassword) {
+        lines.push(PASSWORD_NOTE);
+      }
+      if (view.disconnectedSessionCount) {
+        lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);
+      }
+      return lines.join("\n");
+    },
+  };
+}
 
 function toPolicyView(input: {
   control: AccessControl;
@@ -113,29 +144,16 @@ export async function runStatusCommand(
   options: CommandOptions,
   _command: Command,
 ): Promise<SingleResult<AccessPolicyView>> {
-  return withAccessControl(options, async (control) =>
-    single(toPolicyView({ control, state: await control.getStatus() }), policySchema),
-  );
+  return withAccessControl(options, async (control) => {
+    const state = await control.getStatus();
+    return single(toPolicyView({ control, state }), policySchema(state.independentHostPassword));
+  });
 }
 
-function policyChangeFor(options: CommandOptions): Parameters<AccessControl["setPolicy"]>[0] {
-  if (options.off === true) {
-    return { mode: "open", relayRequiresAuth: false };
-  }
-  if (options.relayOnly === true) {
-    return { mode: "open", relayRequiresAuth: true };
-  }
-  return { mode: "protected" };
-}
-
-export async function runProtectCommand(
+async function changePolicy(
   options: CommandOptions,
-  _command: Command,
+  change: Parameters<AccessControl["setPolicy"]>[0],
 ): Promise<SingleResult<AccessPolicyView>> {
-  if (options.off === true && options.relayOnly === true) {
-    throw invalidOptions("Choose either --off or --relay-only, not both.");
-  }
-  const change = policyChangeFor(options);
   return withAccessControl(options, async (control) => {
     const applied = await control.setPolicy(change);
     const status = await control.getStatus();
@@ -145,9 +163,30 @@ export async function runProtectCommand(
         state: { ...status, policy: applied.policy },
         disconnectedSessionCount: applied.disconnectedSessionCount,
       }),
-      policySchema,
+      policySchema(status.independentHostPassword),
     );
   });
+}
+
+export async function runEnableCommand(
+  options: CommandOptions,
+  _command: Command,
+): Promise<SingleResult<AccessPolicyView>> {
+  return changePolicy(options, { mode: "protected" });
+}
+
+export async function runDisableCommand(
+  options: CommandOptions,
+  _command: Command,
+): Promise<SingleResult<AccessPolicyView>> {
+  return changePolicy(options, { mode: "open" });
+}
+
+export async function runRequireRelayInvitesCommand(
+  options: CommandOptions,
+  _command: Command,
+): Promise<SingleResult<AccessPolicyView>> {
+  return changePolicy(options, { relayRequiresAuth: true });
 }
 
 export interface AccessInviteView {

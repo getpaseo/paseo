@@ -33,6 +33,7 @@ import {
 import { workspaceRef } from "@/workspace/ref";
 import { pluginPanelRegistration } from "./panel";
 import { testPane } from "@/test/pane";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -146,7 +147,7 @@ function installPanelPlugin(context: "workspace" | "agent") {
   pluginRegistry.installCatalog(
     SERVER_ID,
     [
-      {
+      catalogFixture({
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {
@@ -158,7 +159,7 @@ function installPanelPlugin(context: "workspace" | "agent") {
             return function() {};
           }};
         })`,
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );

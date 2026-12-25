@@ -7,6 +7,7 @@ import {
   deriveSurfaceStates,
   deriveTreeGuide,
 } from "./derive-colors";
+import { hexColorWithAlpha } from "../utils/color";
 
 export const baseColors = {
   // Base colors
@@ -180,6 +181,13 @@ function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
 const lightStatusTints = statusTints(lightStatusColors, "1f"); // 12%
 const darkStatusTints = statusTints(darkStatusColors, "29"); // 16%
 
+// The pill of a command or skill in a prompt: an accent and a tint of that same accent, as strong
+// as a status badge's. Its own pair, because Light reads better on a tint in `accent` while links
+// and floating buttons stay `accentBright`. A plugin accent may be short or translucent hex.
+function promptAccentColors(accent: string, tintAlpha: number) {
+  return { promptAccent: accent, promptAccentFill: hexColorWithAlpha(accent, tintAlpha) };
+}
+
 // Status *dot* colors — the small filled discs on a sidebar row, and the glyphs that stand in
 // for them. Same four hues and the same generation rule as the status colors above, but its
 // own band, because a dot is doing a different job than a check icon or a host badge.
@@ -318,6 +326,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     destructive: tint.destructive,
     destructiveForeground: tint.surface0,
     success: tint.accent,
+    ...promptAccentColors(tint.accent, 0.12),
 
     background: tint.surface0,
     popover: tint.surface0,
@@ -464,6 +473,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     destructive: tint.destructive,
     destructiveForeground: "#ffffff",
     success: tint.accent,
+    ...promptAccentColors(tint.accentBright, 0.16),
 
     // Legacy aliases (for gradual migration)
     background: tint.surface0,

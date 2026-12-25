@@ -170,25 +170,6 @@ export function newestPublished(state) {
   return state.nightlies.find(isPublished) ?? null;
 }
 
-/**
- * When testers could first get a pull request: the earliest time any platform
- * offered a Nightly that contains it. Null until a platform has offered one.
- */
-function firstAvailability(state, number) {
-  let first = null;
-  for (const nightly of state.nightlies) {
-    if (!nightly.notes.sinceStable.some((pullRequest) => pullRequest.number === number)) {
-      continue;
-    }
-    for (const { availableAt } of Object.values(nightly.platforms)) {
-      if (first === null || availableAt < first.availableAt) {
-        first = { version: nightly.version, availableAt };
-      }
-    }
-  }
-  return first;
-}
-
 function collectKnownNightlyVersions(state, existingTags) {
   const versions = new Set(state.nightlies.map((nightly) => nightly.version));
   for (const rawTag of existingTags) {
@@ -452,7 +433,7 @@ export function markReleasePublished(state, { version, at, platforms }) {
 /**
  * Records a submitted-but-not-yet-available platform (e.g. TestFlight build
  * awaiting Beta App Review). Pending entries count as zero exposure everywhere
- * (`isPublished`, `firstAvailability`, `platformHead`, `retryNightly`, website).
+ * (`isPublished`, `platformHead`, `retryNightly`, website).
  */
 export function recordPendingPlatform(state, { version, platform, details }) {
   assertPlatform(platform);
@@ -637,16 +618,7 @@ export function parseEasIosWorkflowResult(rawOutput) {
 // Release body & TestFlight changelog
 // ---------------------------------------------------------------------------
 
-const PLATFORM_LABELS = {
-  macos: "macOS",
-  windows: "Windows",
-  linux: "Linux",
-  npm: "npm",
-  android: "Android",
-  ios: "iOS",
-  "gpui-macos": "GPUI macOS (NATIVE-EXPERIMENTAL)",
-  "gpui-linux": "GPUI Linux (NATIVE-EXPERIMENTAL)",
-};
+const TESTFLIGHT_JOIN_URL = "https://testflight.apple.com/join/Y5HpSQjJ";
 
 /**
  * Deterministic plain-text TestFlight "What to Test" changelog for a planned
@@ -685,60 +657,44 @@ export function renderTestFlightChangelog(
   return `${text.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
 }
 
-function formatDay(isoDate) {
-  return new Date(isoDate).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-}
-
-function formatPullRequest(state, pullRequest, repository) {
+function formatPullRequest(pullRequest, repository) {
   const link = `[#${pullRequest.number}](https://github.com/${repository}/pull/${pullRequest.number})`;
-  const first = firstAvailability(state, pullRequest.number);
-  const exposure = first ? ` · first in Nightly ${formatDay(first.availableAt)}` : "";
-  return `- ${pullRequest.title} (${link})${exposure}`;
+  return `- ${pullRequest.title} (${link})`;
 }
 
-function formatPullRequestList(state, pullRequests, repository) {
+function formatPullRequestList(pullRequests, repository) {
   if (pullRequests.length === 0) {
     return "No pull requests.";
   }
-  return pullRequests
-    .map((pullRequest) => formatPullRequest(state, pullRequest, repository))
-    .join("\n");
+  return pullRequests.map((pullRequest) => formatPullRequest(pullRequest, repository)).join("\n");
+}
+
+function formatPullRequestCount(count) {
+  return count === 1 ? "1 pull request" : `${count} pull requests`;
 }
 
 function renderGpuiSection(entry) {
-  const names = gpuiNightlyAssetNames(entry.version);
-  const hasMacos = Boolean(entry.platforms["gpui-macos"]);
-  const hasLinux = Boolean(entry.platforms["gpui-linux"]);
-  const lines = [
-    "### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL",
-    "**For testers only.** Features may be missing or broken. Bring a running Paseo daemon. Use Direct connection or paste a pairing link. QR scanning is unavailable. Download updates manually.",
+  const targets = [];
+  if (entry.platforms["gpui-macos"]) {
+    targets.push("macOS 15+ (Apple Silicon)");
+  }
+  if (entry.platforms["gpui-linux"]) {
+    targets.push("Linux x64 (Vulkan)");
+  }
+  if (targets.length === 0) {
+    return [];
+  }
+
+  return [
     "",
+    "### Experimental native desktop preview (GPUI)",
+    "",
+    `The \`${GPUI_EXPERIMENTAL_PREFIX}\` files in **Assets** are an early native preview for testers on ${targets.join(" and ")}.`,
+    "",
+    "- Features may be missing or broken.",
+    "- Updates must be downloaded manually.",
+    "- Requires a running Paseo daemon. Connect with a direct address or a pairing link, because QR scanning is not available yet.",
   ];
-
-  if (!hasMacos && !hasLinux) {
-    lines.push("GPUI Native (`NATIVE-EXPERIMENTAL`) builds were not included in this Nightly.");
-    return lines;
-  }
-
-  lines.push(
-    `In Assets, look for **\`${GPUI_EXPERIMENTAL_PREFIX}\`** (checksums in \`${names.checksums}\`):`,
-  );
-  if (hasMacos) {
-    lines.push(
-      `* Apple silicon, macOS 15+ (\`${names.macos}\`) · open the DMG and copy Paseo GPUI.app to Applications`,
-    );
-  }
-  if (hasLinux) {
-    lines.push(
-      `* Linux x64, Ubuntu 24.04 test target (\`${names.linux}\`) · extract the tar.gz and run \`./paseo-gpui-linux-x64/paseo-gpui\` · requires a graphical desktop and Vulkan`,
-    );
-  }
-  return lines;
 }
 
 /**
@@ -751,65 +707,41 @@ export function renderNightlyNotes(state, { repository, version }) {
   if (!entry) {
     return "No Nightly has been published yet.";
   }
-  const source = `https://github.com/${repository}`;
-  const tag = nightlyReleaseTag(entry.version);
 
   const lines = [
-    `A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.`,
+    "Nightly builds are built directly from `main` and may be unstable.",
     "",
-    `**${tag}** from [\`${entry.commit.slice(0, 12)}\`](${source}/commit/${entry.commit}), built ${entry.createdAt}.`,
+    "## Downloads",
     "",
-    "| Platform | Status | Available since |",
-    "| --- | --- | --- |",
-  ];
-
-  const isVisibleMobilePlatform = (platform) => {
-    const hasEntryStatus = Boolean(entry.platforms[platform] || entry.pendingPlatforms?.[platform]);
-    return hasEntryStatus || platformHead(state, platform) !== null;
-  };
-  const visiblePlatforms = [
-    ...CORE_NIGHTLY_PLATFORMS,
-    ...MOBILE_NIGHTLY_PLATFORMS.filter(isVisibleMobilePlatform),
-    ...GPUI_NIGHTLY_PLATFORMS.filter((platform) => Boolean(entry.platforms[platform])),
-  ];
-
-  for (const platform of visiblePlatforms) {
-    const info = entry.platforms[platform];
-    if (info) {
-      lines.push(`| ${PLATFORM_LABELS[platform]} | ${entry.version} | ${info.availableAt} |`);
-    } else if (entry.pendingPlatforms?.[platform]) {
-      lines.push(`| ${PLATFORM_LABELS[platform]} | Pending review | |`);
-    } else {
-      lines.push(`| ${PLATFORM_LABELS[platform]} | Not included | |`);
-    }
-  }
-
-  lines.push(
+    "Desktop installers and the Android APK are in **Assets** below.",
     "",
-    "### Regular desktop downloads",
-    "[Download Electron Nightly](https://paseo.sh/download?channel=nightly) for the usual desktop experience.",
-    "",
-    "---",
-    "",
+    `- **iOS:** [TestFlight](${TESTFLIGHT_JOIN_URL})`,
+    "- **CLI:** `npm install -g @getpaseo/cli@nightly`",
     ...renderGpuiSection(entry),
-    "",
-    "---",
-  );
+  ];
 
   if (entry.notes.sinceNightly !== null && entry.previous) {
     lines.push(
       "",
-      `### Since last Nightly ${nightlyReleaseTag(entry.previous.version)}`,
+      `## Changes since ${nightlyReleaseTag(entry.previous.version)}`,
       "",
-      formatPullRequestList(state, entry.notes.sinceNightly, repository),
+      formatPullRequestList(entry.notes.sinceNightly, repository),
+      "",
+      "<details>",
+      `<summary>All changes since Stable ${entry.stable.version} (${formatPullRequestCount(entry.notes.sinceStable.length)})</summary>`,
+      "",
+      formatPullRequestList(entry.notes.sinceStable, repository),
+      "",
+      "</details>",
+    );
+  } else {
+    lines.push(
+      "",
+      `## Changes since Stable ${entry.stable.version}`,
+      "",
+      formatPullRequestList(entry.notes.sinceStable, repository),
     );
   }
-  lines.push(
-    "",
-    `### Since Stable ${entry.stable.version}`,
-    "",
-    formatPullRequestList(state, entry.notes.sinceStable, repository),
-  );
   return `${lines.join("\n")}\n`;
 }
 

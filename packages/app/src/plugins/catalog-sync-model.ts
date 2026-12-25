@@ -94,12 +94,10 @@ export function syncPluginCatalog({
     applying = true;
     try {
       if (approvals) {
-        const promptableIds = latestCatalog
-          .filter(
-            (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
-          )
-          .map((entry) => entry.id);
-        approvals.reconcileHostPlugins(serverId, promptableIds);
+        const runnable = latestCatalog.filter(
+          (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
+        );
+        approvals.reconcileHostPlugins(serverId, runnable);
       }
       registry.installCatalog(serverId, latestCatalog, { ...installationOptions, replacePluginId });
     } finally {

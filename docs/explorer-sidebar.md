@@ -23,9 +23,9 @@ can move between Explorer and main panes.
 Keep panel implementations independent of either shell. `WorkspacePanelHost` owns mounting and
 retention. The shared Explorer owns its tab rail; `ExplorerFrame` reads `trailing.placement`,
 `trailing.width`, `trailing.minWidth`, and `trailing.containerWidth` directly from `ShellLayout`
-(`useTrailingRegionLayout`) and owns visibility, activity, and close-gesture lifetime. Platform
-adapters own drag handles and inset padding, with `ResizableDockFrame` restricting Reanimated
-widths to active handle drags.
+(`useTrailingRegionLayout`) and owns visibility, activity, close-gesture lifetime, and inset
+padding. `ResizableDockFrame` draws the divider and the drag handle, and applies a Reanimated width
+only while the handle is dragged.
 The host keeps three recently used tabs plus modified tabs; unmodified tabs beyond that budget
 can remount. Native retained content stays live, while web chat uses its existing deferred Freeze.
 Background workspaces retained in the workspace deck sit inside `ShellLayoutFreezeBoundary`, so
@@ -117,6 +117,12 @@ Bulk-close actions apply only to the dock's tabs. Explorer tabs can be reordered
 between compatible panes, but the dock cannot be split or maximized. Selecting an Explorer tab
 does not change workspace focus. Web dragging shares the workspace drag scope; compact layouts
 accept only reordering inside the source pane.
+
+A dock builds its content the first time that workspace's Explorer is on screen and keeps it through
+later hides, so work that has to run while Explorer is closed belongs to the workspace screen, not a
+panel. The frame reads visibility for its own workspace from the layout store, because
+`trailing.placement` follows the route and can still describe the previous workspace during a switch.
+The compact overlay on web builds eagerly so a swipe has content to reveal.
 
 Cmd+E shows or hides Explorer without changing its selected view. All layouts use the same
 workspace tabs, launcher, and panel host. Below 600 points the shell is the swipeable Explorer

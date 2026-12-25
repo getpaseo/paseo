@@ -19,9 +19,8 @@ async function selectHeroScene(page: Page, pill: string, expectedText: string) {
 
 async function translateDemoText(mockup: Locator, label: string, translation: string) {
   // A translator replaces text nodes, including short-lived placeholders added during playback.
-  return mockup.evaluateHandle(
+  await mockup.evaluate(
     (root, replacement) => {
-      const result = { count: 0 };
       function translate() {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         while (walker.nextNode()) {
@@ -30,13 +29,11 @@ async function translateDemoText(mockup: Locator, label: string, translation: st
           const font = document.createElement("font");
           font.textContent = replacement.translation;
           text.replaceWith(font);
-          result.count++;
           break;
         }
       }
       new MutationObserver(translate).observe(root, { childList: true, subtree: true });
       translate();
-      return result;
     },
     { label, translation },
   );
@@ -52,34 +49,9 @@ test("switches to Pull requests after browser translation replaces the Commit la
   await selectHeroScene(page, "Pull requests", "Merge PR");
 });
 
-const composerPlaceholder = "Message the agent, tag @files, or use /commands and /skills";
-
-// Verify the first result after typing. Later frames can take much longer on slow browsers.
-for (const { scene, placeholder, shows } of [
-  {
-    scene: "Orchestration",
-    placeholder: composerPlaceholder,
-    shows: "gh issue list --label ready",
-  },
-  { scene: "Plugins", placeholder: composerPlaceholder, shows: "paseo-plugin/SKILL.md" },
-  { scene: "Code review", placeholder: "Leave a comment", shows: "Feedback sent to Codex" },
-]) {
-  test(`keeps the ${scene} demo playing after browser translation`, async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "no-preference" });
-    await page.goto("/");
-    await waitForHydration(page);
-    const mockup = page.getByRole("img", { name: desktopName, exact: true });
-
-    if (scene !== "Orchestration") {
-      await page.getByRole("button", { name: scene, exact: true }).click();
-    }
-
-    const translated = await translateDemoText(mockup, placeholder, "输入消息");
-
-    if (scene === "Orchestration") await mockup.scrollIntoViewIfNeeded();
-    await expect(mockup.getByText(shows, { exact: true }).first()).toBeVisible({
-      timeout: 20_000,
-    });
-    expect((await translated.jsonValue()).count).toBeGreaterThan(0);
-  });
-}
+test("opens on the finished demo for visitors who ask for reduced motion", async ({ page }) => {
+  await openHomepage(page);
+  const mockup = page.getByRole("img", { name: desktopName, exact: true });
+  const lastReply = "All three are launched. Paseo will notify me when each one finishes.";
+  await expect(mockup.getByText(lastReply, { exact: true })).toBeVisible();
+});

@@ -34,6 +34,7 @@ import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
+import type { DaemonPasswordMode } from "./daemon-password-form-model";
 
 const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
@@ -464,19 +465,22 @@ export function DevicesAccessSection({
   serverId,
   isOnline,
   serverInfo,
-  protectionOn = false,
-  children,
+  accessControl,
+  callout,
 }: {
   serverId: string;
   isOnline: boolean;
   serverInfo: DaemonServerInfo | null;
-  /** With protection on, no password is not what lets people in, so the password row stays quiet. */
-  protectionOn?: boolean;
-  /** Rows above the password row, such as the protection switches. */
-  children?: ReactNode;
+  /**
+   * The row below the password row, on a host with accounts. The page already says who may
+   * connect there, so the password row drops its own hint.
+   */
+  accessControl?: ReactNode;
+  /** Shown under the card. */
+  callout?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const [passwordSheetMode, setPasswordSheetMode] = useState<"set" | "change" | null>(null);
+  const [passwordSheetMode, setPasswordSheetMode] = useState<DaemonPasswordMode | null>(null);
   const passwordConfigured = serverInfo?.passwordConfigured === true;
   const passwordManagedByEnv = serverInfo?.passwordManagedByEnv === true;
   const handleOpenPasswordSheet = useCallback(() => {
@@ -495,45 +499,44 @@ export function DevicesAccessSection({
 
   const showPassword = supportsPasswordManagement && canManagePassword;
 
-  if (!isOnline || (!showPassword && !children)) {
+  if (!isOnline || (!showPassword && !accessControl)) {
     return null;
   }
 
-  let passwordSummary: string;
   let passwordHint: string | undefined;
   if (passwordManagedByEnv) {
-    passwordSummary = t("devices.access.passwordEnvSummary");
     passwordHint = t("devices.access.passwordEnvHint");
-  } else if (passwordConfigured) {
-    passwordSummary = t("devices.access.passwordSetSummary");
-    passwordHint = protectionOn ? undefined : t("devices.access.passwordSetHint");
-  } else {
-    passwordSummary = t("devices.access.passwordNotSetSummary");
-    passwordHint = protectionOn ? undefined : t("devices.access.passwordNotSetHint");
+  } else if (!accessControl) {
+    passwordHint = t(
+      passwordConfigured ? "devices.access.passwordSetHint" : "devices.access.passwordNotSetHint",
+    );
   }
 
   return (
     <>
       <SettingsSection title={t("devices.access.title")}>
         <SettingsCard testID="devices-access-card">
-          {children}
           {showPassword ? (
             <SettingsDetailRow
               label={t("devices.access.passwordLabel")}
-              summary={passwordSummary}
+              summary={t(
+                passwordConfigured ? "devices.access.passwordOn" : "devices.access.passwordOff",
+              )}
               hint={passwordHint}
               disabled={passwordManagedByEnv}
               onPress={handleOpenPasswordSheet}
               testID="devices-password-row"
             />
           ) : null}
+          {accessControl}
         </SettingsCard>
+        {callout}
       </SettingsSection>
       {showPassword ? (
         <DaemonPasswordSheet
           serverId={serverId}
           visible={passwordSheetMode !== null}
-          initialMode={passwordSheetMode ?? "set"}
+          mode={passwordSheetMode ?? "set"}
           onClose={handleClosePasswordSheet}
         />
       ) : null}

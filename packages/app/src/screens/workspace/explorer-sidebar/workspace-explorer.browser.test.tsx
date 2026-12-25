@@ -1,3 +1,4 @@
+import { createSwitchDriver } from "@/test/workspace-switch";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -157,4 +158,30 @@ describe("WorkspaceExplorer", () => {
 
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
   });
+});
+
+it("waits for the chat to appear before mounting the destination's closed Explorer", async () => {
+  await resize(390);
+  openExplorerSidebarView({ isCompact: true, workspaceKey: WORKSPACE.key, view: "files" });
+  usePanelStore.getState().showMobileAgent();
+  const driver = createSwitchDriver(WORKSPACE);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const render = (children?: ReactNode) =>
+    act(async () => {
+      root?.render(
+        <AppProviders>
+          <driver.Provider>
+            <WorkspaceProviders>{children}</WorkspaceProviders>
+          </driver.Provider>
+        </AppProviders>,
+      );
+    });
+  await render();
+  await driver.begin();
+  await render(<ShellExplorer />);
+  expect(dock()).toBeNull();
+  await driver.reveal();
+  await expect.poll(filesTab).not.toBeNull();
 });

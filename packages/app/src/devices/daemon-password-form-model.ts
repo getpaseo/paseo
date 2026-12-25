@@ -1,3 +1,4 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
 import type { HostConnection } from "@/types/host-connection";
 
@@ -34,8 +35,11 @@ export interface DaemonPasswordFormState {
   submitError: string | null;
 }
 
+/** What the password form is open to do. Removing starts from `change`. */
+export type DaemonPasswordMode = "set" | "change";
+
 export interface DaemonPasswordFormSnapshot {
-  mode: "set" | "change";
+  mode: DaemonPasswordMode;
   isLocalCredential: boolean;
 }
 
@@ -78,11 +82,37 @@ export function isLocalOnlyHostConnection(connection: HostConnection): boolean {
 export function shouldSyncHostProfilePassword(input: {
   localCredentialAuth: boolean;
   connections: readonly HostConnection[];
+  savedPassword?: string;
 }): boolean {
-  if (!input.localCredentialAuth) {
+  // A copy saved on this device, say over a route since removed, must not outlive the password.
+  if (!input.localCredentialAuth || input.savedPassword) {
     return true;
   }
   return input.connections.some((connection) => !isLocalOnlyHostConnection(connection));
+}
+
+/** The password sheet's change: on the host, then in this device's saved copy. */
+export async function changeDaemonPassword(input: {
+  client: Pick<DaemonClient, "setDaemonPassword" | "getLastServerInfoMessage">;
+  payload: { password: string | null; currentPassword?: string };
+  connections: readonly HostConnection[];
+  savedPassword?: string;
+  saveHostPassword(password: string): Promise<void>;
+}) {
+  const { client, payload, connections, savedPassword, saveHostPassword } = input;
+  const result = await client.setDaemonPassword(payload);
+
+  // Saving reconnects the host and retires `client`, so it comes last.
+  const serverInfo = client.getLastServerInfoMessage();
+  const sync = shouldSyncHostProfilePassword({
+    localCredentialAuth: serverInfo?.localCredentialAuth === true,
+    connections,
+    savedPassword,
+  });
+  if (sync) {
+    await saveHostPassword(payload.password ?? "");
+  }
+  return result;
 }
 
 const EMPTY_FIELD_ERRORS: DaemonPasswordFormFieldErrors = {
@@ -191,14 +221,15 @@ export function openDaemonPasswordForm(
       }
 
       const fieldErrors: DaemonPasswordFormFieldErrors = { ...EMPTY_FIELD_ERRORS };
+      const removing = state.step === "remove";
       const needsCurrentPassword =
-        (state.step === "change" || state.step === "remove") && !state.isLocalCredential;
+        (state.step === "change" || removing) && !state.isLocalCredential;
 
       if (needsCurrentPassword && state.currentPassword.length === 0) {
         fieldErrors.currentPassword = "current_password_required";
       }
 
-      if (state.step !== "remove") {
+      if (!removing) {
         if (state.newPassword.length < DAEMON_PASSWORD_MIN_CHARS) {
           fieldErrors.newPassword = "too_short";
         } else if (utf8ByteLength(state.newPassword) > DAEMON_PASSWORD_MAX_BYTES) {
@@ -231,7 +262,7 @@ export function openDaemonPasswordForm(
       return {
         valid: true,
         payload: {
-          password: state.step === "remove" ? null : state.newPassword,
+          password: removing ? null : state.newPassword,
           ...(needsCurrentPassword ? { currentPassword: state.currentPassword } : {}),
         },
       };

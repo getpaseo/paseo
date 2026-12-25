@@ -10,7 +10,6 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { router } from "expo-router";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
@@ -26,10 +25,12 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { resolveTabRevealOffset } from "./tab-reveal";
 
-interface SettingsIdentity {
+interface PluginSettingsProps {
   serverId: string;
   pluginId: string;
   screenId: string;
+  /** A tab was chosen. The caller keeps which screen shows. */
+  onSelectScreen(screenId: string): void;
 }
 
 function renderNoIcon() {
@@ -59,7 +60,15 @@ function SettingsTabIcon({
  * One tab per registered settings screen. A plugin with a single screen shows no tabs.
  * Render inside the installation's provider: tab icons may be plugin components.
  */
-function SettingsTabs({ plugin, screenId }: { plugin: InstalledPlugin; screenId: string }) {
+function SettingsTabs({
+  plugin,
+  screenId,
+  onSelect,
+}: {
+  plugin: InstalledPlugin;
+  screenId: string;
+  onSelect(screenId: string): void;
+}) {
   const options = useMemo<SegmentedControlOption<string>[]>(
     () =>
       plugin.settingsScreens.map((screen) => ({
@@ -72,8 +81,6 @@ function SettingsTabs({ plugin, screenId }: { plugin: InstalledPlugin; screenId:
       })),
     [plugin],
   );
-  // Tabs swap the screen in place, so Back still returns to the Plugins page.
-  const select = useCallback((id: string) => router.setParams({ screenId: id }), []);
   const reveal = useSelectedTabReveal(screenId);
   if (options.length < 2) return null;
   return (
@@ -90,7 +97,7 @@ function SettingsTabs({ plugin, screenId }: { plugin: InstalledPlugin; screenId:
       <SegmentedControl
         options={options}
         value={screenId}
-        onValueChange={select}
+        onValueChange={onSelect}
         onOptionLayout={reveal.onTabLayout}
       />
     </ScrollView>
@@ -149,8 +156,9 @@ function SettingsContent({
   serverId,
   pluginId,
   screenId,
+  onSelectScreen,
   theme,
-}: SettingsIdentity & { theme: PluginHostProps["theme"] }) {
+}: PluginSettingsProps & { theme: PluginHostProps["theme"] }) {
   const { t } = useTranslation();
   const plugin = useInstalledPlugin(serverId, pluginId);
   const connected = useHostRuntimeIsConnected(serverId);
@@ -196,7 +204,7 @@ function SettingsContent({
   return (
     <PluginInstallationProvider plugin={plugin}>
       <View>
-        <SettingsTabs plugin={plugin} screenId={screen.id} />
+        <SettingsTabs plugin={plugin} screenId={screen.id} onSelect={onSelectScreen} />
         <SurfaceErrorBoundary
           installation={plugin}
           Surface={Component}
@@ -214,8 +222,8 @@ const ThemedSettingsContent = withUnistyles(SettingsContent);
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
 /** One of the plugin's settings screens, with tabs to the others. Renders inside its plugin page. */
-export function PluginSettingsContent(identity: SettingsIdentity) {
-  return <ThemedSettingsContent {...identity} uniProps={themeMapping} />;
+export function PluginSettingsContent(props: PluginSettingsProps) {
+  return <ThemedSettingsContent {...props} uniProps={themeMapping} />;
 }
 const styles = StyleSheet.create((theme) => ({
   message: { color: theme.colors.foregroundMuted },

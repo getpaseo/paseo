@@ -13,6 +13,7 @@ import { DeferredTimelineBackend, openTestTimelineDatabase } from "./testing.js"
 import {
   AgentTimeline,
   TimelineClosedError,
+  createStoredAgentTimeline,
   type TimelineEntry,
   type TimelineScope,
 } from "./index.js";
@@ -310,6 +311,41 @@ describe("SQLite timeline durability", () => {
     });
     const tail = await timeline.fetch(scope, { direction: "tail" });
     expect(tail.retirements).toEqual([{ seq: 7, retireFromSeq: 1 }]);
+    await timeline.close();
+    database.close();
+  });
+
+  it("opens with no child running, since the runtimes that ran them ended with the last daemon", async () => {
+    const file = nextTestDatabasePath();
+    let database = openTestTimelineDatabase(file);
+    let timeline = createStoredAgentTimeline(database);
+    const children = [
+      { agentId: "agent", subagentId: "cut-off", status: "running" },
+      { agentId: "agent", subagentId: "finished", status: "completed" },
+      { agentId: "other", subagentId: "cut-off", status: "running" },
+    ] as const;
+    const [cutOff, finished, otherCutOff] = children;
+    const stored = ({ agentId, subagentId, status }: (typeof children)[number]) => ({
+      ...descriptor(subagentId, null),
+      parentAgentId: agentId,
+      status,
+    });
+    for (const child of children) await timeline.recordChild(child, () => stored(child));
+    // The daemon crashes here: nothing ends the children before the database is opened again.
+    await timeline.close();
+    database.close();
+
+    database = openTestTimelineDatabase(file);
+    timeline = createStoredAgentTimeline(database);
+    const read = async ({ agentId, subagentId }: TimelineScope & { subagentId: string }) =>
+      (await timeline.listChildren(agentId, new Set([subagentId])))[0]?.descriptor;
+    expect(await read(cutOff)).toEqual({ ...stored(cutOff), status: "canceled" });
+    expect(await read(finished)).toEqual(stored(finished));
+    expect(await read(otherCutOff)).toEqual({ ...stored(otherCutOff), status: "canceled" });
+
+    // A child its provider reports again is running again.
+    await timeline.recordChild(cutOff, (previous) => ({ ...previous!, status: "running" }));
+    expect((await read(cutOff))?.status).toBe("running");
     await timeline.close();
     database.close();
   });

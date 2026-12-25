@@ -76,6 +76,8 @@ import {
   AccessAccountAvatarSetResponseSchema,
   AccessAccountRevokeRequestSchema,
   AccessAccountRevokeResponseSchema,
+  AccessAccountUpsertExternalRequestSchema,
+  AccessAccountUpsertExternalResponseSchema,
   AccessAccountsChangedSchema,
   AccessAccountsListRequestSchema,
   AccessAccountsListResponseSchema,
@@ -91,8 +93,14 @@ import {
   AccessInvitationRevokeResponseSchema,
   AccessPolicySetRequestSchema,
   AccessPolicySetResponseSchema,
+  AccessSessionEvictRequestSchema,
+  AccessSessionEvictResponseSchema,
+  AccessSessionSetScopeRequestSchema,
+  AccessSessionSetScopeResponseSchema,
   AccessStatusGetRequestSchema,
   AccessStatusGetResponseSchema,
+  HelloRejectedActionSchema,
+  type HelloRejectedAction,
 } from "./access.js";
 export * from "./access.js";
 import {
@@ -465,7 +473,7 @@ import type {
 
 export const AgentStatusSchema = z.enum(AGENT_LIFECYCLE_STATUSES);
 
-const AgentModeSchema: z.ZodType<AgentMode> = z.object({
+export const AgentModeSchema: z.ZodType<AgentMode> = z.object({
   id: z.string(),
   label: z.string(),
   description: z.string().optional(),
@@ -589,6 +597,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   launchWrap: z.boolean().optional(),
   shownModels: z.array(z.string()).optional(),
   instanceSettings: ProviderInstanceSettingsSnapshotSchema.optional(),
+  signInCommand: z.string().optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -675,7 +684,7 @@ const McpServerConfigSchema = z.discriminatedUnion("type", [
   McpSseServerConfigSchema,
 ]);
 
-const ProviderOptionsSchema = z.record(z.string(), z.unknown());
+export const ProviderOptionsSchema = z.record(z.string(), z.unknown());
 
 const McpToolRefSchema = z.object({
   kind: z.literal("mcp"),
@@ -1100,7 +1109,7 @@ const AgentPersistenceHandleSchema: z.ZodType<AgentPersistenceHandle | null> = z
   })
   .nullable();
 
-const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
+export const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
   provider: AgentProviderSchema,
   sessionId: z.string().nullable(),
   model: z.string().nullable().optional(),
@@ -1158,6 +1167,12 @@ export const AgentSnapshotPayloadSchema = z.object({
   localWaitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
+  /**
+   * Opaque identifier for the most recent settlement (a completed turn ID, or a synthetic ID
+   * generated when a turn has no ID or on an error outside a turn). `null` means no recorded
+   * identifier; absent from daemons that predate this field.
+   */
+  lastSettledTurnId: z.string().nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),
@@ -4255,10 +4270,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AccessAccountAvatarSetRequestSchema,
   AccessAccountAvatarGetRequestSchema,
   AccessAccountRevokeRequestSchema,
+  AccessAccountUpsertExternalRequestSchema,
   AccessCredentialRevokeRequestSchema,
   AccessInvitationCreateRequestSchema,
   AccessInvitationListRequestSchema,
   AccessInvitationRevokeRequestSchema,
+  AccessSessionEvictRequestSchema,
+  AccessSessionSetScopeRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
   AuthenticationListSourcesRequestSchema,
   AuthenticationStartRequestSchema,
@@ -4693,6 +4711,9 @@ export const ServerInfoStatusPayloadSchema = z
         avatarRevision: z.string().nullable(),
       })
       .optional(),
+    // The device credential this connection was admitted with; null when it was admitted without one.
+    // COMPAT(currentCredentialId): added in v0.22.4, remove optional parsing after 2027-06-22.
+    currentCredentialId: z.string().nullable().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -4726,6 +4747,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerInstallation: z.boolean().optional(),
         // COMPAT(pluginAuthentication): added in v0.21.4, remove gate after 2027-06-15.
         pluginAuthentication: z.boolean().optional(),
+        // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
+        providerInstances: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -5014,6 +5037,10 @@ export const ServerInfoStatusPayloadSchema = z
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
         daemonAccounts: z.boolean().optional(),
+        // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+        // The host keeps its password and access control apart, so an owner can turn access
+        // control on or off while a password is set. Older hosts hold it on.
+        independentHostPassword: z.boolean().optional(),
       })
       .optional(),
   })
@@ -6444,18 +6471,23 @@ export const WorkspaceMarkUnreadResponseSchema = z.object({
   }),
 });
 
+export const AgentMessageDispositionSchema = z.enum(["turn_started", "out_of_band", "steered"]);
+export type AgentMessageDisposition = z.infer<typeof AgentMessageDispositionSchema>;
+
 export const SendAgentMessageResponseMessageSchema = z.object({
   type: z.literal("send_agent_message_response"),
   payload: z.object({
     requestId: z.string(),
     agentId: z.string(),
     accepted: z.boolean(),
+    /** How a dispatched message was delivered when it did not stay queued. */
+    disposition: AgentMessageDispositionSchema.optional(),
     deliveryStatus: z.literal("queued").optional(),
     /** The queued message ID when admitted to the daemon queue. */
     messageId: z.string().optional(),
-    /** The behavior applied to a queued agent message. */
+    /** The behavior applied to an agent message. */
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
-    /** What happens to a queued agent message, and how the sender can change it. */
+    /** What happened to the message, and how the sender can change it. */
     guidance: z.string().optional(),
     error: z.string().nullable(),
   }),
@@ -6579,6 +6611,8 @@ export const DaemonAuthPasswordSetResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     passwordConfigured: z.boolean(),
+    // The saved sign-in the host stored for the calling device during this change.
+    enrolledCredentialId: z.string().nullable().optional(),
     disconnectedSessionCount: z.number().int().nonnegative(),
   }),
 });
@@ -8157,6 +8191,9 @@ export const UsageReportSchema = z.discriminatedUnion("status", [
  */
 export const UsageRefreshSchema = z.enum(["automatic", "manual"]);
 export type UsageRefresh = z.infer<typeof UsageRefreshSchema>;
+/** A configured provider, as usage reports name the logins it runs on. */
+const ProviderInstanceRefSchema = z.object({ id: z.string(), label: z.string() });
+export type ProviderInstanceRef = z.infer<typeof ProviderInstanceRefSchema>;
 /**
  * A report's latest outcome. `not_fetched` is a manual source the user has not refreshed since the
  * daemon started; sources never return it.
@@ -8174,6 +8211,8 @@ export const UsageReportEntrySchema = z.object({
   icon: z.string().optional(),
   /** Host hint for whether this report starts shown until the user overrides it. Absent means true. */
   defaultEnabled: z.boolean().optional(),
+  /** Providers running on this account. Absent from older hosts and for logins no provider owns. */
+  providerInstances: z.array(ProviderInstanceRefSchema).optional(),
   /** Absent means "automatic". */
   refresh: UsageRefreshSchema.optional(),
   report: UsageEntryReportSchema,
@@ -8834,10 +8873,13 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AccessAccountAvatarSetResponseSchema,
   AccessAccountAvatarGetResponseSchema,
   AccessAccountRevokeResponseSchema,
+  AccessAccountUpsertExternalResponseSchema,
   AccessCredentialRevokeResponseSchema,
   AccessInvitationCreateResponseSchema,
   AccessInvitationListResponseSchema,
   AccessInvitationRevokeResponseSchema,
+  AccessSessionEvictResponseSchema,
+  AccessSessionSetScopeResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
   AuthenticationListSourcesResponseSchema,
   AuthenticationStartResponseSchema,
@@ -9687,6 +9729,11 @@ export const WSHelloMessageSchema = z.object({
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("password"), password: z.string() }),
       z.object({ kind: z.literal("localCredential"), token: z.string() }),
+      z.object({
+        kind: z.literal("plugin"),
+        pluginId: z.string().min(1).max(128).optional(),
+        payload: z.record(z.string(), z.unknown()).optional(),
+      }),
     ])
     .optional(),
   device: z
@@ -9706,6 +9753,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.helloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.evolvableHelloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.deviceAuth]: z.boolean().optional(),
+      [CLIENT_CAPS.keepsHostPassword]: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
       [CLIENT_CAPS.explicitEventSubscriptions]: z.boolean().optional(),
       [CLIENT_CAPS.allProviders]: z.boolean().optional(),
@@ -9755,8 +9803,10 @@ export const KNOWN_HELLO_REJECTED_REASONS = [
   "incompatible_protocol",
   "auth_required",
   "invalid_credential",
+  "credential_revoked",
   "invalid_invite",
   "invite_expired",
+  "invite_used",
   "account_revoked",
 ] as const;
 export type KnownHelloRejectedReason = (typeof KNOWN_HELLO_REJECTED_REASONS)[number];
@@ -9781,8 +9831,10 @@ export const WSHelloRejectedMessageSchema = z.object({
   reason: z.string().min(1),
   accepts: z.array(z.string().min(1)).optional(),
   message: z.string().optional(),
+  action: HelloRejectedActionSchema.optional(),
 });
 export type WSHelloRejectedMessage = z.infer<typeof WSHelloRejectedMessageSchema>;
+export type { HelloRejectedAction };
 
 export const WSTunnelHelloMessageSchema = z.object({
   type: z.literal("tunnel_hello"),

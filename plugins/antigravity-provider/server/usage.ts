@@ -28,7 +28,7 @@ const response = z.object({
                 id: z.string().min(1),
                 name: z.string(),
                 window: z.string().optional(),
-                remaining_fraction: z.number().min(0).max(1).nullish(),
+                remaining_fraction: z.number().min(0).nullish(),
                 reset_time: z.string().nullish(),
                 disabled: z.boolean().optional(),
               }),
@@ -100,6 +100,13 @@ function windowDurationSeconds(window: string | undefined): number | undefined {
     default:
       return undefined;
   }
+}
+
+function windowSortKey(window: string | undefined): number {
+  const duration = windowDurationSeconds(window);
+  if (duration !== undefined) return duration;
+  if (window?.trim().toLowerCase() === "monthly") return 30 * 86400;
+  return Number.POSITIVE_INFINITY;
 }
 
 // agy reports the Unix epoch as the reset time of a window nobody has used yet.
@@ -178,9 +185,18 @@ export class Usage {
         const includeGroup = groups.length > 1;
         const windows = groups.flatMap((group) => {
           const groupLabel = formatGroupLabel(group.name);
-          return group.buckets.flatMap((bucket) => {
+          // agy returns longer windows (weekly) before shorter ones (5h); sort shortest-first
+          // within each group to match Codex and Claude usage cards and sidebar summaries.
+          const buckets = [...group.buckets].sort((a, b) => {
+            const left = windowSortKey(a.window);
+            const right = windowSortKey(b.window);
+            if (left === right) return 0;
+            return left < right ? -1 : 1;
+          });
+          return buckets.flatMap((bucket) => {
             if (!bucket.disabled && bucket.remaining_fraction == null) return [];
-            const used = bucket.disabled ? null : (1 - bucket.remaining_fraction!) * 100;
+            // agy can report more than 100% remaining on a weekly bucket.
+            const used = bucket.disabled ? null : Math.max(0, 1 - bucket.remaining_fraction!) * 100;
             return [
               windowFromUsedPct({
                 id: bucket.id,

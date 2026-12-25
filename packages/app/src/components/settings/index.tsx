@@ -27,22 +27,24 @@ import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { SeparateSettingsCards, useIsNestedCard } from "./nested-cards";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
+export { NestedSettingsCards, SeparateSettingsCards, SettingsCardHeader } from "./nested-cards";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
 export { SettingsCollapsibleRow } from "./collapsible-row";
 export { SettingsDetailRow } from "./detail-row";
-export type { SettingsRowHintStatus } from "./row-header";
+export { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsRowMenu } from "./row-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
-export type SettingsRowControlLayout = "intrinsic" | "fill";
+export type SettingsRowControlLayout = "intrinsic" | "fill" | "stacked";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -59,6 +61,8 @@ interface AppRowExtras {
    * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
    * - `"fill"`: holds a compact inline width via a 999:1 flex ratio with the label and stretches
    *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
+   * - `"stacked"`: always takes its own line under the label, at the row's full inner width (for
+   *   values too long to read beside it, with their actions).
    */
   controlLayout?: SettingsRowControlLayout;
   /** Marks a text hint as work under way, a fault, or a value still loading. */
@@ -77,16 +81,18 @@ interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, 
 }
 
 export function SettingsCard({ children, testID }: { children: ReactNode; testID?: string }) {
+  const nested = useIsNestedCard();
+  const rows = Children.toArray(children).map((child, index) => (
+    <View
+      key={isValidElement(child) ? child.key : index}
+      style={index ? settingsStyles.rowBorder : undefined}
+    >
+      {child}
+    </View>
+  ));
   return (
-    <View style={settingsStyles.card} testID={testID}>
-      {Children.toArray(children).map((child, index) => (
-        <View
-          key={isValidElement(child) ? child.key : index}
-          style={index ? settingsStyles.rowBorder : undefined}
-        >
-          {child}
-        </View>
-      ))}
+    <View style={nested ? styles.nestedCard : settingsStyles.card} testID={testID}>
+      {nested ? <SeparateSettingsCards>{rows}</SeparateSettingsCards> : rows}
     </View>
   );
 }
@@ -107,7 +113,12 @@ export function SettingsRow({
   const layout = useSettingsRowLayout();
   const hasLinks = links !== undefined && links.length > 0;
   const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
-  const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
+  // A plugin may put a row beside its cards.
+  const looseInCard = useIsNestedCard();
+  const rowStyle = useMemo(
+    () => [layout.row, styles.adaptiveRow, looseInCard && styles.fullBleed],
+    [layout, looseInCard],
+  );
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
     [hasSubtext],
@@ -116,7 +127,11 @@ export function SettingsRow({
     () => (label ? layout.hint : [layout.hint, styles.hintOnly]),
     [label, layout],
   );
-  const controlStyle = controlLayout === "fill" ? styles.controlFluid : styles.control;
+  const controlStyle = {
+    intrinsic: styles.control,
+    fill: styles.controlFluid,
+    stacked: styles.controlStacked,
+  }[controlLayout];
 
   return (
     <View style={rowStyle} testID={testID}>
@@ -228,9 +243,16 @@ export function SettingsSelect<Value extends string>({
   options,
   onValueChange,
   disabled,
+  placeholder,
   ...row
-}: SettingsSelectProps<Value> & AppRowExtras) {
-  const selectedLabel = options.find((option) => option.value === value)?.label ?? value;
+}: Omit<SettingsSelectProps<Value>, "value"> &
+  AppRowExtras & {
+    /** Undefined while nothing is chosen, which no option stands for. */
+    value: Value | undefined;
+    placeholder?: string;
+  }) {
+  const selectedLabel =
+    options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
   return (
     <SettingsRow {...row}>
       <DropdownMenu>
@@ -241,7 +263,7 @@ export function SettingsSelect<Value extends string>({
         >
           {selectedLabel}
         </DropdownTrigger>
-        <DropdownMenuContent side="bottom" align="end" width={220}>
+        <DropdownMenuContent side="bottom" align="end" width={220} scrollable>
           {options.map((option) => (
             <SettingsOption
               key={option.value}
@@ -259,12 +281,13 @@ export function SettingsSelect<Value extends string>({
 export function SettingsInput({
   initialValue,
   onChangeText,
+  onSubmitEditing,
   placeholder,
   disabled,
   secureTextEntry,
   ref,
   ...row
-}: SettingsInputProps & AppRowExtras) {
+}: SettingsInputProps & AppRowExtras & { onSubmitEditing?: () => void }) {
   const input = useRef<EditingTextInputHandle>(null);
   useImperativeHandle(
     ref,
@@ -282,6 +305,7 @@ export function SettingsInput({
         ref={input}
         initialValue={initialValue}
         onChangeText={onChangeText}
+        onSubmitEditing={onSubmitEditing}
         placeholder={placeholder}
         editable={!disabled}
         secureTextEntry={secureTextEntry}
@@ -307,6 +331,9 @@ export function SettingsAction({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // In a card inside another, rows reach the edges of the one around them, past its inset.
+  fullBleed: { marginHorizontal: -theme.spacing[4] },
+  nestedCard: { marginHorizontal: -theme.spacing[4], marginBottom: -theme.spacing[2] },
   switchWithMenu: {
     flexDirection: "row",
     alignItems: "center",
@@ -353,4 +380,5 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     maxWidth: "100%",
   },
+  controlStacked: { flexGrow: 1, flexBasis: "100%", minWidth: 0 },
 }));

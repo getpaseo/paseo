@@ -9,6 +9,7 @@ import { BackHeader } from "@/components/headers/back-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { withContentDrag } from "@/components/ui/content-drag";
+import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 
@@ -118,6 +119,8 @@ interface PageTitleProps {
   adornment?: ReactNode;
   /** Controls for the whole page, drawn at the trailing edge. */
   actions?: ReactNode;
+  /** A line under the title saying how the thing the page is about is doing. */
+  status?: ReactNode;
   testID?: string;
   titleTestID?: string;
   descriptionTestID?: string;
@@ -134,6 +137,7 @@ export function PageTitle({
   description,
   adornment,
   actions,
+  status,
   testID,
   titleTestID = "page-title",
   descriptionTestID,
@@ -156,10 +160,13 @@ export function PageTitle({
               )}
             </PressHighlight>
           ) : null}
+          {/* A View does not shrink, so a long title truncates instead of squeezing the glyphs. */}
           {parent && title !== undefined ? (
-            <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
+            <View testID="title-chevron">
+              <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
+            </View>
           ) : null}
-          {icon}
+          {icon ? <View testID="title-icon">{icon}</View> : null}
           {title !== undefined ? (
             <Text style={[styles.title, styles.titleLeaf]} numberOfLines={1} testID={titleTestID}>
               {title}
@@ -169,6 +176,7 @@ export function PageTitle({
         </View>
         {actions}
       </View>
+      {status ? <View style={styles.status}>{status}</View> : null}
       {description ? (
         <Text style={styles.description} testID={descriptionTestID}>
           {description}
@@ -212,6 +220,10 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     gap: theme.spacing[4],
   },
+  status: {
+    marginLeft: theme.spacing[1],
+    marginTop: theme.spacing[1],
+  },
   description: {
     marginLeft: theme.spacing[1],
     marginTop: theme.spacing[1.5],
@@ -230,7 +242,7 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: theme.spacing[1],
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: TITLE_GAP,
     flexShrink: 1,
     minWidth: 0,
   },

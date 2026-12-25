@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, useMemo } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { EditAccountSheet } from "@/accounts";
@@ -11,8 +11,10 @@ import {
   type DevicesData,
 } from "@/devices/connected-devices-view";
 import { canManageDaemon } from "@/devices/can-manage-access";
+import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
 import { TailscaleSection } from "@/devices/ways-to-connect";
 import { useHosts } from "@/runtime/host-runtime";
+import { settingsStyles } from "@/styles/settings";
 import {
   OtherConnectionsSection,
   SharedAccessSection,
@@ -21,9 +23,10 @@ import {
 import type { InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
 import { PairOrInviteModal } from "./pair-or-invite-modal";
-import { ProtectionRows } from "./protection-rows";
-import { TurnOnProtectionSheet } from "./turn-on-protection-sheet";
-import { useAccessActions } from "./use-access-actions";
+import { AccessControlSwitchRow, RelayInvitesCallout } from "./access-control-rows";
+import { AccessImpactSheet } from "./access-impact-sheet";
+import { SignInStatusAlert } from "./sign-in-status-alert";
+import { useAccessActions, type AccessActions } from "./use-access-actions";
 import { useDaemonAccess, type DaemonAccess } from "./use-daemon-access";
 
 function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
@@ -42,6 +45,10 @@ function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
         : null,
     clients: data.clients,
     deviceKey,
+    currentCredentialId: data.serverInfo?.currentCredentialId,
+    passwordConfigured: data.serverInfo?.passwordConfigured === true,
+    // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+    independentHostPassword: data.serverInfo?.features?.independentHostPassword === true,
     nowMs,
   });
 }
@@ -77,20 +84,92 @@ function useEditProfile(serverId: string, model: DevicesScreenModel | null) {
   return { editProfile, editProfileSheet };
 }
 
+type OwnerModel = Extract<DevicesScreenModel, { mode: "owner_open" | "owner_protected" }>;
+
+/** The surface that confirms the change the owner asked for. */
+type Confirming = "enable" | "relayInvites";
+
+/** The controls that change who may connect, and what confirms each change. */
+function useAccessControl(input: {
+  serverId: string;
+  serverInfo: DevicesData["serverInfo"];
+  model: DevicesScreenModel | null;
+  actions: AccessActions;
+}) {
+  const { t } = useTranslation();
+  const { serverId, serverInfo, model, actions } = input;
+  const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? null;
+  const [confirming, setConfirming] = useState<Confirming | null>(null);
+  const close = useCallback(() => setConfirming(null), []);
+  const requestEnable = useCallback(() => setConfirming("enable"), []);
+  const requestRelayInvites = useCallback(() => setConfirming("relayInvites"), []);
+  const relayRequiresAuth = model?.mode === "owner_protected" && model.relayRequiresAuth;
+  const { disableAccessControl } = actions;
+  const requestDisable = useCallback(() => {
+    void disableAccessControl({ relayRequiresAuth });
+  }, [disableAccessControl, relayRequiresAuth]);
+
+  const relayLatchWarning = useMemo(() => <RelayLatchWarning serverId={serverId} />, [serverId]);
+
+  const switchRow = (owner: OwnerModel) => (
+    <AccessControlSwitchRow
+      setting={owner.hostAccess.accessControl}
+      onRequestEnable={requestEnable}
+      onRequestDisable={requestDisable}
+    />
+  );
+  const relayCallout = (owner: OwnerModel) =>
+    owner.mode === "owner_open" && owner.relayUpgradeImpact ? (
+      <RelayInvitesCallout onRequest={requestRelayInvites} />
+    ) : null;
+
+  const hostName = hostLabel ?? serverInfo?.hostname ?? t("devices.hosts.unnamed");
+  const openModel = model?.mode === "owner_open" ? model : null;
+  // A change made elsewhere can withdraw what a confirmation offers. That closes it for good, so
+  // it does not reopen by itself when the host offers the same change again.
+  const withdrawn =
+    (confirming === "enable" && !openModel) ||
+    (confirming === "relayInvites" && !openModel?.relayUpgradeImpact);
+  if (withdrawn) {
+    setConfirming(null);
+  }
+  const sheets = (
+    <>
+      {openModel ? (
+        <AccessImpactSheet
+          change="enable"
+          visible={confirming === "enable"}
+          hostName={hostName}
+          impact={openModel.enableImpact}
+          warning={relayLatchWarning}
+          onConfirm={actions.enableAccessControl}
+          onClose={close}
+        />
+      ) : null}
+      {openModel?.relayUpgradeImpact ? (
+        <AccessImpactSheet
+          change="relayInvites"
+          visible={confirming === "relayInvites"}
+          hostName={hostName}
+          impact={openModel.relayUpgradeImpact}
+          onConfirm={actions.requireRelayInvites}
+          onClose={close}
+        />
+      ) : null}
+    </>
+  );
+  return { switchRow, relayCallout, sheets };
+}
+
 /**
  * The Devices screen of a host with accounts: who may connect, which accounts and devices exist,
  * and the switches that change it. A host without accounts keeps the screen it always had.
  */
 export function AccountsDevicesView({ data }: { data: DevicesData }) {
-  const { t } = useTranslation();
   const { serverId, serverInfo } = data;
   const access = useDaemonAccess(serverId, data.isOnline && data.daemonAccounts);
   const passwordConfigured = serverInfo?.passwordConfigured === true;
   const actions = useAccessActions(access, { passwordConfigured });
-  const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? null;
-  const [turnOnOpen, setTurnOnOpen] = useState(false);
-  const handleRequestTurnOn = useCallback(() => setTurnOnOpen(true), []);
-  const handleCloseTurnOn = useCallback(() => setTurnOnOpen(false), []);
   const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
   const handleCloseInvite = useCallback(() => setInviteFor(null), []);
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
@@ -98,6 +177,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
   const nowMs = freshestNowMs(data.nowMs, access.state);
   const model = buildModel(data, access, nowMs);
   const { editProfile, editProfileSheet } = useEditProfile(serverId, model);
+  const accessControl = useAccessControl({ serverId, serverInfo, model, actions });
 
   if (!data.isOnline || model?.mode === "legacy") {
     return <LegacyDevicesView data={data} />;
@@ -127,23 +207,18 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
       </View>
     );
   }
-  const protectionOn = model.mode === "owner_protected";
   return (
     <View>
+      <View style={settingsStyles.section}>
+        <SignInStatusAlert status={model.hostAccess.signIn} />
+      </View>
       <DevicesAccessSection
         serverId={serverId}
         isOnline
         serverInfo={serverInfo}
-        protectionOn={protectionOn}
-      >
-        <ProtectionRows
-          protectionOn={protectionOn}
-          relayRequiresAuth={model.relayRequiresAuth}
-          passwordConfigured={passwordConfigured}
-          actions={actions}
-          onRequestTurnOn={handleRequestTurnOn}
-        />
-      </DevicesAccessSection>
+        accessControl={accessControl.switchRow(model)}
+        callout={accessControl.relayCallout(model)}
+      />
       {model.yourAccount ? (
         <YourAccountSection
           serverId={serverId}
@@ -156,16 +231,16 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
       <SharedAccessSection
         serverId={serverId}
         accounts={model.sharedAccounts}
-        invitations={model.pendingInvitations}
+        invitations={model.sharedInvitations}
         nowMs={nowMs}
         actions={actions}
         onAddDeviceForAccount={setInviteFor}
       />
-      {model.mode === "owner_protected" ? (
+      {model.otherConnections ? (
         <OtherConnectionsSection sessions={model.otherConnections} />
       ) : null}
       {connectivity}
-      {model.mode === "owner_open" ? <ConnectedClientsSection data={data} /> : null}
+      {model.otherConnections ? null : <ConnectedClientsSection data={data} />}
       <HostsSectionIfAny data={data} />
       {editProfileSheet}
       <PairOrInviteModal
@@ -174,16 +249,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         targetAccount={inviteFor}
         onClose={handleCloseInvite}
       />
-      {model.mode === "owner_open" ? (
-        <TurnOnProtectionSheet
-          visible={turnOnOpen}
-          hostName={hostLabel ?? serverInfo?.hostname ?? t("devices.hosts.unnamed")}
-          impact={model.protectionImpact}
-          passwordConfigured={passwordConfigured}
-          onConfirm={actions.turnOnProtection}
-          onClose={handleCloseTurnOn}
-        />
-      ) : null}
+      {accessControl.sheets}
     </View>
   );
 }
