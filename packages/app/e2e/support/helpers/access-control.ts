@@ -1,19 +1,31 @@
 import { expect, type Page } from "@playwright/test";
 
 function accessControlSwitch(page: Page) {
-  return page.getByRole("switch", { name: "Enable access control" });
+  return page.getByRole("switch", { name: "Access control" });
 }
 
 export async function expectAccessControl(page: Page, state: "on" | "off"): Promise<void> {
   await expect(accessControlSwitch(page)).toBeChecked({ checked: state === "on" });
 }
 
-/** Closes the old relay route for good. The row that offers it goes with it. */
+/** The page opens by saying what a new device needs to connect. */
+export async function expectSignInStatus(page: Page, status: string): Promise<void> {
+  await expect(page.getByTestId("sign-in-status")).toContainText(status);
+}
+
+function relayInvitesButton(page: Page) {
+  return page.getByRole("button", { name: "Require invites over relay" });
+}
+
+/** Closes the old relay route for good. The callout that offers it goes with it. */
 export async function requireInvitesOverRelay(page: Page): Promise<void> {
-  const upgrade = page.getByTestId("devices-relay-upgrade-row");
-  await upgrade.getByRole("button", { name: "Require invites over relay" }).click();
+  await relayInvitesButton(page).click();
   await page.getByTestId("require-relay-invites-confirm").click();
-  await expect(upgrade).toHaveCount(0);
+  await expectNoRelayInvitesOffer(page);
+}
+
+export async function expectNoRelayInvitesOffer(page: Page): Promise<void> {
+  await expect(relayInvitesButton(page)).toHaveCount(0);
 }
 
 /** The browser is on its account card, and no list of live sessions repeats it. */
@@ -39,7 +51,7 @@ export async function setHostPassword(page: Page, password: string): Promise<voi
   await page.getByTestId("daemon-password-confirm-input").fill(password);
   await page.getByTestId("daemon-password-submit-button").click();
   await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await expect(page.getByTestId("devices-password-row")).toContainText("Set");
+  await expect(page.getByTestId("devices-password-row")).toContainText("On");
 }
 
 export async function removeHostPassword(page: Page, currentPassword: string): Promise<void> {
@@ -48,7 +60,7 @@ export async function removeHostPassword(page: Page, currentPassword: string): P
   await page.getByTestId("daemon-password-current-input").fill(currentPassword);
   await page.getByTestId("daemon-password-submit-button").click();
   await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await expect(page.getByTestId("devices-password-row")).toContainText("Not set");
+  await expect(page.getByTestId("devices-password-row")).toContainText("Off");
 }
 
 export async function disableAccessControl(page: Page): Promise<void> {

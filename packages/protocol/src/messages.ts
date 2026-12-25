@@ -5037,6 +5037,10 @@ export const ServerInfoStatusPayloadSchema = z
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
         daemonAccounts: z.boolean().optional(),
+        // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+        // The host keeps its password and access control apart, so an owner can turn access
+        // control on or off while a password is set. Older hosts hold it on.
+        independentHostPassword: z.boolean().optional(),
       })
       .optional(),
   })

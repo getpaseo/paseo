@@ -48,11 +48,14 @@ import {
   enableAccessControl,
   expectAccessControl,
   expectAccessControlLockedByPassword,
+  expectNoRelayInvitesOffer,
+  expectSignInStatus,
   expectThisDeviceListedOnce,
   removeHostPassword,
   requireInvitesOverRelay,
   setHostPassword,
 } from "../support/helpers/access-control";
+import { reportIndependentHostPassword } from "../support/helpers/server-features";
 
 test("lists connected clients with scopes and creates a relay invite from Pair or invite", async ({
   page,
@@ -148,20 +151,46 @@ test("requires relay invites once, and a password locks access control on until 
   try {
     await preparePairingHost(page, daemon);
     await expectAccessControl(page, "off");
+    await expectSignInStatus(page, "No sign-in required");
     await requireInvitesOverRelay(page);
+    await expectSignInStatus(page, "No sign-in required on direct connections");
     await expectThisDeviceListedOnce(page);
 
     await setHostPassword(page, "correct-horse-battery");
     await expectAccessControlLockedByPassword(page);
+    await expectSignInStatus(page, "Host password or invite required");
     await expectThisDeviceListedOnce(page);
 
     await removeHostPassword(page, "correct-horse-battery");
     await expectAccessControl(page, "on");
+    await expectSignInStatus(page, "Invite required");
     await disableAccessControl(page);
-    await expect(page.getByTestId("devices-relay-upgrade-row")).toHaveCount(0);
+    await expectNoRelayInvitesOffer(page);
 
     await enableAccessControl(page);
     await expectAccessControl(page, "on");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("leaves access control to the owner on a host that keeps its password apart", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-independent-password", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await reportIndependentHostPassword(page, daemon.port);
+    await preparePairingHost(page, daemon);
+    await expectSignInStatus(page, "Host password or invite required");
+    await expectNoRelayInvitesOffer(page);
+    await expectAccessControl(page, "off");
+
+    await enableAccessControl(page);
+    await expectAccessControl(page, "on");
+    await expectSignInStatus(page, "Host password or invite required");
+    await disableAccessControl(page);
   } finally {
     await daemon.close();
   }
