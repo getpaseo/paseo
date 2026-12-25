@@ -748,7 +748,12 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
         .toHaveProperty("env", { ZONE: "us" });
+      // A browser that reports no network still reaches a daemon on this machine.
+      await page.evaluate(() => window.dispatchEvent(new Event("offline")));
       await addVariable(page, proxy);
+      await removeVariable(page, zone.name);
+      await addVariable(page, zone);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
 
       await page.reload();
 

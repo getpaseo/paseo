@@ -1,4 +1,3 @@
-import { useMutation } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -12,6 +11,7 @@ import {
   type EnvironmentVariables,
 } from "./environment";
 import { FormFooter } from "./form-footer";
+import { useProviderEntryWrite } from "./provider-entry-write";
 
 interface VariableSheetProps {
   visible: boolean;
@@ -46,7 +46,7 @@ function VariableForm({
   const adding = from === null;
   const focus = useSelectOnOpen(visible, adding ? opened.name : opened.value);
 
-  const save = useMutation({ mutationFn: write, onSuccess: onClose });
+  const save = useProviderEntryWrite(write, onClose);
   const saving = save.isPending;
   const { change, nameError } = readVariableDraft({
     variables,

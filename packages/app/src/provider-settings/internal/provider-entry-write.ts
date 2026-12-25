@@ -1,8 +1,17 @@
 // Writes to a field of one provider's config that the host replaces whole, such as `env`.
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
-import { MutationObserver, type MutationKey, type QueryClient } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  useMutation,
+  type MutationKey,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
+
+// The host may be on this machine or the local network while the browser reports offline. A write
+// that React Query pauses never reaches it, and leaves its form waiting.
+const NETWORK_MODE = "always";
 
 export interface ProviderWriteHost {
   serverId: string;
@@ -37,8 +46,7 @@ export function createProviderEntryWriter<Change>(
     const write = new MutationObserver<void, Error, Change>(queryClient, {
       mutationKey,
       scope,
-      // The host may be on this machine or the local network while the browser reports offline.
-      networkMode: "always",
+      networkMode: NETWORK_MODE,
       mutationFn: async (next) => {
         const config = queryClient.getQueryData<MutableDaemonConfig>(
           daemonConfigQueryKey(serverId),
@@ -56,4 +64,12 @@ export function createProviderEntryWriter<Change>(
     });
     return write.mutate(change);
   };
+}
+
+/** One form's or row's view of its writes: whether one is running and how it failed. */
+export function useProviderEntryWrite<Change>(
+  write: (change: Change) => Promise<void>,
+  onSuccess?: () => void,
+) {
+  return useMutation({ mutationFn: write, onSuccess, networkMode: NETWORK_MODE });
 }

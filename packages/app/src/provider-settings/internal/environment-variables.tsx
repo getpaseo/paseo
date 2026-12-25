@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -18,6 +18,7 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { createEnvironmentWriter, type EnvironmentVariables } from "./environment";
+import { useProviderEntryWrite } from "./provider-entry-write";
 import { useSheetOpening } from "./sheet-opening";
 import { VariableSheet } from "./variable-sheet";
 
@@ -114,7 +115,7 @@ function VariableRow({
   disabled: boolean;
 }) {
   const { t } = useTranslation();
-  const remove = useMutation({ mutationFn: () => write({ from: name, to: null }) });
+  const remove = useProviderEntryWrite(write);
   const { mutate } = remove;
   const edit = useCallback(() => onEdit(name), [name, onEdit]);
   const confirmRemove = useCallback(async () => {
@@ -124,7 +125,7 @@ function VariableRow({
       confirmLabel: t("settings.providers.remove.confirm"),
       destructive: true,
     });
-    if (confirmed) mutate();
+    if (confirmed) mutate({ from: name, to: null });
   }, [mutate, name, t]);
 
   return (
