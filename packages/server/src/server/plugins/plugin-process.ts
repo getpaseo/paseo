@@ -727,7 +727,10 @@ export function createPluginWorker(options: {
       transportFactory: clientOptions.transportFactory,
       closedMessage: clientOptions.closedMessage,
       // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
-      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
+      capabilities: {
+        [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+        [CLIENT_CAPS.projectlessWorkspaces]: true,
+      },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
