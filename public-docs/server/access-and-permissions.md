@@ -14,7 +14,7 @@ Access policy, accounts, device credentials, and pending invitations are stored 
 
 ## Daemon password
 
-Set a shared password as a way to sign in as the owner. The app saves it and sends it on each connection, so the daemon keeps no saved sign-in for a device that gets in this way. Some older Nightly apps do not keep the password and get a saved sign-in instead, which a password change does not remove. A device that has the current password can sign in again after you revoke it, so to keep it out, change the password too. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
+Set a shared password as a way to sign in as the owner. The app saves it and sends it on each connection, so the daemon keeps no saved sign-in for a device that gets in this way. Some devices still have one, which a password change does not remove: those on an older Nightly app that does not keep the password, those that got in with the password while the daemon ran an earlier Nightly, and the one that set the daemon's first password over the network. A device that has the current password can sign in again after you revoke it, so to keep it out, change the password too. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
 
 ```bash
 paseo daemon set-password

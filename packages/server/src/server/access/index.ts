@@ -841,8 +841,8 @@ export class AccessService {
         admission: this.buildOwnerAdmission({ authMethod: "header_bearer", provenDevice }),
       };
     }
-    // COMPAT(keepsHostPassword): added in v0.22.5. An app without the capability has dropped the
-    // password, so a saved sign-in is its way back. Remove once no supported app lacks it.
+    // COMPAT(keepsHostPassword): added in v0.22.5, remove after 2027-06-25 once no supported app
+    // lacks the capability. Such an app has dropped the password, so a saved sign-in is its way back.
     const savedSignIn =
       provenDevice && !keepsPassword ? this.saveOwnerSignIn(provenDevice) : undefined;
     return {
