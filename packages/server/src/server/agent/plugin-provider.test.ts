@@ -800,6 +800,58 @@ async function pluginMessages(session: Awaited<ReturnType<AgentClient["createSes
   );
 }
 
+test("a second overlapping session opening the same plugin child receives its transcript", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const client = registry.clients()[harness.registration.id]!;
+  const first = await client.createSession({ provider: client.provider, cwd: tmpdir() });
+  const second = await client.createSession({ provider: client.provider, cwd: tmpdir() });
+  try {
+    for (const session of [first, second]) {
+      const history = await Array.fromAsync(session.streamHistory());
+      expect(history).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({ type: "upsert", id: "child-1", status: "running" }),
+        }),
+      );
+      expect(history).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "child-1",
+            item: expect.objectContaining({ text: "Child result" }),
+          }),
+        }),
+      );
+    }
+    // A live child update after both opens reaches both parents.
+    harness.emit({
+      type: "timeline.item",
+      sessionId: "child-1",
+      item: { type: "assistant_message", id: "child-live", text: "Child live update" },
+    });
+    for (const session of [first, second]) {
+      const history = await Array.fromAsync(session.streamHistory());
+      expect(history).toContainEqual(
+        expect.objectContaining({
+          type: "provider_subagent",
+          event: expect.objectContaining({
+            type: "timeline",
+            id: "child-1",
+            item: expect.objectContaining({ text: "Child live update" }),
+          }),
+        }),
+      );
+    }
+  } finally {
+    await second.close();
+    await first.close();
+  }
+});
+
 test("plugin rewind discards child outcomes from the withdrawn branch", async () => {
   await withPluginRewindSession(
     {
