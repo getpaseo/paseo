@@ -95,7 +95,6 @@ import {
 import {
   ScheduleRunSchema,
   ScheduleSummarySchema,
-  StoredScheduleSchema,
   type ScheduleCadence,
   type UpdateScheduleInput,
 } from "@getpaseo/protocol/schedule/types";
@@ -3770,11 +3769,12 @@ function createToolCatalog(
     "inspect_schedule",
     {
       title: "Inspect schedule",
-      description: "Inspect a schedule and its run history.",
+      description:
+        "Inspect a schedule. Returns the schedule without its run history, which grows without bound; use schedule_logs to read run history.",
       inputSchema: {
         id: z.string(),
       },
-      outputSchema: StoredScheduleSchema.shape,
+      outputSchema: ScheduleSummarySchema.shape,
     },
     async ({ id }) => {
       if (!scheduleService) {
@@ -3784,7 +3784,7 @@ function createToolCatalog(
       const schedule = await requireScheduleTarget(id, "new-agent");
       return {
         content: [],
-        structuredContent: ensureValidJson(schedule),
+        structuredContent: ensureValidJson(toScheduleSummary(schedule)),
       };
     },
   );
@@ -3926,7 +3926,7 @@ function createToolCatalog(
         })
         .passthrough()
         .superRefine(addScheduleCadenceIssue),
-      outputSchema: StoredScheduleSchema.shape,
+      outputSchema: ScheduleSummarySchema.shape,
     },
     async (input) => {
       if (!scheduleService) {
@@ -3940,7 +3940,7 @@ function createToolCatalog(
 
       return {
         content: [],
-        structuredContent: ensureValidJson(schedule),
+        structuredContent: ensureValidJson(toScheduleSummary(schedule)),
       };
     },
   );
@@ -3949,15 +3949,26 @@ function createToolCatalog(
     "schedule_logs",
     {
       title: "Schedule logs",
-      description: "Get the run history (logs) for a schedule.",
+      description:
+        "Get the run history (logs) for a schedule, most recent runs last. Bounded by limit (default 20, max 100); totalCount and hasMore report whether older runs were omitted.",
       inputSchema: {
         id: z.string(),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .max(100)
+          .optional()
+          .default(20)
+          .describe("Maximum number of runs to return (default 20, max 100)."),
       },
       outputSchema: {
         runs: z.array(ScheduleRunSchema),
+        totalCount: z.number().int().nonnegative(),
+        hasMore: z.boolean(),
       },
     },
-    async ({ id }) => {
+    async ({ id, limit = 20 }) => {
       if (!scheduleService) {
         throw new Error("Schedule service is not configured");
       }
@@ -3966,7 +3977,11 @@ function createToolCatalog(
       const runs = await scheduleService.logs(id);
       return {
         content: [],
-        structuredContent: ensureValidJson({ runs }),
+        structuredContent: ensureValidJson({
+          runs: runs.slice(-limit),
+          totalCount: runs.length,
+          hasMore: runs.length > limit,
+        }),
       };
     },
   );
@@ -3975,9 +3990,10 @@ function createToolCatalog(
     "run_schedule_once",
     {
       title: "Run schedule once",
-      description: "Run a schedule immediately without changing its cron cadence.",
+      description:
+        "Run a schedule immediately without changing its cron cadence. Returns the schedule without its run history; use schedule_logs to read the run that just completed.",
       inputSchema: { id: z.string().min(1) },
-      outputSchema: StoredScheduleSchema.shape,
+      outputSchema: ScheduleSummarySchema.shape,
     },
     async ({ id }) => {
       if (!scheduleService) {
@@ -3987,7 +4003,7 @@ function createToolCatalog(
       const schedule = await runScheduleAction(() => scheduleService.runOnce(id));
       return {
         content: [],
-        structuredContent: ensureValidJson(schedule),
+        structuredContent: ensureValidJson(toScheduleSummary(schedule)),
       };
     },
   );
