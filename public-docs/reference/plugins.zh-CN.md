@@ -1305,7 +1305,7 @@ server.addHook("workspace.archive.before", async ({ workspace }, { signal }) => 
 - **不要做任何更改。** 预览和真正归档的载荷相同，处理函数无法区分两者。请在 `workspace.archive.after` 中清理。
 - **强制归档会跳过它。** 用户仍要归档（`force: true`）时，Paseo 不调用此钩子。
 - **插件并行运行。** 每个插件有 30 秒。归档被取消或时间用完时，Paseo 会中止 `signal`。
-- **失败即警告。** 抛出错误、返回无效结果或超时都会变成一条带有你插件名称的 `check_failed` 警告，归档会一直被阻止，直到用户强制归档。其他等待型钩子则会让操作失败。出错的插件可以推迟归档，但不能阻止归档。
+- **失败即警告。** 抛出错误、返回无效结果或超时都会变成一条带有你插件名称的 `check_failed` 警告，归档会一直被阻止，直到用户强制归档。出错的插件可以推迟归档，但不能阻止归档。
 
 ### workspace.archive.after {#workspacearchiveafter}
 
@@ -1774,9 +1774,9 @@ interface PluginAgentMessageBeforeRequest {
 }
 ```
 
-代表某个 Agent 发送的提示，`source` 为 `"agent"`；用户的提示排在运行中轮次之后时为 `"queue"`；其他情况为 `"user"`。`text` 不包含图片和附件。对于新 Agent 的初始提示，钩子在 Agent 存在之前运行。
+代表某个 Agent 发送的提示，`source` 为 `"agent"`；用户以 `queue` 活动轮次行为发送的提示为 `"queue"`，无论当时是否有轮次在运行；其他情况为 `"user"`。`text` 不包含图片和附件。对于新 Agent 的初始提示，钩子在 Agent 存在之前运行。
 
-返回 `PluginAccessPolicyDecision`：`{ type: "allow" }`、`{ type: "deny", message? }` 或 `undefined`。`deny` 以 `policy_denied` 和你的 `message`（未提供时为 `Message blocked by policy`）拒绝该提示。失败时遵循[决策钩子](#decision-hooks)规则。
+返回 `PluginAccessPolicyDecision`：`{ type: "allow" }`、`{ type: "deny", message? }` 或 `undefined`。`deny` 会拒绝该提示，发送方收到你的 `message`（未提供时为 `Message blocked by policy`）。发送方不能依赖 `policy_denied` 错误码：向已有 Agent 发送被拒绝时只返回这条消息。失败时遵循[决策钩子](#decision-hooks)规则。
 
 ```ts
 server.addHook("agent.message.before", async ({ request }) => {
@@ -1840,6 +1840,8 @@ Turn ends: "out of credits"
 ### agent.permission.before {#agentpermissionbefore}
 
 Agent 请求权限或提出问题时触发。Paseo 会等此钩子结束，然后才向用户显示请求。收到 `{ agent, request }`；`request` 为 `AgentPermissionRequest`。返回 `PluginAgentPermissionDecision`：
+
+Agent 的[工具策略](/docs/reference/sdk#tool-policy)最先作答。被它批准或拒绝的请求不会到达此钩子，因此即使是必需插件也无法拦截预先批准的工具。
 
 ```ts
 type PluginAgentPermissionDecision =
@@ -1985,28 +1987,28 @@ Creation request
 
 ### context 与清理 {#context-and-cleanup}
 
-| 契约                       | 行为                                                                                                                          |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `context.paseo`            | 已连接到此 daemon 的现有 SDK                                                                                                  |
-| `context.signal`           | 在调用超时或插件停止时中止；请把它传给外部请求                                                                                |
-| 输入数据                   | 分离的快照；通过返回的请求或 SDK 命令改变状态                                                                                 |
-| 注册结果                   | 幂等的移除函数，例如 `const remove = server.addHook(...); remove();`                                                          |
-| 重新加载、停用、移除、关闭 | 移除剩余的注册                                                                                                                |
-| 未知的钩子名称             | 注册失败                                                                                                                      |
-| 钩子超时                   | 30 秒；会中止 signal。等待型钩子会让待处理的操作失败，[决策钩子](#decision-hooks)遵循其失败规则，事件处理函数会记录一条错误。 |
-| 事件处理函数出错           | 记录在插件名下；原操作继续进行                                                                                                |
-| 事件投递                   | 实时、尽力而为；没有重放、持久化或自动重试                                                                                    |
-| 事件并发                   | 不同的事件可能重叠；不保证回调完成的顺序                                                                                      |
+| 契约                       | 行为                                                                                                     |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `context.paseo`            | 已连接到此 daemon 的现有 SDK                                                                             |
+| `context.signal`           | 在调用超时或插件停止时中止；请把它传给外部请求                                                           |
+| 输入数据                   | 分离的快照；通过返回的请求或 SDK 命令改变状态                                                            |
+| 注册结果                   | 幂等的移除函数，例如 `const remove = server.addHook(...); remove();`                                     |
+| 重新加载、停用、移除、关闭 | 移除剩余的注册                                                                                           |
+| 未知的钩子名称             | 注册失败                                                                                                 |
+| 钩子超时                   | 30 秒；会中止 signal。事件处理函数会记录一条错误；各等待型钩子的行为见[命名与等待](#naming-and-timing)。 |
+| 事件处理函数出错           | 记录在插件名下；原操作继续进行                                                                           |
+| 事件投递                   | 实时、尽力而为；没有重放、持久化或自动重试                                                               |
+| 事件并发                   | 不同的事件可能重叠；不保证回调完成的顺序                                                                 |
 
 ### 完整示例 {#complete-examples}
 
-| 插件                                                                                                   | 包含                                                                |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent、工作区、worktree、终端和命令钩子；隐去环境变量值的 JSON 日志 |
-| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | 后续消息、权限、环境变量、切换 Provider、选择 worktree              |
-| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP 注入以及 Codex 沙盒/批准选项                                    |
-| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | 按标签选择 Agent，并在插件进程中执行文件操作的工具                  |
-| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | worktree 管理器（`create`、`remove`、`restore`）与 Agent 活动标记   |
+| 插件                                                                                                   | 包含                                                                                                               |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent、工作区、worktree、终端和命令钩子；隐去环境变量值的 JSON 日志                                                |
+| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | 后续消息、权限（在钩子内部回应；请改为[返回决策](#agentpermissionbefore)）、环境变量、切换 Provider、选择 worktree |
+| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP 注入以及 Codex 沙盒/批准选项                                                                                   |
+| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | 按标签选择 Agent，并在插件进程中执行文件操作的工具                                                                 |
+| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | worktree 管理器（`create`、`remove`、`restore`）与 Agent 活动标记                                                  |
 
 用 `paseo plugin logs lifecycle-logger` 或主机的 `daemon.log` 读取 logger 的输出。
 

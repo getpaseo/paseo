@@ -1696,7 +1696,7 @@ Any warning blocks the archive and nothing changes. The user sees each `message`
 - **Change nothing.** The payload is the same for a preview and a real archive, so your handler cannot tell them apart. Clean up in `workspace.archive.after`.
 - **Force skips it.** When the user archives anyway (`force: true`), Paseo does not call the hook.
 - **Plugins run in parallel.** Each plugin has 30 seconds. Paseo aborts `signal` when the archive is canceled or your time runs out.
-- **A failure is a warning.** A throw, an invalid result, or a timeout becomes a `check_failed` warning naming your plugin, so the archive still blocks until the user forces it. Other waiting hooks fail the operation instead. A broken plugin can delay an archive but cannot prevent one.
+- **A failure is a warning.** A throw, an invalid result, or a timeout becomes a `check_failed` warning naming your plugin, so the archive still blocks until the user forces it. A broken plugin can delay an archive but cannot prevent one.
 
 ### workspace.archive.after
 
@@ -2208,9 +2208,9 @@ interface PluginAgentMessageBeforeRequest {
 }
 ```
 
-`source` is `"agent"` for a prompt sent on behalf of an agent, `"queue"` for a person's prompt that is queued behind a running turn, and `"user"` otherwise. `text` excludes images and attachments. For a new agent's initial prompt, the hook runs before the agent exists.
+`source` is `"agent"` for a prompt sent on behalf of an agent, `"queue"` for a person's prompt sent with the `queue` active-turn behavior, whether or not a turn is running, and `"user"` otherwise. `text` excludes images and attachments. For a new agent's initial prompt, the hook runs before the agent exists.
 
-Return a `PluginAccessPolicyDecision`: `{ type: "allow" }`, `{ type: "deny", message? }`, or `undefined`. A `deny` refuses the prompt with `policy_denied` and your `message`, or `Message blocked by policy`. Failures follow the [decision hook](#decision-hooks) rule.
+Return a `PluginAccessPolicyDecision`: `{ type: "allow" }`, `{ type: "deny", message? }`, or `undefined`. A `deny` refuses the prompt, and the sender gets your `message`, or `Message blocked by policy`. Senders cannot rely on a `policy_denied` code: a refused send to an existing agent returns only the message. Failures follow the [decision hook](#decision-hooks) rule.
 
 ```ts
 server.addHook("agent.message.before", async ({ request }) => {
@@ -2278,6 +2278,8 @@ add limits or delays in your plugin when needed. Attachments and tool effects ar
 ### agent.permission.before {#agentpermissionbefore}
 
 An agent asks for permission or asks a question. Paseo waits for this hook before it shows the request to users. Receives `{ agent, request }`; `request` is an `AgentPermissionRequest`. Return a `PluginAgentPermissionDecision`:
+
+The agent's [tool policy](/docs/reference/sdk#tool-policy) answers first. A request it approves or denies never reaches this hook, so even a required plugin cannot block a preapproved tool.
 
 ```ts
 type PluginAgentPermissionDecision =
@@ -2425,28 +2427,28 @@ replaces that scope's prior value.
 
 ### Context and cleanup
 
-| Contract                           | Behavior                                                                                                                                                                          |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `context.paseo`                    | Existing SDK connected to this daemon                                                                                                                                             |
-| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                                                                                           |
-| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                                                                                         |
-| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                                                                                          |
-| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                                                                                   |
-| Unknown hook name                  | Registration fails                                                                                                                                                                |
-| Hook timeout                       | 30 seconds; aborts the signal. A waiting hook fails the pending operation, a [decision hook](#decision-hooks) follows its failure rule, and a notification handler logs an error. |
-| Event-handler error                | Logged against plugin; original operation continues                                                                                                                               |
-| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                                                                                     |
-| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                                                                                         |
+| Contract                           | Behavior                                                                                                                                       |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `context.paseo`                    | Existing SDK connected to this daemon                                                                                                          |
+| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                                                        |
+| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                                                      |
+| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                                                       |
+| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                                                |
+| Unknown hook name                  | Registration fails                                                                                                                             |
+| Hook timeout                       | 30 seconds; aborts the signal. A notification handler logs an error; [Naming and timing](#naming-and-timing) says what each waiting hook does. |
+| Event-handler error                | Logged against plugin; original operation continues                                                                                            |
+| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                                                  |
+| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                                                      |
 
 ### Complete examples
 
-| Plugin                                                                                                 | Includes                                                                                            |
-| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent, workspace, worktree, terminal, and command hooks; JSON logs with environment values redacted |
-| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | Follow-ups, permissions, environment, provider switching, worktree selection                        |
-| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP injection and Codex sandbox/approval options                                                    |
-| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | Label-targeted tools and file operations in the plugin process                                      |
-| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | Worktree manager (`create`, `remove`, `restore`) and agent activity markers                         |
+| Plugin                                                                                                 | Includes                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [lifecycle-logger](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-logger)       | Agent, workspace, worktree, terminal, and command hooks; JSON logs with environment values redacted                                                          |
+| [lifecycle-actions](https://github.com/getpaseo/paseo/tree/main/plugin-examples/lifecycle-actions)     | Follow-ups, permissions (answered inside the hook; [return a decision](#agentpermissionbefore) instead), environment, provider switching, worktree selection |
+| [agent-configuration](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-configuration) | MCP injection and Codex sandbox/approval options                                                                                                             |
+| [agent-tools](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)                 | Label-targeted tools and file operations in the plugin process                                                                                               |
+| [worktrunk](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)                     | Worktree manager (`create`, `remove`, `restore`) and agent activity markers                                                                                  |
 
 Read logger output with `paseo plugin logs lifecycle-logger` or the host's `daemon.log`.
 
