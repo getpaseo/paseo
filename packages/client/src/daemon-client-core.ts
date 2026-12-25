@@ -909,6 +909,24 @@ export interface SwitchAgentProviderResult {
   deliveryStatus?: "queued";
 }
 
+/** Thrown when the connected host does not advertise the feature a call needs. */
+export class HostFeatureUnsupportedError extends Error {
+  constructor(
+    /** The `server_info.features` flag the host lacks. */
+    readonly feature: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "HostFeatureUnsupportedError";
+  }
+}
+
+/** Request controls for one RPC. */
+export interface DaemonRequestOptions {
+  requestId?: string;
+  timeout?: number;
+}
+
 export class AgentProviderSwitchError extends Error {
   constructor(
     message: string,
@@ -1192,6 +1210,8 @@ export interface AgentTimelineSearchOptions {
   agentId: string;
   query: string;
   cursor?: number;
+  requestId?: string;
+  timeout?: number;
 }
 
 export type AgentTimelineSearchPayload = Extract<
@@ -1255,6 +1275,7 @@ export interface AgentForkContextOptions {
   boundaryCursor?: FetchAgentTimelineCursor;
   boundaryMessageId?: string;
   requestId?: string;
+  timeout?: number;
 }
 
 type AgentRefreshedStatusPayload = z.infer<typeof AgentRefreshedStatusPayloadSchema>;
@@ -3170,8 +3191,11 @@ export class DaemonClientCore {
     }
   }
 
-  async clearAgentAttention(agentId: string | string[]): Promise<void> {
-    const requestId = this.createRequestId();
+  async clearAgentAttention(
+    agentId: string | string[],
+    options: DaemonRequestOptions = {},
+  ): Promise<void> {
+    const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "clear_agent_attention",
       agentId,
@@ -3180,6 +3204,7 @@ export class DaemonClientCore {
     await this.sendRequest({
       requestId,
       message,
+      timeout: options.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "clear_agent_attention_response") {
@@ -4396,8 +4421,8 @@ export class DaemonClientCore {
     return status.agent;
   }
 
-  async deleteAgent(agentId: string): Promise<void> {
-    const requestId = this.createRequestId();
+  async deleteAgent(agentId: string, options: DaemonRequestOptions = {}): Promise<void> {
+    const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "delete_agent_request",
       agentId,
@@ -4406,6 +4431,7 @@ export class DaemonClientCore {
     await this.sendRequest({
       requestId,
       message,
+      timeout: options.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent_deleted") {
@@ -4449,7 +4475,10 @@ export class DaemonClientCore {
   ): Promise<void> {
     // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
     if (this.hostFeatures()?.unarchiveAgent !== true) {
-      throw new Error("Update the host to unarchive an agent without reloading.");
+      throw new HostFeatureUnsupportedError(
+        "unarchiveAgent",
+        "Update the host to unarchive an agent without reloading.",
+      );
     }
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.unarchive.response">({
       requestId: options.requestId,
@@ -4479,8 +4508,9 @@ export class DaemonClientCore {
   async updateAgent(
     agentId: string,
     updates: { name?: string; labels?: Record<string, string> },
+    options: DaemonRequestOptions = {},
   ): Promise<void> {
-    const requestId = this.createRequestId();
+    const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "update_agent_request",
       agentId,
@@ -4493,6 +4523,7 @@ export class DaemonClientCore {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: options.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "update_agent_response") {
@@ -4899,10 +4930,13 @@ export class DaemonClientCore {
     agentId,
     query,
     cursor,
+    requestId: requestedId,
+    timeout,
   }: AgentTimelineSearchOptions): Promise<AgentTimelineSearchPayload> {
-    const requestId = this.createRequestId();
+    const requestId = this.createRequestId(requestedId);
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: { type: "agent.timeline.search.request", requestId, agentId, query, cursor },
       responseType: "agent.timeline.search.response",
     });
@@ -4914,6 +4948,13 @@ export class DaemonClientCore {
     agentId: string,
     options: { requestId?: string; timeout?: number } = {},
   ): Promise<AgentTimelinePromptIndexPayload> {
+    // COMPAT(agentTimelinePromptIndex): added in v0.2.X, drop the gate when floor >= v0.2.X.
+    if (this.hostFeatures()?.agentTimelinePromptIndex !== true) {
+      throw new HostFeatureUnsupportedError(
+        "agentTimelinePromptIndex",
+        "Update the host to list an agent's prompts.",
+      );
+    }
     const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "agent.timeline.list_prompts.request",
@@ -5148,7 +5189,10 @@ export class DaemonClientCore {
   private assertAgentMessageQueueSupported(): void {
     // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
     if (this.hostFeatures()?.agentMessageQueue !== true) {
-      throw new Error("Update the host to view or manage an agent's message queue.");
+      throw new HostFeatureUnsupportedError(
+        "agentMessageQueue",
+        "Update the host to view or manage an agent's message queue.",
+      );
     }
   }
 
@@ -5224,6 +5268,20 @@ export class DaemonClientCore {
     agentId: string,
     options: AgentForkContextOptions = {},
   ): Promise<AgentForkContextPayload> {
+    // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
+    if (this.hostFeatures()?.agentForkContext !== true) {
+      throw new HostFeatureUnsupportedError(
+        "agentForkContext",
+        "Update the host to build an agent's fork context.",
+      );
+    }
+    // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
+    if (options.boundaryCursor && this.hostFeatures()?.agentForkContextCursor !== true) {
+      throw new HostFeatureUnsupportedError(
+        "agentForkContextCursor",
+        "Update the host to fork from a timeline position.",
+      );
+    }
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "agent.fork_context.request",
@@ -5236,7 +5294,7 @@ export class DaemonClientCore {
     const payload = await this.sendRequest({
       requestId: resolvedRequestId,
       message,
-      timeout: 15000,
+      timeout: options.timeout ?? 15000,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent.fork_context.response") {
@@ -5317,13 +5375,17 @@ export class DaemonClientCore {
   async switchAgentProvider(
     agentId: string,
     options: SwitchAgentProviderOptions,
+    requestOptions: DaemonRequestOptions = {},
   ): Promise<SwitchAgentProviderResult> {
     if (this.hostFeatures()?.providerSwitching !== true) {
-      throw new Error("Update the Paseo host to switch providers in an existing chat.");
+      throw new HostFeatureUnsupportedError(
+        "providerSwitching",
+        "Update the Paseo host to switch providers in an existing chat.",
+      );
     }
     // An older host drops the field and switches right away, so require the queue.
     if (options.activeTurnBehavior === "queue") this.assertAgentMessageQueueSupported();
-    const requestId = this.createRequestId();
+    const requestId = this.createRequestId(requestOptions.requestId);
     const messageId = options.messageId ?? crypto.randomUUID();
     const message = this.codec.parseInbound({
       type: "agent.provider.switch.request",
@@ -5347,6 +5409,7 @@ export class DaemonClientCore {
     const payload: AgentProviderSwitchResponseMessage["payload"] = await this.sendRequest({
       requestId,
       message,
+      timeout: requestOptions.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent.provider.switch.response") {
@@ -5408,8 +5471,13 @@ export class DaemonClientCore {
     agentId: string,
     messageId: string,
     mode: "conversation" | "files" | "both",
+    options: DaemonRequestOptions = {},
   ): Promise<AgentRewindResponseMessage["payload"]> {
-    const requestId = this.createRequestId();
+    // COMPAT(rewind): added in v0.1.X, drop the gate when floor >= v0.1.X.
+    if (this.hostFeatures()?.rewind !== true) {
+      throw new HostFeatureUnsupportedError("rewind", "Update the host to rewind an agent.");
+    }
+    const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "agent.rewind.request",
       requestId,
@@ -5420,6 +5488,7 @@ export class DaemonClientCore {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: options.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent.rewind.response") {
@@ -5438,7 +5507,15 @@ export class DaemonClientCore {
   }
 
   async cancelAgent(agentId: string): Promise<void> {
-    const requestId = this.createRequestId();
+    await this.cancelAgentRun(agentId);
+  }
+
+  /** `cancelAgent`, plus the agent's snapshot when the host still has it loaded. */
+  async cancelAgentRun(
+    agentId: string,
+    options: DaemonRequestOptions = {},
+  ): Promise<{ agent: AgentSnapshotPayload | null }> {
+    const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "cancel_agent_request",
       agentId,
@@ -5447,6 +5524,7 @@ export class DaemonClientCore {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: options.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "cancel_agent_response") {
@@ -5461,6 +5539,7 @@ export class DaemonClientCore {
     if (payload.error) {
       throw new Error(payload.error);
     }
+    return { agent: payload.agent };
   }
 
   private expectedProviderWireField(options?: {
@@ -5653,8 +5732,15 @@ export class DaemonClientCore {
   async applyAgentConfig(
     agentId: string,
     config: AgentConfigApply,
-    options?: { expectedProvider?: AgentProvider },
+    options?: DaemonRequestOptions & { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
+    // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
+    if (this.hostFeatures()?.agentConfigApply !== true) {
+      throw new HostFeatureUnsupportedError(
+        "agentConfigApply",
+        "Update the host to apply agent settings together.",
+      );
+    }
     let wireConfig = config;
     const legacy = this.legacyProviderOptions();
     if (legacy && config.options) {
@@ -5662,7 +5748,7 @@ export class DaemonClientCore {
       const pending = this.legacyResetControls(agentId, config.options);
       wireConfig = legacy.featureValuesConfig(config, pending ? await pending : []);
     }
-    const requestId = this.createRequestId();
+    const requestId = this.createRequestId(options?.requestId);
     const message = this.codec.parseInbound({
       type: "agent.config.apply.request",
       agentId,
@@ -5673,6 +5759,7 @@ export class DaemonClientCore {
     const payload = await this.sendRequest({
       requestId,
       message,
+      timeout: options?.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "agent.config.apply.response") {

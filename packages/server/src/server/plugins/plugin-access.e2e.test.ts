@@ -1,13 +1,19 @@
-import { writeFile } from "node:fs/promises";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
+import {
+  createMemoryDeviceKeyStore,
+  createPaseoApi,
+  generateDeviceKeypair,
+} from "@getpaseo/client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { writeTestPlugin } from "./test-fixtures/access-e2e-harness.js";
+import { probeAgentControl } from "./test-fixtures/agent-control-probe.js";
 
 interface AuditRecord {
   hook: string;
@@ -586,6 +592,167 @@ export default function contribute(server: PluginServerContext) {
   } finally {
     await badPasswordClient?.close().catch(() => undefined);
     await badInviteClient?.close().catch(() => undefined);
+    await collaborator?.close().catch(() => undefined);
+    await owner.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 90_000);
+
+test("agent handle control and timeline reads stay within the permissions and scope of every plugin context", async () => {
+  const workspaceDirectory = await createTempDir("paseo-control-workspace-");
+  const otherDirectory = await createTempDir("paseo-control-other-");
+  const version = resolveDaemonVersion(import.meta.url);
+  const pluginDirectory = await writeTestPlugin(
+    "control-guard",
+    version,
+    `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import { probeAgentControl } from "./server/probe";
+
+const outcomes = z.record(z.string(), z.string());
+const probeCaller = defineRpc({
+  name: "probe-caller",
+  permissions: ["workspace.read"],
+  input: z.object({ agentId: z.string() }),
+  output: z.object({ sessionId: z.string(), outcomes }),
+});
+const probeService = defineRpc({
+  name: "probe-service",
+  permissions: ["daemon.manage"],
+  input: z.object({ agentId: z.string() }),
+  output: outcomes,
+});
+
+export default function contribute(server: PluginServerContext) {
+  server.handle(probeCaller, async ({ agentId }, ctx) => ({
+    sessionId: ctx.origin.sessionId ?? "",
+    outcomes: await probeAgentControl(ctx.paseo, agentId),
+  }));
+  server.handle(probeService, ({ agentId }) => probeAgentControl(server.paseo, agentId));
+  return () => undefined;
+}
+`,
+  );
+  await mkdir(path.join(pluginDirectory, "server"));
+  await copyFile(
+    new URL("./test-fixtures/agent-control-probe.ts", import.meta.url),
+    path.join(pluginDirectory, "server", "probe.ts"),
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const capabilities = {
+    [CLIENT_CAPS.deviceAuth]: true,
+    [CLIENT_CAPS.evolvableHelloRejection]: true,
+  };
+  const owner = new DaemonClient({
+    url,
+    appVersion: version,
+    clientId: "clid_owner_control_e2e",
+    deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+    capabilities,
+  });
+  let collaborator: DaemonClient | null = null;
+
+  const allowed = {
+    search: "ok",
+    listPrompts: "ok",
+    buildForkContext: "ok",
+    update: "ok",
+    applyConfig: "ok",
+    clearAttention: "ok",
+    cancel: "ok",
+    delete: "ok",
+  };
+  const denied = expect.stringMatching(/not authorized|access_denied/i);
+  const readOnly = {
+    ...allowed,
+    update: denied,
+    applyConfig: denied,
+    clearAttention: denied,
+    cancel: denied,
+    delete: denied,
+  };
+  const outOfScope = expect.stringMatching(/outside session scope/i);
+  const unreachable = Object.fromEntries(Object.keys(allowed).map((name) => [name, outOfScope]));
+
+  try {
+    await owner.connect();
+    await owner.patchDaemonConfig({ pluginsEnabled: true });
+    await owner.installDirectoryPlugin(pluginDirectory);
+    const opened = await owner.openProject(workspaceDirectory);
+    if (!opened.workspace) throw new Error(opened.error ?? "Workspace did not open");
+    const workspaceId = opened.workspace.id;
+    const createAgent = () =>
+      owner.createAgent({
+        workspaceId,
+        config: { provider: "pi", model: "test", cwd: workspaceDirectory },
+        prompt: "Initial prompt",
+      });
+    const agentId = (await createAgent()).id;
+    const disposableAgentId = (await createAgent()).id;
+    await owner.waitForFinish(agentId);
+    await owner.waitForFinish(disposableAgentId);
+
+    // server.paseo starts as an unrestricted service account.
+    await expect(
+      owner.invokePluginRpc("control-guard", "probe-service", { agentId: disposableAgentId }),
+    ).resolves.toEqual(allowed);
+
+    const invite = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Reader",
+      targetPermissions: ["workspace.read"],
+    });
+    collaborator = new DaemonClient({
+      url,
+      appVersion: version,
+      clientId: "clid_reader_control_e2e",
+      invite: invite.token,
+      deviceKeyStore: createMemoryDeviceKeyStore(generateDeviceKeypair()),
+      capabilities,
+    });
+    await collaborator.connect();
+    const client = createPaseoApi(collaborator);
+    const probeAsCaller = () =>
+      collaborator!.invokePluginRpc("control-guard", "probe-caller", { agentId }) as Promise<{
+        sessionId: string;
+        outcomes: Record<string, string>;
+      }>;
+
+    // A read-only account, from the client SDK and from ctx.paseo.
+    await expect(probeAgentControl(client, agentId)).resolves.toEqual(readOnly);
+    const caller = await probeAsCaller();
+    expect(caller.outcomes).toEqual(readOnly);
+
+    // Write permission does not reach an agent outside the session's scope.
+    await owner.updateAccessAccount({
+      accountId: (await collaborator.getAccessStatus()).currentAccount.id,
+      permissions: ["workspace.read", "workspace.write"],
+    });
+    await owner.setAccessSessionScope(caller.sessionId, {
+      projectIds: [],
+      workspaceIds: [],
+      pathPrefixes: [otherDirectory],
+    });
+    await expect(probeAgentControl(client, agentId)).resolves.toEqual(unreachable);
+    expect((await probeAsCaller()).outcomes).toEqual(unreachable);
+
+    // A narrowed service account limits server.paseo too.
+    await owner.updateAccessAccount({
+      accountId: "plugin:control-guard",
+      permissions: ["workspace.read"],
+    });
+    await expect(
+      owner.invokePluginRpc("control-guard", "probe-service", { agentId }),
+    ).resolves.toEqual(readOnly);
+
+    const untouched = await owner.fetchAgent(agentId);
+    expect(untouched?.agent.labels).not.toHaveProperty("probed");
+  } finally {
     await collaborator?.close().catch(() => undefined);
     await owner.close().catch(() => undefined);
     await daemon.close();

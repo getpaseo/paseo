@@ -1,10 +1,15 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { afterEach, expect, test, vi } from "vitest";
-import { createPaseoApi, createPaseoClient } from "./index.js";
+import {
+  AgentProviderSwitchError,
+  createPaseoApi,
+  createPaseoClient,
+  HostFeatureUnsupportedError,
+} from "./index.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
-import type { PaseoAgent, PaseoClient, PaseoWorkspace } from "./index.js";
+import type { PaseoAgent, PaseoAgentHandle, PaseoClient, PaseoWorkspace } from "./index.js";
 
 type FakeWebSocketHandler = (...args: unknown[]) => void;
 
@@ -2537,5 +2542,509 @@ test("agent queue asks for a host update when the daemon lacks agentMessageQueue
   await expect(handle.queue.withdraw("msg-1")).rejects.toThrow("Update the host");
   await expect(handle.queue.promote("msg-1", "steer")).rejects.toThrow("Update the host");
   expect(() => handle.queue.subscribe(() => {})).toThrow("Update the host");
+  await client.close();
+});
+
+const AGENT_CONTROL_FEATURES = {
+  unarchiveAgent: true,
+  agentConfigApply: true,
+  providerOptionControls: true,
+  providerSwitching: true,
+  agentMessageQueue: true,
+  rewind: true,
+  agentForkContext: true,
+  agentForkContextCursor: true,
+  ownedSubscriptions: true,
+  agentTimelinePromptIndex: true,
+};
+
+/** Answers the newest request on the socket, echoing its request id. */
+function answer(ws: FakeWebSocket, type: string, payload: object = {}): void {
+  const { requestId } = parseSentSessionMessage(ws.sent.at(-1));
+  ws.message(sessionMessage({ type, payload: { requestId, ...payload } }));
+}
+
+function lastSent(ws: FakeWebSocket): Record<string, unknown> {
+  return parseSentSessionMessage(ws.sent.at(-1));
+}
+
+async function connectAgent(
+  snapshot: Partial<PaseoAgent> = {},
+): Promise<{ client: PaseoClient; ws: FakeWebSocket; agent: PaseoAgentHandle }> {
+  const { client, ws } = await connectClient(AGENT_CONTROL_FEATURES);
+  return { client, ws, agent: client.agents.ref(createAgent(snapshot)) };
+}
+
+test("agent handles read the rest of the observed snapshot through readonly properties", async () => {
+  const { client } = await connectClient(AGENT_CONTROL_FEATURES);
+  const unobserved = client.agents.ref("agent_sdk");
+  const read = (agent: PaseoAgentHandle) => ({
+    provider: agent.provider,
+    title: agent.title,
+    labels: agent.labels,
+    model: agent.model,
+    currentModeId: agent.currentModeId,
+    thinkingOptionId: agent.thinkingOptionId,
+    effectiveThinkingOptionId: agent.effectiveThinkingOptionId,
+    requiresAttention: agent.requiresAttention,
+    attentionReason: agent.attentionReason,
+    attentionTimestamp: agent.attentionTimestamp,
+    sessionMetrics: agent.sessionMetrics,
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
+    background: agent.background,
+  });
+
+  expect(Object.values(read(unobserved))).toEqual(Array(15).fill(null));
+
+  const full = {
+    provider: "claude",
+    title: "Refactor auth",
+    labels: { team: "core" },
+    model: "claude-sonnet",
+    currentModeId: "plan",
+    thinkingOptionId: "high",
+    effectiveThinkingOptionId: "high",
+    requiresAttention: true,
+    attentionReason: "permission" as const,
+    attentionTimestamp: "2026-05-16T01:00:00.000Z",
+    sessionMetrics: [{ id: "cost", label: "Cost", value: "$0.02" }],
+    createdAt: "2026-05-16T00:00:00.000Z",
+    updatedAt: "2026-05-16T01:00:00.000Z",
+    lastUserMessageAt: "2026-05-16T00:30:00.000Z",
+    background: true,
+  };
+  expect(read(client.agents.ref(createAgent(full)))).toEqual(full);
+
+  const sparse = client.agents.ref(createAgent());
+  expect(sparse.requiresAttention).toBe(false);
+  expect(sparse.background).toBe(false);
+  expect(typeof sparse.backgroundWork.list).toBe("function");
+
+  await client.close();
+});
+
+test("agent handle cancel adopts the snapshot the daemon returns", async () => {
+  const { client, ws, agent } = await connectAgent({ status: "running" });
+
+  const cancelled = agent.cancel({ requestId: "cancel-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "cancel_agent_request",
+    agentId: "agent_sdk",
+    requestId: "cancel-1",
+  });
+  answer(ws, "cancel_agent_response", {
+    agentId: "agent_sdk",
+    agent: createAgent({ status: "idle" }),
+    error: null,
+  });
+  await expect(cancelled).resolves.toBeUndefined();
+  expect(agent.status).toBe("idle");
+
+  const unloaded = agent.cancel();
+  answer(ws, "cancel_agent_response", { agentId: "agent_sdk", agent: null, error: null });
+  await unloaded;
+  expect(agent.status).toBe("idle");
+
+  const failed = agent.cancel();
+  answer(ws, "cancel_agent_response", { agentId: "agent_sdk", agent: null, error: "No session" });
+  await expect(failed).rejects.toThrow("No session");
+
+  await client.close();
+});
+
+test("agent handle delete forgets the cached snapshot", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const deleted = agent.delete();
+  expect(lastSent(ws)).toMatchObject({ type: "delete_agent_request", agentId: "agent_sdk" });
+  answer(ws, "agent_deleted", { agentId: "agent_sdk" });
+
+  await expect(deleted).resolves.toBeUndefined();
+  expect(agent.current()).toBeNull();
+  await client.close();
+});
+
+test("agent handle unarchive clears the cached archive timestamp", async () => {
+  const { client, ws, agent } = await connectAgent({ archivedAt: "2026-05-16T02:00:00.000Z" });
+
+  const unarchived = agent.unarchive();
+  expect(lastSent(ws)).toMatchObject({ type: "agent.unarchive.request", agentId: "agent_sdk" });
+  answer(ws, "agent.unarchive.response", { agentId: "agent_sdk", error: null });
+  await unarchived;
+
+  expect(agent.current()).not.toBeNull();
+  expect(agent.archivedAt).toBeNull();
+  await client.close();
+});
+
+test("agent handle clearAttention clears the cached attention state", async () => {
+  const { client, ws, agent } = await connectAgent({
+    requiresAttention: true,
+    attentionReason: "finished",
+    attentionTimestamp: "2026-05-16T01:00:00.000Z",
+  });
+
+  const cleared = agent.clearAttention();
+  expect(lastSent(ws)).toMatchObject({ type: "clear_agent_attention", agentId: "agent_sdk" });
+  answer(ws, "clear_agent_attention_response", { agentId: "agent_sdk", agents: [] });
+  await cleared;
+
+  expect(agent.requiresAttention).toBe(false);
+  expect(agent.attentionReason).toBeNull();
+  expect(agent.attentionTimestamp).toBeNull();
+  await client.close();
+});
+
+test("agent handle update renames and merges labels", async () => {
+  const { client, ws, agent } = await connectAgent({ title: "Old", labels: { keep: "yes" } });
+
+  const updated = agent.update({ title: "  New title ", labels: { team: "core" } });
+  expect(lastSent(ws)).toMatchObject({
+    type: "update_agent_request",
+    agentId: "agent_sdk",
+    name: "  New title ",
+    labels: { team: "core" },
+  });
+  expect(lastSent(ws)).not.toHaveProperty("title");
+  answer(ws, "update_agent_response", { agentId: "agent_sdk", accepted: true, error: null });
+  await updated;
+  expect(agent.title).toBe("New title");
+  expect(agent.labels).toEqual({ keep: "yes", team: "core" });
+
+  // The daemon ignores a blank title, so the cache must too.
+  const blank = agent.update({ title: "   ", labels: { pr: "1" } });
+  answer(ws, "update_agent_response", { agentId: "agent_sdk", accepted: true, error: null });
+  await blank;
+  expect(agent.title).toBe("New title");
+
+  const rejected = agent.update({ title: "Rejected" });
+  answer(ws, "update_agent_response", { agentId: "agent_sdk", accepted: false, error: "Nope" });
+  await expect(rejected).rejects.toThrow("Nope");
+  expect(agent.title).toBe("New title");
+  await client.close();
+});
+
+test("agent handle applyConfig sends one atomic config request", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const applied = agent.applyConfig(
+    {
+      model: "claude-sonnet",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      options: { fast_mode: true },
+    },
+    { expectedProvider: "claude", requestId: "config-1" },
+  );
+  expect(lastSent(ws)).toEqual({
+    type: "agent.config.apply.request",
+    agentId: "agent_sdk",
+    requestId: "config-1",
+    expectedProvider: "claude",
+    config: {
+      modelId: "claude-sonnet",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      options: { fast_mode: true },
+    },
+  });
+  const notice = { type: "warning", message: "Applies next turn" };
+  answer(ws, "agent.config.apply.response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+    notice,
+  });
+  await expect(applied).resolves.toEqual({ notice });
+
+  const reset = agent.applyConfig({ model: null });
+  expect(lastSent(ws).config).toEqual({ modelId: null });
+  answer(ws, "agent.config.apply.response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+  });
+  await expect(reset).resolves.toEqual({ notice: null });
+  await client.close();
+});
+
+test("agent handle rewind resolves without the wire envelope", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const rewound = agent.rewind({ messageId: "msg-1", mode: "both" });
+  expect(lastSent(ws)).toMatchObject({
+    type: "agent.rewind.request",
+    agentId: "agent_sdk",
+    messageId: "msg-1",
+    mode: "both",
+  });
+  answer(ws, "agent.rewind.response", { agentId: "agent_sdk", ok: true, error: null });
+  await expect(rewound).resolves.toBeUndefined();
+
+  const failed = agent.rewind({ messageId: "msg-2", mode: "files" });
+  answer(ws, "agent.rewind.response", { agentId: "agent_sdk", ok: false, error: "No snapshot" });
+  await expect(failed).rejects.toThrow("No snapshot");
+  await client.close();
+});
+
+test("agent handle buildForkContext returns the context without the wire envelope", async () => {
+  const { client, ws, agent } = await connectAgent();
+  const boundaryCursor = { epoch: "epoch-1", seq: 4 };
+  const attachment = { type: "text", mimeType: "text/plain", text: "history" };
+
+  const built = agent.buildForkContext({ boundaryCursor, boundaryMessageId: "msg-1" });
+  expect(lastSent(ws)).toMatchObject({
+    type: "agent.fork_context.request",
+    agentId: "agent_sdk",
+    boundaryCursor,
+    boundaryMessageId: "msg-1",
+  });
+  answer(ws, "agent.fork_context.response", {
+    agentId: "agent_sdk",
+    attachment,
+    itemCount: 3,
+    boundaryMessageId: "msg-1",
+    error: null,
+  });
+
+  await expect(built).resolves.toStrictEqual({
+    attachment,
+    itemCount: 3,
+    boundaryMessageId: "msg-1",
+    boundaryCursor: null,
+  });
+  await client.close();
+});
+
+test("agent handle switchProvider reports delivery and adopts the returned snapshot", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const switched = agent.switchProvider({
+    provider: "claude",
+    model: null,
+    options: { fast_mode: true },
+    text: "Carry on",
+    messageId: "msg-1",
+  });
+  expect(lastSent(ws)).toMatchObject({
+    type: "agent.provider.switch.request",
+    agentId: "agent_sdk",
+    provider: "claude",
+    model: null,
+    providerOptions: { fast_mode: true },
+    text: "Carry on",
+    messageId: "msg-1",
+  });
+  expect(lastSent(ws)).not.toHaveProperty("options");
+  answer(ws, "agent.provider.switch.response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+    agent: createAgent({ provider: "claude" }),
+  });
+  await expect(switched).resolves.toMatchObject({
+    deliveryStatus: "switched",
+    agent: { provider: "claude" },
+  });
+  expect(agent.provider).toBe("claude");
+
+  const queued = agent.switchProvider({
+    provider: "codex",
+    text: "Later",
+    activeTurnBehavior: "queue",
+  });
+  answer(ws, "agent.provider.switch.response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+    deliveryStatus: "queued",
+    messageId: "msg-2",
+  });
+  await expect(queued).resolves.toStrictEqual({ deliveryStatus: "queued" });
+  expect(agent.provider).toBe("claude");
+  await client.close();
+});
+
+test("agent handle switchProvider adopts the snapshot carried by a failed switch", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const switched = agent.switchProvider({ provider: "claude", text: "Carry on" });
+  answer(ws, "agent.provider.switch.response", {
+    agentId: "agent_sdk",
+    accepted: false,
+    error: "Prompt failed",
+    agent: createAgent({ provider: "claude", status: "error" }),
+  });
+
+  await expect(switched).rejects.toBeInstanceOf(AgentProviderSwitchError);
+  expect(agent.provider).toBe("claude");
+  expect(agent.status).toBe("error");
+  await client.close();
+});
+
+test("agent handle respondToPermission can wait for the daemon's confirmation", async () => {
+  const { client, ws, agent } = await connectAgent();
+  let settled = false;
+
+  const responded = agent
+    .respondToPermission({ requestId: "perm-1", response: { behavior: "allow" }, wait: true })
+    .then((value) => {
+      settled = true;
+      return value;
+    });
+  expect(lastSent(ws)).toEqual({
+    type: "agent_permission_response",
+    agentId: "agent_sdk",
+    requestId: "perm-1",
+    response: { behavior: "allow" },
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+
+  answer(ws, "agent_permission_resolved", {
+    agentId: "agent_sdk",
+    subscriptionId: "sub-1",
+    resolution: { behavior: "allow" },
+  });
+  await expect(responded).resolves.toBeUndefined();
+
+  await expect(
+    agent.respondToPermission({
+      requestId: "perm-2",
+      response: { behavior: "allow" },
+      wait: true,
+      timeoutMs: 1,
+    }),
+  ).rejects.toThrow("after 1ms");
+  await client.close();
+});
+
+test("agent handle control calls honor timeoutMs", async () => {
+  const { client, agent } = await connectAgent();
+  const options = { timeoutMs: 1 };
+  const calls = [
+    () => agent.cancel(options),
+    () => agent.delete(options),
+    () => agent.unarchive(options),
+    () => agent.clearAttention(options),
+    () => agent.update({ title: "x" }, options),
+    () => agent.applyConfig({ modeId: "plan" }, options),
+    () => agent.rewind({ messageId: "msg", mode: "files", ...options }),
+    () => agent.buildForkContext(options),
+    () => agent.switchProvider({ provider: "claude", text: "go", ...options }),
+    () => agent.timeline.search("needle", options),
+    () => agent.timeline.listPrompts(options),
+    () => agent.timeline.refetch(options),
+  ];
+
+  for (const call of calls) {
+    await expect(call()).rejects.toThrow("after 1ms");
+  }
+  await client.close();
+});
+
+test("agent handle methods name the host feature an older daemon lacks", async () => {
+  const { client, ws } = await connectClient({});
+  const agent = client.agents.ref("agent_sdk");
+  const framesBefore = ws.sent.length;
+  const boundaryCursor = { epoch: "epoch-1", seq: 1 };
+  const cases: [string, () => Promise<unknown>][] = [
+    ["unarchiveAgent", () => agent.unarchive()],
+    ["agentConfigApply", () => agent.applyConfig({ modeId: "plan" })],
+    ["rewind", () => agent.rewind({ messageId: "msg", mode: "files" })],
+    ["agentForkContext", () => agent.buildForkContext()],
+    ["providerSwitching", () => agent.switchProvider({ provider: "claude", text: "go" })],
+    [
+      "ownedSubscriptions",
+      () =>
+        agent.respondToPermission({
+          requestId: "perm",
+          response: { behavior: "allow" },
+          wait: true,
+        }),
+    ],
+    ["agentTimelinePromptIndex", () => agent.timeline.listPrompts()],
+  ];
+
+  for (const [feature, call] of cases) {
+    const error = await call().catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(HostFeatureUnsupportedError);
+    expect(error).toMatchObject({ feature, message: expect.stringMatching(/^Update the/) });
+  }
+  expect(ws.sent).toHaveLength(framesBefore);
+
+  FakeWebSocket.instances.length = 0;
+  const { client: partial } = await connectClient({
+    providerSwitching: true,
+    agentForkContext: true,
+  });
+  const partialAgent = partial.agents.ref("agent_sdk");
+  await expect(partialAgent.buildForkContext({ boundaryCursor })).rejects.toMatchObject({
+    feature: "agentForkContextCursor",
+  });
+  await expect(
+    partialAgent.switchProvider({ provider: "claude", text: "go", activeTurnBehavior: "queue" }),
+  ).rejects.toMatchObject({ feature: "agentMessageQueue" });
+
+  await partial.close();
+  await client.close();
+});
+
+test("agent timeline search pages through matches without the wire envelope", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const first = agent.timeline.search("ECONNREFUSED", { requestId: "search-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "agent.timeline.search.request",
+    requestId: "search-1",
+    agentId: "agent_sdk",
+    query: "ECONNREFUSED",
+  });
+  const location = { seq: 7, role: "assistant", count: 2 };
+  answer(ws, "agent.timeline.search.response", {
+    agentId: "agent_sdk",
+    epoch: "epoch-1",
+    locations: [location],
+    nextCursor: 7,
+    error: null,
+  });
+  await expect(first).resolves.toStrictEqual({
+    epoch: "epoch-1",
+    locations: [location],
+    nextCursor: 7,
+  });
+
+  const next = agent.timeline.search("ECONNREFUSED", { cursor: 7 });
+  expect(lastSent(ws)).toMatchObject({ cursor: 7 });
+  answer(ws, "agent.timeline.search.response", {
+    agentId: "agent_sdk",
+    epoch: "epoch-1",
+    locations: [],
+    nextCursor: null,
+    error: "History changed; search again",
+  });
+  await expect(next).rejects.toThrow("History changed; search again");
+  await client.close();
+});
+
+test("agent timeline listPrompts returns the prompt index without the wire envelope", async () => {
+  const { client, ws, agent } = await connectAgent();
+
+  const listed = agent.timeline.listPrompts();
+  expect(lastSent(ws)).toMatchObject({
+    type: "agent.timeline.list_prompts.request",
+    agentId: "agent_sdk",
+  });
+  const prompt = { seq: 1, timestamp: "2026-05-16T00:00:00.000Z", preview: "First" };
+  answer(ws, "agent.timeline.list_prompts.response", {
+    agentId: "agent_sdk",
+    epoch: "epoch-1",
+    prompts: [prompt],
+    error: null,
+  });
+
+  await expect(listed).resolves.toStrictEqual({ epoch: "epoch-1", prompts: [prompt] });
   await client.close();
 });
