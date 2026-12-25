@@ -43,11 +43,14 @@ export function createCountingPassword(
     limiter?: PasswordAttemptLimiterOptions;
     /** Where a test holds a comparison. */
     beforeCompare?: (candidate: string) => Promise<void>;
+    /** Writes a changed password, where a test acts during the write or fails it. */
+    persistHash?: (hash: string | null) => Promise<void>;
   } = {},
 ) {
   const counted = { comparisons: 0, delays: [] as number[] };
   const passwordStore = new DaemonPasswordStore({
     initialHash: hashPassword(password),
+    persistHash: options.persistHash,
     limiter: new PasswordAttemptLimiter({
       ...options.limiter,
       sleep: async (ms) => {

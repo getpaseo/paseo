@@ -4050,7 +4050,8 @@ export const ar: TranslationResources = {
         notSet: "غير معيّن",
         settings: "الإعدادات",
         name: "الاسم",
-        description: "الوصف",
+        description: "وصف للوكلاء",
+        renameProvider: "إعادة تسمية المزوّد",
         optional: "اختياري",
         namePlaceholder: "مثلاً: {{baseLabel}} (العمل)",
         defaultMode: "افتراضي",
@@ -4084,6 +4085,8 @@ export const ar: TranslationResources = {
         menu: "{{name}} actions",
         checkAgain: "التحقق مرة أخرى",
         removing: "Removing...",
+        rename: "إعادة تسمية",
+        renameNamed: "إعادة تسمية {{name}}",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

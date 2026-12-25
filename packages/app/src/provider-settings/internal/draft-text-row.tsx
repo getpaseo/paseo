@@ -16,8 +16,6 @@ interface DraftTextRowProps {
   value: string;
   placeholder?: string;
   secret?: boolean;
-  /** An empty draft cannot be saved. */
-  required?: boolean;
   onSave: (value: string) => Promise<void>;
   /** A secret's Clear, enabled while the host holds one. */
   clear?: { enabled: boolean; run: () => Promise<void> };
@@ -35,7 +33,6 @@ export function DraftTextRow({
   value,
   placeholder,
   secret = false,
-  required = false,
   onSave,
   clear,
   testID,
@@ -48,7 +45,7 @@ export function DraftTextRow({
   const type = useCallback((text: string) => setDraft((current) => typeText(current, text)), []);
   const next = draft.text.trim();
   const changed = secret ? next !== "" : next !== value;
-  const canSave = changed && !(required && next === "") && busy === null;
+  const canSave = changed && busy === null;
 
   const write = useCallback((kind: "save" | "clear", run: () => Promise<void>) => {
     setBusy(kind);

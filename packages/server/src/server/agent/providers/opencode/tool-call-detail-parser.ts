@@ -4,6 +4,7 @@ import {
   type ParsedToolEditInput,
   type ParsedToolEditOutput,
   type ParsedToolGrepOutput,
+  type ParsedToolSearchInput,
   parseToolEditInput,
   parseToolEditOutput,
   parseToolGlobOutput,
@@ -155,6 +156,16 @@ function parseOpencodeGrepOutput(value: unknown): ParsedToolGrepOutput | undefin
     return { numFiles: 0, filenames: [], content: value };
   }
   return parseToolGrepOutput(value);
+}
+
+// OpenCode clients get only the text the model reads, and its layout differs by OpenCode version and
+// search service. Page text in it can contain linked headings of its own, so it is kept as printed
+// instead of being read back into `webResults`.
+function toOpencodeWebSearchDetail(
+  input: ParsedToolSearchInput | null,
+  output: unknown,
+): ToolCallDetail | undefined {
+  return toSearchToolDetail({ input, output: readOutputText(output), toolName: "web_search" });
 }
 
 function extractOpenCodeTaskSessionId(value: unknown): string | undefined {
@@ -357,7 +368,10 @@ function deriveOpencodeSearchDetail(
 ): ToolCallDetail | undefined {
   const parsedInput = input === null ? null : parseToolSearchInput(input);
   if (parsedInput !== undefined) {
-    const detail = toSearchToolDetail({ input: parsedInput, toolName });
+    const detail =
+      toolName === "web_search"
+        ? toOpencodeWebSearchDetail(parsedInput, output)
+        : toSearchToolDetail({ input: parsedInput, toolName });
     if (detail) {
       return detail;
     }
@@ -464,6 +478,7 @@ function deriveKnownOpencodeToolDetail(
       return deriveOpencodeGrepDetail(input, output);
     case "glob":
       return deriveOpencodeGlobDetail(input, output);
+    case "websearch":
     case "web_search":
       return deriveOpencodeSearchDetail(input, output, "web_search");
     case "skill":

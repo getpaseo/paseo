@@ -4137,7 +4137,8 @@ export const fr: TranslationResources = {
         notSet: "Non défini",
         settings: "Réglages",
         name: "Nom",
-        description: "Description",
+        description: "Description pour les agents",
+        renameProvider: "Renommer le fournisseur",
         optional: "Facultatif",
         namePlaceholder: "p. ex. {{baseLabel}} (Travail)",
         defaultMode: "Par défaut",
@@ -4171,6 +4172,8 @@ export const fr: TranslationResources = {
         menu: "Actions de {{name}}",
         checkAgain: "Vérifier à nouveau",
         removing: "Suppression…",
+        rename: "Renommer",
+        renameNamed: "Renommer {{name}}",
       },
       remove: {
         confirmTitle: "Supprimer {{name}} ?",

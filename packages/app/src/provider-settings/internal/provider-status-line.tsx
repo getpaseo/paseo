@@ -65,7 +65,8 @@ export function ProviderStatusLine({
   const content = <RowHintLine hint={line} status={mark} hintStyle={styles.text} flush />;
 
   return (
-    <View style={styles.line}>
+    // The pencil's hit area above reaches into the empty part of this line.
+    <View style={styles.line} pointerEvents="box-none">
       {message === null ? (
         <View style={styles.content} testID="provider-status">
           {content}

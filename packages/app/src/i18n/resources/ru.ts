@@ -4115,7 +4115,8 @@ export const ru: TranslationResources = {
         notSet: "Не задано",
         settings: "Настройки",
         name: "Название",
-        description: "Описание",
+        description: "Описание для агентов",
+        renameProvider: "Переименовать провайдера",
         optional: "Необязательно",
         namePlaceholder: "например, {{baseLabel}} (Работа)",
         defaultMode: "По умолчанию",
@@ -4149,6 +4150,8 @@ export const ru: TranslationResources = {
         menu: "Действия с {{name}}",
         checkAgain: "Проверить снова",
         removing: "Удаление...",
+        rename: "Переименовать",
+        renameNamed: "Переименовать {{name}}",
       },
       remove: {
         confirmTitle: "Удалить {{name}}?",
