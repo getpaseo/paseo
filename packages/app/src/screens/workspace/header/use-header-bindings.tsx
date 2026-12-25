@@ -1,5 +1,6 @@
 // What the full and compact headers both bind from the enclosing workspace.
 import { useMemo, useSyncExternalStore } from "react";
+import { useWorkspacePinToggle } from "@/hooks/use-workspace-pin-toggle";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useWorkspaceScriptActions } from "@/screens/workspace/scripts";
 import type { WorkspaceHeaderWorkspaceActions } from "@/screens/workspace/workspace-header-menu";
@@ -27,6 +28,7 @@ export function useHeaderMenuActions({
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const workspaceDirectory = getWorkspaceDirectory(useWorkspace(serverId, workspaceId));
+  const pin = useWorkspacePinToggle(serverId, workspaceId);
   const canImport = Boolean(client && isConnected && workspaceDirectory);
   return useMemo(
     () => ({
@@ -37,6 +39,7 @@ export function useHeaderMenuActions({
       onOpenImportSheet: dialogs.openImportSheet,
       onCopyWorkspacePath: commands.copy.workspacePath,
       onCopyBranchName: commands.copy.branchName,
+      pin,
       onOpenSetupTab,
     }),
     [
@@ -46,6 +49,7 @@ export function useHeaderMenuActions({
       workspaceDirectory,
       dialogs,
       commands,
+      pin,
       onOpenSetupTab,
     ],
   );

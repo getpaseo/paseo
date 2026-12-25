@@ -954,6 +954,8 @@ export const zhCN: TranslationResources = {
         importSession: "导入会话",
         copyPath: "复制工作区路径",
         copyBranchName: "复制分支名称",
+        pin: "置顶工作区",
+        unpin: "取消置顶工作区",
         showSetup: "显示初始化",
       },
       toasts: {

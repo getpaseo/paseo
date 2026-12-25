@@ -3,11 +3,14 @@ import React, { useCallback, useMemo, type ReactElement } from "react";
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
+import type { WorkspacePinToggle } from "@/hooks/use-workspace-pin-toggle";
 import Archive from "lucide-react-native/icons/archive";
 import Copy from "lucide-react-native/icons/copy";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
+import Pin from "lucide-react-native/icons/pin";
+import PinOff from "lucide-react-native/icons/pin-off";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -51,6 +54,8 @@ const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
+const ThemedPin = withUnistyles(Pin);
+const ThemedPinOff = withUnistyles(PinOff);
 const ThemedRotateCcw = withUnistyles(RotateCcw);
 const ThemedSettings = withUnistyles(Settings);
 
@@ -59,6 +64,8 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const MENU_NEW_BROWSER_ICON = <ThemedGlobe size={16} uniProps={mutedColorMapping} />;
 const MENU_IMPORT_ICON = <ThemedImport size={16} uniProps={mutedColorMapping} />;
 const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
+const MENU_PIN_ICON = <ThemedPin size={16} uniProps={mutedColorMapping} />;
+const MENU_UNPIN_ICON = <ThemedPinOff size={16} uniProps={mutedColorMapping} />;
 const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorMapping} />;
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
@@ -100,6 +107,8 @@ export interface WorkspaceHeaderWorkspaceActions {
   onOpenImportSheet: () => void;
   onCopyWorkspacePath: () => void;
   onCopyBranchName: () => void;
+  /** Null when the host can't pin, which hides the item, as in the sidebar row menu. */
+  pin?: WorkspacePinToggle | null;
   onOpenSetupTab: () => void;
 }
 
@@ -118,6 +127,7 @@ function WorkspaceHeaderWorkspaceActionItems({
   onOpenImportSheet,
   onCopyWorkspacePath,
   onCopyBranchName,
+  pin,
   onOpenSetupTab,
   reopenClosedTabItem,
   archivedAgentsTrigger,
@@ -140,6 +150,15 @@ function WorkspaceHeaderWorkspaceActionItems({
           onSelect={onCopyBranchName}
         >
           {t("workspace.header.actions.copyBranchName")}
+        </DropdownMenuItem>
+      ) : null}
+      {pin ? (
+        <DropdownMenuItem
+          testID="workspace-header-pin"
+          leading={pin.isPinned ? MENU_UNPIN_ICON : MENU_PIN_ICON}
+          onSelect={pin.toggle}
+        >
+          {pin.isPinned ? t("workspace.header.actions.unpin") : t("workspace.header.actions.pin")}
         </DropdownMenuItem>
       ) : null}
       <DropdownMenuItem
