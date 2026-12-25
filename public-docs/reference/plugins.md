@@ -3524,6 +3524,8 @@ Plugin UI runs on desktop, browser, iOS, and Android, across every Paseo theme. 
 
 Recreate styles when `theme` or `layout.compact` changes. `theme.fontSize` exposes `PluginFontSizes` tokens (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, and `code`) scaled by Settings > Appearance (Interface, Content, and Code size). Because `theme.fontSize` is optional on older Paseo apps, provide a numeric fallback such as `theme.fontSize?.base ?? 14`.
 
+`theme.appearance` is `"light"` or `"dark"` for the active theme, including [contributed themes](#contribute-a-theme). Use it to choose what color tokens can't express, such as a light or dark image. Older apps pass none.
+
 | Key                             | Required for               | Use it for                          |
 | ------------------------------- | -------------------------- | ----------------------------------- |
 | `theme.colors.foreground`       | Every primary `Text`       | Titles and body copy                |
@@ -3918,27 +3920,30 @@ A workspace can belong to no project. Its `project` ref and `project*` fields ar
 
 Agent snapshot fields:
 
-| Field               | Type                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO timestamp                                                  |
-| `updatedAt`         | ISO timestamp                                                  |
-| `lastActivityAt`    | ISO timestamp                                                  |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| Field                | Type                                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `id`                 | `string`                                                       |
+| `workspaceId`        | `string`                                                       |
+| `provider`           | `string`                                                       |
+| `status`             | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`     | `{ count: number }`                                            |
+| `background`         | `boolean`                                                      |
+| `createdAt`          | ISO timestamp                                                  |
+| `updatedAt`          | ISO timestamp                                                  |
+| `lastActivityAt`     | ISO timestamp                                                  |
+| `title`              | `string \| null`                                               |
+| `cwd`                | `string`                                                       |
+| `model`              | `string \| null`                                               |
+| `currentModeId`      | `string \| null`                                               |
+| `thinkingOptionId`   | `string \| null`                                               |
+| `requiresAttention`  | `boolean`                                                      |
+| `attentionReason`    | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`      | `string \| null`                                               |
+| `labels`             | `Record<string, string>`                                       |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
+| `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
+| `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
+| `pendingPermissions` | `readonly Readonly<AgentPermissionRequest>[]`                  |
 
 `backgroundWork.count` is the number of shells and monitors the agent left running after its turn,
 and `0` when none are live. An agent can be `idle` with `attentionReason: "finished"` while that
@@ -3960,6 +3965,16 @@ a helper hidden from tabs, lists and attention. It is fixed when the agent is cr
 background workspace reads `false` unless it was created as a background agent; read the
 workspace's own `background` for that. `backgroundWork` and `background` require Paseo 0.16.0 or
 later.
+
+`lastUsage` holds the token, cost and context window figures the provider reported last. It is `null`
+until the provider reports any, and each figure inside it is optional. `sessionMetrics` holds the
+provider's own `{ label, value, tone? }` rows, already formatted for display. `pendingPermissions`
+holds the requests waiting for an answer; answer one with
+[`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle). Both lists are empty
+when there is nothing to show. These three fields require a Paseo app newer than 0.22.4; older apps
+omit them, so set [`requirements.app`](#requirements) or read them with `?.`. Import `AgentUsage`,
+`AgentMetric`, `AgentMetricTone`, `AgentPermissionRequest` and `AgentPermissionResponse` from
+`@getpaseo/plugin`.
 
 Paseo owns tab focus, splitting, closing, persistence, query state, the API/RPC providers, and the render error boundary. A restored tab whose plugin, panel, context, workspace, or agent is unavailable stays open with an unavailable message instead of crashing the workspace.
 

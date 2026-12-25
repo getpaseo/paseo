@@ -1,6 +1,11 @@
 import type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "./refs.js";
 import type { PluginText } from "./text.js";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentMetric,
+  AgentPermissionRequest,
+  AgentUsage,
+  JsonValue,
+} from "@getpaseo/protocol/agent-types";
 import type { PluginSerializableIcon } from "./icons.js";
 import type { PluginRpcContract } from "./rpc.js";
 
@@ -17,6 +22,8 @@ export interface PluginFontSizes {
 }
 
 export interface PluginTheme {
+  /** Whether the active theme is light or dark. Older apps pass none. */
+  readonly appearance?: "light" | "dark";
   readonly colors: {
     readonly surface0: string;
     readonly surface1: string;
@@ -114,6 +121,12 @@ export interface PluginAgentSnapshot {
   readonly labels: Readonly<Record<string, string>>;
   /** Structured data plugins store on the agent. */
   readonly metadata: Readonly<Record<string, JsonValue>>;
+  /** Token, cost and context window figures. Null until the provider reports them. */
+  readonly lastUsage: Readonly<AgentUsage> | null;
+  /** Provider-formatted label and value rows about the session. */
+  readonly sessionMetrics: readonly Readonly<AgentMetric>[];
+  /** Requests waiting for an answer. */
+  readonly pendingPermissions: readonly Readonly<AgentPermissionRequest>[];
 }
 
 export interface PluginThemeColors {

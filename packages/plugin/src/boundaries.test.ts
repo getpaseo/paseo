@@ -2077,6 +2077,57 @@ describe("theme fontSize SDK boundary", () => {
   });
 });
 
+describe("theme appearance SDK boundary", () => {
+  it("exposes an optional readonly theme.appearance matching theme contributions", () => {
+    expect(
+      typeErrors(`
+      import type { PluginTheme, PluginThemeContribution } from "@getpaseo/plugin";
+
+      export function read(theme: PluginTheme) {
+        const appearance: PluginThemeContribution["appearance"] | undefined = theme.appearance;
+        // @ts-expect-error older apps pass no appearance
+        const required: PluginThemeContribution["appearance"] = theme.appearance;
+        // @ts-expect-error appearance is readonly
+        theme.appearance = "dark";
+        void [appearance, required];
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin agent snapshot SDK boundary", () => {
+  it("types usage, session metrics and pending permissions from the shared entry", () => {
+    expect(
+      typeErrors(`
+      import type {
+        AgentMetric,
+        AgentMetricTone,
+        AgentPermissionRequest,
+        AgentPermissionResponse,
+        AgentUsage,
+        PluginAgentSnapshot,
+      } from "@getpaseo/plugin";
+
+      export function read(agent: PluginAgentSnapshot) {
+        const usage: Readonly<AgentUsage> | null = agent.lastUsage;
+        const metrics: readonly Readonly<AgentMetric>[] = agent.sessionMetrics;
+        const tone: AgentMetricTone | undefined = metrics[0]?.tone;
+        const pending: readonly Readonly<AgentPermissionRequest>[] = agent.pendingPermissions;
+        const response: AgentPermissionResponse = { behavior: "allow" };
+        // @ts-expect-error an agent that has reported no usage has none
+        const required: Readonly<AgentUsage> = agent.lastUsage;
+        // @ts-expect-error snapshot fields are readonly
+        agent.sessionMetrics = [];
+        // @ts-expect-error the pending permission list is readonly
+        agent.pendingPermissions.push(pending[0]!);
+        void [usage, tone, pending, response, required];
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("project icon SDK boundary", () => {
   it("exposes ProjectIcon and ProjectIconProps from client UI", () => {
     expect(
