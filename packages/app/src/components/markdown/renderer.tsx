@@ -2,6 +2,7 @@ import {
   Fragment,
   useEffect,
   memo,
+  useContext,
   useId,
   useMemo,
   useRef,
@@ -23,6 +24,7 @@ import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { buildMarkdownMatcherLinkVariants, type HostMarkdownMatcher } from "@/markdown-matchers";
 import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
@@ -53,6 +55,7 @@ import {
 } from "./images";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
 import { CodeFenceDocument, useCodeFenceSegments } from "./fence";
+import { HostMarkdownMatchersContext } from "./host-matchers";
 
 export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
@@ -62,7 +65,7 @@ export interface MarkdownMatchers {
   /** Recognized in this order. Pass a stable array. */
   readonly patterns: readonly MarkdownMatcherPattern[];
   /** What pressing `matchedText` does, or null when none of the matchers owns it. */
-  pressFor(matchedText: string): (() => void) | null;
+  pressFor(matchedText: string): (() => void | Promise<void>) | null;
 }
 
 const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
@@ -124,6 +127,68 @@ function pickMarkdownStyle({
   return isCompactLayout ? compactCompactLayoutStyle : compactWideLayoutStyle;
 }
 
+/** The caller's matchers, or else those the surface registered for this host. */
+function useActiveMatchers(matchers: MarkdownMatchers | undefined, serverId: string | undefined) {
+  const surface = useContext(HostMarkdownMatchersContext);
+  if (matchers) return { activeMatchers: matchers, registered: null };
+  if (!surface || surface.serverId !== serverId) {
+    return { activeMatchers: undefined, registered: null };
+  }
+  return { activeMatchers: surface.matchers, registered: surface.registered };
+}
+
+/** Null when no matcher has a `style`: the static style already draws matches as links. */
+function useMatcherMarkdownStyle(
+  registered: readonly HostMarkdownMatcher[] | null,
+  options: Omit<Parameters<typeof matcherMarkdownStyle>[0], "registered">,
+) {
+  const styled = registered?.some((matcher) => matcher.style) ? registered : null;
+  const { compact, muted, isCompactLayout, builtInLinkPattern } = options;
+  return useMemo(
+    () =>
+      styled &&
+      matcherMarkdownStyle({
+        compact,
+        muted,
+        isCompactLayout,
+        registered: styled,
+        builtInLinkPattern,
+      }),
+    [styled, compact, muted, isCompactLayout, builtInLinkPattern],
+  );
+}
+
+/** The static style, with the link variants replaced by ones that draw each matcher's style. */
+function matcherMarkdownStyle({
+  compact,
+  muted,
+  isCompactLayout,
+  registered,
+  builtInLinkPattern,
+}: {
+  compact: boolean;
+  muted: boolean;
+  isCompactLayout: boolean;
+  registered: readonly HostMarkdownMatcher[];
+  builtInLinkPattern: string;
+}) {
+  const options = {
+    compact,
+    muted: compact && muted,
+    blockGap: isCompactLayout ? MARKDOWN_BLOCK_GAP.compact : MARKDOWN_BLOCK_GAP.wide,
+  };
+  const base = markdownStyle(options);
+  return (theme: Theme) => {
+    const styles = base(theme);
+    const linkVariants = buildMarkdownMatcherLinkVariants(registered, {
+      theme,
+      muted: options.muted,
+      builtInLinkPattern,
+    });
+    return { ...styles, markdownStyle: { ...styles.markdownStyle, linkVariants } };
+  };
+}
+
 export interface MarkdownRendererProps extends MarkdownImageContext {
   text: string;
   compact?: boolean;
@@ -142,7 +207,10 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
-  /** Matches get no link menu. */
+  /**
+   * Matches get no link menu. Omit to use the matchers of the host's plugins, inside a
+   * `PluginMarkdownSurface`.
+   */
   matchers?: MarkdownMatchers;
   /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
   occurrenceKey?: string;
@@ -298,23 +366,27 @@ const MarkdownPart = memo(function MarkdownPart({
   const actions = useAssistantFileLinkActions();
   const workspaceForgeShorthand = useForgeShorthand();
   const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
+  const serverId = imageContext.serverId ?? environment.serverId;
+  const { activeMatchers, registered } = useActiveMatchers(matchers, serverId);
   const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
   const stabilizedText = useMemo(() => {
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const { markdown, imageSources, linkRecognition, linkSource, isBuiltInLink } = useMarkdownSource(
+  const source = useMarkdownSource(
     stabilizedText,
     resolveHostImageContext(destinations, imageContext, environment),
     {
       commandNames: commandHints?.names,
       forgeReferencePattern: activeForgeShorthand?.pattern,
       destinations,
-      matcherPatterns: matchers?.patterns,
+      matcherPatterns: activeMatchers?.patterns,
     },
     imageOccurrence,
     { ephemeral: ephemeralOccurrence, streaming },
   );
+  const { markdown, imageSources, linkRecognition, linkSource, isBuiltInLink } = source;
+  const { builtInLinkPattern } = source;
   const { t } = useTranslation();
   const toast = useOptionalToast();
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
@@ -326,7 +398,9 @@ const MarkdownPart = memo(function MarkdownPart({
     const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
     if (forgeUrl) return { kind: "web", url: forgeUrl };
     const matcherPress =
-      matchers && sourceType === "text" && !isBuiltInLink(url) ? matchers.pressFor(url) : null;
+      activeMatchers && sourceType === "text" && !isBuiltInLink(url)
+        ? activeMatchers.pressFor(url)
+        : null;
     if (matcherPress) {
       // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`.
       // `url` is the rendered text, so compare it with the source's escapes and references decoded.
@@ -352,7 +426,11 @@ const MarkdownPart = memo(function MarkdownPart({
     } else if (link.kind === "source") {
       actions.open(link.source, "preferred");
     } else if (link.kind === "matcher") {
-      link.press();
+      // Pressed synchronously, so the matcher can still open a browser tab.
+      void (async () => link.press())().catch((error) => {
+        console.warn("[MarkdownRenderer] Markdown matcher press failed", error);
+        toast?.error(error instanceof Error ? error.message : String(error));
+      });
     }
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
@@ -380,6 +458,12 @@ const MarkdownPart = memo(function MarkdownPart({
   });
   const closeImage = useStableEvent(() => setImage(null));
   const isCompactLayout = useIsCompactFormFactor();
+  const matcherStyle = useMatcherMarkdownStyle(registered, {
+    compact,
+    muted,
+    isCompactLayout,
+    builtInLinkPattern,
+  });
   const segments = useCodeFenceSegments(markdown, streaming);
   return (
     <MarkdownStreamingContext.Provider value={streaming}>
@@ -393,7 +477,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 <MarkdownText
                   key={segment.key}
                   markdown={segment.source}
-                  uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
+                  uniProps={matcherStyle ?? pickMarkdownStyle({ compact, muted, isCompactLayout })}
                   flavor="github"
                   selectable={selectable}
                   md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}

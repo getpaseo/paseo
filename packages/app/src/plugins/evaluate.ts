@@ -48,6 +48,7 @@ import type {
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
 import { parsePluginThemeContribution } from "./themes/palette";
+import { parsePluginMarkdownMatcher } from "./markdown-matchers/contribution";
 import { evaluatePluginSource } from "./uncaught-errors";
 import { createPluginShortcutRuntime, requireBareId } from "./shortcuts";
 import { parseChordString } from "@/keyboard/shortcut-string";
@@ -228,6 +229,7 @@ export function runPluginClientBundle(
   const chatFooterItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
+  const markdownMatcherIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
   let setupComplete = false;
   let stopped = false;
@@ -871,6 +873,17 @@ export function runPluginClientBundle(
         () => attachmentSourceIds.delete(normalizedId),
       );
     },
+    addMarkdownMatcher(contribution) {
+      const normalizedId = requireId(contribution.id, "Markdown matcher id");
+      if (markdownMatcherIds.has(normalizedId)) {
+        throw new Error(`Duplicate Markdown matcher: ${normalizedId}`);
+      }
+      const matcher = parsePluginMarkdownMatcher(normalizedId, contribution);
+      markdownMatcherIds.add(normalizedId);
+      return register(collector.markdownMatchers, matcher, () =>
+        markdownMatcherIds.delete(normalizedId),
+      );
+    },
     addTheme(contribution: PluginThemeContribution) {
       const normalizedId = requireId(contribution.id, "theme id");
       if (themeIds.has(normalizedId)) throw new Error(`Duplicate theme: ${normalizedId}`);
@@ -1053,6 +1066,7 @@ export function runPluginClientBundle(
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
     codeBlockRenderers: collector.codeBlockRenderers,
+    markdownMatchers: collector.markdownMatchers,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

@@ -1,7 +1,7 @@
 import type { MarkdownProps } from "@getpaseo/plugin/client/ui";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { PluginCodeBlockFallbackSurface } from "../code-block-renderers";
+import { PluginMarkdownFallbackSurface } from "../markdown-surface";
 import { usePluginInstallationServerId } from "../installation-provider";
 
 export function Markdown({ children }: MarkdownProps) {
@@ -12,8 +12,8 @@ export function Markdown({ children }: MarkdownProps) {
   const client = runtimeClient?.readFile ? runtimeClient : null;
   if (!serverId) return <MarkdownRenderer text={children} />;
   return (
-    <PluginCodeBlockFallbackSurface serverId={serverId}>
+    <PluginMarkdownFallbackSurface serverId={serverId}>
       <MarkdownRenderer text={children} serverId={serverId} client={client} />
-    </PluginCodeBlockFallbackSurface>
+    </PluginMarkdownFallbackSurface>
   );
 }

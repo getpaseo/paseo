@@ -78,9 +78,9 @@ describe("createMarkdownMatchers", () => {
 
   it("presses the owning matcher with the matched text", () => {
     const pressed: [string, string][] = [];
-    const matchers = createMarkdownMatchers([zed, acme], (owner, text) =>
-      pressed.push([owner.pluginId, text]),
-    );
+    const matchers = createMarkdownMatchers([zed, acme], (owner, text) => {
+      pressed.push([owner.pluginId, text]);
+    });
 
     matchers.pressFor("INC-7")?.();
 

@@ -54,7 +54,7 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { buttonMatches, type RegisteredPluginButton } from "./model";
 import { pluginButtonStore } from "./store";
-import { PluginCodeBlockSurface } from "../code-block-renderers";
+import { PluginMarkdownSurface } from "../markdown-surface";
 import { resolvePluginPlatform } from "../platform";
 
 interface ButtonView {
@@ -239,11 +239,11 @@ function ButtonSurfaceBody({
 }) {
   return (
     <SurfaceErrorBoundary installation={view.entry.installation} Surface={behavior}>
-      <PluginCodeBlockSurface serverId={view.entry.installation.serverId} {...view.entry.context}>
+      <PluginMarkdownSurface serverId={view.entry.installation.serverId} {...view.entry.context}>
         <ButtonEnvironment view={view}>
           <ButtonBody view={view} behavior={behavior} path={path} />
         </ButtonEnvironment>
-      </PluginCodeBlockSurface>
+      </PluginMarkdownSurface>
     </SurfaceErrorBoundary>
   );
 }

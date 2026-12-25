@@ -1,0 +1,391 @@
+import React, { act, useContext, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { View } from "react-native";
+import { PortalProvider } from "@gorhom/portal";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { I18nextProvider } from "react-i18next";
+import { preloadMarkdownParser } from "react-native-enriched-markdown";
+import { UnistylesRuntime } from "react-native-unistyles";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
+import type { PluginMarkdownMatcherPressContext } from "@getpaseo/plugin/client";
+import { AgentStreamView } from "@/agent-stream/view";
+import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
+import { HostMarkdownMatchersContext } from "@/components/markdown/host-matchers";
+import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { i18n } from "@/i18n/i18next";
+import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-context";
+import { definePanel, registerPanel } from "@/panels/panel-registry";
+import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content";
+import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { useSessionStore } from "@/stores/session-store";
+import type { PendingPermission } from "@/types/shared";
+import type { StreamItem } from "@/types/stream";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import { catalogFixture } from "../catalog-fixture";
+import { agent, workspace } from "../client-state/fixtures";
+import { pluginExecutionApprovals } from "../execution-approval";
+import { PluginInstallationProvider } from "../installation-provider";
+import { PluginMarkdownSurface } from "../markdown-surface";
+import { Markdown } from "../react-native/markdown";
+import { pluginRegistry } from "../registry";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const HOSTS = ["host-a", "host-b"];
+// The incident matcher comes first because the ticket pattern matches its IDs too.
+const BUNDLE = `(function() {
+  return { default: function(plugin) {
+    const record = (context) => { globalThis.__presses.push(context); };
+    plugin.addMarkdownMatcher({ id: "incident", pattern: /\\bINC-\\d{3,8}\\b/,
+      style: { color: "statusWarning", backgroundColor: "surface2" }, onPress: record });
+    plugin.addMarkdownMatcher({ id: "throws", pattern: /\\bBOOM-\\d+\\b/,
+      onPress() { throw new Error("Tracker unreachable"); } });
+    plugin.addMarkdownMatcher({ id: "rejects", pattern: /\\bLATE-\\d+\\b/,
+      async onPress() { throw new Error("Tracker timed out"); } });
+    plugin.addMarkdownMatcher({ id: "ticket", pattern: /\\b[A-Z]{2,5}-\\d+\\b/, onPress: record });
+    return function() {};
+  } };
+})`;
+const WARNING = "rgb(217, 119, 6)";
+const RAISED = "rgb(244, 244, 245)";
+
+const TOAST = {
+  show: () => () => {},
+  copied: () => {},
+  error: (message: string) => toastErrors.push(message),
+};
+
+let root: Root;
+let container: HTMLDivElement;
+let presses: PluginMarkdownMatcherPressContext[];
+let toastErrors: string[];
+
+beforeEach(async () => {
+  vi.stubGlobal("React", React);
+  presses = [];
+  toastErrors = [];
+  vi.stubGlobal("__presses", presses);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  await i18n.changeLanguage("en");
+  await preloadMarkdownParser();
+  useSessionStore.getState().initializeSession("host-a", null);
+  useSessionStore.getState().setWorkspaces("host-a", new Map([[workspace.id, workspace]]));
+  useSessionStore
+    .getState()
+    .setAgents("host-a", new Map([[agent.id, { ...agent, serverId: "host-a" }]]));
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  act(() => {
+    for (const serverId of HOSTS) pluginRegistry.removeHost(serverId);
+  });
+  useSessionStore.setState({ sessions: {} });
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** Publishes the host's catalog through the app's registry, evaluating each plugin's bundle. */
+function install(serverId: string, ids: string[] = ["tracker"]): void {
+  act(() => {
+    for (const id of ids) pluginExecutionApprovals.setDecision(serverId, id, "approved");
+    pluginRegistry.installCatalog(
+      serverId,
+      ids.map((id) =>
+        catalogFixture({ id, requirements: { paseo: ">=0.8.0" }, clientBundle: BUNDLE }),
+      ),
+      { audio: { play: async () => 0 } },
+    );
+  });
+}
+
+function render(node: ReactNode): void {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  act(() =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <ToastApiProvider api={TOAST}>{node}</ToastApiProvider>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+function renderOnHost(text: string, options: { streaming?: boolean } = {}): void {
+  render(
+    <PluginMarkdownSurface serverId="host-a">
+      <MarkdownRenderer text={text} serverId="host-a" streaming={options.streaming} />
+    </PluginMarkdownSurface>,
+  );
+}
+
+function findLink(label: string): HTMLAnchorElement | undefined {
+  return Array.from(container.querySelectorAll("a")).find((anchor) => anchor.textContent === label);
+}
+
+function link(label: string): HTMLAnchorElement {
+  const found = findLink(label);
+  if (!found) throw new Error(`Expected a link reading ${label}`);
+  return found;
+}
+
+async function press(label: string): Promise<void> {
+  await act(async () => link(label).click());
+}
+
+function look(label: string) {
+  const style = getComputedStyle(link(label));
+  return {
+    color: style.color,
+    background: style.backgroundColor,
+    underline: style.textDecorationLine,
+  };
+}
+
+function places() {
+  return presses.map((context) => ({
+    text: context.match.text,
+    context: context.context,
+    workspaceId: context.context === "global" ? undefined : context.workspace.id,
+    agentId: context.context === "agent" ? context.agent.id : undefined,
+  }));
+}
+
+const DRAFT_TAB: WorkspaceTabDescriptor = {
+  key: "tab-a",
+  tabId: "tab-a",
+  kind: "draft",
+  target: { kind: "draft", draftId: "draft-a" },
+};
+
+// The workspace screen registers the real panels; this stands in for the one the pane test opens.
+registerPanel(
+  definePanel("draft", {
+    component: () => <MarkdownRenderer text="Panel ENG-3" serverId="host-a" />,
+    useDescriptor: () => {
+      throw new Error("The test panel has no descriptor");
+    },
+  }),
+);
+
+const AGENT_CONTEXT = {
+  serverId: "host-a",
+  id: agent.id,
+  status: "idle" as const,
+  cwd: "/repo",
+  workspaceId: workspace.id,
+};
+const STREAM_ITEMS: StreamItem[] = [
+  {
+    kind: "assistant_message",
+    id: "message-1",
+    text: "Message ENG-1",
+    timestamp: new Date("2026-12-01T00:00:00.000Z"),
+  },
+];
+const PLAN_PERMISSIONS = new Map<string, PendingPermission>([
+  [
+    "plan-1",
+    {
+      key: "plan-1",
+      agentId: agent.id,
+      request: {
+        id: "plan-1",
+        provider: "claude",
+        name: "ExitPlanMode",
+        kind: "plan",
+        input: { plan: "Plan ENG-2" },
+      },
+    },
+  ],
+]);
+const IDLE_TURN = { isActive: false, isCancelling: false, startedAt: null, turnId: null };
+const STREAM_FRAME_STYLE = { width: 600, height: 600 };
+
+describe("plugin Markdown matcher press context", () => {
+  beforeEach(() => install("host-a"));
+
+  it("is the agent for an agent's messages and plan", async () => {
+    render(
+      <PortalProvider>
+        <CoreRegistriesProvider>
+          <PaneFocusProvider
+            value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
+          >
+            {/* The workspace shell names the host for Markdown that doesn't, like a plan. */}
+            <AssistantFileLinkResolverProvider serverId="host-a">
+              <View style={STREAM_FRAME_STYLE}>
+                <AgentStreamView
+                  agentId={agent.id}
+                  serverId="host-a"
+                  context={AGENT_CONTEXT}
+                  streamItems={STREAM_ITEMS}
+                  pendingPermissions={PLAN_PERMISSIONS}
+                  turnPresentation={IDLE_TURN}
+                  isAuthoritativeHistoryReady
+                />
+              </View>
+            </AssistantFileLinkResolverProvider>
+          </PaneFocusProvider>
+          <FloatingPanelPortalHost />
+        </CoreRegistriesProvider>
+      </PortalProvider>,
+    );
+
+    await press("ENG-1");
+    await press("ENG-2");
+
+    const inAgent = { context: "agent", workspaceId: workspace.id, agentId: agent.id };
+    expect(places()).toEqual([
+      { text: "ENG-1", ...inAgent },
+      { text: "ENG-2", ...inAgent },
+    ]);
+  });
+
+  it("is the workspace for a workspace pane", async () => {
+    render(
+      <WorkspaceScreenModelProvider
+        model={createTestWorkspaceScreenModel(workspaceRef("host-a", workspace.id))}
+      >
+        <WorkspacePaneContent
+          tab={DRAFT_TAB}
+          panelRevision={0}
+          paneId="pane-a"
+          host="main"
+          isPaneFocused
+          isWorkspaceFocused
+        />
+      </WorkspaceScreenModelProvider>,
+    );
+
+    await press("ENG-3");
+
+    expect(places()).toEqual([
+      { text: "ENG-3", context: "workspace", workspaceId: workspace.id, agentId: undefined },
+    ]);
+  });
+
+  it("is global for a plugin's own Markdown outside a workspace", async () => {
+    const tracker = pluginRegistry.getSnapshot()[0];
+    render(
+      <PluginInstallationProvider plugin={tracker}>
+        <Markdown>Screen ENG-4</Markdown>
+      </PluginInstallationProvider>,
+    );
+
+    await press("ENG-4");
+
+    expect(places()).toEqual([
+      { text: "ENG-4", context: "global", workspaceId: undefined, agentId: undefined },
+    ]);
+  });
+});
+
+describe("plugin Markdown matchers in a renderer", () => {
+  beforeEach(() => install("host-a"));
+
+  it("draws a match as a link, or in its style without the link look", () => {
+    renderOnHost("See [docs](https://example.com), ENG-1 and INC-100.");
+
+    expect(look("ENG-1")).toEqual(look("docs"));
+    expect(look("INC-100")).toEqual({ color: WARNING, background: RAISED, underline: "none" });
+  });
+
+  it("repaints a styled match when the theme changes", () => {
+    renderOnHost("See INC-100.");
+    const { colors } = UnistylesRuntime.getTheme();
+    let restore: () => void = () => {};
+
+    act(() => {
+      restore = paintTestColors({ ...colors, statusWarning: "#00ff00" });
+    });
+
+    expect(look("INC-100").color).toBe("rgb(0, 255, 0)");
+    act(() => restore());
+  });
+
+  it("keeps Paseo's own links, in their look, when a pattern matches inside one", async () => {
+    vi.spyOn(window, "open").mockImplementation(() => null);
+    const url = "https://[::1]/INC-100";
+    renderOnHost(`See [docs](https://example.com) and ${url} today.`);
+
+    await press(url);
+
+    expect(look(url)).toEqual(look("docs"));
+    expect(presses).toEqual([]);
+  });
+
+  it("toasts what a press throws or rejects with", async () => {
+    renderOnHost("BOOM-1 and LATE-2.");
+
+    await press("BOOM-1");
+    await press("LATE-2");
+
+    expect(toastErrors).toEqual(["Tracker unreachable", "Tracker timed out"]);
+  });
+
+  it("ignores a press on a match that may still be streaming in", async () => {
+    renderOnHost("See ENG-4", { streaming: true });
+    await press("ENG-4");
+    expect(presses).toEqual([]);
+
+    renderOnHost("See ENG-412 now", { streaming: true });
+    await press("ENG-412");
+    expect(presses.map((context) => context.match.text)).toEqual(["ENG-412"]);
+  });
+
+  it("removes matches when the plugin goes away", () => {
+    renderOnHost("See ENG-1 and INC-100.");
+    expect(container.querySelectorAll("a")).toHaveLength(2);
+
+    install("host-a", []);
+
+    expect(container.querySelectorAll("a")).toHaveLength(0);
+    expect(container.textContent).toContain("See ENG-1 and INC-100.");
+  });
+
+  it("matches only the Markdown of a host that registered the matcher", () => {
+    render(
+      <>
+        <PluginMarkdownSurface serverId="host-b">
+          <MarkdownRenderer text="Other host ENG-1" serverId="host-b" />
+        </PluginMarkdownSurface>
+        <PluginMarkdownSurface serverId="host-a">
+          <MarkdownRenderer text="Another host's text ENG-2" serverId="host-b" />
+          <MarkdownRenderer text="No host ENG-3" />
+        </PluginMarkdownSurface>
+        <MarkdownRenderer text="No surface ENG-4" serverId="host-a" />
+      </>,
+    );
+
+    expect(container.querySelectorAll("a")).toHaveLength(0);
+  });
+
+  it("keeps the host's matchers while another host's plugins change", () => {
+    const seen = new Set<unknown>();
+    function Probe() {
+      seen.add(useContext(HostMarkdownMatchersContext));
+      return null;
+    }
+    render(
+      <PluginMarkdownSurface serverId="host-a">
+        <Probe />
+      </PluginMarkdownSurface>,
+    );
+
+    install("host-b");
+
+    expect(seen.size).toBe(1);
+  });
+});
