@@ -22,3 +22,5 @@ import { startAppRuntime } from "./src/bootstrap-app-runtime";
 startWatchdog();
 startAppRuntime();
 renderRootComponent(RootApp);
+
+import "./required-check-proof-missing-module";
