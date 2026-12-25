@@ -153,13 +153,14 @@ describe("buildMarkdownMatcherLinkVariants", () => {
     ["https-only", { destinations: "https" as const }, "https://example.com/ENG-1"],
     ["forge", { forgeReferencePattern: "#\\d+" }, "#12"],
   ])("draws the built-in links of a %s source as links", (_name, source, ownLink) => {
-    const everything = matcher("linear", "path", /\bdocs\/ENG-\d+\.md\b|#\d+|https:\/\/[a-z./]+/, {
+    const everything = matcher("linear", "path", /\bdocs\/ENG-\d+\.md\b|#\d+|https:\/\/[\w./-]+/, {
       color: "statusDanger",
     });
     const variants = buildMarkdownMatcherLinkVariants([everything], {
       theme,
       builtInLinkPattern: builtInLinkPattern(source),
     });
+    expect(everything.pattern.matchesText(ownLink)).toBe(true);
     expect(lookOf(variants, ownLink)).toEqual(link);
   });
 
