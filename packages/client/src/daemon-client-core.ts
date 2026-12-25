@@ -3222,8 +3222,11 @@ export class DaemonClientCore {
     });
   }
 
-  async clearWorkspaceAttention(workspaceId: string | string[]): Promise<void> {
-    const requestId = this.createRequestId();
+  async clearWorkspaceAttention(
+    workspaceId: string | string[],
+    options: DaemonRequestOptions = {},
+  ): Promise<void> {
+    const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "workspace.clear_attention.request",
       workspaceId,
@@ -3232,6 +3235,7 @@ export class DaemonClientCore {
     const response = await this.sendRequest({
       requestId,
       message,
+      timeout: options.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "workspace.clear_attention.response") {
@@ -3248,10 +3252,15 @@ export class DaemonClientCore {
     }
   }
 
-  async markWorkspaceUnread(workspaceId: string, requestId?: string): Promise<void> {
+  async markWorkspaceUnread(
+    workspaceId: string,
+    requestId?: string,
+    timeout?: number,
+  ): Promise<void> {
     const response =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.mark_unread.response">({
         requestId,
+        timeout,
         message: {
           type: "workspace.mark_unread.request",
           workspaceId,
@@ -3817,10 +3826,12 @@ export class DaemonClientCore {
     options: {
       sync?: { generation: string; afterSeq: number };
       requestId?: string;
+      timeout?: number;
     } = {},
   ): Promise<WorkspaceLabelListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "workspace.label.list.request",
         ...(options.sync ? { sync: options.sync } : {}),
@@ -3863,9 +3874,11 @@ export class DaemonClientCore {
     newName?: string;
     color?: Extract<SessionInboundMessage, { type: "workspace.label.update.request" }>["color"];
     requestId?: string;
+    timeout?: number;
   }): Promise<WorkspaceLabelUpdatePayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.update.response">({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "workspace.label.update.request",
         name: options.name,
@@ -3878,9 +3891,11 @@ export class DaemonClientCore {
   deleteWorkspaceLabel(options: {
     name: string;
     requestId?: string;
+    timeout?: number;
   }): Promise<WorkspaceLabelDeletePayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.delete.response">({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: { type: "workspace.label.delete.request", name: options.name },
     });
   }
@@ -3888,9 +3903,11 @@ export class DaemonClientCore {
   inspectWorkspaceLabelDelete(options: {
     name: string;
     requestId?: string;
+    timeout?: number;
   }): Promise<WorkspaceLabelDeleteInspectPayload> {
     return this.sendNamespacedCorrelatedSessionRequest<"workspace.label.delete.inspect.response">({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "workspace.label.delete.inspect.request",
         name: options.name,
@@ -4026,11 +4043,13 @@ export class DaemonClientCore {
   async listWorkspaceScripts(
     workspaceId: string,
     requestId?: string,
+    timeout?: number,
   ): Promise<
     Extract<SessionOutboundMessage, { type: "workspace.script.list.response" }>["payload"]
   > {
     return this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: { type: "workspace.script.list.request", workspaceId },
       responseType: "workspace.script.list.response",
     });
@@ -4040,11 +4059,13 @@ export class DaemonClientCore {
     workspaceId: string,
     scriptName: string,
     requestId?: string,
+    timeout?: number,
   ): Promise<
     Extract<SessionOutboundMessage, { type: "workspace.script.start.response" }>["payload"]
   > {
     return this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: { type: "workspace.script.start.request", workspaceId, scriptName },
       responseType: "workspace.script.start.response",
     });
@@ -4054,11 +4075,13 @@ export class DaemonClientCore {
     workspaceId: string,
     scriptName: string,
     requestId?: string,
+    timeout?: number,
   ): Promise<
     Extract<SessionOutboundMessage, { type: "workspace.script.stop.response" }>["payload"]
   > {
     return this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: { type: "workspace.script.stop.request", workspaceId, scriptName },
       responseType: "workspace.script.stop.response",
     });
@@ -4703,10 +4726,12 @@ export class DaemonClientCore {
   async inspectWorkspaceRecovery(
     workspaceId: string,
     requestId?: string,
+    timeout?: number,
   ): Promise<WorkspaceRecoveryState> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.inspect.response">({
         requestId,
+        timeout,
         message: {
           type: "workspace.recovery.inspect.request",
           workspaceId,
@@ -4725,20 +4750,22 @@ export class DaemonClientCore {
       /** Rows archived before this one. Only a host with `features.archiveHeads` honours it. */
       before?: { archivedAt: string; workspaceId: string };
       signal?: AbortSignal;
+      timeout?: number;
     },
     requestId?: string,
   ): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
-    const { signal, ...request } = options;
+    const { signal, timeout, ...request } = options;
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.list.response">({
         requestId,
         signal,
+        timeout,
         message: { type: "workspace.archive.list.request", ...request },
       });
     return { workspaces: payload.workspaces, hasMore: payload.hasMore };
   }
 
-  async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {
+  async restoreWorkspace(workspaceId: string, requestId?: string, timeout?: number): Promise<void> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.recovery.restore.response">({
         requestId,
@@ -4748,7 +4775,7 @@ export class DaemonClientCore {
         },
         // Restore may wait behind an active archive/removal before running a bounded restore stage;
         // wait for the terminal response or transport disconnect instead of timing out mid-workflow.
-        timeout: 0,
+        timeout: timeout ?? 0,
       });
     if (!payload.accepted) {
       throw new Error(payload.error ?? "Workspace recovery was rejected by the host");
