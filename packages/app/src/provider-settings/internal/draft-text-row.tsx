@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -49,6 +49,14 @@ export function DraftTextControls({
   const [draft, setDraft] = useState(() => openTextDraft(value));
   const [busy, setBusy] = useState<"save" | "clear" | null>(null);
   if (draft.hostValue !== value) setDraft(followHostValue(draft, value));
+  // Controls that have left the screen report nothing: their line may already show newer ones.
+  const onScreen = useRef(false);
+  useLayoutEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
   const type = useCallback((text: string) => setDraft((current) => typeText(current, text)), []);
   const next = draft.text.trim();
   const changed = secret ? next !== "" : next !== value;
@@ -59,7 +67,9 @@ export function DraftTextControls({
       setBusy(kind);
       onError(null);
       void run()
-        .catch((failure: unknown) => onError(toErrorMessage(failure)))
+        .catch((failure: unknown) => {
+          if (onScreen.current) onError(toErrorMessage(failure));
+        })
         .finally(() => setBusy(null));
     },
     [onError],

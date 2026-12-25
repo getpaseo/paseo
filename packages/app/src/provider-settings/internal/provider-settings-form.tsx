@@ -168,7 +168,7 @@ function SelectSetting({
   const { error, write } = useValueWrite(field.key, writer);
   const attached = beside?.field;
   // One stay of a field on this line. A field that leaves and comes back starts a new one, so an
-  // error reported during an earlier stay, however late, is never shown.
+  // error reported during an earlier stay is not shown again.
   const stay = useMemo(() => ({ key: attached?.key }), [attached?.key]);
   const [besideError, setBesideError] = useState<{ stay: object; message: string } | null>(null);
   const reportBeside = useCallback(
