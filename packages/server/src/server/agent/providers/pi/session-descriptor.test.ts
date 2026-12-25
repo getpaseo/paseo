@@ -1,4 +1,13 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, onTestFinished, test } from "vitest";
@@ -765,4 +774,16 @@ test("Pi descriptor scanner scratch buffer pool does not alias under concurrent 
       thinkingOptionId: `level-${i}`,
     });
   }
+});
+
+test("Pi import decodes an escaped session_info type without a timestamp", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-pi-title-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const file = await writeSession(root, [
+    { type: "session", version: 3, id: "escaped", cwd: root, timestamp: "2026-06-09T00:00:00Z" },
+  ]);
+  await appendFile(file, String.raw`{"type":"session_\u0069nfo","name":"Saved title"}` + "\n");
+
+  const [session] = await listPiImportableSessions({ sessionDir: path.join(root, "sessions") });
+  expect(session?.title).toBe("Saved title");
 });

@@ -82,6 +82,8 @@ const headBufferPool: Buffer[] = [];
 const tailBufferPool: Buffer[] = [];
 const EMPTY_BUFFER = Buffer.alloc(0);
 
+// JSON can encode any character in a field name or value as a Unicode escape.
+const UNICODE_ESCAPE = Buffer.from("\\u");
 const NEEDLE_SESSION_INFO = Buffer.from('"session_info"');
 const NEEDLE_MODEL_CHANGE = Buffer.from('"model_change"');
 const NEEDLE_THINKING_LEVEL_CHANGE = Buffer.from('"thinking_level_change"');
@@ -602,8 +604,9 @@ function parseFirstUserMessageFromBuffer(head: Buffer): string | null {
     lineStart = nl === -1 ? len : nl + 1;
     if (!lineBuf) continue;
     if (
-      !lineBuf.includes(NEEDLE_VAL_USER) ||
-      !hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER)
+      !lineBuf.includes(UNICODE_ESCAPE) &&
+      (!lineBuf.includes(NEEDLE_VAL_USER) ||
+        !hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER))
     ) {
       continue;
     }
@@ -624,6 +627,7 @@ function parseFirstUserMessageFromBuffer(head: Buffer): string | null {
 
 function mightMatchHeadLine(lineBuf: Buffer, needFirstUserMessage: boolean): boolean {
   return (
+    lineBuf.includes(UNICODE_ESCAPE) ||
     lineBuf.includes(NEEDLE_SESSION_INFO) ||
     lineBuf.includes(NEEDLE_MODEL_CHANGE) ||
     lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE) ||
@@ -707,6 +711,7 @@ interface PiTailScanState extends PiSessionTail {
 }
 
 function mightMatchTailLine(lineBuf: Buffer, state: PiTailScanState): boolean {
+  if (lineBuf.includes(UNICODE_ESCAPE)) return true;
   if (!state.title && lineBuf.includes(NEEDLE_SESSION_INFO)) return true;
   if (!state.thinkingOptionId && lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE)) return true;
   if (
