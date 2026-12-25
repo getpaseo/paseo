@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { useSessionStore } from "@/stores/session-store";
@@ -60,7 +61,13 @@ beforeEach(async () => {
     pluginExecutionApprovals.setDecision(serverId, PLUGIN_ID, "approved");
     pluginRegistry.installCatalog(
       serverId,
-      [{ id: PLUGIN_ID, requirements: { paseo: ">=0.8.0" }, clientBundle: CLIENT_BUNDLE }],
+      [
+        catalogFixture({
+          id: PLUGIN_ID,
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: CLIENT_BUNDLE,
+        }),
+      ],
       { audio: { play: async () => 0 } },
     );
   }
