@@ -4092,7 +4092,6 @@ export const ar: TranslationResources = {
         defaultValue: "افتراضي",
         environment: "متغيرات البيئة",
         none: "لا شيء",
-        secretRequiredTitle: "{{field}} مطلوب",
         needsField: "يحتاج إلى {{field}}",
         removeMessageWithoutFolder:
           "سيؤدي هذا إلى حذف المزود ومفاتيحه المحفوظة. لا يمكن التراجع عن ذلك.",

@@ -4070,7 +4070,6 @@ export const ja: TranslationResources = {
         defaultValue: "デフォルト",
         environment: "環境変数",
         none: "なし",
-        secretRequiredTitle: "{{field}}が必要です",
         needsField: "{{field}} の入力が必要",
         removeMessageWithoutFolder: "プロバイダーと保存したキーを削除します。元に戻せません。",
       },

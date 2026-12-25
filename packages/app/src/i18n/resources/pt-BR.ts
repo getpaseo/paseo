@@ -4086,7 +4086,6 @@ export const ptBR: TranslationResources = {
         defaultValue: "Padrão",
         environment: "Variáveis de ambiente",
         none: "Nenhuma",
-        secretRequiredTitle: "{{field}} obrigatório",
         needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Isso exclui o provedor e suas chaves salvas. Não pode ser desfeito.",
