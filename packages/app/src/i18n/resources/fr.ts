@@ -4219,6 +4219,7 @@ export const fr: TranslationResources = {
           edit: "Modifier la variable",
           value: "Valeur",
           nameTaken: "Une variable porte déjà ce nom",
+          nameHasEquals: "Un nom ne peut pas contenir =",
           empty: "Vide",
           editItem: "Modifier",
           removeMessage: "Les nouveaux agents ne recevront pas cette variable",

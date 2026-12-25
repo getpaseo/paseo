@@ -4104,6 +4104,7 @@ export const ja: TranslationResources = {
           edit: "変数を編集",
           value: "値",
           nameTaken: "同じ名前の変数がすでにあります",
+          nameHasEquals: "名前に = は使えません",
           empty: "空",
           editItem: "編集",
           removeMessage: "新しいエージェントにはこの変数が渡されません",

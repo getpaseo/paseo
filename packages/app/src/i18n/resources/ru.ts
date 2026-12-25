@@ -4194,6 +4194,7 @@ export const ru: TranslationResources = {
           edit: "Изменить переменную",
           value: "Значение",
           nameTaken: "Переменная с таким именем уже есть",
+          nameHasEquals: "Имя не может содержать =",
           empty: "Пусто",
           editItem: "Изменить",
           removeMessage: "Новые агенты не получат эту переменную",

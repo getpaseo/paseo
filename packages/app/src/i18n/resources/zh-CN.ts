@@ -4068,6 +4068,7 @@ export const zhCN: TranslationResources = {
           edit: "编辑变量",
           value: "值",
           nameTaken: "已存在同名变量",
+          nameHasEquals: "名称不能包含 =",
           empty: "空",
           editItem: "编辑",
           removeMessage: "新的代理不会获得此变量",

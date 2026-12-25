@@ -4141,6 +4141,7 @@ export const es: TranslationResources = {
           edit: "Editar variable",
           value: "Valor",
           nameTaken: "Ya existe una variable con este nombre",
+          nameHasEquals: "El nombre no puede contener =",
           empty: "Vacío",
           editItem: "Editar",
           removeMessage: "Los agentes nuevos no recibirán esta variable",

@@ -8,7 +8,6 @@ import { useSelectOnOpen } from "@/hooks/use-select-on-open";
 import { toErrorMessage } from "@/utils/error-messages";
 import { FormFooter } from "./form-footer";
 import type { ProviderEntry } from "./provider-config";
-import { FormPerOpening } from "./sheet-opening";
 
 interface ProviderRenameSheetProps {
   serverId: string;
@@ -32,18 +31,17 @@ export function ProviderRenameSheet({
 }: ProviderRenameSheetProps) {
   const { config } = useDaemonConfig(serverId);
   // The fields start from what the host holds.
-  if (!config) return null;
+  if (!config || opening === 0) return null;
   return (
-    <FormPerOpening opening={opening}>
-      <RenameForm
-        serverId={serverId}
-        providerId={entry.provider}
-        savedName={entry.label ?? entry.provider}
-        savedDescription={config.providers?.[entry.provider]?.description ?? ""}
-        visible={visible}
-        onClose={onClose}
-      />
-    </FormPerOpening>
+    <RenameForm
+      key={opening}
+      serverId={serverId}
+      providerId={entry.provider}
+      savedName={entry.label ?? entry.provider}
+      savedDescription={config.providers?.[entry.provider]?.description ?? ""}
+      visible={visible}
+      onClose={onClose}
+    />
   );
 }
 

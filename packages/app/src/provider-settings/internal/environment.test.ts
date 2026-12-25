@@ -7,7 +7,7 @@ import { configHost } from "./settings-host";
 function environmentHost(env: Record<string, string> | undefined) {
   const { queryClient, key, sent, answers, client } = configHost(
     env ? { claude: { env } } : {},
-    (patch) => patch.providers?.claude?.env ?? {},
+    (patch) => patch.providers?.claude?.env,
   );
   const write = createEnvironmentWriter({
     serverId: "host",
@@ -15,6 +15,7 @@ function environmentHost(env: Record<string, string> | undefined) {
     queryClient,
     client,
     unavailableMessage: "Host disconnected",
+    nameTakenMessage: "Name taken",
   });
   /** Writes one change and answers it. */
   const apply = async (change: Parameters<typeof write>[0]) => {
@@ -81,6 +82,46 @@ describe("createEnvironmentWriter", () => {
     expect(host.sent[1]).toEqual({ B: "2", C: "3" });
   });
 
+  it.each([
+    { how: "added", change: { from: null, to: { name: "B", value: "mine" } } },
+    { how: "renamed onto it", change: { from: "A", to: { name: "B", value: "mine" } } },
+  ])("refuses a name a write ahead of it took, when a variable is $how", async ({ change }) => {
+    const host = environmentHost({ A: "1" });
+
+    const theirs = host.write({ from: null, to: { name: "B", value: "theirs" } });
+    const mine = host.write(change);
+    const refused = expect(mine).rejects.toThrow("Name taken");
+    await expect.poll(() => host.sent.length).toBe(1);
+    host.answers[0]?.();
+    await theirs;
+    await refused;
+
+    expect(host.sent).toEqual([{ A: "1", B: "theirs" }]);
+  });
+
+  it("renames with the value a write ahead of it stored, when the value was left alone", async () => {
+    const host = environmentHost({ B: "old" });
+
+    const revalue = host.write({ from: "B", to: { name: "B", value: "new" } });
+    const rename = host.write({ from: "B", to: { name: "C", value: "old", keepStored: true } });
+    await expect.poll(() => host.sent.length).toBe(1);
+    host.answers[0]?.();
+    await revalue;
+    await expect.poll(() => host.sent.length).toBe(2);
+    host.answers[1]?.();
+    await rename;
+
+    expect(host.sent[1]).toEqual({ C: "new" });
+  });
+
+  it("keeps the typed value of a renamed variable that is gone, whatever its name", async () => {
+    const host = environmentHost({});
+
+    await expect(
+      host.apply({ from: "toString", to: { name: "MY_VAR", value: "hello", keepStored: true } }),
+    ).resolves.toEqual({ MY_VAR: "hello" });
+  });
+
   it("writes nothing while the host's config has not loaded", async () => {
     const host = environmentHost({ A: "1" });
     host.queryClient.removeQueries({ queryKey: host.key });
@@ -117,7 +158,7 @@ describe("readVariableDraft", () => {
     { when: "spaces are all that tell it from a name", from: null, name: " A " },
     { when: "a variable is renamed onto another", from: "B" as const, name: "A" },
   ])("refuses a name that is taken when $when", ({ from, name }) => {
-    expect(typed(from, { name, value: "3" })).toEqual({ change: null, nameTaken: true });
+    expect(typed(from, { name, value: "3" })).toEqual({ change: null, nameError: "taken" });
   });
 
   it.each([
@@ -126,8 +167,19 @@ describe("readVariableDraft", () => {
   ])("adds the variable when $when", ({ name }) => {
     expect(typed(null, { name, value: "" }).change).toEqual({
       from: null,
-      to: { name, value: "" },
+      to: { name, value: "", keepStored: false },
     });
+  });
+
+  it.each([
+    { when: "a new variable is pasted as one line", from: null, name: "A_URL=https://proxy" },
+    { when: "a variable is renamed", from: "B" as const, name: "B=2" },
+  ])("refuses a name with = in it when $when", ({ from, name }) => {
+    expect(typed(from, { name, value: "" })).toEqual({ change: null, nameError: "equals" });
+  });
+
+  it("opens empty for a variable that is gone, whatever its name", () => {
+    expect(openVariableDraft({}, "toString")).toEqual({ name: "toString", value: "" });
   });
 
   it("has nothing to write without a name, or before an edit changes anything", () => {
@@ -138,15 +190,29 @@ describe("readVariableDraft", () => {
   it("trims a name the user typed and leaves the value alone", () => {
     expect(typed("B", { name: " C ", value: " 3 " }).change).toEqual({
       from: "B",
-      to: { name: "C", value: " 3 " },
+      to: { name: "C", value: " 3 ", keepStored: false },
     });
   });
 
-  it("renames without bringing back a value another client has since changed", () => {
-    expect(typed("B", { name: "C", value: "2" }, { A: "1", B: "new" }).change).toEqual({
+  it("says which value to keep when a rename leaves it alone", () => {
+    expect(typed("B", { name: "C", value: "2" }).change).toEqual({
       from: "B",
-      to: { name: "C", value: "new" },
+      to: { name: "C", value: "2", keepStored: true },
     });
+  });
+
+  it("keeps the typed value of a renamed variable that is gone, whatever its name", () => {
+    const opened = openVariableDraft({ toString: "hello" }, "toString");
+    const draft = { name: "MY_VAR", value: "hello" };
+    const read = readVariableDraft({
+      variables: {},
+      from: "toString",
+      opened,
+      draft,
+      submitted: false,
+    });
+
+    expect(read.change?.to?.value).toBe("hello");
   });
 
   it("does not call the name it has just written taken", () => {
@@ -158,6 +224,6 @@ describe("readVariableDraft", () => {
       submitted: true,
     });
 
-    expect(read.nameTaken).toBe(false);
+    expect(read.nameError).toBeNull();
   });
 });

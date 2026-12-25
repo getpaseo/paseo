@@ -723,7 +723,8 @@ export class ProviderSnapshotManager {
   /** Whether the user gave this provider its own env, command or instance settings. */
   private configuresLaunch(definition: ProviderDefinition): boolean {
     const settings = definition.configuration?.runtimeSettings;
-    return Boolean(settings?.env || settings?.command || definition.configuration?.instance);
+    const env = Object.keys(settings?.env ?? {});
+    return Boolean(env.length > 0 || settings?.command || definition.configuration?.instance);
   }
 
   /**

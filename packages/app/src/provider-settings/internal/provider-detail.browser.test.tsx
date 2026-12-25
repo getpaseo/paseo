@@ -345,8 +345,12 @@ it("offers the pencil once the host's config says what a rename would replace", 
   await expect.element(pencil).toBeVisible();
 });
 
+function claudeAccount({ removing }: { removing: boolean }): ProviderDetailState {
+  return { ...account("claude", []), removing };
+}
+
 /** Claude's detail with these variables, on a host that cannot be reached to write. */
-function renderVariables(env: Record<string, string> | undefined) {
+function renderVariables(env: Record<string, string> | undefined, { removing = false } = {}) {
   const queryClient = new QueryClient();
   connectHost(queryClient, "host");
   queryClient.setQueryData(daemonConfigQueryKey("host"), {
@@ -356,7 +360,7 @@ function renderVariables(env: Record<string, string> | undefined) {
   renderInHost(
     <QueryClientProvider client={queryClient}>
       <ToastApiProvider api={toast}>
-        <ProviderDetail serverId="host" detail={account("claude", [])} />
+        <ProviderDetail serverId="host" detail={claudeAccount({ removing })} />
       </ToastApiProvider>
     </QueryClientProvider>,
   );
@@ -396,6 +400,25 @@ it("saves a variable only once it has a name no other variable has", async () =>
   await expect.element(saveVariable()).toBeDisabled();
   await variableName().fill("ZONE");
   await expect.element(saveVariable()).toBeEnabled();
+});
+
+it("says why a name with = in it cannot be saved", async () => {
+  renderVariables(undefined);
+  await addVariable().click();
+
+  await variableName().fill("BASE_URL=https://proxy.example.test");
+
+  await expect.element(page.getByText("A name can't contain =")).toBeVisible();
+  await expect.element(saveVariable()).toBeDisabled();
+});
+
+it("changes no variable while the provider is being removed", async () => {
+  renderVariables({ REGION: "eu" }, { removing: true });
+
+  await expect.element(addVariable()).toBeDisabled();
+  await expect
+    .element(page.getByTestId("provider-variable-row-REGION").getByRole("button"))
+    .toBeDisabled();
 });
 
 it("keeps the variable sheet and what was typed when the host cannot be reached", async () => {

@@ -80,8 +80,8 @@ export function useProviderDetail({
   const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
   const listed = Boolean(entries?.some((entry) => entry.provider === provider));
   const removing = useProviderRemoval({ serverId, providerId: provider, listed });
-  const { sheet: renameSheet, open: openRenameSheet, close: stopRenaming } = useSheetOpening(null);
-  const startRenaming = useCallback(() => openRenameSheet(null), [openRenameSheet]);
+  const renameSheet = useSheetOpening();
+  const { open: startRenaming, close: stopRenaming } = renameSheet;
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
@@ -120,7 +120,7 @@ export function useProviderDetail({
     installation,
     checking,
     checkAgain,
-    renameSheet,
+    renameSheet: { visible: renameSheet.visible, opening: renameSheet.opening },
     startRenaming,
     stopRenaming,
   };
@@ -210,7 +210,9 @@ function AccountDetail({ serverId, detail }: ProviderDetailProps) {
         updates={installation.updates}
         action={installation.action}
       />
-      {instances ? <AdvancedSection serverId={serverId} provider={entry.provider} /> : null}
+      {instances ? (
+        <AdvancedSection serverId={serverId} provider={entry.provider} disabled={detail.removing} />
+      ) : null}
       {view.models ? (
         <ProviderModels
           serverId={serverId}

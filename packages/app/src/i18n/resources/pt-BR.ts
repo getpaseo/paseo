@@ -4122,6 +4122,7 @@ export const ptBR: TranslationResources = {
           edit: "Editar variável",
           value: "Valor",
           nameTaken: "Já existe uma variável com este nome",
+          nameHasEquals: "O nome não pode conter =",
           empty: "Vazio",
           editItem: "Editar",
           removeMessage: "Novos agentes não receberão esta variável",

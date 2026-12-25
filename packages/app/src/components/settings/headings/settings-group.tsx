@@ -34,11 +34,13 @@ export function SettingsGroup({
         <View style={styles.titleRow}>
           <Text style={styles.title}>{title}</Text>
           {info ? (
-            <SettingsInfoTip
-              title={title}
-              info={info}
-              testID={testID ? `${testID}-info` : undefined}
-            />
+            <HeadingControl>
+              <SettingsInfoTip
+                title={title}
+                info={info}
+                testID={testID ? `${testID}-info` : undefined}
+              />
+            </HeadingControl>
           ) : null}
         </View>
         <HeadingControl>{trailing}</HeadingControl>

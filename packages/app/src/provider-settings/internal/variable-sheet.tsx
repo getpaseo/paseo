@@ -12,23 +12,22 @@ import {
   type EnvironmentVariables,
 } from "./environment";
 import { FormFooter } from "./form-footer";
-import { FormPerOpening, type SheetOpening } from "./sheet-opening";
 
 interface VariableSheetProps {
-  /** Its subject is the variable being edited, or null to add one. */
-  sheet: SheetOpening<string | null>;
+  visible: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
+  /** The variable being edited, or null to add one. */
+  from: string | null;
   variables: EnvironmentVariables;
   write: (change: EnvironmentChange) => Promise<void>;
   onClose: () => void;
 }
 
 /** One variable's name and value, saved together. */
-export function VariableSheet({ sheet, ...props }: VariableSheetProps) {
-  return (
-    <FormPerOpening opening={sheet.opening}>
-      <VariableForm visible={sheet.visible} from={sheet.subject} {...props} />
-    </FormPerOpening>
-  );
+export function VariableSheet(props: VariableSheetProps) {
+  if (props.opening === 0) return null;
+  return <VariableForm key={props.opening} {...props} />;
 }
 
 function VariableForm({
@@ -37,7 +36,7 @@ function VariableForm({
   variables,
   write,
   onClose,
-}: Omit<VariableSheetProps, "sheet"> & { visible: boolean; from: string | null }) {
+}: Omit<VariableSheetProps, "opening">) {
   const { t } = useTranslation();
   // What the host held when the sheet opened.
   const [opened] = useState(() => openVariableDraft(variables, from));
@@ -49,7 +48,7 @@ function VariableForm({
 
   const save = useMutation({ mutationFn: write, onSuccess: onClose });
   const saving = save.isPending;
-  const { change, nameTaken } = readVariableDraft({
+  const { change, nameError } = readVariableDraft({
     variables,
     from,
     opened,
@@ -89,8 +88,12 @@ function VariableForm({
     [canSave, close, saving, submit, t],
   );
 
+  const refusals = {
+    taken: t("settings.providers.instance.variables.nameTaken"),
+    equals: t("settings.providers.instance.variables.nameHasEquals"),
+  };
   let error: string | null = null;
-  if (nameTaken) error = t("settings.providers.instance.variables.nameTaken");
+  if (nameError) error = refusals[nameError];
   else if (save.error) error = toErrorMessage(save.error);
 
   return (

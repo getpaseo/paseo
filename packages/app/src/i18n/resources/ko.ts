@@ -4145,6 +4145,7 @@ export const ko: TranslationResources = {
           edit: "변수 편집",
           value: "값",
           nameTaken: "같은 이름의 변수가 이미 있습니다",
+          nameHasEquals: "이름에는 =를 사용할 수 없습니다",
           empty: "비어 있음",
           editItem: "편집",
           removeMessage: "새 에이전트에는 이 변수가 전달되지 않습니다",

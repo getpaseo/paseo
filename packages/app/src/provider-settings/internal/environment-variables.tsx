@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -26,31 +26,58 @@ export function EnvironmentVariableRows({
   serverId,
   provider,
   variables,
+  disabled,
 }: {
   serverId: string;
   provider: string;
   variables: EnvironmentVariables;
+  disabled: boolean;
 }) {
   const { t } = useTranslation();
   const write = useEnvironmentWriter(serverId, provider);
-  const { sheet, open, close } = useSheetOpening<string | null>(null);
-  const add = useCallback(() => open(null), [open]);
+  const sheet = useSheetOpening();
+  const { open, close } = sheet;
+  // The variable the latest opening is about, or null to add one.
+  const [edited, setEdited] = useState<string | null>(null);
+  const openFor = useCallback(
+    (name: string | null) => {
+      setEdited(name);
+      open();
+    },
+    [open],
+  );
+  const add = useCallback(() => openFor(null), [openFor]);
 
   return (
     <View>
       <SettingsRow label={t("settings.providers.instance.environment")} />
       <SettingsRowChildren>
         {Object.entries(variables).map(([name, value]) => (
-          <VariableRow key={name} name={name} value={value} write={write} onEdit={open} />
+          <VariableRow
+            key={name}
+            name={name}
+            value={value}
+            write={write}
+            onEdit={openFor}
+            disabled={disabled}
+          />
         ))}
         <SettingsAddRow
           key="add"
           label={t("settings.providers.instance.variables.add")}
           onPress={add}
+          disabled={disabled}
           testID="provider-variable-add"
         />
       </SettingsRowChildren>
-      <VariableSheet sheet={sheet} variables={variables} write={write} onClose={close} />
+      <VariableSheet
+        visible={sheet.visible}
+        opening={sheet.opening}
+        from={edited}
+        variables={variables}
+        write={write}
+        onClose={close}
+      />
     </View>
   );
 }
@@ -67,6 +94,7 @@ function useEnvironmentWriter(serverId: string, providerId: string) {
         queryClient,
         client,
         unavailableMessage: t("workspace.terminal.hostDisconnected"),
+        nameTakenMessage: t("settings.providers.instance.variables.nameTaken"),
       }),
     [client, providerId, queryClient, serverId, t],
   );
@@ -77,11 +105,13 @@ function VariableRow({
   value,
   write,
   onEdit,
+  disabled,
 }: {
   name: string;
   value: string;
   write: ReturnType<typeof createEnvironmentWriter>;
   onEdit: (name: string) => void;
+  disabled: boolean;
 }) {
   const { t } = useTranslation();
   const remove = useMutation({ mutationFn: () => write({ from: name, to: null }) });
@@ -106,7 +136,7 @@ function VariableRow({
     >
       <SettingsRowMenu
         label={t("settings.providers.actions.menu", { name })}
-        disabled={remove.isPending}
+        disabled={disabled || remove.isPending}
       >
         <DropdownMenuItem leading={editIcon} onSelect={edit}>
           {t("settings.providers.instance.variables.editItem")}

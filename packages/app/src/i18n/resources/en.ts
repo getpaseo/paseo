@@ -4235,6 +4235,7 @@ export const en = {
           edit: "Edit variable",
           value: "Value",
           nameTaken: "A variable with this name already exists",
+          nameHasEquals: "A name can't contain =",
           empty: "Empty",
           editItem: "Edit",
           removeMessage: "New agents won't get this variable",

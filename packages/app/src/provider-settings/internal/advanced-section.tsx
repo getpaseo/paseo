@@ -10,7 +10,16 @@ const NO_VARIABLES: Record<string, string> = {};
  * What config.json passes to this provider's program at launch. The command is read-only here: a
  * config patch can set one but cannot remove it.
  */
-export function AdvancedSection({ serverId, provider }: { serverId: string; provider: string }) {
+export function AdvancedSection({
+  serverId,
+  provider,
+  disabled,
+}: {
+  serverId: string;
+  provider: string;
+  /** The provider is being removed, so a write would leave a config entry behind it. */
+  disabled: boolean;
+}) {
   const { t } = useTranslation();
   const { config } = useDaemonConfig(serverId);
   // What the host holds is unknown until its config has loaded.
@@ -28,6 +37,7 @@ export function AdvancedSection({ serverId, provider }: { serverId: string; prov
           serverId={serverId}
           provider={provider}
           variables={configured?.env ?? NO_VARIABLES}
+          disabled={disabled}
         />
       </SettingsCard>
     </SettingsSection>
