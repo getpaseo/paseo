@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { connectAsOwner } from "./host-owner";
 import { runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
 
@@ -47,22 +48,117 @@ export async function expectAccessControlLockedByPassword(page: Page): Promise<v
   );
 }
 
-export async function setHostPassword(page: Page, password: string): Promise<void> {
+export async function openHostPasswordSheet(page: Page): Promise<void> {
   await page.getByTestId("devices-password-row").click();
-  await page.getByTestId("daemon-password-new-input").fill(password);
-  await page.getByTestId("daemon-password-confirm-input").fill(password);
-  await page.getByTestId("daemon-password-submit-button").click();
-  await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await expectHostPassword(page, "On");
+  await expect(hostPasswordSheet(page)).toBeVisible();
 }
 
-export async function removeHostPassword(page: Page, currentPassword: string): Promise<void> {
-  await page.getByTestId("devices-password-row").click();
-  await page.getByRole("button", { name: "Remove password", exact: true }).click();
-  await page.getByTestId("daemon-password-current-input").fill(currentPassword);
+function hostPasswordSheet(page: Page) {
+  return page.getByTestId("daemon-password-sheet");
+}
+
+export async function expectHostPasswordSheetClosed(page: Page): Promise<void> {
+  await expect(hostPasswordSheet(page)).toHaveCount(0);
+}
+
+/** Cancels the open step. Removing starts from the change step, so its Cancel goes back there. */
+export async function cancelHostPasswordSheet(page: Page): Promise<void> {
+  await hostPasswordSheet(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("daemon-password-new-input")).toBeVisible();
+  await hostPasswordSheet(page).getByRole("button", { name: "Cancel" }).click();
+  await expectHostPasswordSheetClosed(page);
+}
+
+/** What the open sheet says the change does. */
+export async function expectPasswordSheetSays(page: Page, sentence: string): Promise<void> {
+  await expect(page.getByTestId("daemon-password-info")).toContainText(sentence);
+}
+
+/** The sentences are on screen without scrolling. */
+export async function expectPasswordSheetOpensOnWhatItDoes(page: Page): Promise<void> {
+  await expect(page.getByTestId("daemon-password-info")).toBeInViewport({ ratio: 1 });
+}
+
+export async function expectDisconnectedByPassword(page: Page, devices: string[]): Promise<void> {
+  const card = page.getByTestId("daemon-password-disconnects");
+  await expect(card.getByTestId(/^connected-session-/)).toHaveCount(devices.length);
+  for (const device of devices) {
+    await expect(card.getByText(device, { exact: true })).toBeVisible();
+  }
+}
+
+async function submitHostPasswordSheet(page: Page): Promise<void> {
   await page.getByTestId("daemon-password-submit-button").click();
-  await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await expectHostPassword(page, "Off");
+}
+
+export async function submitNewHostPassword(page: Page, password: string): Promise<void> {
+  await page.getByTestId("daemon-password-new-input").fill(password);
+  await page.getByTestId("daemon-password-confirm-input").fill(password);
+  await submitHostPasswordSheet(page);
+}
+
+/** Keeps the next password change from reaching the host until the test releases it. */
+export function holdPasswordChange(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "daemon.auth.password.set.request" ? "hold" : null),
+    "The password change is held",
+  );
+}
+
+/** The password was submitted and its form is still open, waiting for the host. */
+export async function expectSettingHostPassword(page: Page): Promise<void> {
+  const submit = page.getByRole("button", { name: "Setting...", exact: true });
+  await expect(submit).toBeVisible();
+  await expect(submit).toBeDisabled();
+}
+
+export async function submitHostPasswordChange(
+  page: Page,
+  { current, next }: { current: string; next: string },
+): Promise<void> {
+  await page.getByTestId("daemon-password-current-input").fill(current);
+  await submitNewHostPassword(page, next);
+}
+
+export async function expectWrongHostPassword(page: Page): Promise<void> {
+  await expect(
+    hostPasswordSheet(page).getByText("Host password is incorrect.", { exact: true }),
+  ).toBeVisible();
+}
+
+export async function startRemovingHostPassword(page: Page): Promise<void> {
+  await hostPasswordSheet(page)
+    .getByRole("button", { name: "Remove password", exact: true })
+    .click();
+  await expect(hostPasswordSheet(page).getByText("Remove host password")).toBeVisible();
+}
+
+export async function confirmHostPasswordRemoval(page: Page, current: string): Promise<void> {
+  await page.getByTestId("daemon-password-current-input").fill(current);
+  await submitHostPasswordSheet(page);
+}
+
+function signInAfterRemoval(page: Page) {
+  return page.getByTestId("daemon-password-after-change");
+}
+
+export async function expectSignInAfterRemoval(page: Page, status: string): Promise<void> {
+  await expect(signInAfterRemoval(page).getByText(status, { exact: true })).toBeVisible();
+}
+
+export async function expectNoSignInAfterRemoval(page: Page): Promise<void> {
+  await expect(signInAfterRemoval(page)).toHaveCount(0);
+}
+
+/** A host without accounts has nothing left to ask a new device for. */
+export async function expectRemovalOpensHost(page: Page): Promise<void> {
+  await expect(page.getByTestId("daemon-password-remove-warning")).toContainText(
+    "able to connect without a password",
+  );
+}
+
+export async function expectToast(page: Page, message: string): Promise<void> {
+  await expect(page.getByText(message, { exact: true })).toBeVisible();
 }
 
 export async function disableAccessControl(page: Page): Promise<void> {

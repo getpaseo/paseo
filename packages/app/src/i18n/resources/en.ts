@@ -2246,6 +2246,7 @@ export const en = {
       inviteRequiredHint: "Only people you invite can connect",
       passwordOrInviteRequired: "Host password or invite required",
       passwordOrInviteRequiredHint: "Anyone with either can connect",
+      afterChange: "After this change",
     },
     access: {
       title: "Access",
@@ -2311,28 +2312,35 @@ export const en = {
       clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
     password: {
-      setTitle: "Set password",
-      changeTitle: "Change password",
-      removeTitle: "Remove password",
+      setTitle: "Set host password",
+      changeTitle: "Change host password",
+      removeTitle: "Remove host password",
       setAction: "Set password",
       setting: "Setting...",
-      saveAction: "Save password",
-      saving: "Saving...",
+      changeAction: "Change password",
+      changing: "Changing...",
       removeAction: "Remove password",
       removing: "Removing...",
       show: "Show password",
       hide: "Hide password",
-      setInfo:
-        "Other remote devices disconnect immediately and will need this password. This device stays connected.",
-      setInfoAccessControl:
-        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
-      changeInfo:
-        "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
-      changeInfoAccessControl:
-        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
+      intro: {
+        set: "Anyone with this password gets full control. You stay signed in.",
+        setHoldsAccessControl:
+          "Anyone with this password gets full control. A password keeps access control on. You stay signed in.",
+        change: "Everyone using the current password is signed out. You stay signed in.",
+        changeKeepsSignedInDevices:
+          "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
+        removeSignsIn: "This device signs in as {{name}}.",
+        removeSignsOut: "Everyone using the password is signed out. You stay signed in.",
+        removeSignsOutAndIn:
+          "Everyone using the password is signed out. This device signs in as {{name}}.",
+        removeKeepsAccessControl: "Access control stays on. New devices will need an invite.",
+        removeKeepsAccessControlAndSignsIn:
+          "Access control stays on. New devices will need an invite. This device signs in as {{name}}.",
+      },
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
-      removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
+      disconnected: "Disconnected until signed in",
       fields: {
         current: "Current password",
         new: "New password",
@@ -2341,7 +2349,7 @@ export const en = {
       },
       errors: {
         currentRequired: "Enter the current password.",
-        currentIncorrect: "Current password is incorrect.",
+        currentIncorrect: "Host password is incorrect.",
         tooShort: "Use at least 8 characters.",
         tooLong: "Password must be 72 bytes or fewer.",
         mismatch: "Passwords do not match.",
@@ -2350,10 +2358,10 @@ export const en = {
         set: "Password set.",
         setDisconnectedOne: "Password set. Disconnected 1 other device.",
         setDisconnectedOther: "Password set. Disconnected {{count}} other devices.",
-        updated: "Password updated.",
-        updatedDisconnectedOne: "Password updated. Disconnected 1 other device.",
-        updatedDisconnectedOther: "Password updated. Disconnected {{count}} other devices.",
-        removed: "Password removed.",
+        changed: "Password changed.",
+        changedSignedOutOne: "Password changed. 1 other signed out.",
+        changedSignedOutOther: "Password changed. {{count}} others signed out.",
+        removed: "Host password removed",
       },
     },
     connected: {

@@ -119,10 +119,12 @@ describe("host access", () => {
         accessControl: { on: false, effect: "requires_sign_in" },
       },
       relayUpgradeImpact: { clientsStatus: "ready" },
+      enableClosesRelay: true,
     });
     expect(openModel({ access: open(true) })).toMatchObject({
       hostAccess: { signIn: "not_required_on_direct" },
       relayUpgradeImpact: null,
+      enableClosesRelay: false,
     });
     expect(protectedModel({ access: inviteOnly }).hostAccess).toEqual({
       signIn: "invite_required",

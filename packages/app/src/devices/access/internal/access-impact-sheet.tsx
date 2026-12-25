@@ -7,18 +7,16 @@ import {
   SheetHeaderSubtitle,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { formatSessionTitle, formatTransportLabel } from "@/devices/device-display";
-import { StatusDot } from "@/devices/status-dot";
+import type { AccessImpact } from "@/devices/access/access-impact";
+import { SessionCard, SessionsPending } from "@/devices/session-card";
 import type { SheetOutcome } from "./change-lock";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
-import type { AccessImpact } from "./model";
 
 const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
 const SNAP_POINTS: string[] = ["72%", "92%"];
-const ONLINE_DOT = <StatusDot tone="online" />;
 
 const CHANGES = {
   enable: {
@@ -141,13 +139,7 @@ function AccessImpactSheetOpen({
           />
         </>
       ) : (
-        <Text style={styles.intro} testID={`${copy.testID}-clients-pending`}>
-          {t(
-            impact.clientsStatus === "loading"
-              ? "devices.accessImpact.clientsLoading"
-              : "devices.accessImpact.clientsUnavailable",
-          )}
-        </Text>
+        <SessionsPending status={impact.clientsStatus} testID={`${copy.testID}-clients-pending`} />
       )}
       {error ? (
         <Alert size="sm" variant="error" description={error} testID={`${copy.testID}-error`} />
@@ -168,30 +160,8 @@ function SessionGroup({
   if (items.length === 0) return null;
   return (
     <SettingsSection title={title} flush>
-      <SettingsCard testID={testID}>
-        {items.map((session) => (
-          <SessionRow key={session.sessionId} session={session} />
-        ))}
-      </SettingsCard>
+      <SessionCard sessions={items} testID={testID} />
     </SettingsSection>
-  );
-}
-
-function SessionRow({ session }: { session: DaemonSessionSummary }) {
-  const { t } = useTranslation();
-  const title = formatSessionTitle(session, t);
-  const thisDevice = t("devices.connected.thisDevice");
-  const hint =
-    session.isCurrentSession && title !== thisDevice
-      ? thisDevice
-      : formatTransportLabel(session.transport, null, t);
-  return (
-    <SettingsRow
-      label={title}
-      hint={hint}
-      leading={ONLINE_DOT}
-      testID={`access-impact-session-${session.sessionId}`}
-    />
   );
 }
 
