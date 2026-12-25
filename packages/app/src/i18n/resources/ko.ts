@@ -1427,6 +1427,8 @@ export const ko: TranslationResources = {
       done: "완료",
     },
     display: {
+      activityTitle: "활동",
+      showActivity: "활동 표시",
       showBackground: "백그라운드 표시",
       trigger: "표시 설정",
       heading: "표시",

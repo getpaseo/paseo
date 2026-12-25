@@ -255,7 +255,12 @@ afterEach(() => {
     runtime.setHostsAndSync([]);
     for (const serverId of seededServerIds) useSessionStore.getState().clearSession(serverId);
     useSidebarOrderStore.setState({ projectOrder: [] });
-    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+    useSidebarViewStore.setState({
+      hostFilters: [],
+      projectFilters: [],
+      groupMode: "project",
+      showActivity: false,
+    });
   });
 });
 
@@ -383,6 +388,45 @@ describe("mobile sidebar project row cleanup", () => {
 });
 
 const DEVBOX_ID = "srv-devbox";
+
+function hostsWithReadyFeature(): SidebarHostFixture[] {
+  const workspaces = makeWorkspaces();
+  workspaces[1]!.status = "attention";
+  return [{ serverId: SERVER_ID, label: "Local", workspaces }];
+}
+
+describe("Activity", () => {
+  it("stays hidden until Show activity is on", async () => {
+    const container = await mountSidebarList(false, hostsWithReadyFeature());
+    expect(byTestId(container, "sidebar-activity")).toBeNull();
+  });
+
+  it("docks above the scrolling projects on wide layouts and folds under its own key", async () => {
+    useSidebarViewStore.setState({ showActivity: true });
+    const container = await mountSidebarList(false, hostsWithReadyFeature());
+    const dock = byTestId(container, "sidebar-activity-dock");
+    expect(dock).not.toBeNull();
+    const list = byTestId(container, "sidebar-project-workspace-list-scroll");
+    expect(list?.contains(dock!)).toBe(false);
+    const ready = () => byTestId(container, "sidebar-activity-rows-attention")?.textContent ?? "";
+    expect(ready()).toContain("feature");
+    expect(ready()).not.toContain("main");
+
+    await act(async () => byTestId(container, "sidebar-activity-header")!.click());
+    await expect.poll(() => byTestId(container, "sidebar-activity-rows-attention")).toBeNull();
+    expect(
+      useSidebarCollapsedSectionsStore.getState().collapsedWorkspaceGroupKeys.has("activity"),
+    ).toBe(true);
+  });
+
+  it("scrolls with the projects on compact layouts", async () => {
+    useSidebarViewStore.setState({ showActivity: true });
+    const container = await mountSidebarList(true, hostsWithReadyFeature());
+    expect(byTestId(container, "sidebar-activity-dock")).toBeNull();
+    const list = byTestId(container, "sidebar-project-workspace-list-scroll");
+    expect(list?.contains(byTestId(container, "sidebar-activity"))).toBe(true);
+  });
+});
 
 function hostsWithScratchWorkspaces(): SidebarHostFixture[] {
   return [

@@ -1436,6 +1436,8 @@ export const ar: TranslationResources = {
       done: "تم",
     },
     display: {
+      activityTitle: "النشاط",
+      showActivity: "إظهار النشاط",
       showBackground: "إظهار مساحات العمل في الخلفية",
       trigger: "تفضيلات العرض",
       heading: "العرض",

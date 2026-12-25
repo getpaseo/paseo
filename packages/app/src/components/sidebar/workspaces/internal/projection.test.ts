@@ -12,6 +12,7 @@ import {
   resolveSidebarProjectIconTargets,
 } from "@/utils/sidebar-project-row-model";
 import {
+  ACTIVITY_GROUP_KEY,
   buildSidebarProjection,
   buildSidebarShortcutsProjection,
   collectVisibleKeys,
@@ -1025,5 +1026,92 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       expect(secondProjection).toBe(firstProjection);
       expect(secondProjection.sections).toBe(firstProjection.sections);
     });
+  });
+});
+
+describe("Activity", () => {
+  function activityInput(overrides: Partial<ProjectionInput> = {}) {
+    const ready = makeWorkspace("ready", "attention");
+    const archiving = makeWorkspace("archiving", "running");
+    const done = makeWorkspace("done", "done");
+    const base = baseInput();
+    const entries = new Map(base.workspaceEntriesByKey);
+    entries.set(ready.entry.workspaceKey, ready.entry);
+    entries.set(archiving.entry.workspaceKey, {
+      ...archiving.entry,
+      archivingAt: "2026-12-20T00:00:00.000Z",
+    });
+    entries.set(done.entry.workspaceKey, done.entry);
+    return baseInput({
+      projects: [makeProject([...base.projects[0]!.workspaces, ready.placement, done.placement])],
+      workspaceEntriesByKey: entries,
+      showActivity: true,
+      ...overrides,
+    });
+  }
+
+  it("is off by default and outside Project grouping", () => {
+    expect(buildSidebarProjection(baseInput()).activity).toBeNull();
+    expect(buildSidebarProjection(activityInput({ groupMode: "status" })).activity).toBeNull();
+    expect(buildSidebarProjection(activityInput({ groupMode: "none" })).activity).toBeNull();
+  });
+
+  it("groups non-done workspaces, pinned ones included, by status and leaves archiving rows out", () => {
+    const { activity } = buildSidebarProjection(activityInput());
+    expect(activity?.header).toMatchObject({
+      title: "Activity",
+      fold: { kind: "group", key: ACTIVITY_GROUP_KEY },
+    });
+    const groups = childSectionsOf(activity!);
+    expect(groups.map((group) => group.key)).toEqual([
+      "activity:needs_input",
+      "activity:attention",
+      "activity:running",
+    ]);
+    expect(groups.map((group) => group.header?.fold)).toEqual([
+      { kind: "group", key: "activity:needs_input" },
+      { kind: "group", key: "activity:attention" },
+      { kind: "group", key: "activity:running" },
+    ]);
+    expect(groups.flatMap((group) => sectionRowIds(group))).toEqual([
+      "unpinned",
+      "ready",
+      "pinned",
+    ]);
+  });
+
+  it("takes no keyboard shortcut and no place in the visible-row order", () => {
+    const without = buildSidebarProjection(activityInput({ showActivity: false }));
+    const withActivity = buildSidebarProjection(activityInput());
+    expect(withActivity.shortcuts).toEqual(without.shortcuts);
+    expect(collectVisibleKeys(withActivity.sections, null)).toEqual(
+      collectVisibleKeys(without.sections, null),
+    );
+  });
+
+  it("folds to the active workspace and disappears when nothing is active", () => {
+    const folded = buildSidebarProjection(
+      activityInput({ collapsedWorkspaceGroupKeys: new Set([ACTIVITY_GROUP_KEY]) }),
+    ).activity!;
+    expect(folded.body).toEqual([]);
+    expect(folded.rows?.kind).toBe("collapsed");
+    const idle = makeWorkspace("idle", "done");
+    expect(
+      buildSidebarProjection(
+        baseInput({
+          showActivity: true,
+          projects: [makeProject([idle.placement])],
+          pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+          workspaceEntriesByKey: new Map([[idle.entry.workspaceKey, idle.entry]]),
+        }),
+      ).activity,
+    ).toBeNull();
+  });
+
+  it("keeps the section when an unrelated input changes", () => {
+    const input = activityInput();
+    const first = buildSidebarProjection(input);
+    const second = buildSidebarProjection({ ...input, hasActiveFilter: false }, first);
+    expect(second.activity).toBe(first.activity);
   });
 });

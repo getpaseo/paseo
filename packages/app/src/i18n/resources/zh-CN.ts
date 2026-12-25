@@ -1409,6 +1409,8 @@ export const zhCN: TranslationResources = {
       done: "已完成",
     },
     display: {
+      activityTitle: "动态",
+      showActivity: "显示动态",
       showBackground: "显示后台工作区",
       trigger: "显示偏好",
       heading: "显示",
