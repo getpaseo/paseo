@@ -853,7 +853,6 @@ test("adds a custom command provider and runs an agent on it", async ({ page }) 
 
     await test.step("shows the command with the quotes it needs", async () => {
       const advanced = page.getByTestId("provider-advanced");
-      await advanced.getByRole("button", { name: /^Advanced/ }).click();
       // Only the run log: the other two paths are this machine's and may need no quotes.
       await expect(advanced).toContainText(` "${agentCommand.argv[2]}"`);
     });
