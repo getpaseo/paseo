@@ -3,18 +3,21 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
+import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
+import { compileMarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import {
   CodeFenceRegistryContext,
   createSurfaceCodeFenceRegistry,
   type CodeFenceRegistry,
 } from "./fence";
-import { MarkdownRenderer } from "./renderer";
+import { MarkdownRenderer, type MarkdownMatchers } from "./renderer";
 import { WEB_RENDERERS } from "./renderers.web";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
@@ -147,6 +150,8 @@ it("renders blocked and unroutable paseo:// links as inert spans without an anch
 
 const NOOP_TOAST = { show: () => () => {}, copied: () => {}, error: () => {} };
 const TEST_FORGE_WEB = { host: "github.com", referenceRepository: "paseo-app/paseo" };
+const TEST_ACTION_SCOPES = createActionScopeStore();
+const TEST_ACTIONS = createActionRegistry({ scopes: TEST_ACTION_SCOPES });
 
 function renderMarkdownWithProviders(
   text: string,
@@ -155,10 +160,20 @@ function renderMarkdownWithProviders(
     forgeShorthand?: boolean;
     streaming?: boolean;
     codeFences?: CodeFenceRegistry;
+    destinations?: "host" | "https";
+    matchers?: MarkdownMatchers;
+    onOpenWorkspaceFile?: (target: { path: string }) => void;
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  let content: ReactNode = <MarkdownRenderer text={text} streaming={options.streaming} />;
+  let content: ReactNode = (
+    <MarkdownRenderer
+      text={text}
+      streaming={options.streaming}
+      destinations={options.destinations}
+      matchers={options.matchers}
+    />
+  );
   if (options.codeFences) {
     content = (
       <CodeFenceRegistryContext.Provider value={options.codeFences}>
@@ -168,7 +183,10 @@ function renderMarkdownWithProviders(
   }
   if (options.workspaceRoot) {
     content = (
-      <AssistantFileLinkResolverProvider workspaceRoot={options.workspaceRoot}>
+      <AssistantFileLinkResolverProvider
+        workspaceRoot={options.workspaceRoot}
+        onOpenWorkspaceFile={options.onOpenWorkspaceFile}
+      >
         {content}
       </AssistantFileLinkResolverProvider>
     );
@@ -189,9 +207,11 @@ function renderMarkdownWithProviders(
       <QueryClientProvider client={client}>
         <I18nextProvider i18n={i18n}>
           <ToastApiProvider api={NOOP_TOAST}>
-            <button type="button">Before</button>
-            {content}
-            <button type="button">After</button>
+            <ActionRegistryProvider actions={TEST_ACTIONS} scopes={TEST_ACTION_SCOPES}>
+              <button type="button">Before</button>
+              {content}
+              <button type="button">After</button>
+            </ActionRegistryProvider>
           </ToastApiProvider>
         </I18nextProvider>
       </QueryClientProvider>,
@@ -582,5 +602,147 @@ describe("web Markdown code fence renderers", () => {
 
     expect(fences).toEqual([{ phase: "complete", code: "a,b" }]);
     expect(container.querySelector('[data-testid="mermaid-viewport"]')).not.toBeNull();
+  });
+});
+
+describe("web Markdown matchers", () => {
+  beforeEach(async () => {
+    await preloadMarkdownParser();
+  });
+
+  /** Claims whatever it is asked about, so a press it did not record never reached it. */
+  function recordingMatchers(...patterns: RegExp[]) {
+    const pressed: string[] = [];
+    const matchers: MarkdownMatchers = {
+      patterns: patterns.map((pattern) => {
+        const result = compileMarkdownMatcherPattern(pattern);
+        if (!result.ok) throw new Error(result.problem);
+        return result.pattern;
+      }),
+      pressFor: (matchedText) => () => {
+        pressed.push(matchedText);
+      },
+    };
+    return { matchers, pressed };
+  }
+
+  function press(label: string) {
+    const link = Array.from(container.querySelectorAll("a")).find((a) => a.textContent === label);
+    if (!link) throw new Error(`Expected a link reading ${label}`);
+    act(() => link.click());
+  }
+
+  /** Right-clicks a link and reports whether Paseo's link menu took the event. */
+  function opensLinkMenu(label: string) {
+    const link = Array.from(container.querySelectorAll("a")).find((a) => a.textContent === label);
+    if (!link) throw new Error(`Expected a link reading ${label}`);
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    act(() => {
+      link.dispatchEvent(event);
+    });
+    return event.defaultPrevented;
+  }
+
+  const issueKey = /\bENG-\d+\b/;
+
+  it("presses a matcher's match and leaves Paseo's file link alone", async () => {
+    const { matchers, pressed } = recordingMatchers(issueKey);
+    const openedFiles: string[] = [];
+    renderMarkdownWithProviders("ENG-412 is in src/ENG-1.ts today.", {
+      workspaceRoot: "/repo",
+      onOpenWorkspaceFile: (target) => openedFiles.push(target.path),
+      matchers,
+    });
+
+    press("ENG-412");
+    press("src/ENG-1.ts");
+
+    await vi.waitFor(() => expect(openedFiles).toEqual(["/repo/src/ENG-1.ts"]));
+    expect(pressed).toEqual(["ENG-412"]);
+  });
+
+  it.each(["host", "https"] as const)(
+    "keeps Paseo's URLs and references ahead of matchers on %s destinations",
+    (destinations) => {
+      const { matchers, pressed } = recordingMatchers(issueKey);
+      // The parser leaves a bracketed host alone, so Paseo's own text pattern is what links it.
+      const url = "https://[::1]/ENG-1";
+      renderMarkdownWithProviders(`ENG-412, ${url} and paseo-app/paseo#12.`, {
+        destinations,
+        forgeShorthand: true,
+        matchers,
+      });
+      expect(
+        container.querySelectorAll(`a[${MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE}]`),
+      ).toHaveLength(3);
+
+      press("ENG-412");
+
+      expect(pressed).toEqual(["ENG-412"]);
+      // A match handed to a matcher gets no menu, and these matchers claim anything.
+      expect(opensLinkMenu(url)).toBe(true);
+      expect(opensLinkMenu("paseo-app/paseo#12")).toBe(true);
+    },
+  );
+
+  it("opens a match as Paseo would when no matcher owns it", async () => {
+    // Paseo's text pattern leaves a lone file after `/` alone, but still knows how to open one.
+    const { matchers } = recordingMatchers(/\/notes\.md/);
+    const openedFiles: string[] = [];
+    renderMarkdownWithProviders("See /notes.md today.", {
+      workspaceRoot: "/repo",
+      onOpenWorkspaceFile: (target) => openedFiles.push(target.path),
+      matchers: { ...matchers, pressFor: () => null },
+    });
+
+    press("/notes.md");
+
+    await vi.waitFor(() => expect(openedFiles).toEqual(["/notes.md"]));
+  });
+
+  const filler = `${"word ".repeat(500)}\n\n`;
+
+  it.each([
+    ["is the last thing revealed", "See ENG-4"],
+    ["is closed only by the stabilizer", "See **ENG-4"],
+    ["is written with a Markdown escape", "See ENG\\-4"],
+    ["ends the unsealed tail of a long reply", `${filler}${filler}See **ENG-4`],
+  ])("ignores a press while the streaming match %s", (_name, text) => {
+    const { matchers, pressed } = recordingMatchers(issueKey);
+    renderMarkdownWithProviders(text, { streaming: true, matchers });
+
+    press("ENG-4");
+
+    expect(pressed).toEqual([]);
+  });
+
+  it.each([
+    ["text follows it in a streaming reply", "See ENG-4 now", true],
+    ["it ends a completed reply", "See ENG-4", false],
+  ])("presses a match when %s", (_name, text, streaming) => {
+    const { matchers, pressed } = recordingMatchers(issueKey);
+    renderMarkdownWithProviders(text, { streaming, matchers });
+
+    press("ENG-4");
+
+    expect(pressed).toEqual(["ENG-4"]);
+  });
+
+  it("opens no link menu on a match a matcher owns", () => {
+    const { matchers } = recordingMatchers(/\bobsidian:\/\/note\/\d+/);
+    const rightClick = (owned: boolean) => {
+      renderMarkdownWithProviders("See obsidian://note/1 today", {
+        matchers: owned ? matchers : { ...matchers, pressFor: () => null },
+      });
+      return opensLinkMenu("obsidian://note/1");
+    };
+
+    expect(rightClick(true)).toBe(false);
+    expect(document.querySelector('[data-testid="markdown-link-menu"]')).toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    // The same text does get the menu once no matcher owns it.
+    expect(rightClick(false)).toBe(true);
   });
 });
