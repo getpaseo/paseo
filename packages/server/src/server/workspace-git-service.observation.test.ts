@@ -2598,6 +2598,7 @@ describe("WorkspaceGitService checkout observation", () => {
       expect.anything(),
       expect.anything(),
       expect.any(Object),
+      { remotes: ["origin"], baseRefs: [] },
     );
 
     for (const subscription of subscriptions.slice(1)) {

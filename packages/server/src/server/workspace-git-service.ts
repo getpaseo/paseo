@@ -11,6 +11,7 @@ import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
   createGitMetadataReader,
   isReftableRepository,
+  isSyntheticPrRemote,
   resolveGitCommonDir,
   type GitMetadataReader,
 } from "../git-metadata/index.js";
@@ -107,6 +108,7 @@ import {
   type WorkspaceGitFetchResult,
   type WorkspaceGitFetchObserver,
   type WorkspaceGitFetchOptions,
+  type WorkspaceGitFetchTargets,
   type WorkspaceGitRemoteRefChange,
 } from "./workspace-git-fetch.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
@@ -739,6 +741,7 @@ interface WorkspaceGitServiceDependencies {
     observer: WorkspaceGitFetchObserver,
     runGitCommand: RunGitCommand,
     options?: WorkspaceGitFetchOptions,
+    targets?: WorkspaceGitFetchTargets,
   ) => Promise<WorkspaceGitFetchResult>;
   runGitCommand: typeof runGitCommand;
   createRunGitCommand: typeof createRunGitCommand;
@@ -869,6 +872,77 @@ type RepoFetchState =
 interface CoalescedRepoReadState {
   inFlight: Promise<void> | null;
   pending: boolean;
+}
+
+interface RepoFetchPlan {
+  key: string | null | undefined;
+  hasExtraRemotes: boolean;
+  targets: WorkspaceGitFetchTargets;
+}
+
+interface RepoFetchSourceAccumulator {
+  originUrl: string | null | undefined;
+  extraRemotes: Set<string>;
+  extraBaseRefs: Set<string>;
+}
+
+function recordNonOriginBaseRef(refs: Set<string>, ref: string | null | undefined): void {
+  if (
+    !ref ||
+    !ref.startsWith("refs/remotes/") ||
+    ref.startsWith("refs/remotes/origin/") ||
+    ref.startsWith("refs/remotes/paseo-pr-")
+  ) {
+    return;
+  }
+  refs.add(ref);
+}
+
+function mergeObservedOriginUrl(
+  current: string | null | undefined,
+  observed: string | null,
+): string | null {
+  if (observed !== null) {
+    return observed;
+  }
+  return current ?? null;
+}
+
+function collectWorkspaceFetchSources(
+  workspace: WorkspaceGitTarget,
+  accumulator: RepoFetchSourceAccumulator,
+): void {
+  const facts = workspace.latestFacts;
+  if (facts?.isGit) {
+    accumulator.originUrl = mergeObservedOriginUrl(accumulator.originUrl, facts.remoteUrl);
+    recordNonOriginBaseRef(accumulator.extraBaseRefs, facts.defaultBaseRef);
+    recordNonOriginBaseRef(accumulator.extraBaseRefs, facts.comparisonBaseRef);
+    recordNonOriginBaseRef(accumulator.extraBaseRefs, facts.storedBaseRef);
+  }
+  const git = workspace.latestGit;
+  if (!git?.isGit) {
+    return;
+  }
+  accumulator.originUrl = mergeObservedOriginUrl(accumulator.originUrl, git.remoteUrl);
+  const baseRemote = git.baseRefBranch?.remote;
+  if (baseRemote && baseRemote !== "origin" && !isSyntheticPrRemote(baseRemote)) {
+    accumulator.extraRemotes.add(baseRemote);
+  }
+  recordNonOriginBaseRef(accumulator.extraBaseRefs, git.defaultBaseRef);
+  recordNonOriginBaseRef(accumulator.extraBaseRefs, git.comparisonBaseRef);
+  recordNonOriginBaseRef(accumulator.extraBaseRefs, git.baseRefExact);
+}
+
+function formatRepoFetchKey(
+  originUrl: string | null | undefined,
+  extraRemotes: readonly string[],
+  extraBaseRefs: readonly string[],
+  hasExtraRemotes: boolean,
+): string | null | undefined {
+  if (!hasExtraRemotes) {
+    return originUrl;
+  }
+  return `${originUrl ?? ""}\0${extraRemotes.join("\0")}\0${extraBaseRefs.join("\0")}`;
 }
 
 interface RepoGitTarget {
@@ -3721,16 +3795,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       return;
     }
-    let initialRemoteUrl: string | null | undefined;
-    if (facts?.isGit === true) {
-      initialRemoteUrl = facts.remoteUrl;
+    const plan = this.collectRepoFetchPlan(repoTarget);
+    let initialFetchKey: string | null | undefined;
+    if (plan.key !== undefined) {
+      initialFetchKey = plan.key;
     } else if (hasOrigin) {
-      initialRemoteUrl = fetchWorkspaceTarget.latestGit?.remoteUrl ?? undefined;
+      initialFetchKey = undefined;
     } else {
-      initialRemoteUrl = null;
+      initialFetchKey = null;
     }
-    repoTarget.fetchState = { kind: "idle", remoteUrl: initialRemoteUrl };
-    if (hasOrigin) {
+    repoTarget.fetchState = { kind: "idle", remoteUrl: initialFetchKey };
+    if (hasOrigin || (initialFetchKey !== null && initialFetchKey !== undefined)) {
       void this.runRepoFetch(repoTarget);
     }
   }
@@ -5314,7 +5389,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestForge = buildForgeUnavailableSnapshot();
       target.latestForgeWeb = null;
       target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
-      this.syncRepoFetchRemoteUrl(target, hadPreviousGit, previousRemoteUrl, null);
+      this.syncRepoFetchRemoteUrl(target);
       return facts;
     }
 
@@ -5358,12 +5433,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
     const loadedAtMs = this.deps.now().getTime();
     target.latestGitLoadedAtMs = loadedAtMs;
-    this.syncRepoFetchRemoteUrl(
-      target,
-      hadPreviousGit,
-      previousRemoteUrl,
-      checkoutStatus.remoteUrl,
-    );
+    this.syncRepoFetchRemoteUrl(target);
 
     this.reconcileForgeStateAfterGitRefresh(
       target,
@@ -5864,12 +5934,42 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
-  private syncRepoFetchRemoteUrl(
-    workspaceTarget: WorkspaceGitTarget,
-    hadPreviousGit: boolean,
-    previousRemoteUrl: string | null,
-    nextRemoteUrl: string | null,
-  ): void {
+  private collectRepoFetchPlan(repoTarget: RepoGitTarget): RepoFetchPlan {
+    const accumulator = {
+      originUrl: undefined as string | null | undefined,
+      extraRemotes: new Set<string>(),
+      extraBaseRefs: new Set<string>(),
+    };
+
+    for (const workspaceKey of repoTarget.workspaceKeys) {
+      const workspace = this.workspaceTargets.get(workspaceKey);
+      if (!workspace || !this.isActiveObservedWorkspaceTarget(workspace)) {
+        continue;
+      }
+      collectWorkspaceFetchSources(workspace, accumulator);
+    }
+
+    const sortedRemotes = [...accumulator.extraRemotes].sort();
+    const sortedBaseRefs = [...accumulator.extraBaseRefs].sort();
+    const hasExtraRemotes = sortedRemotes.length > 0 || sortedBaseRefs.length > 0;
+    const includeOrigin =
+      accumulator.originUrl !== null && (accumulator.originUrl !== undefined || !hasExtraRemotes);
+    const remotes = includeOrigin ? ["origin", ...sortedRemotes] : sortedRemotes;
+    const key = formatRepoFetchKey(
+      accumulator.originUrl,
+      sortedRemotes,
+      sortedBaseRefs,
+      hasExtraRemotes,
+    );
+
+    return {
+      key,
+      hasExtraRemotes,
+      targets: { remotes, baseRefs: sortedBaseRefs },
+    };
+  }
+
+  private syncRepoFetchRemoteUrl(workspaceTarget: WorkspaceGitTarget): void {
     if (!workspaceTarget.repoGitRoot) {
       return;
     }
@@ -5877,25 +5977,29 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!repoTarget || repoTarget.closed) {
       return;
     }
+    const plan = this.collectRepoFetchPlan(repoTarget);
+    const nextKey = plan.key;
+    if (nextKey === undefined) {
+      return;
+    }
     if (repoTarget.fetchState.remoteUrl === undefined) {
-      if (nextRemoteUrl === null) {
+      if (nextKey === null) {
         this.stopRepoFetchSchedule(repoTarget);
+      } else if (plan.hasExtraRemotes) {
+        this.resumeRepoFetch(repoTarget, nextKey);
       } else {
-        repoTarget.fetchState = { ...repoTarget.fetchState, remoteUrl: nextRemoteUrl };
+        repoTarget.fetchState = { ...repoTarget.fetchState, remoteUrl: nextKey };
       }
       return;
     }
-    if (!hadPreviousGit || previousRemoteUrl === nextRemoteUrl) {
+    if (repoTarget.fetchState.remoteUrl === nextKey) {
       return;
     }
-    if (repoTarget.fetchState.remoteUrl === nextRemoteUrl) {
-      return;
-    }
-    if (nextRemoteUrl === null) {
+    if (nextKey === null) {
       this.stopRepoFetchSchedule(repoTarget);
       return;
     }
-    this.resumeRepoFetch(repoTarget, nextRemoteUrl);
+    this.resumeRepoFetch(repoTarget, nextKey);
   }
 
   private armRepoFetchTimer(
@@ -5984,6 +6088,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const eventsBeforeFetchSnapshot: FileChange[] = [];
     let sawPackedRefEventDuringFetch = false;
     try {
+      const fetchTargets = this.collectRepoFetchPlan(target).targets;
       try {
         const memoizedObjectsDir = target.objectsDir ?? undefined;
         const skipRefSnapshotsWhenNoOp = target.knownRefs !== null;
@@ -6006,7 +6111,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         if (skipRefSnapshotsWhenNoOp) {
           fetchOptions.skipRefSnapshotsWhenNoOp = true;
         }
-        result = await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit, fetchOptions);
+        result = await this.deps.runGitFetch(
+          target.cwd,
+          fetchObserver,
+          fetchRunGit,
+          fetchOptions,
+          fetchTargets,
+        );
       } catch (error) {
         thrownError = error;
       }
