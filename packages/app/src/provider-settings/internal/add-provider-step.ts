@@ -10,6 +10,6 @@ export interface AddProviderStep {
   search?: SheetHeaderSearch;
   footer?: ReactNode;
   body: ReactNode;
-  /** Ends this visit, so the next one starts fresh and a late result is ignored. */
-  reset: () => void;
+  /** Starts the step over, for when Back leaves it. */
+  restart: () => void;
 }

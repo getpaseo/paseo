@@ -4,7 +4,7 @@ import Pencil from "lucide-react-native/icons/pencil";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Stethoscope from "lucide-react-native/icons/stethoscope";
 import Trash2 from "lucide-react-native/icons/trash";
-import { Fragment, useCallback, useState, type ReactNode } from "react";
+import { Fragment, useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -20,6 +20,7 @@ import { readProviderView, useRenamable, type ProviderDetailState } from "./prov
 import { readProviderMenuItems } from "./provider-menu-items";
 import type { ProviderRefresh } from "./provider-refresh";
 import { ProviderRenameSheet } from "./provider-rename-sheet";
+import { useSheetOpening } from "./sheet-opening";
 
 /**
  * A provider's ⋮ menu, the same wherever one provider is shown. `menu.items` go in a
@@ -43,8 +44,8 @@ export function useProviderMenu({
   const instances = useHostFeature(serverId, "providerInstances");
   const { config } = useDaemonConfig(serverId);
   const renamable = useRenamable(serverId, entry);
-  const diagnostic = useSheetState();
-  const duplication = useSheetState();
+  const diagnostic = useSheetOpening();
+  const duplication = useSheetOpening();
   const { t } = useTranslation();
   const { close: closeDuplication } = duplication;
   const handleDuplicated = useCallback(
@@ -120,7 +121,8 @@ export function useProviderMenu({
   const duplicate = offered.find((item) => item.kind === "duplicate");
   const overlays = (
     <>
-      {diagnostic.opened ? (
+      {/* A sheet mounts when first opened, so a list of providers does not hold one of each per row. */}
+      {diagnostic.opening > 0 ? (
         <DiagnosticSheet
           serverId={serverId}
           provider={entry.provider}
@@ -128,10 +130,11 @@ export function useProviderMenu({
           onClose={diagnostic.close}
         />
       ) : null}
-      {duplicate && duplication.opened ? (
+      {duplicate && duplication.opening > 0 ? (
         <InstanceSheet
           serverId={serverId}
           visible={duplication.visible}
+          opening={duplication.opening}
           initialBaseId={duplicate.baseId}
           onClose={duplication.close}
           onCreated={handleDuplicated}
@@ -155,14 +158,6 @@ export function useProviderMenu({
     },
     overlays,
   };
-}
-
-/** A sheet mounts when first opened, so a list of providers does not hold one of each per row. */
-function useSheetState() {
-  const [state, setState] = useState({ opened: false, visible: false });
-  const open = useCallback(() => setState({ opened: true, visible: true }), []);
-  const close = useCallback(() => setState(({ opened }) => ({ opened, visible: false })), []);
-  return { ...state, open, close };
 }
 
 const ThemedRotateCw = withUnistyles(RotateCw);

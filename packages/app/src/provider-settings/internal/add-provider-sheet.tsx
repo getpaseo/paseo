@@ -7,10 +7,13 @@ import type { AddProviderStep } from "./add-provider-step";
 import { useDuplicateStep } from "./duplicate-form";
 import { useRegistryStep } from "./registry-step";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
+import { useSheetCreation, type SheetCreation } from "./use-sheet-creation";
 
 export interface AddProviderSheetProps {
   serverId: string;
   visible: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
   onClose: () => void;
   /** The provider is in config and listed; open its detail. */
   onAdded: (providerId: string) => void;
@@ -18,33 +21,38 @@ export interface AddProviderSheetProps {
 }
 
 /** Asks what kind of provider to add, then runs that kind's step. */
-export function AddProviderSheet({
+export function AddProviderSheet(props: AddProviderSheetProps) {
+  const creation = useSheetCreation({
+    serverId: props.serverId,
+    onClose: props.onClose,
+    onCreated: props.onAdded,
+  });
+  if (props.opening === 0) return null;
+  return <Opening key={props.opening} {...props} creation={creation} />;
+}
+
+function Opening({
   serverId,
   visible,
-  onClose,
-  onAdded,
   frame = OVERLAY_SHEET_FRAME,
-}: AddProviderSheetProps) {
+  creation,
+}: AddProviderSheetProps & { creation: SheetCreation }) {
   const { t } = useTranslation();
   const instances = useHostFeature(serverId, "providerInstances");
-  const registry = useRegistryStep({ serverId, onAdded });
-  const duplicate = useDuplicateStep({ serverId, onCancel: onClose, onCreated: onAdded });
+  const { leave, close } = creation;
+  const registry = useRegistryStep({ serverId, creation });
+  const duplicate = useDuplicateStep({ serverId, creation });
   // The first step's rows, in order.
   const steps = instances ? [registry, duplicate] : [registry];
   const [chosen, setChosen] = useState<number | null>(null);
   const step = chosen === null ? undefined : steps[chosen];
-  const reset = step?.reset;
+  const restart = step?.restart;
 
   const leaveStep = useCallback(() => {
-    reset?.();
+    leave();
+    restart?.();
     setChosen(null);
-  }, [reset]);
-  const handleClose = useCallback(() => {
-    reset?.();
-    onClose();
-  }, [onClose, reset]);
-  // The step stays drawn while the sheet leaves; the next opening asks again.
-  const handleDismiss = useCallback(() => setChosen(null), []);
+  }, [leave, restart]);
 
   const stepTitle = step?.label;
   const stepSearch = step?.search;
@@ -56,20 +64,19 @@ export function AddProviderSheet({
       title: t("settings.providers.addProvider"),
       back: frame.returns
         ? {
-            onPress: handleClose,
+            onPress: close,
             accessibilityLabel: t("settings.providers.detail.backToProviders"),
           }
         : undefined,
     };
-  }, [frame.returns, handleClose, leaveStep, stepSearch, stepTitle, t]);
+  }, [close, frame.returns, leaveStep, stepSearch, stepTitle, t]);
 
   return (
     <AdaptiveModalSheet
       header={header}
       footer={step?.footer}
       visible={visible}
-      onClose={handleClose}
-      onDismiss={handleDismiss}
+      onClose={close}
       showCloseButton={!frame.returns}
       desktopMaxWidth={frame.desktopMaxWidth}
       desktopHeight={frame.desktopHeight}

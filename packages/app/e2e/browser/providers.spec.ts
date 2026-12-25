@@ -9,6 +9,7 @@ import { openCustomModels, removeCustomModel } from "../support/helpers/custom-m
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { giveHostTwoConnections } from "../support/helpers/host-connection-switch";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
@@ -74,6 +75,7 @@ import {
   readConfiguredProvider,
   readHomeFile,
   saveProviderText,
+  submitDuplicate,
 } from "../support/helpers/provider-instances";
 import {
   chooseRowAction,
@@ -933,6 +935,157 @@ test.describe("the menu on a provider's row, by touch at 390", () => {
   });
 });
 
+test("Create never writes onto a provider that exists", async ({ page }) => {
+  test.setTimeout(120_000);
+  const gate = await installDaemonWebSocketGate(page);
+  const otherDevice = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-collision-e2e",
+  });
+  // An earlier journey may have left settings on the built-in; nothing here may change them.
+  const builtIn = await readConfiguredProvider("claude");
+  const fillCopy = async (name: string) => {
+    await openDuplicateProvider(page, "header");
+    await chooseProviderToCopy(page, "Claude");
+    await page
+      .getByTestId("duplicate-provider-form")
+      .getByRole("textbox", { name: "Name", exact: true })
+      .fill(name);
+  };
+  const findJunie = async () => {
+    await openProviderRegistry(page, "header");
+    await findAcpCatalogProvider(page, "Junie");
+  };
+  const create = page.getByTestId("instance-create");
+  const addJunie = page.getByRole("button", { name: "Add Junie", exact: true });
+  // What another device does never reaches this app's list while it is not listening.
+  const stopListening = (stopped: boolean) => {
+    gate.setServerMessageSuppressed("status", stopped);
+    gate.setServerMessageSuppressed("providers_snapshot_update", stopped);
+  };
+  try {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+    await expect(page.getByTestId("provider-row-claude")).toBeVisible();
+
+    await test.step("a copy named after a built-in gets its own ID", async () => {
+      await openDuplicateProvider(page, "header");
+      await chooseProviderToCopy(page, "Claude");
+      await createDuplicate(page, { name: "Claude" });
+      expect(await readConfiguredProvider("claude")).toEqual(builtIn);
+      expect(await readConfiguredProvider("claude-2")).toEqual({
+        extends: "claude",
+        label: "Claude",
+      });
+      await leaveProviderDetail(page);
+    });
+
+    await test.step("adds nothing while the host cannot say what it holds", async () => {
+      for (const asked of ["get_daemon_config_request", "get_providers_snapshot_request"]) {
+        for (const [fill, submit] of [
+          [() => fillCopy("Refused"), create],
+          [findJunie, addJunie],
+        ] as const) {
+          await fill();
+          const refusal = gate.routeClientRequests(
+            (request) => (request.type === asked ? "refuse" : null),
+            `Cannot answer ${asked}`,
+          );
+          await submit.click();
+          await expect(page.getByText(`Cannot answer ${asked}`).last()).toBeVisible();
+          refusal.remove();
+          await closeAddProvider(page);
+        }
+      }
+      expect(await readConfiguredProvider("claude-refused")).toBeUndefined();
+      expect(await readConfiguredProvider("junie")).toBeUndefined();
+    });
+
+    await test.step("a copy leaves alone one another device added a moment earlier", async () => {
+      const theirs = { extends: "claude", label: "Their work" };
+      await fillCopy("Work");
+      stopListening(true);
+      await otherDevice.patchDaemonConfig({ providers: { "claude-work": theirs } });
+      await create.click();
+      stopListening(false);
+      await expect
+        .poll(() => readConfiguredProvider("claude-work-2"))
+        .toEqual({ extends: "claude", label: "Work" });
+      expect(await readConfiguredProvider("claude-work")).toEqual(theirs);
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work");
+      await leaveProviderDetail(page);
+    });
+
+    await test.step("and the registry opens theirs instead of writing over it", async () => {
+      const theirs = { extends: "acp", label: "Their Junie", command: ["their-junie"] };
+      await findJunie();
+      stopListening(true);
+      await otherDevice.patchDaemonConfig({ providers: { junie: theirs } });
+      await addJunie.click();
+      // Only the list comes back. A config push arriving late would fill the cache Add must fill.
+      gate.setServerMessageSuppressed("providers_snapshot_update", false);
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Their Junie", {
+        timeout: 30_000,
+      });
+      expect(await readConfiguredProvider("junie")).toEqual(theirs);
+      // The page shows theirs, though this app never heard the change.
+      await expectProviderActions(page, { offers: ["Remove"], withholds: [] });
+      const advanced = page.getByTestId("provider-advanced");
+      await advanced.getByRole("button", { name: /^Advanced/ }).click();
+      await expect(advanced.getByText("their-junie", { exact: true })).toBeVisible();
+    });
+  } finally {
+    await otherDevice
+      .patchDaemonConfig({
+        removeProviders: ["claude-2", "claude-work", "claude-work-2", "junie"],
+      })
+      .catch(() => undefined);
+    await otherDevice.close().catch(() => undefined);
+  }
+});
+
+// The app's first client to a host decodes the provider list itself; the clients it builds later
+// do not, so a list read straight off the client comes back empty there.
+test("Create knows the host's providers after the app moved to another connection", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await gotoAppShell(page);
+  const host = await giveHostTwoConnections(page, {
+    serverId: getServerId(),
+    port: getE2EDaemonPort(),
+  });
+  try {
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+    await expect(page.getByTestId("provider-row-claude")).toBeVisible();
+
+    host.loseConnection();
+    await expect(page.getByTestId("provider-list-add")).toHaveCount(0);
+    host.offerOtherConnection();
+    await expect(page.getByTestId("provider-row-claude")).toBeVisible({ timeout: 90_000 });
+
+    // Only the host's list names `mock-slow`: it is neither built in nor in config, so an ID
+    // chosen without the list would be exactly that one.
+    await openDuplicateProvider(page, "header");
+    await chooseProviderToCopy(page, "Mock Load Test");
+    await submitDuplicate(page, { name: "Slow" });
+    await expect
+      .poll(() => readConfiguredProvider("mock-slow-2"))
+      .toMatchObject({ extends: "mock", label: "Slow" });
+    expect(await readConfiguredProvider("mock-slow")).toBeUndefined();
+  } finally {
+    host.close();
+    const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+      clientIdPrefix: "provider-collision-e2e",
+    });
+    await client.patchDaemonConfig({ removeProviders: ["mock-slow", "mock-slow-2"] });
+    await client.close();
+  }
+});
+
 test("Add provider asks what to add, from the page header and from under the list", async ({
   page,
 }) => {
@@ -1010,6 +1163,31 @@ test("Add provider asks what to add, from the page header and from under the lis
       write.remove();
       write.release();
       await expect(page.getByTestId("provider-row-junie")).toBeVisible({ timeout: 60_000 });
+      // The sheet it was started from is gone, so it opens nothing.
+      await expect(page.getByTestId("provider-detail-title")).toHaveCount(0);
+    });
+
+    await test.step("one left behind by Back holds up the next step and opens nothing", async () => {
+      await client.patchDaemonConfig({ removeProviders: ["junie"] });
+      const write = gate.routeClientRequests(
+        (request) => (request.type === "set_daemon_config_request" ? "hold" : null),
+        "Provider not added",
+      );
+      await openProviderRegistry(page, "header");
+      await findAcpCatalogProvider(page, "Junie");
+      await page.getByRole("button", { name: "Add Junie", exact: true }).click();
+      await write.waitForHeldRequest();
+      await backToProviderKinds(page);
+      await chooseProviderKind(page, "Duplicate one of your providers");
+      await duplicateForm.getByRole("textbox", { name: "Name", exact: true }).fill("Third");
+      await expect(page.getByTestId("instance-create")).toBeDisabled();
+      write.remove();
+      write.release();
+      await expect(page.getByTestId("provider-row-junie")).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByTestId("instance-create")).toBeEnabled();
+      await expect(duplicateForm).toBeVisible();
+      await expect(page.getByTestId("provider-detail-title")).toHaveCount(0);
+      await closeAddProvider(page);
     });
 
     await test.step("duplicates a provider from the row under the list", async () => {

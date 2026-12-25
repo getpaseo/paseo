@@ -324,6 +324,8 @@ Each entry that extends a provider is a **provider instance**, with its own row,
 
 Open a host's **Providers** page, choose **Add provider**, then **Duplicate one of your providers**, or choose **Duplicate** on a provider's page. Pick the provider and name it. The host has to support provider instances; on an older one you cannot duplicate.
 
+A new provider never takes an ID the host already holds: a copy is numbered instead, and adding a registry provider that is already there opens it unchanged. The app asks the host at each creation and writes nothing if the host cannot answer. Two devices creating at the same moment can still collide.
+
 The instance's page has:
 
 - **Rename**, on the pencil after the name or in the menu: its name and its **Description for agents**. Renaming keeps its models and running agents.

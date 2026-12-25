@@ -13,9 +13,9 @@ import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ICON_SIZE } from "@/styles/theme";
 import type { AddProviderStep } from "./add-provider-step";
 import { readBaseProviderId } from "./instance";
-import { useProviderConfigActions } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { useInstanceForm } from "./use-instance-form";
+import type { SheetCreation } from "./use-sheet-creation";
 
 const ThemedCopyPlus = withUnistyles(CopyPlus);
 const duplicateIcon = <ThemedCopyPlus size={ICON_SIZE.md} uniProps={foregroundIconColorMapping} />;
@@ -24,10 +24,7 @@ export interface DuplicateFormInput {
   serverId: string;
   /** The provider to copy until the user picks one. The first registered one when absent. */
   initialBaseId?: string;
-  /** Cancel was pressed; the form has already started over. */
-  onCancel: () => void;
-  /** The instance is in config and listed; open its detail. */
-  onCreated: (providerId: string) => void;
+  creation: SheetCreation;
 }
 
 /** Duplicating as a step of Add provider. */
@@ -43,16 +40,15 @@ export function useDuplicateStep(input: DuplicateFormInput): AddProviderStep {
 }
 
 /** The form that makes another instance of a registered provider, with its own name. */
-export function useDuplicateForm({
-  serverId,
-  initialBaseId,
-  onCancel,
-  onCreated,
-}: DuplicateFormInput): { body: ReactNode; footer: ReactNode; reset: () => void } {
+export function useDuplicateForm({ serverId, initialBaseId, creation }: DuplicateFormInput): {
+  body: ReactNode;
+  footer: ReactNode;
+  restart: () => void;
+} {
   const { t } = useTranslation();
   const { entries } = useProvidersSnapshot(serverId);
   const { config } = useDaemonConfig(serverId);
-  const { addInstance, addingProviderId } = useProviderConfigActions(serverId);
+  const { addInstance, creating: busy, close } = creation;
   const bases = useMemo(
     () =>
       config
@@ -63,28 +59,15 @@ export function useDuplicateForm({
     [config, entries],
   );
   const baseIds = useMemo(() => bases.map((entry) => entry.provider), [bases]);
-  const { opening, form, state, reopen } = useInstanceForm({
+  const { visit, form, state, restart } = useInstanceForm({
     bases: baseIds,
-    creating: addingProviderId !== null,
+    creating: busy,
     initialBaseId,
   });
   const { baseId, creating, canCreate } = state;
   const base = bases.find((entry) => entry.provider === baseId);
 
-  const handleCreate = useCallback(() => {
-    void form.submit(addInstance).then((providerId) => {
-      if (providerId !== null) {
-        reopen();
-        onCreated(providerId);
-      }
-      return providerId;
-    });
-  }, [addInstance, form, onCreated, reopen]);
-
-  const handleCancel = useCallback(() => {
-    reopen();
-    onCancel();
-  }, [onCancel, reopen]);
+  const handleCreate = useCallback(() => void form.submit(addInstance), [addInstance, form]);
 
   const options = useMemo(
     () =>
@@ -111,9 +94,9 @@ export function useDuplicateForm({
   );
 
   return {
-    reset: reopen,
+    restart,
     body: (
-      <SettingsCard key={opening} testID="duplicate-provider-form">
+      <SettingsCard key={visit} testID="duplicate-provider-form">
         <SettingsRow label={t("settings.providers.instance.base")}>
           <SelectField
             field={false}
@@ -146,7 +129,7 @@ export function useDuplicateForm({
     ),
     footer: (
       <View style={styles.footer}>
-        <Button style={styles.footerButton} variant="secondary" onPress={handleCancel}>
+        <Button style={styles.footerButton} variant="secondary" onPress={close}>
           {t("common.actions.cancel")}
         </Button>
         <Button
