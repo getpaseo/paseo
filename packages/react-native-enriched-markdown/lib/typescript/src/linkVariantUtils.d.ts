@@ -2,8 +2,8 @@ import type { LinkVariantStyle } from './types/MarkdownStyle';
 import type { LinkPillContent } from './types/MarkdownTextProps';
 type LinkPatternEntry<T> = [pattern: string, value: T];
 /**
- * Lists URL patterns in the caller's key order. Patterns that are not valid
- * regexes are dropped. `owner` names the prop in warnings.
+ * Orders URL patterns longest first, so the most specific pattern wins. Patterns
+ * that are not valid regexes are dropped. `owner` names the prop in warnings.
  */
 export declare function normalizeLinkPatternEntries<T>(entries: Record<string, T> | undefined, owner: string): LinkPatternEntry<T>[];
 /** Native applies the first variant that matches, so key order is precedence. */

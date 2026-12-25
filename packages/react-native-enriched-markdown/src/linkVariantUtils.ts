@@ -19,15 +19,12 @@ function warnAboutUnsafePattern(owner: string, pattern: string): void {
   }
 }
 
-/**
- * Lists URL patterns in the caller's key order. Patterns that are not valid
- * regexes are dropped. `owner` names the prop in warnings.
- */
-export function normalizeLinkPatternEntries<T>(
-  entries: Record<string, T> | undefined,
+/** Drops patterns that are not valid regexes. `owner` names the prop in warnings. */
+function filterValidPatterns<T>(
+  entries: LinkPatternEntry<T>[],
   owner: string
 ): LinkPatternEntry<T>[] {
-  return Object.entries(entries ?? {}).filter(([pattern]) => {
+  return entries.filter(([pattern]) => {
     try {
       RegExp(pattern);
     } catch {
@@ -46,12 +43,26 @@ export function normalizeLinkPatternEntries<T>(
   });
 }
 
+/**
+ * Orders URL patterns longest first, so the most specific pattern wins. Patterns
+ * that are not valid regexes are dropped. `owner` names the prop in warnings.
+ */
+export function normalizeLinkPatternEntries<T>(
+  entries: Record<string, T> | undefined,
+  owner: string
+): LinkPatternEntry<T>[] {
+  const longestFirst = Object.entries(entries ?? {}).sort(
+    ([a], [b]) => b.length - a.length
+  );
+  return filterValidPatterns(longestFirst, owner);
+}
+
 /** Native applies the first variant that matches, so key order is precedence. */
 export function normalizeLinkVariantEntries(
   linkVariants?: Record<string, LinkVariantStyle>
 ): LinkPatternEntry<LinkVariantStyle>[] {
-  return normalizeLinkPatternEntries(
-    linkVariants,
+  return filterValidPatterns(
+    Object.entries(linkVariants ?? {}),
     '[MarkdownStyle] linkVariants'
   );
 }

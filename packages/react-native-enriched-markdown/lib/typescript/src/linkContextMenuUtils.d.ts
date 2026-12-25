@@ -1,8 +1,7 @@
 import type { LinkContextMenuItem } from './types/MarkdownTextProps';
 /**
- * Flattens `linkContextMenuItems` for native: patterns in matching order (longest
- * first, so the most specific wins), hidden items and patterns left without
- * items dropped, callbacks kept on the JS side.
+ * Flattens `linkContextMenuItems` for native: patterns in matching order, hidden
+ * items and patterns left without items dropped, callbacks kept on the JS side.
  */
 export declare function normalizeLinkContextMenuItems(menus: Record<string, LinkContextMenuItem[]> | undefined): {
     pattern: string;

@@ -2,9 +2,8 @@ import { normalizeLinkPatternEntries } from './linkVariantUtils';
 import type { LinkContextMenuItem } from './types/MarkdownTextProps';
 
 /**
- * Flattens `linkContextMenuItems` for native: patterns in matching order (longest
- * first, so the most specific wins), hidden items and patterns left without
- * items dropped, callbacks kept on the JS side.
+ * Flattens `linkContextMenuItems` for native: patterns in matching order, hidden
+ * items and patterns left without items dropped, callbacks kept on the JS side.
  */
 export function normalizeLinkContextMenuItems(
   menus: Record<string, LinkContextMenuItem[]> | undefined
@@ -12,19 +11,17 @@ export function normalizeLinkContextMenuItems(
   return normalizeLinkPatternEntries(
     menus,
     '[EnrichedMarkdownText] linkContextMenuItems'
-  )
-    .sort(([a], [b]) => b.length - a.length)
-    .flatMap(([pattern, items]) => {
-      const visible = items
-        .filter((item) => item.visible !== false)
-        .map((item) => ({
-          text: item.text,
-          icon: item.icon ?? '',
-          disabled: item.disabled ?? false,
-          destructive: item.destructive ?? false,
-        }));
-      return visible.length > 0 ? [{ pattern, items: visible }] : [];
-    });
+  ).flatMap(([pattern, items]) => {
+    const visible = items
+      .filter((item) => item.visible !== false)
+      .map((item) => ({
+        text: item.text,
+        icon: item.icon ?? '',
+        disabled: item.disabled ?? false,
+        destructive: item.destructive ?? false,
+      }));
+    return visible.length > 0 ? [{ pattern, items: visible }] : [];
+  });
 }
 
 type NativeLinkContextMenuItems = ReturnType<
