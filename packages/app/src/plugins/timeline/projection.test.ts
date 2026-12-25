@@ -1,5 +1,14 @@
+import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { describe, expect, it, vi } from "vitest";
-import type { StreamItem } from "@/types/stream";
+import type { AttachmentMetadata } from "@/attachments/types";
+import {
+  createPendingProviderSwitchItem,
+  createUserMessage,
+  reduceStreamUpdate,
+  toDaemonUploadedImageAttachments,
+  type StreamItem,
+} from "@/types/stream";
 import type { TimelineItemTransform } from "./model";
 import { projectPluginTimelineItems } from "./projection";
 
@@ -13,7 +22,157 @@ function thought(text: string, status: "loading" | "ready" = "loading"): StreamI
   };
 }
 
+const uploadedImage = {
+  id: "image-1",
+  fileName: "screenshot.png",
+  mimeType: "image/png",
+  size: 2048,
+  path: "/home/dev/.paseo/uploads/screenshot.png",
+};
+
+const localImage: AttachmentMetadata = {
+  id: "local-1",
+  mimeType: "image/png",
+  storageType: "desktop-file",
+  storageKey: "/home/dev/Pictures/private.png",
+  fileName: "private.png",
+  byteSize: 512,
+  createdAt: 1,
+};
+
+function prompt(fields: Partial<Parameters<typeof createUserMessage>[0]> = {}) {
+  return createUserMessage({
+    clientMessageId: "client-1",
+    text: "Look at this",
+    timestamp: new Date(0),
+    ...fields,
+  });
+}
+
+function seenByTransformer(source: StreamItem): AgentTimelineItem[] {
+  const seen: AgentTimelineItem[] = [];
+  projectPluginTimelineItems([source], ({ item }) => {
+    seen.push(item);
+    return undefined;
+  });
+  return seen;
+}
+
+const replaceWithCard: TimelineItemTransform = () => [
+  { type: "plugin", id: "card", pluginId: "cards", kind: "card", version: 1, data: null },
+];
+
+/** The reported plugin: restyle text prompts, leave image-bearing ones to Paseo. */
+const restyleTextPrompts: TimelineItemTransform = (input) =>
+  input.item.type === "user_message" && input.item.images?.length
+    ? undefined
+    : replaceWithCard(input);
+
+const committedSwitch: AgentStreamEventPayload = {
+  type: "timeline",
+  provider: "codex",
+  item: {
+    type: "provider_switch",
+    fromProvider: "claude",
+    toProvider: "codex",
+    fromModel: null,
+    toSessionId: "session-2",
+    context: { includedItems: 4, truncated: false, charCount: 120, budgetChars: 1000 },
+  },
+};
+
 describe("plugin timeline projection", () => {
+  it("passes uploaded images to transformers without app storage fields", () => {
+    const source = prompt({ images: toDaemonUploadedImageAttachments([uploadedImage]) });
+
+    expect(seenByTransformer(source)).toStrictEqual([
+      {
+        type: "user_message",
+        text: "Look at this",
+        clientMessageId: "client-1",
+        images: [uploadedImage],
+      },
+    ]);
+  });
+
+  it("passes images still being sent with no path and no local storage details", () => {
+    const source = prompt({
+      images: [localImage, { ...localImage, id: "local-2", fileName: null, byteSize: null }],
+    });
+
+    expect(seenByTransformer(source)).toStrictEqual([
+      {
+        type: "user_message",
+        text: "Look at this",
+        clientMessageId: "client-1",
+        images: [
+          { id: "local-1", fileName: "private.png", mimeType: "image/png", size: 512, path: "" },
+          { id: "local-2", fileName: "", mimeType: "image/png", size: 0, path: "" },
+        ],
+      },
+    ]);
+  });
+
+  it("omits images and author from a prompt that has neither", () => {
+    expect(seenByTransformer({ ...prompt(), images: [] })).toStrictEqual([
+      { type: "user_message", text: "Look at this", clientMessageId: "client-1" },
+    ]);
+  });
+
+  it("passes the prompt's author as a frozen copy", () => {
+    const author = { accountId: "account-1", label: "Sam", avatarRevision: null };
+    const [item] = seenByTransformer(prompt({ author }));
+
+    if (item?.type !== "user_message") throw new Error("Expected a user message");
+    expect(item.author).toStrictEqual(author);
+    expect(item.author).not.toBe(author);
+    expect(Object.isFrozen(item.author)).toBe(true);
+    expect(Object.isFrozen(author)).toBe(false);
+  });
+
+  it("leaves an image prompt native from send through the daemon echo", () => {
+    const sent = prompt({ images: [localImage] });
+    expect(projectPluginTimelineItems([sent], restyleTextPrompts)).toEqual([sent]);
+
+    const echoed = reduceStreamUpdate(
+      [sent],
+      {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "Look at this",
+          clientMessageId: "client-1",
+          messageId: "message-1",
+          images: [uploadedImage],
+        },
+      },
+      new Date(1),
+    );
+
+    expect(echoed).toMatchObject([{ kind: "user_message", messageId: "message-1" }]);
+    expect(projectPluginTimelineItems(echoed, restyleTextPrompts)).toEqual(echoed);
+  });
+
+  it("transforms a provider switch once the daemon has committed it", () => {
+    const pending = createPendingProviderSwitchItem({
+      clientMessageId: "client-1",
+      fromProvider: "claude",
+      toProvider: "codex",
+      timestamp: new Date(0),
+    });
+    const transform = vi.fn(replaceWithCard);
+
+    expect(projectPluginTimelineItems([pending], transform)).toEqual([pending]);
+    expect(transform).not.toHaveBeenCalled();
+
+    const committed = reduceStreamUpdate([pending], committedSwitch, new Date(1));
+    const projected = projectPluginTimelineItems(committed, transform);
+
+    expect(transform.mock.calls.map(([input]) => input.item)).toStrictEqual([committedSwitch.item]);
+    expect(projected).toMatchObject([{ kind: "plugin", source: committed[0] }]);
+  });
+
   it.each(["message", "finished", "errored", "permission-required", "closed"] as const)(
     "preserves immutable agent-message provenance for %s cards",
     (event) => {
