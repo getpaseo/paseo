@@ -75,13 +75,18 @@ import {
 } from "../support/helpers/provider-header";
 import { scrollOwner } from "../support/helpers/scroll-owner";
 import {
+  addVariable,
   chooseProviderSetting,
   chooseProviderToCopy,
   copySignInCommand,
   createDuplicate,
+  editVariable,
+  expectNoVariable,
+  expectVariable,
   openDuplicateProvider,
   readConfiguredProvider,
   readHomeFile,
+  removeVariable,
   saveProviderText,
   submitDuplicate,
 } from "../support/helpers/provider-instances";
@@ -730,6 +735,29 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
           },
         });
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
+    });
+
+    await test.step("adds, edits and removes environment variables", async () => {
+      const proxy = { name: "HTTPS_PROXY", value: "http://proxy.example.test:8080" };
+      const zone = { name: "ZONE", value: "us" };
+      await addVariable(page, proxy);
+      await addVariable(page, { name: "REGION", value: "eu" });
+      await editVariable(page, "REGION", zone);
+      await expectNoVariable(page, "REGION");
+      await removeVariable(page, proxy.name);
+      await addVariable(page, proxy);
+
+      await page.reload();
+
+      await expectVariable(page, zone);
+      await expectVariable(page, proxy);
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toMatchObject({
+          label: "Client account",
+          env: { ZONE: "us", HTTPS_PROXY: proxy.value },
+          instanceSettings: { credentialSource: "api_key" },
+        });
     });
 
     await test.step("shows the new name on the list's row and keeps both fields", async () => {

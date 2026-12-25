@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { HeadingTrailing } from "./heading-trailing";
+import { HeadingControl } from "./heading-control";
 import { SettingsInfoTip } from "./settings-info-tip";
 
 interface SettingsGroupProps {
@@ -41,7 +41,7 @@ export function SettingsGroup({
             />
           ) : null}
         </View>
-        <HeadingTrailing>{trailing}</HeadingTrailing>
+        <HeadingControl>{trailing}</HeadingControl>
       </View>
       {children}
     </View>

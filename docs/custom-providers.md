@@ -331,7 +331,7 @@ The instance's page has:
 - **Rename**, on the pencil after the name or in the menu: its name and its **Description for agents**. Renaming keeps its models and running agents.
 - For Claude and Codex, choose **Config folder**, **Credential source** and **Base URL** independently. **Default** uses the CLI folder. **Managed** creates a private folder and can link instructions and skills. **Custom** points the CLI at a folder you manage. Choose **CLI login** with Managed or Custom to copy the login command.
 - **Sign in from a terminal**, when the instance needs its own login: a command to copy and run on the host. Paseo has no in-app sign-in for built-in providers.
-- **Advanced**: its launch command and environment variable names. Read-only; edit `config.json` to change them.
+- **Advanced**, also on built-in providers: environment variables you can add, edit and remove, and the launch command, which you change in `config.json`. Agents started after a change get it. Values are stored and shown as plain text.
 - **Remove**, which deletes the entry, any managed folder and its saved keys.
 
 | What                                  | Where on the host                           |
@@ -544,7 +544,7 @@ Paseo also ships an in-app ACP provider catalog for common agents, including Cod
 
 In Settings, choose **Add provider**, then **Custom command**, and give it a name and a launch command. To change the command afterwards, edit it in `config.json`, or **Remove** the provider and add it again. Removing it deletes its whole entry, including any environment variables and custom models.
 
-The host runs the command without a shell, so `$VAR`, pipes and globs reach the agent as typed. The app refuses a program that starts with `~` or reads as `NAME=value`, because neither would launch. Set environment variables in `config.json`.
+The host runs the command without a shell, so `$VAR`, pipes and globs reach the agent as typed. The app refuses a program that starts with `~` or reads as `NAME=value`, because neither would launch. Set environment variables under **Advanced** on the provider's page, or in `config.json`.
 
 The command field splits words like this:
 
