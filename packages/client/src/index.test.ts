@@ -4400,6 +4400,26 @@ test("schedules create rejects a new-agent provider without a model before sendi
   await client.close();
 });
 
+test("schedules writes reject an interval cadence from untyped callers before sending", async () => {
+  const { client, ws } = await connectClient({});
+  const framesBefore = ws.sent.length;
+  // A JavaScript script copying the cadence of an older stored schedule.
+  const interval = { type: "every", everyMs: 60_000 } as never;
+
+  await expect(
+    client.schedules.create({
+      prompt: "p",
+      cadence: interval,
+      target: { type: "agent", agentId: SCHEDULE_AGENT_ID },
+    }),
+  ).rejects.toThrow('cadence of type "cron"');
+  await expect(client.schedules.update("schedule-1", { cadence: interval })).rejects.toThrow(
+    'cadence of type "cron"',
+  );
+  expect(ws.sent).toHaveLength(framesBefore);
+  await client.close();
+});
+
 test("schedules update sends only the changed fields, splitting provider and model", async () => {
   const { client, ws } = await connectClient({});
 

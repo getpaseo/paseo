@@ -408,8 +408,8 @@ Runs a prompt on a cron cadence. See [Schedules](/docs/schedules) for how runs b
 | `logs(scheduleId, options?)`    | `Promise<PaseoScheduleRun[]>`     | The runs alone.                                                                 |
 | `create(options)`               | `Promise<PaseoScheduleSummary>`   | Creates a schedule.                                                             |
 | `update(scheduleId, patch)`     | `Promise<PaseoSchedule>`          | Changes only the fields you pass.                                               |
-| `pause(scheduleId, options?)`   | `Promise<PaseoSchedule>`          | Stops future runs.                                                              |
-| `resume(scheduleId, options?)`  | `Promise<PaseoSchedule>`          | Schedules runs again.                                                           |
+| `pause(scheduleId, options?)`   | `Promise<PaseoScheduleSummary>`   | Stops future runs.                                                              |
+| `resume(scheduleId, options?)`  | `Promise<PaseoScheduleSummary>`   | Schedules runs again.                                                           |
 | `delete(scheduleId, options?)`  | `Promise<void>`                   | Removes the schedule.                                                           |
 | `runOnce(scheduleId, options?)` | `Promise<PaseoSchedule>`          | Runs now and resolves when the run ends. No deadline unless `timeoutMs` is set. |
 

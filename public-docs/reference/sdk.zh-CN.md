@@ -406,8 +406,8 @@ await stream.release();
 | `logs(scheduleId, options?)`    | `Promise<PaseoScheduleRun[]>`     | 仅运行记录。                                                       |
 | `create(options)`               | `Promise<PaseoScheduleSummary>`   | 创建定时任务。                                                     |
 | `update(scheduleId, patch)`     | `Promise<PaseoSchedule>`          | 只更改传入的字段。                                                 |
-| `pause(scheduleId, options?)`   | `Promise<PaseoSchedule>`          | 停止之后的运行。                                                   |
-| `resume(scheduleId, options?)`  | `Promise<PaseoSchedule>`          | 恢复按节奏运行。                                                   |
+| `pause(scheduleId, options?)`   | `Promise<PaseoScheduleSummary>`   | 停止之后的运行。                                                   |
+| `resume(scheduleId, options?)`  | `Promise<PaseoScheduleSummary>`   | 恢复按节奏运行。                                                   |
 | `delete(scheduleId, options?)`  | `Promise<void>`                   | 删除定时任务。                                                     |
 | `runOnce(scheduleId, options?)` | `Promise<PaseoSchedule>`          | 立即运行，运行结束后 resolve。除非设置 `timeoutMs`，否则没有时限。 |
 

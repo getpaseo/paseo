@@ -120,22 +120,26 @@ export function createScheduleActions(client: DaemonClient): PaseoScheduleAction
       accepted(await client.scheduleInspect(target(scheduleId, options))).schedule,
     logs: async (scheduleId, options) =>
       accepted(await client.scheduleLogs(target(scheduleId, options))).runs,
-    create: async ({ requestId, timeoutMs, target: runTarget, ...schedule }) =>
-      returnedSchedule(
+    create: async ({ requestId, timeoutMs, target: runTarget, ...schedule }) => {
+      requireCron(schedule.cadence);
+      return returnedSchedule(
         await client.scheduleCreate({
           ...schedule,
           target: toDaemonTarget(runTarget),
           ...toRequestOptions({ requestId, timeoutMs }),
         }),
-      ),
-    update: async (scheduleId, { requestId, timeoutMs, newAgentConfig, ...patch }) =>
-      returnedSchedule(
+      );
+    },
+    update: async (scheduleId, { requestId, timeoutMs, newAgentConfig, ...patch }) => {
+      if (patch.cadence) requireCron(patch.cadence);
+      return returnedSchedule(
         await client.scheduleUpdate({
           ...patch,
           ...(newAgentConfig ? { newAgentConfig: toDaemonNewAgentPatch(newAgentConfig) } : {}),
           ...target(scheduleId, { requestId, timeoutMs }),
         }),
-      ),
+      );
+    },
     pause: async (scheduleId, options) =>
       returnedSchedule(await client.schedulePause(target(scheduleId, options))),
     resume: async (scheduleId, options) =>
@@ -152,6 +156,12 @@ export function createScheduleActions(client: DaemonClient): PaseoScheduleAction
         }),
       ),
   };
+}
+
+// COMPAT(scheduleEveryMs): the host still runs `every` until 2027-01-17, so the type alone
+// does not stop a JavaScript caller from writing one.
+function requireCron(cadence: CronCadence): void {
+  if (cadence.type !== "cron") throw new Error('Schedules take a cadence of type "cron"');
 }
 
 function toDaemonTarget(target: PaseoScheduleTarget): CreateScheduleOptions["target"] {
