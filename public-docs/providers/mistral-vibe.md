@@ -108,7 +108,7 @@ You do not need to change anything. Paseo uses the built-in provider for your ex
 
 ## Troubleshooting
 
-In Paseo, open **Settings → Host → Providers → Mistral Vibe**. If Vibe is not available, the page shows why, such as an outdated install, a missing sign-in or a configuration error. Select **Diagnostic report** to see the command that Paseo runs and where the daemon found it.
+In Paseo, open **Settings → Host → Providers → Mistral Vibe**. If Vibe is not available, select the status line under its name to see why, such as an outdated install, a missing sign-in or a configuration error. Choose **Diagnostic report** from the ⋮ menu to see the command that Paseo runs and where the daemon found it.
 
 If an agent says that Mistral Vibe is not signed in, run `vibe --setup` on the daemon host. Then refresh the provider.
 

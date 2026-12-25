@@ -3,24 +3,82 @@ import {
   createWorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
 import { createManualAfterPaintScheduler } from "@/test/after-paint";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { createRecorder } from "./recorder";
 
-function fixture() {
+function fixture({ reactProfiling = true, nativeCallMs = [] as number[] } = {}) {
   const events: { name: string; fields: Record<string, string> }[] = [];
+  const sessions: Record<string, string>[] = [];
+  let heartbeats = 0;
   let now = 0;
+  const delays = [...nativeCallMs];
   const recorder = createRecorder(
-    (name, fields) => events.push({ name, fields }),
+    {
+      startRecorder: (metadata) => {
+        sessions.push(metadata);
+        return 250;
+      },
+      record: (name, fields) => events.push({ name, fields }),
+      heartbeat: () => {
+        heartbeats++;
+      },
+      // The native clock runs 100 ms ahead of the JS clock and each read can stall the caller.
+      elapsedMs: () => {
+        now += delays.shift() ?? 0;
+        return 100 + now;
+      },
+    },
+    { version: "1.2.3", revision: "abc123", builtAt: "2026-01-01", reactProfiling },
     () => now,
   );
   return {
     recorder,
     events,
+    sessions,
+    heartbeats: () => heartbeats,
     advance: (ms: number) => {
       now += ms;
     },
   };
 }
+
+/** The pressed event's clock pairing for a native clock that costs nothing to read. */
+function pairedAt(jsMs: number) {
+  return { clockMonoMs: String(100 + jsMs), clockJsMonoMs: String(jsMs), clockErrorMs: "0" };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test.each([true, false])("the session records whether React profiling is %s", (reactProfiling) => {
+  vi.useFakeTimers();
+  const { recorder, sessions } = fixture({ reactProfiling });
+  recorder.start();
+  recorder.start();
+  expect(sessions).toEqual([
+    {
+      version: "1.2.3",
+      build: "abc123",
+      builtAt: "2026-01-01",
+      reactProfiling: String(reactProfiling),
+    },
+  ]);
+});
+
+test("a started recorder beats at the native interval and summarizes renders every second", () => {
+  vi.useFakeTimers();
+  const { recorder, events, heartbeats } = fixture();
+  recorder.start();
+  recorder.start();
+  recorder.render({ id: "Stream", phase: "mount", actualDuration: 1, startTime: 0, commitTime: 1 });
+  vi.advanceTimersByTime(999);
+  expect(heartbeats()).toBe(3);
+  expect(events).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(heartbeats()).toBe(4);
+  expect(events.map((event) => event.name)).toEqual(["react.render.summary"]);
+});
 
 test("interleaved hosts keep independent parent spans and durations", () => {
   const { recorder, events, advance } = fixture();
@@ -53,7 +111,9 @@ test("interleaved hosts keep independent parent spans and durations", () => {
 });
 
 test("slow renders preserve commit identity while fast renders are summarized", () => {
+  vi.useFakeTimers();
   const { recorder, events } = fixture();
+  recorder.start();
   for (const actualDuration of [1, 2, 30])
     recorder.render({
       id: "Stream",
@@ -62,8 +122,7 @@ test("slow renders preserve commit identity while fast renders are summarized", 
       startTime: 4,
       commitTime: 40,
     });
-  recorder.flushRenders();
-  recorder.flushRenders();
+  vi.advanceTimersByTime(2000);
   expect(events).toEqual([
     {
       name: "react.render.slow",
@@ -84,7 +143,9 @@ test("slow renders preserve commit identity while fast renders are summarized", 
 });
 
 test("dynamic regions are bounded and summaries reset each interval", () => {
+  vi.useFakeTimers();
   const { recorder, events } = fixture();
+  recorder.start();
   for (let i = 0; i < 10000; i++)
     recorder.render({
       id: String(i),
@@ -93,7 +154,7 @@ test("dynamic regions are bounded and summaries reset each interval", () => {
       startTime: 0,
       commitTime: 1,
     });
-  recorder.flushRenders();
+  vi.advanceTimersByTime(1000);
   expect(events.length).toBe(129);
   expect(events.at(-1)?.fields).toEqual({
     region: "other",
@@ -103,7 +164,7 @@ test("dynamic regions are bounded and summaries reset each interval", () => {
     jsMonoMs: "0",
   });
   recorder.render({ id: "new", phase: "mount", actualDuration: 1, startTime: 0, commitTime: 1 });
-  recorder.flushRenders();
+  vi.advanceTimersByTime(1000);
   expect(events.at(-1)?.fields.region).toBe("new");
 });
 
@@ -156,7 +217,11 @@ test("sidebar switch records the destination commit, readiness and root renders 
   afterPaint.run();
   render(1);
   expect(events.filter((e) => e.name.startsWith("workspace.switch."))).toEqual([
-    { name: "workspace.switch.press", fields: { switchId: "1", jsMonoMs: "0" } },
+    {
+      name: "workspace.switch.press",
+      // The press keeps its input time; the clocks are paired after the keyboard is dismissed.
+      fields: { switchId: "1", jsMonoMs: "0", ...pairedAt(1) },
+    },
     { name: "workspace.switch.cover_on", fields: { switchId: "1", jsMonoMs: "3" } },
     {
       name: "workspace.switch.first_commit_rows",
@@ -222,6 +287,34 @@ test("the loading commit closes the row sample before cached history mounts", as
     {
       name: "workspace.switch.first_commit_rows",
       fields: { switchId: "1", jsMonoMs: "0", count: "0" },
+    },
+  ]);
+});
+
+test("without React profiling a finished switch reports no commit totals", () => {
+  const { recorder, events } = fixture({ reactProfiling: false });
+  recorder.workspaceSwitch.begin(1);
+  recorder.workspaceSwitch.finish();
+  expect(events.at(-1)).toEqual({
+    name: "workspace.switch.finished",
+    fields: { switchId: "1", jsMonoMs: "0" },
+  });
+});
+
+test("switch press keeps the input time and pairs clocks on the shortest native read", () => {
+  const { recorder, events, advance } = fixture({ nativeCallMs: [4, 0.5, 2] });
+  advance(10);
+  recorder.workspaceSwitch.begin(1, 5);
+  expect(events).toEqual([
+    {
+      name: "workspace.switch.press",
+      fields: {
+        switchId: "1",
+        jsMonoMs: "5",
+        clockMonoMs: "114.5",
+        clockJsMonoMs: "14.25",
+        clockErrorMs: "0.25",
+      },
     },
   ]);
 });

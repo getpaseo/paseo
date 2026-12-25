@@ -134,7 +134,7 @@ describe("Codex instance hooks", () => {
   test("an API key instance without its key does not launch", async () => {
     const port = instance({ instanceSettings: { credentialSource: "api_key" } });
 
-    await expect(port.resolveRuntime()).rejects.toThrow("apiKey");
+    await expect(port.resolveRuntime()).rejects.toThrow("missing its API key.");
   });
 
   async function writeUserHome(): Promise<void> {

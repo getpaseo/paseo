@@ -2276,8 +2276,7 @@ export const es: TranslationResources = {
       sharedTitle: "Acceso compartido",
       enableLabel: "Activar el control de acceso",
       enableHint: "Solo las cuentas invitadas pueden conectarse",
-      enableHintPassword: "Las cuentas invitadas y quien tenga la contraseña pueden conectarse",
-      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      enableLockedHint: "Siempre activado mientras este host tenga una contraseña",
       relayUpgradeLabel: "Los enlaces de relay antiguos aún se conectan sin invitación.",
       relayUpgradeAction: "Exigir invitaciones por relay",
       relayLatchWarning:
@@ -2301,9 +2300,6 @@ export const es: TranslationResources = {
       disableMessage: "Cualquiera en tu red podrá conectarse sin invitación.",
       disableRelayNote: "Las conexiones por relay seguirán necesitando una invitación.",
       disableConfirm: "Desactivar",
-      disableRemovePasswordMessage:
-        "Cualquiera en tu red podrá conectarse sin invitación y se quitará la contraseña del host.",
-      disabling: "Desactivando...",
       otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
@@ -4046,15 +4042,10 @@ export const es: TranslationResources = {
       detail: {
         backToProviders: "Volver a proveedores",
         notOnHost: "Este proveedor no está en este host",
-        enabled: "Activado",
         unavailableTitle: "{{name}} no está disponible",
-        troubleshooting: "Solución de problemas",
-        status: "Estado del proveedor",
         checked: "Comprobado {{time}}",
         diagnosticReport: "Informe de diagnóstico",
         docs: "Documentación",
-        dangerZone: "Zona de peligro",
-        removeHint: "Elimina este proveedor de config.json",
       },
       providerDetails: "Detalles del proveedor{{name}}",
       enableProvider: "Habilitar{{name}}",
@@ -4086,7 +4077,6 @@ export const es: TranslationResources = {
         command: "comando",
         copySignInCommand: "Copiar el comando de inicio de sesión",
         duplicate: "Duplicar",
-        duplicateHint: "Otra copia con sus propios ajustes e inicio de sesión",
         duplicateProvider: "Duplicar un proveedor",
         base: "Proveedor",
         create: "Crear",
@@ -4096,17 +4086,14 @@ export const es: TranslationResources = {
         defaultValue: "Predeterminado",
         environment: "Variables de entorno",
         none: "Ninguna",
-        copyLabel: "Crear una copia",
         secretRequiredTitle: "Falta {{field}}",
-        secretRequiredDescription:
-          "Introduce {{field}} en Ajustes, más abajo, para terminar la configuración.",
-        removeHintWithoutFolder: "Lo elimina junto con sus claves guardadas",
+        needsField: "Falta {{field}}",
         removeMessageWithoutFolder:
           "Se eliminarán el proveedor y sus claves guardadas. No se puede deshacer.",
       },
       actions: {
         menu: "{{name}} actions",
-        remove: "Remove provider",
+        checkAgain: "Comprobar de nuevo",
         removing: "Removing...",
       },
       remove: {

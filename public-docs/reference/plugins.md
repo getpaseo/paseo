@@ -576,8 +576,7 @@ offers `updateUrl` on the same terms.
 #### Provider troubleshooting
 
 **Requires Paseo 0.18.** Older versions ignore `docsUrl` and show only the `diagnostic` text.
-The provider's settings have a **Troubleshooting** section with a **Diagnostic report** and
-**Docs**. Users copy the report into a bug report, so put the facts
+The ⋮ menu in the provider's settings has **Diagnostic report** and **Docs**. Users copy the report into a bug report, so put the facts
 that explain a wrong result into it.
 
 `ProviderRegistration.docsUrl` is the `http` or `https` page that **Docs** opens. Point it at the

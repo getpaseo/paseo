@@ -1,9 +1,9 @@
-import type { AgentSlashCommand } from "@/agent-commands";
+import type { AgentSlashCommand } from "./use-query";
 import { CLIENT_SLASH_COMMANDS, type ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { mergeSlashCommandSources } from "@/plugins/client-slash-commands/model";
+import type { PromptCommand, PromptCommands } from "@/rich-text";
 import { filterInlineSkillCommandEntries } from "@/utils/agent-command-autocomplete";
-import type { PromptCommand, PromptCommands } from "./prompt-tokens";
 
 // What a `/` in the prompt can name, by where it is typed. The command menu offers these names and
 // the prompt shows the same names as pills, so a picked command or skill always becomes a pill.

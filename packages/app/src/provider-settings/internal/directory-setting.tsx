@@ -17,7 +17,6 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { openTextDraft, resetTextDraft, typeText, followHostValue } from "./text-draft";
 import type { ProviderSettingsWriter } from "./instance-settings";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
-import { isWeb } from "@/constants/platform";
 
 type DirectoryMode = "default" | DirectoryFieldValue["mode"];
 
@@ -175,9 +174,7 @@ function ManagedPath({ label, path }: { label: string; path: string }) {
   return (
     <View style={styles.path}>
       <View style={styles.block}>
-        <ScrollableCodeSurface horizontal={false} textStyle={styles.text}>
-          {path}
-        </ScrollableCodeSurface>
+        <ScrollableCodeSurface horizontal={false}>{path}</ScrollableCodeSurface>
       </View>
       <Button
         variant="outline"
@@ -191,10 +188,6 @@ function ManagedPath({ label, path }: { label: string; path: string }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  text: {
-    lineHeight: 18,
-    ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : null),
-  },
   path: {
     marginTop: theme.spacing[2],
     flexDirection: "row",

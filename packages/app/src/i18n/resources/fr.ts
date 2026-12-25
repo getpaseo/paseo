@@ -2292,9 +2292,7 @@ export const fr: TranslationResources = {
       sharedTitle: "Accès partagé",
       enableLabel: "Activer le contrôle d'accès",
       enableHint: "Seuls les comptes invités peuvent se connecter",
-      enableHintPassword:
-        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter",
-      enableEnvHint: "Contrôlé par PASEO_PASSWORD",
+      enableLockedHint: "Toujours activé tant que cet hôte a un mot de passe",
       relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
       relayUpgradeAction: "Exiger une invitation via le relais",
       relayLatchWarning:
@@ -2318,9 +2316,6 @@ export const fr: TranslationResources = {
       disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
       disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
       disableConfirm: "Désactiver",
-      disableRemovePasswordMessage:
-        "Toute personne sur votre réseau pourra se connecter sans invitation, et le mot de passe de l'hôte sera supprimé.",
-      disabling: "Désactivation...",
       otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
@@ -4123,15 +4118,10 @@ export const fr: TranslationResources = {
       detail: {
         backToProviders: "Retour aux fournisseurs",
         notOnHost: "Ce fournisseur n'est pas sur cet hôte",
-        enabled: "Activé",
         unavailableTitle: "{{name}} n'est pas disponible",
-        troubleshooting: "Dépannage",
-        status: "État du fournisseur",
         checked: "Vérifié {{time}}",
         diagnosticReport: "Rapport de diagnostic",
         docs: "Documentation",
-        dangerZone: "Zone de danger",
-        removeHint: "Supprime ce fournisseur de config.json",
       },
       providerDetails: "Détails du fournisseur {{name}}",
       enableProvider: "Activer {{name}}",
@@ -4163,7 +4153,6 @@ export const fr: TranslationResources = {
         command: "commande",
         copySignInCommand: "Copier la commande de connexion",
         duplicate: "Dupliquer",
-        duplicateHint: "Une autre copie avec ses réglages et sa connexion",
         duplicateProvider: "Dupliquer un fournisseur",
         base: "Fournisseur",
         create: "Créer",
@@ -4173,17 +4162,14 @@ export const fr: TranslationResources = {
         defaultValue: "Par défaut",
         environment: "Variables d'environnement",
         none: "Aucune",
-        copyLabel: "Créer une copie",
         secretRequiredTitle: "{{field}} requis",
-        secretRequiredDescription:
-          "Saisissez {{field}} dans les réglages ci-dessous pour terminer la configuration.",
-        removeHintWithoutFolder: "Le supprime avec ses clés enregistrées",
+        needsField: "Il manque : {{field}}",
         removeMessageWithoutFolder:
           "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",
       },
       actions: {
         menu: "Actions de {{name}}",
-        remove: "Supprimer le fournisseur",
+        checkAgain: "Vérifier à nouveau",
         removing: "Suppression…",
       },
       remove: {

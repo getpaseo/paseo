@@ -5154,7 +5154,7 @@ describe("compact workspace sheet", () => {
       intent: "reveal",
       asTab: true,
     });
-    store.getState().consumePendingOpen(workspaceKey);
+    store.getState().consumePendingOpen(workspaceKey, { workspaceConfirmed: true });
 
     expect(topSheet(store)).toBeUndefined();
     expect(tabKinds(store)).toContain("agent");
@@ -5861,15 +5861,21 @@ describe("pending workspace opens", () => {
       pin: true,
     });
     await store.persist.rehydrate();
-    expect(store.getState().consumePendingOpen("server:alpha")).toBeNull();
+    expect(
+      store.getState().consumePendingOpen("server:alpha", { workspaceConfirmed: true }),
+    ).toBeNull();
     expect(
       store
         .getState()
         .getWorkspaceTabs("server:alpha")
         .filter((tab) => tab.target.kind === "agent"),
     ).toEqual([]);
-    expect(store.getState().consumePendingOpen("server:beta")).toBe("agent_b");
-    expect(store.getState().consumePendingOpen("server:beta")).toBeNull();
+    expect(store.getState().consumePendingOpen("server:beta", { workspaceConfirmed: true })).toBe(
+      "agent_b",
+    );
+    expect(
+      store.getState().consumePendingOpen("server:beta", { workspaceConfirmed: true }),
+    ).toBeNull();
     expect(
       store
         .getState()
@@ -5879,6 +5885,41 @@ describe("pending workspace opens", () => {
     ).toEqual([{ kind: "agent", agentId: "b" }]);
     expect(store.getState().pinnedAgentIdsByWorkspace["server:beta"]).toEqual(new Set(["b"]));
     expect(store.getState().pendingOpenByWorkspace).toEqual({});
+  });
+
+  it("opens on a cached workspace once and keeps the request until the host confirms it", () => {
+    const store = createWorkspaceLayoutStore();
+    const workspaceKey = "server:cached";
+    const selectedTabId = () => {
+      const layout = store.getState().layoutByWorkspace[workspaceKey];
+      return findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId;
+    };
+    const picked = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "picked" },
+      intent: "reveal",
+    });
+    store.getState().deferOpenTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "linked" },
+      intent: "reveal",
+    });
+
+    const cached = { workspaceConfirmed: false };
+    expect(store.getState().consumePendingOpen(workspaceKey, cached)).toBe("agent_linked");
+    expect(selectedTabId()).toBe("agent_linked");
+
+    store.getState().focusTab(workspaceKey, picked!);
+    expect(store.getState().consumePendingOpen(workspaceKey, cached)).toBeNull();
+    expect(store.getState().pendingOpenByWorkspace[workspaceKey]?.target).toEqual({
+      kind: "agent",
+      agentId: "linked",
+    });
+
+    const confirmed = { workspaceConfirmed: true };
+    expect(store.getState().consumePendingOpen(workspaceKey, confirmed)).toBeNull();
+    expect(store.getState().pendingOpenByWorkspace).toEqual({});
+    expect(selectedTabId()).toBe(picked);
   });
 });
 

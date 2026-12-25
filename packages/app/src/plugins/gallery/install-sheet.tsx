@@ -25,6 +25,7 @@ import {
   describeHostFailures,
   installHostState,
   type InstallHostState,
+  manageableHosts,
   type PluginHost,
 } from "./plugin-hosts";
 import { useFreshListings } from "./queries";
@@ -98,6 +99,8 @@ function useUnavailableReason() {
         return t("settings.plugins.gallery.hosts.offline");
       case "unsupported":
         return t("settings.plugins.gallery.hosts.updateHost");
+      case "unavailable":
+        return t("settings.plugins.gallery.hosts.notInstalled");
       case "differs":
         return t("settings.plugins.gallery.hosts.listingDiffers");
       case "missing":
@@ -159,7 +162,8 @@ function stateOn(plugin: ConfirmedChoice, serverId: string): HostChoiceState {
 /** The hosts to pick from, and what the picked ones would install. */
 function useInstallPlan(gallery: PluginGallery, target: InstallTarget) {
   const { i18n } = useTranslation();
-  const { hosts, plugins: installed, scope } = gallery;
+  const { plugins: installed, scope } = gallery;
+  const hosts = manageableHosts(gallery.hosts);
   const targets = target.kind === "plugins" ? target.plugins : [];
   const installable = targets[0] ?? TYPED_SOURCE;
   const single = targets.length === 1 ? targets[0] : undefined;
