@@ -2,9 +2,10 @@ import { tmpdir } from "node:os";
 import pino from "pino";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 
+import { z } from "zod";
 import type { AgentMetric, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PiRpcAgentClient } from "./agent.js";
-import { PiFirstTokenTimer, piReplyStep, piSessionMetrics } from "./metrics.js";
+import { PiFirstTokenTimer, piReplayedTurns, piReplyStep, piSessionMetrics } from "./metrics.js";
 import type { PiAgentMessage } from "./rpc-types.js";
 import { FakePi } from "./test-utils/fake-pi.js";
 
@@ -93,6 +94,131 @@ describe("Pi reply steps", () => {
 
   test("other messages are not steps", () => {
     expect(piReplyStep(user("hi", 1))).toBeNull();
+  });
+
+  test("matches Zod baseline bit-for-bit across malformed, partial, and missing fields", () => {
+    const count = z.number().nonnegative().optional().catch(undefined);
+    const label = z.string().min(1).optional().catch(undefined);
+    const PiUsageSchema = z.object({
+      input: z.number().nonnegative(),
+      output: z.number().nonnegative(),
+      cacheRead: z.number().nonnegative(),
+      cacheWrite: z.number().nonnegative(),
+      cost: z.object({ total: z.number().nonnegative() }).optional().catch(undefined),
+    });
+    const PiReplyMetricsSchema = z.object({
+      model: label,
+      responseModel: label,
+      thinkingLevel: label,
+      usage: PiUsageSchema.optional().catch(undefined),
+      timestamp: count,
+      durationMs: count,
+      stopReason: label,
+      errorMessage: z.string().nullable().optional().catch(undefined),
+    });
+    const baselineReplyStep = (message: PiAgentMessage, ttftMs: number | null = null) => {
+      if (message.role !== "assistant") return null;
+      const parsed = PiReplyMetricsSchema.parse(message);
+      const usage = parsed.usage;
+      const model = parsed.responseModel ?? parsed.model;
+      let modelStr: string | null = null;
+      if (model) {
+        modelStr =
+          parsed.thinkingLevel && parsed.thinkingLevel !== "off"
+            ? `${model} (${parsed.thinkingLevel})`
+            : model;
+      }
+      return {
+        model: modelStr,
+        tokens: usage
+          ? {
+              input: usage.input,
+              output: usage.output,
+              cacheRead: usage.cacheRead,
+              cacheWrite: usage.cacheWrite,
+            }
+          : null,
+        costUsd: usage?.cost?.total ?? null,
+        durationMs: parsed.durationMs ?? null,
+        ttftMs,
+        endedAt:
+          parsed.timestamp !== undefined && parsed.durationMs !== undefined
+            ? parsed.timestamp + parsed.durationMs
+            : null,
+      };
+    };
+
+    const messages: PiAgentMessage[] = [
+      reply(),
+      reply({ responseModel: "claude-opus-4-6", thinkingLevel: "max" }),
+      reply({ responseModel: "", model: "claude-sonnet", thinkingLevel: "" }),
+      reply({ responseModel: 123, model: "", thinkingLevel: 456 }),
+      reply({ model: undefined, responseModel: undefined, thinkingLevel: "high" }),
+      reply({ thinkingLevel: "off" }),
+      reply({ timestamp: 0, durationMs: 0 }),
+      reply({ timestamp: -1, durationMs: 500 }),
+      reply({ timestamp: Number.NaN, durationMs: Number.POSITIVE_INFINITY }),
+      reply({ timestamp: Number.NEGATIVE_INFINITY, durationMs: "500" }),
+      reply({ timestamp: undefined, durationMs: 500 }),
+      reply({ timestamp: 1_000, durationMs: undefined }),
+      reply({ usage: undefined }),
+      reply({ usage: null }),
+      reply({ usage: [] }),
+      reply({ usage: "invalid" }),
+      reply({ usage: { input: 10, output: 20, cacheRead: 30 } }),
+      reply({ usage: { input: -1, output: 20, cacheRead: 30, cacheWrite: 0 } }),
+      reply({ usage: { input: Number.NaN, output: 20, cacheRead: 30, cacheWrite: 0 } }),
+      reply({
+        usage: { input: Number.POSITIVE_INFINITY, output: 20, cacheRead: 30, cacheWrite: 0 },
+      }),
+      reply({
+        usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, cost: { total: 0 } },
+      }),
+      reply({
+        usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, cost: { total: -0.01 } },
+      }),
+      reply({
+        usage: {
+          input: 10,
+          output: 20,
+          cacheRead: 30,
+          cacheWrite: 40,
+          cost: { total: Number.NaN },
+        },
+      }),
+      reply({
+        usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, cost: [] },
+      }),
+      reply({
+        usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40, cost: null },
+      }),
+      reply({
+        usage: { input: 10, output: 20, cacheRead: 30, cacheWrite: 40 },
+      }),
+      user("hi", 1_000),
+      toolResult("t1", { timestamp: 2_000, durationMs: 500 }),
+    ];
+
+    for (const msg of messages) {
+      expect(piReplyStep(msg)).toEqual(baselineReplyStep(msg));
+      expect(piReplyStep(msg, 123)).toEqual(baselineReplyStep(msg, 123));
+    }
+
+    // Verify replayed turn handling for malformed user timestamps and toolResult timings.
+    const turns = piReplayedTurns();
+    expect(
+      turns.observe({ role: "user", content: "bad", timestamp: "nope" } as PiAgentMessage),
+    ).toEqual([]);
+    expect(
+      turns.observe(reply({ stopReason: "toolUse", timestamp: 10_000, durationMs: 1_000 })),
+    ).toEqual([]);
+    // durationMs > timestamp should be treated as missing tool timing
+    expect(turns.observe(toolResult("t1", { timestamp: 100, durationMs: 200 }))).toEqual([]);
+    expect(turns.observe(reply({ timestamp: 12_000, durationMs: 1_000 }))).toEqual([]);
+    const completed = turns.end();
+    expect(completed.length).toBeGreaterThan(0);
+    expect(value(completed, "Tool time")).toBeUndefined();
+    expect(value(completed, "Elapsed")).toBeUndefined();
   });
 });
 
