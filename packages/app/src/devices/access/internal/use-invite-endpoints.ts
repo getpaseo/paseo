@@ -41,7 +41,8 @@ function directEndpointsOf(
  * How an invitee can reach this host: its relay offer, its TCP listeners and its tailnet address.
  * Null while the host is still answering. A source that fails is the same as one the host does not
  * have, so its connection is left out of the form rather than shown broken. The answers are read
- * when the form opens and again after a reconnect.
+ * when the form opens and again after a reconnect; the sign-in rules also follow the host while it
+ * is open.
  */
 export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
@@ -77,7 +78,10 @@ export function useInviteEndpoints(serverId: string): {
   // The listeners change while the sheet is closed (Tailscale on Devices, a restart), so the
   // answer cached from the last open is never offered: the form waits for this open's read, and a
   // read that failed leaves no addresses rather than the stale ones.
-  const waitingOnStatus = statusQuery.isFetching || accessQuery.isFetching;
+  // The access status is also read again while the form is open, when the host's rules change. The
+  // form keeps what it shows until that answer arrives.
+  const waitingOnAccess = accessQuery.isFetching && !accessQuery.isFetchedAfterMount;
+  const waitingOnStatus = statusQuery.isFetching || waitingOnAccess;
   const relayOffer = offer.status === "ready" ? offer : null;
   const status = statusQuery.isError ? undefined : statusQuery.data;
 

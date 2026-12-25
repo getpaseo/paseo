@@ -14,6 +14,7 @@ import {
 } from "@/agent-commands/cache";
 import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
+import { accessStatusQueryRoot } from "@/data/access-status";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
@@ -281,6 +282,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
   const events = input.client.observeEvents([
     "providers_snapshot_update",
     "status.daemon_config_changed",
+    "status.server_info",
   ]);
   events.subscribe({
     snapshot: () => {},
@@ -295,12 +297,18 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
           /* Query state owns fetch failures; reconnect/refetch repairs them. */
         });
       }
-      if (message.type === "status")
+      if (message.type === "status") {
+        applyServerInfoStatus({
+          queryClient: input.queryClient,
+          serverId: input.serverId,
+          message,
+        });
         applyDaemonConfigStatus({
           queryClient: input.queryClient,
           serverId: input.serverId,
           message,
         });
+      }
     },
   });
 
@@ -404,6 +412,19 @@ function reconcileTerminalSubscriptions(input: {
       },
     });
   }
+}
+
+// The host sends its server info again when who can connect changes. The message carries no access
+// policy and can equal the last one, so every arrival makes the access status out of date.
+function applyServerInfoStatus(input: {
+  queryClient: QueryClient;
+  serverId: string;
+  message: StatusMessage;
+}): void {
+  if (input.message.payload.status !== "server_info") {
+    return;
+  }
+  void input.queryClient.invalidateQueries({ queryKey: accessStatusQueryRoot(input.serverId) });
 }
 
 function applyDaemonConfigStatus(input: {

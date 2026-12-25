@@ -614,9 +614,25 @@ export async function chooseSomeoneElseAsCollaborator(page: Page, name: string):
   await page.getByRole("button", { name: "Collaborator", exact: true }).click();
 }
 
+function openRouteWarning(page: Page) {
+  return page.getByTestId("pair-or-invite-open-route");
+}
+
 /** Access control is off on the host, so the address being shared admits anyone as an owner. */
 export async function expectOpenRouteWarning(page: Page): Promise<void> {
-  await expect(page.getByText(/^Access control is off\. Anyone with this address/)).toBeVisible();
+  await expect(openRouteWarning(page)).toContainText(
+    "Access control is off. Anyone with this address",
+  );
+}
+
+export async function expectNoOpenRouteWarning(page: Page): Promise<void> {
+  await expect(openRouteWarning(page)).toHaveCount(0);
+}
+
+/** The form is filled in and can be sent: nothing put it back into loading. */
+export async function expectInviteFormReady(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
 }
 
 /** A created invite waits under Shared access, by the name it was made for. */
