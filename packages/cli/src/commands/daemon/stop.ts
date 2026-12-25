@@ -26,7 +26,7 @@ export function daemonStopCommand(): Command {
 // The daemon connection stop needs; stop.test.ts passes an in-memory adapter.
 export type StopDaemonConnection = Pick<
   DaemonClient,
-  "getLastServerInfoMessage" | "shutdownServer" | "close"
+  "hostFeatures" | "getLastServerInfoMessage" | "shutdownServer" | "close"
 >;
 
 export interface StopCommandDeps {
