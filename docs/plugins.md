@@ -472,7 +472,7 @@ contents before advertising their hashes; missing or corrupt files request full 
 latest catalog's bundles remain.
 
 A client hashes a stored file once, when it loads it, and a received bundle only when its contents
-are new to that client. Hashing uses Expo's native async digest on mobile, avoiding a JavaScript hash loop on
+differ from what the previous catalog held for that plugin ID. Hashing uses Expo's native async digest on mobile, avoiding a JavaScript hash loop on
 Hermes; reading and passing the bundle string still costs memory and time once per client lifetime.
 Persistence runs after catalog reconstruction without delaying installation. One write runs at a
 time; while storage is busy, only the newest pending catalog is kept. A failed write leaves the

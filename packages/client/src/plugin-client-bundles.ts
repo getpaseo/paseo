@@ -76,7 +76,7 @@ async function identify(
 
 /**
  * One client's plugin app code. A bundle is held, stored and advertised only under a SHA-256
- * computed from its contents, and unchanged contents are not hashed again.
+ * computed from its contents. Contents unchanged since the previous catalog are not hashed again.
  */
 export class PluginClientBundleCache {
   /** The last catalog's bundles by plugin id, so later catalogs can leave them out. */

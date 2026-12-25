@@ -90,7 +90,7 @@ test("an interrupted atomic write leaves the prior catalog available for a cold 
 
 interface CatalogRequest {
   requestId: string;
-  cachedClientBundles?: unknown;
+  cachedClientBundles?: Array<{ id: string; clientBundleHash: string }>;
 }
 
 /**
@@ -235,21 +235,24 @@ test("a bundle from a host that sends no hash carries one the app computed", asy
   }
 });
 
-test("a client hashes each bundle's contents once, however often the catalog is fetched", async () => {
+test("a client does not hash unchanged contents again on later catalog fetches", async () => {
   const files = new BundleFiles();
   const hashed: string[] = [];
   const digest = async (contents: string) => {
     hashed.push(contents);
     return sha256(contents);
   };
-  let current = await bundle("current-host", "first version");
+  const first = await bundle("current-host", "first version");
+  const second = await bundle("current-host", "second version");
   const older = await bundle("older-host", "resent every time");
-  let advertisedCurrent = false;
+  let current = first;
+  // Like the daemon, leave out a bundle only when the request names its id and hash.
   const respond = (request: CatalogRequest) => {
-    const leaveOut = advertisedCurrent && request.cachedClientBundles !== undefined;
-    advertisedCurrent = true;
+    const held = request.cachedClientBundles?.some(
+      (cached) => cached.id === current.id && cached.clientBundleHash === current.clientBundleHash,
+    );
     return [
-      leaveOut ? withoutContents(current) : current,
+      held ? withoutContents(current) : current,
       { id: older.id, clientBundle: older.clientBundle },
     ];
   };
@@ -257,15 +260,19 @@ test("a client hashes each bundle's contents once, however often the catalog is 
   const warm = await connectClient({ files, respond, digest });
   try {
     for (let fetch = 0; fetch < 3; fetch++) {
-      expect(await warm.client.getPluginCatalog()).toEqual([current, older]);
+      expect(await warm.client.getPluginCatalog()).toEqual([first, older]);
     }
-    expect(hashed).toEqual(["first version", "resent every time"]);
+    expect(warm.requests.map((request) => request.cachedClientBundles)).toEqual([
+      undefined,
+      [withoutContents(first)],
+      [withoutContents(first)],
+    ]);
+    expect(hashed.toSorted()).toEqual(["first version", "resent every time"]);
 
-    current = await bundle("current-host", "second version");
-    advertisedCurrent = false;
-    expect(await warm.client.getPluginCatalog()).toEqual([current, older]);
-    expect(hashed).toEqual(["first version", "resent every time", "second version"]);
-    await expect.poll(() => files.list()).toEqual([`current-host.${current.clientBundleHash}.js`]);
+    current = second;
+    expect(await warm.client.getPluginCatalog()).toEqual([second, older]);
+    expect(hashed.toSorted()).toEqual(["first version", "resent every time", "second version"]);
+    await expect.poll(() => files.list()).toEqual([`current-host.${second.clientBundleHash}.js`]);
   } finally {
     await warm.client.close();
   }
@@ -274,10 +281,10 @@ test("a client hashes each bundle's contents once, however often the catalog is 
   hashed.length = 0;
   const cold = await connectClient({ files, respond, digest });
   try {
-    expect(await cold.client.getPluginCatalog()).toEqual([current, older]);
-    expect(await cold.client.getPluginCatalog()).toEqual([current, older]);
-    expect(cold.requests[0]?.cachedClientBundles).toEqual([withoutContents(current)]);
-    expect(hashed).toEqual(["second version", "resent every time"]);
+    expect(await cold.client.getPluginCatalog()).toEqual([second, older]);
+    expect(await cold.client.getPluginCatalog()).toEqual([second, older]);
+    expect(cold.requests[0]?.cachedClientBundles).toEqual([withoutContents(second)]);
+    expect(hashed.toSorted()).toEqual(["resent every time", "second version"]);
   } finally {
     await cold.client.close();
   }
