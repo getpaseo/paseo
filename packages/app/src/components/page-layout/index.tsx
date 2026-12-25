@@ -159,10 +159,13 @@ export function PageTitle({
               )}
             </PressHighlight>
           ) : null}
+          {/* A View does not shrink, so a long title truncates instead of squeezing the glyphs. */}
           {parent && title !== undefined ? (
-            <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
+            <View>
+              <ThemedChevronRight size={ICON_SIZE.lg} uniProps={separatorColor} />
+            </View>
           ) : null}
-          {icon}
+          {icon ? <View>{icon}</View> : null}
           {title !== undefined ? (
             <Text style={[styles.title, styles.titleLeaf]} numberOfLines={1} testID={titleTestID}>
               {title}

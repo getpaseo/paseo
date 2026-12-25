@@ -52,8 +52,11 @@ import {
   cancelRename,
   chooseProviderAction,
   expectProviderActions,
+  expectBreadcrumbChevronUndistorted,
+  expectProviderIconUndistorted,
   expectProviderStatus,
   expectRenameFields,
+  expectTypingReplacesName,
   fillRenameFields,
   openProviderError,
   openRenameByMenu,
@@ -85,6 +88,7 @@ import {
 } from "../support/helpers/provider-update-failure";
 import { stripServerFeature } from "../support/helpers/server-features";
 import { getServerId } from "../support/helpers/server-id";
+import { expectPencilTouchTarget, pressTextBelowPencil } from "../support/helpers/title-pencil";
 import {
   expectInstallOpensGuide,
   expectProviderInstalledInSettings,
@@ -586,6 +590,15 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       expect(await readConfiguredProvider(INSTANCE_ID)).not.toHaveProperty("description");
     });
 
+    await test.step("opens with the whole name selected, from the pencil and the menu", async () => {
+      await openRenameByPencil(page, "Work account");
+      await expectTypingReplacesName(page);
+      await cancelRename(page);
+      await openRenameByMenu(page);
+      await expectTypingReplacesName(page);
+      await cancelRename(page);
+    });
+
     await test.step("changes nothing when the rename sheet is dismissed", async () => {
       const before = await readConfiguredProvider(INSTANCE_ID);
       await openRenameByMenu(page);
@@ -983,6 +996,111 @@ test.describe("provider settings overlay stack", () => {
   });
 });
 
+// A duplicate, so it has a pencil, whose command exits before it answers.
+const BROKEN_DUPLICATE = { id: "codex-broken", name: "Codex Work" } as const;
+
+/** A failing duplicate, added for one test and removed after it. */
+const brokenDuplicateTest = test.extend<{ brokenDuplicate: typeof BROKEN_DUPLICATE }>({
+  brokenDuplicate: async ({ page: _page }, provide) => {
+    const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+      clientIdPrefix: "provider-broken-duplicate-e2e",
+    });
+    try {
+      await client.patchDaemonConfig({
+        providers: {
+          [BROKEN_DUPLICATE.id]: {
+            extends: "codex",
+            label: BROKEN_DUPLICATE.name,
+            command: [process.execPath, "-e", NOISY_SCRIPT],
+          },
+        },
+      });
+      await provide(BROKEN_DUPLICATE);
+    } finally {
+      await client
+        .patchDaemonConfig({ removeProviders: [BROKEN_DUPLICATE.id] })
+        .catch(() => undefined);
+      await client.close().catch(() => undefined);
+    }
+  },
+});
+
+brokenDuplicateTest.describe(
+  "the pencil beside a failing duplicate's name, by touch at 390",
+  () => {
+    brokenDuplicateTest.use({ viewport: MOBILE_VIEWPORT, hasTouch: true, isMobile: true });
+
+    brokenDuplicateTest(
+      "leaves a press on the error under it to the error",
+      async ({ page, brokenDuplicate }) => {
+        await gotoAppShell(page);
+        await gotoProviderPage(page, getServerId(), brokenDuplicate.id);
+        await expectProviderStatus(page, `${brokenDuplicate.name} isn't available`);
+
+        await pressTextBelowPencil(
+          renamePencil(page, brokenDuplicate.name),
+          page.getByTestId("provider-status"),
+        );
+
+        await expect(page.getByTestId("provider-error-sheet")).toBeVisible();
+      },
+    );
+  },
+);
+
+const LONG_DUPLICATE = {
+  id: "claude-long-name",
+  name: "Claude Work for the platform and infrastructure team, EU region, on-call rotation B",
+} as const;
+
+/** A duplicate whose name is far wider than any header, added for one test and removed after it. */
+const longNameTest = test.extend<{ longNamed: typeof LONG_DUPLICATE }>({
+  longNamed: async ({ page: _page }, provide) => {
+    const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+      clientIdPrefix: "provider-long-name-e2e",
+    });
+    try {
+      await client.patchDaemonConfig({
+        providers: { [LONG_DUPLICATE.id]: { extends: "claude", label: LONG_DUPLICATE.name } },
+      });
+      await provide(LONG_DUPLICATE);
+    } finally {
+      await client
+        .patchDaemonConfig({ removeProviders: [LONG_DUPLICATE.id] })
+        .catch(() => undefined);
+      await client.close().catch(() => undefined);
+    }
+  },
+});
+
+longNameTest("truncates a long name and keeps the icons' size", async ({ page, longNamed }) => {
+  await gotoAppShell(page);
+  await gotoProviderPage(page, getServerId(), longNamed.id);
+  await expect(renamePencil(page, longNamed.name)).toBeVisible();
+
+  await expectProviderIconUndistorted(page);
+  await expectBreadcrumbChevronUndistorted(page);
+});
+
+longNameTest.describe("a long name, by touch at 390", () => {
+  longNameTest.use({ viewport: MOBILE_VIEWPORT, hasTouch: true, isMobile: true });
+
+  longNameTest(
+    "keeps the icon's size and the pencil's whole target",
+    async ({ page, longNamed }) => {
+      await gotoAppShell(page);
+      await gotoProviderPage(page, getServerId(), longNamed.id);
+      await expect(renamePencil(page, longNamed.name)).toBeVisible();
+
+      await expectProviderIconUndistorted(page);
+      await expectPencilTouchTarget(
+        renamePencil(page, longNamed.name),
+        page.getByTestId("provider-detail-title"),
+      );
+    },
+  );
+});
+
 // A duplicate, renamed from the sheet the model picker opens over itself.
 const PICKED_DUPLICATE = { id: "claude-picked", name: "Claude Work" } as const;
 
@@ -1066,7 +1184,12 @@ test.describe("renaming a duplicate from the model picker", () => {
       .getByRole("button", { name: `Open ${PICKED_DUPLICATE.name} settings`, exact: true })
       .click();
 
+    await expectPencilTouchTarget(
+      renamePencil(page, PICKED_DUPLICATE.name),
+      page.getByTestId("provider-settings-sheet").getByText(PICKED_DUPLICATE.name, { exact: true }),
+    );
     await openRenameByPencil(page, PICKED_DUPLICATE.name);
+    await expectTypingReplacesName(page);
     await fillRenameFields(page, { name: "Claude Client", description: "Client repositories" });
     await saveRename(page);
 

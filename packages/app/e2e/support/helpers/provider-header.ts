@@ -78,6 +78,33 @@ export async function openRenameByMenu(page: Page): Promise<void> {
   await expect(nameField(page)).toBeVisible();
 }
 
+/** The sheet opens with the whole name selected, so typing replaces it. */
+export async function expectTypingReplacesName(page: Page): Promise<void> {
+  await expect(nameField(page)).toBeFocused();
+  await page.keyboard.type("Typed over");
+  await expect(nameField(page)).toHaveValue("Typed over");
+}
+
+/** On a wide page the breadcrumb's chevron, drawn before the icon, is as wide as it is tall. */
+export async function expectBreadcrumbChevronUndistorted(page: Page): Promise<void> {
+  const chevron = page
+    .getByTestId("provider-detail-title")
+    .locator("xpath=preceding::*[local-name()='svg'][2]");
+  await expect(chevron).toBeVisible();
+  const box = (await chevron.boundingBox())!;
+  expect(box.width).toBeCloseTo(box.height, 0);
+}
+
+/** A provider's icon, the last drawing before its name on its page, is as wide as it is tall. */
+export async function expectProviderIconUndistorted(page: Page): Promise<void> {
+  const icon = page
+    .getByTestId("provider-detail-title")
+    .locator("xpath=preceding::*[local-name()='svg'][1]");
+  await expect(icon).toBeVisible();
+  const box = (await icon.boundingBox())!;
+  expect(box.width).toBeCloseTo(box.height, 0);
+}
+
 export async function expectRenameFields(
   page: Page,
   { name, description }: { name: string; description: string },
