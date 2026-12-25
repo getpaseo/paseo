@@ -51,6 +51,8 @@ let container: HTMLDivElement;
 
 beforeEach(async () => {
   vi.stubGlobal("React", React);
+  fixtures = {};
+  vi.stubGlobal("__codeBlockFixtures", fixtures);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   await i18n.changeLanguage("en");
   await preloadMarkdownParser();
@@ -90,13 +92,13 @@ interface Fixture {
   removals?: PluginCleanup[];
 }
 
-const fixtures: Record<string, Fixture> = {};
-Object.assign(globalThis, { __codeBlockFixtures: fixtures });
+let fixtures: Record<string, Fixture>;
+let revision = 0;
 
-/** A client bundle that registers its fixture's renderers. Naming them makes a change a reload. */
-function clientBundle(key: string, renderers: PluginCodeBlockRendererContribution[]): string {
+/** A client bundle that registers its fixture's renderers. A new revision makes it a reload. */
+function clientBundle(key: string): string {
   return `(function() {
-  // ${renderers.map((entry) => entry.id).join(" ")}
+  // revision ${++revision}
   return { default: function(client) {
     var fixture = globalThis.__codeBlockFixtures[${JSON.stringify(key)}];
     fixture.client = client;
@@ -115,15 +117,15 @@ function install(...specs: PluginSpec[]): void {
       const ofHost = specs.filter((spec) => spec.serverId === serverId);
       for (const { id, renderers } of ofHost) {
         pluginExecutionApprovals.setDecision(serverId, id, "approved");
-        fixtures[`${serverId}/${id}`] = { ...fixtures[`${serverId}/${id}`], renderers };
+        fixtures[`${serverId}/${id}`] = { renderers };
       }
       pluginRegistry.installCatalog(
         serverId,
-        ofHost.map(({ id, renderers }) =>
+        ofHost.map(({ id }) =>
           catalogFixture({
             id,
             requirements: { paseo: ">=0.8.0" },
-            clientBundle: clientBundle(`${serverId}/${id}`, renderers),
+            clientBundle: clientBundle(`${serverId}/${id}`),
           }),
         ),
         { audio: { play: async () => 0 } },
@@ -320,6 +322,14 @@ describe("plugin code block renderers", () => {
     expect(drawnBy()).toEqual(["late"]);
   });
 
+  it("matches a renderer's languages without regard to case or surrounding spaces", () => {
+    install(plugin("alpha", [renderer("alpha", { languages: [" CHART ", "chart"] })]));
+
+    renderOnHost(fence("a,b", "Chart"));
+
+    expect(drawnBy()).toEqual(["alpha"]);
+  });
+
   it("keeps the code block while its fence streams and draws it once the fence closes", () => {
     install(
       plugin("alpha", [
@@ -354,13 +364,17 @@ describe("plugin code block renderers", () => {
     expect(drawnBy()).toEqual(["again"]);
   });
 
-  it("draws the new renderer of a reloaded plugin", () => {
-    install(plugin("alpha", [renderer("before")]));
+  it("draws with the new code of a reloaded plugin", () => {
+    install(plugin("alpha", [renderer("alpha")]));
     renderOnHost(fence("a,b"));
 
-    install(plugin("alpha", [renderer("after")]));
+    install(
+      plugin("alpha", [
+        { id: "alpha", languages: ["chart"], render: () => <output data-renderer="reloaded" /> },
+      ]),
+    );
 
-    expect(drawnBy()).toEqual(["after"]);
+    expect(drawnBy()).toEqual(["reloaded"]);
   });
 
   it("keeps its registry while unrelated state changes", () => {

@@ -1551,7 +1551,7 @@ test("code block renderers example draws csv in the chat and sorts it", async ({
     initialPrompt: "List the builds",
     featureValues: {
       mockAssistantResponse:
-        "The builds:\n\n```csv\nplatform,minutes\niOS,18\nAndroid,9\nweb,4\n```\n\nDone.",
+        "The builds:\n\n```csv\nplatform,minutes,build\niOS,18,2\nAndroid,9,10\nweb,4,1a\n```\n\nDone.",
     },
   });
   try {
@@ -1567,6 +1567,9 @@ test("code block renderers example draws csv in the chat and sorts it", async ({
         await expect(firstCell).toHaveText("iOS");
         await message.getByRole("button", { name: "Sort by minutes" }).click();
         await expect(firstCell).toHaveText("web");
+        // A column that is not all numbers sorts as text: 10, 1a, 2.
+        await message.getByRole("button", { name: "Sort by build" }).click();
+        await expect(firstCell).toHaveText("Android");
       },
     );
   } finally {

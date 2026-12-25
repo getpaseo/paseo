@@ -46,18 +46,25 @@ function nextSort(sort: Sort | null, position: number): Sort | null {
   return null;
 }
 
-function compareCells(a: string, b: string): number {
-  const difference = Number(a) - Number(b);
-  return Number.isNaN(difference) ? a.localeCompare(b) : difference;
+function isNumber(text: string): boolean {
+  return text !== "" && !Number.isNaN(Number(text));
+}
+
+/**
+ * A column sorts as numbers only if every cell is one. Choosing per pair of cells would not give
+ * one consistent order.
+ */
+function columnOrder(rows: Row[], position: number): (a: Row, b: Row) => number {
+  const text = (row: Row) => row.cells[position].text;
+  if (rows.every((row) => isNumber(text(row)))) return (a, b) => Number(text(a)) - Number(text(b));
+  return (a, b) => text(a).localeCompare(text(b));
 }
 
 function sortRows(rows: Row[], sort: Sort | null): Row[] {
   if (!sort) return rows;
-  const { position } = sort;
+  const order = columnOrder(rows, sort.position);
   const sign = sort.direction === "ascending" ? 1 : -1;
-  return [...rows].sort(
-    (a, b) => sign * compareCells(a.cells[position].text, b.cells[position].text),
-  );
+  return [...rows].sort((a, b) => sign * order(a, b));
 }
 
 function sortArrow(sort: Sort | null, position: number): string {

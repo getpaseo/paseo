@@ -1620,21 +1620,18 @@ describe("actions and keybindings", () => {
 });
 
 describe("code block renderer registration", () => {
-  it("registers a code block renderer under its lowercase, distinct fence languages", () => {
+  it("registers a code block renderer with its own copy of the fence languages", () => {
     const plugin = evaluatePluginClientBundle(
       "tables",
       bundle(`
-        plugin.addCodeBlockRenderer({
-          id: "table",
-          languages: [" CSV ", "csv", "Tsv"],
-          render(input) { return input.code; },
-        });
+        const languages = ["CSV", "tsv"];
+        plugin.addCodeBlockRenderer({ id: "table", languages, render() { return null; } });
+        languages.push("json");
       `),
     );
     expect(plugin.codeBlockRenderers).toEqual([
-      { id: "table", languages: ["csv", "tsv"], render: expect.any(Function) },
+      { id: "table", languages: ["CSV", "tsv"], render: expect.any(Function) },
     ]);
-    expect(plugin.codeBlockRenderers[0].render({ code: "a,b" } as never)).toBe("a,b");
   });
 
   const NEEDS_LANGUAGES = "Code block renderer table needs languages";
@@ -1647,6 +1644,8 @@ describe("code block renderer registration", () => {
     [`id: "table", languages: ["csv", ""], render`, NEEDS_LANGUAGES],
     [`id: "table", languages: ["   "], render`, NEEDS_LANGUAGES],
     [`id: "table", languages: [1], render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: Array(1), render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: ["csv", , "tsv"], render`, NEEDS_LANGUAGES],
     [`id: "table", languages: ["csv"]`, "Code block renderer table has no render function"],
     [
       `id: "table", languages: ["csv"], render: "table"`,

@@ -120,17 +120,20 @@ function isComponentType(value: unknown): boolean {
   );
 }
 
-/** A code block renderer's fence languages as they are matched: lowercase, each once. */
+function isFenceLanguageName(name: unknown): name is string {
+  return typeof name === "string" && name.trim() !== "";
+}
+
+/** A copy of a code block renderer's fence languages. The fence registry decides what they match. */
 function requireFenceLanguages(rendererId: string, languages: unknown): string[] {
-  const names = Array.isArray(languages)
-    ? languages.map((name) => (typeof name === "string" ? name.trim().toLowerCase() : ""))
-    : [];
-  if (names.length === 0 || names.includes("")) {
+  // `Array.from` also visits the holes of a sparse array.
+  const names: unknown[] = Array.isArray(languages) ? Array.from(languages) : [];
+  if (names.length === 0 || !names.every(isFenceLanguageName)) {
     throw new Error(
       `Code block renderer ${rendererId} needs languages: a non-empty array of fence language names`,
     );
   }
-  return [...new Set(names)];
+  return names;
 }
 
 function normalizePluginText(text: import("@getpaseo/plugin/client").PluginText) {
@@ -229,7 +232,6 @@ export function runPluginClientBundle(
   const attachmentSourceIds = new Set<string>();
   const themeIds = new Set<string>();
   const chatFooterItemIds = new Set<string>();
-  const codeBlockRendererIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
@@ -309,7 +311,7 @@ export function runPluginClientBundle(
   const notifyChange = () => {
     if (setupComplete) onChange();
   };
-  function register<T>(items: T[], item: T, release: () => void): PluginCleanup {
+  function register<T>(items: T[], item: T, release?: () => void): PluginCleanup {
     items.push(item);
     notifyChange();
     let active = true;
@@ -318,7 +320,7 @@ export function runPluginClientBundle(
       active = false;
       const index = items.indexOf(item);
       if (index !== -1) items.splice(index, 1);
-      release();
+      release?.();
       removals.delete(remove);
       notifyChange();
     };
@@ -903,17 +905,16 @@ export function runPluginClientBundle(
     },
     addCodeBlockRenderer(contribution) {
       const normalizedId = requireId(contribution.id, "code block renderer id");
-      if (codeBlockRendererIds.has(normalizedId))
+      if (collector.codeBlockRenderers.some((renderer) => renderer.id === normalizedId))
         throw new Error(`Duplicate code block renderer: ${normalizedId}`);
       const languages = requireFenceLanguages(normalizedId, contribution.languages);
       if (typeof contribution.render !== "function")
         throw new Error(`Code block renderer ${normalizedId} has no render function`);
-      codeBlockRendererIds.add(normalizedId);
-      return register(
-        collector.codeBlockRenderers,
-        { id: normalizedId, languages, render: contribution.render },
-        () => codeBlockRendererIds.delete(normalizedId),
-      );
+      return register(collector.codeBlockRenderers, {
+        id: normalizedId,
+        languages,
+        render: contribution.render,
+      });
     },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
       const normalizedId = requireId(contribution.id, "timeline transformer id");
