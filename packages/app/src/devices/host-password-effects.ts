@@ -36,9 +36,10 @@ export type PasswordChangeSentence =
   | "set_holds_access_control"
   | "change"
   | "change_keeps_signed_in_devices"
-  | "remove_signs_in"
   | "remove_signs_out"
   | "remove_signs_out_and_in"
+  | "remove_signs_out_relay"
+  | "remove_signs_out_relay_and_in"
   | "remove_keeps_access_control"
   | "remove_keeps_access_control_and_signs_in";
 
@@ -101,36 +102,39 @@ function changeSentence(accounts: PasswordHostAccounts | null): PasswordChangeSe
 }
 
 function describeRemoval(
-  host: PasswordHost,
-  accounts: PasswordHostAccounts,
+  { isLocalCredential, clients }: PasswordHost,
+  { independentHostPassword, policy, currentCredentialId, accountLabel }: PasswordHostAccounts,
 ): PasswordChangeEffects {
-  const accountName = removalSignsInAs(host, accounts);
+  const rules = policy && signInRulesOf(policy, false);
+  const open = rules && findOpenRoutes(rules);
+  // Removing the password signs this device in if any route will need an invite.
+  const accountName =
+    open && !open.relay
+      ? signsInAs({ isLocalCredential, currentCredentialId, accountLabel, clients })
+      : null;
+  const signsIn = accountName !== null;
   return {
     ...NO_EFFECTS,
-    sentence: removalSentence(accounts, accountName !== null),
+    sentence: independentHostPassword
+      ? removalSentence(open, signsIn)
+      : coupledRemovalSentence(signsIn),
     accountName,
-    signInAfter: accounts.policy ? describeSignIn(signInRulesOf(accounts.policy, false)) : null,
+    signInAfter: rules && describeSignIn(rules),
   };
 }
 
+/** Names who loses access: those using the password on a route that needs an invite without it. */
 function removalSentence(
-  accounts: PasswordHostAccounts,
+  open: { direct: boolean; relay: boolean } | null,
   signsIn: boolean,
 ): PasswordChangeSentence | null {
-  if (!accounts.independentHostPassword) {
-    return signsIn ? "remove_keeps_access_control_and_signs_in" : "remove_keeps_access_control";
-  }
-  if (accounts.policy?.mode === "protected") {
-    return signsIn ? "remove_signs_out_and_in" : "remove_signs_out";
-  }
-  return signsIn ? "remove_signs_in" : null;
+  if (!open || open.relay) return null;
+  if (open.direct) return signsIn ? "remove_signs_out_relay_and_in" : "remove_signs_out_relay";
+  return signsIn ? "remove_signs_out_and_in" : "remove_signs_out";
 }
 
-/** Removing the password signs this device in if any route will need an invite. */
-function removalSignsInAs(
-  { isLocalCredential, clients }: PasswordHost,
-  { policy, currentCredentialId, accountLabel }: PasswordHostAccounts,
-): string | null {
-  if (!policy || findOpenRoutes(signInRulesOf(policy, false)).relay) return null;
-  return signsInAs({ isLocalCredential, currentCredentialId, accountLabel, clients });
+// COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25. An older host
+// keeps access control on when the password goes.
+function coupledRemovalSentence(signsIn: boolean): PasswordChangeSentence {
+  return signsIn ? "remove_keeps_access_control_and_signs_in" : "remove_keeps_access_control";
 }

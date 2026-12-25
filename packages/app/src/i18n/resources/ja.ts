@@ -2299,9 +2299,13 @@ export const ja: TranslationResources = {
         turnOnSignsIn: "このデバイスは{{name}}としてサインインします。",
         turnOnSignsInAndClosesRelay:
           "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
         turnOnStaysSignedIn: "あなたはサインインしたままです。",
         turnOnStaysSignedInAndClosesRelay:
           "あなたはサインインしたままです。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "あなたはサインインしたままです。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
         turnOff: "全員サインインしたままです。",
         relaySignsIn: "この操作は元に戻せません。このデバイスは{{name}}としてサインインします。",
         relayStaysSignedIn: "この操作は元に戻せません。あなたはサインインしたままです。",
@@ -2334,11 +2338,14 @@ export const ja: TranslationResources = {
           "現在のパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
         changeKeepsSignedInDevices:
           "独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、新しいパスワードか招待が必要になります。このデバイスは接続を維持します。",
-        removeSignsIn: "このデバイスは{{name}}としてサインインします。",
         removeSignsOut:
           "パスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
         removeSignsOutAndIn:
           "パスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
+        removeSignsOutRelay:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        removeSignsOutRelayAndIn:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
         removeKeepsAccessControl:
           "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
         removeKeepsAccessControlAndSignsIn:

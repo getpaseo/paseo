@@ -59,9 +59,13 @@ const CHANGES = {
 const SENTENCES = {
   turn_on_signs_in: "devices.accessControl.intro.turnOnSignsIn",
   turn_on_signs_in_and_closes_relay: "devices.accessControl.intro.turnOnSignsInAndClosesRelay",
+  turn_on_signs_in_and_closes_relay_behind_password:
+    "devices.accessControl.intro.turnOnSignsInAndClosesRelayBehindPassword",
   turn_on_stays_signed_in: "devices.accessControl.intro.turnOnStaysSignedIn",
   turn_on_stays_signed_in_and_closes_relay:
     "devices.accessControl.intro.turnOnStaysSignedInAndClosesRelay",
+  turn_on_stays_signed_in_and_closes_relay_behind_password:
+    "devices.accessControl.intro.turnOnStaysSignedInAndClosesRelayBehindPassword",
   turn_off: "devices.accessControl.intro.turnOff",
   require_relay_invites_signs_in: "devices.accessControl.intro.relaySignsIn",
   require_relay_invites_stays_signed_in: "devices.accessControl.intro.relayStaysSignedIn",

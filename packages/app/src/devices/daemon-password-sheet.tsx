@@ -53,9 +53,10 @@ const SENTENCES = {
   set_holds_access_control: "devices.password.intro.setHoldsAccessControl",
   change: "devices.password.intro.change",
   change_keeps_signed_in_devices: "devices.password.intro.changeKeepsSignedInDevices",
-  remove_signs_in: "devices.password.intro.removeSignsIn",
   remove_signs_out: "devices.password.intro.removeSignsOut",
   remove_signs_out_and_in: "devices.password.intro.removeSignsOutAndIn",
+  remove_signs_out_relay: "devices.password.intro.removeSignsOutRelay",
+  remove_signs_out_relay_and_in: "devices.password.intro.removeSignsOutRelayAndIn",
   remove_keeps_access_control: "devices.password.intro.removeKeepsAccessControl",
   remove_keeps_access_control_and_signs_in:
     "devices.password.intro.removeKeepsAccessControlAndSignsIn",

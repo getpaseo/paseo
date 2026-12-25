@@ -2332,9 +2332,13 @@ export const es: TranslationResources = {
         turnOnSignsIn: "Este dispositivo inicia sesión como {{name}}.",
         turnOnSignsInAndClosesRelay:
           "Este dispositivo inicia sesión como {{name}}. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "Este dispositivo inicia sesión como {{name}}. Si más adelante desactivas el control de acceso y eliminas la contraseña del host, las conexiones por relay seguirán necesitando una invitación.",
         turnOnStaysSignedIn: "Tu sesión sigue iniciada.",
         turnOnStaysSignedInAndClosesRelay:
           "Tu sesión sigue iniciada. Si desactivas el control de acceso más adelante, las conexiones por relay seguirán necesitando una invitación.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "Tu sesión sigue iniciada. Si más adelante desactivas el control de acceso y eliminas la contraseña del host, las conexiones por relay seguirán necesitando una invitación.",
         turnOff: "Todos mantienen la sesión iniciada.",
         relaySignsIn: "Esto no se puede deshacer. Este dispositivo inicia sesión como {{name}}.",
         relayStaysSignedIn: "Esto no se puede deshacer. Tu sesión sigue iniciada.",
@@ -2368,11 +2372,14 @@ export const es: TranslationResources = {
           "Se cierra la sesión de todos los que usan la contraseña actual. Tu sesión sigue iniciada.",
         changeKeepsSignedInDevices:
           "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
-        removeSignsIn: "Este dispositivo inicia sesión como {{name}}.",
         removeSignsOut:
           "Se cierra la sesión de todos los que usan la contraseña. Tu sesión sigue iniciada.",
         removeSignsOutAndIn:
           "Se cierra la sesión de todos los que usan la contraseña. Este dispositivo inicia sesión como {{name}}.",
+        removeSignsOutRelay:
+          "Se cierra la sesión de todos los que usan la contraseña por relay. Tu sesión sigue iniciada.",
+        removeSignsOutRelayAndIn:
+          "Se cierra la sesión de todos los que usan la contraseña por relay. Este dispositivo inicia sesión como {{name}}.",
         removeKeepsAccessControl:
           "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
         removeKeepsAccessControlAndSignsIn:

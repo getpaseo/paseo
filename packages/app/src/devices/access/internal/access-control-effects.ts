@@ -34,8 +34,10 @@ export interface AccessControlHost {
 export type AccessControlSentence =
   | "turn_on_signs_in"
   | "turn_on_signs_in_and_closes_relay"
+  | "turn_on_signs_in_and_closes_relay_behind_password"
   | "turn_on_stays_signed_in"
   | "turn_on_stays_signed_in_and_closes_relay"
+  | "turn_on_stays_signed_in_and_closes_relay_behind_password"
   | "turn_off"
   | "require_relay_invites_signs_in"
   | "require_relay_invites_stays_signed_in";
@@ -71,7 +73,7 @@ export function describeAccessControlChange(
     case "turn_on": {
       const accountName = accountNameAfter(host);
       return {
-        sentence: turnOnSentence(accountName !== null, isRelayOpen(host)),
+        sentence: turnOnSentence(accountName !== null, host),
         accountName,
         signInAfter: describeSignIn(
           signInRulesOf({ mode: "protected", relayRequiresAuth: true }, passwordConfigured),
@@ -110,13 +112,21 @@ function accountNameAfter(host: AccessControlHost): string | null {
   return signsInAs({ ...host, clients: host.connections });
 }
 
-function turnOnSentence(signsIn: boolean, closesRelay: boolean): AccessControlSentence {
-  if (closesRelay) {
+/**
+ * Turning access control on makes the relay need an invite for good. While the host has a password,
+ * a device still gets in over the relay with it, so that only shows once the password is gone too.
+ */
+function turnOnSentence(
+  signsIn: boolean,
+  { policy, passwordConfigured }: AccessControlHost,
+): AccessControlSentence {
+  if (policy.relayRequiresAuth) return signsIn ? "turn_on_signs_in" : "turn_on_stays_signed_in";
+  if (passwordConfigured) {
     return signsIn
-      ? "turn_on_signs_in_and_closes_relay"
-      : "turn_on_stays_signed_in_and_closes_relay";
+      ? "turn_on_signs_in_and_closes_relay_behind_password"
+      : "turn_on_stays_signed_in_and_closes_relay_behind_password";
   }
-  return signsIn ? "turn_on_signs_in" : "turn_on_stays_signed_in";
+  return signsIn ? "turn_on_signs_in_and_closes_relay" : "turn_on_stays_signed_in_and_closes_relay";
 }
 
 /**
