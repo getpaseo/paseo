@@ -54,7 +54,8 @@ export const pluginSettings = {
     installing: "جارٍ التثبيت…",
     status: { running: "قيد التشغيل", disabled: "معطّلة", failed: "فشلت", required: "مطلوبة" },
     required: {
-      label: "مطلوبة",
+      mark: "تحديد كمطلوبة",
+      unmark: "إلغاء تحديدها كمطلوبة",
       description: "إيقاف الخادم إذا فشلت هذه الإضافة",
       saving: "جارٍ الحفظ…",
     },
@@ -142,7 +143,8 @@ export const pluginSettings = {
       required: "obligatorio",
     },
     required: {
-      label: "Obligatorio",
+      mark: "Marcar como obligatorio",
+      unmark: "Quitar obligatorio",
       description: "Detiene el daemon si falla este plugin",
       saving: "Guardando…",
     },
@@ -234,7 +236,8 @@ export const pluginSettings = {
     installing: "Installation…",
     status: { running: "actif", disabled: "désactivé", failed: "échec", required: "requis" },
     required: {
-      label: "Requis",
+      mark: "Marquer comme requis",
+      unmark: "Ne plus marquer comme requis",
       description: "Arrête le daemon si ce plugin échoue",
       saving: "Enregistrement…",
     },
@@ -317,7 +320,8 @@ export const pluginSettings = {
     installing: "インストール中…",
     status: { running: "実行中", disabled: "無効", failed: "失敗", required: "必須" },
     required: {
-      label: "必須",
+      mark: "必須に設定",
+      unmark: "必須設定を解除",
       description: "このプラグインが失敗するとデーモンを停止",
       saving: "保存中…",
     },
@@ -399,7 +403,8 @@ export const pluginSettings = {
     installing: "설치 중…",
     status: { running: "실행 중", disabled: "비활성화", failed: "실패", required: "필수" },
     required: {
-      label: "필수",
+      mark: "필수로 설정",
+      unmark: "필수 설정 해제",
       description: "이 플러그인이 실패하면 데몬 중지",
       saving: "저장 중…",
     },
@@ -486,7 +491,8 @@ export const pluginSettings = {
       required: "obrigatório",
     },
     required: {
-      label: "Obrigatório",
+      mark: "Marcar como obrigatório",
+      unmark: "Desmarcar como obrigatório",
       description: "Para o daemon se este plugin falhar",
       saving: "Salvando…",
     },
@@ -574,7 +580,8 @@ export const pluginSettings = {
       required: "обязательный",
     },
     required: {
-      label: "Обязательный",
+      mark: "Сделать обязательным",
+      unmark: "Снять обязательность",
       description: "Остановить демон при сбое этого плагина",
       saving: "Сохранение…",
     },
@@ -663,7 +670,8 @@ export const pluginSettings = {
     installing: "正在安装…",
     status: { running: "运行中", disabled: "已禁用", failed: "失败", required: "必需" },
     required: {
-      label: "必需",
+      mark: "设为必需",
+      unmark: "取消必需",
       description: "此插件失败时停止守护进程",
       saving: "正在保存…",
     },

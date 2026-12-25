@@ -57,7 +57,7 @@ function pluginsOf(outcomes: readonly HostOutcome[]): PluginListItem[] {
 /**
  * What the user can do to plugins, and what the app says afterwards. Installs and updates report a
  * failure on the plugin's row; the other changes have no place of their own, so theirs is a toast.
- * Turning a plugin on or off says nothing when it works: the switch already shows it.
+ * Enabling or disabling a plugin says nothing when it works: its switch or its row shows it.
  */
 export function usePluginCommands(
   hosts: readonly PluginHost[],

@@ -1,4 +1,4 @@
-import type { PluginListItem } from "@getpaseo/protocol/messages";
+import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
 import {
   pluginFirstMediaImage,
   pluginLocalizedMedia,
@@ -90,6 +90,12 @@ export function installedListingId(plugin: PluginListItem): string | undefined {
 /** The version installed: the npm version, or the short Git commit. */
 export function installedVersion(plugin: PluginListItem): string | undefined {
   return shortRevision(plugin.installation?.currentRevision);
+}
+
+/** The version an update brings: the npm version, or the short Git commit. */
+export function updateVersion(update: PluginUpdatePreview | undefined): string | undefined {
+  const target = update?.target;
+  return target?.kind === "npm" ? target.version : shortRevision(target?.commit);
 }
 
 export function shortRevision(revision: string | undefined): string | undefined {

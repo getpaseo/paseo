@@ -14,15 +14,15 @@ export function PluginsOffAlert({ host }: { host: PluginHost }) {
   const { t } = useTranslation();
   const toast = useToast();
   const { patchConfig } = useDaemonConfig(host.serverId);
-  const [turningOn, setTurningOn] = useState(false);
-  const turnOn = useCallback(async () => {
-    setTurningOn(true);
+  const [enabling, setEnabling] = useState(false);
+  const enable = useCallback(async () => {
+    setEnabling(true);
     try {
       await patchConfig({ pluginsEnabled: true });
     } catch (error) {
       toast.error(pluginErrorText(error));
     } finally {
-      setTurningOn(false);
+      setEnabling(false);
     }
   }, [patchConfig, toast]);
   if (host.state !== "ready" || host.pluginsEnabled !== false) return null;
@@ -31,12 +31,12 @@ export function PluginsOffAlert({ host }: { host: PluginHost }) {
       <Alert
         size="sm"
         variant="warning"
-        title={t("settings.plugins.gallery.off.title", { host: host.label })}
+        title={t("settings.plugins.gallery.disabled.title", { host: host.label })}
         testID="plugins-off"
       >
         {host.canManage ? (
-          <Button variant="outline" onPress={turnOn} loading={turningOn}>
-            {t("settings.plugins.gallery.actions.turnOn")}
+          <Button variant="outline" onPress={enable} loading={enabling}>
+            {t("settings.plugins.actions.enable")}
           </Button>
         ) : null}
       </Alert>

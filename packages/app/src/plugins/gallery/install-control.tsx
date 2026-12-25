@@ -17,7 +17,7 @@ export function useListingActivity(gallery: PluginGallery, listing: PluginListin
 /**
  * A listing's install state where the user is looking: Install, its progress while it runs, Retry
  * after a failure (the row or page shows why), and once it is installed Uninstall for one host or
- * the host menu for all of them. Everything but the menu's switches asks before it acts.
+ * the host menu for all of them.
  */
 export function ListingInstallControl({
   gallery,

@@ -61,8 +61,25 @@ export async function openHostsMenu(page: Page): Promise<void> {
   await hostsPill(page).click();
 }
 
+/** On a phone, returns from one host's actions to the list of hosts. */
+export async function goBackInHostsMenu(page: Page): Promise<void> {
+  const sheet = page.getByTestId("plugin-hosts-menu-content");
+  await sheet.getByRole("button", { name: "Back", exact: true }).click();
+}
+
 export function hostMenuRow(page: Page, serverId: string) {
   return page.getByTestId(`plugin-host-${serverId}`);
+}
+
+/** Opens one host's actions from its row and picks one. */
+export async function selectHostAction(
+  page: Page,
+  serverId: string,
+  action: "Disable" | "Enable" | "Reload" | "Uninstall",
+): Promise<void> {
+  await openHostsMenu(page);
+  await hostMenuRow(page, serverId).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
 export async function expectPluginStatus(page: Page, status: string): Promise<void> {
