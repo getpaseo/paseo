@@ -2,6 +2,7 @@ import type { MarkdownProps } from "@getpaseo/plugin/client/ui";
 import { useEffect, type ReactNode } from "react";
 import { useAssistantFileLinkEnvironment, type InlinePathTarget } from "@/assistant-file-links";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { useAppSettings, type OpenInSidePanePreferences } from "@/hooks/use-settings";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import {
@@ -16,6 +17,13 @@ import {
   type OpenFileDisposition,
   type WorkspaceFileLocation,
 } from "@/workspace/file-open";
+import { workspaceRef } from "@/workspace/ref";
+import {
+  openPreferredWorkspaceTarget,
+  openWorkspaceTargetAtLocation,
+  openWorkspaceTargetBeside,
+  type OpenWorkspaceTargetInput,
+} from "@/workspace-tabs/open-beside";
 import { PluginCodeBlockFallbackSurface } from "../code-block-renderers";
 import { usePluginHostNavigation } from "../host-navigation";
 import { usePluginInstallationServerId } from "../installation-provider";
@@ -29,12 +37,12 @@ export function Markdown({ children, workspace }: MarkdownProps) {
   if (workspace === undefined) {
     content = <HostMarkdown text={children} serverId={installationServerId} />;
   } else {
-    const serverId = typeof workspace === "string" ? installationServerId : workspace.hostId;
-    const workspaceId = typeof workspace === "string" ? workspace : workspace.id;
     content = (
-      <NamedWorkspaceLinks serverId={serverId ?? ""} workspaceId={workspaceId}>
-        <HostMarkdown text={children} serverId={serverId} />
-      </NamedWorkspaceLinks>
+      <NamedWorkspaceMarkdown
+        text={children}
+        serverId={(typeof workspace === "string" ? installationServerId : workspace.hostId) ?? ""}
+        workspaceId={typeof workspace === "string" ? workspace : workspace.id}
+      />
     );
   }
 
@@ -47,25 +55,52 @@ export function Markdown({ children, workspace }: MarkdownProps) {
 }
 
 /** Markdown whose files are on `serverId`. */
-function HostMarkdown({ text, serverId }: { text: string; serverId: string | undefined }) {
+function HostMarkdown({
+  text,
+  serverId,
+  workspaceRoot,
+}: {
+  text: string;
+  serverId: string | undefined;
+  /** Omit to resolve against the surrounding workspace. */
+  workspaceRoot?: string;
+}) {
   const runtimeClient = useHostRuntimeClient(serverId ?? "");
-  if (!serverId) return <MarkdownRenderer text={text} />;
+  // The renderer is memoized: only a prop tells it that relative images now mean other files.
+  // An `undefined` prop would still override the surrounding root, so it is left out.
+  const root = workspaceRoot === undefined ? {} : { workspaceRoot };
+  if (!serverId) return <MarkdownRenderer text={text} {...root} />;
   const client = runtimeClient?.readFile ? runtimeClient : null;
-  return <MarkdownRenderer text={text} serverId={serverId} client={client} />;
+  return <MarkdownRenderer text={text} serverId={serverId} client={client} {...root} />;
+}
+
+/** Opens a file in a workspace that is not around the link, the way the link asked. */
+function openFileTab(
+  input: OpenWorkspaceTargetInput,
+  disposition: OpenFileDisposition,
+  preferences: OpenInSidePanePreferences,
+) {
+  if (disposition === "side") {
+    openWorkspaceTargetBeside(input);
+  } else if (disposition === "preferred") {
+    openPreferredWorkspaceTarget({ ...input, source: "chatFiles", preferences });
+  } else {
+    openWorkspaceTargetAtLocation({ ...input, location: "main" });
+  }
 }
 
 /**
- * Links of a workspace the plugin names, which need not be the one around it. Nothing resolves
+ * Markdown of a workspace the plugin names, which need not be the one around it. Nothing resolves
  * against the surrounding workspace unless it is the named one, whose panes then open the links.
  */
-function NamedWorkspaceLinks({
+function NamedWorkspaceMarkdown({
+  text,
   serverId,
   workspaceId,
-  children,
 }: {
+  text: string;
   serverId: string;
   workspaceId: string;
-  children: ReactNode;
 }) {
   const surrounding = useAssistantFileLinkEnvironment();
   const descriptor = useWorkspace(serverId, workspaceId);
@@ -81,14 +116,21 @@ function NamedWorkspaceLinks({
     leaveOverlay();
     navigateToWorkspace({ serverId, workspaceId: id });
   });
-  const openFile = useStableEvent((location: WorkspaceFileLocation) => {
-    leaveOverlay();
-    navigateToWorkspace({
-      serverId,
-      workspaceId: id,
-      target: createWorkspaceFileTabTarget(location),
-    });
-  });
+  const { openInSidePane } = useAppSettings().settings;
+  const openFile = useStableEvent(
+    (location: WorkspaceFileLocation, disposition: OpenFileDisposition) => {
+      // The workspace goes on screen first, so a first visit's own tabs stay behind the file.
+      showWorkspace();
+      openFileTab(
+        {
+          workspaceKey: workspaceRef(serverId, id).key,
+          target: createWorkspaceFileTabTarget(location),
+        },
+        disposition,
+        openInSidePane,
+      );
+    },
+  );
   const opener = useWorkspacePathOpener({
     serverId,
     workspaceId: id,
@@ -116,7 +158,8 @@ function NamedWorkspaceLinks({
   });
 
   // A workspace the host does not have opens nothing.
-  const isKnown = getWorkspaceDirectory(descriptor) !== null;
+  const directory = getWorkspaceDirectory(descriptor);
+  const isKnown = directory !== null;
   const opensFiles = Boolean(panes?.onOpenWorkspaceFile) || isKnown;
   const opensUrls = panes ? Boolean(panes.onOpenBrowserUrl) : isKnown && Boolean(openBrowser);
 
@@ -128,7 +171,7 @@ function NamedWorkspaceLinks({
       onOpenWorkspaceFile={opensFiles ? openPath : undefined}
       onOpenBrowserUrl={opensUrls ? openBrowserUrl : undefined}
     >
-      {children}
+      <HostMarkdown text={text} serverId={serverId} workspaceRoot={directory ?? undefined} />
     </WorkspaceLinkEnvironment>
   );
 }

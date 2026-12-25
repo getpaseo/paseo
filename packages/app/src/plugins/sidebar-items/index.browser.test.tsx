@@ -3,7 +3,9 @@ import { View } from "react-native";
 import { router } from "expo-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { TestNavigationRouter } from "@/navigation/route-location/testing";
 import { openTestPluginScreen, type TestPluginScreen } from "@/plugins/testing-screen";
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
@@ -111,27 +113,32 @@ const WORKSPACE: WorkspaceDescriptor = {
 };
 
 it("dismisses what covers the workspace when a Markdown file link opens in it", async () => {
-  vi.spyOn(router, "navigate").mockImplementation(() => undefined);
   seedSessionHosts([HOST]);
   await vi.waitFor(() => expect(useSessionStore.getState().sessions[HOST]).toBeDefined());
   seedSessionWorkspaces(HOST, new Map([[WORKSPACE.id, WORKSPACE]]));
   const beforeNavigate = vi.fn();
+  const showWorkspace = vi.fn<(selection: ActiveWorkspaceSelection) => void>();
   const [group] = groupPluginSidebarItems(pluginRegistry.getSnapshot(), "header");
   const sidebar = createRef<View>();
   screen.render(
-    <View ref={sidebar} style={SIDEBAR_STYLE}>
-      <PluginSidebarItem
-        group={group!}
-        section="header"
-        fallbackAnchorRef={sidebar}
-        onBeforeNavigate={beforeNavigate}
-      />
-    </View>,
+    <TestNavigationRouter onCommitActiveWorkspace={showWorkspace}>
+      <View ref={sidebar} style={SIDEBAR_STYLE}>
+        <PluginSidebarItem
+          group={group!}
+          section="header"
+          fallbackAnchorRef={sidebar}
+          onBeforeNavigate={beforeNavigate}
+        />
+      </View>
+    </TestNavigationRouter>,
   );
 
   await page.getByRole("link", { name: "file from item" }).click();
 
-  await vi.waitFor(() => expect(beforeNavigate).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() =>
+    expect(showWorkspace).toHaveBeenLastCalledWith({ serverId: HOST, workspaceId: WORKSPACE.id }),
+  );
+  expect(beforeNavigate).toHaveBeenCalledTimes(1);
 
   await page.getByRole("button", { name: "Show popover" }).click();
   await page.getByRole("link", { name: "file from popover" }).click();
