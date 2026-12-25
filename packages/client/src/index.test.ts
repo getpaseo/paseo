@@ -3161,6 +3161,59 @@ interface GatedSdkCall {
   call: (client: PaseoClient) => unknown;
 }
 
+interface RequestCall extends GatedSdkCall {
+  call: (client: PaseoClient, options?: { timeoutMs: number }) => Promise<unknown>;
+}
+
+/** Workspace calls that take request options. Each is checked for its gate and its `timeoutMs`. */
+const workspaceRequestCalls: Record<string, RequestCall> = {
+  "workspace.clearAttention": { call: (c, o) => c.workspaces.ref("w").clearAttention(o) },
+  "workspace.markUnread": {
+    feature: "workspaceMarkUnread",
+    call: (c, o) => c.workspaces.ref("w").markUnread(o),
+  },
+  "workspace.inspectRecovery": {
+    feature: "workspaceRecovery",
+    call: (c, o) => c.workspaces.ref("w").inspectRecovery(o),
+  },
+  "workspace.restore": {
+    feature: "workspaceRecovery",
+    call: (c, o) => c.workspaces.ref("w").restore(o),
+  },
+  "workspace.scripts.list": {
+    feature: "workspaceScriptManagement",
+    call: (c, o) => c.workspaces.ref("w").scripts.list(o),
+  },
+  "workspace.scripts.start": {
+    feature: "workspaceScriptManagement",
+    call: (c, o) => c.workspaces.ref("w").scripts.start("web", o),
+  },
+  "workspace.scripts.stop": {
+    feature: "workspaceScriptManagement",
+    call: (c, o) => c.workspaces.ref("w").scripts.stop("web", o),
+  },
+  "workspaces.listArchived": {
+    feature: "workspaceArchiveList",
+    call: (c, o) => c.workspaces.listArchived(o),
+  },
+  "workspaces.labels.list": {
+    feature: "workspaceLabels",
+    call: (c, o) => c.workspaces.labels.list(o),
+  },
+  "workspaces.labels.update": {
+    feature: "workspaceLabels",
+    call: (c, o) => c.workspaces.labels.update({ name: "x", newName: "y", ...o }),
+  },
+  "workspaces.labels.inspectDelete": {
+    feature: "workspaceLabels",
+    call: (c, o) => c.workspaces.labels.inspectDelete("x", o),
+  },
+  "workspaces.labels.delete": {
+    feature: "workspaceLabels",
+    call: (c, o) => c.workspaces.labels.delete("x", o),
+  },
+};
+
 const gatedSdkCalls: Record<string, GatedSdkCall> = {
   "agent.setMetadata": { call: (c) => c.agents.ref("a").setMetadata({}) },
   "agent.send queued": {
@@ -3212,54 +3265,13 @@ const gatedSdkCalls: Record<string, GatedSdkCall> = {
   "terminal.capture": { call: (c) => c.terminals.ref("t").capture() },
   "terminal.kill": { call: (c) => c.terminals.ref("t").kill() },
   "providers.listUsage": { call: (c) => c.providers.listUsage() },
-  "workspace.clearAttention": { call: (c) => c.workspaces.ref("w").clearAttention() },
-  "workspace.markUnread": {
-    feature: "workspaceMarkUnread",
-    call: (c) => c.workspaces.ref("w").markUnread(),
-  },
-  "workspace.inspectRecovery": {
-    feature: "workspaceRecovery",
-    call: (c) => c.workspaces.ref("w").inspectRecovery(),
-  },
-  "workspace.restore": {
-    feature: "workspaceRecovery",
-    call: (c) => c.workspaces.ref("w").restore(),
-  },
-  "workspace.scripts.list": {
-    feature: "workspaceScriptManagement",
-    call: (c) => c.workspaces.ref("w").scripts.list(),
-  },
-  "workspace.scripts.start": {
-    feature: "workspaceScriptManagement",
-    call: (c) => c.workspaces.ref("w").scripts.start("web"),
-  },
-  "workspace.scripts.stop": {
-    feature: "workspaceScriptManagement",
-    call: (c) => c.workspaces.ref("w").scripts.stop("web"),
-  },
-  "workspaces.listArchived": {
-    feature: "workspaceArchiveList",
-    call: (c) => c.workspaces.listArchived(),
-  },
+  ...workspaceRequestCalls,
   "workspaces.listArchived before": {
     feature: "archiveHeads",
     call: (c) =>
       c.workspaces.listArchived({
         before: { archivedAt: "2026-05-16T00:00:00.000Z", workspaceId: "w" },
       }),
-  },
-  "workspaces.labels.list": { feature: "workspaceLabels", call: (c) => c.workspaces.labels.list() },
-  "workspaces.labels.update": {
-    feature: "workspaceLabels",
-    call: (c) => c.workspaces.labels.update({ name: "x", newName: "y" }),
-  },
-  "workspaces.labels.inspectDelete": {
-    feature: "workspaceLabels",
-    call: (c) => c.workspaces.labels.inspectDelete("x"),
-  },
-  "workspaces.labels.delete": {
-    feature: "workspaceLabels",
-    call: (c) => c.workspaces.labels.delete("x"),
   },
   "workspaces.labels.subscribe": {
     feature: "workspaceLabels",
@@ -3633,24 +3645,20 @@ test("workspace handle clears attention and marks itself unread", async () => {
   await client.close();
 });
 
+// The host keeps an existing label's color; the plugin API e2e test covers that.
 test.each([
-  { name: "a new label takes the requested color", color: "amber", sent: "amber", catalog: [] },
-  { name: "a new label defaults to violet", color: undefined, sent: "violet", catalog: [] },
-  {
-    name: "an existing label keeps its catalog color",
-    color: "amber",
-    sent: "teal",
-    catalog: [{ name: "Needs approval", color: "teal" }],
-  },
-] as const)("workspace.setLabel: $name", async ({ color, sent, catalog }) => {
+  { name: "sends the requested color", color: "amber", sent: "amber" },
+  { name: "defaults to violet", color: undefined, sent: "violet" },
+] as const)("workspace.setLabel $name in one request", async ({ color, sent }) => {
   const { client, ws } = await connectClient(WORKSPACE_FEATURES);
 
   const labelled = client.workspaces
     .ref("workspace_sdk")
     .setLabel("Needs approval", { assigned: true, color });
-  answer(ws, "workspace.label.list.response", { labels: catalog, sync: EMPTY_LABEL_SYNC });
-  await expect.poll(() => lastSent(ws).type).toBe("workspace.label.assignment.set.request");
-  expect(lastSent(ws)).toMatchObject({ label: { name: "Needs approval", color: sent } });
+  expect(lastSent(ws)).toMatchObject({
+    type: "workspace.label.assignment.set.request",
+    label: { name: "Needs approval", color: sent },
+  });
   answer(ws, "workspace.label.assignment.set.response", {
     label: { name: "Needs approval", color: sent },
     workspaceLabels: ["Needs approval"],
@@ -3858,8 +3866,9 @@ test.each(["unsubscribe", "release", "dispose"])(
 test("a workspace label subscription delivers the fresh catalog after a reconnect", async () => {
   const { client, ws } = await connectClient(WORKSPACE_FEATURES);
   const updates: PaseoWorkspaceLabelUpdate[] = [];
-  client.workspaces.labels.subscribe((update) => updates.push(update));
+  const subscription = client.workspaces.labels.subscribe((update) => updates.push(update));
   answerLabelSubscription(ws, "labels-first");
+  await subscription.ready;
 
   const next = await reconnect(client, ws, WORKSPACE_FEATURES, "workspace.label.list.request");
   expect(updates).toEqual([]);
@@ -3955,26 +3964,9 @@ test("workspace scripts are listed, started and stopped", async () => {
   await client.close();
 });
 
-type TimedCall = (client: PaseoClient, options: { timeoutMs: number }) => Promise<unknown>;
-
-const timedWorkspaceCalls: Array<[string, TimedCall]> = [
-  ["workspace.clearAttention", (c, o) => c.workspaces.ref("w").clearAttention(o)],
-  ["workspace.markUnread", (c, o) => c.workspaces.ref("w").markUnread(o)],
-  ["workspace.inspectRecovery", (c, o) => c.workspaces.ref("w").inspectRecovery(o)],
-  ["workspace.restore", (c, o) => c.workspaces.ref("w").restore(o)],
-  ["workspace.scripts.list", (c, o) => c.workspaces.ref("w").scripts.list(o)],
-  ["workspace.scripts.start", (c, o) => c.workspaces.ref("w").scripts.start("web", o)],
-  ["workspace.scripts.stop", (c, o) => c.workspaces.ref("w").scripts.stop("web", o)],
-  ["workspaces.listArchived", (c, o) => c.workspaces.listArchived(o)],
-  ["workspaces.labels.list", (c, o) => c.workspaces.labels.list(o)],
-  ["workspaces.labels.update", (c, o) => c.workspaces.labels.update({ name: "x", ...o })],
-  ["workspaces.labels.inspectDelete", (c, o) => c.workspaces.labels.inspectDelete("x", o)],
-  ["workspaces.labels.delete", (c, o) => c.workspaces.labels.delete("x", o)],
-];
-
-test.each(timedWorkspaceCalls)(
+test.each(Object.entries(workspaceRequestCalls))(
   "%s waits for the host as long as timeoutMs",
-  async (_name, call) => {
+  async (_name, { call }) => {
     const { client } = await connectClient(WORKSPACE_FEATURES);
     vi.useFakeTimers();
     try {

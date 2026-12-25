@@ -1,8 +1,7 @@
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import {
-  workspaceLabelKey,
-  type WorkspaceLabelColor,
-  type WorkspaceLabelDefinition,
+import type {
+  WorkspaceLabelColor,
+  WorkspaceLabelDefinition,
 } from "@getpaseo/protocol/workspace-labels";
 import type { DaemonClient } from "../daemon-client.js";
 import { followSubscription, type FollowedSubscription } from "../followed-subscription/index.js";
@@ -94,7 +93,7 @@ export function createWorkspaceLabelActions(input: {
   };
 }
 
-/** `color` applies only when the name is new to the catalog; an existing label keeps its own. */
+/** The host keeps an existing label's color, so `color` applies only to a name new to its catalog. */
 export async function assignWorkspaceLabel(input: {
   client: DaemonClient;
   workspaceId: string;
@@ -104,12 +103,9 @@ export async function assignWorkspaceLabel(input: {
 }): Promise<{ labels: string[] }> {
   const { client, workspaceId, name, assigned, color = "violet" } = input;
   requireWorkspaceLabels(client);
-  const catalog = await client.listWorkspaceLabels();
-  const key = workspaceLabelKey(name);
-  const existing = catalog.labels.find((label) => workspaceLabelKey(label.name) === key);
   const result = await client.setWorkspaceLabel({
     workspaceId,
-    label: existing ?? { name, color },
+    label: { name, color },
     assigned,
   });
   return { labels: result.workspaceLabels };

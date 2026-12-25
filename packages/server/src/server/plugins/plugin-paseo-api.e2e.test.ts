@@ -883,18 +883,17 @@ const run = defineRpc({
   output: z.json(),
 });
 
-/** Resolved by the event it names; the name is what a missing event reports. */
-function expectEvent(name) {
+/** Waits for an event that is already being recorded; a missing one is reported by name. */
+async function within(arrival, name) {
   let timer;
-  let resolve;
-  const arrived = new Promise((done, fail) => {
+  const missing = new Promise((_, fail) => {
     timer = setTimeout(() => fail(new Error("Never received: " + name)), 15_000);
-    resolve = () => {
-      clearTimeout(timer);
-      done();
-    };
   });
-  return { arrived, resolve };
+  try {
+    await Promise.race([arrival, missing]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default function contribute(server) {
@@ -908,10 +907,13 @@ export default function contribute(server) {
     const stopped = summarize(await workspace.scripts.stop("greet"));
 
     const updates = [];
-    const labelRemoved = expectEvent("the label remove update");
+    let onRemoval;
+    const removal = new Promise((resolve) => {
+      onRemoval = resolve;
+    });
     const subscription = paseo.workspaces.labels.subscribe((update) => {
       updates.push(update);
-      if (update.type === "remove") labelRemoved.resolve();
+      if (update.type === "remove") onRemoval();
     });
     await subscription.ready;
     await workspace.setLabel("Urgent", { assigned: true, color: "sky" });
@@ -924,7 +926,7 @@ export default function contribute(server) {
     });
     const inspected = await paseo.workspaces.labels.inspectDelete("Later");
     const deleted = await paseo.workspaces.labels.delete("Later");
-    await labelRemoved.arrived;
+    await within(removal, "the label remove update");
     await subscription.release();
 
     await workspace.markUnread();

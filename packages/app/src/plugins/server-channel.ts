@@ -584,6 +584,14 @@ export function createServerPaseoApi(input: {
             options?.signal,
           );
       }
+      if (key === "observeWorkspaceLabels") {
+        return (options?: Parameters<DaemonClient["observeWorkspaceLabels"]>[0]) =>
+          observeBound(
+            (client, attachmentSignal) =>
+              client.observeWorkspaceLabels({ ...options, signal: attachmentSignal }),
+            options?.signal,
+          );
+      }
       if (key === "observeHosts") {
         return () => observeBound((client) => client.observeHosts());
       }

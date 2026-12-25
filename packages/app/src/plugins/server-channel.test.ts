@@ -1,4 +1,4 @@
-import type { PaseoProviderSubagentEvent } from "@getpaseo/client";
+import type { PaseoProviderSubagentEvent, PaseoWorkspaceLabelUpdate } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMutableServerChannel, createServerPaseoApi } from "./server-channel";
@@ -28,8 +28,8 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 
-/** A connected client whose host accepts event subscriptions and pushes what the test says. */
-async function connectHost(subscriptionId: string) {
+/** A connected client whose host accepts subscriptions and pushes what the test says. */
+async function connectHost(subscriptionId: string, labels: object[] = []) {
   let open: () => void = () => {};
   let receive: (data: unknown, isBinary: boolean) => void | Promise<void> = () => {};
   const sent: SentMessage[] = [];
@@ -48,6 +48,17 @@ async function connectHost(subscriptionId: string) {
         sent.push(message);
         if (message.type === "session.events.set_subscription.request") {
           reply("session.events.set_subscription.response", message.requestId);
+        }
+        if (message.type === "workspace.label.list.request") {
+          emit({
+            type: "workspace.label.list.response",
+            payload: {
+              requestId: message.requestId,
+              subscriptionId,
+              labels,
+              sync: { mode: "snapshot", generation: "g", headSeq: 0, removals: [] },
+            },
+          });
         }
         if (message.type === "subscription.release.request") {
           reply("subscription.release.response", message.requestId);
@@ -74,7 +85,7 @@ async function connectHost(subscriptionId: string) {
     payload: {
       status: "server_info",
       serverId: "host-a",
-      features: { ownedSubscriptions: true, providerSubagents: true },
+      features: { ownedSubscriptions: true, providerSubagents: true, workspaceLabels: true },
     },
   });
   await connecting;
@@ -85,6 +96,12 @@ async function connectHost(subscriptionId: string) {
       emit({
         type: "agent.provider_subagents.update",
         payload: { subscriptionId, kind: "upsert", subagent: { ...SUBAGENT, title } },
+      });
+    },
+    removeLabel(name: string) {
+      emit({
+        type: "workspace.label.update",
+        payload: { subscriptionId, generation: "g", kind: "remove", name, seq: 1 },
       });
     },
   };
@@ -131,4 +148,29 @@ it("subscribes to provider subagents once an offline host returns", async () => 
   host.upsert("after reconnect");
 
   expect(events).toEqual(["upsert:after reconnect"]);
+});
+
+it("moves a workspace label subscription to the replacement client", async () => {
+  const c1 = await connectHost("c1");
+  const c2 = await connectHost("c2", [{ name: "Missed", color: "teal" }]);
+  const channel = createMutableServerChannel("host-a", c1.client);
+  const lifetime = new AbortController();
+  lifetimes.push(lifetime);
+  const paseo = createServerPaseoApi({ channel, signal: lifetime.signal });
+  const updates: PaseoWorkspaceLabelUpdate[] = [];
+  const subscription = paseo.workspaces.labels.subscribe((update) => updates.push(update));
+  await subscription.ready;
+
+  channel.setClient(c2.client);
+  await vi.waitFor(() => expect(updates.map((u) => u.type)).toEqual(["subscription_restored"]));
+  await vi.waitFor(() =>
+    expect(c1.sent.map((message) => message.type)).toContain("subscription.release.request"),
+  );
+  c1.removeLabel("stale c1");
+  c2.removeLabel("Missed");
+
+  expect(updates).toEqual([
+    { type: "subscription_restored", labels: [{ name: "Missed", color: "teal" }] },
+    { type: "remove", name: "Missed" },
+  ]);
 });
