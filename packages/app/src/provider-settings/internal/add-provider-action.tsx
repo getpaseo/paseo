@@ -1,11 +1,12 @@
 import Plus from "lucide-react-native/icons/plus";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE } from "@/styles/theme";
+import { useSheetOpening } from "./sheet-opening";
 
 const ThemedPlus = withUnistyles(Plus);
 const plusIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={foregroundIconColorMapping} />;
@@ -13,16 +14,19 @@ const plusIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={foregroundIconColorMa
 /** Whether the Add provider sheet is open. ProviderList draws the sheet; every button opens it. */
 export interface AddProvider {
   opened: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
   open: () => void;
   close: () => void;
 }
 
 /** Held by the screen that shows the list, so its buttons share one sheet and what runs in it. */
 export function useAddProvider(): AddProvider {
-  const [opened, setOpened] = useState(false);
-  const open = useCallback(() => setOpened(true), []);
-  const close = useCallback(() => setOpened(false), []);
-  return useMemo(() => ({ opened, open, close }), [opened, open, close]);
+  const { visible, opening, open, close } = useSheetOpening();
+  return useMemo(
+    () => ({ opened: visible, opening, open, close }),
+    [visible, opening, open, close],
+  );
 }
 
 /** A provider can only be added while the host is there to write it. */

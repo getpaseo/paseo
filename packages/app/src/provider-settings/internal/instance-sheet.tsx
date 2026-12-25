@@ -2,11 +2,15 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { useDuplicateForm } from "./duplicate-form";
+import { useProviderConfigActions, type ProviderConfigActions } from "./provider-config";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
+import { useCreationVisit } from "./use-creation-visit";
 
 export interface InstanceSheetProps {
   serverId: string;
   visible: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
   /** The provider to copy when the sheet opens. The first registered one when absent. */
   initialBaseId?: string;
   onClose: () => void;
@@ -16,21 +20,34 @@ export interface InstanceSheetProps {
 }
 
 /** Duplicates the provider whose menu asked, without first asking what to add. */
-export function InstanceSheet({
+export function InstanceSheet(props: InstanceSheetProps) {
+  const actions = useProviderConfigActions(props.serverId);
+  if (props.opening === 0) return null;
+  return <Opening key={props.opening} {...props} actions={actions} />;
+}
+
+function Opening({
   serverId,
   visible,
   initialBaseId,
   onClose,
   onCreated,
   frame = OVERLAY_SHEET_FRAME,
-}: InstanceSheetProps) {
+  actions,
+}: InstanceSheetProps & { actions: ProviderConfigActions }) {
   const { t } = useTranslation();
-  const duplicate = useDuplicateForm({ serverId, initialBaseId, onCancel: onClose, onCreated });
-  const { reset } = duplicate;
+  const { openWhenCreated, leave } = useCreationVisit(onCreated);
   const close = useCallback(() => {
-    reset();
+    leave();
     onClose();
-  }, [onClose, reset]);
+  }, [leave, onClose]);
+  const duplicate = useDuplicateForm({
+    serverId,
+    initialBaseId,
+    actions,
+    openWhenCreated,
+    onCancel: close,
+  });
 
   const header = useMemo<SheetHeader>(
     () => ({

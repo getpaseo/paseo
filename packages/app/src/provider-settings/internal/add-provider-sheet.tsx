@@ -5,12 +5,16 @@ import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { useHostFeature } from "@/runtime/host-features";
 import type { AddProviderStep } from "./add-provider-step";
 import { useDuplicateStep } from "./duplicate-form";
+import { useProviderConfigActions, type ProviderConfigActions } from "./provider-config";
 import { useRegistryStep } from "./registry-step";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
+import { useCreationVisit } from "./use-creation-visit";
 
 export interface AddProviderSheetProps {
   serverId: string;
   visible: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
   onClose: () => void;
   /** The provider is in config and listed; open its detail. */
   onAdded: (providerId: string) => void;
@@ -18,33 +22,46 @@ export interface AddProviderSheetProps {
 }
 
 /** Asks what kind of provider to add, then runs that kind's step. */
-export function AddProviderSheet({
+export function AddProviderSheet(props: AddProviderSheetProps) {
+  // Held outside the openings, so one creation runs at a time across steps and reopenings.
+  const actions = useProviderConfigActions(props.serverId);
+  if (props.opening === 0) return null;
+  return <Opening key={props.opening} {...props} actions={actions} />;
+}
+
+function Opening({
   serverId,
   visible,
   onClose,
   onAdded,
   frame = OVERLAY_SHEET_FRAME,
-}: AddProviderSheetProps) {
+  actions,
+}: AddProviderSheetProps & { actions: ProviderConfigActions }) {
   const { t } = useTranslation();
   const instances = useHostFeature(serverId, "providerInstances");
-  const registry = useRegistryStep({ serverId, onAdded });
-  const duplicate = useDuplicateStep({ serverId, onCancel: onClose, onCreated: onAdded });
+  const { openWhenCreated, leave } = useCreationVisit(onAdded);
+  const handleClose = useCallback(() => {
+    leave();
+    onClose();
+  }, [leave, onClose]);
+  const registry = useRegistryStep({ serverId, actions, openWhenCreated });
+  const duplicate = useDuplicateStep({
+    serverId,
+    actions,
+    openWhenCreated,
+    onCancel: handleClose,
+  });
   // The first step's rows, in order.
   const steps = instances ? [registry, duplicate] : [registry];
   const [chosen, setChosen] = useState<number | null>(null);
   const step = chosen === null ? undefined : steps[chosen];
-  const reset = step?.reset;
+  const restart = step?.restart;
 
   const leaveStep = useCallback(() => {
-    reset?.();
+    leave();
+    restart?.();
     setChosen(null);
-  }, [reset]);
-  const handleClose = useCallback(() => {
-    reset?.();
-    onClose();
-  }, [onClose, reset]);
-  // The step stays drawn while the sheet leaves; the next opening asks again.
-  const handleDismiss = useCallback(() => setChosen(null), []);
+  }, [leave, restart]);
 
   const stepTitle = step?.label;
   const stepSearch = step?.search;
@@ -69,7 +86,6 @@ export function AddProviderSheet({
       footer={step?.footer}
       visible={visible}
       onClose={handleClose}
-      onDismiss={handleDismiss}
       showCloseButton={!frame.returns}
       desktopMaxWidth={frame.desktopMaxWidth}
       desktopHeight={frame.desktopHeight}

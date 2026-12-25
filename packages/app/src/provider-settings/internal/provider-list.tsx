@@ -97,6 +97,7 @@ export function ProviderList({
         <AddProviderSheet
           serverId={serverId}
           visible={addProvider.opened}
+          opening={addProvider.opening}
           onClose={closeAddProvider}
           onAdded={handleAdded}
           frame={sheetFrame}
