@@ -4987,14 +4987,14 @@ export class DaemonClientCore {
     options: { includeArchived?: boolean; requestId?: string; timeout?: number } = {},
   ): Promise<ProviderSubagentListPayload> {
     // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
-    if (this.hostFeatures()?.providerSubagents !== true) {
+    if (this.hostLacks("providerSubagents")) {
       throw new HostFeatureUnsupportedError(
         "providerSubagents",
         "Update the host to list provider subagents.",
       );
     }
     // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
-    if (options.includeArchived && this.hostFeatures()?.providerSubagentArchive !== true) {
+    if (options.includeArchived && this.hostLacks("providerSubagentArchive")) {
       throw new HostFeatureUnsupportedError(
         "providerSubagentArchive",
         "Update the host to list archived provider subagents.",
@@ -5036,7 +5036,7 @@ export class DaemonClientCore {
     } = {},
   ): Promise<ProviderSubagentsArchivePayload> {
     // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
-    if (this.hostFeatures()?.providerSubagentArchive !== true) {
+    if (this.hostLacks("providerSubagentArchive")) {
       throw new HostFeatureUnsupportedError(
         "providerSubagentArchive",
         "Update the host to archive provider subagents.",
@@ -5223,7 +5223,7 @@ export class DaemonClientCore {
     options: FetchProviderSubagentTimelineOptions = {},
   ): Promise<ProviderSubagentTimelinePayload> {
     // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove after 2027-03-14.
-    if (this.hostFeatures()?.projectedSubagentTimeline !== true) {
+    if (this.hostLacks("projectedSubagentTimeline")) {
       throw new HostFeatureUnsupportedError(
         "projectedSubagentTimeline",
         "Update the host to view subagent conversations.",
@@ -9287,6 +9287,15 @@ export class DaemonClientCore {
   hostFeatures(): ServerInfoStatusPayload["features"] {
     if (!this.isConnected || !this.lastServerInfoMessage) throw this.unavailableError();
     return this.lastServerInfoMessage.features;
+  }
+
+  /**
+   * True only once a host has described itself without the feature. While disconnected nothing is
+   * known, so the request goes on and reports the connection instead of asking for an update.
+   */
+  private hostLacks(feature: keyof NonNullable<ServerInfoStatusPayload["features"]>): boolean {
+    const features = this.hostFeatures();
+    return this.lastServerInfoMessage !== null && features?.[feature] !== true;
   }
 
   private readonly legacyOptions = new LegacyProviderOptions();

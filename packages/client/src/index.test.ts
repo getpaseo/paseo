@@ -3447,6 +3447,24 @@ test("disposing the API releases provider subagent subscriptions silently", asyn
   await client.close();
 });
 
+test("provider subagent calls on a disconnected client report the connection", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const { providerSubagents } = client.agents.ref("agent_sdk");
+  ws.readyState = 3;
+  ws.onclose?.({ code: 1006, reason: "Connection lost" });
+
+  for (const call of [
+    () => providerSubagents.list(),
+    () => providerSubagents.list({ includeArchived: true }),
+    () => providerSubagents.archive(),
+    () => providerSubagents.timeline("child-1"),
+  ]) {
+    await expect(call()).rejects.toThrow("Transport not connected");
+  }
+  expect(() => providerSubagents.subscribe(() => {})).not.toThrow();
+  await client.close();
+});
+
 test("provider subagent methods name the host feature an older daemon lacks", async () => {
   const { client, ws } = await connectClient({ ownedSubscriptions: true });
   const { providerSubagents } = client.agents.ref("agent_sdk");
