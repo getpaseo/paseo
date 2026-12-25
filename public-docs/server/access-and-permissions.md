@@ -30,7 +30,7 @@ To remove the password:
 paseo daemon set-password --remove
 ```
 
-Removing the password disconnects every client that has no saved sign-in, including phones and computers that got in with the password. What they need to come back depends on [access control](#access-control). If it is on, they need an invitation. If it is off, they connect directly with nothing, so anyone who can reach the daemon that way can connect; over the relay they need an invitation once that is required. `set-password --remove` says when they now need one. To keep a phone or another computer connected either way, connect it with [a pairing invitation](#pairing-invitations) before you remove the password. That gives the device a saved sign-in.
+Removing the password disconnects every client that has no saved sign-in, including phones and computers that got in with the password. What they need to come back depends on [access control](#access-control). If it is on, they need an invitation. If it is off, they connect directly with nothing, so anyone who can reach the daemon that way can connect; over the relay they need an invitation once that is required. `set-password --remove` says who can connect once the password is gone. To keep a phone or another computer connected either way, connect it with [a pairing invitation](#pairing-invitations) before you remove the password. That gives the device a saved sign-in.
 
 If an invitation will be needed afterwards, a client that signs in with the password alone and has no device key cannot remove the password: the daemon refuses. One that has a device key gets its own saved sign-in as it removes the password, and stays connected. If that key is already signed in to another account, the daemon refuses too.
 

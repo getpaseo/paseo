@@ -10,10 +10,12 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import { openDaemonDatabase } from "../database/index.js";
+import { exists } from "../file-backup.js";
 import { readPersistedConfig } from "../persisted-config.js";
 import { AccessService, type AccessCallerContext } from "./index.js";
 import { AccessError } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
+import { UNSTORED_POLICY } from "./internal/store.js";
 
 export interface OfflineRevokeTarget {
   kind: "account" | "credential" | "invitation";
@@ -53,6 +55,25 @@ function hasSavedPassword(paseoHome: string): boolean {
   }
 }
 
+function databasePath(paseoHome: string): string {
+  return path.join(paseoHome, "paseo.db");
+}
+
+/** The access control a stopped daemon's home has stored. Creates nothing where none is stored. */
+export async function readOfflinePolicy(input: {
+  paseoHome: string;
+}): Promise<Pick<AccessPolicy, "mode" | "relayRequiresAuth">> {
+  if (!(await exists(databasePath(input.paseoHome)))) {
+    return UNSTORED_POLICY;
+  }
+  const access = await openOfflineAccess(input);
+  try {
+    return access.getStatus().policy;
+  } finally {
+    access.close();
+  }
+}
+
 /**
  * Opens the access state in `$PASEO_HOME/paseo.db` for a daemon that is not running, so the
  * owner can recover from a lockout. The next daemon start reads whatever this wrote.
@@ -66,7 +87,7 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
   await mkdir(input.paseoHome, { recursive: true });
   const logger = pino({ level: "silent" });
   const database = openDaemonDatabase({
-    path: path.join(input.paseoHome, "paseo.db"),
+    path: databasePath(input.paseoHome),
     modules: [accessSchema],
     logger,
   });

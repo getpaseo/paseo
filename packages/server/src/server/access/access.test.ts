@@ -1729,7 +1729,9 @@ describe("AccessService", () => {
       },
       { mode: "protected" },
     );
-    expect(events.find((event) => event.kind === "policy_changed")).toMatchObject({});
+    expect(events.find((event) => event.kind === "policy_changed")).toMatchObject({
+      actor: { sessionId: "s-1" },
+    });
   });
 
   test("keeps the previous avatar when the database update fails after the file was written", async () => {

@@ -2369,6 +2369,7 @@ export class VoiceAssistantWebSocketServer {
           throw new Error("Session connection is not initialized");
         }
         this.adoptEnrolledCredential(connection, event.enrolledCredential);
+        this.extendSignInAcrossDevice(connection);
         // The policy listener already started this change's eviction when the service emitted it.
         return this.latestPolicyEviction;
       },
@@ -4024,6 +4025,7 @@ export class VoiceAssistantWebSocketServer {
         enrolledCredentialId: null,
       };
     }
+    this.extendSignInAcrossDevice(connection);
     const eviction = this.evictSessionsAfterPasswordChange({
       actor: this.accessCallerOf(connection),
       closeReason: CLOSE_REASON_AFTER_PASSWORD_CHANGE[result.action],
@@ -4049,6 +4051,24 @@ export class VoiceAssistantWebSocketServer {
       connection.authMethod = "device_key";
     }
     this.rekeyReconnectableSession(connection);
+  }
+
+  // A device keeps every connection through a change it makes. Where any of them stands on a saved
+  // sign-in they all do, so removing that sign-in ends them all.
+  private extendSignInAcrossDevice(connection: SessionConnection): void {
+    const deviceSessionIds = this.sessionIdsOfDevice(this.accessCallerOf(connection));
+    const connections = this.snapshotSessionConnections().filter((candidate) =>
+      deviceSessionIds.has(candidate.session.getSessionId()),
+    );
+    const credentialId = connections.find((candidate) => candidate.credentialId)?.credentialId;
+    if (!credentialId) {
+      return;
+    }
+    for (const candidate of connections) {
+      if (!candidate.credentialId) {
+        this.adoptEnrolledCredential(candidate, { id: credentialId });
+      }
+    }
   }
 
   private resolvePasswordStore(

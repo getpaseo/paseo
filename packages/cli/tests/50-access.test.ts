@@ -416,10 +416,7 @@ try {
         daemon.paseoHome,
       ]);
       assert.strictEqual(removed.exitCode, 0, removed.stderr);
-      assert.match(
-        removed.stdout,
-        /Devices that relied on the password now need an invite to connect\./,
-      );
+      assert.match(removed.stdout, /Invite required: only people you invite can connect\./);
     } finally {
       await ownerClient.setDaemonPassword({ password: null });
       assert.strictEqual(parseJson<PolicyView>(await owner("disable", "--json")).mode, "open");

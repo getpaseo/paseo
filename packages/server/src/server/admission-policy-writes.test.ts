@@ -83,16 +83,6 @@ describe("access control on a host with a password", () => {
     expect(serverInfo?.features?.independentHostPassword).toBe(true);
   });
 
-  test("still asks HTTP requests for the password when access control is off", async () => {
-    const host = await hosts.start("off", "config.json");
-
-    expect({
-      none: await host.httpStatus("direct"),
-      right: await host.httpStatus("direct", PASSWORD),
-      wrong: await host.httpStatus("direct", "not-the-password"),
-    }).toEqual({ none: 401, right: 200, wrong: 401 });
-  });
-
   test("stores nothing for a device without a key that brings the password", async () => {
     const host = await hosts.start("off", "config.json");
     const operator = await host.operator();

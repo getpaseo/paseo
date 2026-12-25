@@ -473,6 +473,73 @@ describe("removing the password", () => {
     });
   });
 
+  test.each([
+    {
+      change: "turning access control on",
+      mode: "off",
+      source: "none",
+      credentials: (key: DeviceKey) => ({ key }),
+      make: (caller: Connection) =>
+        caller.request({ type: "access.policy.set.request", mode: "protected" }),
+    },
+    {
+      change: "removing the password",
+      mode: "everywhere",
+      source: "config.json",
+      credentials: (key: DeviceKey) => ({ password: PASSWORD, key, keepsHostPassword: true }),
+      make: remove,
+    },
+  ] as const)(
+    "removing the sign-in $change gave a device ends all of its connections",
+    async ({ mode, source, credentials, make }) => {
+      const host = await hosts.start(mode, source);
+      const key = createDeviceKey();
+      const sessions = await connectAll(host, {
+        caller: ["direct", credentials(key)],
+        "same device, relay": ["relay", credentials(key)],
+      });
+      await make(sessions.caller);
+      expect(await statuses(sessions)).toEqual({ caller: OPEN, "same device, relay": OPEN });
+      const operator = await host.operator();
+
+      for (const id of await savedSignInsOf(operator, key)) {
+        await operator.revokeAccessCredential(id);
+      }
+
+      await expect
+        .poll(() => statuses(sessions), { timeout: 10_000 })
+        .toEqual({
+          caller: "closed 4401 Credential revoked",
+          "same device, relay": "closed 4401 Credential revoked",
+        });
+    },
+  );
+
+  test("removing a sign-in the device got after connecting ends the connection that made a change too", async () => {
+    const host = await hosts.start("off", "none");
+    const operator = await host.operator();
+    const key = createDeviceKey();
+    const early = await host.connect("relay", { key });
+    const { token } = await operator.createAccessInvitation({
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    const sessions = { early, later: await host.connect("direct", { key, invite: token }) };
+    await setPassword(sessions.early, { password: PASSWORD });
+    expect(await statuses(sessions)).toEqual({ early: OPEN, later: OPEN });
+
+    for (const id of await savedSignInsOf(operator, key)) {
+      await operator.revokeAccessCredential(id);
+    }
+
+    await expect
+      .poll(() => statuses(sessions), { timeout: 10_000 })
+      .toEqual({
+        early: "closed 4401 Credential revoked",
+        later: "closed 4401 Credential revoked",
+      });
+  });
+
   test("never signs in the local route", async () => {
     const host = await hosts.start("everywhere", "config.json");
     const key = createDeviceKey();
