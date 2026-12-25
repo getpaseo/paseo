@@ -26,7 +26,9 @@ export function providerOrder(providers: Record<string, PlaceableProvider>): str
     }
     // An original is registered before its duplicates, so it is already listed.
     let place = listed.indexOf(original) + 1;
-    while (providers[listed[place]!]?.derivedFromProviderId === original) place++;
+    while (place < listed.length && providers[listed[place]!]!.derivedFromProviderId === original) {
+      place++;
+    }
     listed.splice(place, 0, id);
   }
   return listed;

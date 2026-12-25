@@ -1,4 +1,5 @@
 import pino from "pino";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -5802,7 +5803,6 @@ describe("change notification coalescing", () => {
 });
 
 describe("ProviderSnapshotManager provider order", () => {
-  const BUILTINS = ["claude", "codex", "copilot", "opencode", "pi", "omp"];
   const duplicate = (base: string, order?: number) => ({
     extends: base,
     label: `Another ${base}`,
@@ -5824,6 +5824,15 @@ describe("ProviderSnapshotManager provider order", () => {
     });
     onTestFinished(() => manager.destroy());
     return manager;
+  }
+
+  /** The built-ins as listed, each given duplicate directly after its original. */
+  function builtinsWith(duplicates: Record<string, string[]>): string[] {
+    return BUILTIN_PROVIDER_IDS.flatMap((id) => [id, ...(duplicates[id] ?? [])]);
+  }
+
+  function builtinsWithout(...moved: string[]): string[] {
+    return BUILTIN_PROVIDER_IDS.filter((id) => !moved.includes(id));
   }
 
   async function listedIds(manager: ProviderSnapshotManager): Promise<string[]> {
@@ -5852,7 +5861,7 @@ describe("ProviderSnapshotManager provider order", () => {
       aardvark: { extends: "acp", label: "Aardvark", command: ["aardvark"], enabled: false },
     });
 
-    expect(await listedIds(manager)).toEqual([...BUILTINS, "zed", "aardvark"]);
+    expect(await listedIds(manager)).toEqual([...BUILTIN_PROVIDER_IDS, "zed", "aardvark"]);
   });
 
   test("lists providers that have an order first, by that order", async () => {
@@ -5866,10 +5875,7 @@ describe("ProviderSnapshotManager provider order", () => {
       "copilot",
       "codex",
       "zed",
-      "claude",
-      "opencode",
-      "pi",
-      "omp",
+      ...builtinsWithout("copilot", "codex"),
     ]);
   });
 
@@ -5882,15 +5888,7 @@ describe("ProviderSnapshotManager provider order", () => {
     });
 
     expect(await listedIds(manager)).toEqual([
-      "claude",
-      "claude-work",
-      "claude-home",
-      "codex",
-      "codex-work",
-      "copilot",
-      "opencode",
-      "pi",
-      "omp",
+      ...builtinsWith({ claude: ["claude-work", "claude-home"], codex: ["codex-work"] }),
       "my-agent",
     ]);
   });
@@ -5903,17 +5901,18 @@ describe("ProviderSnapshotManager provider order", () => {
       "codex-work": duplicate("codex"),
     });
 
-    expect(await listedIds(manager)).toEqual([
-      "claude-first",
-      "codex",
-      "codex-work",
-      "claude",
-      "claude-work",
-      "copilot",
-      "opencode",
-      "pi",
-      "omp",
-    ]);
+    const unordered = builtinsWith({ claude: ["claude-work"], codex: ["codex-work"] }).filter(
+      (id) => id !== "codex" && id !== "codex-work",
+    );
+    expect(await listedIds(manager)).toEqual(["claude-first", "codex", "codex-work", ...unordered]);
+  });
+
+  // The id a lookup past the end of the list would read.
+  test("lists a duplicate named `undefined` after an original that is listed last", async () => {
+    const last = BUILTIN_PROVIDER_IDS.at(-1)!;
+    const manager = createManager({ undefined: duplicate(last) });
+
+    expect(await listedIds(manager)).toEqual(builtinsWith({ [last]: ["undefined"] }));
   });
 
   test("lists a plugin provider's duplicate after it once the plugin registers", async () => {
@@ -5933,7 +5932,7 @@ describe("ProviderSnapshotManager provider order", () => {
     ]);
     const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry.provider);
 
-    expect(entries).toEqual([...BUILTINS, "studio", "studio-work", "my-agent"]);
+    expect(entries).toEqual([...BUILTIN_PROVIDER_IDS, "studio", "studio-work", "my-agent"]);
   });
 
   test("a new order applies to every list without reloading a provider", async () => {
