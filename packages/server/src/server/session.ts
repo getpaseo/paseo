@@ -162,7 +162,10 @@ import { toWireDaemonConfig, type DaemonConfigStore } from "./daemon-config-stor
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { workspaceStatusForClient } from "./workspace-waiting-status-compat.js";
-import { workspaceProjectlessForClient } from "./workspace-projectless-compat.js";
+import {
+  PROJECTLESS_CLIENT_REQUIRED_ERROR,
+  workspaceProjectlessForClient,
+} from "./workspace-projectless-compat.js";
 import {
   resolveManagedWorkspaceScope,
   resolveManagedWorkspaceScopeAsync,
@@ -6207,6 +6210,15 @@ export class Session {
         !this.authorization.allowsPermission("hub.execute")
       ) {
         throw new Error("Session is not authorized to create an agent");
+      }
+      // COMPAT(projectlessWorkspaces): added in v0.22.0, remove after 2027-06-10 once client floor >= v0.22.0.
+      // Refuse before admission: a failure while provisioning is recorded as an unknown outcome,
+      // which would keep the same key failing after the client is updated.
+      const supportsProjectless = source
+        ? this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)
+        : this.supports(CLIENT_CAPS.projectlessWorkspaces);
+      if (request.source.kind === "managed_directory" && !supportsProjectless) {
+        throw new Error(PROJECTLESS_CLIENT_REQUIRED_ERROR);
       }
       const agentInput = request.agent;
       const preResolvedAgentPrompt = agentInput
