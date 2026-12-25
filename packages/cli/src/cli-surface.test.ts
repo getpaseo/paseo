@@ -13,6 +13,14 @@ function throwInsteadOfExiting(command: Command, output: OutputConfiguration = s
   for (const child of command.commands) throwInsteadOfExiting(child, output);
 }
 
+/** A root hook runs before the action of every nested command. */
+function applySafeOverrides(cli: Command) {
+  throwInsteadOfExiting(cli);
+  cli.hook("preAction", () => {
+    throw new Error("unexpected action dispatch");
+  });
+}
+
 /**
  * Parses a command line through the lazy manifest, as the binary does, and stops
  * before the command's action so nothing connects to a daemon.
@@ -175,10 +183,7 @@ describe("canonical CLI surface", () => {
     async (line) => {
       const argv = line.split(" ");
       const cli = await createCliForArgv(argv);
-      throwInsteadOfExiting(cli);
-      cli.hook("preAction", () => {
-        throw new Error("unexpected action dispatch");
-      });
+      applySafeOverrides(cli);
 
       await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toMatchObject({
         code: "commander.missingArgument",
@@ -435,14 +440,6 @@ describe("canonical CLI surface", () => {
     const selectedHome = mkdtempSync(join(tmpdir(), "paseo-cli-selected-home-"));
     const originalPaseoHome = process.env.PASEO_HOME;
     process.env.PASEO_HOME = defaultHome;
-
-    // A root hook runs before the action of every nested command.
-    const applySafeOverrides = (cli: Command) => {
-      throwInsteadOfExiting(cli);
-      cli.hook("preAction", () => {
-        throw new Error("unexpected action dispatch");
-      });
-    };
 
     try {
       for (const argv of [
