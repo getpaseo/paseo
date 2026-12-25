@@ -17,8 +17,8 @@ value.
 - `useIndicatorMotion()` says what an indicator does now. Ask this hook; do not read reduced motion
   or visibility yourself.
   - `moving`: it runs.
-  - `held`: nobody can see it, in a retained panel that is not showing or in an app in the
-    background. It runs nothing and keeps its place.
+  - `held`: nobody is watching it, in a retained panel that is not showing, in an app in the
+    background, or in a desktop or browser window without focus. It runs nothing and keeps its place.
   - `resting`: the system asks for reduced motion. It draws its resting frame and runs nothing.
 - The driver: `loop.web.ts` on web, `clock.ts` on native.
 
