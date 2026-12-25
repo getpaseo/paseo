@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect } from "../support/fixtures";
@@ -202,6 +202,121 @@ test.describe("Add project sheet", () => {
         await rm(parentDirectory, { recursive: true, force: true });
       }
     });
+  });
+
+  test("browses project folders on the selected remote host", async ({ page }, testInfo) => {
+    const fixture = await createTempDirectory("paseo-remote-picker-");
+    const remoteHome = path.join(fixture.path, "Build Home");
+    const shared = path.join(fixture.path, "Shared Projects");
+    let remote: IsolatedHostDaemon | undefined;
+    try {
+      await mkdir(path.join(remoteHome, "Projects", "Reports"), { recursive: true });
+      await mkdir(path.join(remoteHome, "Projects", "Tools"));
+      await writeFile(path.join(remoteHome, "Projects", "README.txt"), "Sample project list");
+      await mkdir(path.join(shared, "Library"), { recursive: true });
+      const link = path.join(remoteHome, "Linked Projects");
+      await symlink(shared, link, "junction");
+      await symlink(
+        path.join(fixture.path, "missing"),
+        path.join(remoteHome, "Broken link"),
+        "junction",
+      );
+      remote = await startIsolatedHostDaemon("remote-picker-host", {
+        environment: { ...process.env, HOME: remoteHome, USERPROFILE: remoteHome },
+      });
+
+      const protectedDirectory = path.join(remote.paseoHome, "hosts-synthetic");
+      await mkdir(protectedDirectory);
+      await symlink(protectedDirectory, path.join(remoteHome, "Daemon state link"), "junction");
+      await gotoAppShell(page);
+      await addConnectedHostAndReload(page, {
+        serverId: remote.serverId,
+        label: "Build Server",
+        port: remote.port,
+      });
+      await waitForConnectedHost(page, {
+        serverId: remote.serverId,
+        endpoint: `localhost:${remote.port}`,
+      });
+
+      await openAddProjectFlow(page);
+      await chooseAddProjectHost(page, remote.serverId);
+      await page.getByTestId("add-project-flow-browse").click();
+      const browser = page.getByTestId("add-project-directory-browser");
+      const current = browser.getByTestId("add-project-browse-path");
+      await expect(current).toHaveText(remoteHome);
+      await expect(
+        browser.getByRole("button", { name: "Daemon state link", exact: true }),
+      ).toHaveCount(0);
+      await expect(browser.getByRole("button", { name: "Broken link", exact: true })).toHaveCount(
+        0,
+      );
+      await browser.getByRole("button", { name: "Up", exact: true }).click();
+      await expect(current).toHaveText(fixture.path);
+      await expect(
+        browser.getByRole("button", { name: "Shared Projects", exact: true }),
+      ).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath("remote-picker-above-home.png") });
+
+      await browser.getByRole("button", { name: "Home", exact: true }).click();
+      await browser.getByRole("button", { name: "Linked Projects", exact: true }).click();
+      await expect(current).toHaveText(link);
+      await expect(browser.getByRole("button", { name: "Library", exact: true })).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath("remote-picker-linked-folder.png") });
+      await browser.getByRole("button", { name: "Up", exact: true }).click();
+      await expect(current).toHaveText(remoteHome);
+      await browser.getByRole("button", { name: "Projects", exact: true }).click();
+      await expect(browser.getByRole("button", { name: "Reports", exact: true })).toBeVisible();
+      await expect(browser.getByText("README.txt")).toHaveCount(0);
+
+      const screenshot = testInfo.outputPath("remote-directory-picker.png");
+      await page.screenshot({ path: screenshot });
+      await testInfo.attach("Remote directory picker", {
+        path: screenshot,
+        contentType: "image/png",
+      });
+
+      await chooseAddProjectHost(page, getServerId());
+      await expect(browser).toBeHidden();
+      await chooseAddProjectHost(page, remote.serverId);
+      await chooseAddProjectTab(page, "clone");
+      await page.getByTestId("add-project-flow-browse-location").click();
+      await browser.getByRole("button", { name: "Projects", exact: true }).click();
+      await browser.getByTestId("add-project-browse-confirm").click();
+      await expect(page.getByTestId("add-project-flow-location")).toContainText(
+        path.join("Build Home", "Projects"),
+      );
+
+      await chooseAddProjectTab(page, "new-folder");
+      await addProjectFlowInput(page).fill("New project");
+      await page.getByTestId("add-project-flow-browse-location").click();
+      await browser.getByRole("button", { name: "Projects", exact: true }).click();
+      await browser.getByRole("button", { name: "Reports", exact: true }).click();
+      await browser.getByRole("button", { name: "Up", exact: true }).click();
+      await expect(browser.getByTestId("add-project-browse-path")).toHaveText(
+        path.join(remoteHome, "Projects"),
+      );
+      await browser.getByTestId("add-project-browse-confirm").click();
+      await expect(page.getByTestId("add-project-flow-location")).toContainText(
+        path.join("Build Home", "Projects", "New project"),
+      );
+
+      await chooseAddProjectTab(page, "existing");
+      await page.getByTestId("add-project-flow-browse").click();
+      await browser.getByRole("button", { name: "Projects", exact: true }).click();
+      await browser.getByRole("button", { name: "Reports", exact: true }).click();
+      await browser.getByTestId("add-project-browse-confirm").click();
+      const projectId = await expectOpenedProject(page, "Reports");
+      await expectNewWorkspaceForAddedProject(page, {
+        serverId: remote.serverId,
+        projectId,
+        projectName: "Reports",
+        projectPath: path.join(remoteHome, "Projects", "Reports"),
+      });
+    } finally {
+      await remote?.close();
+      await fixture.cleanup();
+    }
   });
 
   test("a host that disconnects keeps its draft and blocks submit instead of moving it", async ({
