@@ -106,6 +106,7 @@ Hub 会在每段提示词中附带 `executionId`。在持续运行的 Agent 上�
 | `linear.issue_entered_scope`           | Linear issue 在范围内创建或进入范围。            |
 | `slack.mention`                        | 机器人在 Slack 频道或讨论串中被提及。            |
 | `discord.mention`                      | 机器人在 Discord 频道或讨论串中被提及。          |
+| `feishu.mention`                       | 机器人在飞书或 Lark 群聊中被提及。               |
 | `schedule.tick`                        | 按你的时区触发周期性日历定时任务。               |
 | `webhook.received`                     | 触发器的 webhook 端点收到已认证的 HTTP `POST`。  |
 | `manual.run`                           | 通过 `paseo hub run` 或 Hub API 发起了一次运行。 |
@@ -116,6 +117,7 @@ Hub 会在每段提示词中附带 `executionId`。在持续运行的 Agent 上�
 - [Linear 触发器](/docs/hub/triggers/linear)
 - [Slack 触发器](/docs/hub/triggers/slack)
 - [Discord 触发器](/docs/hub/triggers/discord)
+- [飞书触发器](/docs/hub/triggers/feishu)
 - [定时触发器](/docs/hub/triggers/schedules)
 - [入站 webhook](/docs/hub/triggers/webhooks)
 
@@ -184,7 +186,7 @@ run:
       required: true
 ```
 
-根据触发器来源使用 `github.reply`、`linear.reply`、`slack.reply` 或 `discord.reply`。提示词必须明确告诉 Agent 调用 `reply` 和 `finish_execution`，因为 Hub 不会改写你的提示词来添加工具说明。参见[输出能力](/docs/hub/configuration/reference#output-capabilities)。
+根据触发器来源使用 `github.reply`、`linear.reply`、`slack.reply`、`discord.reply` 或 `feishu.reply`。提示词必须明确告诉 Agent 调用 `reply` 和 `finish_execution`，因为 Hub 不会改写你的提示词来添加工具说明。参见[输出能力](/docs/hub/configuration/reference#output-capabilities)。
 
 当 Hub 配置了 HTTPS 地址且运行记录了 daemon Agent 时，Hub 会在对话回复中附带 **Open in Paseo** 链接，方便已登录的组织成员在 Paseo 中打开实时会话或在 Hub 中查看运行记录。
 
