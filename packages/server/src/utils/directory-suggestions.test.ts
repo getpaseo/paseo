@@ -301,6 +301,27 @@ describe("searchDirectoryEntries", () => {
     });
   });
 
+  it("keeps a later directory ahead of earlier files when browsing with a limit", async () => {
+    const root = path.join(searchRoot, "browse-order");
+    mkdirSync(root);
+    writeFileSync(path.join(root, "a.txt"), "");
+    writeFileSync(path.join(root, "b.txt"), "");
+    mkdirSync(path.join(root, "z-directory"));
+
+    await expect(
+      searchDirectoryEntries({
+        root,
+        query: ".",
+        pathFormat: "relative",
+        includeFiles: true,
+        limit: 2,
+      }),
+    ).resolves.toEqual([
+      { path: "z-directory", kind: "directory" },
+      { path: "a.txt", kind: "file" },
+    ]);
+  });
+
   it("anchors single-segment absolute queries when the search root is a filesystem root", async () => {
     const filesystemRoot = path.parse(searchRoot).root;
     const exactPath = path.join(filesystemRoot, filesystemRootDirectoryName);
