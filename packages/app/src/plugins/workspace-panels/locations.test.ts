@@ -38,7 +38,14 @@ function install(locations: readonly ("workspace" | "explorer")[]) {
   pluginExecutionApprovals.setDecision("host-1", "review", "approved");
   pluginRegistry.installCatalog(
     "host-1",
-    [{ id: "review", requirements: { paseo: `>=${appPackage.version}` }, clientBundle: bundle }],
+    [
+      {
+        clientBundleHash: "fixture-hash",
+        id: "review",
+        requirements: { paseo: `>=${appPackage.version}` },
+        clientBundle: bundle,
+      },
+    ],
     {
       client: {} as DaemonClient,
       audio,

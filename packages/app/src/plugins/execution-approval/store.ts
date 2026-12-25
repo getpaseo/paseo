@@ -16,8 +16,8 @@ export interface PluginExecutionApprovalRequest {
   pluginId: string;
   /** `"changed"` when the plugin was approved for code other than the code being asked about. */
   reason: "first_run" | "changed";
-  /** The code being asked about. Absent when the plugin was reconciled by ID alone. */
-  clientBundleHash?: string;
+  /** The code being asked about. */
+  clientBundleHash: string;
 }
 
 /** A host's client plugin and the SHA-256 of the client bundle it would run. */
@@ -165,29 +165,18 @@ export class PluginExecutionApprovals {
     return typeof approval === "string" ? approval : approval.decision;
   }
 
+  /**
+   * The decision that applies to the plugin now, for display. `null` while a prompt is waiting, so a
+   * plugin whose code changed reads like one that has not been answered yet.
+   */
   getEffectiveDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
-    return this.bypass ? null : this.getDecision(serverId, pluginId);
+    if (this.bypass || this.findPrompt(serverId, pluginId) !== -1) return null;
+    return this.getDecision(serverId, pluginId);
   }
 
   getDecidedPluginIds(serverId: string): string[] {
     const hostMap = this.approvals.get(serverId);
     return hostMap ? [...hostMap.keys()] : [];
-  }
-
-  isApproved(serverId: string, pluginId: string): boolean {
-    if (!this.hydrated) {
-      if (this.preHydrationBypass === true) {
-        return true;
-      }
-      if (!this.preHydrationOverrides.has(pluginKey(serverId, pluginId))) {
-        return false;
-      }
-      return this.getDecision(serverId, pluginId) === "approved";
-    }
-    if (this.bypass) {
-      return true;
-    }
-    return this.getDecision(serverId, pluginId) === "approved";
   }
 
   /**
@@ -218,9 +207,8 @@ export class PluginExecutionApprovals {
    * Aligns queued prompts for `serverId` with the host's current compatible client plugins.
    * Plugins no longer present or no longer needing an answer are pruned; the rest are enqueued
    * in arrival order. A queued prompt whose code changed is replaced in place under a new ID.
-   * Plugins given by ID alone are prompted only while undecided.
    */
-  reconcileHostPlugins(serverId: string, plugins: readonly (string | PluginExecutionCode)[]): void {
+  reconcileHostPlugins(serverId: string, plugins: readonly PluginExecutionCode[]): void {
     if (!this.hydrated) return;
     if (this.bypass) {
       if (this.pruneQueue((item) => item.serverId === serverId)) {
@@ -228,18 +216,12 @@ export class PluginExecutionApprovals {
       }
       return;
     }
-    const current = plugins.map((plugin) =>
-      typeof plugin === "string" ? { id: plugin, clientBundleHash: undefined } : plugin,
-    );
-    const activeIds = new Set(current.map((plugin) => plugin.id));
+    const activeIds = new Set(plugins.map((plugin) => plugin.id));
     let changed = this.pruneQueue(
       (item) => item.serverId === serverId && !activeIds.has(item.pluginId),
     );
-    for (const { id: pluginId, clientBundleHash } of current) {
-      const verdict =
-        clientBundleHash === undefined
-          ? (this.getDecision(serverId, pluginId) ?? "unreviewed")
-          : this.admitCode(serverId, pluginId, clientBundleHash);
+    for (const { id: pluginId, clientBundleHash } of plugins) {
+      const verdict = this.admitCode(serverId, pluginId, clientBundleHash);
       if (verdict === "approved" || verdict === "declined") {
         changed = this.prunePrompt(serverId, pluginId) || changed;
       } else {
@@ -266,9 +248,7 @@ export class PluginExecutionApprovals {
     this.recordApproval(
       serverId,
       pluginId,
-      decision === "approved" && clientBundleHash !== undefined
-        ? { decision, clientBundleHash }
-        : decision,
+      decision === "approved" ? { decision, clientBundleHash } : decision,
     );
     this.schedulePersist();
     this.publish();
@@ -443,9 +423,7 @@ export class PluginExecutionApprovals {
 
   /** Queues a prompt, or replaces the plugin's queued one in place when the code differs. */
   private enqueuePrompt(prompt: Omit<PluginExecutionApprovalRequest, "id">): boolean {
-    const index = this.queue.findIndex(
-      (item) => item.serverId === prompt.serverId && item.pluginId === prompt.pluginId,
-    );
+    const index = this.findPrompt(prompt.serverId, prompt.pluginId);
     if (index !== -1 && this.queue[index]!.clientBundleHash === prompt.clientBundleHash) {
       return false;
     }
@@ -456,6 +434,10 @@ export class PluginExecutionApprovals {
       this.queue[index] = request;
     }
     return true;
+  }
+
+  private findPrompt(serverId: string, pluginId: string): number {
+    return this.queue.findIndex((item) => item.serverId === serverId && item.pluginId === pluginId);
   }
 
   private prunePrompt(serverId: string, pluginId: string): boolean {

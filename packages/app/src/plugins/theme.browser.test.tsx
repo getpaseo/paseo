@@ -96,6 +96,7 @@ describe("plugin theme.fontSize", () => {
       SERVER_ID,
       [
         {
+          clientBundleHash: "fixture-hash",
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {

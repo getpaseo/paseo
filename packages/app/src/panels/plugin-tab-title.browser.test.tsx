@@ -348,6 +348,7 @@ function installTestPlugin(client: DaemonClient, versionLabel = "v1") {
     SERVER_ID,
     [
       {
+        clientBundleHash: "fixture-hash",
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: buildBundle(versionLabel),

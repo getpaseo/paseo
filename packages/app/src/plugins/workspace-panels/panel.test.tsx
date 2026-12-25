@@ -100,6 +100,7 @@ function installPluginWithBundle(bundleCode: string) {
     SERVER_ID,
     [
       {
+        clientBundleHash: "fixture-hash",
         id: "test-plugin",
         requirements: { paseo: ">=0.8.0" },
         clientBundle: bundleCode,

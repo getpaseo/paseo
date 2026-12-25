@@ -63,6 +63,7 @@ function installThemePlugin(serverId: string, contribution: PluginThemeContribut
     serverId,
     [
       {
+        clientBundleHash: "fixture-hash",
         id: "catppuccin",
         requirements: { paseo: `>=${appPackage.version}` },
         clientBundle: themeBundle(contribution),

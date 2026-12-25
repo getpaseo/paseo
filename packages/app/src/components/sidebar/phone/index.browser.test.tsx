@@ -234,6 +234,7 @@ async function installUsageHost(options: {
       USAGE_HOST_ID,
       [
         {
+          clientBundleHash: "fixture-hash",
           id: "usage-test-plugin",
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -385,6 +386,7 @@ async function installPluginSidebarView() {
     PLUGIN_HOST_ID,
     [
       {
+        clientBundleHash: "fixture-hash",
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {

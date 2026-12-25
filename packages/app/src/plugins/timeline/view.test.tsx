@@ -126,7 +126,14 @@ describe("PluginTimelineItemView", () => {
   it("validates and renders the matching plugin component", async () => {
     pluginRegistry.installCatalog(
       "host-1",
-      [{ id: "reports", requirements: { paseo: `>=${appPackage.version}` }, clientBundle: bundle }],
+      [
+        {
+          clientBundleHash: "fixture-hash",
+          id: "reports",
+          requirements: { paseo: `>=${appPackage.version}` },
+          clientBundle: bundle,
+        },
+      ],
       {
         client: daemonClient,
         audio,
@@ -152,6 +159,7 @@ describe("PluginTimelineItemView", () => {
       "host-1",
       [
         {
+          clientBundleHash: "fixture-hash",
           id: "reports",
           requirements: { paseo: `>=${appPackage.version}` },
           clientBundle: failingBundle,
@@ -190,6 +198,7 @@ describe("PluginTimelineItemView", () => {
       "host-1",
       [
         {
+          clientBundleHash: "fixture-hash",
           id: "reports",
           requirements: { paseo: `>=${appPackage.version}` },
           clientBundle: recoveringBundle,
@@ -315,6 +324,7 @@ it("a renderer releases its observation on the plugin's client when it crashes, 
     "host-1",
     [
       {
+        clientBundleHash: "fixture-hash",
         id: "reports",
         requirements: { paseo: `>=${appPackage.version}` },
         clientBundle: liveBundle,

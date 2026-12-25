@@ -150,6 +150,7 @@ describe("SidebarViewSlot cold-start skeleton", () => {
         HOST_ID,
         [
           {
+            clientBundleHash: "fixture-hash",
             id: PLUGIN_ID,
             requirements: { paseo: ">=0.8.0" },
             clientBundle: `(function(require) {
@@ -302,6 +303,7 @@ describe("SidebarViewSlot bottom inset", () => {
       HOST_ID,
       [
         {
+          clientBundleHash: "fixture-hash",
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {

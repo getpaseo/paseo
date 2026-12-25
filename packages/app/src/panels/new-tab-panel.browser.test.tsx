@@ -100,6 +100,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
       SERVER_ID,
       [
         {
+          clientBundleHash: "fixture-hash",
           id: "launcher-plugin",
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function() {

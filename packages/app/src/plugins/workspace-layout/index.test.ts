@@ -92,6 +92,7 @@ function createFakeDaemon() {
 function bundle(id: string, register: string) {
   return {
     id,
+    clientBundleHash: "fixture-hash",
     requirements: { paseo: ">=0.8.0" },
     clientBundle: `(function(require) { return { default: function(plugin) {
       const Component = function() { return null; };

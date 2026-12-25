@@ -166,6 +166,7 @@ function installProbePlugin(c1: DaemonClient) {
   pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "approved");
   const entry = {
     id: PLUGIN_ID,
+    clientBundleHash: "fixture-hash",
     requirements: { paseo: ">=0.8.0" },
     clientBundle: `(function(require) {
       const React = require("react");
@@ -437,6 +438,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
       SERVER_ID,
       [
         {
+          clientBundleHash: "fixture-hash",
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {

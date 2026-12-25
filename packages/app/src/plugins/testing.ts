@@ -38,6 +38,8 @@ export function installTestPlugins(
       hostEntries.map((entry) => ({
         id: entry.id,
         clientBundle: entry.clientBundle,
+        // The decision above covers whatever code is admitted first, so any stable value serves.
+        clientBundleHash: entry.clientBundle,
         requirements: { paseo: `>=${appPackage.version}` },
       })),
       { audio: { play: async () => 0 } },
