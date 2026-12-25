@@ -1,6 +1,6 @@
 export {
+  ProvidersListAndItem,
   useAddProvider,
-  useAddProviderAction,
   type AddProvider,
 } from "./internal/add-provider-action";
 export { ProviderList } from "./internal/provider-list";
