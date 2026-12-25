@@ -40,7 +40,7 @@ import {
   trimGitSpace,
 } from "./internal/ref-name.js";
 import { createRefsCache } from "./internal/refs-cache.js";
-import { createRefsSigner } from "./internal/refs-signature.js";
+import { createRefsSigner, type RefsSigner } from "./internal/refs-signature.js";
 import { readRepoRefsSnapshot, type RepoRefsSnapshot } from "./internal/refs-snapshot.js";
 import { createMergeBaseCache, type ReadMergeBaseInput } from "./internal/merge-base-cache.js";
 import { createTopologyCache } from "./internal/topology-cache.js";
@@ -89,6 +89,8 @@ export interface GitMetadataReaderOptions {
   readonly logger?: GitMetadataLogger;
   readonly now?: () => number;
   readonly env?: NodeJS.ProcessEnv;
+  /** Scans the files that decide whether a refs snapshot can be cached or shared. */
+  readonly refsSigner?: RefsSigner;
   readonly maxTopologyEntries?: number;
   readonly maxConfigEntries?: number;
   readonly maxRefsEntries?: number;
@@ -259,7 +261,7 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
   };
   const globalConfigSigner = createGlobalConfigSigner({ getEnv, now });
   const configSigner = createConfigSigner({ globalConfigSigner, getEnv, now });
-  const refsSigner = createRefsSigner({ configSigner, getEnv, now });
+  const refsSigner = options.refsSigner ?? createRefsSigner({ configSigner, getEnv, now });
 
   const topologyCache = createTopologyCache({
     paseoHome: options.paseoHome,

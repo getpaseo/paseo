@@ -34,7 +34,10 @@ import {
   resolveGitDirsFromAncestors,
   resolveGitDirsFromWorktreeRoot,
 } from "./index.js";
+import { createConfigSigner } from "./internal/config-signature.js";
 import { RACY_WRITE_MARGIN_MS } from "./internal/file-stamp.js";
+import { createGlobalConfigSigner } from "./internal/global-config-signature.js";
+import { createRefsSigner } from "./internal/refs-signature.js";
 
 function requireDefined<T>(value: T | null | undefined, label: string): T {
   if (value === null || value === undefined) {
@@ -1288,7 +1291,25 @@ describe("git-metadata parity matrix", () => {
         encoding: "utf8",
       });
 
-      const reader = createGitMetadataReader();
+      // Every read scans the ref files before it looks for a `git for-each-ref` to join.
+      // Wrap that scan to learn when the linked worktree's read has finished it.
+      const getEnv = () => process.env;
+      const globalConfigSigner = createGlobalConfigSigner({ getEnv, now: Date.now });
+      const configSigner = createConfigSigner({ globalConfigSigner, getEnv, now: Date.now });
+      const refsSigner = createRefsSigner({ configSigner, getEnv, now: Date.now });
+      const linkedScanned = Promise.withResolvers<void>();
+      const reader = createGitMetadataReader({
+        refsSigner: {
+          async computeSignature(dirs, signOptions) {
+            const signature = await refsSigner.computeSignature(dirs, signOptions);
+            if (areEquivalentPaths(dirs.worktreeRoot, wtDir)) {
+              // The read joins or starts a run before its next I/O, so before this fires.
+              setImmediate(linkedScanned.resolve);
+            }
+            return signature;
+          },
+        },
+      });
       const mainDirs = requireDefined(
         await reader.readTopology(repoDir, { runGit: runGitCommand }),
         "mainDirs",
@@ -1301,12 +1322,26 @@ describe("git-metadata parity matrix", () => {
       // Pre-warm config so we measure only for-each-ref behavior.
       const cfg = await reader.readConfig(repoDir, mainDirs, { runGit: runGitCommand });
 
-      // Concurrent reads across linked worktrees coalesce single-flight (1 for-each-ref).
+      // A linked worktree's read that arrives while the main checkout's `git for-each-ref`
+      // is in flight joins it. The main read's result is held until that has happened.
+      const mainGitRan = Promise.withResolvers<void>();
+      const holdUntilLinkedScanned: RunGitCommand = async (args, opts) => {
+        const result = await runGitCommand(args, opts);
+        mainGitRan.resolve();
+        await linkedScanned.promise;
+        return result;
+      };
       startGitCommandMetrics();
-      const [r1, r2] = await Promise.all([
-        reader.readRefsSnapshot(repoDir, mainDirs, { runGit: runGitCommand, config: cfg }),
-        reader.readRefsSnapshot(wtDir, wtDirs, { runGit: runGitCommand, config: cfg }),
-      ]);
+      const mainRead = reader.readRefsSnapshot(repoDir, mainDirs, {
+        runGit: holdUntilLinkedScanned,
+        config: cfg,
+      });
+      await mainGitRan.promise;
+      const linkedRead = reader.readRefsSnapshot(wtDir, wtDirs, {
+        runGit: runGitCommand,
+        config: cfg,
+      });
+      const [r1, r2] = await Promise.all([mainRead, linkedRead]);
       expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
       expect(r1?.refs.has("refs/heads/bulk-519")).toBe(true);
       expect(r2?.refs.has("refs/heads/bulk-519")).toBe(true);
