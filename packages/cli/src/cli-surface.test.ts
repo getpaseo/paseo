@@ -1,9 +1,17 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Command } from "commander";
+import type { Command, OutputConfiguration } from "commander";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createCli, createCliForArgv } from "./cli.js";
+
+const silent = { writeOut: () => {}, writeErr: () => {} };
+
+/** Every nested command needs its own override, or a parse error exits the test process. */
+function throwInsteadOfExiting(command: Command, output: OutputConfiguration = silent) {
+  command.exitOverride().configureOutput(output);
+  for (const child of command.commands) throwInsteadOfExiting(child, output);
+}
 
 /**
  * Parses a command line through the lazy manifest, as the binary does, and stops
@@ -11,11 +19,7 @@ import { createCli, createCliForArgv } from "./cli.js";
  */
 async function parseCommandLine(argv: string[]) {
   const cli = await createCliForArgv(argv);
-  const silence = (command: Command) => {
-    command.exitOverride().configureOutput({ writeOut: () => {}, writeErr: () => {} });
-    command.commands.forEach(silence);
-  };
-  silence(cli);
+  throwInsteadOfExiting(cli);
 
   const reachedAction = new Error("reached action");
   let parsed: { command: string; args: unknown[]; options: object } | undefined;
@@ -344,15 +348,10 @@ describe("canonical CLI surface", () => {
   it("renders identical help for daemon help options, trailing --help, and daemon -- help subcommands", async () => {
     const captureHelp = async (cli: Awaited<ReturnType<typeof createCli>>, argv: string[]) => {
       const output: string[] = [];
-      const silent = {
-        writeOut: (chunk: string) => output.push(chunk),
-        writeErr: (chunk: string) => output.push(chunk),
-      };
-      const applyOverrides = (cmd: typeof cli) => {
-        cmd.exitOverride().configureOutput(silent);
-        for (const child of cmd.commands) applyOverrides(child);
-      };
-      applyOverrides(cli);
+      throwInsteadOfExiting(cli, {
+        writeOut: (chunk) => output.push(chunk),
+        writeErr: (chunk) => output.push(chunk),
+      });
       try {
         await cli.parseAsync(["node", "paseo", ...argv]);
       } catch (error) {
@@ -384,13 +383,12 @@ describe("canonical CLI surface", () => {
     const originalPaseoHome = process.env.PASEO_HOME;
     process.env.PASEO_HOME = defaultHome;
 
-    const applySafeOverrides = (cmd: Awaited<ReturnType<typeof createCliForArgv>>) => {
-      const silent = { writeOut: () => {}, writeErr: () => {} };
-      cmd.exitOverride().configureOutput(silent);
-      cmd.hook("preAction", () => {
+    // A root hook runs before the action of every nested command.
+    const applySafeOverrides = (cli: Command) => {
+      throwInsteadOfExiting(cli);
+      cli.hook("preAction", () => {
         throw new Error("unexpected action dispatch");
       });
-      for (const child of cmd.commands) applySafeOverrides(child);
     };
 
     try {
