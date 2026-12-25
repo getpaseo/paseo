@@ -10039,6 +10039,11 @@ export class DaemonClientCore {
     }
   }
 
+  /** The daemon password for later connections. The connection already admitted stays as it is. */
+  setPassword(password: string | undefined): void {
+    this.config = { ...this.config, password };
+  }
+
   setReconnectEnabled(enabled: boolean): void {
     this.config = { ...this.config, reconnect: { ...this.config.reconnect, enabled } };
     if (!enabled && this.reconnectTimeout) {

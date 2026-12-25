@@ -235,10 +235,7 @@ async function seedSavedPassword(serverId: string, password: string): Promise<vo
   await AsyncStorage.setItem(REGISTRY_KEY, JSON.stringify(writeHostRegistry(hosts, unreadable)));
 }
 
-/**
- * The password sheet's submit. Saving a different password moves the host to a new connection, so
- * this returns once that one is up.
- */
+/** The password sheet's submit. */
 async function changePasswordFromSheet(
   app: HostRuntimeStore,
   serverId: string,
@@ -252,14 +249,6 @@ async function changePasswordFromSheet(
     savedPassword: app.getHosts().find((host) => host.serverId === serverId)!.password,
     saveHostPassword: (password) => app.setHostPassword(serverId, password),
   });
-  await vi.waitFor(
-    () => {
-      const replacement = app.getClient(serverId);
-      expect(replacement).not.toBe(client);
-      expect(replacement?.isConnected).toBe(true);
-    },
-    { timeout: 20_000 },
-  );
 }
 
 async function bootPasswordDaemon(password: string) {
@@ -800,6 +789,61 @@ describe("the daemon password as an Owner login", () => {
       await expectSavedPassword(daemon.serverId, undefined);
       quit(app);
       await onlineClient(await launchApp(), daemon.serverId);
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
+    "keeps the admitted connection when this device sets, changes or removes the password, and sends the new one from the next one",
+    async () => {
+      const daemon = await bootDaemon();
+      const sentAuth: unknown[] = [];
+      const bridge = await startDaemonBridge(daemon.port, () => ({
+        toDaemon: (frame) => {
+          const message = JSON.parse(frame);
+          if (message.type === "hello") sentAuth.push(message.auth);
+          return frame;
+        },
+      }));
+      cleanups.push(bridge.close);
+      await saveHost(daemon.serverId, [directConnection(bridge.endpoint)]);
+      const app = await launchApp();
+      const client = await onlineClient(app, daemon.serverId);
+
+      /** Changes the password, then cuts the connection with `reconnect` and waits to be back. */
+      async function changeThenReconnect(
+        change: { password: string | null; currentPassword?: string },
+        reconnect: () => unknown,
+      ): Promise<void> {
+        sentAuth.length = 0;
+        await changePasswordFromSheet(app, daemon.serverId, change);
+        const statuses = statusesOf(client);
+        await reconnect();
+        await vi.waitFor(() => expect(statuses).toContain("disconnected"), { timeout: 20_000 });
+        expect(await onlineClient(app, daemon.serverId)).toBe(client);
+        // One first message: the reconnect. Saving the password opened no connection of its own.
+        expect(sentAuth).toEqual([
+          change.password ? { kind: "password", password: change.password } : undefined,
+        ]);
+      }
+
+      await changeThenReconnect({ password: "first" }, () => bridge.disconnect());
+
+      const admin = await connectClient(daemon.port, {
+        clientId: "cid_admin",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        password: "first",
+      });
+      const key = await persistedPublicKey(daemon.serverId);
+      // Signed out, only the password gets this device back in, and the old one would not.
+      await changeThenReconnect({ password: "second", currentPassword: "first" }, async () =>
+        admin.revokeAccessCredential((await credentialIdOf(admin, key))!),
+      );
+      expect(currentAccountId(client)).toBe("owner");
+
+      await changeThenReconnect({ password: null, currentPassword: "second" }, () =>
+        bridge.disconnect(),
+      );
     },
     TIMEOUT_MS,
   );

@@ -1192,9 +1192,11 @@ export class HostRuntimeController {
       return;
     }
     if (!activeConnectionId || !previousActiveConnection || !nextActiveConnection) return;
+    if (input.passwordChanged) this.activeClient?.setPassword(this.host.password);
+    // A connection the host has let in outlives a password change. One still trying starts over.
     const needsNewClient =
       connectionNeedsNewClient(previousActiveConnection, nextActiveConnection, this.activeClient) ||
-      input.passwordChanged;
+      (input.passwordChanged && this.snapshot.connectionStatus !== "online");
     if (!needsNewClient) return;
     this.connectionLastProbedAt.delete(activeConnectionId);
     await this.switchToConnection({
