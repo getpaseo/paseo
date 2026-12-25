@@ -43,13 +43,22 @@ function askedFor({ entry }: InstallationSubject) {
   return settings ? { values: settings.values, secretStatus: settings.secretStatus } : null;
 }
 
+/**
+ * A query function that takes the signal has its read cancelled once no screen asks for it. The
+ * host still answers; the point is that an answer for earlier settings, or for a key since
+ * cleared, never lands in the cache.
+ */
+interface CancelledWhenUnwatched {
+  signal: AbortSignal;
+}
+
 export function installationQuery(subject: InstallationSubject, { refresh = false } = {}) {
   return {
     queryKey: [
       ...installationQueryKey(subject.serverId, subject.provider),
       askedFor(subject),
     ] as const,
-    queryFn: async () => {
+    queryFn: async ({ signal: _signal }: CancelledWhenUnwatched) => {
       if (!subject.client) throw new Error(subject.disconnectedMessage);
       const result = await subject.client.inspectProviderInstallation(subject.provider, {
         refresh,
@@ -74,7 +83,7 @@ export function updateCheckQuery(
       ...updateCheckQueryKey(subject.serverId, subject.provider),
       askedFor(subject),
     ] as const,
-    queryFn: async () => {
+    queryFn: async ({ signal: _signal }: CancelledWhenUnwatched) => {
       if (!subject.client) throw new Error(subject.disconnectedMessage);
       const result = await subject.client.checkProviderUpdates(subject.provider, { refresh });
       if (result.error) throw new Error(result.error);
