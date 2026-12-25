@@ -85,7 +85,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const { t } = useTranslation();
   const toast = useToast();
   const { config, patchConfig } = useDaemonConfig(serverId);
-  const { entries, refresh } = useProvidersSnapshot(serverId);
+  const { refresh } = useProvidersSnapshot(serverId);
   const removeFromHost = useRemoveFromHost(serverId);
   const client = useHostRuntimeClient(serverId);
   const queryClient = useQueryClient();
