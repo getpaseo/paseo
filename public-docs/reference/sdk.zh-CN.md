@@ -169,6 +169,8 @@ toolPolicy: {
 | `ref(workspaceOrId)`               | `PaseoWorkspaceHandle`        | 创建一个本地句柄。                                                                                        |
 | `archive(workspaceOrId, options?)` | `PaseoWorkspaceArchiveResult` | 无需先创建句柄即可归档。见[工作区归档](#workspace-archive)。                                              |
 | `subscribe(handler)`               | 取消订阅函数                  | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。                              |
+| `listArchived(options?)`           | `{ workspaces, hasMore }`     | 列出已归档的工作区，最新归档在前。见[已归档的工作区](#archived-workspaces)。                              |
+| `labels`                           | `PaseoWorkspaceLabelActions`  | 主机的标签目录。见[工作区标签](#workspace-labels)。                                                       |
 
 `create({ source, agent, background })` 会同时创建一个工作区及其初始 Agent。`agent` 接受除 `worktree`、`git`、`onEvent`、`idempotencyKey` 和 `requestId` 之外的 Agent 创建选项。请在工作区选项上设置 `background`；`agent.background` 会被拒绝。见[一次性创建的示例](/docs/sdk/agents-and-workspaces#run-work-in-a-background-workspace)。
 
@@ -189,10 +191,15 @@ toolPolicy: {
 | `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | 设置自定义标题；传入 `null` 恢复推导出的工作区名称。                   |
 | `setMetadata(patch)`                     | `Promise<void>`                         | 替换顶层插件元数据键；`null` 移除该键。需要主机支持 `entityMetadata`。 |
 | `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | 在侧边栏中置顶或取消置顶该工作区。                                     |
-| `setLabel(name, { assigned })`           | `Promise<{ labels: string[] }>`         | 为工作区分配或移除标签，并返回更新后的标签列表。                       |
+| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | 分配或移除标签。`color` 只对目录中的新名称生效。                       |
 | `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | 更新用于 diff 和变更请求的基础分支引用。                               |
 | `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | 归档该工作区。见[工作区归档](#workspace-archive)。                     |
 | `subscribe(handler)`                     | 取消订阅函数                            | 将工作区目录更新过滤到此 ID 的本地监听器。                             |
+| `clearAttention(options?)`               | `Promise<void>`                         | 清除该工作区中 Agent 的待关注状态。                                    |
+| `markUnread(options?)`                   | `Promise<void>`                         | 把最近更新的已读 Agent 标为未读。没有可标记的 Agent 时拒绝。           |
+| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | `paseo.json` 中的脚本和服务。见[工作区脚本](#workspace-scripts)。      |
+| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | 说明已归档的工作区能否恢复。                                           |
+| `restore(options?)`                      | `Promise<void>`                         | 恢复已归档的工作区。未设置 `timeoutMs` 时一直等待。                    |
 
 ### 工作区归档 {#workspace-archive}
 
@@ -201,6 +208,35 @@ toolPolicy: {
 `PaseoArchiveWarning` 为 `{ message, code?, params?, plugin? }`。警告由插件报告时，`plugin` 为 `{ id, name }`。
 
 位置参数形式 `archive(workspaceOrId, requestId)` 和 `handle.archive(requestId)` 已弃用，请改为传入 `{ requestId }`。
+
+### 已归档的工作区 {#archived-workspaces}
+
+`listArchived` 接受 `{ limit?, query?, workspaceId?, includeBackground?, before?, signal?, requestId?, timeoutMs? }`。`limit` 默认为 50，最大 200。获取下一页时，把最后一行的 `{ archivedAt, workspaceId }` 作为 `before` 传入。
+
+`inspectRecovery()` 返回 `{ kind: "recoverable", action, ... }` 或 `{ kind: "unavailable", reason, message }`。
+
+### 工作区标签 {#workspace-labels}
+
+| 方法                                 | 结果                                         | 行为                                                                  |
+| ------------------------------------ | -------------------------------------------- | --------------------------------------------------------------------- |
+| `list(options?)`                     | `Promise<{ labels }>`                        | 每个标签是 `{ name, color }`。                                        |
+| `update({ name, newName?, color? })` | `Promise<{ label, affectedWorkspaceCount }>` | 在所有地方重命名标签或更改其颜色。也接受 `requestId` 和 `timeoutMs`。 |
+| `inspectDelete(name, options?)`      | `Promise<{ affectedWorkspaceCount }>`        | 统计删除操作会改动的工作区数量。                                      |
+| `delete(name, options?)`             | `Promise<{ affectedWorkspaceCount }>`        | 从目录和所有工作区中移除该标签。                                      |
+| `subscribe(listener)`                | `PaseoWorkspaceLabelsSubscription`           | 推送目录变更。调用返回值或 `release()` 即可停止。                     |
+
+订阅不会发送当前目录。请先等待 `ready`，再调用 `list()`。`paseo.dispose()` 也会结束订阅。
+
+| 事件                                        | 含义                                          |
+| ------------------------------------------- | --------------------------------------------- |
+| `{ type: "upsert", label, previousName? }`  | 标签被添加或更改。重命名时带 `previousName`。 |
+| `{ type: "remove", name }`                  | 标签被删除。                                  |
+| `{ type: "subscription_restored", labels }` | 重新连接后恢复推送。`labels` 是完整目录。     |
+| `{ type: "error", error }`                  | 订阅失败并已释放。                            |
+
+### 工作区脚本 {#workspace-scripts}
+
+`scripts.list(options?)` 返回所有脚本。`scripts.start(name, options?)` 和 `scripts.stop(name, options?)` 返回发生变化的 `PaseoWorkspaceScript`。三者都以主机返回的错误拒绝。
 
 ## `client.terminals` {#clientterminals}
 
