@@ -6,7 +6,7 @@ import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
-import { signInRulesOf } from "./sign-in-status";
+import { signInRulesOf } from "@getpaseo/protocol/sign-in-status";
 import { useAccessStatus } from "./use-daemon-access";
 
 /** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */

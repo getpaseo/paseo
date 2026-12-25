@@ -1,4 +1,4 @@
-import type { AccessPolicy } from "@getpaseo/protocol/access";
+import type { AccessPolicy } from "./access.js";
 
 /** The host settings that decide what a new device needs. */
 export interface SignInRules {

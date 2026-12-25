@@ -7,6 +7,11 @@ import {
   type AccessPolicy,
 } from "@getpaseo/protocol/access";
 import { composeInviteLinks, type InviteLinks } from "@getpaseo/protocol/invite-links";
+import {
+  describeSignIn,
+  signInRulesOf,
+  type SignInStatus,
+} from "@getpaseo/protocol/sign-in-status";
 import type {
   CommandError,
   CommandOptions,
@@ -66,17 +71,17 @@ function describePolicy(view: AccessPolicyView): string {
 }
 
 /** Who can connect, in the words of the app's Devices page (`devices.signIn.*`). */
-function describeSignIn(view: AccessPolicyView, hostPasswordConfigured: boolean): string {
-  if (hostPasswordConfigured) {
-    return "host password or invite required: anyone with either can connect";
-  }
-  if (view.mode === "protected") {
-    return "invite required: only people you invite can connect";
-  }
-  if (view.relayRequiresAuth) {
-    return "no sign-in required on direct connections: invite required over the relay";
-  }
-  return "no sign-in required: anyone who can reach this host can connect";
+const SIGN_IN_TEXT: Record<SignInStatus, string> = {
+  password_or_invite_required: "host password or invite required: anyone with either can connect",
+  invite_required: "invite required: only people you invite can connect",
+  not_required_on_direct:
+    "no sign-in required on direct connections: invite required over the relay",
+  not_required: "no sign-in required: anyone who can reach this host can connect",
+};
+
+function describeAccessControl(view: AccessPolicyView, hostPasswordConfigured: boolean): string {
+  const status = describeSignIn(signInRulesOf(view, hostPasswordConfigured));
+  return `${view.mode === "protected" ? "on" : "off"} (${SIGN_IN_TEXT[status]})`;
 }
 
 const PASSWORD_NOTE =
@@ -99,7 +104,7 @@ function policySchema(
     renderHuman: (result) => {
       const view = result.data as AccessPolicyView;
       const accessControl = independentHostPassword
-        ? `${view.mode === "protected" ? "on" : "off"} (${describeSignIn(view, independentHostPassword.configured)})`
+        ? describeAccessControl(view, independentHostPassword.configured)
         : describePolicy(view);
       const lines = [
         `Access control: ${accessControl}`,

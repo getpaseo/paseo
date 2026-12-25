@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { describeSignIn, type SignInStatus } from "./sign-in-status";
+import { describeSignIn, type SignInStatus } from "./sign-in-status.js";
 
 // Access control on without an invite-only relay cannot happen: turning it on closes the relay too.
 const CASES: [boolean, boolean, boolean, SignInStatus][] = [

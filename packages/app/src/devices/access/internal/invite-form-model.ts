@@ -13,7 +13,7 @@ import {
   type InviteProgress,
 } from "./invite-progress";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
-import { findOpenRoutes, type SignInRules } from "./sign-in-status";
+import { findOpenRoutes, type SignInRules } from "@getpaseo/protocol/sign-in-status";
 import { messageOf } from "@/utils/message-of";
 
 /**
