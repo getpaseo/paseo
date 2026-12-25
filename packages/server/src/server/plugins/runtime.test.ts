@@ -2464,7 +2464,10 @@ export default function contribute(server) {
   }
 });
 
-it("rejects blank locatorEnvKeys at usage source registration", async () => {
+it.each([
+  { label: "whitespace-only string", value: '["   "]' },
+  { label: "non-string element", value: "[123]" },
+])("rejects invalid locatorEnvKeys ($label) at usage source registration", async ({ value }) => {
   const directory = await createPlugin(
     "invalid-locator-env-keys",
     `
@@ -2472,7 +2475,7 @@ export default function contribute(server) {
   server.registerUsageSource({
     id: "invalid-locators",
     label: "Invalid locators",
-    locatorEnvKeys: ["   "],
+    locatorEnvKeys: ${value},
     input: { parseAsync: async (value) => value },
     discover: async () => [],
     fetch: async () => ({ status: "available", windows: [] }),
