@@ -74,7 +74,21 @@ let container: HTMLDivElement;
 let presses: PluginMarkdownMatcherPressContext[];
 let toastErrors: string[];
 
+/**
+ * Moves the mouse off the text. The page keeps it where an earlier test file left it, and Chromium
+ * hovers whatever renders underneath, which would underline a link whose look is being compared.
+ */
+async function parkPointer(): Promise<void> {
+  const spot = document.createElement("div");
+  // Left edge, below the few lines these tests draw.
+  spot.style.cssText = "position:fixed;left:0;top:300px;width:10px;height:10px";
+  document.body.append(spot);
+  await userEvent.hover(spot);
+  spot.remove();
+}
+
 beforeEach(async () => {
+  await parkPointer();
   vi.stubGlobal("React", React);
   presses = [];
   toastErrors = [];
