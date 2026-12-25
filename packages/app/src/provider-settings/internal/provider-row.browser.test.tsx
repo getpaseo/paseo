@@ -124,9 +124,9 @@ describe("provider row", () => {
     expect(row.view.getByText("Claude").closest("[aria-hidden]")).not.toBeNull();
   });
 
-  it("says an update is available after the version", () => {
+  it("says an update is available before the version, so a narrow row cuts the version", () => {
     const row = mount({ kind: "updateAvailable", version: "2.1.321" });
-    expect(row.view.getByText("2.1.321 · Update available")).toBeTruthy();
+    expect(row.view.getByText("Update available · 2.1.321")).toBeTruthy();
   });
 
   it("names the target while an update runs, or says Updating... without one", () => {

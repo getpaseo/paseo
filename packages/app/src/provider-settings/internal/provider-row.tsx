@@ -99,7 +99,8 @@ function describeRowSummary(
     }
     case "updateAvailable":
       return {
-        text: [summary.version, t("settings.providers.installation.updateAvailable")]
+        // Status first: a narrow row cuts the end of the line.
+        text: [t("settings.providers.installation.updateAvailable"), summary.version]
           .filter(Boolean)
           .join(" · "),
         mark: undefined,
