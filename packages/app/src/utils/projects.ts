@@ -225,17 +225,15 @@ function addHostProjects(
   host: ProjectHost,
   hostProjects: readonly HostProjectPlacement[],
 ): void {
-  const firstProjectById = new Map<string, ProjectDescriptor>();
-  const repoRootByProjectId = new Map<string, string>();
+  const projectById = new Map<string, ProjectDescriptor>();
   for (const project of host.projects) {
-    if (!firstProjectById.has(project.projectId)) firstProjectById.set(project.projectId, project);
-    repoRootByProjectId.set(project.projectId, project.projectRootPath);
+    projectById.set(project.projectId, project);
   }
 
   const groupByProjectId = new Map<string, HostGroup>();
   for (const { project: hostProject, placement } of hostProjects) {
     const projectId = placement.projectId;
-    const metadata = firstProjectById.get(projectId);
+    const metadata = projectById.get(projectId);
     const customName = metadata?.projectCustomName;
     const displayName = metadata?.projectDisplayName ?? hostProject.projectName;
     let group = groups.get(hostProject.viewKey);
@@ -265,7 +263,7 @@ function addHostProjects(
         customIconRevision: placement.customIconRevision,
         worktreeSupport: placement.worktreeSupport,
         iconRevision: placement.iconRevision,
-        projectRoot: repoRootByProjectId.get(projectId) ?? "",
+        projectRoot: metadata?.projectRootPath ?? "",
       };
       group.hostsByServerId.set(host.serverId, hostGroup);
     }
