@@ -304,7 +304,7 @@ test("roundtrips diffAddition and diffDeletion run styles", () => {
 });
 
 test("encodes ASCII, UTF-8, emoji, surrogates, varint boundaries, and all enum tables byte-for-byte", async () => {
-  const { DIFF_HIGHLIGHT_STYLES, DiffOpcode, encodeDiffFrameChunks } = await import("./diff.js");
+  const { DIFF_HIGHLIGHT_STYLES, DiffOpcode } = await import("./diff.js");
   const te = new TextEncoder();
   const refUint = (v: number): number[] => {
     const out: number[] = [];
@@ -493,92 +493,7 @@ test("encodes ASCII, UTF-8, emoji, surrogates, varint boundaries, and all enum t
     };
     const encoded = encodeDiffFrame(endFrame);
     expect(decodeDiffFrame(encoded)).toEqual(endFrame);
-    expect([...encodeDiffFrameChunks(endFrame)]).toEqual([encoded]);
   }
-});
-
-test("chunks oversized Begin and End frames cleanly and rejects single oversized items", async () => {
-  const { DiffOpcode, InvalidDiffFrameError, encodeDiffFrameChunks } = await import("./diff.js");
-
-  // 1. Begin exceeding MANIFEST_CHUNK_COUNT (8192)
-  const manyEntries = Array.from({ length: 8200 }, (_, i) => ({
-    path: `src/f-${i}.ts`,
-    oldPath: null,
-    change: "modified" as const,
-    content: "text" as const,
-    additions: i,
-    deletions: 1,
-    body: true,
-  }));
-  const countBegin = {
-    opcode: DiffOpcode.Begin,
-    slot: 1,
-    revision: 5,
-    baseRevision: 4,
-    baseSha: "a",
-    headSha: "b",
-    mergeBaseSha: "c",
-    entries: manyEntries,
-  };
-  const countChunks = [...encodeDiffFrameChunks(countBegin)];
-  expect(countChunks.length).toBe(3); // empty Begin + 8192 Manifest + 8 Manifest
-  const decodedCountFrames = countChunks.map((c) => decodeDiffFrame(c));
-  expect(decodedCountFrames[0]).toEqual({ ...countBegin, entries: [] });
-  expect(
-    decodedCountFrames.slice(1).flatMap((f) => (f.opcode === DiffOpcode.Manifest ? f.entries : [])),
-  ).toEqual(manyEntries);
-
-  // 2. Begin with <= 8192 entries but > 1 MiB total (triggers halving)
-  const longPath = "a/".repeat(400); // 800 bytes
-  const budgetEntries = Array.from({ length: 2000 }, (_, i) => ({
-    path: `${longPath}file-${i}.ts`,
-    oldPath: null,
-    change: "added" as const,
-    content: "text" as const,
-    additions: 1,
-    deletions: 0,
-    body: true,
-  }));
-  const budgetBegin = { ...countBegin, entries: budgetEntries };
-  const budgetChunks = [...encodeDiffFrameChunks(budgetBegin)];
-  expect(budgetChunks.length).toBeGreaterThan(2);
-  for (const chunk of budgetChunks) expect(chunk.length).toBeLessThanOrEqual(1024 * 1024);
-  const reconstructed = budgetChunks.slice(1).flatMap((c) => {
-    const f = decodeDiffFrame(c);
-    return f.opcode === DiffOpcode.Manifest ? f.entries : [];
-  });
-  expect(reconstructed).toEqual(budgetEntries);
-
-  // 3. End with omitted paths exceeding 1 MiB (triggers halving)
-  const budgetOmitted = Array.from({ length: 2000 }, (_, i) => `${longPath}omitted-${i}.ts`);
-  const budgetEnd = {
-    opcode: DiffOpcode.End,
-    slot: 1,
-    revision: 5,
-    diffTooLarge: true,
-    omitted: budgetOmitted,
-    error: null,
-  };
-  const endChunks = [...encodeDiffFrameChunks(budgetEnd)];
-  expect(endChunks.length).toBeGreaterThan(2);
-  for (const chunk of endChunks) expect(chunk.length).toBeLessThanOrEqual(1024 * 1024);
-  expect(decodeDiffFrame(endChunks.at(-1)!)).toEqual({ ...budgetEnd, omitted: [] });
-  const reconstructedOmitted = endChunks.slice(0, -1).flatMap((c) => {
-    const f = decodeDiffFrame(c);
-    return f.opcode === DiffOpcode.Manifest ? f.omitted : [];
-  });
-  expect(reconstructedOmitted).toEqual(budgetOmitted);
-
-  // 4. Single item > 1 MiB throws InvalidDiffFrameError
-  const hugeEnd = {
-    opcode: DiffOpcode.End,
-    slot: 1,
-    revision: 5,
-    diffTooLarge: false,
-    omitted: ["x".repeat(1024 * 1024 + 10)],
-    error: null,
-  };
-  expect(() => [...encodeDiffFrameChunks(hugeEnd)]).toThrow(InvalidDiffFrameError);
 });
 
 test("isolates returned buffers from scratch writer reuse and recovers after errors", async () => {

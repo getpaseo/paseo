@@ -1,9 +1,11 @@
+import type { DaemonDatabase } from "../../../database/index.js";
 import { ProviderInstanceConfigurationError } from "./hook-adapter.js";
 import { createInstanceDirectories, type InstanceDirectories } from "./directories.js";
 import { createInstanceSecrets, type InstanceSecrets } from "./secrets.js";
 
 /** What the removal of an instance may read while it runs. */
 export interface OwnedInstanceAccess {
+  ownsDirectory(): Promise<boolean>;
   /**
    * The instance's stored secrets, or undefined when the state on disk does not belong to this
    * instance's provider: another provider used the ID last, or nothing was ever saved under it.
@@ -26,8 +28,6 @@ export interface InstanceState {
   track<T>(work: Promise<T>): Promise<T>;
   /** Whether this state was retired or replaced by a newer one for the same ID. Neither accepts further use. */
   isRetired(): boolean;
-  /** The instance's directory path, without creating it. */
-  directoryPath(): string;
   /** Create the directory (mode 0700) if needed and return its path. */
   ensureDirectory(): Promise<string>;
   /** Everything stored for the instance. */
@@ -38,26 +38,29 @@ export interface InstanceState {
   secretStatus(keys: readonly string[]): Promise<Record<string, boolean>>;
   /**
    * End the instance: run `work` while its state still exists, then delete the directory and the
-   * secrets. A new instance with the same ID waits for it and is refused if the deletion failed,
-   * because what remains may still belong to the removed instance. An error from `work` is
-   * reported after the deletion and does not block the ID. A directory that cannot be deleted
-   * leaves the ID marked, so whichever provider claims it next removes the directory first,
-   * including after a daemon restart.
+   * secrets. A new instance with the same ID waits for it. An error from `work` is reported after
+   * the deletion and does not block the ID. A deletion that fails leaves the ID marked, so
+   * whichever provider claims it next deletes what remains first and is refused until that works.
+   * A directory left behind stays marked after a daemon restart.
    */
   retire(work: (owned: OwnedInstanceAccess) => Promise<void>): Promise<void>;
 }
 
-/** The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. */
+/** The daemon-home state instances own: `providers/<id>/` and rows in `paseo.db`. */
 export interface ProviderInstanceStorage {
   /** The state of instance `id` when it runs as `baseProvider`. Throws on an invalid ID. */
   forInstance(id: string, baseProvider: string): InstanceState;
+  /** The directory of instance `id`, without claiming its state. Throws on an invalid ID. */
+  directoryPath(id: string): string;
 }
 
 export function createProviderInstanceStorage(options: {
   paseoHome: string;
+  /** Daemon database opened with `providerInstancesSchema`. */
+  database: DaemonDatabase;
   /** How instance directories are created and removed. Defaults to `providers/<id>/` under the home. */
   directories?: InstanceDirectories;
-  /** Where secrets and owners are kept. Defaults to `provider-secrets.json` under the home. */
+  /** Where secrets and owners are kept. Defaults to SQLite tables in `database`. */
   secrets?: InstanceSecrets;
 }): ProviderInstanceStorage {
   const queues = new Map<string, Promise<void>>();
@@ -75,9 +78,10 @@ export function createProviderInstanceStorage(options: {
     await Promise.all(waits);
   }
 
-  const failed = new Map<string, unknown>();
+  // IDs whose removal failed in this process: the next claim of one removes it first.
+  const failed = new Set<string>();
   const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
-  const secrets = options.secrets ?? createInstanceSecrets(options.paseoHome);
+  const secrets = options.secrets ?? createInstanceSecrets(options.database);
 
   // Everything that deletes an ID's state runs here, one at a time per ID, so a claim and a
   // retirement of the same ID never interleave.
@@ -96,12 +100,16 @@ export function createProviderInstanceStorage(options: {
     return run;
   }
 
+  async function removeOwnedDirectory(id: string): Promise<void> {
+    if (await secrets.ownsDirectory(id)) await directories.remove(id);
+  }
+
   /** Delete both even when the first fails, so one stuck file never keeps the keys. */
   async function removeState(id: string): Promise<void> {
     const failures: unknown[] = [];
     let directoryRemoved = true;
     try {
-      await directories.remove(id);
+      await removeOwnedDirectory(id);
     } catch (error) {
       directoryRemoved = false;
       failures.push(error);
@@ -118,14 +126,16 @@ export function createProviderInstanceStorage(options: {
   }
 
   return {
+    directoryPath: (id) => directories.pathFor(id),
     forInstance(id, baseProvider) {
       // An invalid ID never reaches the secrets file or the filesystem.
-      const directoryPath = directories.pathFor(id);
+      directories.pathFor(id);
       generations += 1;
       const generation = generations;
       current.set(id, generation);
       let retired = false;
       let claimed: Promise<void> | undefined;
+      let ensuring: Promise<string> | undefined;
 
       const isSuperseded = () => current.get(id) !== generation;
 
@@ -137,24 +147,29 @@ export function createProviderInstanceStorage(options: {
 
       async function claim(): Promise<void> {
         const owner = await secrets.owner(id);
-        const deletionPending = await secrets.hasPendingDeletion(id);
+        const deletionPending = failed.has(id) || (await secrets.hasPendingDeletion(id));
         if (owner === baseProvider && !deletionPending) return;
-        if (owner !== undefined || deletionPending) {
-          await directories.remove(id);
-          await secrets.deleteInstance(id);
-        }
+        if (owner !== undefined || deletionPending) await removePrevious();
         await secrets.setOwner(id, baseProvider);
+      }
+
+      /** Nothing is handed to this state while anything of the previous one may remain. */
+      async function removePrevious(): Promise<void> {
+        try {
+          await removeOwnedDirectory(id);
+          await secrets.deleteInstance(id);
+        } catch (error) {
+          throw new ProviderInstanceConfigurationError(
+            `Provider "${id}" cannot start: removing the previous instance with this ID failed, so its files or keys may remain.`,
+            { cause: error },
+          );
+        }
+        failed.delete(id);
       }
 
       async function open(): Promise<void> {
         assertNotRetired();
         await (queues.get(id) ?? Promise.resolve());
-        if (failed.has(id)) {
-          throw new ProviderInstanceConfigurationError(
-            `Provider "${id}" cannot start: removing the previous instance with this ID failed, so its files or keys may remain.`,
-            { cause: failed.get(id) },
-          );
-        }
         assertNotRetired();
         claimed ??= enqueue(id, async () => {
           assertNotRetired();
@@ -167,6 +182,13 @@ export function createProviderInstanceStorage(options: {
         });
         await claimed;
         assertNotRetired();
+      }
+
+      async function createOrOpenDirectory(): Promise<string> {
+        const owned = await secrets.ownsDirectory(id);
+        return directories.ensure(id, {
+          recordOwnership: owned ? undefined : () => secrets.recordDirectory(id),
+        });
       }
 
       return {
@@ -184,10 +206,13 @@ export function createProviderInstanceStorage(options: {
           return work;
         },
         isRetired: () => retired || isSuperseded(),
-        directoryPath: () => directoryPath,
         async ensureDirectory() {
           await open();
-          return directories.ensure(id);
+          // Between creating the directory and recording it, it looks like a folder the user owns.
+          ensuring ??= createOrOpenDirectory().finally(() => {
+            ensuring = undefined;
+          });
+          return ensuring;
         },
         async readSecrets() {
           await open();
@@ -214,6 +239,7 @@ export function createProviderInstanceStorage(options: {
             try {
               await settleWork(id, generation);
               await beforeRemoval({
+                ownsDirectory: () => secrets.ownsDirectory(id),
                 async readSecrets() {
                   return (await secrets.owner(id)) === baseProvider ? secrets.get(id) : undefined;
                 },
@@ -225,7 +251,7 @@ export function createProviderInstanceStorage(options: {
               await removeState(id);
               failed.delete(id);
             } catch (error) {
-              failed.set(id, error);
+              failed.add(id);
               throw error;
             }
             if (workFailure) throw workFailure.error;

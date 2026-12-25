@@ -1,7 +1,13 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
-import { CELL_LINE_BREAK, normalizeMarkdownHtml } from "./html";
+import { LRUCache } from "@/utils/lru-cache";
+import {
+  CELL_LINE_BREAK,
+  CHARACTER_REFERENCE,
+  normalizeMarkdownHtml,
+  type ParseMarkdown,
+} from "./html";
 import { adaptMarkdownMath, isOffsetInRanges } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -202,11 +208,11 @@ export const PENDING_MARKDOWN_IMAGE =
   "data:image/png;base64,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";
 
 export interface MarkdownImage {
-  source: string;
-  alt: string;
-  title: string | null;
-  start: number;
-  end: number;
+  readonly source: string;
+  readonly alt: string;
+  readonly title: string | null;
+  readonly start: number;
+  readonly end: number;
 }
 
 function workspaceHoverTitle(link: Link, markup: string, workspaceRoot?: string): string | null {
@@ -218,37 +224,95 @@ function workspaceHoverTitle(link: Link, markup: string, workspaceRoot?: string)
 }
 
 // Only a link into the workspace gets an edit, its hover title. A link's URL differs from its
-// source text only by backslash escapes and character references, and `&` already takes the parse.
+// source text only by backslash escapes and character references, and a reference already takes the
+// parse.
 function mayLinkIntoWorkspace(source: string, workspaceRoot?: string): boolean {
   if (!workspaceRoot || !source.includes("](")) return false;
   return source.includes(`${workspaceRoot}/`) || source.includes("\\");
 }
 
-/** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
-export function prepareMarkdownSource(
+// Content, header, and delimiter lines; quote-only lines count as blank.
+const TABLE_LEAD = String.raw`^[\t >]*[^\t >\r\n][^\r\n]*(?:\r\n|\r|\n)[^\r\n]+(?:\r\n|\r|\n)`;
+const TABLE_DELIMITER = String.raw`[\t >|]*:?-[-\t :|]*$`;
+const PIPED_TABLE = new RegExp(String.raw`${TABLE_LEAD}(?=[\t >:|-]*\|)${TABLE_DELIMITER}`, "m");
+const COLON_TABLE = new RegExp(String.raw`${TABLE_LEAD}(?=[\t >-]*:)${TABLE_DELIMITER}`, "m");
+const HAS_CHARACTER_REFERENCE = new RegExp(CHARACTER_REFERENCE);
+const ENTITY_RUN_OR_SPOILER = new RegExp(
+  String.raw`(?<!\\)(?:((?:${CHARACTER_REFERENCE})+)|\|\|)`,
+  "g",
+);
+
+interface MarkdownSourceOptions {
+  supportsSvg?: boolean;
+  commandNames?: ReadonlySet<string>;
+  /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
+  forgeReferencePattern?: string;
+  /**
+   * Allowed link and image destinations:
+   * - `"host"` (default): host/workspace file links, host images, and web URLs.
+   * - `"https"`: absolute `https://` links and images only (the registry overview contract);
+   *   nothing is recognized as a local file path.
+   */
+  destinations?: MarkdownDestinations;
+}
+
+/** Read-only because every mount that asks for the same source gets the same object. */
+export interface PreparedMarkdownSource {
+  readonly images: readonly MarkdownImage[];
+  readonly linkRecognition: Readonly<ReturnType<typeof linkMetadata>["linkRecognition"]>;
+  readonly linkSource: typeof markdownLinkSource;
+  readonly render: ReturnType<typeof createRender>;
+}
+
+/** A preparer with its own bounded cache of the sources it has already adapted. */
+export function createMarkdownSourcePreparer({
+  parse = fromMarkdown,
+  cacheSize = 128,
+}: { parse?: ParseMarkdown; cacheSize?: number } = {}) {
+  const preparedSources = new LRUCache<string, PreparedMarkdownSource>(cacheSize);
+
+  /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
+  return function prepare(
+    source: string,
+    workspaceRoot?: string,
+    {
+      cache = true,
+      ...options
+    }: MarkdownSourceOptions & {
+      /** Set false for text that is still growing and will not be asked for again. */
+      cache?: boolean;
+    } = {},
+  ): PreparedMarkdownSource {
+    if (!cache) return adaptMarkdownSource(source, workspaceRoot, options, parse);
+    // Every input of the result. Sets go in by content: command names are rebuilt on each mount.
+    const key = JSON.stringify([source, workspaceRoot, options], (_, value) =>
+      value instanceof Set ? [...value] : value,
+    );
+    let prepared = preparedSources.get(key);
+    if (!prepared) {
+      prepared = adaptMarkdownSource(source, workspaceRoot, options, parse);
+      preparedSources.set(key, prepared);
+    }
+    return prepared;
+  };
+}
+
+// Shared by every message and outlives them, so reopening a chat does not parse it again.
+export const prepareMarkdownSource = createMarkdownSourcePreparer();
+
+function adaptMarkdownSource(
   source: string,
-  workspaceRoot?: string,
-  options: {
-    supportsSvg?: boolean;
-    commandNames?: ReadonlySet<string>;
-    /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
-    forgeReferencePattern?: string;
-    /**
-     * Allowed link and image destinations:
-     * - `"host"` (default): host/workspace file links, host images, and web URLs.
-     * - `"https"`: absolute `https://` links and images only (the registry overview contract);
-     *   nothing is recognized as a local file path.
-     */
-    destinations?: MarkdownDestinations;
-  } = {},
-) {
-  source = normalizeMarkdownHtml(source);
+  workspaceRoot: string | undefined,
+  options: MarkdownSourceOptions,
+  parse: ParseMarkdown,
+): PreparedMarkdownSource {
+  source = normalizeMarkdownHtml(source, parse);
   const { source: adaptedSource, mathRanges } = adaptMarkdownMath(source);
   source = adaptedSource;
   const images: MarkdownImage[] = [];
   let tree: Root | undefined;
   const getTree = () =>
-    (tree ??= fromMarkdown(source, {
+    (tree ??= parse(source, {
       extensions: [gfmTable()],
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
@@ -265,17 +329,18 @@ export function prepareMarkdownSource(
         collectInlineCodePaths(source, workspaceRoot, options.commandNames),
         options.forgeReferencePattern,
       );
-  const edits: { start: number; end: number; text: string }[] = [];
+  const edits: SourceEdit[] = [];
   if (
     !source.includes("![") &&
     !source.includes("||") &&
-    !source.includes("&") &&
-    // Match content, header, and delimiter lines; quote-only lines count as blank.
-    !/^[\t >]*[^\t >\r\n][^\r\n]*(?:\r\n|\r|\n)[^\r\n]+(?:\r\n|\r|\n)(?=[\t >:|-]*\|)[\t >|]*:?-[-\t :|]*$/m.test(
-      source,
-    ) &&
+    !HAS_CHARACTER_REFERENCE.test(source) &&
+    !PIPED_TABLE.test(source) &&
+    // A one-column table needs no pipe. Its header gap has only ever been added when the text also
+    // held a `&`.
+    !(source.includes("&") && COLON_TABLE.test(source)) &&
     !(!httpsOnly && mayLinkIntoWorkspace(source, workspaceRoot)) &&
-    !(httpsOnly && /\]|<[a-z]+:/i.test(source))
+    // An email autolink has neither `]` nor a scheme, so `&` still sends this mode to the parse.
+    !(httpsOnly && /\]|&|<[a-z]+:/i.test(source))
   ) {
     return { images, ...metadata, render: () => source };
   }
@@ -387,7 +452,7 @@ export function prepareMarkdownSource(
   function adaptTextNode(start: number, end: number, inTableCell: boolean) {
     const slice = source.slice(start, end);
     const text = slice.replace(
-      /(?<!\\)(?:((?:&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)+)|\|\|)/g,
+      ENTITY_RUN_OR_SPOILER,
       (match, entities: string | undefined, offset: number) => {
         if (isOffsetInRanges(start + offset, mathRanges)) return match;
         if (entities) {
@@ -428,35 +493,46 @@ export function prepareMarkdownSource(
       );
   }
   visit(getTree());
-  return {
-    images,
-    ...metadata,
-    render(
-      urls: ReadonlyMap<string, string> = new Map(),
-      unavailableImages: ReadonlySet<string> = new Set(),
-      pendingImages: ReadonlySet<string> = new Set(),
-    ) {
-      const replacements = [...edits];
-      for (const image of images) {
-        const unavailable = unavailableImages.has(image.source);
-        const pending = pendingImages.has(image.source);
-        if (!unavailable && !pending && /^(https?:|data:|blob:)/i.test(image.source)) continue;
-        let url = unavailable ? undefined : urls.get(image.source);
-        if (pending && !unavailable) url = PENDING_MARKDOWN_IMAGE;
-        replacements.push({
-          start: image.start,
-          end: image.end,
-          text: url
-            ? `![${image.alt.replace(/[[\]\\]/g, "\\$&")}](<${url}>${image.title ? ` ${JSON.stringify(image.title)}` : ""})`
-            : escapeMarkdownText(image.alt),
-        });
-      }
-      let result = source;
-      for (const edit of replacements.sort((a, b) => b.start - a.start)) {
-        result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
-      }
-      return result;
-    },
+  return { images, ...metadata, render: createRender(source, edits, images) };
+}
+
+interface SourceEdit {
+  start: number;
+  end: number;
+  text: string;
+}
+
+// Outside `adaptMarkdownSource` so a cached result does not keep the parsed tree alive.
+function createRender(
+  source: string,
+  edits: readonly SourceEdit[],
+  images: readonly MarkdownImage[],
+) {
+  return function render(
+    urls: ReadonlyMap<string, string> = new Map(),
+    unavailableImages: ReadonlySet<string> = new Set(),
+    pendingImages: ReadonlySet<string> = new Set(),
+  ) {
+    const replacements = [...edits];
+    for (const image of images) {
+      const unavailable = unavailableImages.has(image.source);
+      const pending = pendingImages.has(image.source);
+      if (!unavailable && !pending && /^(https?:|data:|blob:)/i.test(image.source)) continue;
+      let url = unavailable ? undefined : urls.get(image.source);
+      if (pending && !unavailable) url = PENDING_MARKDOWN_IMAGE;
+      replacements.push({
+        start: image.start,
+        end: image.end,
+        text: url
+          ? `![${image.alt.replace(/[[\]\\]/g, "\\$&")}](<${url}>${image.title ? ` ${JSON.stringify(image.title)}` : ""})`
+          : escapeMarkdownText(image.alt),
+      });
+    }
+    let result = source;
+    for (const edit of replacements.sort((a, b) => b.start - a.start)) {
+      result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+    }
+    return result;
   };
 }
 

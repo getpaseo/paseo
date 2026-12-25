@@ -16,6 +16,7 @@ import {
   MockLoadTestAgentClient,
   MockLoadTestAgentSession,
 } from "../agent/providers/mock-load-test-agent.js";
+import { deferred } from "../test-fixtures/reconciliation-registries.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -107,6 +108,77 @@ describe("daemon E2E - Reload agent brings in what the on-disk session added", (
       process.env.CLAUDE_CONFIG_DIR = prevClaudeConfigDir;
     }
   }, 60_000);
+
+  test.each(["archive", "remove"])(
+    "rejects a pending import after %s from another client and allows a retry",
+    async (action) => {
+      const logger = pino({ level: "silent" });
+      const provider = new ClaudeAgentClient({
+        logger,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const original = provider.importSession.bind(provider);
+      const started = deferred();
+      const release = deferred();
+      provider.importSession = async (input, context) => {
+        started.resolve();
+        await release.promise;
+        return original(input, context);
+      };
+      daemon = await createTestPaseoDaemon({ logger, agentClients: { claude: provider } });
+      const url = `ws://127.0.0.1:${daemon.port}/ws`;
+      client = new DaemonClient({ url });
+      await client.connect();
+      const { workspace } = await client.createWorkspace({
+        source: { kind: "directory", path: cwd },
+      });
+      if (!workspace?.projectId) throw new Error("Expected a project workspace");
+
+      const second = new DaemonClient({ url });
+      try {
+        await second.connect();
+        const pending = client.importAgent({
+          provider: "claude",
+          sessionId,
+          cwd,
+          workspaceId: workspace.id,
+        });
+        await Promise.race([
+          started.promise,
+          pending.then(() => {
+            throw new Error("Import completed before the provider started");
+          }),
+        ]);
+        if (action === "archive") {
+          const archived = await second.archiveWorkspace(workspace.id);
+          expect(archived.archivedAt).toEqual(expect.any(String));
+        } else {
+          const removed = await second.removeProject(workspace.projectId);
+          expect(removed.removedWorkspaceIds).toContain(workspace.id);
+        }
+        release.resolve();
+        await expect(pending).rejects.toThrow(/workspace is no longer active/i);
+      } finally {
+        release.resolve();
+        await second.close();
+      }
+      const { agentManager, agentStorage } = daemon.daemon;
+      expect(agentManager.listAgents()).toHaveLength(0);
+      expect(await agentStorage.listActive()).toHaveLength(0);
+
+      const retry = await client.importAgent({
+        provider: "claude",
+        sessionId,
+        cwd,
+        newWorkspace: true,
+      });
+      expect(retry.workspaceId).not.toBe(workspace.id);
+      expect(await agentStorage.listActive()).toMatchObject([
+        { id: retry.id, workspaceId: retry.workspaceId },
+      ]);
+    },
+    60_000,
+  );
 
   test("Reload agent appends entries added externally and keeps the history", async () => {
     const logger = pino({ level: "silent" });

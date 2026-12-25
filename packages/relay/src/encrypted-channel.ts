@@ -125,10 +125,7 @@ export function base64EncryptedWireByteLength(plaintextBytes: number): number {
 }
 
 export function maxBase64EncryptedPlaintextByteLength(wireBytes: number): number {
-  if (!Number.isFinite(wireBytes) || wireBytes <= 0) {
-    return 0;
-  }
-  return Math.max(0, Math.floor(wireBytes / 4) * 3 - ENCRYPTED_PAYLOAD_OVERHEAD_BYTES);
+  return Math.floor(wireBytes / 4) * 3 - ENCRYPTED_PAYLOAD_OVERHEAD_BYTES;
 }
 const REHANDSHAKE_KEY_MISMATCH_CLOSE_REASON = "E2EE re-handshake key mismatch";
 
@@ -330,7 +327,6 @@ export class EncryptedChannel {
   private events: EncryptedChannelEvents;
   private options: EncryptedChannelOptions;
   private pendingSends: Array<string | ArrayBuffer> = [];
-  private flushingPendingSends = false;
   private onOpenCallbacks: Array<() => void> = [];
   private onCloseCallbacks: Array<() => void> = [];
 
@@ -371,10 +367,6 @@ export class EncryptedChannel {
         if (isE2EEReadyMessage(parsed)) {
           this.options.binaryCiphertext = supportsBinaryCiphertext(parsed);
           this.state = "open";
-          // Mark the drain before notifying, so sends issued by open
-          // callbacks queue behind the handshake backlog instead of
-          // overtaking it.
-          this.flushingPendingSends = true;
           this.events.onopen?.();
           for (const cb of this.onOpenCallbacks) cb();
           try {
@@ -471,8 +463,7 @@ export class EncryptedChannel {
   }
 
   async send(data: string | ArrayBuffer): Promise<void> {
-    // Queue sends behind the handshake backlog until it drains.
-    if (this.state === "handshaking" || this.flushingPendingSends) {
+    if (this.state === "handshaking") {
       enqueuePendingSend(this.pendingSends, data);
       return;
     }
@@ -481,10 +472,6 @@ export class EncryptedChannel {
       throw new Error("Channel not open");
     }
 
-    await this.sendNow(data);
-  }
-
-  private async sendNow(data: string | ArrayBuffer): Promise<void> {
     const ciphertext = encrypt(this.sharedKey, data);
     if (this.options.binaryCiphertext && data instanceof ArrayBuffer) {
       await this.transport.send(ciphertext);
@@ -506,19 +493,10 @@ export class EncryptedChannel {
 
   private async flushPendingSends(): Promise<void> {
     if (this.state !== "open") return;
-    this.flushingPendingSends = true;
-    try {
-      while (this.pendingSends.length > 0) {
-        const pending = this.pendingSends;
-
-        this.pendingSends = [];
-
-        for (const item of pending) {
-          await this.sendNow(item);
-        }
-      }
-    } finally {
-      this.flushingPendingSends = false;
+    const pending = this.pendingSends;
+    this.pendingSends = [];
+    for (const item of pending) {
+      await this.send(item);
     }
   }
 
@@ -564,64 +542,8 @@ export class EncryptedChannel {
   }
 }
 
-const UTF8_DECODER = new TextDecoder();
-const FATAL_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
-
-interface NodeBufferLike {
-  byteLength(input: string, encoding: "utf8"): number;
-}
-
-function getNodeBuffer(): NodeBufferLike | undefined {
-  const candidate = (globalThis as { Buffer?: Partial<NodeBufferLike> }).Buffer;
-  return typeof candidate?.byteLength === "function" ? (candidate as NodeBufferLike) : undefined;
-}
-
-const BUFFER_COUNTS_LONE_SURROGATE_AS_3 = getNodeBuffer()?.byteLength("\uD800", "utf8") === 3;
-const STRING_IS_WELL_FORMED: ((this: string) => boolean) | undefined = (() => {
-  const fn = (String.prototype as { isWellFormed?: (this: string) => boolean }).isWellFormed;
-  return typeof fn === "function" ? fn : undefined;
-})();
-
-function measureUtf8ByteLengthFallback(value: string): number {
-  let bytes = 0;
-  for (let i = 0, len = value.length; i < len; i += 1) {
-    const unit = value.charCodeAt(i);
-    if (unit < 0x80) {
-      bytes += 1;
-    } else if (unit < 0x800) {
-      bytes += 2;
-    } else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < len) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-function measureUtf8ByteLength(value: string): number {
-  const nodeBuffer = getNodeBuffer();
-  if (nodeBuffer !== undefined) {
-    const byteLength = nodeBuffer.byteLength(value, "utf8");
-    if (
-      BUFFER_COUNTS_LONE_SURROGATE_AS_3 ||
-      byteLength === value.length ||
-      (STRING_IS_WELL_FORMED !== undefined && STRING_IS_WELL_FORMED.call(value))
-    ) {
-      return byteLength;
-    }
-  }
-  return measureUtf8ByteLengthFallback(value);
-}
-
 function decodeTransportText(data: string | ArrayBuffer): string {
-  return typeof data === "string" ? data : UTF8_DECODER.decode(data);
+  return typeof data === "string" ? data : new TextDecoder().decode(data);
 }
 
 function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
@@ -631,7 +553,7 @@ function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
 
 function decodeLegacyPlaintext(data: ArrayBuffer): string | ArrayBuffer {
   try {
-    return FATAL_UTF8_DECODER.decode(data);
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
   } catch {
     return data;
   }
@@ -639,12 +561,12 @@ function decodeLegacyPlaintext(data: ArrayBuffer): string | ArrayBuffer {
 
 function decodePlaintext(data: ArrayBuffer, isBinary: boolean | null): string | ArrayBuffer {
   if (isBinary === true) return data;
-  if (isBinary === false) return FATAL_UTF8_DECODER.decode(data);
+  if (isBinary === false) return new TextDecoder("utf-8", { fatal: true }).decode(data);
   return decodeLegacyPlaintext(data);
 }
 
 function utf8ByteLength(data: string | ArrayBuffer): number {
-  return typeof data === "string" ? measureUtf8ByteLength(data) : data.byteLength;
+  return typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.byteLength;
 }
 
 function keysEqual(a: Uint8Array, b: Uint8Array): boolean {

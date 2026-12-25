@@ -1,3 +1,4 @@
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Dialog, Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
@@ -6,6 +7,7 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openCustomModels, removeCustomModel } from "../support/helpers/custom-models";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -47,6 +49,23 @@ import {
   workspaceSelection,
 } from "../support/helpers/provider-authentication";
 import {
+  chooseProviderAction,
+  expectProviderActions,
+  expectProviderStatus,
+  openProviderError,
+} from "../support/helpers/provider-header";
+import { scrollOwner } from "../support/helpers/scroll-owner";
+import {
+  chooseProviderSetting,
+  chooseProviderToCopy,
+  copySignInCommand,
+  createDuplicate,
+  openDuplicateSheet,
+  readConfiguredProvider,
+  readHomeFile,
+  saveProviderText,
+} from "../support/helpers/provider-instances";
+import {
   backToProviderList,
   expectNoUpdateFailure,
   expectRowReadsVersionAndModels,
@@ -57,6 +76,7 @@ import {
   runFailingUpdate,
   updateFailureTest,
 } from "../support/helpers/provider-update-failure";
+import { stripServerFeature } from "../support/helpers/server-features";
 import { getServerId } from "../support/helpers/server-id";
 import {
   expectInstallOpensGuide,
@@ -84,6 +104,8 @@ const PLUGIN_PROVIDER = {
   pluginId: "provider-direct-example",
 } as const;
 
+const INSTANCE_ID = "claude-work";
+const INSTANCE_SECRET = "sk-e2e-instance-secret";
 const IN_FLIGHT_MODEL_ID = "in-flight-model";
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 const MISSING_NOTICE = '[data-testid="provider-detail-missing"]';
@@ -94,6 +116,15 @@ interface ProviderRemovalDaemonClient {
   close(): Promise<void>;
   getDaemonConfig(): Promise<{ config: { pluginsEnabled?: boolean } }>;
   patchDaemonConfig(config: {
+    providers?: Record<
+      string,
+      {
+        extends: string;
+        label: string;
+        command: string[];
+        additionalModels?: { id: string; label: string }[];
+      }
+    >;
     removeProviders?: string[];
     pluginsEnabled?: boolean;
   }): Promise<unknown>;
@@ -102,6 +133,41 @@ interface ProviderRemovalDaemonClient {
   getProvidersSnapshot(): Promise<{
     entries: Array<{ provider: string; source?: "builtin" | "custom" }>;
   }>;
+}
+
+async function openCheckedProvider(page: Page): Promise<void> {
+  await gotoAppShell(page);
+  await openSettings(page);
+  await openSettingsHost(page, getServerId());
+  await openSettingsHostSection(page, getServerId(), "providers");
+  await openProviderDetail(page, CHECKED_PROVIDER.name);
+  await expectProviderStatus(page, "Available");
+}
+
+/** How far down the provider's detail this sits, which scrolling the page does not change. */
+async function offsetInProviderDetail(page: Page, target: Locator): Promise<number> {
+  await expect(target).toBeVisible();
+  const detail = await page.getByTestId("provider-detail").boundingBox();
+  const box = await target.boundingBox();
+  if (!detail || !box) throw new Error("The provider detail is not on screen");
+  return box.y - detail.y;
+}
+
+/** Scrolls the page holding the provider's detail as far down as it goes. */
+async function scrollProviderDetailToEnd(page: Page): Promise<void> {
+  const scroller = await scrollOwner(page.getByTestId("provider-detail"));
+  const scrolled = await scroller.evaluate((element) => {
+    // Set the property: React Native Web replaces `scrollTo` on a ScrollView's node.
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+}
+
+async function onScreenTop(target: Locator): Promise<number> {
+  const box = await target.boundingBox();
+  if (!box) throw new Error("The target is not on screen");
+  return box.y;
 }
 
 async function expectCatalogArtwork(
@@ -134,15 +200,18 @@ async function expectProviderSource(
     .toBe(source);
 }
 
-async function clickRemoveProviderAndAcceptWarning(page: Page): Promise<Dialog> {
+async function clickRemoveProviderAndAcceptWarning(
+  page: Page,
+  { name, consequence }: { name: string; consequence: string },
+): Promise<Dialog> {
   let warning: Dialog | undefined;
   page.once("dialog", (dialog) => {
     warning = dialog;
-    expect(dialog.message()).toContain(`Remove ${CUSTOM_PROVIDER.name}?`);
-    expect(dialog.message()).toContain("This deletes the provider entry from config.json.");
+    expect(dialog.message()).toContain(`Remove ${name}?`);
+    expect(dialog.message()).toContain(consequence);
     void dialog.accept();
   });
-  await page.getByTestId("provider-remove").click();
+  await chooseProviderAction(page, "Remove");
   if (!warning) {
     throw new Error("Expected a provider removal confirmation dialog, but none was shown.");
   }
@@ -228,7 +297,7 @@ async function hasFocusWithin(locator: Locator): Promise<boolean> {
 async function expectProviderSettingsVisible(page: Page) {
   await expect(page.getByTestId("provider-settings-sheet")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("button", { name: "Add model" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Diagnostic report" })).toBeVisible();
+  await expect(page.getByTestId("provider-menu")).toBeVisible();
 }
 
 async function exerciseProviderSettingsStack(page: Page) {
@@ -240,7 +309,7 @@ async function exerciseProviderSettingsStack(page: Page) {
   await expect(page.getByPlaceholder("e.g. openai/gpt-5")).not.toBeVisible({ timeout: 10_000 });
   await expectProviderSettingsVisible(page);
 
-  await page.getByRole("button", { name: "Diagnostic report" }).click();
+  await chooseProviderAction(page, "Diagnostic report");
   await expect(page.getByTestId("provider-diagnostic-sheet")).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: /Refresh diagnostic/ }).click();
   await expect(page.getByTestId("provider-diagnostic-sheet")).toBeVisible({ timeout: 10_000 });
@@ -297,7 +366,7 @@ test.describe("Provider settings, catalog, and removal", () => {
     });
 
     await test.step("shows the diagnostic report running again on its re-run button", async () => {
-      await page.getByRole("button", { name: "Diagnostic report", exact: true }).click();
+      await chooseProviderAction(page, "Diagnostic report");
       const sheet = page.getByTestId("provider-diagnostic-sheet");
       const rerun = sheet.getByRole("button", { name: "Refresh diagnostic", exact: true });
       await expect(rerun).toBeEnabled({ timeout: 30_000 });
@@ -331,9 +400,9 @@ test.describe("Provider settings, catalog, and removal", () => {
       await openSettingsHost(page, getServerId());
       await openSettingsHostSection(page, getServerId(), "providers");
 
-      await test.step("built-in provider has no Danger zone", async () => {
+      await test.step("built-in provider offers no Remove", async () => {
         await openProviderDetail(page, "Claude");
-        await expect(page.getByTestId("provider-remove")).toHaveCount(0);
+        await expectProviderActions(page, { offers: ["Duplicate", "Docs"], withholds: ["Remove"] });
         await leaveProviderDetail(page);
       });
 
@@ -345,17 +414,18 @@ test.describe("Provider settings, catalog, and removal", () => {
 
         await openProviderDetail(page, CUSTOM_PROVIDER.name);
         await expectInstallOpensGuide(page, CUSTOM_PROVIDER.installGuide);
-        await expect(page.getByTestId("provider-remove")).toBeVisible();
+        await expectProviderActions(page, { offers: ["Remove"], withholds: ["Duplicate", "Docs"] });
         await watchForMissingNotice(page);
         gate.holdNextServerMessage(CONFIG_RESPONSE);
-        await clickRemoveProviderAndAcceptWarning(page);
+        await clickRemoveProviderAndAcceptWarning(page, {
+          name: CUSTOM_PROVIDER.name,
+          consequence: "This deletes the provider entry from config.json.",
+        });
         await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
         await expectProviderSource(client, undefined);
-        // Until the removal is answered, the page keeps the provider and the pressed button says so.
-        const removeButton = page.getByTestId("provider-remove");
-        await expect(removeButton).toHaveText("Removing...");
-        await expect(removeButton.getByRole("progressbar")).toBeVisible();
-        await expect(removeButton).toBeDisabled();
+        // Until the removal is answered, the page keeps the provider and its status line says so.
+        await expectProviderStatus(page, "Removing...");
+        await expect(page.getByTestId("provider-menu")).toBeDisabled();
         await expect(page.getByTestId("provider-detail-title")).toHaveText(CUSTOM_PROVIDER.name);
         gate.releaseHeldServerMessage(CONFIG_RESPONSE);
         // Removing leaves the provider's page for the list, without first calling it missing.
@@ -411,7 +481,7 @@ test.describe("Provider settings, catalog, and removal", () => {
         });
         await expect(pluginProviderRow).toBeVisible();
         await openProviderDetail(page, PLUGIN_PROVIDER.name);
-        await expect(page.getByTestId("provider-remove")).toHaveCount(0);
+        await expectProviderActions(page, { offers: ["Duplicate"], withholds: ["Remove"] });
         await leaveProviderDetail(page);
 
         // The provider survives a removeProviders patch pointed at it: the
@@ -429,6 +499,298 @@ test.describe("Provider settings, catalog, and removal", () => {
       await plugin.cleanup();
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// Provider instances
+// ---------------------------------------------------------------------------
+
+test("duplicates a provider, configures it, renames it and deletes it", async ({ page }) => {
+  test.setTimeout(120_000);
+  // The cleanup below deletes this ID, so this test must be what creates it.
+  expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
+  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-instances-e2e",
+  });
+  try {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+
+    await test.step("duplicates Claude with default settings and lands on it", async () => {
+      await openDuplicateSheet(page);
+      await chooseProviderToCopy(page, "Codex");
+      await chooseProviderToCopy(page, "Claude");
+      await createDuplicate(page, { name: "Work" });
+      expect(await readConfiguredProvider(INSTANCE_ID)).toEqual({
+        extends: "claude",
+        label: "Work",
+      });
+      await expect(page.getByTestId("provider-settings-form")).toBeVisible();
+    });
+
+    await test.step("copies the terminal sign-in command", async () => {
+      const mode = (name: string) => page.getByRole("button", { name, exact: true });
+      await expect(mode("Default")).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      await mode("Custom").click();
+      await saveProviderText(page, { field: "Config folder", value: "/tmp/paseo-custom-login" });
+      await expect(page.getByTestId("provider-sign-in-command")).toContainText(
+        "/tmp/paseo-custom-login",
+      );
+      await mode("Managed").click();
+      await expect(page.getByTestId("provider-sign-in-command")).toContainText(INSTANCE_ID);
+      await expect(page.getByTestId("provider-sign-in-command")).toContainText("claude auth login");
+      expect(await copySignInCommand(page)).toContain("claude auth login");
+      await mode("Default").click();
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+    });
+
+    await test.step("saves a Base URL and a name without losing the key typed beside them", async () => {
+      await chooseProviderSetting(page, {
+        field: "Credential source",
+        current: "CLI login",
+        next: "API key",
+      });
+      await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
+      // The key is setup left to do, said once and by its field's name.
+      await expectProviderStatus(page, "Needs API key");
+      await expect(page.getByText(/is missing its API key/)).toHaveCount(0);
+      await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
+      const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
+      await apiKey.fill(INSTANCE_SECRET);
+      await saveProviderText(page, { field: "Base URL", value: "https://api.z.ai/api/anthropic" });
+      // The new name shows only after everything the Base URL save published has arrived.
+      await saveProviderText(page, { field: "Name", value: "Work account" });
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
+      await expect(apiKey).toHaveValue(INSTANCE_SECRET);
+    });
+
+    await test.step("saves the key, keeping it out of config.json", async () => {
+      await page.getByRole("button", { name: "Save API key", exact: true }).click();
+
+      await expect(page.getByRole("button", { name: "Clear API key", exact: true })).toBeEnabled();
+      await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("");
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toMatchObject({
+          label: "Work account",
+          instanceSettings: {
+            credentialSource: "api_key",
+            baseUrl: "https://api.z.ai/api/anthropic",
+          },
+        });
+      expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
+      expect(await readHomeFile("provider-secrets.json")).toBe("");
+      await page.getByRole("button", { name: "Managed", exact: true }).click();
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toMatchObject({
+          instanceSettings: {
+            configDir: { mode: "managed" },
+            credentialSource: "api_key",
+            baseUrl: "https://api.z.ai/api/anthropic",
+          },
+        });
+      expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
+    });
+
+    await test.step("deletes it with its saved key", async () => {
+      await clickRemoveProviderAndAcceptWarning(page, {
+        name: "Work account",
+        consequence: "any folder Paseo manages",
+      });
+      await expect(page.getByTestId("provider-list")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Work account provider details", exact: true }),
+      ).toHaveCount(0);
+      expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
+      expect(await readHomeFile("provider-secrets.json")).toBe("");
+    });
+  } finally {
+    await client.patchDaemonConfig({ removeProviders: [INSTANCE_ID] }).catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
+
+test("offers no provider instances on a host without the feature", async ({ page }) => {
+  await stripServerFeature(page, { port: getE2EDaemonPort(), feature: "providerInstances" });
+  await gotoAppShell(page);
+  await openSettings(page);
+  await openSettingsHost(page, getServerId());
+  await openSettingsHostSection(page, getServerId(), "providers");
+
+  await expect(page.getByTestId("provider-row-claude")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Duplicate a provider" })).toHaveCount(0);
+
+  await openProviderDetail(page, "Claude");
+  await expectProviderActions(page, { offers: ["Docs"], withholds: ["Duplicate"] });
+  // The host still publishes Claude's settings in its snapshot.
+  await expect(page.getByTestId("provider-settings-form")).toHaveCount(0);
+  await expect(page.getByTestId("provider-advanced")).toHaveCount(0);
+});
+
+// An ACP provider whose command prints a long error and exits before it answers.
+const NOISY_PROVIDER = { id: "noisy-acp", name: "Noisy ACP" } as const;
+const NOISY_SCRIPT =
+  'for (let i = 1; i <= 60; i++) console.error("frame " + i); console.error("the last line"); process.exit(1);';
+
+test("reads a long provider error to its end on a short phone", async ({ page }) => {
+  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+    clientIdPrefix: "provider-long-error-e2e",
+  });
+  try {
+    await client.patchDaemonConfig({
+      providers: {
+        [NOISY_PROVIDER.id]: {
+          extends: "acp",
+          label: NOISY_PROVIDER.name,
+          command: [process.execPath, "-e", NOISY_SCRIPT],
+        },
+      },
+    });
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+    await openProviderDetail(page, NOISY_PROVIDER.name);
+    await page.setViewportSize({ width: 375, height: 568 });
+    await expectProviderStatus(page, `${NOISY_PROVIDER.name} isn't available`);
+
+    await openProviderError(page);
+    await page.getByTestId("provider-error").getByText("frame 1", { exact: true }).hover();
+    await page.mouse.wheel(0, 10_000);
+
+    await expect(page.getByText("the last line", { exact: true })).toBeInViewport({ ratio: 1 });
+  } finally {
+    await client.patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] }).catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
+
+// An ACP provider that runs until a test tells its command to fail, with two custom models.
+const CHECKED_PROVIDER = { id: "checked-acp", name: "Checked ACP" } as const;
+const REFRESH_RESPONSE = "refresh_providers_snapshot_response";
+
+test.describe("a provider's model sections", () => {
+  let client: ProviderRemovalDaemonClient;
+  let failFlag: string;
+
+  test.beforeEach(async ({ page: _page }, testInfo) => {
+    failFlag = testInfo.outputPath("fail-checked-provider");
+    client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+      clientIdPrefix: "provider-model-sections-e2e",
+    });
+    await client.patchDaemonConfig({
+      providers: {
+        [CHECKED_PROVIDER.id]: {
+          extends: "acp",
+          label: CHECKED_PROVIDER.name,
+          command: [
+            process.execPath,
+            path.resolve(__dirname, "../support/fixtures/catalog-acp.cjs"),
+            "1",
+            failFlag,
+          ],
+          additionalModels: [
+            { id: "team-alpha", label: "Team Alpha" },
+            { id: "team-beta", label: "Team Beta" },
+          ],
+        },
+      },
+    });
+  });
+
+  test.afterEach(async () => {
+    await rm(failFlag, { force: true });
+    await client
+      .patchDaemonConfig({ removeProviders: [CHECKED_PROVIDER.id] })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+  });
+
+  test("keeps Custom models in place through a failed check and its recovery", async ({ page }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    await openCheckedProvider(page);
+    const heading = page
+      .getByTestId("provider-custom-models")
+      .getByText("Custom models", { exact: true });
+    const ready = await offsetInProviderDetail(page, heading);
+
+    /** Checks again, holding the host's answer back long enough to look at the page. */
+    async function checkAgain(outcome: string) {
+      gate.holdNextServerMessage(REFRESH_RESPONSE);
+      await chooseProviderAction(page, "Check again");
+      await gate.waitForHeldServerMessage(REFRESH_RESPONSE);
+      await expectProviderStatus(page, "Checking...");
+      expect(await offsetInProviderDetail(page, heading)).toBe(ready);
+      gate.releaseHeldServerMessage(REFRESH_RESPONSE);
+      await expectProviderStatus(page, outcome);
+      expect(await offsetInProviderDetail(page, heading)).toBe(ready);
+    }
+
+    await writeFile(failFlag, "");
+    await checkAgain(`${CHECKED_PROVIDER.name} isn't available`);
+    await expect(page.getByTestId("provider-model-list")).toHaveCount(0);
+
+    await rm(failFlag);
+    await checkAgain("Available");
+    await expect(page.getByTestId("provider-model-list")).toBeVisible();
+  });
+
+  // Short enough that the page scrolls, so it can be left at its end with the search box on screen.
+  for (const { layout, viewport } of [
+    { layout: "wide", viewport: { width: 1280, height: 500 } },
+    { layout: "compact", viewport: { width: 390, height: 600 } },
+  ]) {
+    test(`searching the models at the end of a ${layout} page leaves the search box in place`, async ({
+      page,
+    }) => {
+      await openCheckedProvider(page);
+      await page.setViewportSize(viewport);
+      const search = page.getByRole("textbox", { name: "Search models" });
+      const models = page.getByTestId("provider-discovered-models");
+      const customRows = page
+        .getByTestId("provider-custom-models")
+        .getByRole("button", { name: /^Remove team-/ });
+      await expect(models).toContainText("Team Beta");
+      await scrollProviderDetailToEnd(page);
+      const resting = await onScreenTop(search);
+      const allModels = await models.innerText();
+
+      async function expectAllModelsInPlace() {
+        await expect(models).toHaveText(allModels, { useInnerText: true });
+        expect(await onScreenTop(search)).toBe(resting);
+      }
+
+      await test.step("each keystroke of a query", async () => {
+        for (const key of ["b", "e", "t", "a"]) {
+          await search.press(key);
+          expect(await onScreenTop(search)).toBe(resting);
+        }
+        await expect(models).toContainText("Team Beta");
+        await expect(models).not.toContainText("Team Alpha");
+        await expect(customRows).toHaveCount(2);
+      });
+
+      await test.step("each Backspace until the query is empty", async () => {
+        for (let remaining = 3; remaining >= 0; remaining -= 1) {
+          await search.press("Backspace");
+          expect(await onScreenTop(search)).toBe(resting);
+        }
+        await expectAllModelsInPlace();
+      });
+
+      await test.step("a query with no match, then the clear button", async () => {
+        await search.fill("nothing");
+        await expect(models).toContainText("No models match your search");
+        expect(await onScreenTop(search)).toBe(resting);
+        await page.getByRole("button", { name: "Clear search" }).click();
+        await expectAllModelsInPlace();
+      });
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

@@ -445,7 +445,7 @@ Paseo 按原样显示 `version`、`versions` 和 `message`，不解析或排序�
 
 #### Provider 故障排查 {#provider-troubleshooting}
 
-**需要 Paseo 0.18**。较旧的版本会忽略 `docsUrl`，并且只显示 `diagnostic` 文本。Provider 设置中有一个 **故障排查** 部分，其中包含 **诊断报告** 和 **文档**。用户会把报告复制到问题反馈中，所以请把能解释错误结果的事实写进报告。
+**需要 Paseo 0.18**。较旧的版本会忽略 `docsUrl`，并且只显示 `diagnostic` 文本。Provider 设置的 ⋮ 菜单中有 **诊断报告** 和 **文档**。用户会把报告复制到问题反馈中，所以请把能解释错误结果的事实写进报告。
 
 `ProviderRegistration.docsUrl` 是 **文档** 打开的 `http` 或 `https` 页面。请让它指向说明如何设置该 Provider 以及如何解决常见问题的页面。它是其他类型的 URL 时，插件会启动失败。没有声明时，Paseo 会隐藏 **文档**。
 
@@ -497,6 +497,7 @@ type UsageScope =
       model?: string;
       env: Record<string, string>;
       launch?: ProviderLaunch;
+      instance?: { id: string; label: string; dir?: string };
     };
 
 interface UsageSourceRegistration {
@@ -535,6 +536,8 @@ type UsageProblem =
 
 主机的 Usage 列表还会为每个已启用且配置了目录或凭据定位环境变量的 Provider 运行一次会话发现，使自定义 Provider 的登录在运行任何 Agent 之前就能显示。daemon 只会将该范围分发给声明了 `providers` 且包含该 Provider 基础 ID（若未继承则为其自身 ID）的用量来源，此时不带 `model`，且 `env` 会过滤为仅保留标准 OS/XDG 定位变量（`HOME`、`USERPROFILE`、`USER`、`APPDATA`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`）加上来源自己声明的 `locatorEnvKeys`。未声明的 Provider 环境变量（例如认证 token、API 密钥和任意配置变量）默认会被剥离；只有声明了 `provider` 的来源（同一所属插件或内置插件内）还会收到该 Provider 解析后的 `launch`（命令、参数及完整环境变量）。
 
+该范围还携带 `instance`：Provider 的 `id`、`label`，以及（当它保留自己的数据目录时）`dir`。每份报告会列出在其登录上运行的 Provider，Usage 用它们来命名卡片，所以你的来源不需要在标签中加入 Provider 名称。Agent 会话范围和较旧的主机不提供 `instance`。
+
 输入指定凭据存储的位置；不要把凭据放进输入或报告中。Paseo 在调用 `fetch()` 之前会按你的 schema 校验每个输入。在任何范围内，相同的键就是同一份报告；只有当有序的登录输入一致时，获取才会共享五分钟的缓存。每次登录获取有 20 秒的截止时间。
 
 如果每次获取都会让用户付出代价（例如厂商要求只在用户请求时才运行的配额检查），请设置 `refresh: "manual"`。**需要 Paseo 0.19.0**；更早的版本会忽略该字段并按自己的计划获取，所以请把 `requirements.paseo` 设为 `>=0.19.0`。设置后，Paseo 只在用户在 Usage 中选择 **Refresh** 或运行 `paseo usage ls --refresh` 时调用 `fetch()`。启动 daemon、打开 Usage、侧边栏摘要和 Agent 弹出框都不会调用它。在 daemon 启动后的第一次刷新之前，报告的状态是 `not_fetched`，卡片会提示用户刷新。之后，Paseo 会一直显示上一次的结果，直到下一次刷新，并且不会重试失败的获取。报告带有 `refresh: "manual"`，所以每个客户端都能知道它的值只在请求时才会变化。每次列出时仍会运行发现，所以不要在 `discover()` 中执行代价高的调用。
@@ -547,7 +550,7 @@ type UsageProblem =
 | ------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude       | `claude`                                       | `CLAUDE_CONFIG_DIR` 或默认位置；在 macOS 上，该目录对应的钥匙串条目优先                                                                               |
 | Claude       | 使用 `anthropic/…` 模型的 `pi`、`omp`          | 该运行环境的 Anthropic 登录存储                                                                                                                       |
-| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置                                                                                                                     |
+| Codex        | `codex`                                        | `CODEX_HOME/auth.json` 或默认位置；没有该文件时，通过 `codex app-server` 读取钥匙串登录                                                               |
 | Codex        | 使用 `openai/…` 模型的 `pi`、`opencode`、`omp` | 该运行环境的 OpenAI 登录存储                                                                                                                          |
 | Cursor       | `cursor`                                       | 该会话的 `XDG_CONFIG_HOME`、`APPDATA` 或主目录下 cursor-agent 的 `auth.json`；在 macOS 上默认读取钥匙串，除非设置了 `AGENT_CLI_CREDENTIAL_STORE=file` |
 | Muse         | `muse`                                         | 该会话自己的 Muse 启动配置                                                                                                                            |
@@ -979,6 +982,31 @@ export default function contribute(client: PluginClientContext) {
 
 清理函数可以是异步的。请释放插件创建的计时器、监听器、套接字和其他资源。重新加载、停用和移除会销毁受影响的插件安装。停止服务端插件还会关闭它的 daemon 会话并停止其子进程。客户端安装遵循[主机与生命周期](#hosts-and-lifecycle)中的规则，包括在暂时断开连接时保留安装。
 
+### 服务端入口 {#server-entry}
+
+**尚未发布的 API。** 发布插件前，请将 `requirements.paseo` 设置为首次包含 `server.dataDir`、`server.host` 和异步服务端入口的版本。
+
+服务端入口可以是 `async` 函数。请在注册处理函数之前，在这里加载已保存的状态或打开数据库：
+
+```ts
+// index.server.ts
+import { appendFile } from "node:fs/promises";
+import path from "node:path";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+export default async function contribute(server: PluginServerContext) {
+  const log = path.join(server.dataDir, "starts.log");
+  await appendFile(log, `${new Date().toISOString()} ${server.host.id}\n`);
+  return () => {};
+}
+```
+
+Paseo 会等返回的 Promise 完成后才认为插件已就绪。Promise 被拒绝，或结果不是清理函数时，插件加载失败。入口最多运行 30 秒，daemon 启动也会等它完成，因此请把耗时的网络操作放到后台执行。
+
+`server.dataDir` 是插件在此 daemon 上的可写目录 `<PASEO_HOME>/plugin-data/<pluginId>`，在服务端入口运行之前就已存在。Paseo 从不删除它：重新加载、停用、更新和移除之后它都会保留，因此用相同插件 ID 重新安装时可以读到原有数据。
+
+`server.host` 是运行该插件的 daemon 的 `{ id, label }`。`id` 与客户端代码读到的 `host.id` 相同。`label` 是 `paseo.hosts.list()` 报告的主机名称。每个应用都可以重命名自己保存的主机，因此客户端的 `host.label` 可能不同。
+
 ## 通知 {#notifications}
 
 **需要 Paseo 0.18**。在服务端钩子、RPC 处理函数或后台监听器中调用 `server.notifications.send()`，或在 [Agent 工具](#attach-tools-to-agents) 中通过 `AgentToolContext` 的 `notifications.send()` 调用，可在用户当前活跃的桌面/Web 客户端上发送系统通知，或在用户离开时发送移动端推送通知。
@@ -1363,25 +1391,32 @@ server.addHook("terminal.create.before", async ({ request }) => {
 
 ### command.run.before {#commandrunbefore}
 
-Paseo 在运行每条 `paseo.json` worktree `setup` 和 `teardown` 命令之前等待此钩子。钩子收到 `{ request }`，返回替换请求，或返回 `undefined` 保持原值。只能修改 `env` 和 `wrap`。抛出错误会拒绝该命令：setup 停止并报告插件的错误，teardown 停止并保留 worktree 目录，与命令失败时相同。
+Paseo 在运行每条 `paseo.json` worktree `setup` 和 `teardown` 命令之前，以及每次运行 `paseo.json` 或 daemon 配置中的 `servicePorts.portScript` 之前等待此钩子。钩子收到 `{ request }`，返回替换请求，或返回 `undefined` 保持原值。只能修改 `env` 和 `wrap`。抛出错误会拒绝该命令：setup 停止并报告插件的错误，teardown 停止并保留 worktree 目录，与命令失败时相同，服务则不会启动。
 
 ```ts
-server.addHook("command.run.before", async ({ request }) => ({
-  ...request,
-  wrap: ["/usr/local/bin/sandbox-run", "--profile", request.purpose],
-}));
+const profiles: Record<string, string> = { setup: "setup", teardown: "teardown", port: "port" };
+
+server.addHook("command.run.before", async ({ request }) => {
+  // 插件不认识的 purpose 仍在沙箱中运行。
+  const profile = profiles[request.purpose] ?? "restricted";
+  return { ...request, wrap: ["/usr/local/bin/sandbox-run", "--profile", profile] };
+});
 ```
 
-| 请求字段      | 含义                                                                                                                   |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `workspaceId` | 只读，所属工作区；按路径归档 worktree 且没有工作区记录时为 null                                                        |
-| `cwd`         | 只读，命令的运行目录                                                                                                   |
-| `purpose`     | 只读，`setup` 或 `teardown`                                                                                            |
-| `command`     | 只读，`paseo.json` 中写的命令：在 macOS 和 Linux 上用 `bash -c` 运行，在 Windows 上用 PowerShell 或 `cmd.exe` 运行     |
-| `env`         | Paseo 在 daemon 环境之上添加的变量：`PASEO_SOURCE_CHECKOUT_PATH`、`PASEO_WORKTREE_PATH`、`PASEO_BRANCH_NAME` 等        |
-| `wrap`        | 可选的[启动包装](#launch-wraps)。Paseo 在包装之后启动 shell：在 macOS 和 Linux 上是 `[...wrap, "bash", "-c", command]` |
+后续 Paseo 版本可能增加新的 `purpose` 值。遇到插件不认识的值时，请包装或拒绝该命令：返回 `undefined` 会让命令在没有你的包装的情况下运行。
 
-setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第一个 Agent 同时运行。setup 再次运行时，例如在 setup 被阻止的 worktree 上点击 **运行设置**，每条命令都会再次触发此钩子。teardown 在 worktree 上最后一个工作区归档时运行，在 Paseo 删除目录之前。
+**`port` 尚未发布。** Paseo 0.22.3 及更早版本在主机上直接运行端口脚本，不经过此钩子。发布依赖包装端口脚本的插件之前，请把 [`requirements.paseo`](#requirements) 设为增加 `port` 的版本。
+
+| 请求字段      | 含义                                                                                                                                                                         |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaceId` | 只读，所属工作区；按路径归档 worktree 且没有工作区记录时为 null                                                                                                              |
+| `cwd`         | 只读，命令的运行目录                                                                                                                                                         |
+| `purpose`     | 只读，`setup`、`teardown` 或 `port`。`port` 表示运行 `servicePorts.portScript`                                                                                               |
+| `command`     | 只读，配置中的命令：setup 和 teardown 在 macOS 和 Linux 上用 `bash -c` 运行，在 Windows 上用 PowerShell 或 `cmd.exe` 运行；`portScript` 不经过 shell 直接执行                |
+| `env`         | Paseo 在 daemon 环境之上添加的变量：`PASEO_SOURCE_CHECKOUT_PATH`、`PASEO_WORKTREE_PATH`、`PASEO_BRANCH_NAME` 等，或[端口脚本的变量](/docs/worktrees#dynamic-port-allocation) |
+| `wrap`        | 可选的[启动包装](#launch-wraps)。Paseo 在包装之后启动 shell：在 macOS 和 Linux 上是 `[...wrap, "bash", "-c", command]`。端口脚本以 `[...wrap, command, ...args]` 启动        |
+
+setup 在工作区注册并发出 `workspace.create.after` 之后开始，与第一个 Agent 同时运行。setup 再次运行时，例如在 setup 被阻止的 worktree 上点击 **运行设置**，每条命令都会再次触发此钩子。teardown 在 worktree 上最后一个工作区归档时运行，在 Paseo 删除目录之前。服务启动时，端口脚本为工作区中每个尚无端口的服务各运行一次，已停止的服务再次启动时也会再次运行，早于服务的终端及其 `terminal.create.before`。
 
 ### agent.create.before {#agentcreatebefore}
 
@@ -4285,7 +4320,7 @@ export default function contribute(server: PluginServerContext) {
 
 输入和输出在两端都会校验。RPC 名称以小写字母开头，由小写字母、数字、点、连字符或下划线组成。`useRpc()` 返回一个带类型的异步函数。请求状态、缓存和变更请使用 TanStack Query。
 
-后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。它们的连接属于子进程，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
+后端处理函数以 `{ paseo }` 的形式收到同样的 `PaseoApi`。RPC 和订阅处理函数中的 `context.paseo` 以调用方账户的身份运行，并且只在本次调用内有效：直到 RPC 处理函数返回，或订阅被释放。之后对它或对从它得到的句柄的调用会以 `Caller-scoped context.paseo cannot be used after its handler returned` 失败。后台定时器、webhook 等超出单次调用的工作请使用 `server.paseo`，它以插件自己的服务账户身份运行，并在插件停止时关闭。在插件代码订阅之前，它不会订阅时间线或目录事件。清理和时间线替换请遵循 [SDK 事件契约](/docs/sdk/providers-and-events)。后端代码可以使用 Node API 以及安装在插件目录中的依赖。
 
 ## 从 daemon 推送事件 {#subscriptions}
 

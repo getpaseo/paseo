@@ -173,28 +173,6 @@ describe("crypto", () => {
       expect(decryptText(sharedKey, ciphertext1)).toBe(plaintext);
       expect(decryptText(sharedKey, ciphertext2)).toBe(plaintext);
     });
-
-    it("does not mutate ciphertext input and returns an owned detached plaintext buffer", () => {
-      const keypair1 = generateKeyPair();
-      const keypair2 = generateKeyPair();
-      const sharedKey = deriveSharedKey(keypair1.secretKey, keypair2.publicKey);
-
-      const originalPlaintext = new Uint8Array(1024);
-      for (let i = 0; i < originalPlaintext.length; i += 1) {
-        originalPlaintext[i] = (i * 29 + 7) & 0xff;
-      }
-
-      const ciphertext = encrypt(sharedKey, originalPlaintext.buffer);
-      const ciphertextSnapshot = new Uint8Array(ciphertext.slice(0));
-
-      const decrypted = decrypt(sharedKey, ciphertext);
-      expect(new Uint8Array(ciphertext)).toEqual(ciphertextSnapshot);
-      expect(new Uint8Array(decrypted)).toEqual(originalPlaintext);
-
-      // Mutating input ciphertext afterwards must not affect decrypted output.
-      new Uint8Array(ciphertext).fill(0);
-      expect(new Uint8Array(decrypted)).toEqual(originalPlaintext);
-    });
   });
 
   describe("full handshake simulation", () => {

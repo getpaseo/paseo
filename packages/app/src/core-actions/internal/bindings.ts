@@ -339,7 +339,7 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Alt+Shift+]",
     when: { mac: true, desktop: false, commandCenter: false },
   },
-  // --- Pane management (mac only) ---
+  // --- Pane management (mac only, except maximize) ---
   {
     id: "workspace-pane-split-right-cmd-backslash",
     actionId: "paseo/workspace.pane.split.right",
@@ -399,6 +399,22 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     actionId: "paseo/workspace.pane.move-tab.down",
     combo: "Cmd+Alt+Shift+ArrowDown",
     when: { mac: true, commandCenter: false },
+  },
+  // Bound on every platform, unlike its pane siblings: Settings only lists a row for a platform that
+  // has a binding, so a mac-only default would leave nothing to rebind elsewhere.
+  {
+    id: "workspace-pane-maximize-toggle-cmd-shift-enter",
+    actionId: "paseo/workspace.pane.maximize.toggle",
+    combo: "Cmd+Shift+Enter",
+    repeat: false,
+    when: { mac: true, commandCenter: false },
+  },
+  {
+    id: "workspace-pane-maximize-toggle-ctrl-shift-enter-non-mac",
+    actionId: "paseo/workspace.pane.maximize.toggle",
+    combo: "Ctrl+Shift+Enter",
+    repeat: false,
+    when: { mac: false, commandCenter: false, terminal: false },
   },
   {
     id: "workspace-pane-close-cmd-shift-w",

@@ -20,12 +20,7 @@ export type BinaryFrame =
   | { kind: "plugin"; frame: PluginFrame };
 
 function isDiffOpcode(opcode: number | undefined): boolean {
-  return (
-    opcode === DiffOpcode.Begin ||
-    opcode === DiffOpcode.Bodies ||
-    opcode === DiffOpcode.End ||
-    opcode === DiffOpcode.Manifest
-  );
+  return opcode === DiffOpcode.Begin || opcode === DiffOpcode.Bodies || opcode === DiffOpcode.End;
 }
 
 export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame | null {

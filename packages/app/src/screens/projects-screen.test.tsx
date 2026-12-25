@@ -182,6 +182,7 @@ function hostEntry(overrides: Partial<ProjectHostEntry> = {}): ProjectHostEntry 
     isOnline: true,
     repoRoot: "/home/me/proj",
     workspaceCount: 1,
+    worktreeSupport: "supported" as const,
     workspaces: [workspaceSummary()],
     ...overrides,
   };

@@ -1,6 +1,7 @@
 import { useActionHandler } from "@/actions";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { useSettings } from "@/hooks/use-settings";
 import { useReloadAgent } from "@/workspace/use-reload-agent";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
@@ -62,8 +63,19 @@ function ActionGroupBinding({
   return null;
 }
 
-/** Binds every workspace action to the model's commands while `enabled`. */
-export function WorkspaceActions({
+/**
+ * Binds every workspace action to the model's commands while `enabled`. A workspace still behind a
+ * switch cover takes no input, so it binds after the reveal.
+ */
+export function WorkspaceActions(props: WorkspaceActionsProps) {
+  return (
+    <AfterWorkspaceSwitch>
+      <BoundWorkspaceActions {...props} />
+    </AfterWorkspaceSwitch>
+  );
+}
+
+function BoundWorkspaceActions({
   enabled,
   focusedPane,
   isGitCheckout,

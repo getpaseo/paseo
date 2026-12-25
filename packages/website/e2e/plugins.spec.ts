@@ -489,7 +489,8 @@ test("links the directory from the site navigation", async ({ page }) => {
   await expect(
     page.getByRole("contentinfo").getByRole("link", { name: "Plugins", exact: true }),
   ).toHaveAttribute("href", "/plugins");
-  await expect(page.getByRole("link", { name: "Browse plugins" })).toHaveAttribute(
+  // The count joins the label once the registry is cached.
+  await expect(page.getByRole("link", { name: /^Browse (all [\d,]+ )?plugins$/ })).toHaveAttribute(
     "href",
     "/plugins",
   );

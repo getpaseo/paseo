@@ -32,6 +32,9 @@ import {
   chooseSomeoneElseAsCollaborator,
   expectOpenRouteWarning,
   expectPendingInviteFor,
+  expectOwnPendingInvite,
+  revokeOwnPendingInvite,
+  expectHostHasNoInvitations,
   closePairOrInviteSheet,
   submitInvite,
   enableRelayInPairOrInvite,
@@ -41,11 +44,12 @@ import {
   preparePairingHost,
 } from "../support/helpers/pair-device";
 import {
-  disableAccessControlRemovingPassword,
+  disableAccessControl,
   enableAccessControl,
   expectAccessControl,
-  expectPasswordNamedAsWayIn,
+  expectAccessControlLockedByPassword,
   expectThisDeviceListedOnce,
+  removeHostPassword,
   requireInvitesOverRelay,
   setHostPassword,
 } from "../support/helpers/access-control";
@@ -116,7 +120,26 @@ test("warns before inviting a collaborator while access control is off, then lis
   }
 });
 
-test("requires relay invites once, and disabling access control removes the password", async ({
+test("lists a My device invite under Your account on an open host, and revokes it there", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-own-invite", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await submitInvite(page);
+    await closePairOrInviteSheet(page);
+    await expectOwnPendingInvite(page);
+    await revokeOwnPendingInvite(page);
+    await expectHostHasNoInvitations(daemon);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("requires relay invites once, and a password locks access control on until it is removed", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-access-control", {
@@ -128,14 +151,13 @@ test("requires relay invites once, and disabling access control removes the pass
     await requireInvitesOverRelay(page);
     await expectThisDeviceListedOnce(page);
 
-    // A password without spaces also travels as a bearer header.
-    await setHostPassword(page, daemon, "correct-horse-battery");
-    await expectAccessControl(page, "on");
-    await expectPasswordNamedAsWayIn(page);
+    await setHostPassword(page, "correct-horse-battery");
+    await expectAccessControlLockedByPassword(page);
     await expectThisDeviceListedOnce(page);
 
-    await disableAccessControlRemovingPassword(page, "correct-horse-battery");
-    await expectAccessControl(page, "off");
+    await removeHostPassword(page, "correct-horse-battery");
+    await expectAccessControl(page, "on");
+    await disableAccessControl(page);
     await expect(page.getByTestId("devices-relay-upgrade-row")).toHaveCount(0);
 
     await enableAccessControl(page);

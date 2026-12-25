@@ -43,7 +43,11 @@ export function AttachmentChip({
         <Text style={styles.title} numberOfLines={1} ellipsizeMode="middle">
           {entry.title}
         </Text>
-        {entry.type ? <Text style={styles.type}>{entry.type}</Text> : null}
+        {entry.type ? (
+          <Text style={styles.type} numberOfLines={1}>
+            {entry.type}
+          </Text>
+        ) : null}
       </PressHighlight>
       {onRemove ? (
         <PressHighlight

@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.22.4 - 2026-12-22
+
+### Added
+
+- Added an opt-in **Hide notification previews** toggle under **Settings → Notifications** on push-capable iOS and non-F-Droid Android builds so notification payloads sent through Expo, APNs, and FCM omit message text, commands, paths, and plugin details ([#13799](https://github.com/getpaseo/paseo/pull/13799))
+
+### Changed
+
+- Changed the Docker base image from Debian 12 (`node:22-bookworm-slim`) to Debian 13 (`node:22-trixie-slim`), so child images installing packages with `apt-get` receive Debian 13 packages such as Git 2.47.3 ([#14272](https://github.com/getpaseo/paseo/pull/14272) by [@ShockaKhan](https://github.com/ShockaKhan))
+
+### Fixed
+
+- Fixed wide native dialogs on iPad and desktop sliding up from the bottom instead of fading in and out with their backdrop ([#13995](https://github.com/getpaseo/paseo/pull/13995))
+- Fixed sidebar workspace rows, group headers, and section headers keeping fixed heights when increasing Interface size in Settings ([#12957](https://github.com/getpaseo/paseo/pull/12957) by [@jasonhnd](https://github.com/jasonhnd))
+- Fixed dragging a tab over an HTML preview stalling the drag instead of splitting the pane ([#14187](https://github.com/getpaseo/paseo/pull/14187) by [@haehoonseo](https://github.com/haehoonseo))
+- Fixed inline code spans separated by CJK punctuation failing to wrap and overflowing the chat pane on desktop and web ([#14489](https://github.com/getpaseo/paseo/pull/14489))
+- Fixed pressing Enter in the desktop browser address bar dropping or overwriting the typed URL when a same-URL navigation fires ([#14204](https://github.com/getpaseo/paseo/pull/14204))
+- Fixed **Copy path** and **Copy relative path** in Files trimming leading or trailing spaces from filenames ([#14399](https://github.com/getpaseo/paseo/pull/14399) by [@vh53](https://github.com/vh53))
+- Fixed the voice thinking tone continuing to loop when a late transcript or turn arrives while stopping voice mode ([#13975](https://github.com/getpaseo/paseo/pull/13975))
+- Fixed audible pauses between TTS sentences in voice mode by sending up to two unconfirmed audio segments ahead ([#14374](https://github.com/getpaseo/paseo/pull/14374) by [@bg172](https://github.com/bg172))
+- Fixed gateway-prefixed Claude model IDs (such as `gateway/claude-opus-5-5[1m]`) missing `xhigh` when the underlying model supports it ([#12941](https://github.com/getpaseo/paseo/pull/12941) by [@puchkoff](https://github.com/puchkoff))
+- Fixed OpenCode step usage reports picking up token totals and model limits from a newer session refresh ([#13726](https://github.com/getpaseo/paseo/pull/13726) by [@chanhopk](https://github.com/chanhopk))
+- Fixed the composer continuing to show the previous mode after an OpenCode v2 command switches modes ([#14396](https://github.com/getpaseo/paseo/pull/14396) by [@axsuul](https://github.com/axsuul))
+- Fixed Muse turns failing with `Invalid MSP frame` when returned text contains raw U+2028 or U+2029 Unicode line separators ([#8626](https://github.com/getpaseo/paseo/pull/8626) by [@kbitz](https://github.com/kbitz), [@pernakor](https://github.com/pernakor))
+- Fixed background subagents staying stuck as running after a conversation rewind stops their turn ([#14312](https://github.com/getpaseo/paseo/pull/14312))
+- Fixed rewinding a conversation hiding queued messages delivered together as one prompt along with their reply ([#14461](https://github.com/getpaseo/paseo/pull/14461) by [@NightMachinery](https://github.com/NightMachinery))
+- Fixed queued follow-up messages between local agents displaying the sender's initial creation title instead of its renamed title ([#14363](https://github.com/getpaseo/paseo/pull/14363))
+- Fixed Copilot Free usage reports omitting chat credits and inline completions while showing a disabled premium entry as fully used ([#14094](https://github.com/getpaseo/paseo/pull/14094))
+- Fixed `servicePorts.portScript` bypassing plugins' `command.run.before` hook, which now runs with `purpose: "port"` so plugins can wrap or refuse port scripts ([#14382](https://github.com/getpaseo/paseo/pull/14382) by [@mygrexit](https://github.com/mygrexit))
+- Fixed change requests whose head cannot be verified as a live base-repository branch (such as pull-ref heads on Gitea, Forgejo, or Codeberg) running workspace setup, scripts, and teardown automatically ([#14503](https://github.com/getpaseo/paseo/pull/14503))
+- Fixed uncommitted, base, and commit diffs running repository `textconv` drivers, desktop development worktree Git checks omitting `core.fsmonitor=false` and `safe.bareRepository=explicit`, and wrapped Claude sessions running `--version` outside their launch wrap ([#14450](https://github.com/getpaseo/paseo/pull/14450))
+- Fixed resolving merge request status failing with `GitLab CLI command failed` on legacy GitLab responses where `references` is `null` ([#6501](https://github.com/getpaseo/paseo/pull/6501))
+- Fixed merging a checked-out branch into base silently merging a same-named tag instead ([#13989](https://github.com/getpaseo/paseo/pull/13989) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed pushing or creating a pull request failing with `src refspec ... matches more than one` when a local tag shares the branch name ([#13983](https://github.com/getpaseo/paseo/pull/13983) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed branch updates and commit history resolving short branch names to same-named tags ([#14098](https://github.com/getpaseo/paseo/pull/14098) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed Commit History returning truncated or mismatched file paths when `diff.relative=true` is configured in a nested workspace ([#13981](https://github.com/getpaseo/paseo/pull/13981) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed the branch switcher rejecting valid Git branch names such as `fix/#123-login` or non-ASCII names ([#14413](https://github.com/getpaseo/paseo/pull/14413) by [@puchkoff](https://github.com/puchkoff))
+- Fixed `paseo.json` saved with a UTF-8 byte order mark being rejected as invalid JSON ([#14412](https://github.com/getpaseo/paseo/pull/14412) by [@puchkoff](https://github.com/puchkoff))
+- Fixed `paseo.json` live updates staying disabled permanently when observation started before the workspace directory existed ([#14047](https://github.com/getpaseo/paseo/pull/14047))
+- Fixed spurious Git metadata cache invalidations and redundant Git subprocess spawns across the 2-second racy write boundary ([#14440](https://github.com/getpaseo/paseo/pull/14440))
+- Fixed background provider refresh logging a warning every 30 minutes for uninstalled providers without a cached ready catalog ([#14059](https://github.com/getpaseo/paseo/pull/14059))
+- Fixed native Windows hosts always reporting the Server icon under Auto instead of detecting Laptop, Desktop, or Mini from SMBIOS chassis type ([#14305](https://github.com/getpaseo/paseo/pull/14305) by [@matchy233](https://github.com/matchy233))
+- Fixed cross-host MCP `create_agent` and `create_workspace` calls hanging indefinitely when the remote connection drops before replying ([#14332](https://github.com/getpaseo/paseo/pull/14332))
+- Fixed MCP `create_schedule` and `update_schedule` resolving relative `cwd` values from the daemon directory instead of the calling agent's directory and skipping `~` expansion on update ([#14411](https://github.com/getpaseo/paseo/pull/14411) by [@puchkoff](https://github.com/puchkoff))
+- Fixed client catch-up replay dropping epoch-mismatched held frames or running overlapping catch-ups, and fixed relay flush failures losing or reordering buffered frames ([#13895](https://github.com/getpaseo/paseo/pull/13895) by [@feltrindavide](https://github.com/feltrindavide))
+- Fixed relay secure channels silently evicting the oldest queued pre-open frame past 200 sends instead of rejecting the excess send ([#14065](https://github.com/getpaseo/paseo/pull/14065) by [@feltrindavide](https://github.com/feltrindavide))
+- Fixed POSIX agent `--cwd` filters treating backslashes as path separators and matching sibling directories such as `team\archive` ([#13985](https://github.com/getpaseo/paseo/pull/13985) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed `paseo stop` and `paseo delete` accepting conflicting combinations of ID, `--cwd`, and `--all` instead of failing with `INVALID_OPTIONS` ([#14102](https://github.com/getpaseo/paseo/pull/14102) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed local `paseo schedule create` and `update` storing relative `--cwd` paths without resolving them from the caller's working directory ([#13987](https://github.com/getpaseo/paseo/pull/13987) by [@KiritoXDone](https://github.com/KiritoXDone))
+- Fixed local `paseo terminal create` and `ls` rejecting relative `--cwd` paths instead of resolving them from the caller's working directory ([#14096](https://github.com/getpaseo/paseo/pull/14096) by [@KiritoXDone](https://github.com/KiritoXDone))
+
+## 0.22.3 - 2026-12-22
+
+### Added
+
+- Added Claude Opus 5.6 (default, with fast mode) and Claude Sonnet 5.6 to the built-in Claude catalog on Claude Code 2.1.354 or later, marking Opus 5.5 and Sonnet 5.5 as previous releases ([#14389](https://github.com/getpaseo/paseo/pull/14389))
+
+### Changed
+
+- Updated `@anthropic-ai/claude-agent-sdk` from `0.3.326` to `0.3.354`
+
+### Fixed
+
+- Fixed custom Claude models with unrecognized minor versions (such as `claude-opus-5-6`) reverting to the matching major model label in the composer selector after a turn ([#14380](https://github.com/getpaseo/paseo/pull/14380))
+- Fixed Mistral Vibe 3.2.7 accounts signed in with OIDC missing from Usage on macOS, Linux, and Windows when using `VIBE_TOKEN_STORE=file` ([#14349](https://github.com/getpaseo/paseo/pull/14349))
+
 ## 0.22.2 - 2026-12-21
 
 ### Added

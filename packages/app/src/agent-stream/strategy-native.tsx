@@ -1,3 +1,5 @@
+import { useSwitchDestination } from "@/mobile-panels/switch-cover";
+import { watchdog } from "@/watchdog";
 import {
   type ReactElement,
   type ReactNode,
@@ -10,7 +12,6 @@ import {
 } from "react";
 import {
   View,
-  Platform,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -33,6 +34,7 @@ import { useTranslation } from "react-i18next";
 import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { useCenterRegionLayout, type CenterRegionGeometry } from "@/shell-layout";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
@@ -46,9 +48,9 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
+import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
-import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
+import { createInitialRowEstimates } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
 import type {
   DisclosureTriggerEdge,
@@ -59,6 +61,7 @@ import type {
 import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
 import {
   isHistoryStartLoadingOperation,
+  isHistoryStartVisible,
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
@@ -125,6 +128,15 @@ function RowLayoutSync(props: {
   return props.children;
 }
 
+// RowLayoutSync registers mounted rows in child layout effects before this sibling runs.
+function FirstCommitRows({ registry }: { registry: RowLayoutSyncRegistry }) {
+  const destination = useSwitchDestination();
+  useLayoutEffect(() => {
+    destination?.measure?.({ rows: registry.size });
+  }, [destination, registry]);
+  return null;
+}
+
 function distanceFromEnd(input: {
   offsetY: number;
   contentHeight: number;
@@ -172,7 +184,13 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   };
 }
 
-function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
+// Heights to start from on a revisit, kept for the life of the app. The cap bounds them, so a
+// removed host needs no cleanup: its entries hold no message text and age out as chats are opened.
+const initialRowEstimates = createInitialRowEstimates(512);
+
+function NativeStreamViewport(
+  props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
+) {
   const {
     contentMaxWidth,
     readingRowReplacements,
@@ -198,7 +216,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     scrollEnabled,
     listStyle,
     baseListContentContainerStyle,
+    bottomOverlayInset = 0,
     strategy,
+    afterPaint,
   } = props;
   const isActive = useRetainedPanelActive();
   const centerLayout = useCenterRegionLayout();
@@ -219,10 +239,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const { t } = useTranslation();
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
   const listRef = useRef<LegendListRef>(null);
-  // LegendList places the rows once, behind a hidden reveal, when the list mounts.
+  // LegendList places the rows once, behind a hidden reveal, when the list mounts. The ref records
+  // that at once. The state follows once the revealed frame is on screen, which keeps the end pin
+  // swap and the draw distance expansion off that frame.
   const [isListPlaced, setIsListPlaced] = useState(false);
-  const isListPlacedRef = useRef(isListPlaced);
-  isListPlacedRef.current = isListPlaced;
+  const isListPlacedRef = useRef(false);
+  const cancelPlacedCommitRef = useRef<(() => void) | null>(null);
+  // Cancelled on unmount only: a tab retarget keeps this list, and it reports ready just once.
+  useEffect(() => () => cancelPlacedCommitRef.current?.(), []);
   const streamViewportMetricsRef = useRef({
     containerKey: "native-virtualized",
     contentHeight: 0,
@@ -265,13 +289,10 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   const rowIndexById = useMemo(() => new Map(rows.map((item, index) => [item.id, index])), [rows]);
   const lastReadingAnchorRef = useRef<{ key: string; offset: number } | null>(null);
   const isEndPinnedRef = useRef(false);
+  const columnWidth = Math.min(estimatedListSize.width, contentMaxWidth ?? estimatedListSize.width);
   const getEstimatedItemSize = useStableEvent(
     (item: StreamItem) =>
-      newRowEstimates.estimate(item) ??
-      estimateInitialStreamItemHeight(
-        item,
-        Math.min(estimatedListSize.width, contentMaxWidth ?? estimatedListSize.width),
-      ),
+      newRowEstimates.estimate(item) ?? initialRowEstimates.estimate(agentId, columnWidth, item),
   );
   const getHistoryStartPaginationInput = useStableEvent((): HistoryStartPaginationInput => {
     const metrics = streamViewportMetricsRef.current;
@@ -320,11 +341,25 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     lastReportedVisibilityRef.current = { agentId, visible };
     onInitialHistoryVisibilityChange?.(visible);
   });
+  const historyStartVisible = isHistoryStartVisible(
+    historyStartPaginationState.visible,
+    Boolean(revealInitialHistory),
+  );
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(
-      isNativeHistoryVisible(isListPlacedRef.current, historyStartPaginationState.visible),
+      isNativeHistoryVisible(
+        isListPlacedRef.current,
+        historyStartPaginationState.visible,
+        Boolean(revealInitialHistory),
+      ),
     );
-  }, [agentId, isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  }, [
+    agentId,
+    isListPlaced,
+    historyStartPaginationState.visible,
+    revealInitialHistory,
+    reportInitialHistoryVisibility,
+  ]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -468,6 +503,10 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   );
   const handleItemSizeChanged = useStableEvent(
     (info: { size: number; previous: number; itemKey: string; itemData: StreamItem }) => {
+      // Later measurements include transient disclosure and expansion state.
+      if (!isListPlacedRef.current) {
+        initialRowEstimates.noteMeasured(agentId, columnWidth, info.itemData, info.size);
+      }
       newRowEstimates.noteMeasured(info.itemData, info.size);
       disclosureHold.noteItemSizeChanged();
     },
@@ -503,12 +542,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
-  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
-  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
-  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
-  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
-  const usesInitialEndPin = Platform.OS === "android";
+  const usesInitialEndPin = getInitialEndPinMode() !== "none";
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
     if (isListPlaced) {
@@ -534,8 +568,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
   // not holding the offset (docs/agent-stream-disclosure.md).
   const listContentContainerStyle = useMemo(
-    () => [baseListContentContainerStyle, { paddingTop: topOverlayInset }],
-    [baseListContentContainerStyle, topOverlayInset],
+    () => [
+      baseListContentContainerStyle,
+      { paddingTop: topOverlayInset, paddingBottom: bottomOverlayInset },
+    ],
+    [baseListContentContainerStyle, bottomOverlayInset, topOverlayInset],
   );
 
   useEffect(() => {
@@ -804,7 +841,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const handleListPlaced = useStableEvent(() => {
     isListPlacedRef.current = true;
-    setIsListPlaced(true);
+    cancelPlacedCommitRef.current?.();
+    cancelPlacedCommitRef.current = afterPaint.schedule(() => setIsListPlaced(true));
     const metrics = streamViewportMetricsRef.current;
     // LegendList records the authoritative settled offset before firing `onReady`; read it
     // directly when native initial end-pinning settles without an `onScroll` event.
@@ -824,7 +862,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     evaluateHistoryStart();
     // Report readiness immediately when the list finishes placing rows so compact switches lift
     // their cover without waiting on extra layout-effect commits.
-    if (isNativeHistoryVisible(true, historyStartPagination.state.visible)) {
+    if (
+      isNativeHistoryVisible(
+        true,
+        historyStartPagination.state.visible,
+        Boolean(revealInitialHistory),
+      )
+    ) {
       reportInitialHistoryVisibility(true);
     }
   });
@@ -897,10 +941,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   // fill means the cache had no history, so it waits on the host and shows its own loading state.
   useNativeSplashHold(isActive && !isListPlaced);
   const canExpandDrawDistance =
-    drawDistance < NATIVE_STREAM_DRAW_DISTANCE &&
-    isActive &&
-    isListPlaced &&
-    historyStartPaginationState.visible;
+    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && historyStartVisible;
   return (
     <View style={viewportStyle}>
       <LegendList<StreamItem>
@@ -918,7 +959,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         automaticallyAdjustContentInsets={false}
         automaticallyAdjustsScrollIndicatorInsets={false}
         contentInsetAdjustmentBehavior="never"
-        style={[listStyle, { opacity: historyStartPaginationState.visible ? 1 : 0 }]}
+        style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
         onLayout={handleListLayout}
         onScroll={handleScroll}
         onScrollBeginDrag={handleScrollBeginDrag}
@@ -951,6 +992,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         scrollEnabled={scrollEnabled}
         showsVerticalScrollIndicator
       />
+      {watchdog ? <FirstCommitRows registry={rowLayoutSyncRegistry} /> : null}
       {canExpandDrawDistance ? (
         <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
       ) : null}
@@ -958,9 +1000,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   );
 }
 
-export function createNativeStreamStrategy(): StreamStrategy {
+export function createNativeStreamStrategy({
+  afterPaint = afterPaintScheduler,
+}: { afterPaint?: AfterPaintScheduler } = {}): StreamStrategy {
   const strategy = createStreamStrategy({
-    render: (renderInput) => <NativeStreamViewport {...renderInput} strategy={strategy} />,
+    render: (renderInput) => (
+      <NativeStreamViewport {...renderInput} strategy={strategy} afterPaint={afterPaint} />
+    ),
     orderTailReverse: false,
     orderHeadReverse: false,
     assistantTurnTraversalStep: -1,

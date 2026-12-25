@@ -2,13 +2,14 @@ import { strict as assert } from "node:assert";
 import { chmodSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, it } from "vitest";
+import { afterEach, describe, it, vi } from "vitest";
 import { DEFAULT_HUB_ORIGIN, resolveHubCredential, resolveHubOrigin } from "./authority.js";
 import { PrivateHubCredentialStore, type HubCredentialStore } from "./credentials.js";
 
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   const { rm } = await import("node:fs/promises");
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
@@ -39,6 +40,20 @@ describe("Hub CLI credentials", () => {
       readdirSync(home).filter((entry) => entry.endsWith(".tmp")),
       [],
     );
+  });
+
+  it.each([
+    ["unset", {}],
+    ["empty", { PASEO_HOME: "" }],
+    ["whitespace", { PASEO_HOME: "   " }],
+  ])("reads the default home when PASEO_HOME is %s", (_label, env) => {
+    const userHome = temporaryHome();
+    vi.stubEnv("HOME", userHome);
+    vi.stubEnv("USERPROFILE", userHome);
+    const login = { origin: "https://hub.example.com", credential: "secret" };
+    new PrivateHubCredentialStore({ PASEO_HOME: path.join(userHome, ".paseo") }).save(login);
+
+    assert.deepEqual(new PrivateHubCredentialStore(env).active(), login);
   });
 
   it("logs out only the active human credential and preserves other origins", () => {

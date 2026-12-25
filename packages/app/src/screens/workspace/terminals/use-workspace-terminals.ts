@@ -22,6 +22,8 @@ interface UseWorkspaceTerminalsInput {
   workspaceScripts: WorkspaceDescriptor["scripts"];
   /** Terminals that script starts created and the terminal list has not listed yet. */
   pendingScriptTerminalIds: ReadonlySet<string>;
+  /** The list is read once this resolves. Left out, it is read at once. */
+  beforeRead?: () => Promise<void>;
 }
 
 /** What a workspace knows about its terminals. */
@@ -50,6 +52,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
     workspaceDirectory,
     workspaceScripts,
     pendingScriptTerminalIds,
+    beforeRead,
   } = input;
   const { t } = useTranslation();
   const canCreateNow = useMemo(
@@ -74,6 +77,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): Worksp
       ...(paneWorkspaceId ? { workspaceId: paneWorkspaceId } : {}),
     }),
     queryFn: async () => {
+      await beforeRead?.();
       if (!client || !workspaceDirectory) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }

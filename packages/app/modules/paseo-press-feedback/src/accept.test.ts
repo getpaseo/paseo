@@ -1,3 +1,5 @@
+import { createSettledPanelStore } from "@/mobile-panels/settled-panel";
+import { createPressReset } from "./press-reset";
 import { expect, it } from "vitest";
 import {
   acceptWorkspaceRowPress,
@@ -112,4 +114,22 @@ it.each([
 ] as const)("press-down: $name", ({ accepted, name: _, ...overrides }) => {
   const defaults = { commitsOnPointerDown: true, mouse: true, sidebar: "dock" } as const;
   expect(acceptsWorkspaceRowPressDown({ ...defaults, ...overrides })).toBe(accepted);
+});
+
+it("resets only the acknowledged row once when drawer motion settles", () => {
+  const panel = createSettledPanelStore({ target: "agent-list", revision: 1 });
+  const pressed = createPressReset(panel);
+  const idle = createPressReset(panel);
+  const resets: string[] = [];
+  const stopPressed = pressed.subscribe(() => resets.push("pressed"));
+  const stopIdle = idle.subscribe(() => resets.push("idle"));
+  pressed.arm();
+  panel.setState({ target: "agent-list", revision: 1 });
+  expect(resets).toEqual([]);
+  panel.setState({ target: "agent", revision: 2 });
+  expect(pressed.getSnapshot()).toBe(2);
+  panel.setState({ target: "agent-list", revision: 3 });
+  expect(resets).toEqual(["pressed"]);
+  stopPressed();
+  stopIdle();
 });

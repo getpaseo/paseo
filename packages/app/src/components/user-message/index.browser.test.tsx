@@ -79,3 +79,51 @@ describe("long user message preview", () => {
     expect(container.getBoundingClientRect().height).toBe(expandedHeight);
   });
 });
+
+it("lays out the collapsed row at its final height before measuring the prompt", () => {
+  let firstHeight = 0;
+  const expansion = createUserMessageExpansion();
+  function Body() {
+    React.useLayoutEffect(() => {
+      firstHeight = container.getBoundingClientRect().height;
+    }, []);
+    return <span style={preLine}>{longText}</span>;
+  }
+  act(() =>
+    root.render(
+      <UserMessageExpansionContext.Provider value={expansion}>
+        <MessagePreview itemId="message-1">
+          <Body />
+        </MessagePreview>
+      </UserMessageExpansionContext.Provider>,
+    ),
+  );
+  expect(view().getByRole("button", { name: "Show more" })).toBeTruthy();
+  expect(container.getBoundingClientRect().height).toBe(firstHeight);
+});
+
+it("tracks wrapping and replacement without reserving control space for short text", async () => {
+  const expansion = createUserMessageExpansion();
+  function render(text: string) {
+    act(() =>
+      root.render(
+        <UserMessageExpansionContext.Provider value={expansion}>
+          <MessagePreview itemId="message-1">
+            <span>{text}</span>
+          </MessagePreview>
+        </UserMessageExpansionContext.Provider>,
+      ),
+    );
+  }
+  render("word ".repeat(80));
+  expect(view().queryByRole("button")).toBeNull();
+  container.style.width = "90px";
+  await waitForLayout();
+  act(() => view().getByRole("button", { name: "Show more" }).click());
+  act(() => view().getByRole("button", { name: "Show less" }).click());
+  expect(view().getByRole("button", { name: "Show more" })).toBeTruthy();
+  render("short");
+  await waitForLayout();
+  expect(view().queryByRole("button")).toBeNull();
+  expect(container.clientHeight).toBe(view().getByText("short").offsetHeight);
+});

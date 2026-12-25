@@ -404,16 +404,18 @@ export function SheetHeaderIconButton({
 export function SheetHeaderMenuButton({
   icon,
   label,
+  disabled = false,
   testID,
 }: {
   icon: LucideIcon;
   /** The accessible name, also shown as the desktop tooltip. */
   label: string;
+  disabled?: boolean;
   testID?: string;
 }) {
   const compact = useIsCompactFormFactor();
   return (
-    <ToolbarButton kind="menu" label={label} compact={compact} testID={testID}>
+    <ToolbarButton kind="menu" label={label} compact={compact} disabled={disabled} testID={testID}>
       <ThemedHeaderGlyph
         icon={icon}
         size={iconButtonChromeGlyphSize("large", compact)}
@@ -767,21 +769,21 @@ export function getDialogPresentation({
 }
 
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
-  const panelActive = useRetainedPanelActive();
+  // Only a web portal escapes a hidden panel, so only web has a presentation to take down.
+  const panelActive = useRetainedPanelActive({ subscribe: isWeb });
   const isCompact = useIsCompactFormFactor();
   const { visible, onClose, onDismiss } = props;
-  const canRenderPresentation = !isWeb || panelActive;
   const layout = getDialogPresentation({
     isCompact,
     hasDom: isWeb && typeof document !== "undefined",
   });
-  const [mounted, setMounted] = useState(canRenderPresentation && visible);
+  const [mounted, setMounted] = useState(panelActive && visible);
   const dismissalPending = useRef(false);
 
-  if (canRenderPresentation && visible && !mounted) {
+  if (panelActive && visible && !mounted) {
     setMounted(true);
   }
-  if (!canRenderPresentation && mounted) {
+  if (!panelActive && mounted) {
     setMounted(false);
   }
 
@@ -805,7 +807,7 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const dialog = useDialogLifetime({
     visible,
     // A dialog that cannot render, in a hidden panel, owns no part of the stack's dim.
-    enabled: layout.surface === "dialog" && canRenderPresentation,
+    enabled: layout.surface === "dialog" && panelActive,
     onFadedOut: handleFadedOut,
   });
 
@@ -817,7 +819,7 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
 
   useLayoutEffect(() => {
     if (visible) dismissalPending.current = true;
-    if (!isWeb || panelActive) return;
+    if (panelActive) return;
 
     // Complete dismissal when the inactive commit removes the portal, including when
     // a close animation was already running. Compact portal cleanup can also report dismissal.
@@ -827,7 +829,7 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
 
   // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
   // so a chat that freezes on the next commit cannot strand the overlay above another screen.
-  return canRenderPresentation && (mounted || visible || dialog.present) ? (
+  return panelActive && (mounted || visible || dialog.present) ? (
     <AdaptiveModalSheetPresentation
       {...props}
       layout={layout}

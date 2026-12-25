@@ -1,7 +1,7 @@
 import type { ParsedDiffFile } from "../messages.js";
 
 // Opcodes 0x40–0x4f are reserved for diff revisions. Plugins own 0x20–0x2f.
-export const DiffOpcode = { Begin: 0x40, Bodies: 0x41, End: 0x42, Manifest: 0x43 } as const;
+export const DiffOpcode = { Begin: 0x40, Bodies: 0x41, End: 0x42 } as const;
 export const DIFF_HIGHLIGHT_STYLES = [
   null,
   "keyword",
@@ -137,14 +137,7 @@ export interface DiffEnd {
   omitted: string[];
   error: { code: NonNullable<(typeof ERRORS)[number]>; message: string } | null;
 }
-export interface DiffManifest {
-  opcode: typeof DiffOpcode.Manifest;
-  slot: number;
-  revision: number;
-  entries: DiffEntry[];
-  omitted: string[];
-}
-export type DiffFrame = DiffBegin | DiffBodies | DiffEnd | DiffManifest;
+export type DiffFrame = DiffBegin | DiffBodies | DiffEnd;
 export class InvalidDiffFrameError extends Error {}
 
 const textEncoder = new TextEncoder();
@@ -620,9 +613,6 @@ function readPaths(reader: Reader): string[] {
   return paths;
 }
 
-const MANIFEST_CHUNK_COUNT = 8192;
-const MANIFEST_CHUNK_BYTES = 1024 * 1024;
-
 export function encodeDiffFrame(frame: DiffFrame): Uint8Array {
   scratchWriter.reset();
   try {
@@ -639,9 +629,6 @@ export function encodeDiffFrame(frame: DiffFrame): Uint8Array {
       writeEntries(writer, frame.entries);
     } else if (frame.opcode === DiffOpcode.Bodies) {
       writeBodies(writer, frame.files);
-    } else if (frame.opcode === DiffOpcode.Manifest) {
-      writeEntries(writer, frame.entries);
-      writePaths(writer, frame.omitted);
     } else {
       writer.byte(frame.diffTooLarge ? 1 : 0);
       writePaths(writer, frame.omitted);
@@ -652,178 +639,6 @@ export function encodeDiffFrame(frame: DiffFrame): Uint8Array {
   } finally {
     scratchWriter.trim(SCRATCH_WRITER_MAX_CAPACITY);
   }
-}
-
-function manifestMinBytesExceedsBudget(
-  entries: readonly DiffEntry[],
-  entryStart: number,
-  entryEnd: number,
-  omitted: readonly string[],
-  omittedStart: number,
-  omittedEnd: number,
-): boolean {
-  let minBytes = 6;
-  for (let i = entryStart; i < entryEnd; i++) {
-    const entry = entries[i];
-    minBytes += 7 + entry.path.length + (entry.oldPath ? entry.oldPath.length : 0);
-    if (minBytes > MANIFEST_CHUNK_BYTES) return true;
-  }
-  for (let i = omittedStart; i < omittedEnd; i++) {
-    minBytes += 1 + omitted[i].length;
-    if (minBytes > MANIFEST_CHUNK_BYTES) return true;
-  }
-  return false;
-}
-
-export function* encodeDiffFrameChunks(frame: DiffFrame): Generator<Uint8Array> {
-  if (
-    (frame.opcode === DiffOpcode.Begin &&
-      frame.entries.length <= MANIFEST_CHUNK_COUNT &&
-      !manifestMinBytesExceedsBudget(frame.entries, 0, frame.entries.length, EMPTY_PATHS, 0, 0)) ||
-    (frame.opcode === DiffOpcode.End &&
-      frame.omitted.length <= MANIFEST_CHUNK_COUNT &&
-      !manifestMinBytesExceedsBudget(EMPTY_ENTRIES, 0, 0, frame.omitted, 0, frame.omitted.length))
-  ) {
-    const bytes = encodeDiffFrame(frame);
-    if (bytes.length <= MANIFEST_CHUNK_BYTES) {
-      yield bytes;
-      return;
-    }
-  }
-  if (frame.opcode === DiffOpcode.Begin) {
-    yield encodeDiffFrame({ ...frame, entries: [] });
-    const entries = frame.entries;
-    const writer = new Writer(Math.max(256, Math.min(entries.length * 48, MANIFEST_CHUNK_BYTES)));
-    for (let start = 0; start < entries.length; start += MANIFEST_CHUNK_COUNT) {
-      yield* encodeManifestChunk(
-        writer,
-        frame.slot,
-        frame.revision,
-        entries,
-        start,
-        Math.min(start + MANIFEST_CHUNK_COUNT, entries.length),
-        EMPTY_PATHS,
-        0,
-        0,
-      );
-    }
-  } else if (frame.opcode === DiffOpcode.End) {
-    const omitted = frame.omitted;
-    const writer = new Writer(Math.max(256, Math.min(omitted.length * 48, MANIFEST_CHUNK_BYTES)));
-    for (let start = 0; start < omitted.length; start += MANIFEST_CHUNK_COUNT) {
-      yield* encodeManifestChunk(
-        writer,
-        frame.slot,
-        frame.revision,
-        EMPTY_ENTRIES,
-        0,
-        0,
-        omitted,
-        start,
-        Math.min(start + MANIFEST_CHUNK_COUNT, omitted.length),
-      );
-    }
-    yield encodeDiffFrame({ ...frame, omitted: [] });
-  } else {
-    yield encodeDiffFrame(frame);
-  }
-}
-
-const EMPTY_ENTRIES: readonly DiffEntry[] = [];
-const EMPTY_PATHS: readonly string[] = [];
-
-function encodeManifestRange(
-  writer: Writer,
-  slot: number,
-  revision: number,
-  entries: readonly DiffEntry[],
-  entryStart: number,
-  entryEnd: number,
-  omitted: readonly string[],
-  omittedStart: number,
-  omittedEnd: number,
-  limit: number,
-): Uint8Array | null {
-  writer.reset();
-  const entryCount = entryEnd - entryStart;
-  const omittedCount = omittedEnd - omittedStart;
-  writer.byte(DiffOpcode.Manifest);
-  writer.byte(slot);
-  writer.byte(1);
-  writer.uint(revision);
-  writer.uint(entryCount);
-  for (let i = entryStart; i < entryEnd; i++) {
-    writeEntry(writer, entries[i]);
-    if (writer.size > limit) return null;
-  }
-  writer.uint(omittedCount);
-  for (let i = omittedStart; i < omittedEnd; i++) {
-    writer.str(omitted[i]);
-    if (writer.size > limit) return null;
-  }
-  if (writer.size > limit) return null;
-  return writer.finish();
-}
-
-function* encodeManifestChunk(
-  writer: Writer,
-  slot: number,
-  revision: number,
-  entries: readonly DiffEntry[],
-  entryStart: number,
-  entryEnd: number,
-  omitted: readonly string[],
-  omittedStart: number,
-  omittedEnd: number,
-): Generator<Uint8Array> {
-  const length = Math.max(entryEnd - entryStart, omittedEnd - omittedStart);
-  if (
-    length <= 1 ||
-    !manifestMinBytesExceedsBudget(entries, entryStart, entryEnd, omitted, omittedStart, omittedEnd)
-  ) {
-    const bytes = encodeManifestRange(
-      writer,
-      slot,
-      revision,
-      entries,
-      entryStart,
-      entryEnd,
-      omitted,
-      omittedStart,
-      omittedEnd,
-      length > 1 ? MANIFEST_CHUNK_BYTES : Number.POSITIVE_INFINITY,
-    );
-    if (bytes !== null && bytes.length <= MANIFEST_CHUNK_BYTES) {
-      yield bytes;
-      return;
-    }
-  }
-  if (length <= 1) throw new InvalidDiffFrameError("Diff manifest item exceeds the frame budget");
-  const middle = Math.floor(length / 2);
-  const entryMid = Math.min(entryStart + middle, entryEnd);
-  const omittedMid = Math.min(omittedStart + middle, omittedEnd);
-  yield* encodeManifestChunk(
-    writer,
-    slot,
-    revision,
-    entries,
-    entryStart,
-    entryMid,
-    omitted,
-    omittedStart,
-    omittedMid,
-  );
-  yield* encodeManifestChunk(
-    writer,
-    slot,
-    revision,
-    entries,
-    entryMid,
-    entryEnd,
-    omitted,
-    omittedMid,
-    omittedEnd,
-  );
 }
 
 export function decodeDiffFrame(bytes: Uint8Array): DiffFrame {
@@ -860,8 +675,6 @@ export function decodeDiffFrame(bytes: Uint8Array): DiffFrame {
       files.push({ path, hunks });
     }
     frame = { opcode, slot, revision, files };
-  } else if (opcode === DiffOpcode.Manifest) {
-    frame = { opcode, slot, revision, entries: readEntries(reader), omitted: readPaths(reader) };
   } else if (opcode === DiffOpcode.End) {
     const flags = reader.byte();
     if (flags > 1) throw new InvalidDiffFrameError("Unknown flags");

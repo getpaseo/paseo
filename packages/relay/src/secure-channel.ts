@@ -112,26 +112,7 @@ const DAEMON_RECORD_FAILURE_CLOSE_CODE = 1011;
 const REHANDSHAKE_REJECTION_CODE = 1008;
 const REHANDSHAKE_MISMATCH_CLOSE_REASON = "E2EE re-handshake transcript mismatch";
 
-const UTF8_ENCODER = new TextEncoder();
-const UTF8_DECODER = new TextDecoder();
-const UTF8_DECODER_FATAL = new TextDecoder("utf-8", { fatal: true });
-
-interface NativeBufferByteLength {
-  byteLength(input: string, encoding: "utf8"): number;
-}
-
-const NATIVE_BUFFER_BYTE_LENGTH: NativeBufferByteLength | undefined = (() => {
-  const candidate = (globalThis as { Buffer?: unknown }).Buffer;
-  if (
-    typeof candidate === "function" &&
-    typeof (candidate as { byteLength?: unknown }).byteLength === "function"
-  ) {
-    return candidate as unknown as NativeBufferByteLength;
-  }
-  return undefined;
-})();
-
-const NOISE_PROLOGUE = UTF8_ENCODER.encode("paseo-relay-e2ee/1");
+const NOISE_PROLOGUE = new TextEncoder().encode("paseo-relay-e2ee/1");
 const PROTECTED_ENVELOPE_VERSION = 1;
 const PARAMS_VERSION = 0x01;
 const PARAM_FLAG_BINARY_CIPHERTEXT = 0x01;
@@ -336,14 +317,10 @@ class ClientSecureChannel implements SecureChannel {
     this.events.onopen?.();
     for (const cb of this.onOpenCallbacks) cb();
     const pending = this.pendingSends;
-
     this.pendingSends = [];
-
     void (async () => {
       try {
-        for (const item of pending) {
-          await inner.send(item);
-        }
+        for (const item of pending) await inner.send(item);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         this.events.onerror?.(err);
@@ -481,7 +458,7 @@ export async function openDaemonSecureChannel(
         events.onopen?.();
         // The channel now owns the transport: buffered records are decoded and a
         // buffered hello retry gets the same exact-transcript answer as a live one.
-        for (const next of buffered) transport.onmessage?.(next);
+        for (const next of dropRepeatedRetries(buffered, helloText)) transport.onmessage?.(next);
         resolve(channel);
       } catch (error) {
         reject(error);
@@ -495,6 +472,17 @@ export async function openDaemonSecureChannel(
         reject(new Error(`Connection closed during handshake: ${code} ${reason}`)),
     });
   });
+}
+
+/**
+ * Keeps one buffered retry of the accepted hello: a single ready answers every
+ * copy that piled up behind the same send. Other frames keep their order.
+ */
+function dropRepeatedRetries(frames: TransportMessage[], helloText: string): TransportMessage[] {
+  const isRetry = (frame: TransportMessage): boolean =>
+    !frame.isBinary && decodeTransportText(frame.data) === helloText;
+  const firstRetry = frames.findIndex(isRetry);
+  return frames.filter((frame, index) => index === firstRetry || !isRetry(frame));
 }
 
 async function acceptProtectedHello(
@@ -641,7 +629,9 @@ class ProtectedChannel implements InnerChannel {
         : new Uint8Array(base64ToArrayBuffer(decodeTransportText(message.data)));
       const frame = decodeProtectedRecord(record, this.receiver);
       const plaintext =
-        frame.kind === "text" ? UTF8_DECODER_FATAL.decode(frame.data) : toArrayBuffer(frame.data);
+        frame.kind === "text"
+          ? new TextDecoder("utf-8", { fatal: true }).decode(frame.data)
+          : toArrayBuffer(frame.data);
       this.events.onmessage?.(plaintext);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
@@ -664,7 +654,7 @@ class ProtectedChannel implements InnerChannel {
   async send(data: string | ArrayBuffer): Promise<void> {
     if (this.state !== "open") throw new Error("Channel not open");
     const kind = typeof data === "string" ? "text" : "binary";
-    const frame = typeof data === "string" ? UTF8_ENCODER.encode(data) : new Uint8Array(data);
+    const frame = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
     let wire: Uint8Array;
     try {
       // Synchronous up to here: the nonce is reserved before any await.
@@ -831,7 +821,7 @@ function preview(text: string): string {
 }
 
 function decodeTransportText(data: string | ArrayBuffer): string {
-  return typeof data === "string" ? data : UTF8_DECODER.decode(data);
+  return typeof data === "string" ? data : new TextDecoder().decode(data);
 }
 
 function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
@@ -840,42 +830,11 @@ function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (
-    bytes.byteOffset === 0 &&
-    bytes.byteLength === bytes.buffer.byteLength &&
-    bytes.buffer instanceof ArrayBuffer
-  ) {
-    return bytes.buffer;
-  }
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
 function utf8ByteLength(text: string): number {
-  if (NATIVE_BUFFER_BYTE_LENGTH) {
-    return NATIVE_BUFFER_BYTE_LENGTH.byteLength(text, "utf8");
-  }
-  let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code <= 0x7f) {
-      bytes += 1;
-    } else if (code <= 0x7ff) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff) {
-      if (i + 1 < text.length) {
-        const next = text.charCodeAt(i + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          bytes += 4;
-          i += 1;
-          continue;
-        }
-      }
-      bytes += 3;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
+  return new TextEncoder().encode(text).byteLength;
 }
 
 function unref(timer: unknown): void {

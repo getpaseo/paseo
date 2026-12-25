@@ -48,41 +48,22 @@ export function encodeProtectedRecord(
   frame: Uint8Array,
   sender: CipherState,
 ): Uint8Array {
-  const totalLength = frame.byteLength;
-  if (totalLength > MAX_FRAME_BYTES) throw new NoiseProtocolError("frame too large");
-  const chunks = chunkCount(totalLength);
-  const out = new Uint8Array(protectedRecordByteLength(totalLength));
-  const kindByte = kind === "text" ? KIND_TEXT : KIND_BINARY;
-  const hasKey = sender.hasKey();
+  if (frame.byteLength > MAX_FRAME_BYTES) throw new NoiseProtocolError("frame too large");
+  const chunks = chunkCount(frame.byteLength);
+  const out = new Uint8Array(protectedRecordByteLength(frame.byteLength));
   let offset = 0;
   for (let index = 0; index < chunks; index += 1) {
     const start = index * MAX_CHUNK_DATA_BYTES;
-    const end = Math.min(totalLength, start + MAX_CHUNK_DATA_BYTES);
-    const dataLength = end - start;
-    const plaintextLength = HEADER_BYTES + dataLength;
-    const ctStart = offset + LENGTH_PREFIX_BYTES;
-
-    out[ctStart] = kindByte;
-    out[ctStart + 1] = (index === 0 ? FLAG_FIRST : 0) | (index === chunks - 1 ? FLAG_FINAL : 0);
-    writeU32(out, ctStart + 2, totalLength);
-    if (dataLength > 0) {
-      out.set(
-        start === 0 && end === totalLength ? frame : frame.subarray(start, end),
-        ctStart + HEADER_BYTES,
-      );
-    }
-
-    const plaintext = out.subarray(ctStart, ctStart + plaintextLength);
-    if (hasKey) {
-      const ciphertextLength = plaintextLength + NOISE_TAG_BYTES;
-      const ciphertextOut = out.subarray(ctStart, ctStart + ciphertextLength);
-      sender.encryptWithAd(EMPTY_AD, plaintext, ciphertextOut);
-      writeU16(out, offset, ciphertextLength);
-      offset += LENGTH_PREFIX_BYTES + ciphertextLength;
-    } else {
-      writeU16(out, offset, plaintextLength);
-      offset += LENGTH_PREFIX_BYTES + plaintextLength;
-    }
+    const data = frame.subarray(start, Math.min(frame.byteLength, start + MAX_CHUNK_DATA_BYTES));
+    const plaintext = new Uint8Array(HEADER_BYTES + data.byteLength);
+    plaintext[0] = kind === "text" ? KIND_TEXT : KIND_BINARY;
+    plaintext[1] = (index === 0 ? FLAG_FIRST : 0) | (index === chunks - 1 ? FLAG_FINAL : 0);
+    writeU32(plaintext, 2, frame.byteLength);
+    plaintext.set(data, HEADER_BYTES);
+    const ciphertext = sender.encryptWithAd(EMPTY_AD, plaintext);
+    writeU16(out, offset, ciphertext.byteLength);
+    out.set(ciphertext, offset + LENGTH_PREFIX_BYTES);
+    offset += LENGTH_PREFIX_BYTES + ciphertext.byteLength;
   }
   return out;
 }
@@ -98,120 +79,48 @@ export interface DecodedFrame {
  * nothing partial is returned. The caller must close the channel on error.
  */
 export function decodeProtectedRecord(record: Uint8Array, receiver: CipherState): DecodedFrame {
-  const recordByteLength = record.byteLength;
-  if (recordByteLength === 0) throw new NoiseProtocolError("empty record");
-
-  const first = decryptChunk(record, 0, receiver);
-  const firstPlaintext = first.plaintext;
-  const firstFlags = firstPlaintext[1];
-  if ((firstFlags & ~(FLAG_FIRST | FLAG_FINAL)) !== 0) {
-    throw new NoiseProtocolError("reserved flag set");
-  }
-  const kind = decodeKind(firstPlaintext[0]);
-  if ((firstFlags & FLAG_FIRST) === 0) {
-    throw new NoiseProtocolError("record does not start with FIRST");
-  }
-  const totalLength = readU32(firstPlaintext, 2);
-  // The claimed frame length fixes the record's exact wire length. Check it
-  // before allocating so a tiny authenticated header cannot demand gigabytes.
-  if (protectedRecordByteLength(totalLength) !== recordByteLength) {
-    throw new NoiseProtocolError("record length mismatch");
-  }
-  const expectedChunks = chunkCount(totalLength);
-  const firstIsFinal = (firstFlags & FLAG_FINAL) !== 0;
-  const firstDataLength = firstPlaintext.byteLength - HEADER_BYTES;
-
-  if (expectedChunks === 1) {
-    if (!firstIsFinal) throw new NoiseProtocolError("FINAL flag mismatch");
-    if (firstDataLength !== totalLength) throw new NoiseProtocolError("chunk size mismatch");
-    if (first.next < recordByteLength) {
+  let offset = 0;
+  let assembly: RecordAssembly | null = null;
+  while (offset < record.byteLength) {
+    if (assembly !== null && assembly.index >= assembly.expectedChunks) {
       throw new NoiseProtocolError("unexpected chunk after final");
     }
-    return { kind, data: firstPlaintext.subarray(HEADER_BYTES) };
-  }
-
-  if (firstIsFinal) throw new NoiseProtocolError("FINAL flag mismatch");
-  if (firstDataLength !== MAX_CHUNK_DATA_BYTES) {
-    throw new NoiseProtocolError("chunk size mismatch");
-  }
-
-  return {
-    kind,
-    data: decodeRemainingChunks(
-      record,
-      first.next,
-      firstPlaintext,
-      kind,
-      totalLength,
-      expectedChunks,
-      receiver,
-    ),
-  };
-}
-
-function decodeRemainingChunks(
-  record: Uint8Array,
-  initialOffset: number,
-  firstPlaintext: Uint8Array,
-  kind: FrameKind,
-  totalLength: number,
-  expectedChunks: number,
-  receiver: CipherState,
-): Uint8Array {
-  const recordByteLength = record.byteLength;
-  const frame = new Uint8Array(totalLength);
-  frame.set(firstPlaintext.subarray(HEADER_BYTES), 0);
-  let written = MAX_CHUNK_DATA_BYTES;
-  let index = 1;
-  let offset = initialOffset;
-  const scratchSize = HEADER_BYTES + Math.min(MAX_CHUNK_DATA_BYTES, totalLength - written);
-  const scratch = new Uint8Array(scratchSize);
-
-  while (offset < recordByteLength) {
-    if (index >= expectedChunks) {
-      throw new NoiseProtocolError("unexpected chunk after final");
-    }
-    const { plaintext, next } = decryptChunk(record, offset, receiver, scratch);
+    const { chunk, next } = readChunk(record, offset, receiver);
     offset = next;
-    const flags = plaintext[1];
-    if ((flags & ~(FLAG_FIRST | FLAG_FINAL)) !== 0) {
-      throw new NoiseProtocolError("reserved flag set");
-    }
-    const chunkKind = decodeKind(plaintext[0]);
-    if ((flags & FLAG_FIRST) !== 0) {
-      throw new NoiseProtocolError("FIRST repeated inside record");
-    }
-    if (chunkKind !== kind) {
-      throw new NoiseProtocolError("frame kind changed inside record");
-    }
-    if (readU32(plaintext, 2) !== totalLength) {
-      throw new NoiseProtocolError("frame length changed inside record");
-    }
-    const isLastExpected = index === expectedChunks - 1;
-    const isFinal = (flags & FLAG_FINAL) !== 0;
-    if (isFinal !== isLastExpected) throw new NoiseProtocolError("FINAL flag mismatch");
-    const expectedData = isLastExpected
-      ? totalLength - index * MAX_CHUNK_DATA_BYTES
-      : MAX_CHUNK_DATA_BYTES;
-    const dataLength = plaintext.byteLength - HEADER_BYTES;
-    if (dataLength !== expectedData) throw new NoiseProtocolError("chunk size mismatch");
-    frame.set(plaintext.subarray(HEADER_BYTES), written);
-    written += dataLength;
-    index += 1;
+    assembly =
+      assembly === null
+        ? startAssembly(chunk, record.byteLength)
+        : continueAssembly(assembly, chunk);
   }
-
-  if (index !== expectedChunks || written !== totalLength) {
+  if (assembly === null) throw new NoiseProtocolError("empty record");
+  if (assembly.index !== assembly.expectedChunks || assembly.written !== assembly.totalLength) {
     throw new NoiseProtocolError("record incomplete");
   }
-  return frame;
+  return { kind: assembly.kind, data: assembly.frame };
 }
 
-function decryptChunk(
+interface Chunk {
+  kind: FrameKind;
+  isFirst: boolean;
+  isFinal: boolean;
+  totalLength: number;
+  data: Uint8Array;
+}
+
+interface RecordAssembly {
+  kind: FrameKind;
+  totalLength: number;
+  expectedChunks: number;
+  frame: Uint8Array;
+  written: number;
+  index: number;
+}
+
+function readChunk(
   record: Uint8Array,
   offset: number,
   receiver: CipherState,
-  scratch?: Uint8Array,
-): { plaintext: Uint8Array; next: number } {
+): { chunk: Chunk; next: number } {
   if (record.byteLength - offset < LENGTH_PREFIX_BYTES) {
     throw new NoiseProtocolError("record truncated");
   }
@@ -226,16 +135,66 @@ function decryptChunk(
   if (record.byteLength - start < ciphertextLength) {
     throw new NoiseProtocolError("record truncated");
   }
-  const ciphertext = record.subarray(start, start + ciphertextLength);
-  let output: Uint8Array | undefined;
-  if (scratch !== undefined && receiver.hasKey()) {
-    const plaintextLength = ciphertextLength - NOISE_TAG_BYTES;
-    if (plaintextLength <= scratch.byteLength) {
-      output = scratch.subarray(0, plaintextLength);
-    }
+  const plaintext = receiver.decryptWithAd(
+    EMPTY_AD,
+    record.subarray(start, start + ciphertextLength),
+  );
+  const flags = plaintext[1];
+  if ((flags & ~(FLAG_FIRST | FLAG_FINAL)) !== 0) {
+    throw new NoiseProtocolError("reserved flag set");
   }
-  const plaintext = receiver.decryptWithAd(EMPTY_AD, ciphertext, output);
-  return { plaintext, next: start + ciphertextLength };
+  return {
+    chunk: {
+      kind: decodeKind(plaintext[0]),
+      isFirst: (flags & FLAG_FIRST) !== 0,
+      isFinal: (flags & FLAG_FINAL) !== 0,
+      totalLength: readU32(plaintext, 2),
+      data: plaintext.subarray(HEADER_BYTES),
+    },
+    next: start + ciphertextLength,
+  };
+}
+
+function startAssembly(chunk: Chunk, recordByteLength: number): RecordAssembly {
+  if (!chunk.isFirst) throw new NoiseProtocolError("record does not start with FIRST");
+  // The claimed frame length fixes the record's exact wire length. Check it
+  // before allocating so a tiny authenticated header cannot demand gigabytes.
+  if (protectedRecordByteLength(chunk.totalLength) !== recordByteLength) {
+    throw new NoiseProtocolError("record length mismatch");
+  }
+  const assembly: RecordAssembly = {
+    kind: chunk.kind,
+    totalLength: chunk.totalLength,
+    expectedChunks: chunkCount(chunk.totalLength),
+    frame: new Uint8Array(chunk.totalLength),
+    written: 0,
+    index: 0,
+  };
+  return appendChunk(assembly, chunk);
+}
+
+function continueAssembly(assembly: RecordAssembly, chunk: Chunk): RecordAssembly {
+  if (chunk.isFirst) throw new NoiseProtocolError("FIRST repeated inside record");
+  if (chunk.kind !== assembly.kind) {
+    throw new NoiseProtocolError("frame kind changed inside record");
+  }
+  if (chunk.totalLength !== assembly.totalLength) {
+    throw new NoiseProtocolError("frame length changed inside record");
+  }
+  return appendChunk(assembly, chunk);
+}
+
+function appendChunk(assembly: RecordAssembly, chunk: Chunk): RecordAssembly {
+  const isLastExpected = assembly.index === assembly.expectedChunks - 1;
+  if (chunk.isFinal !== isLastExpected) throw new NoiseProtocolError("FINAL flag mismatch");
+  const expectedData = isLastExpected
+    ? assembly.totalLength - assembly.index * MAX_CHUNK_DATA_BYTES
+    : MAX_CHUNK_DATA_BYTES;
+  if (chunk.data.byteLength !== expectedData) throw new NoiseProtocolError("chunk size mismatch");
+  assembly.frame.set(chunk.data, assembly.written);
+  assembly.written += chunk.data.byteLength;
+  assembly.index += 1;
+  return assembly;
 }
 
 function decodeKind(byte: number): FrameKind {
