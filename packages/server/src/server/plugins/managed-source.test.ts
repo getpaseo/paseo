@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 import { ManagedPluginSources } from "./managed-source.js";
@@ -209,6 +209,44 @@ describe("managed Git plugin sources", () => {
         await sources.discard(candidate);
       }
     });
+  }, 30_000);
+
+  it("installs the submodules a plugin repository declares", async () => {
+    const dependency = await createRepository();
+    const repository = await createRepository();
+    await runGitCommand(
+      ["-c", "protocol.file.allow=always", "submodule", "add", dependency, "vendor"],
+      { cwd: repository },
+    );
+    await commitAll(repository, "add a submodule");
+    const home = await createTempDir("paseo-plugin-git-home-");
+
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'protocol.file.allow=always'");
+
+    const candidate = await new ManagedPluginSources(home).prepareInstall({
+      source: `git:${pathToFileURL(repository).href}`,
+    });
+
+    expect(existsSync(path.join(candidate.directory, "vendor", "index.server.ts"))).toBe(true);
+  }, 30_000);
+
+  it("rejects a repository that commits a submodule without declaring it", async () => {
+    const repository = await createRepository();
+    const { stdout: head } = await runGitCommand(["rev-parse", "HEAD"], { cwd: repository });
+    await runGitCommand(["update-index", "--add", "--cacheinfo", `160000,${head.trim()},vendor`], {
+      cwd: repository,
+    });
+    await runGitCommand(["commit", "-m", "add an undeclared submodule"], { cwd: repository });
+    const home = await createTempDir("paseo-plugin-git-home-");
+
+    const install = new ManagedPluginSources(home).prepareInstall({
+      source: `git:${pathToFileURL(repository).href}`,
+    });
+
+    await expect(install).rejects.toThrow("No url found for submodule path 'vendor'");
   }, 30_000);
 
   it("downloads only the files of the installed commit, not every blob in history", async () => {
