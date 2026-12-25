@@ -3073,13 +3073,14 @@ it("launches past stale records without signaling an unrelated live pid", async 
   const paseoHome = createTemporaryHome();
   // One worker died; another died and its pid now runs an unrelated process, so nothing
   // listens on its socket. Neither may count against the two-worker limit or be signaled.
-  const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  await waitForProcessExit({ kind: "child-process", child: exited }, { timeoutMs: 5_000 });
   const reusedPortFile = join(paseoHome, "reused.port");
   const reused = spawn(process.execPath, ["-e", buildTcpTestProgramScript(reusedPortFile)], {
     stdio: "ignore",
   });
   try {
+    // Spawned while `reused` runs, so the two stale records get different pids and files.
+    const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    await waitForProcessExit({ kind: "child-process", child: exited }, { timeoutMs: 5_000 });
     const reusedPort = await waitForTcpPortFile(reusedPortFile);
     for (const pid of [exited.pid!, reused.pid!]) {
       writeTerminalWorkerRecord(paseoHome, {
@@ -3098,9 +3099,10 @@ it("launches past stale records without signaling an unrelated live pid", async 
     trackTerminal(await manager.createTerminal({ workspaceId: "ws-no-identity", cwd: paseoHome }));
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(exited.pid);
-    expect(records.map((record) => record.pid)).not.toContain(reused.pid);
+    // Only the new worker's record is left. Its pid can be the exited process's, so the
+    // record id is what tells it apart from the stale ones.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toMatch(/^dead-worker-/);
     expect(reused.exitCode).toBeNull();
     expect(reused.signalCode).toBeNull();
     expect(await probeTcpPort(reusedPort)).toBe("alive");
