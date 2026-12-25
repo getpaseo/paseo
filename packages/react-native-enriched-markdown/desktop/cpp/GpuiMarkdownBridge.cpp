@@ -37,8 +37,9 @@
 namespace {
 
 using markdown_regex::compileJsRegex;
+using markdown_regex::findLinkRanges;
 using markdown_regex::firstMatchingRegex;
-using markdown_regex::utf8ToWideWithUtf16Offsets;
+using markdown_regex::hasNonEmptyMatch;
 
 std::atomic<RnGpuiMarkdownMeasureFn> gMeasureFn{nullptr};
 
@@ -633,36 +634,8 @@ SharedSnapshot encodeSnapshot(
         matchers.text = [&textRegex](const std::vector<std::string_view>& runs) {
           std::vector<std::vector<Markdown::TextRange>> out;
           out.reserve(runs.size());
-          std::wstring wide;
-          std::vector<size_t> utf16Map;
           for (std::string_view run : runs) {
-            std::vector<Markdown::TextRange> matches;
-            if (!run.empty()) {
-              utf8ToWideWithUtf16Offsets(run, wide, utf16Map);
-              try {
-                boost::wsregex_iterator it(wide.begin(), wide.end(), *textRegex);
-                boost::wsregex_iterator end;
-                size_t lastEnd = 0;
-                for (; it != end; ++it) {
-                  if ((*it).length() <= 0) {
-                    continue;
-                  }
-                  size_t ws = static_cast<size_t>((*it).position());
-                  size_t we = ws + static_cast<size_t>((*it).length());
-                  if (ws >= utf16Map.size() || we >= utf16Map.size()) {
-                    continue;
-                  }
-                  size_t u16Start = utf16Map[ws];
-                  size_t u16End = utf16Map[we];
-                  if (u16Start >= lastEnd && u16End > u16Start) {
-                    matches.push_back({u16Start, u16End});
-                    lastEnd = u16End;
-                  }
-                }
-              } catch (...) {
-              }
-            }
-            out.push_back(std::move(matches));
+            out.push_back(findLinkRanges(*textRegex, run));
           }
           return out;
         };
@@ -670,20 +643,8 @@ SharedSnapshot encodeSnapshot(
       if (codeRegex) {
         matchers.inlineCode = [&codeRegex](const std::vector<std::string_view>& spans) {
           std::vector<uint8_t> out(spans.size(), 0);
-          std::wstring wide;
-          std::vector<size_t> utf16Map;
           for (size_t idx = 0; idx < spans.size(); idx++) {
-            if (spans[idx].empty()) {
-              continue;
-            }
-            utf8ToWideWithUtf16Offsets(spans[idx], wide, utf16Map);
-            try {
-              boost::wsmatch m;
-              if (boost::regex_search(wide, m, *codeRegex) && m.length() > 0) {
-                out[idx] = 1;
-              }
-            } catch (...) {
-            }
+            out[idx] = hasNonEmptyMatch(*codeRegex, spans[idx]) ? 1 : 0;
           }
           return out;
         };

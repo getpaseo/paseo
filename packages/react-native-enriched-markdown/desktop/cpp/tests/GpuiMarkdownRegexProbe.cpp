@@ -1,4 +1,4 @@
-// Runs GpuiMarkdownRegex.h from the command line, for tests in JavaScript. Offsets are UTF-16 code
+// Runs GpuiMarkdownRegex.h from the command line. gpuiRegex.ts builds and drives it. Offsets are UTF-16 code
 // units, so they compare directly with JavaScript string indices.
 //
 //   probe matches <pattern> <text>      prints "<start> <end>" for each match
@@ -23,12 +23,8 @@ int main(int argc, char** argv) {
     if (!compile(args[1])) {
       return 1;
     }
-    std::wstring wide;
-    std::vector<size_t> utf16Map;
-    markdown_regex::utf8ToWideWithUtf16Offsets(args[2], wide, utf16Map);
-    for (boost::wsregex_iterator it(wide.begin(), wide.end(), *regexes[0]), end; it != end; ++it) {
-      const size_t start = static_cast<size_t>(it->position());
-      std::cout << utf16Map[start] << " " << utf16Map[start + it->length()] << "\n";
+    for (const auto& range : markdown_regex::findLinkRanges(*regexes[0], args[2])) {
+      std::cout << range.start << " " << range.end << "\n";
     }
     return 0;
   }

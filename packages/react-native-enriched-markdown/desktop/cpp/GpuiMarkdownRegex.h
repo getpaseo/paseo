@@ -1,11 +1,13 @@
 #pragma once
 
 // JavaScript link patterns on Boost.Regex. Header-only so a test can run exactly what the bridge
-// runs with nothing but Boost.
+// runs with only Boost and the parser's headers.
 
 #ifndef BOOST_ALL_NO_LIB
 #define BOOST_ALL_NO_LIB 1
 #endif
+#include "TextLinkRecognizer.hpp"
+
 #include <boost/regex.hpp>
 
 #include <cstddef>
@@ -136,6 +138,58 @@ inline std::optional<boost::wregex> compileJsRegex(
     return boost::wregex(jsToBoostPattern(widePattern), boostFlagsForJs(caseInsensitive, dotAll));
   } catch (...) {
     return std::nullopt;
+  }
+}
+
+/** Non-empty matches of `regex` in `utf8`, in order, as UTF-16 ranges that do not overlap. */
+inline std::vector<Markdown::TextRange> findLinkRanges(
+    const boost::wregex& regex,
+    std::string_view utf8) {
+  std::vector<Markdown::TextRange> ranges;
+  if (utf8.empty()) {
+    return ranges;
+  }
+  std::wstring wide;
+  std::vector<size_t> utf16Map;
+  utf8ToWideWithUtf16Offsets(utf8, wide, utf16Map);
+  try {
+    boost::wsregex_iterator it(wide.begin(), wide.end(), regex);
+    boost::wsregex_iterator end;
+    size_t lastEnd = 0;
+    for (; it != end; ++it) {
+      if ((*it).length() <= 0) {
+        continue;
+      }
+      size_t ws = static_cast<size_t>((*it).position());
+      size_t we = ws + static_cast<size_t>((*it).length());
+      if (ws >= utf16Map.size() || we >= utf16Map.size()) {
+        continue;
+      }
+      size_t u16Start = utf16Map[ws];
+      size_t u16End = utf16Map[we];
+      if (u16Start >= lastEnd && u16End > u16Start) {
+        ranges.push_back({u16Start, u16End});
+        lastEnd = u16End;
+      }
+    }
+  } catch (...) {
+  }
+  return ranges;
+}
+
+/** Whether `regex` finds a non-empty match in `utf8`. */
+inline bool hasNonEmptyMatch(const boost::wregex& regex, std::string_view utf8) {
+  if (utf8.empty()) {
+    return false;
+  }
+  std::wstring wide;
+  std::vector<size_t> utf16Map;
+  utf8ToWideWithUtf16Offsets(utf8, wide, utf16Map);
+  try {
+    boost::wsmatch m;
+    return boost::regex_search(wide, m, regex) && m.length() > 0;
+  } catch (...) {
+    return false;
   }
 }
 
