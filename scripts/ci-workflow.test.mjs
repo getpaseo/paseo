@@ -833,13 +833,15 @@ test("Windows units and integration run independently with complete routed cover
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/server/);
   assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=2\/2/);
   assert.doesNotMatch(windows, /run: npm run test(?: |:integration)/);
-  assert.match(integration, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2/);
-  assert.match(integration, /run: npm run test:integration --workspace=@getpaseo\/server/);
+  assert.match(
+    integration,
+    /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2$/m,
+  );
   assert.doesNotMatch(integration, /server_plugin_tests|server_hub_contract/);
   for (const job of [windows, integration]) {
     assert.match(job, /^    needs: changes$/m, "both phases become eligible independently");
     assert.match(job, /^    runs-on: windows-latest$/m);
-    assert.doesNotMatch(job, /continue-on-error|maxWorkers|--exclude/);
+    assert.doesNotMatch(job, /continue-on-error|maxWorkers/);
     for (const step of [
       "server_capacity",
       "server_checkout",
@@ -854,6 +856,7 @@ test("Windows units and integration run independently with complete routed cover
     }
     assert.match(job, /env: \*server_test_env/);
   }
+  assert.doesNotMatch(windows, /--exclude/);
   assert.match(windows, /- \*server_plugin_tests/);
   assert.match(windows, /- \*server_hub_contract/);
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/builtin-plugins/);
@@ -864,16 +867,41 @@ test("Windows units and integration run independently with complete routed cover
   ).scripts;
   assert.equal(scripts.test, "npm run test:unit && npm run test:integration");
   assert.equal(scripts["test:unit"], 'vitest run --fileParallelism --exclude "**/*.e2e.test.ts"');
-  const invocations = scripts["test:integration"].split(" && ");
+  assert.equal(
+    scripts["test:integration"],
+    "npm run test:integration:files && npm run test:integration:named",
+  );
+  const files = scripts["test:integration:files"];
+  assert.match(files, /^vitest run --fileParallelism [^&]+$/);
+  assert.doesNotMatch(files, / -t /);
   // Each vitest start costs about half a minute on Windows, so the
   // name-filtered files share one invocation and one combined filter.
-  assert.equal(invocations.length, 2);
-  assert.ok(invocations.every((command) => command.startsWith("vitest run --fileParallelism ")));
-  assert.doesNotMatch(invocations[0], / -t /);
   assert.equal(
-    invocations[1],
+    scripts["test:integration:named"],
     'vitest run --fileParallelism src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security"',
   );
+  // Windows runs the file list minus explicit exclusions, so a new file runs there too.
+  const windowsSteps = loadWorkflowYaml(".github/workflows/ci.yml").jobs[
+    "server-integration-windows"
+  ].steps;
+  const windowsRun = windowsSteps.find((step) => step.name === "Run server integration tests").run;
+  // Of the name-filtered tests, Windows runs the Git worktree merges and the OpenCode binaries.
+  assert.equal(
+    scripts["test:integration:named:windows"],
+    'vitest run --fileParallelism src/server/daemon-e2e/git-operations.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts -t "merges into|versioned runtime"',
+  );
+  assert.deepEqual(
+    windowsSteps.map((step) => step.run).filter((run) => run?.includes("test:integration")),
+    [windowsRun, "npm run test:integration:named:windows --workspace=@getpaseo/server"],
+  );
+  const [windowsCommand, ...exclusions] = windowsRun.split(" --exclude ");
+  assert.equal(windowsCommand, "npm run test:integration:files --workspace=@getpaseo/server --");
+  assert.ok(exclusions.length > 0);
+  const listed = new Set(files.split(" ").filter((arg) => arg.endsWith(".test.ts")));
+  for (const exclusion of exclusions) {
+    assert.match(exclusion, /^"[^"*]+"$/, "exclude one file by its path, not a pattern");
+    assert.ok(listed.has(exclusion.slice(1, -1)), `${exclusion} is not an integration file`);
+  }
   const serverConfig = readFileSync(new URL("packages/server/vitest.config.ts", repoRoot), "utf8");
   assert.doesNotMatch(serverConfig, /maxWorkers:\s*1\b/);
 
