@@ -162,12 +162,7 @@ function toOpencodeWebSearchDetail(
   input: ParsedToolSearchInput | null,
   output: unknown,
 ): ToolCallDetail | undefined {
-  const detail = toSearchToolDetail({ input, toolName: "web_search" });
-  const content = readOutputText(output);
-  if (detail?.type !== "search" || !content) {
-    return detail;
-  }
-  return { ...detail, content };
+  return toSearchToolDetail({ input, output: readOutputText(output), toolName: "web_search" });
 }
 
 function extractOpenCodeTaskSessionId(value: unknown): string | undefined {
