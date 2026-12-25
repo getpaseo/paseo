@@ -137,16 +137,6 @@ function httpsTextPattern(forgeReferencePattern?: string): RegExp {
 
 export type MarkdownDestinations = "host" | "https";
 
-/** The links Paseo recognizes in prose by itself. */
-function builtInTextPattern(
-  destinations: MarkdownDestinations | undefined,
-  forgeReferencePattern: string | undefined,
-): RegExp {
-  return destinations === "https"
-    ? httpsTextPattern(forgeReferencePattern)
-    : textPattern(forgeReferencePattern);
-}
-
 // Keyed by the combined source; reuse keeps the engine's regex identity stable.
 const textPatternsWithMatchers = new LRUCache<string, RegExp>(32);
 /** Paseo's own pattern is tried first, so matchers only get the prose it leaves. */
@@ -165,18 +155,12 @@ function withMatcherPatterns(
 }
 
 /**
- * Whether one of Paseo's own links covers all of `text`. The engine reports only the matched text,
- * so this is how a press tells Paseo's links from a matcher's.
+ * Whether `own` covers all of a text. The engine reports only the matched text, so this is how a
+ * press tells Paseo's links from a matcher's. Built out here so a cached result does not keep the
+ * parsed tree alive.
  */
-export function isBuiltInTextLink(
-  text: string,
-  {
-    destinations,
-    forgeReferencePattern,
-  }: { destinations?: MarkdownDestinations; forgeReferencePattern?: string },
-): boolean {
-  const own = builtInTextPattern(destinations, forgeReferencePattern);
-  return new RegExp(`^(?:${own.source})$`).test(text);
+function createBuiltInLinkCheck(own: RegExp) {
+  return (text: string): boolean => new RegExp(`^(?:${own.source})$`).test(text);
 }
 
 function inlineCodePattern(inlineCodePaths: ReadonlySet<string>): RegExp {
@@ -300,6 +284,8 @@ export interface PreparedMarkdownSource {
   readonly images: readonly MarkdownImage[];
   readonly linkRecognition: Readonly<{ text: RegExp; inlineCode: RegExp }>;
   readonly linkSource: typeof markdownLinkSource;
+  /** Whether a text match is one of Paseo's own links and not a matcher's. */
+  readonly isBuiltInLink: (text: string) => boolean;
   readonly render: ReturnType<typeof createRender>;
 }
 
@@ -356,17 +342,18 @@ function adaptMarkdownSource(
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
   const httpsOnly = options.destinations === "https";
+  const ownTextPattern = httpsOnly
+    ? httpsTextPattern(options.forgeReferencePattern)
+    : textPattern(options.forgeReferencePattern);
   const metadata = {
     linkRecognition: {
-      text: withMatcherPatterns(
-        builtInTextPattern(options.destinations, options.forgeReferencePattern),
-        options.matcherPatterns,
-      ),
+      text: withMatcherPatterns(ownTextPattern, options.matcherPatterns),
       inlineCode: httpsOnly
         ? HTTPS_INLINE_CODE_PATTERN
         : inlineCodePattern(collectInlineCodePaths(source, workspaceRoot, options.commandNames)),
     },
     linkSource: markdownLinkSource,
+    isBuiltInLink: createBuiltInLinkCheck(ownTextPattern),
   };
   const edits: SourceEdit[] = [];
   if (

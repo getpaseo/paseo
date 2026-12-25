@@ -3,7 +3,7 @@ import { toNativeLinkRecognition } from "react-native-enriched-markdown/src/util
 import { describe, expect, it } from "vitest";
 import { createForgeShorthand } from "@/git/forge-shorthand";
 import { compileMarkdownMatcherPattern } from "@/markdown-matchers/pattern";
-import { createMarkdownSourcePreparer, isBuiltInTextLink, prepareMarkdownSource } from "./source";
+import { createMarkdownSourcePreparer, prepareMarkdownSource } from "./source";
 
 function createCountingPreparer(cacheSize?: number) {
   let parses = 0;
@@ -171,7 +171,7 @@ describe("markdown matcher patterns", () => {
     ["host", forgeReferencePattern],
     ["https", undefined],
     ["https", forgeReferencePattern],
-  ] as const)("is accepted by the native engines for %s destinations", (destinations, forge) => {
+  ] as const)("reaches the native adapter enabled for %s destinations", (destinations, forge) => {
     const { linkRecognition } = prepareMarkdownSource(prose, undefined, {
       destinations,
       forgeReferencePattern: forge,
@@ -216,13 +216,19 @@ describe("markdown matcher patterns", () => {
   });
 
   it("tells Paseo's own links from the rest by the matched text", () => {
-    const options = { forgeReferencePattern };
-    expect(isBuiltInTextLink("group/project#12", options)).toBe(true);
-    expect(isBuiltInTextLink("http://localhost/x", options)).toBe(true);
-    expect(isBuiltInTextLink("src/ENG-2.ts:4", options)).toBe(true);
-    expect(isBuiltInTextLink("ENG-3", options)).toBe(false);
-    expect(isBuiltInTextLink("see src/ENG-2.ts", options)).toBe(false);
-    expect(isBuiltInTextLink("src/ENG-2.ts", { destinations: "https" })).toBe(false);
-    expect(isBuiltInTextLink("http://localhost/x", { destinations: "https" })).toBe(false);
+    const check = (destinations?: "https") =>
+      prepareMarkdownSource(prose, undefined, {
+        destinations,
+        forgeReferencePattern,
+        matcherPatterns,
+      }).isBuiltInLink;
+    const host = check();
+    expect(host("group/project#12")).toBe(true);
+    expect(host("http://localhost/x")).toBe(true);
+    expect(host("src/ENG-2.ts:4")).toBe(true);
+    expect(host("ENG-3")).toBe(false);
+    expect(host("see src/ENG-2.ts")).toBe(false);
+    expect(check("https")("src/ENG-2.ts")).toBe(false);
+    expect(check("https")("http://localhost/x")).toBe(false);
   });
 });

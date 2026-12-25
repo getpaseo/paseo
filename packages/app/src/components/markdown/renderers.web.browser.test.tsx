@@ -162,6 +162,7 @@ function renderMarkdownWithProviders(
     codeFences?: CodeFenceRegistry;
     destinations?: "host" | "https";
     matchers?: MarkdownMatchers;
+    onOpenWorkspaceFile?: (target: { path: string }) => void;
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -182,7 +183,10 @@ function renderMarkdownWithProviders(
   }
   if (options.workspaceRoot) {
     content = (
-      <AssistantFileLinkResolverProvider workspaceRoot={options.workspaceRoot}>
+      <AssistantFileLinkResolverProvider
+        workspaceRoot={options.workspaceRoot}
+        onOpenWorkspaceFile={options.onOpenWorkspaceFile}
+      >
         {content}
       </AssistantFileLinkResolverProvider>
     );
@@ -604,11 +608,6 @@ describe("web Markdown code fence renderers", () => {
 describe("web Markdown matchers", () => {
   beforeEach(async () => {
     await preloadMarkdownParser();
-    vi.spyOn(window, "open").mockReturnValue(null);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
   });
 
   /** Claims whatever it is asked about, so a press it did not record never reached it. */
@@ -633,15 +632,38 @@ describe("web Markdown matchers", () => {
     act(() => link.click());
   }
 
-  function openedUrls() {
-    return vi.mocked(window.open).mock.calls.map(([url]) => String(url));
+  /** Right-clicks a link and reports whether Paseo's link menu took the event. */
+  function opensLinkMenu(label: string) {
+    const link = Array.from(container.querySelectorAll("a")).find((a) => a.textContent === label);
+    if (!link) throw new Error(`Expected a link reading ${label}`);
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    act(() => {
+      link.dispatchEvent(event);
+    });
+    return event.defaultPrevented;
   }
 
   const issueKey = /\bENG-\d+\b/;
 
+  it("presses a matcher's match and leaves Paseo's file link alone", async () => {
+    const { matchers, pressed } = recordingMatchers(issueKey);
+    const openedFiles: string[] = [];
+    renderMarkdownWithProviders("ENG-412 is in src/ENG-1.ts today.", {
+      workspaceRoot: "/repo",
+      onOpenWorkspaceFile: (target) => openedFiles.push(target.path),
+      matchers,
+    });
+
+    press("ENG-412");
+    press("src/ENG-1.ts");
+
+    await vi.waitFor(() => expect(openedFiles).toEqual(["/repo/src/ENG-1.ts"]));
+    expect(pressed).toEqual(["ENG-412"]);
+  });
+
   it.each(["host", "https"] as const)(
-    "presses a matcher's match and leaves Paseo's links alone on %s destinations",
-    async (destinations) => {
+    "keeps Paseo's URLs and references ahead of matchers on %s destinations",
+    (destinations) => {
       const { matchers, pressed } = recordingMatchers(issueKey);
       // The parser leaves a bracketed host alone, so Paseo's own text pattern is what links it.
       const url = "https://[::1]/ENG-1";
@@ -655,29 +677,27 @@ describe("web Markdown matchers", () => {
       ).toHaveLength(3);
 
       press("ENG-412");
-      press(url);
-      press("paseo-app/paseo#12");
 
       expect(pressed).toEqual(["ENG-412"]);
-      await vi.waitFor(() =>
-        expect(openedUrls()).toEqual(
-          expect.arrayContaining([url, "https://github.com/paseo-app/paseo/issues/12"]),
-        ),
-      );
-      expect(openedUrls()).toHaveLength(2);
+      // A match handed to a matcher gets no menu, and these matchers claim anything.
+      expect(opensLinkMenu(url)).toBe(true);
+      expect(opensLinkMenu("paseo-app/paseo#12")).toBe(true);
     },
   );
 
-  it("falls back to Paseo's handling when no matcher owns the match", () => {
-    const { matchers } = recordingMatchers(issueKey);
-    renderMarkdownWithProviders("ENG-412", {
-      destinations: "https",
+  it("opens a match as Paseo would when no matcher owns it", async () => {
+    // Paseo's text pattern leaves a lone file after `/` alone, but still knows how to open one.
+    const { matchers } = recordingMatchers(/\/notes\.md/);
+    const openedFiles: string[] = [];
+    renderMarkdownWithProviders("See /notes.md today.", {
+      workspaceRoot: "/repo",
+      onOpenWorkspaceFile: (target) => openedFiles.push(target.path),
       matchers: { ...matchers, pressFor: () => null },
     });
 
-    press("ENG-412");
+    press("/notes.md");
 
-    expect(openedUrls()).toEqual([]);
+    await vi.waitFor(() => expect(openedFiles).toEqual(["/notes.md"]));
   });
 
   const filler = `${"word ".repeat(500)}\n\n`;
@@ -685,6 +705,7 @@ describe("web Markdown matchers", () => {
   it.each([
     ["is the last thing revealed", "See ENG-4"],
     ["is closed only by the stabilizer", "See **ENG-4"],
+    ["is written with a Markdown escape", "See ENG\\-4"],
     ["ends the unsealed tail of a long reply", `${filler}${filler}See **ENG-4`],
   ])("ignores a press while the streaming match %s", (_name, text) => {
     const { matchers, pressed } = recordingMatchers(issueKey);
@@ -707,19 +728,13 @@ describe("web Markdown matchers", () => {
     expect(pressed).toEqual(["ENG-4"]);
   });
 
-  it("opens no link menu on a match a matcher owns", async () => {
+  it("opens no link menu on a match a matcher owns", () => {
     const { matchers } = recordingMatchers(/\bobsidian:\/\/note\/\d+/);
     const rightClick = (owned: boolean) => {
       renderMarkdownWithProviders("See obsidian://note/1 today", {
         matchers: owned ? matchers : { ...matchers, pressFor: () => null },
       });
-      const link = container.querySelector("a");
-      if (!link) throw new Error("Expected a link");
-      const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
-      act(() => {
-        link.dispatchEvent(event);
-      });
-      return event.defaultPrevented;
+      return opensLinkMenu("obsidian://note/1");
     };
 
     expect(rightClick(true)).toBe(false);

@@ -229,6 +229,7 @@ export function useMarkdownSource(
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
     linkRecognition: prepared.linkRecognition,
     linkSource: prepared.linkSource,
+    isBuiltInLink: prepared.isBuiltInLink,
     imageSources: Object.fromEntries([...resolved].map(([source, url]) => [url, source])),
   };
 }

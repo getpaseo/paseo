@@ -9,6 +9,7 @@ import {
   type ComponentProps,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { decodeString } from "micromark-util-decode-string";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
@@ -38,7 +39,7 @@ import {
 } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
-import { isBuiltInTextLink, PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
+import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
 import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
@@ -302,7 +303,7 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
+  const { markdown, imageSources, linkRecognition, linkSource, isBuiltInLink } = useMarkdownSource(
     stabilizedText,
     resolveHostImageContext(destinations, imageContext, environment),
     {
@@ -325,17 +326,11 @@ const MarkdownPart = memo(function MarkdownPart({
     const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
     if (forgeUrl) return { kind: "web", url: forgeUrl };
     const matcherPress =
-      matchers &&
-      sourceType === "text" &&
-      !isBuiltInTextLink(url, {
-        destinations,
-        forgeReferencePattern: activeForgeShorthand?.pattern,
-      })
-        ? matchers.pressFor(url)
-        : null;
+      matchers && sourceType === "text" && !isBuiltInLink(url) ? matchers.pressFor(url) : null;
     if (matcherPress) {
       // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`.
-      if (streaming && (revealedText ?? text).endsWith(url)) return { kind: "inert" };
+      // `url` is the rendered text, so compare it with the source's escapes and references decoded.
+      if (streaming && decodeString(revealedText ?? text).endsWith(url)) return { kind: "inert" };
       return { kind: "matcher", press: matcherPress };
     }
     if (httpsOnly) {
