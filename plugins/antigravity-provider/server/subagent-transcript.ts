@@ -19,6 +19,16 @@ const TIMESTAMP_HEADER_RE = /^(?:(?:Created At|Completed At): [^\r\n]*\r?\n)+/;
 const COMPLETED_AT_HEADER_RE = /^Completed At:\s*([^\r\n]+)/m;
 const CREATED_AT_HEADER_RE = /^Created At:\s*([^\r\n]+)/m;
 export const IDLE_NOTICE_RE = /^Subagent\s+([^\s]+)\s+has gone idle\.?$/;
+// agy broadcasts this instead of a per-subagent idle notice when a force cancellation or a server
+// restart stops every subagent of the transcript's session at once.
+export const ALL_STOPPED_NOTICE_RE =
+  /^\[Notice\] All your subagents and background tasks have been stopped\b/;
+// After a server restart, manage_subagents lists stopped subagents as "unspecified" rather than "idle".
+const MANAGED_SUBAGENT_STOPPED_STATES = new Set(["idle", "unspecified"]);
+
+export function isManagedSubagentStopped(state: string | undefined): boolean {
+  return state !== undefined && MANAGED_SUBAGENT_STOPPED_STATES.has(state);
+}
 export const SENDER_RE = /\bsender=([^\s\]]+)/;
 const MESSAGE_TIMESTAMP_RE = /\btimestamp=([^\s\]]+)/;
 const SYSTEM_MESSAGE_CONTENT_RE =

@@ -4777,6 +4777,274 @@ describe("subagents", () => {
     }
   });
 
+  async function openStopTestSession(nativeSessionId: string, sessionId: string) {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: ${JSON.stringify(nativeSessionId)}, update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: ${JSON.stringify(nativeSessionId)}, modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = async (clientMessageId: string) => {
+      await connection.send({
+        type: "session.prompt",
+        sessionId,
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Tick" }] },
+        },
+      });
+    };
+    await connection.send({
+      type: "session.open",
+      requestId: `open-${sessionId}`,
+      sessionId,
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+    });
+    await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+    return { appDataDir, connection, events, prompt };
+  }
+
+  function createdSubagentStep(stepIndex: number, childId: string, timestamp: string) {
+    return {
+      step_index: stepIndex,
+      type: "GENERIC",
+      status: "DONE",
+      created_at: timestamp,
+      content: `Created At: ${timestamp}\nCreated the following subagent:\n{"conversationId":"${childId}"}\n`,
+    };
+  }
+
+  it.each([
+    ["user force cancellation", "force-cancel"],
+    ["server restart", "server-restart"],
+  ])("cancels running subagents when agy stops them all due to %s", async (reason, slug) => {
+    const parentId = `stop-${slug}-parent`;
+    const waitingChild = `stop-${slug}-waiting`;
+    const busyChild = `stop-${slug}-busy`;
+    const { appDataDir, connection, events, prompt } = await openStopTestSession(
+      `agy-stop-${slug}-1`,
+      parentId,
+    );
+    try {
+      const rootPath = await writeTranscriptLines(appDataDir, `agy-stop-${slug}-1`, [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T06:39:55Z",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Waiter"', Prompt: '"Run the build"' } },
+            { name: "invoke_subagent", args: { Role: '"Reader"', Prompt: '"Read files"' } },
+          ],
+        },
+        createdSubagentStep(1, waitingChild, "2026-12-23T06:39:55Z"),
+        createdSubagentStep(2, busyChild, "2026-12-23T06:39:56Z"),
+      ]);
+      // A child waiting on a background task: its run_command already returned RUNNING and its
+      // last planner step has no tool calls, so only an idle notice or a stop notice settles it.
+      await writeTranscriptLines(appDataDir, waitingChild, [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T06:41:00Z",
+          tool_calls: [{ name: "run_command", args: { CommandLine: '"npm run build"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "RUNNING",
+          created_at: "2026-12-23T06:41:08Z",
+          content: "Tool is running as a background task with task id: task-18",
+        },
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T06:41:21Z",
+          content: "Waiting for the build",
+        },
+      ]);
+      // A child stopped between a planner tool call and its result.
+      await writeTranscriptLines(appDataDir, busyChild, [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T06:41:30Z",
+          tool_calls: [{ name: "read_file", args: { Path: '"/slow.txt"' } }],
+        },
+      ]);
+      await prompt(`stop-${slug}-turn-1`);
+      await expect
+        .poll(() => events.some(timelineAssistantText(waitingChild, "Waiting for the build")))
+        .toBe(true);
+      await expect
+        .poll(() => events.some(toolCallWithStatus(busyChild, `${busyChild}:call:0:0`, "running")))
+        .toBe(true);
+
+      await appendFile(
+        rootPath,
+        `${JSON.stringify({
+          step_index: 3,
+          source: "SYSTEM",
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          created_at: "2026-12-23T06:41:39Z",
+          content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T06:41:39Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to ${reason}. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>`,
+        })}\n`,
+      );
+      await prompt(`stop-${slug}-turn-2`);
+
+      await expect
+        .poll(() => events.some(turnEvent(waitingChild, "canceled", `${waitingChild}:turn:1`)))
+        .toBe(true);
+      await expect
+        .poll(() => events.some(turnEvent(busyChild, "canceled", `${busyChild}:turn:1`)))
+        .toBe(true);
+      expect(events.some(toolCallWithStatus(busyChild, `${busyChild}:call:0:0`, "canceled"))).toBe(
+        true,
+      );
+      // Stopped subagents can be revived with a new message, so they stay open.
+      expect(events.some(sessionClosed(waitingChild))).toBe(false);
+      expect(events.some(sessionClosed(busyChild))).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("ignores a stop notice quoted by a non-system sender", async () => {
+    const parentId = "stop-quote-parent";
+    const childId = "stop-quote-child";
+    const { appDataDir, connection, events, prompt } = await openStopTestSession(
+      "agy-stop-quote-1",
+      parentId,
+    );
+    try {
+      const rootPath = await writeTranscriptLines(appDataDir, "agy-stop-quote-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Waiter"', Prompt: '"Wait"' } }],
+        },
+        createdSubagentStep(1, childId, "2026-12-23T07:00:00Z"),
+      ]);
+      await writeTranscriptLines(appDataDir, childId, [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T07:00:01Z",
+          content: "Still waiting",
+        },
+      ]);
+      await prompt("stop-quote-turn-1");
+      await expect
+        .poll(() => events.some(timelineAssistantText(childId, "Still waiting")))
+        .toBe(true);
+      await appendFile(
+        rootPath,
+        `${JSON.stringify({
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          created_at: "2026-12-23T07:00:02Z",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-23T07:00:02Z sender=agy-other-1 content=[Notice] All your subagents and background tasks have been stopped due to user force cancellation.\n</SYSTEM_MESSAGE>",
+        })}\n${JSON.stringify({
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T07:00:03Z",
+          content: "Parent reply",
+        })}\n`,
+      );
+      await prompt("stop-quote-turn-2");
+      // Give the observer a poll to process the quoted notice.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(events.some(turnEvent(childId, "canceled"))).toBe(false);
+      expect(events.some(turnEvent(childId, "completed"))).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("settles a subagent that manage_subagents lists as unspecified after a restart", async () => {
+    const parentId = "unspecified-parent";
+    const childId = "unspecified-child";
+    const { appDataDir, connection, events, prompt } = await openStopTestSession(
+      "agy-unspecified-1",
+      parentId,
+    );
+    try {
+      const rootPath = await writeTranscriptLines(appDataDir, "agy-unspecified-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Waiter"', Prompt: '"Wait"' } }],
+        },
+        createdSubagentStep(1, childId, "2026-12-23T09:00:00Z"),
+      ]);
+      await writeTranscriptLines(appDataDir, childId, [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T09:00:01Z",
+          content: "Waiting",
+        },
+      ]);
+      await prompt("unspecified-turn-1");
+      await expect.poll(() => events.some(timelineAssistantText(childId, "Waiting"))).toBe(true);
+      await appendFile(
+        rootPath,
+        `${JSON.stringify({
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-23T09:32:00Z",
+          tool_calls: [{ name: "manage_subagents", args: { Action: '"list"' } }],
+        })}\n${JSON.stringify({
+          step_index: 3,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: "2026-12-23T09:32:00Z",
+          content: `Created At: 2026-12-23T09:32:00Z\nCompleted At: 2026-12-23T09:32:01Z\nYou have 1 active subagent(s):\n[{"conversationId":"${childId}","state":"unspecified"}]\n`,
+        })}\n`,
+      );
+      await prompt("unspecified-turn-2");
+      await expect
+        .poll(() => events.some(turnEvent(childId, "completed", `${childId}:turn:1`)))
+        .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("preserves nested baseline topology and opens ancestors on wake", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");

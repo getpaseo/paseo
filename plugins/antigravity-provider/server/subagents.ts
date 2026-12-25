@@ -14,8 +14,10 @@ import {
   extractUserInputText,
   fileUriToLocalPath,
   genericToolStatus,
+  ALL_STOPPED_NOTICE_RE,
   IDLE_NOTICE_RE,
   isIdleFollowUpStep,
+  isManagedSubagentStopped,
   isNonBlankString,
   isSafeSessionId,
   JsonlFileReader,
@@ -667,18 +669,21 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const content = ctx.step.content;
     if (typeof content !== "string") return;
     const sender = SENDER_RE.exec(content)?.[1];
-    // Only a system-authored notice settles a turn; message bodies can quote this phrase.
-    const idleMatch =
-      sender === "system" ? IDLE_NOTICE_RE.exec(extractSystemMessageBody(content)) : null;
-    if (idleMatch) {
-      await this.settleIdleChild(
-        idleMatch[1]!,
-        ctx.emit,
-        messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
-      );
+    if (!sender) return;
+    // Only a system-authored notice settles a turn; message bodies can quote these phrases.
+    if (sender === "system") {
+      const body = extractSystemMessageBody(content);
+      const noticeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at);
+      const idleMatch = IDLE_NOTICE_RE.exec(body);
+      if (idleMatch) {
+        await this.settleIdleChild(idleMatch[1]!, ctx.emit, noticeTimestamp);
+      } else if (ALL_STOPPED_NOTICE_RE.test(body) && ctx.emit) {
+        for (const child of this.childrenByParent.get(ctx.owner.id) ?? []) {
+          await this.stopChildTree(child, noticeTimestamp);
+        }
+      }
       return;
     }
-    if (!sender || sender === "system") return;
     if (await this.handleSentChildMessage(ctx, sender, content)) return;
     this.handleParentMessage(ctx, sender, content);
   }
@@ -705,6 +710,30 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       plannerTerminalState(target.lifecycle.lastPlannerStatus),
       target.lifecycle.lastError,
     );
+  }
+
+  /**
+   * Cancels the running turn of a child agy stopped with its whole subtree. agy writes no idle
+   * notice and no CANCELED record for these, so nothing later in a transcript settles them. The
+   * child stays open: a new message revives it.
+   */
+  private async stopChildTree(child: ChildState, stopTimestamp: number | null): Promise<void> {
+    if (!isOpenChild(child)) return;
+    const crossed = await this.drainChildLines(child, stopTimestamp);
+    for (const descendant of this.childrenByParent.get(child.id) ?? []) {
+      await this.stopChildTree(descendant, stopTimestamp);
+    }
+    if (crossed || child.lifecycle.phase !== "running") return;
+    if (
+      stopTimestamp !== null &&
+      child.lifecycle.wakeTimestamp !== null &&
+      stopTimestamp < child.lifecycle.wakeTimestamp
+    ) {
+      return;
+    }
+    this.cancelPendingToolCalls(child);
+    child.pendingToolCalls.length = 0;
+    this.finishChildTurn(child, "canceled");
   }
 
   /** Returns true when the sender is a child of `owner`, whether or not its turn finished. */
@@ -953,7 +982,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       const list = parseManagedSubagentsList(rawContent);
       if (!list) return;
       for (const entry of list) {
-        if (entry.state === "idle") {
+        if (isManagedSubagentStopped(entry.state)) {
           await this.settleIdleChild(entry.conversationId, true, listTimestamp);
         }
       }
