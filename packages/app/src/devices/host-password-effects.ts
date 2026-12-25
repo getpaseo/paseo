@@ -1,12 +1,12 @@
 import type { AccessPolicy } from "@getpaseo/protocol/access";
-import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import {
   describeSignIn,
   findOpenRoutes,
   signInRulesOf,
   type SignInStatus,
 } from "@getpaseo/protocol/sign-in-status";
-import { buildAccessImpact, enablingClosesRelay, type AccessImpact } from "./access/access-impact";
+import { buildAccessImpact, type AccessImpact } from "./access/access-impact";
+import { signsInAs } from "./access/this-device-sign-in";
 import type { LiveClients } from "./live-clients";
 
 export type PasswordChange = "set" | "change" | "remove";
@@ -15,6 +15,7 @@ export type PasswordChange = "set" | "change" | "remove";
 export interface PasswordHost {
   /** This device is on the host machine, so the host never asks it for the password. */
   isLocalCredential: boolean;
+  /** Every connection, command line and MCP included. */
   clients: LiveClients;
   /** `null` on a host without accounts, which has no invites and no access control. */
   accounts: PasswordHostAccounts | null;
@@ -80,12 +81,14 @@ export function describePasswordChange(
 function describeSet({ accounts, clients }: PasswordHost): PasswordChangeEffects {
   const turnsAccessControlOn = accounts !== null && !accounts.independentHostPassword;
   const closesRelay =
-    turnsAccessControlOn && accounts.policy !== null && enablingClosesRelay(accounts.policy);
+    turnsAccessControlOn &&
+    accounts.policy !== null &&
+    findOpenRoutes(signInRulesOf(accounts.policy, false)).relay;
   return {
     ...NO_EFFECTS,
     sentence: turnsAccessControlOn ? "set_holds_access_control" : "set",
     warning: closesRelay ? "relay_stays_invite_only" : null,
-    impact: buildAccessImpact(clients),
+    impact: buildAccessImpact(clients, "host_password"),
   };
 }
 
@@ -123,28 +126,11 @@ function removalSentence(
   return signsIn ? "remove_signs_in" : null;
 }
 
-/**
- * The account this device signs in to when the password goes, or `null` when it does not. The host
- * saves a sign-in for a device that only the password let in, if any route will need an invite.
- * Worked out from what is known before the change, so a change that fails has nothing to take back.
- */
+/** Removing the password signs this device in if any route will need an invite. */
 function removalSignsInAs(
   { isLocalCredential, clients }: PasswordHost,
   { policy, currentCredentialId, accountLabel }: PasswordHostAccounts,
 ): string | null {
-  if (!policy || isLocalCredential || currentCredentialId !== null) return null;
-  if (findOpenRoutes(signInRulesOf(policy, false)).relay) return null;
-  if (clients.status !== "ready") return null;
-  const current = clients.sessions.find((session) => session.isCurrentSession);
-  return current && restsOnPassword(current) ? accountLabel : null;
-}
-
-/**
- * How a session got in when it has only the password to rest on. `unprotected` came in before there
- * was one. Any other way in is not claimed to sign this device in.
- */
-const RESTS_ON_PASSWORD = new Set(["password", "header_bearer", "unprotected"]);
-
-function restsOnPassword({ authMethod }: DaemonSessionSummary): boolean {
-  return typeof authMethod === "string" && RESTS_ON_PASSWORD.has(authMethod);
+  if (!policy || findOpenRoutes(signInRulesOf(policy, false)).relay) return null;
+  return signsInAs({ isLocalCredential, currentCredentialId, accountLabel, clients });
 }

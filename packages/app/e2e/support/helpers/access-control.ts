@@ -1,4 +1,7 @@
-import { expect, type Page } from "@playwright/test";
+import { createMemoryDeviceKeyStore } from "@getpaseo/client";
+import { createHostClient } from "@getpaseo/client/node";
+import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { connectAsOwner } from "./host-owner";
 import { runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
@@ -20,10 +23,15 @@ function relayInvitesButton(page: Page) {
   return page.getByRole("button", { name: "Require invites over relay" });
 }
 
-/** Closes the old relay route for good. The callout that offers it goes with it. */
-export async function requireInvitesOverRelay(page: Page): Promise<void> {
+export async function openRequireRelayInvites(page: Page): Promise<void> {
   await relayInvitesButton(page).click();
-  await page.getByTestId("require-relay-invites-confirm").click();
+  await expect(accessControlSheet(page, "Require invites over relay")).toBeVisible();
+}
+
+/** Closes the old relay route for good. The callout that offers it goes with it. */
+export async function confirmRequireRelayInvites(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Require invites", exact: true }).click();
+  await expectNoAccessControlSheet(page);
   await expectNoRelayInvitesOffer(page);
 }
 
@@ -37,6 +45,13 @@ export async function expectThisDeviceListedOnce(page: Page): Promise<void> {
   await expect(account.getByText("This device", { exact: true })).toHaveCount(1);
   await expect(page.getByTestId("devices-connected-clients-card")).toHaveCount(0);
   await expect(page.getByTestId("devices-other-connections-card")).toHaveCount(0);
+}
+
+/** The page lists this one, and leaves out command line and MCP connections. */
+export async function expectOnlyOtherConnection(page: Page, name: string): Promise<void> {
+  const card = page.getByTestId("devices-other-connections-card");
+  await expect(card.getByText(name, { exact: true })).toBeVisible();
+  await expect(card.getByText(/^(CLI|MCP)$/)).toHaveCount(0);
 }
 
 /** A password holds access control on: the switch cannot be turned off, and its row says why. */
@@ -80,10 +95,13 @@ export async function expectPasswordSheetOpensOnWhatItDoes(page: Page): Promise<
 }
 
 export async function expectDisconnectedByPassword(page: Page, devices: string[]): Promise<void> {
-  const card = page.getByTestId("daemon-password-disconnects");
-  await expect(card.getByTestId(/^connected-session-/)).toHaveCount(devices.length);
-  for (const device of devices) {
-    await expect(card.getByText(device, { exact: true })).toBeVisible();
+  await expectConnectionsListed(page.getByTestId("daemon-password-disconnects"), devices);
+}
+
+async function expectConnectionsListed(card: Locator, names: string[]): Promise<void> {
+  await expect(card.getByTestId(/^connected-session-/)).toHaveCount(names.length);
+  for (const name of names) {
+    await expect(card.getByText(name, { exact: true })).toBeVisible();
   }
 }
 
@@ -161,20 +179,95 @@ export async function expectToast(page: Page, message: string): Promise<void> {
   await expect(page.getByText(message, { exact: true })).toBeVisible();
 }
 
+/** The sheet that turns access control off. Everyone keeps their sign-in, so it lists nobody. */
+export async function openTurnOffAccessControl(page: Page): Promise<void> {
+  await accessControlSwitch(page).click();
+  await expect(accessControlSheet(page, "Turn off access control")).toBeVisible();
+  await expectAccessControlSheetSays(page, "Everyone stays signed in.");
+}
+
 export async function disableAccessControl(page: Page): Promise<void> {
-  const confirmation = page.waitForEvent("dialog");
-  const click = accessControlSwitch(page).click();
-  const dialog = await confirmation;
-  expect(dialog.message()).toContain("Disable access control?");
-  await dialog.accept();
-  await click;
+  await openTurnOffAccessControl(page);
+  await page.getByRole("button", { name: "Turn off", exact: true }).click();
   await expectAccessControl(page, "off");
+  await expectNoAccessControlSheet(page);
 }
 
 export async function enableAccessControl(page: Page): Promise<void> {
   await openEnableAccessControl(page);
-  await page.getByTestId("enable-access-control-confirm").click();
-  await expectNoEnableConfirmation(page);
+  await confirmEnableAccessControl(page);
+}
+
+export async function confirmEnableAccessControl(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Turn on", exact: true }).click();
+  await expectAccessControl(page, "on");
+  await expectNoAccessControlSheet(page);
+}
+
+const ACCESS_CONTROL_SHEET =
+  /^(turn-on-access-control|turn-off-access-control|require-relay-invites)-/;
+
+function accessControlSheetPart(page: Page, part: string) {
+  return page.getByTestId(new RegExp(`${ACCESS_CONTROL_SHEET.source}${part}$`));
+}
+
+function accessControlSheet(page: Page, title: string) {
+  return accessControlSheetPart(page, "sheet").filter({ hasText: title });
+}
+
+export async function expectAccessControlSheetSays(page: Page, sentence: string): Promise<void> {
+  await expect(accessControlSheetPart(page, "info")).toHaveText(sentence);
+}
+
+/** What a new device needs once the open sheet's change is made. */
+export async function expectSignInAfterChange(page: Page, status: string): Promise<void> {
+  await expect(
+    accessControlSheetPart(page, "after-change").getByText(status, { exact: true }),
+  ).toBeVisible();
+}
+
+/** The other devices the open sheet's change leaves signed in, each with how it is signed in. */
+export async function expectStaysSignedIn(
+  page: Page,
+  devices: { name: string; how: string }[],
+): Promise<void> {
+  const card = accessControlSheetPart(page, "stays");
+  for (const { name, how } of devices) {
+    await expect(card.getByText(name, { exact: true })).toBeVisible();
+    await expect(card.getByText(how, { exact: true })).toBeVisible();
+  }
+}
+
+/** A device of someone new, on the network of the host, that joined with an invite and is online. */
+export async function connectInvitedDevice(
+  daemon: IsolatedHostDaemon,
+  { account, device }: { account: string; device: string },
+) {
+  const owner = await connectAsOwner(daemon, "cid_e2e_inviting_owner");
+  const { token } = await owner
+    .createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: account,
+      targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
+    })
+    .finally(() => owner.close());
+  const client = createHostClient(`127.0.0.1:${daemon.port}`, {
+    clientId: "cid_e2e_invited_device",
+    clientType: "mobile",
+    clientInfo: { name: device },
+    invite: token,
+    deviceKeyStore: createMemoryDeviceKeyStore(),
+    reconnect: { enabled: false },
+  });
+  await client.connect();
+  return client;
+}
+
+export async function expectDisconnectedByAccessControl(
+  page: Page,
+  connections: string[],
+): Promise<void> {
+  await expectConnectionsListed(accessControlSheetPart(page, "disconnects"), connections);
 }
 
 /** `paseo access <command>`, run on the host machine while the app is open somewhere else. */
@@ -202,25 +295,20 @@ export async function expectHostPassword(page: Page, state: "On" | "Off"): Promi
   await expect(page.getByTestId("devices-password-row")).toContainText(state);
 }
 
-/** The confirmation that turns access control on, which warns that old relay links will close. */
 export async function openEnableAccessControl(page: Page): Promise<void> {
   await accessControlSwitch(page).click();
-  await expect(page.getByTestId("enable-access-control-sheet")).toBeVisible();
+  await expect(accessControlSheet(page, "Turn on access control")).toBeVisible();
 }
 
-export async function cancelEnableAccessControl(page: Page): Promise<void> {
-  await page.getByTestId("enable-access-control-cancel").click();
-  await expectNoEnableConfirmation(page);
+export async function cancelAccessControlSheet(page: Page): Promise<void> {
+  await accessControlSheetPart(page, "cancel").click();
+  await expectNoAccessControlSheet(page);
 }
 
-export async function expectNoEnableConfirmation(page: Page): Promise<void> {
-  await expect(page.getByTestId("enable-access-control-sheet")).toHaveCount(0);
+export async function expectNoAccessControlSheet(page: Page): Promise<void> {
+  await expect(accessControlSheetPart(page, "sheet")).toHaveCount(0);
 }
 
 export async function expectRelayLatchWarning(page: Page): Promise<void> {
   await expect(page.getByTestId("relay-latch-warning")).toBeVisible();
-}
-
-export async function expectNoRelayLatchWarning(page: Page): Promise<void> {
-  await expect(page.getByTestId("relay-latch-warning")).toHaveCount(0);
 }

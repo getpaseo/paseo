@@ -8,7 +8,7 @@ import { StatusDot } from "./status-dot";
 
 const ONLINE_DOT = <StatusDot tone="online" />;
 
-/** The connected devices a confirmation names: who each one is and how it is connected. */
+/** The other connections a confirmation names: who each one is and how it is connected. */
 export function SessionCard({
   sessions,
   testID,
@@ -25,7 +25,7 @@ export function SessionCard({
   );
 }
 
-/** Stands in for the cards while a confirmation cannot name the connected devices. */
+/** Stands in for the card while a confirmation cannot name the connected devices. */
 export function SessionsPending({
   status,
   testID,
@@ -38,8 +38,8 @@ export function SessionsPending({
     <Text style={styles.pending} testID={testID}>
       {t(
         status === "loading"
-          ? "devices.accessImpact.clientsLoading"
-          : "devices.accessImpact.clientsUnavailable",
+          ? "devices.accessControl.clientsLoading"
+          : "devices.accessControl.clientsUnavailable",
       )}
     </Text>
   );
@@ -47,16 +47,10 @@ export function SessionsPending({
 
 function SessionRow({ session }: { session: DaemonSessionSummary }) {
   const { t } = useTranslation();
-  const title = formatSessionTitle(session, t);
-  const thisDevice = t("devices.connected.thisDevice");
-  const hint =
-    session.isCurrentSession && title !== thisDevice
-      ? thisDevice
-      : formatTransportLabel(session.transport, null, t);
   return (
     <SettingsRow
-      label={title}
-      hint={hint}
+      label={formatSessionTitle(session, t)}
+      hint={formatTransportLabel(session.transport, null, t)}
       leading={ONLINE_DOT}
       testID={`connected-session-${session.sessionId}`}
     />

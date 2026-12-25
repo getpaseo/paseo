@@ -30,7 +30,7 @@ import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
-import { useLiveClients } from "./use-live-clients";
+import { useEveryConnection, useLiveClients } from "./use-live-clients";
 import type { DaemonPasswordMode } from "./daemon-password-form-model";
 
 const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
@@ -408,15 +408,15 @@ export function DevicesAccessSection({
   serverId,
   isOnline,
   serverInfo,
-  clients,
+  connections,
   accessControl,
   callout,
 }: {
   serverId: string;
   isOnline: boolean;
   serverInfo: DaemonServerInfo | null;
-  /** Names the devices a new password disconnects. */
-  clients: LiveClients;
+  /** Every connection, for naming those a new password ends. */
+  connections: LiveClients;
   /**
    * The row below the password row, on a host with accounts. The page already says who may
    * connect there, so the password row drops its own hint.
@@ -481,7 +481,7 @@ export function DevicesAccessSection({
       {showPassword ? (
         <DaemonPasswordSheet
           serverId={serverId}
-          clients={clients}
+          clients={connections}
           visible={passwordSheetMode !== null}
           mode={passwordSheetMode ?? "set"}
           onClose={handleClosePasswordSheet}
@@ -498,7 +498,10 @@ export interface DevicesData {
   serverInfo: DaemonServerInfo | null;
   /** `server_info.features.daemonAccounts`: the host has accounts, protection and invitations. */
   daemonAccounts: boolean;
+  /** The sessions the page lists. */
   clients: LiveClients;
+  /** Every session, for working out what a change disconnects. Nothing on the page lists it. */
+  connections: LiveClients;
   connectedClients: readonly DaemonSessionSummary[];
   inboundDaemons: readonly DaemonSessionSummary[];
   hostNameBySessionId: ReadonlyMap<string, string | null>;
@@ -518,6 +521,8 @@ export function useDevicesData(serverId: string): DevicesData {
   const daemonAccounts = serverInfo?.features?.daemonAccounts === true;
 
   const clients = useLiveClients(serverId);
+  // Kept with the page, so a sheet names who it disconnects from its first frame.
+  const connections = useEveryConnection(serverId);
   const outboundDirectory = useOutboundHosts(serverId, isOnline && supportsConnectedHosts);
 
   const sessions = clients.status === "ready" ? clients.sessions : EMPTY_SESSIONS;
@@ -547,6 +552,7 @@ export function useDevicesData(serverId: string): DevicesData {
     serverInfo,
     daemonAccounts,
     clients,
+    connections,
     connectedClients,
     inboundDaemons,
     hostNameBySessionId,
@@ -603,7 +609,7 @@ export function LegacyDevicesView({ data }: { data: DevicesData }) {
         serverId={data.serverId}
         isOnline={data.isOnline}
         serverInfo={data.serverInfo}
-        clients={data.clients}
+        connections={data.connections}
       />
       <ConnectedClientsSection data={data} />
       <HostsSectionIfAny data={data} />
