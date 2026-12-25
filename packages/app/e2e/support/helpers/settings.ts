@@ -646,7 +646,8 @@ export async function expectHostProvidersCard(page: Page, serverId: string): Pro
 }
 
 export async function openAddProvider(page: Page): Promise<void> {
-  await page.getByTestId("provider-list-add").click();
+  // The list screen stays mounted under an open provider, so only one of the two is on screen.
+  await page.getByTestId("provider-list-add").filter({ visible: true }).click();
   await expect(page.getByRole("textbox", { name: "Search providers" })).toBeVisible();
 }
 
