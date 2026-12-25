@@ -96,6 +96,7 @@ import {
   openProviderDetail,
   openSettingsHost,
   openSettingsHostSection,
+  gotoProviderPage,
 } from "../support/helpers/settings";
 
 const CUSTOM_PROVIDER = {
@@ -724,6 +725,46 @@ test("reads a long provider error to its end on a short phone", async ({ page })
     await client.close().catch(() => undefined);
   }
 });
+
+// The status line lets a press beside its text through to the pencil above it. The text takes its own.
+for (const input of [
+  { name: "with a pointer at 1280", viewport: { width: 1280, height: 800 }, touch: false },
+  { name: "by touch at 390", viewport: MOBILE_VIEWPORT, touch: true },
+]) {
+  test.describe(`a failing provider's status text, pressed ${input.name}`, () => {
+    test.use({ viewport: input.viewport, hasTouch: input.touch, isMobile: input.touch });
+
+    test("opens the error sheet", async ({ page }) => {
+      const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+        clientIdPrefix: "provider-error-press-e2e",
+      });
+      try {
+        await client.patchDaemonConfig({
+          providers: {
+            [NOISY_PROVIDER.id]: {
+              extends: "acp",
+              label: NOISY_PROVIDER.name,
+              command: [process.execPath, "-e", NOISY_SCRIPT],
+            },
+          },
+        });
+        await gotoAppShell(page);
+        await gotoProviderPage(page, getServerId(), NOISY_PROVIDER.id);
+        await expectProviderStatus(page, `${NOISY_PROVIDER.name} isn't available`);
+
+        const status = page.getByTestId("provider-status").getByText("isn't available");
+        await (input.touch ? status.tap() : status.click());
+
+        await expect(page.getByTestId("provider-error")).toContainText("the last line");
+      } finally {
+        await client
+          .patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] })
+          .catch(() => undefined);
+        await client.close().catch(() => undefined);
+      }
+    });
+  });
+}
 
 // An ACP provider that runs until a test tells its command to fail, with two custom models.
 const CHECKED_PROVIDER = { id: "checked-acp", name: "Checked ACP" } as const;
