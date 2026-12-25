@@ -196,10 +196,12 @@ describe("evaluatePluginClientBundle", () => {
     Reflect.deleteProperty(globalThis, "__pluginRemovals");
   });
 
-  it.each(["tool_call", "notification"])("collects %s transformers and renderers", (itemType) => {
-    const plugin = evaluatePluginClientBundle(
-      "reports",
-      bundle(`
+  it.each(["tool_call", "notification", "provider_switch"])(
+    "collects %s transformers and renderers",
+    (itemType) => {
+      const plugin = evaluatePluginClientBundle(
+        "reports",
+        bundle(`
         function Card() { return null; }
         const schema = { safeParse(value) { return { success: true, data: value }; } };
         plugin.addTimelineTransformer({
@@ -214,15 +216,16 @@ describe("evaluatePluginClientBundle", () => {
           Component: Card,
         });
       `),
-    );
+      );
 
-    expect(plugin.timelineTransformers.map(({ id, query }) => ({ id, query }))).toEqual([
-      { id: "test-report", query: { itemType } },
-    ]);
-    expect(plugin.timelineRenderers.map(({ kind, version }) => ({ kind, version }))).toEqual([
-      { kind: "test-report", version: 1 },
-    ]);
-  });
+      expect(plugin.timelineTransformers.map(({ id, query }) => ({ id, query }))).toEqual([
+        { id: "test-report", query: { itemType } },
+      ]);
+      expect(plugin.timelineRenderers.map(({ kind, version }) => ({ kind, version }))).toEqual([
+        { kind: "test-report", version: 1 },
+      ]);
+    },
+  );
 
   it("warns and skips only the timeline transformer with an unknown item type", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

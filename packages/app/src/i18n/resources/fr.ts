@@ -2289,6 +2289,7 @@ export const fr: TranslationResources = {
       passwordOrInviteRequired: "Mot de passe de l’hôte ou invitation requis",
       passwordOrInviteRequiredHint:
         "Toute personne disposant de l’un ou de l’autre peut se connecter",
+      afterChange: "Après cette modification",
     },
     access: {
       title: "Accès",
@@ -2357,29 +2358,38 @@ export const fr: TranslationResources = {
         "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
     },
     password: {
-      setTitle: "Définir le mot de passe",
-      changeTitle: "Modifier le mot de passe",
-      removeTitle: "Supprimer le mot de passe",
+      setTitle: "Définir le mot de passe de l’hôte",
+      changeTitle: "Modifier le mot de passe de l’hôte",
+      removeTitle: "Supprimer le mot de passe de l’hôte",
       setAction: "Définir le mot de passe",
       setting: "Configuration...",
-      saveAction: "Enregistrer le mot de passe",
-      saving: "Enregistrement...",
+      changeAction: "Modifier le mot de passe",
+      changing: "Modification...",
       removeAction: "Supprimer le mot de passe",
       removing: "Suppression...",
       show: "Afficher le mot de passe",
       hide: "Masquer le mot de passe",
-      setInfo:
-        "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
-      setInfoAccessControl:
-        "Un mot de passe maintient le contrôle d'accès activé. Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le mot de passe ou une invitation. Cet appareil reste connecté.",
-      changeInfo:
-        "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
-      changeInfoAccessControl:
-        "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
+      intro: {
+        set: "Toute personne disposant de ce mot de passe a le contrôle total. Vous restez connecté.",
+        setHoldsAccessControl:
+          "Toute personne disposant de ce mot de passe a le contrôle total. Un mot de passe maintient le contrôle d'accès activé. Vous restez connecté.",
+        change:
+          "Toutes les personnes utilisant le mot de passe actuel sont déconnectées. Vous restez connecté.",
+        changeKeepsSignedInDevices:
+          "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
+        removeSignsIn: "Cet appareil se connecte en tant que {{name}}.",
+        removeSignsOut:
+          "Toutes les personnes utilisant le mot de passe sont déconnectées. Vous restez connecté.",
+        removeSignsOutAndIn:
+          "Toutes les personnes utilisant le mot de passe sont déconnectées. Cet appareil se connecte en tant que {{name}}.",
+        removeKeepsAccessControl:
+          "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
+        removeKeepsAccessControlAndSignsIn:
+          "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation. Cet appareil se connecte en tant que {{name}}.",
+      },
       removeWarning:
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
-      removeWarningKeepsAccessControl:
-        "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
+      disconnected: "Déconnectés jusqu’à leur prochaine connexion",
       fields: {
         current: "Mot de passe actuel",
         new: "Nouveau mot de passe",
@@ -2388,7 +2398,7 @@ export const fr: TranslationResources = {
       },
       errors: {
         currentRequired: "Saisissez le mot de passe actuel.",
-        currentIncorrect: "Le mot de passe actuel est incorrect.",
+        currentIncorrect: "Le mot de passe de l’hôte est incorrect.",
         tooShort: "Utilisez au moins 8 caractères.",
         tooLong: "Le mot de passe doit faire 72 octets ou moins.",
         mismatch: "Les mots de passe ne correspondent pas.",
@@ -2397,11 +2407,10 @@ export const fr: TranslationResources = {
         set: "Mot de passe défini.",
         setDisconnectedOne: "Mot de passe défini. 1 autre appareil déconnecté.",
         setDisconnectedOther: "Mot de passe défini. {{count}} autres appareils déconnectés.",
-        updated: "Mot de passe mis à jour.",
-        updatedDisconnectedOne: "Mot de passe mis à jour. 1 autre appareil déconnecté.",
-        updatedDisconnectedOther:
-          "Mot de passe mis à jour. {{count}} autres appareils déconnectés.",
-        removed: "Mot de passe supprimé.",
+        changed: "Mot de passe modifié.",
+        changedSignedOutOne: "Mot de passe modifié. 1 autre session déconnectée.",
+        changedSignedOutOther: "Mot de passe modifié. {{count}} autres sessions déconnectées.",
+        removed: "Mot de passe de l’hôte supprimé",
       },
     },
     connected: {

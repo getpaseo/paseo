@@ -2272,6 +2272,7 @@ export const es: TranslationResources = {
       inviteRequiredHint: "Solo pueden conectarse las personas que invites",
       passwordOrInviteRequired: "Se requiere la contraseña del host o una invitación",
       passwordOrInviteRequiredHint: "Cualquiera que tenga una de las dos puede conectarse",
+      afterChange: "Después de este cambio",
     },
     access: {
       title: "Acceso",
@@ -2339,29 +2340,38 @@ export const es: TranslationResources = {
         "No se pudo comprobar quién está conectado. Algunas conexiones podrían desconectarse.",
     },
     password: {
-      setTitle: "Establecer contraseña",
-      changeTitle: "Cambiar contraseña",
-      removeTitle: "Eliminar contraseña",
+      setTitle: "Establecer contraseña del host",
+      changeTitle: "Cambiar contraseña del host",
+      removeTitle: "Eliminar contraseña del host",
       setAction: "Establecer contraseña",
       setting: "Estableciendo...",
-      saveAction: "Guardar contraseña",
-      saving: "Guardando...",
+      changeAction: "Cambiar contraseña",
+      changing: "Cambiando...",
       removeAction: "Eliminar contraseña",
       removing: "Eliminando...",
       show: "Mostrar contraseña",
       hide: "Ocultar contraseña",
-      setInfo:
-        "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán esta contraseña. Este dispositivo seguirá conectado.",
-      setInfoAccessControl:
-        "Una contraseña mantiene activado el control de acceso. Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la contraseña o una invitación. Este dispositivo seguirá conectado.",
-      changeInfo:
-        "Los demás dispositivos remotos se desconectarán de inmediato y necesitarán la nueva contraseña. Este dispositivo seguirá conectado.",
-      changeInfoAccessControl:
-        "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
+      intro: {
+        set: "Cualquiera con esta contraseña tiene control total. Tu sesión sigue iniciada.",
+        setHoldsAccessControl:
+          "Cualquiera con esta contraseña tiene control total. Una contraseña mantiene activado el control de acceso. Tu sesión sigue iniciada.",
+        change:
+          "Se cierra la sesión de todos los que usan la contraseña actual. Tu sesión sigue iniciada.",
+        changeKeepsSignedInDevices:
+          "Los dispositivos con acceso propio siguen conectados. Las demás conexiones remotas se desconectan de inmediato y necesitan la nueva contraseña o una invitación. Este dispositivo seguirá conectado.",
+        removeSignsIn: "Este dispositivo inicia sesión como {{name}}.",
+        removeSignsOut:
+          "Se cierra la sesión de todos los que usan la contraseña. Tu sesión sigue iniciada.",
+        removeSignsOutAndIn:
+          "Se cierra la sesión de todos los que usan la contraseña. Este dispositivo inicia sesión como {{name}}.",
+        removeKeepsAccessControl:
+          "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
+        removeKeepsAccessControlAndSignsIn:
+          "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación. Este dispositivo inicia sesión como {{name}}.",
+      },
       removeWarning:
         "Cualquiera con un enlace de emparejamiento o acceso a la red podrá conectarse sin contraseña.",
-      removeWarningKeepsAccessControl:
-        "El control de acceso sigue activado. Los dispositivos nuevos necesitarán una invitación.",
+      disconnected: "Desconectados hasta iniciar sesión",
       fields: {
         current: "Contraseña actual",
         new: "Nueva contraseña",
@@ -2370,7 +2380,7 @@ export const es: TranslationResources = {
       },
       errors: {
         currentRequired: "Introduce la contraseña actual.",
-        currentIncorrect: "La contraseña actual es incorrecta.",
+        currentIncorrect: "La contraseña del host es incorrecta.",
         tooShort: "Usa al menos 8 caracteres.",
         tooLong: "La contraseña debe tener 72 bytes o menos.",
         mismatch: "Las contraseñas no coinciden.",
@@ -2380,11 +2390,10 @@ export const es: TranslationResources = {
         setDisconnectedOne: "Contraseña establecida. Se desconectó otro dispositivo.",
         setDisconnectedOther:
           "Contraseña establecida. Se desconectaron otros {{count}} dispositivos.",
-        updated: "Contraseña actualizada.",
-        updatedDisconnectedOne: "Contraseña actualizada. Se desconectó otro dispositivo.",
-        updatedDisconnectedOther:
-          "Contraseña actualizada. Se desconectaron otros {{count}} dispositivos.",
-        removed: "Contraseña eliminada.",
+        changed: "Contraseña cambiada.",
+        changedSignedOutOne: "Contraseña cambiada. Se cerró 1 sesión más.",
+        changedSignedOutOther: "Contraseña cambiada. Se cerraron {{count}} sesiones más.",
+        removed: "Contraseña del host eliminada",
       },
     },
     connected: {
