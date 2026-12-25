@@ -286,7 +286,6 @@
               "server/agent/mcp-server.test.ts": ["mkdtemp", "rm"],
               "server/agent/mcp-token-auth.e2e.test.ts": ["mkdtemp", "rm"],
               "server/agent/mutable-provider-config-owner.test.ts": ["mkdtempSync", "rmSync"],
-              "server/agent/opencode-reasoning.e2e.test.ts": ["mkdtemp", "rm"],
               "server/agent/plugin-provider.test.ts": ["mkdtemp", "rm"],
               "server/agent/projected-timeline-contract.test.ts": ["mkdtemp", "rm"],
               "server/agent/prompt-attachments.test.ts": ["mkdtemp", "rm"],
@@ -559,7 +558,6 @@
               "server/daemon-e2e/codex-steer-starting.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/fork-background-work.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/git-diff-bottleneck.local.e2e.test.ts": ["mkdtempSync", "rmSync"],
-              "server/daemon-e2e/images.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/daemon-e2e/model-resolution-on-init.real.e2e.test.ts": [
                 "mkdtempSync",
                 "rmSync"
