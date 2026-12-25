@@ -1383,6 +1383,125 @@ export default function contribute(server: any) { server.registerProvider(provid
     );
   });
 
+  it("preserves exact framing across batched, fragmented, UTF-8, CRLF, and >16 KiB overflow lines", async () => {
+    const directory = await createPlugin(
+      "framing-edge-cases",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild("framing-edge-cases", []);
+    const runtime = createTestRuntime({ spawnChild: () => child });
+    await runtime.startPlugin("framing-edge-cases", directory);
+
+    const maxLineBytes = 16 * 1024;
+    // Batched multi-line fast path with empty lines, CRLF, and exact boundary CRLF
+    child.stdout.write("\n\r\nbatched-1\r\nbatched-2\n");
+    const exactBoundaryCr = `${"a".repeat(maxLineBytes - 1)}\r\n`;
+    child.stdout.write(exactBoundaryCr);
+
+    // Single-chunk >16 KiB overflow where byte 16383 is \r (must NOT strip \r on overflow)
+    const overflowWithCr = `${"b".repeat(maxLineBytes - 1)}\rEXTRA\n`;
+    child.stdout.write(overflowWithCr);
+
+    // Fragmented multi-chunk line including split multi-byte UTF-8 ("🚀" = F0 9F 9A 80) and split CRLF
+    const rocket = Buffer.from("🚀", "utf8");
+    child.stderr.write(Buffer.from("frag-"));
+    child.stderr.write(rocket.subarray(0, 2));
+    child.stderr.write(rocket.subarray(2));
+    child.stderr.write(Buffer.from("-end\r"));
+    child.stderr.write(Buffer.from("\n"));
+
+    // Fragmented >16 KiB overflow across many chunks with \r at byte 16383
+    for (let i = 0; i < 16; i += 1) {
+      const piece = i === 15 ? `${"c".repeat(1023)}\r` : "c".repeat(1024);
+      child.stderr.write(piece);
+    }
+    child.stderr.write("overflow-tail-1");
+    child.stderr.write("overflow-tail-2\n");
+
+    // Unflushed fragments on both streams: stdout written before stderr -> stdout flushes first
+    child.stdout.write("unflushed-stdout-part1");
+    child.stderr.write("unflushed-stderr");
+    child.stdout.write("-part2");
+
+    await runtime.stopPluginById("framing-edge-cases");
+
+    const captured = runtime
+      .getLogs("framing-edge-cases")
+      .filter((entry) => !entry.message.startsWith("[paseo]"))
+      .map(({ stream, message }) => ({ stream, message }));
+
+    expect(captured).toEqual([
+      { stream: "stdout", message: "" },
+      { stream: "stdout", message: "" },
+      { stream: "stdout", message: "batched-1" },
+      { stream: "stdout", message: "batched-2" },
+      { stream: "stdout", message: "a".repeat(maxLineBytes - 1) },
+      { stream: "stdout", message: `${"b".repeat(maxLineBytes - 1)}\r` },
+      { stream: "stderr", message: "frag-🚀-end" },
+      { stream: "stderr", message: `${"c".repeat(maxLineBytes - 1)}\r` },
+      { stream: "stderr", message: "unflushed-stderr" },
+      { stream: "stdout", message: "unflushed-stdout-part1-part2" },
+    ]);
+  });
+
+  it("maintains exact ring-buffer order, sequence numbers, and byte bounds across wraparounds", async () => {
+    const directory = await createPlugin(
+      "ring-wrap",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild("ring-wrap", []);
+    const runtime = createTestRuntime({ spawnChild: () => child });
+    await runtime.startPlugin("ring-wrap", directory);
+
+    // Push 1,250 lines (2.5x MAX_LOG_ENTRIES) to wrap the ring buffer multiple times
+    for (let batch = 0; batch < 25; batch += 1) {
+      const lines = Array.from({ length: 50 }, (_, index) => `msg-${batch * 50 + index}`);
+      child.stdout.write(`${lines.join("\n")}\n`);
+    }
+
+    const wrapped = runtime.getLogs("ring-wrap");
+    expect(wrapped).toHaveLength(500);
+    expect(wrapped[0]?.message).toBe("msg-750");
+    expect(wrapped[499]?.message).toBe("msg-1249");
+    // 2 lifecycle messages ("[paseo] Loading plugin", "[paseo] Plugin ready") preceded msg-0
+    expect(wrapped[0]?.sequence).toBe(753);
+    expect(wrapped[499]?.sequence).toBe(1252);
+
+    // Transition from entry-count cap to byte cap (256 KiB) and back to small lines
+    const bigLine = "z".repeat(16 * 1024);
+    for (let i = 0; i < 18; i += 1) {
+      child.stderr.write(`${bigLine}\n`);
+    }
+    const byteCapped = runtime.getLogs("ring-wrap");
+    expect(byteCapped).toHaveLength(16);
+    expect(byteCapped[0]?.sequence).toBe(1255);
+    expect(byteCapped[15]?.sequence).toBe(1270);
+
+    // One small line forces eviction of one 16 KiB line so total bytes stay <= 256 KiB
+    child.stdout.write("after-big\n");
+    const afterSmall = runtime.getLogs("ring-wrap");
+    expect(afterSmall).toHaveLength(16);
+    expect(afterSmall[0]?.sequence).toBe(1256);
+    expect(afterSmall[15]).toMatchObject({
+      sequence: 1271,
+      stream: "stdout",
+      message: "after-big",
+    });
+    expect(
+      afterSmall.reduce((sum, entry) => sum + Buffer.byteLength(entry.message), 0),
+    ).toBeLessThanOrEqual(256 * 1024);
+
+    // clearLogs resets tail and sequence numbering
+    runtime.clearLogs("ring-wrap");
+    expect(runtime.getLogs("ring-wrap")).toEqual([]);
+    child.stdout.write("fresh-line\n");
+    expect(runtime.getLogs("ring-wrap")).toEqual([
+      expect.objectContaining({ sequence: 1, stream: "stdout", message: "fresh-line" }),
+    ]);
+
+    await runtime.stopPluginById("ring-wrap");
+  });
+
   it("captures output emitted during initialization and cleanup across reloads", async () => {
     const directory = await createPlugin(
       "lifecycle-output",
