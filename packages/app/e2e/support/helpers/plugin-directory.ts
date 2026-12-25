@@ -263,12 +263,14 @@ const PNG_1X1 = Buffer.from(
   "base64",
 );
 
+const LISTING_IMAGES = [1, 2, 3, 4, 5].map((number) => `/media/shot-${number}.png`);
+
 async function startRegistry(listing: Record<string, unknown>) {
   const date = "2026-10-03T00:00:00.000Z";
   const commit = (listing.artifact as { commit: string }).commit;
   const related = createRelatedFixtures(date);
   const prRadar = related.find((entry) => entry.id === "acme/pr-radar")!;
-  const detailDocument = {
+  const detailDocument: Record<string, unknown> = {
     ...listing,
     readme: `# ${LISTING.name}\n\n${LISTING.overview}\n\n## Capabilities\n\n- Adds a lightweight review checklist panel to every workspace.\n- Works across Desktop, Web, and Mobile without extra setup.`,
     health: {
@@ -380,7 +382,7 @@ async function startRegistry(listing: Record<string, unknown>) {
     }
   };
   const server = createServer((request, response) => {
-    if (request.url === "/media/en.png" || request.url === "/media/zh-CN.png") {
+    if (request.url?.startsWith("/media/")) {
       response.writeHead(200, { "Content-Type": "image/png" }).end(PNG_1X1);
       return;
     }
@@ -396,6 +398,8 @@ async function startRegistry(listing: Record<string, unknown>) {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing registry address");
   const origin = `http://127.0.0.1:${address.port}`;
+  listing.media = LISTING_IMAGES.map((image) => `${origin}${image}`);
+  detailDocument.media = listing.media;
   prRadar.media = [`${origin}/media/en.png`];
   prRadar.translations = {
     "zh-CN": { name: "PR 雷达", media: [`${origin}/media/zh-CN.png`] },
@@ -418,7 +422,12 @@ async function startRegistry(listing: Record<string, unknown>) {
         detailWaiters.set(listingId, list);
       });
     },
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        // Chromium opens spare connections that never send a request; close() waits for those.
+        server.closeAllConnections();
+      }),
   };
 }
 
@@ -492,6 +501,51 @@ export async function openFromInstalledTab(page: Page) {
   await page.getByRole("button", { name: "Back to plugins", exact: true }).click();
   await selectInstalledTab(page);
   await openPluginPage(page, LISTING.name, "directory-example");
+}
+
+function visibleTestId(page: Page, testId: string) {
+  return page.getByTestId(testId).filter({ visible: true });
+}
+
+/** The strip's arrows reach the images that do not fit, and each side's arrow goes at its end. */
+export async function browseListingImages(page: Page) {
+  const images = page.getByRole("button", { name: "Open image", exact: true });
+  const previous = visibleTestId(page, "plugin-media-previous");
+  const next = visibleTestId(page, "plugin-media-next");
+  await expect(images).toHaveCount(LISTING_IMAGES.length);
+  await expect(images.last()).not.toBeInViewport();
+  await expect(previous).toHaveCount(0);
+
+  await next.click();
+  await expect(previous).toBeVisible();
+  await expect(async () => {
+    if (await next.isVisible()) await next.click({ timeout: 1_000 });
+    await expect(images.last()).toBeInViewport({ ratio: 0.99, timeout: 1_000 });
+  }).toPass();
+  await expect(next).toHaveCount(0);
+  await expect(images.first()).not.toBeInViewport();
+}
+
+async function expectOpenImage(page: Page, image: string) {
+  await expect(page.getByTestId("attachment-lightbox-image").locator("img")).toHaveAttribute(
+    "src",
+    new RegExp(`${image}$`),
+  );
+}
+
+/** The full-size view steps with its buttons and the arrow keys, and wraps at both ends. */
+export async function stepThroughOpenListingImages(page: Page) {
+  await page.getByRole("button", { name: "Open image", exact: true }).last().click();
+  await expectOpenImage(page, "/media/shot-5.png");
+  await page.getByTestId("attachment-lightbox-next").click();
+  await expect(page.getByTestId("attachment-lightbox-close")).toHaveCSS("opacity", "1");
+  await expectOpenImage(page, "/media/shot-1.png");
+  await page.keyboard.press("ArrowLeft");
+  await expectOpenImage(page, "/media/shot-5.png");
+  await page.getByTestId("attachment-lightbox-previous").click();
+  await expectOpenImage(page, "/media/shot-4.png");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("attachment-lightbox")).toHaveCount(0);
 }
 
 /** Hovering a related plugin fetches its page before the click. */

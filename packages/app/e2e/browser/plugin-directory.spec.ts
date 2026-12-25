@@ -1,5 +1,7 @@
 import { expect } from "../support/fixtures";
 import {
+  browseListingImages,
+  stepThroughOpenListingImages,
   test,
   expectStillBrowsing,
   goBackToListing,
@@ -109,3 +111,18 @@ test("shows localized featured card and detail screenshots when the app language
   await page.setViewportSize({ width: 1280, height: 960 });
   await verifyLocalizedMediaInDirectory(page, directoryHost);
 });
+
+for (const width of [1280, 390]) {
+  test(`reaches every listing image with the arrows at ${width}px`, async ({
+    page,
+    directoryHost,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 960 });
+    await openDirectory(page, directoryHost);
+    await openListingPage(page);
+    await page.setViewportSize({ width, height: 960 });
+
+    await browseListingImages(page);
+    await stepThroughOpenListingImages(page);
+  });
+}
