@@ -6,7 +6,7 @@ import {
   type SignInStatus,
 } from "@getpaseo/protocol/sign-in-status";
 import { buildAccessImpact, type AccessImpact } from "./access/access-impact";
-import { describeThisDeviceSignIn, type ThisDeviceSignIn } from "./access/this-device-sign-in";
+import { signsInAs } from "./access/this-device-sign-in";
 import type { LiveClients } from "./live-clients";
 
 export type PasswordChange = "set" | "change" | "remove";
@@ -45,11 +45,6 @@ export type PasswordChangeSentence =
 /** What a password change does on this host, as the sheet says it before the change is made. */
 export interface PasswordChangeEffects {
   sentence: PasswordChangeSentence | null;
-  /**
-   * True until the app knows what happens to this device. The sentence is then the likeliest one, for
-   * the room it takes, and is not to be read out or shown.
-   */
-  isChecking: boolean;
   /** Who this device signs in as, for the sentences that say it does. */
   accountName: string | null;
   warning: "relay_stays_invite_only" | "opens_host" | null;
@@ -61,7 +56,6 @@ export interface PasswordChangeEffects {
 
 const NO_EFFECTS: PasswordChangeEffects = {
   sentence: null,
-  isChecking: false,
   accountName: null,
   warning: null,
   impact: null,
@@ -110,12 +104,10 @@ function describeRemoval(
   host: PasswordHost,
   accounts: PasswordHostAccounts,
 ): PasswordChangeEffects {
-  const thisDevice = thisDeviceAfterRemoval(host, accounts);
-  const accountName = thisDevice.status === "unchanged" ? null : thisDevice.accountName;
+  const accountName = removalSignsInAs(host, accounts);
   return {
     ...NO_EFFECTS,
     sentence: removalSentence(accounts, accountName !== null),
-    isChecking: thisDevice.status === "probably_signs_in",
     accountName,
     signInAfter: accounts.policy ? describeSignIn(signInRulesOf(accounts.policy, false)) : null,
   };
@@ -135,15 +127,10 @@ function removalSentence(
 }
 
 /** Removing the password signs this device in if any route will need an invite. */
-function thisDeviceAfterRemoval(
+function removalSignsInAs(
   { isLocalCredential, clients }: PasswordHost,
   { policy, currentCredentialId, accountLabel }: PasswordHostAccounts,
-): ThisDeviceSignIn {
-  if (!policy || findOpenRoutes(signInRulesOf(policy, false)).relay) return { status: "unchanged" };
-  return describeThisDeviceSignIn({
-    isLocalCredential,
-    currentCredentialId,
-    accountLabel,
-    clients,
-  });
+): string | null {
+  if (!policy || findOpenRoutes(signInRulesOf(policy, false)).relay) return null;
+  return signsInAs({ isLocalCredential, currentCredentialId, accountLabel, clients });
 }

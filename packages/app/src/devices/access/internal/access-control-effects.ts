@@ -11,10 +11,7 @@ import {
   usesHostPassword,
   type AccessImpact,
 } from "@/devices/access/access-impact";
-import {
-  describeThisDeviceSignIn,
-  type ThisDeviceSignIn,
-} from "@/devices/access/this-device-sign-in";
+import { signsInAs } from "@/devices/access/this-device-sign-in";
 import { sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
 import type { AccountView } from "./model";
 
@@ -51,11 +48,6 @@ export type StayingDevice =
 /** What a change to access control does on this host, as the sheet says it before it is made. */
 export interface AccessControlEffects {
   sentence: AccessControlSentence;
-  /**
-   * True until the app knows what happens to this device. The sentence is then the likeliest one, for
-   * the room it takes, and is not to be read out or shown.
-   */
-  isChecking: boolean;
   /** Who this device signs in as, for the sentences that say it does. */
   accountName: string | null;
   signInAfter: SignInStatus;
@@ -72,17 +64,14 @@ export function describeAccessControlChange(
     case "turn_off":
       return {
         sentence: "turn_off",
-        isChecking: false,
         accountName: null,
         signInAfter: describeSignIn(signInRulesOf({ ...policy, mode: "open" }, passwordConfigured)),
         connections: null,
       };
     case "turn_on": {
-      const thisDevice = describeThisDeviceSignIn({ ...host, clients: host.connections });
-      const accountName = accountNameOf(thisDevice);
+      const accountName = accountNameAfter(host);
       return {
         sentence: turnOnSentence(accountName !== null, isRelayOpen(host)),
-        isChecking: thisDevice.status === "probably_signs_in",
         accountName,
         signInAfter: describeSignIn(
           signInRulesOf({ mode: "protected", relayRequiresAuth: true }, passwordConfigured),
@@ -94,13 +83,11 @@ export function describeAccessControlChange(
       };
     }
     case "require_relay_invites": {
-      const thisDevice = describeThisDeviceSignIn({ ...host, clients: host.connections });
-      const accountName = accountNameOf(thisDevice);
+      const accountName = accountNameAfter(host);
       return {
         sentence: accountName
           ? "require_relay_invites_signs_in"
           : "require_relay_invites_stays_signed_in",
-        isChecking: thisDevice.status === "probably_signs_in",
         accountName,
         signInAfter: describeSignIn(
           signInRulesOf({ ...policy, relayRequiresAuth: true }, passwordConfigured),
@@ -119,8 +106,8 @@ export function isRelayOpen(host: Pick<AccessControlHost, "policy" | "passwordCo
   return findOpenRoutes(signInRulesOf(host.policy, host.passwordConfigured)).relay;
 }
 
-function accountNameOf(thisDevice: ThisDeviceSignIn): string | null {
-  return thisDevice.status === "unchanged" ? null : thisDevice.accountName;
+function accountNameAfter(host: AccessControlHost): string | null {
+  return signsInAs({ ...host, clients: host.connections });
 }
 
 function turnOnSentence(signsIn: boolean, closesRelay: boolean): AccessControlSentence {
@@ -134,8 +121,8 @@ function turnOnSentence(signsIn: boolean, closesRelay: boolean): AccessControlSe
 
 /**
  * The other devices with a sign-in the change leaves working, then those in by the host password. A
- * change to every route also covers devices that are offline. This device is not one of them: the
- * sentence above the list says what happens to it.
+ * change to every route also covers devices that are offline. This device is not one of them: the sentence above the list says what
+ * happens to it.
  */
 function listStayingDevices(
   { accounts, connections, passwordConfigured }: AccessControlHost,

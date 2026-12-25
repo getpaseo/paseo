@@ -62,7 +62,6 @@ import {
   enableAccessControl,
   expectAccessControl,
   expectAccessControlLockedByPassword,
-  expectAccessControlSheetChecking,
   expectAccessControlSheetSays,
   expectDisconnectedByAccessControl,
   expectDisconnectedConnection,
@@ -85,7 +84,6 @@ import {
   expectThisDeviceListedOnce,
   expectToast,
   expectWrongHostPassword,
-  holdConnections,
   holdPasswordChange,
   openEnableAccessControl,
   openHostPasswordSheet,
@@ -373,24 +371,10 @@ test("an open Devices page follows access changes made on the host and from anot
   });
   try {
     const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
-    const connectionList = holdConnections(gate);
     await preparePairingHost(page, daemon);
     await expectSignInStatus(page, "No sign-in required");
     const connections = gate.getClientRequestCount("hello");
     expect(connections).toBeGreaterThan(0);
-
-    await test.step("The confirmation waits for the connections to say this browser signs in", async () => {
-      await openEnableAccessControl(page);
-      await connectionList.waitForHeldRequest();
-      await expectAccessControlSheetChecking(page);
-      connectionList.release();
-      connectionList.remove();
-      await expectAccessControlSheetSays(
-        page,
-        "This device signs in as Owner. If you turn access control off later, relay connections will still need an invite.",
-      );
-      await cancelAccessControlSheet(page);
-    });
 
     await test.step("Requiring relay invites on the host, under an open confirmation", async () => {
       await openEnableAccessControl(page);

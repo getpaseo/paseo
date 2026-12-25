@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { SettingsCard, SettingsRow } from "@/components/settings";
-import { describeSessionStatus, formatSessionTitle, formatTransportLabel } from "./device-display";
+import { formatSessionTitle, formatTransportLabel } from "./device-display";
 import { StatusDot } from "./status-dot";
 
 const ONLINE_DOT = <StatusDot tone="online" />;
@@ -52,12 +52,12 @@ export function SessionsPending({
  */
 export function SessionRow({ session, hint }: { session: DaemonSessionSummary; hint?: string }) {
   const { t } = useTranslation();
-  const { isReconnecting: isDropped } = describeSessionStatus(session, t);
+  const isOpen = session.socketCount > 0;
   return (
     <SettingsRow
       label={formatSessionTitle(session, t)}
       hint={hint ?? formatTransportLabel(session.transport, null, t)}
-      leading={isDropped ? OFFLINE_DOT : ONLINE_DOT}
+      leading={isOpen ? ONLINE_DOT : OFFLINE_DOT}
       testID={`connected-session-${session.sessionId}`}
     />
   );

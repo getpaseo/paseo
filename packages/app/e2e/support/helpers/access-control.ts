@@ -219,23 +219,6 @@ export async function expectAccessControlSheetSays(page: Page, sentence: string)
   await expect(accessControlSheetPart(page, "info")).toHaveText(sentence);
 }
 
-/** The open sheet does not say yet what the change does to this device. */
-export async function expectAccessControlSheetChecking(page: Page): Promise<void> {
-  await expect(accessControlSheetPart(page, "info-checking")).toBeVisible();
-  await expect(accessControlSheetPart(page, "info")).toHaveCount(0);
-}
-
-/** Keeps the full list of connections from reaching the page until the test releases it. */
-export function holdConnections(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
-  return gate.routeClientRequests(
-    (request) =>
-      request.type === "daemon.clients.list.request" && request.includeInternal === true
-        ? "hold"
-        : null,
-    "The list of connections is held",
-  );
-}
-
 /** What a new device needs once the open sheet's change is made. */
 export async function expectSignInAfterChange(page: Page, status: string): Promise<void> {
   await expect(
@@ -287,7 +270,7 @@ export async function expectDisconnectedByAccessControl(
   await expectConnectionsListed(accessControlSheetPart(page, "disconnects"), connections);
 }
 
-/** The open sheet names a connection it would end, with how it is connected and nothing else. */
+/** The open sheet says how a connection it would end is connected, not that it is returning. */
 export async function expectDisconnectedConnection(
   page: Page,
   { name, how }: { name: string; how: string },
@@ -295,7 +278,8 @@ export async function expectDisconnectedConnection(
   const row = accessControlSheetPart(page, "disconnects")
     .getByTestId(/^connected-session-/)
     .filter({ hasText: name });
-  await expect(row).toHaveText(`${name}${how}`);
+  await expect(row).toContainText(how);
+  await expect(row).not.toContainText("Reconnecting");
 }
 
 /** `paseo access <command>`, run on the host machine while the app is open somewhere else. */

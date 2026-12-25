@@ -146,7 +146,6 @@ describe("removing the host password", () => {
   test("a host without accounts keeps its warning and gets no status", () => {
     expect(describePasswordChange("remove", STABLE)).toEqual({
       sentence: null,
-      isChecking: false,
       accountName: null,
       warning: "opens_host",
       impact: null,
@@ -157,7 +156,6 @@ describe("removing the host password", () => {
   test("with access control off and no invite needed, the status stands alone", () => {
     expect(describePasswordChange("remove", independent())).toEqual({
       sentence: null,
-      isChecking: false,
       accountName: null,
       warning: null,
       impact: null,
@@ -221,33 +219,19 @@ describe("removing the host password", () => {
     ],
     ["may already be signed in", independent({ currentCredentialId: undefined })],
     ["is not in the list of connected devices", independent({}, { clients: connected() })],
-    [
-      "cannot list the connected devices",
-      independent({}, { clients: { status: "error", message: "lost" } }),
-    ],
+    ["has no list of connected devices", independent({}, { clients: { status: "loading" } })],
     ["belongs to an account with no name", independent({ accountLabel: null })],
   ])("does not say this device signs in when it %s", (_reason, host) => {
     const accounts = host.accounts && { ...host.accounts, policy: ACCESS_CONTROL_ON };
     expect(describePasswordChange("remove", { ...host, accounts })).toMatchObject({
       sentence: "remove_signs_out",
-      isChecking: false,
       accountName: null,
     });
-  });
-
-  test("does not say what happens to this device until it knows how the device came in", () => {
-    const clients = { status: "loading" } as const;
-    for (const host of [independent, coupled]) {
-      expect(
-        describePasswordChange("remove", host({ policy: ACCESS_CONTROL_ON }, { clients })),
-      ).toMatchObject({ isChecking: true });
-    }
   });
 
   test("claims nothing while the host's access settings are not known", () => {
     expect(describePasswordChange("remove", independent({ policy: null }))).toEqual({
       sentence: null,
-      isChecking: false,
       accountName: null,
       warning: null,
       impact: null,

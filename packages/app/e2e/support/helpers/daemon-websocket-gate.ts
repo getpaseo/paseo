@@ -22,7 +22,6 @@ export interface ClientRequest {
   filter?: { archivedOnly?: unknown };
   direction?: unknown;
   subscribe?: unknown;
-  includeInternal?: unknown;
   page?: { cursor?: unknown };
   payload?: unknown;
   mode?: unknown;
