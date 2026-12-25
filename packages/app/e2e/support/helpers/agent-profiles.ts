@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Dialog, type Locator, type Page } from "@playwright/test";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
@@ -427,18 +427,10 @@ export async function duplicateOpenAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
+  await answerDiscardQuestion(page, decision, async () => {
+    await page.getByTestId("agent-profile-drawer-more").click();
+    await page.getByTestId("agent-profile-drawer-duplicate").click();
   });
-  await page.getByTestId("agent-profile-drawer-more").click();
-  await page.getByTestId("agent-profile-drawer-duplicate").click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
 }
 
 export async function openEditProfileFromModelRow(
@@ -477,34 +469,16 @@ export async function switchSettingsSectionWithConfirm(
   sectionName: string,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByRole("button", { name: sectionName, exact: true }).click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.getByRole("button", { name: sectionName, exact: true }).click(),
+  );
 }
 
 export async function browserBackWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.goBack();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () => page.goBack());
 }
 
 export async function browserHistoryJumpWithConfirm(
@@ -512,24 +486,23 @@ export async function browserHistoryJumpWithConfirm(
   delta: number,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.evaluate((step) => window.history.go(step), delta);
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.evaluate((step) => window.history.go(step), delta),
+  );
 }
 
-/** Every question the page has asked, so a journey can prove it asked exactly once. */
-export function recordDiscardQuestions(page: Page): string[] {
+/**
+ * Collects the questions asked from now until the returned function is called, so a journey can
+ * prove it asked exactly once.
+ */
+export function recordDiscardQuestions(page: Page): () => string[] {
   const questions: string[] = [];
-  page.on("dialog", (dialog) => questions.push(dialog.message()));
-  return questions;
+  const record = (dialog: Dialog) => questions.push(dialog.message());
+  page.on("dialog", record);
+  return () => {
+    page.off("dialog", record);
+    return questions;
+  };
 }
 
 export async function answerDiscardQuestion(

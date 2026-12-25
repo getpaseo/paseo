@@ -226,7 +226,6 @@ test.describe("Agent profiles settings", () => {
     ]);
 
     try {
-      const questions = recordDiscardQuestions(page);
       const gate = await getOrInstallDaemonWebSocketGate(page);
       await page.setViewportSize({ width: 1680, height: 900 });
       await openAgentProfileSettings(page);
@@ -235,6 +234,7 @@ test.describe("Agent profiles settings", () => {
       await fillAgentProfileName(page, "Draft name");
 
       await test.step("a copy the host refuses leaves the draft, and leaving still asks", async () => {
+        const asked = recordDiscardQuestions(page);
         const refused = gate.routeClientRequests(refuseHostConfigWrites, "Config is read-only");
         await duplicateOpenAgentProfileWithConfirm(page, "accept");
         await expect(page.getByText("Config is read-only")).toBeVisible({ timeout: 30_000 });
@@ -244,7 +244,7 @@ test.describe("Agent profiles settings", () => {
 
         await switchSettingsSectionWithConfirm(page, "Tools & prompts", "dismiss");
         await expectAgentProfileNameDraft(page, "Draft name");
-        expect(questions).toHaveLength(2);
+        expect(asked()).toHaveLength(2);
       });
 
       await test.step("dismissing the prompt keeps the draft and does not create a copy", async () => {
@@ -308,7 +308,7 @@ test.describe("Agent profiles settings", () => {
       });
 
       await test.step("closing, opening another profile and adding one each ask once", async () => {
-        const questions = recordDiscardQuestions(page);
+        const asked = recordDiscardQuestions(page);
         const exits = [
           () => page.getByTestId("agent-profile-cancel-button").click(),
           () => agentProfileRow(page, "Deep review").click(),
@@ -320,7 +320,6 @@ test.describe("Agent profiles settings", () => {
           await answerDiscardQuestion(page, "dismiss", exit);
           await expectAgentProfileNameDraft(page, "Unsaved in-page edit");
         }
-        expect(questions).toHaveLength(exits.length);
 
         const openDeepReview = () => agentProfileRow(page, "Deep review").click();
         await answerDiscardQuestion(page, "accept", openDeepReview);
@@ -330,7 +329,7 @@ test.describe("Agent profiles settings", () => {
         const closeEditor = () => page.getByTestId("agent-profile-cancel-button").click();
         await answerDiscardQuestion(page, "accept", closeEditor);
         await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
-        expect(questions).toHaveLength(exits.length + 2);
+        expect(asked()).toHaveLength(exits.length + 2);
         await openAgentProfileEditor(page, "UI work");
         await expectAgentProfileNameDraft(page, "UI work");
       });
@@ -342,13 +341,13 @@ test.describe("Agent profiles settings", () => {
         await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
         await expectAgentProfileNameDraft(page, "Unsaved sidebar edit");
 
-        const questions = recordDiscardQuestions(page);
+        const asked = recordDiscardQuestions(page);
         await switchSettingsSectionWithConfirm(page, "Tools & prompts", "accept");
         await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0, { timeout: 30_000 });
         await expect(page.getByTestId("settings-detail-header-title")).toHaveText(
           "Tools & prompts",
         );
-        expect(questions).toHaveLength(1);
+        expect(asked()).toHaveLength(1);
       });
 
       await test.step("confirming browser Back leaves Agent profiles and discards the draft", async () => {
@@ -358,11 +357,11 @@ test.describe("Agent profiles settings", () => {
         await fillAgentProfileName(page, "Discard on browser back");
         const profilesUrl = page.url();
 
-        const questions = recordDiscardQuestions(page);
+        const asked = recordDiscardQuestions(page);
         await browserBackWithConfirm(page, "accept");
         await expect(page).not.toHaveURL(profilesUrl, { timeout: 15_000 });
         await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0, { timeout: 30_000 });
-        expect(questions).toHaveLength(1);
+        expect(asked()).toHaveLength(1);
       });
     } finally {
       await seed.restore();

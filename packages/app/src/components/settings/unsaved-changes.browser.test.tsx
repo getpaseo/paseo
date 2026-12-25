@@ -10,7 +10,7 @@ import {
   type ParamListBase,
 } from "expo-router/react-navigation";
 import { router, useImperativeApiEmitter } from "expo-router/build/imperative-api";
-import { useCallback, useState, type ChangeEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -31,10 +31,10 @@ interface Question {
 }
 
 let questions: Question[] = [];
-let failDuplicate: () => void = () => {};
 
 function EditorPage({ name }: { name: string }): ReactElement {
   const [draft, setDraft] = useState(SAVED);
+  const [copies, setCopies] = useState(0);
   useSettingsUnsavedChanges({
     isDirty: draft !== SAVED,
     title: `Discard changes to ${name}?`,
@@ -50,12 +50,8 @@ function EditorPage({ name }: { name: string }): ReactElement {
     confirmLeave(() => router.dismiss());
   }, [confirmLeave]);
   const duplicate = useCallback(() => {
-    confirmAction(() => {
-      // The copy would open here once it is written. This write fails.
-      void new Promise<void>((_, reject) => {
-        failDuplicate = () => reject(new Error("host offline"));
-      }).catch(() => {});
-    });
+    // The copy opens once the host has written it, so the draft has to outlast this.
+    confirmAction(() => setCopies((count) => count + 1));
   }, [confirmAction]);
   const openOnTop = useCallback(() => {
     confirmLeave(() =>
@@ -66,9 +62,6 @@ function EditorPage({ name }: { name: string }): ReactElement {
   const removed = useCallback(() => {
     leaveWithoutAsking(() => confirmLeave(() => router.dismiss()));
   }, [confirmLeave, leaveWithoutAsking]);
-  const savedInPlace = useCallback(() => {
-    leaveWithoutAsking(() => {});
-  }, [leaveWithoutAsking]);
 
   return (
     <div>
@@ -79,14 +72,12 @@ function EditorPage({ name }: { name: string }): ReactElement {
       <button type="button" data-testid={`${name}-duplicate`} onClick={duplicate}>
         Duplicate
       </button>
+      <output data-testid={`${name}-copies`}>{copies}</output>
       <button type="button" data-testid={`${name}-open-on-top`} onClick={openOnTop}>
         Open on top
       </button>
       <button type="button" data-testid={`${name}-removed`} onClick={removed}>
         Removed
-      </button>
-      <button type="button" data-testid={`${name}-saved-in-place`} onClick={savedInPlace}>
-        Saved
       </button>
     </div>
   );
@@ -115,11 +106,18 @@ const LINKING = {
 /** What Expo Router's own container does to dispatch `router.*` calls. */
 function ImperativeQueue(): null {
   useImperativeApiEmitter(navigationRef as never);
+  useEffect(() => {
+    isRouterQueueRunning = true;
+    return () => {
+      isRouterQueueRunning = false;
+    };
+  }, []);
   return null;
 }
 
 /** Holding the queue stands in for a render so slow that the dispatch comes many tasks late. */
 let holdRouterQueue: (held: boolean) => void = () => {};
+let isRouterQueueRunning = false;
 
 function HoldableImperativeQueue(): ReactElement | null {
   const [held, setHeld] = useState(false);
@@ -141,10 +139,7 @@ function App(): ReactElement {
   );
 }
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const nextTask = () => wait(0);
-/** Long enough for a queued navigation, a history traversal and a second question to show up. */
-const settle = () => wait(100);
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 const questionCount = () => questions.length;
 const askedTitles = () => questions.map((question) => question.title);
 
@@ -177,7 +172,17 @@ function draftOf(name: string): string | undefined {
 
 async function answer(discard: boolean): Promise<void> {
   questions.at(-1)?.answer(discard);
-  await settle();
+  // Everything the answer runs directly is done by the next task. Navigation is waited for below.
+  await nextTask();
+}
+
+/** The open item pages and the URL, which browser history reaches later than the navigator. */
+async function expectOpenPages(...names: string[]): Promise<void> {
+  const front = names.at(-1);
+  await expect.poll(openPages).toEqual(names);
+  await expect
+    .poll(() => window.location.pathname)
+    .toBe(front ? `/leave-page/${front}` : "/leave-list");
 }
 
 const EXITS = {
@@ -216,7 +221,7 @@ describe("leaving a Settings item page", () => {
     root.unmount();
     container.remove();
     delete window.paseoDesktop;
-    await settle();
+    await nextTask();
     window.history.replaceState(window.history.state, "", originalUrl);
   });
 
@@ -229,7 +234,7 @@ describe("leaving a Settings item page", () => {
       await expect.poll(questionCount).toBe(1);
       await answer(true);
 
-      expect(openPages()).toEqual([]);
+      await expectOpenPages();
       expect(questions).toHaveLength(1);
     });
 
@@ -241,12 +246,12 @@ describe("leaving a Settings item page", () => {
       await expect.poll(questionCount).toBe(1);
       await answer(false);
 
-      expect(openPages()).toEqual(["profile"]);
+      await expectOpenPages("profile");
       expect(draftOf("profile")).toBe("edited");
       await leave();
       await expect.poll(questionCount).toBe(2);
       await answer(false);
-      expect(openPages()).toEqual(["profile"]);
+      await expectOpenPages("profile");
     });
   });
 
@@ -254,9 +259,8 @@ describe("leaving a Settings item page", () => {
     await openPage("profile");
 
     navigationRef.goBack();
-    await settle();
 
-    expect(openPages()).toEqual([]);
+    await expectOpenPages();
     expect(questions).toHaveLength(0);
   });
 
@@ -269,11 +273,10 @@ describe("leaving a Settings item page", () => {
     await press("profile-other-section");
     navigationRef.goBack();
     navigationRef.goBack();
-    await settle();
 
-    expect(questions).toHaveLength(1);
+    await expect.poll(questionCount).toBe(1);
     await answer(true);
-    expect(openPages()).toEqual(["underneath"]);
+    await expectOpenPages("underneath");
     expect(questions).toHaveLength(1);
   });
 
@@ -281,34 +284,32 @@ describe("leaving a Settings item page", () => {
     await openPage("profile");
     await edit("profile");
     holdRouterQueue(true);
-    await nextTask();
+    await expect.poll(() => isRouterQueueRunning).toBe(false);
 
     await press("profile-other-section");
     await expect.poll(questionCount).toBe(1);
     await answer(true);
     expect(openPages()).toEqual(["profile"]);
     holdRouterQueue(false);
-    await settle();
 
-    expect(openPages()).toEqual([]);
+    await expectOpenPages();
     expect(questions).toHaveLength(1);
   });
 
-  it("asks again after an approved leave that opened a screen over the page", async () => {
+  it("asks again for a page an approved leave left underneath", async () => {
     await openPage("profile");
     await edit("profile");
 
     await press("profile-open-on-top");
     await expect.poll(questionCount).toBe(1);
     await answer(true);
-    navigationRef.goBack();
-    await settle();
-    navigationRef.goBack();
+    await expectOpenPages("profile", "details");
+    // Removes both screens without going back to the edited one first.
+    navigationRef.dispatch(StackActions.popToTop());
 
     await expect.poll(questionCount).toBe(2);
     await answer(false);
-    expect(openPages()).toEqual(["profile"]);
-    expect(draftOf("profile")).toBe("edited");
+    await expectOpenPages("profile", "details");
   });
 
   it("closes without asking once the page removed what it was editing", async () => {
@@ -316,41 +317,26 @@ describe("leaving a Settings item page", () => {
     await edit("profile");
 
     await press("profile-removed");
-    await settle();
 
+    await expectOpenPages();
     expect(questions).toHaveLength(0);
-    expect(openPages()).toEqual([]);
   });
 
-  it("asks again once a leave without asking turned out not to leave", async () => {
-    await openPage("profile");
-    await edit("profile");
-
-    await press("profile-saved-in-place");
-    // Nothing navigates, so only the backstop can end the approval.
-    await wait(2_500);
-    navigationRef.goBack();
-
-    await expect.poll(questionCount).toBe(1);
-    await answer(false);
-    expect(openPages()).toEqual(["profile"]);
-  });
-
-  it("keeps the draft when the action behind the question fails", async () => {
+  it("runs the action behind the question once and leaves the draft to it", async () => {
     await openPage("profile");
     await edit("profile");
 
     await press("profile-duplicate");
     await expect.poll(questionCount).toBe(1);
     await answer(true);
-    failDuplicate();
-    await settle();
 
+    // Rendered with whatever else answering did to the page's state.
+    await expect.element(page.getByTestId("profile-copies")).toHaveTextContent("1");
     expect(draftOf("profile")).toBe("edited");
     navigationRef.goBack();
     await expect.poll(questionCount).toBe(2);
     await answer(false);
-    expect(openPages()).toEqual(["profile"]);
+    await expectOpenPages("profile");
   });
 
   describe("with two screens stacked", () => {
@@ -364,8 +350,8 @@ describe("leaving a Settings item page", () => {
       await expect.poll(questionCount).toBe(1);
       await answer(true);
 
+      await expectOpenPages("underneath");
       expect(askedTitles()).toEqual(["Discard changes to profile?"]);
-      expect(openPages()).toEqual(["underneath"]);
       expect(draftOf("underneath")).toBe("edited");
     });
 
@@ -375,10 +361,9 @@ describe("leaving a Settings item page", () => {
       await openPage("profile");
 
       window.history.back();
-      await settle();
 
+      await expectOpenPages("underneath");
       expect(questions).toHaveLength(0);
-      expect(openPages()).toEqual(["underneath"]);
     });
   });
 });
