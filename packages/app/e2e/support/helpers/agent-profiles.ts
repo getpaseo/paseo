@@ -525,6 +525,27 @@ export async function browserHistoryJumpWithConfirm(
   expect(await dialogMessage).toMatch(/discard|unsaved/i);
 }
 
+/** Every question the page has asked, so a journey can prove it asked exactly once. */
+export function recordDiscardQuestions(page: Page): string[] {
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => questions.push(dialog.message()));
+  return questions;
+}
+
+export async function answerDiscardQuestion(
+  page: Page,
+  decision: "accept" | "dismiss",
+  attempt: () => Promise<unknown>,
+): Promise<void> {
+  const answered = page.waitForEvent("dialog").then(async (dialog) => {
+    const message = dialog.message();
+    await dialog[decision]();
+    return message;
+  });
+  await attempt();
+  expect(await answered).toMatch(/discard|unsaved/i);
+}
+
 /** Opens the inspector for a profile purely to read back what it stored. */
 export async function expectAgentProfileForm(
   page: Page,

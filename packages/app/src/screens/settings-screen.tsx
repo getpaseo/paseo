@@ -1,4 +1,3 @@
-import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
@@ -12,8 +11,8 @@ import {
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
-import { useNavigation, useRouter } from "expo-router";
-import { useFocusEffect, usePreventRemove } from "expo-router/react-navigation";
+import { useRouter } from "expo-router";
+import { useFocusEffect } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -59,6 +58,7 @@ import {
   useIsSettingsSplit,
   type SettingsListAndItemProps,
 } from "@/components/settings/list-and-item";
+import { SettingsLeaveGuard, useSettingsLeave } from "@/components/settings/unsaved-changes";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -1344,91 +1344,12 @@ function SettingsSidebar({
   );
 }
 
-interface SettingsBeforeLeaveGuard {
-  isDirty: () => boolean;
-  confirmDiscard: () => Promise<boolean>;
-  subscribeDirty?: (listener: () => void) => () => void;
-}
-
-/**
- * Lets an active Settings editor (such as Agent profiles) veto both in-app
- * section switches and route-boundary exits (browser Back, native swipe-back,
- * hardware Back) with a single discard confirmation.
- *
- * Uses `usePreventRemove` so native stacks set `preventNativeDismiss` before
- * iOS can interactively dismiss the screen on a back swipe.
- */
-function useSettingsBeforeLeaveGuard() {
-  const navigation = useNavigation();
-  const beforeLeaveRef = useRef<SettingsBeforeLeaveGuard | null>(null);
-  const dirtyUnsubRef = useRef<(() => void) | null>(null);
-  const [preventRemove, setPreventRemove] = useState(false);
-
-  const registerBeforeLeave = useCallback((guard: SettingsBeforeLeaveGuard | null) => {
-    dirtyUnsubRef.current?.();
-    dirtyUnsubRef.current = null;
-    beforeLeaveRef.current = guard;
-    const syncDirty = () => {
-      setPreventRemove(Boolean(beforeLeaveRef.current?.isDirty()));
-    };
-    syncDirty();
-    if (guard?.subscribeDirty) {
-      dirtyUnsubRef.current = guard.subscribeDirty(syncDirty);
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      dirtyUnsubRef.current?.();
-      dirtyUnsubRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    return registerRouteLeaveGuard({
-      isDirty: () => Boolean(beforeLeaveRef.current?.isDirty()),
-      confirmDiscard: async () => (await beforeLeaveRef.current?.confirmDiscard()) ?? true,
-    });
-  }, []);
-
-  usePreventRemove(preventRemove, ({ data }) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigation.dispatch(data.action);
-      return;
-    }
-    const confirmAndLeave = async () => {
-      if (await guard.confirmDiscard()) {
-        navigation.dispatch(data.action);
-      }
-    };
-    void confirmAndLeave();
-  });
-
-  const guardNavigation = useCallback((navigate: () => void) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigate();
-      return;
-    }
-    const run = async () => {
-      if (await guard.confirmDiscard()) {
-        navigate();
-      }
-    };
-    void run();
-  }, []);
-
-  return { registerBeforeLeave, guardNavigation };
-}
-
 function SettingsDetailPane({
   view,
   isCompactLayout,
   detailTitle,
   detailActions,
   onBack,
-  onRegisterBeforeLeave,
   content,
   listAndItem,
 }: {
@@ -1437,7 +1358,6 @@ function SettingsDetailPane({
   detailTitle: string | undefined;
   detailActions: React.ReactNode;
   onBack: () => void;
-  onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
   /** A section with item pages lays itself out; `content` covers every other page. */
   listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "listActions" | "item"> | null;
@@ -1454,7 +1374,6 @@ function SettingsDetailPane({
       <HostAgentProfilesPage
         serverId={view.serverId}
         onBack={isCompactLayout ? onBack : undefined}
-        onRegisterBeforeLeave={onRegisterBeforeLeave}
       />
     );
   } else if (listAndItem) {
@@ -1495,7 +1414,15 @@ export interface SettingsScreenProps {
   onContentLayout: () => void;
 }
 
-export default function SettingsScreen({ view, onContentLayout }: SettingsScreenProps) {
+export default function SettingsScreen(props: SettingsScreenProps) {
+  return (
+    <SettingsLeaveGuard>
+      <SettingsScreenContent {...props} />
+    </SettingsLeaveGuard>
+  );
+}
+
+function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -1578,7 +1505,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
 
   const handleAddHost = useAddHost({ onAdded: handleHostAdded });
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
-  const { registerBeforeLeave, guardNavigation } = useSettingsBeforeLeaveGuard();
+  const { confirmLeave } = useSettingsLeave();
 
   const navigateRoute = useCallback(
     (target: Parameters<typeof router.push>[0]) => {
@@ -1597,9 +1524,9 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
         return;
       }
       const target = buildSettingsSectionRoute(section);
-      guardNavigation(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(target));
     },
-    [guardNavigation, navigateRoute, view],
+    [confirmLeave, navigateRoute, view],
   );
 
   // Picker: choose the host for host-section rows. If the user is already on a
@@ -1625,25 +1552,25 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
           navigateRoute(buildSettingsHostSectionRoute(serverId, view.section));
         }
       };
-      guardNavigation(applySelection);
+      confirmLeave(applySelection);
     },
-    [guardNavigation, navigateRoute, view],
+    [confirmLeave, navigateRoute, view],
   );
 
   const handleBackFromDetail = useCallback(() => {
-    guardNavigation(() => {
+    confirmLeave(() => {
       if (view.kind === "clientHost" && !isCompactLayout) {
         router.replace(buildSettingsSectionRoute("hosts"));
         return;
       }
       returnFromSettings(view);
     });
-  }, [guardNavigation, isCompactLayout, router, view]);
+  }, [confirmLeave, isCompactLayout, router, view]);
 
   const handleSelectHostSection = useCallback(
     (section: HostSectionSlug) => {
       if (!activeHostServerId) {
-        guardNavigation(handleAddHost);
+        confirmLeave(handleAddHost);
         return;
       }
       // The section of the open provider closes it back to the list it came from.
@@ -1663,21 +1590,21 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
         return;
       }
       if (section === "plugins") {
-        guardNavigation(() => navigateRoute(buildPluginsRoute()));
+        confirmLeave(() => navigateRoute(buildPluginsRoute()));
         return;
       }
       const target = buildSettingsHostSectionRoute(activeHostServerId, section);
-      guardNavigation(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(target));
     },
-    [activeHostServerId, guardNavigation, handleAddHost, handleBackFromDetail, navigateRoute, view],
+    [activeHostServerId, confirmLeave, handleAddHost, handleBackFromDetail, navigateRoute, view],
   );
 
   const handleSelectClientHost = useCallback(
     (serverId: string) => {
       const target = buildClientHostSettingsRoute(serverId);
-      guardNavigation(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(target));
     },
-    [guardNavigation, navigateRoute],
+    [confirmLeave, navigateRoute],
   );
 
   const handleHostRemoved = useCallback(() => {
@@ -1689,17 +1616,15 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     (providerId: string) => {
       if (view.kind !== "provider" && view.kind !== "host") return;
       const replacesOpenProvider = view.kind === "provider" && isSplit;
-      guardNavigation(() =>
-        openProviderSettings(view.serverId, providerId, { replacesOpenProvider }),
-      );
+      confirmLeave(() => openProviderSettings(view.serverId, providerId, { replacesOpenProvider }));
     },
-    [guardNavigation, isSplit, view],
+    [confirmLeave, isSplit, view],
   );
 
   const handleBackToWorkspace = useCallback(() => {
     const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
-    guardNavigation(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
-  }, [guardNavigation, isCompactLayout, sortedHosts.length]);
+    confirmLeave(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
+  }, [confirmLeave, isCompactLayout, sortedHosts.length]);
 
   const detailTitle = ((): string | undefined => {
     if (view.kind === "host") {
@@ -1906,7 +1831,6 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
           detailTitle={detailTitle}
           detailActions={detailActions}
           onBack={handleBackFromDetail}
-          onRegisterBeforeLeave={registerBeforeLeave}
           content={content}
           listAndItem={listAndItem}
         />
