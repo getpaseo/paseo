@@ -1223,84 +1223,11 @@ interface AgentMetadataPatch {
   metadata?: Record<string, JsonValue | null>;
 }
 
-export type SessionEventQueueItem =
+type SessionEventQueueItem =
   | ({ kind: "event" } & SessionEvent)
   | { kind: "barrier"; wait: Promise<unknown> };
 
 const MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH = 256;
-const SESSION_EVENT_QUEUE_COMPACT_MIN_HEAD = 1024;
-
-export interface SessionEventQueue {
-  items: Array<SessionEventQueueItem | undefined>;
-  head: number;
-}
-
-export function createSessionEventQueue(): SessionEventQueue {
-  return { items: [], head: 0 };
-}
-
-export function getSessionEventQueueLength(queue: SessionEventQueue): number {
-  return queue.items.length - queue.head;
-}
-
-export function compactSessionEventQueue(queue: SessionEventQueue): void {
-  if (queue.head === queue.items.length) {
-    queue.items.length = 0;
-    queue.head = 0;
-  } else if (
-    queue.head >= SESSION_EVENT_QUEUE_COMPACT_MIN_HEAD &&
-    queue.head * 2 >= queue.items.length
-  ) {
-    queue.items = queue.items.slice(queue.head);
-    queue.head = 0;
-  }
-}
-
-export function shiftSessionEventQueue(
-  queue: SessionEventQueue,
-): SessionEventQueueItem | undefined {
-  if (queue.head >= queue.items.length) {
-    return undefined;
-  }
-  const item = queue.items[queue.head];
-  queue.items[queue.head] = undefined;
-  queue.head += 1;
-  compactSessionEventQueue(queue);
-  return item;
-}
-
-export function takeProviderSubagentTimelineBatchFromQueue(
-  queue: SessionEventQueue,
-  provider: AgentProvider,
-  subagentId: string,
-  first: { item: AgentTimelineItem; timestamp?: string },
-): Array<{ item: AgentTimelineItem; timestamp?: string }> {
-  const batch = [first];
-  const { items } = queue;
-  let head = queue.head;
-  const len = items.length;
-  while (batch.length < MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH && head < len) {
-    const next = items[head];
-    if (
-      !next ||
-      next.kind !== "event" ||
-      next.event.type !== "provider_subagent" ||
-      next.event.provider !== provider ||
-      next.event.event.type !== "timeline" ||
-      next.event.event.id !== subagentId
-    ) {
-      break;
-    }
-    items[head] = undefined;
-    head += 1;
-    batch.push({ item: next.event.event.item, timestamp: next.event.event.timestamp });
-  }
-  if (head !== queue.head) {
-    queue.head = head;
-    compactSessionEventQueue(queue);
-  }
-  return batch;
-}
 
 const SYSTEM_ERROR_PREFIX = "[System Error]";
 const HISTORY_SAVE_ERROR_PREFIX = "Conversation history could not be saved";
@@ -1701,7 +1628,7 @@ export class AgentManager {
   private awaitedAgents?: AwaitedAgents;
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
-  private readonly sessionEventQueues = new Map<string, SessionEventQueue>();
+  private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
@@ -8595,10 +8522,10 @@ export class AgentManager {
   private enqueueSessionQueueItem(agentId: string, item: SessionEventQueueItem): void {
     let queue = this.sessionEventQueues.get(agentId);
     if (!queue) {
-      queue = createSessionEventQueue();
+      queue = [];
       this.sessionEventQueues.set(agentId, queue);
     }
-    queue.items.push(item);
+    queue.push(item);
     if (this.sessionEventTails.has(agentId)) {
       return;
     }
@@ -8608,19 +8535,34 @@ export class AgentManager {
   }
 
   private takeProviderSubagentTimelineBatch(
-    queue: SessionEventQueue,
+    queue: SessionEventQueueItem[],
     provider: AgentProvider,
     subagentId: string,
     first: { item: AgentTimelineItem; timestamp?: string },
   ): Array<{ item: AgentTimelineItem; timestamp?: string }> {
-    return takeProviderSubagentTimelineBatchFromQueue(queue, provider, subagentId, first);
+    const batch = [first];
+    while (batch.length < MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH && queue.length > 0) {
+      const next = queue[0];
+      if (
+        next.kind !== "event" ||
+        next.event.type !== "provider_subagent" ||
+        next.event.provider !== provider ||
+        next.event.event.type !== "timeline" ||
+        next.event.event.id !== subagentId
+      ) {
+        break;
+      }
+      queue.shift();
+      batch.push({ item: next.event.event.item, timestamp: next.event.event.timestamp });
+    }
+    return batch;
   }
 
   private async dispatchQueuedEvent(
     agentId: string,
     current: ActiveManagedAgent,
     { event, delivery }: SessionEvent,
-    queue: SessionEventQueue,
+    queue: SessionEventQueueItem[],
   ): Promise<void> {
     if (event.type === "provider_subagent" && event.event.type === "timeline") {
       const batch = this.takeProviderSubagentTimelineBatch(queue, event.provider, event.event.id, {
@@ -8655,11 +8597,11 @@ export class AgentManager {
     try {
       while (true) {
         const queue = this.sessionEventQueues.get(agentId);
-        const head = queue ? shiftSessionEventQueue(queue) : undefined;
-        if (!queue || !head) {
+        if (!queue || queue.length === 0) {
           this.sessionEventQueues.delete(agentId);
           return;
         }
+        const head = queue.shift()!;
         if (head.kind === "barrier") {
           await head.wait.catch(() => undefined);
           continue;
@@ -8679,7 +8621,7 @@ export class AgentManager {
       }
     } finally {
       const remaining = this.sessionEventQueues.get(agentId);
-      if (!remaining || getSessionEventQueueLength(remaining) === 0) {
+      if (!remaining || remaining.length === 0) {
         this.sessionEventQueues.delete(agentId);
         this.sessionEventTails.delete(agentId);
       } else {

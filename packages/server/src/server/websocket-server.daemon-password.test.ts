@@ -175,6 +175,39 @@ async function startCountingDaemon(
   return { daemon, counted, url: `ws://127.0.0.1:${daemon.port}/ws` };
 }
 
+/** A client on the host's local socket, which makes it an Owner. */
+async function connectHostOwner(daemon: TestPaseoDaemon): Promise<DaemonClient> {
+  const owner = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    socketPath: daemon.ownerEndpoint,
+    clientId: "owner-on-the-host",
+  });
+  await owner.connect();
+  return owner;
+}
+
+/** Ends every session that is not on the local socket, and reports how many the host ended. */
+async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<number> {
+  const owner = await connectHostOwner(daemon);
+  const { sessions } = await owner.listConnectedClients({ includeInternal: true });
+  let ended = 0;
+  for (const session of sessions) {
+    if (session.transport !== "local_ipc") {
+      ended += (await owner.evictAccessSessions({ sessionId: session.sessionId })).evicted;
+    }
+  }
+  await owner.close();
+  return ended;
+}
+
+/** The sign-ins the host has saved for devices. */
+async function savedSignIns(daemon: TestPaseoDaemon) {
+  const owner = await connectHostOwner(daemon);
+  const { accounts } = await owner.listAccessAccounts();
+  await owner.close();
+  return accounts.flatMap((account) => account.credentials ?? []);
+}
+
 /** Upgrades with `password`, sends `frames` at once, and reports how the daemon answered. */
 async function upgradeWith(url: string, password: string, frames: Record<string, unknown>[]) {
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${password}` } });
@@ -678,6 +711,43 @@ describe("live daemon password management and session eviction", () => {
     },
     20_000,
   );
+
+  test("a device whose session is ended while its password is being set can connect again", async () => {
+    let whileHashing = async () => {};
+    const passwordStore = new DaemonPasswordStore({
+      hashPassword: async (password) => {
+        await whileHashing();
+        return hashDaemonPassword(password);
+      },
+    });
+    const daemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { passwordStore },
+    });
+    daemons.push(daemon);
+    const url = `ws://127.0.0.1:${daemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    let endedSessions = 0;
+    whileHashing = async () => {
+      endedSessions = await endRemoteSessions(daemon);
+    };
+
+    await Promise.allSettled([device.setDaemonPassword({ password: "shared-password" })]);
+    // The ended device hears nothing back. Saving its sign-in is the host's last step.
+    await expect.poll(() => savedSignIns(daemon), { timeout: 10_000 }).toHaveLength(1);
+    await device.close();
+
+    expect(endedSessions).toBe(1);
+    expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("connected");
+  });
 
   test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
     let releaseFirst!: () => void;

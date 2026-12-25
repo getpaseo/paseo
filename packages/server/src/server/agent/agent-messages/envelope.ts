@@ -32,8 +32,14 @@ export const agentPromptSourceSchema = z.discriminatedUnion("kind", [
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
 ]);
+const markedSourceSchema = z.discriminatedUnion("kind", [
+  changeRequestSourceSchema,
+  agentMessageSourceSchema,
+  agentNotificationSourceSchema,
+  z.object({ kind: z.literal("schedule") }),
+]);
 export type AgentPromptSource = z.infer<typeof agentPromptSourceSchema>;
-type MarkedSource = AgentPromptSource | { kind: "schedule" };
+type MarkedSource = z.infer<typeof markedSourceSchema>;
 type AgentNotificationEvent = z.infer<typeof agentNotificationSourceSchema>["event"];
 
 interface AgentMessage {
@@ -57,21 +63,9 @@ const NOTIFICATION_TOOL_NAMES: Record<AgentNotificationEvent, string> = {
  * text, so marker syntax inside a body can never split it.
  */
 const MARKER_START = "\n\n<paseo-message ";
+const MARKER_PATTERN = /^<paseo-message((?:\s+[a-z-]+="[^"<>]*")+)\/>$/;
 /** A person's prompt containing this syntax gets its own marker so it replays as their text. */
 const RESERVED_SYNTAX = /<paseo-(?:message|system)\b/;
-const HTTP_URL_PREFIX = /^https?:\/\//i;
-
-interface ParsedAttributes {
-  kind?: string;
-  messageId?: string;
-  sourceAgentId?: string;
-  sourceServerId?: string;
-  sourceAgentTitle?: string;
-  event?: string;
-  sourceUrl?: string;
-  length?: string;
-  version?: string;
-}
 
 function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -91,36 +85,21 @@ function escapeXml(value: string): string {
 }
 
 function unescapeXml(value: string): string | null {
-  if (value.indexOf("<") !== -1 || value.indexOf(">") !== -1) return null;
-  let amp = value.indexOf("&");
-  if (amp === -1) return value;
-
-  let result = value.slice(0, amp);
-  let cursor = amp;
-  while (amp !== -1) {
-    if (amp > cursor) result += value.slice(cursor, amp);
-    if (value.startsWith("amp;", amp + 1)) {
-      result += "&";
-      cursor = amp + 5;
-    } else if (value.startsWith("lt;", amp + 1)) {
-      result += "<";
-      cursor = amp + 4;
-    } else if (value.startsWith("gt;", amp + 1)) {
-      result += ">";
-      cursor = amp + 4;
-    } else if (value.startsWith("quot;", amp + 1)) {
-      result += '"';
-      cursor = amp + 6;
-    } else if (value.startsWith("apos;", amp + 1)) {
-      result += "'";
-      cursor = amp + 6;
-    } else {
-      return null;
+  if (/[<>]|&(?!amp;|lt;|gt;|quot;|apos;)/.test(value)) return null;
+  return value.replace(/&(amp|lt|gt|quot|apos);/g, (_, entity: string) => {
+    switch (entity) {
+      case "amp":
+        return "&";
+      case "lt":
+        return "<";
+      case "gt":
+        return ">";
+      case "quot":
+        return '"';
+      default:
+        return "'";
     }
-    amp = value.indexOf("&", cursor);
-  }
-  if (cursor < value.length) result += value.slice(cursor);
-  return result;
+  });
 }
 
 function markerAttributes(message: AgentMessage): Array<[string, string]> {
@@ -150,225 +129,56 @@ export function formatAgentMessage(message: AgentMessage): string {
   return `${text}\n\n<paseo-message${attributes}/>`;
 }
 
-function isWhitespace(code: number): boolean {
-  if (code === 32) return true;
-  if (code < 128) return code >= 9 && code <= 13;
-  return (
-    code === 0x00a0 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000 ||
-    code === 0xfeff
-  );
-}
-
-const KNOWN_ATTRIBUTE_KEYS: Record<string, keyof ParsedAttributes> = {
-  kind: "kind",
-  "message-id": "messageId",
-  "source-agent-id": "sourceAgentId",
-  "source-server-id": "sourceServerId",
-  "source-agent-title": "sourceAgentTitle",
-  event: "event",
-  "source-url": "sourceUrl",
-  length: "length",
-  version: "version",
-};
-
-function scanAttrNameEnd(raw: string, start: number, end: number): number {
-  let pos = start;
-  while (pos < end) {
-    const code = raw.charCodeAt(pos);
-    if ((code >= 97 && code <= 122) || code === 45) pos += 1;
-    else break;
+function parseAttributes(raw: string): Map<string, string> | null {
+  const attributes = new Map<string, string>();
+  for (const match of raw.matchAll(/\s+([a-z-]+)="([^"<>]*)"/g)) {
+    const value = unescapeXml(match[2]);
+    if (value === null || attributes.has(match[1])) return null;
+    attributes.set(match[1], value);
   }
-  return pos;
+  return attributes;
 }
 
-/** Returns the index of the closing quote, or -1 if unclosed or containing `<`/`>`. */
-function scanAttrValueEnd(raw: string, start: number, end: number): number {
-  let pos = start;
-  while (pos < end) {
-    const code = raw.charCodeAt(pos);
-    if (code === 34) return pos;
-    if (code === 60 || code === 62) return -1;
-    pos += 1;
-  }
-  return -1;
-}
-
-function parseAttributes(raw: string, start: number, end: number): ParsedAttributes | null {
-  let pos = start;
-  let count = 0;
-  let unknownNames: Set<string> | undefined;
-  const attrs: ParsedAttributes = {};
-
-  while (pos < end) {
-    const wsStart = pos;
-    while (pos < end && isWhitespace(raw.charCodeAt(pos))) pos += 1;
-    if (pos === wsStart || pos >= end) return null;
-
-    const nameEnd = scanAttrNameEnd(raw, pos, end);
-    if (nameEnd === pos || nameEnd + 1 >= end) return null;
-    if (raw.charCodeAt(nameEnd) !== 61 || raw.charCodeAt(nameEnd + 1) !== 34) return null;
-
-    const valueStart = nameEnd + 2;
-    const valueEnd = scanAttrValueEnd(raw, valueStart, end);
-    if (valueEnd < 0) return null;
-
-    const rawValue = raw.slice(valueStart, valueEnd);
-    const value = rawValue.indexOf("&") === -1 ? rawValue : unescapeXml(rawValue);
-    if (value === null) return null;
-
-    const name = raw.slice(pos, nameEnd);
-    const knownKey = Object.hasOwn(KNOWN_ATTRIBUTE_KEYS, name)
-      ? KNOWN_ATTRIBUTE_KEYS[name]
-      : undefined;
-    if (knownKey !== undefined) {
-      if (attrs[knownKey] !== undefined) return null;
-      attrs[knownKey] = value;
-    } else {
-      if (!unknownNames) unknownNames = new Set();
-      else if (unknownNames.has(name)) return null;
-      unknownNames.add(name);
-    }
-    pos = valueEnd + 1;
-    count += 1;
-  }
-
-  return count > 0 ? attrs : null;
-}
-
-function parseNonNegativeInt(value: string): number {
-  const len = value.length;
-  if (len === 0) return -1;
-  let result = 0;
-  for (let i = 0; i < len; i += 1) {
-    const digit = value.charCodeAt(i) - 48;
-    if (digit < 0 || digit > 9) return -1;
-    result = result * 10 + digit;
-  }
-  return result;
-}
-
-function validateHttpUrl(value: string | undefined): string | null {
-  if (value === undefined) return null;
-  const trimmed = value.trim();
-  if (!HTTP_URL_PREFIX.test(trimmed)) return null;
-  return URL.canParse(trimmed) ? trimmed : null;
-}
-
-function isAgentNotificationEvent(value: string | undefined): value is AgentNotificationEvent {
-  return (
-    value === "finished" ||
-    value === "errored" ||
-    value === "permission-required" ||
-    value === "closed"
-  );
-}
-
-function toAgentSource(
-  attributes: ParsedAttributes,
-  kind: "agent-message" | "agent-notification",
-): Extract<MarkedSource, { kind: "agent-message" | "agent-notification" }> | null {
-  const agentId = attributes.sourceAgentId;
-  if (!agentId) return null;
-  const serverId = attributes.sourceServerId;
-  if (serverId !== undefined && serverId.length === 0) return null;
-  const title = attributes.sourceAgentTitle;
-  if (title !== undefined && title.length === 0) return null;
-
-  if (kind === "agent-message") {
-    const source: Extract<MarkedSource, { kind: "agent-message" }> = {
-      kind: "agent-message",
-      agentId,
-    };
-    if (serverId !== undefined) source.serverId = serverId;
-    if (title !== undefined) source.title = title;
-    return source;
-  }
-
-  const event = attributes.event;
-  if (!isAgentNotificationEvent(event)) return null;
-  const source: Extract<MarkedSource, { kind: "agent-notification" }> = {
-    kind: "agent-notification",
-    agentId,
-    event,
-  };
-  if (serverId !== undefined) source.serverId = serverId;
-  if (title !== undefined) source.title = title;
-  return source;
-}
-
-function toMessage(attributes: ParsedAttributes, text: string): AgentMessage | null {
-  const id = attributes.messageId;
+function toMessage(attributes: Map<string, string>, text: string): AgentMessage | null {
+  const id = attributes.get("message-id");
   if (!id) return null;
-
-  switch (attributes.kind) {
-    case "user-message":
-      if (attributes.sourceAgentId !== undefined || attributes.event !== undefined) return null;
-      return { id, source: null, text };
-
-    case "schedule":
-      return { id, source: { kind: "schedule" }, text };
-
-    case "change-request-update": {
-      const url = validateHttpUrl(attributes.sourceUrl);
-      if (url === null) return null;
-      return { id, source: { kind: "change-request-update", url }, text };
-    }
-
-    case "agent-message":
-    case "agent-notification": {
-      const source = toAgentSource(attributes, attributes.kind);
-      return source ? { id, source, text } : null;
-    }
-
-    default:
-      return null;
+  if (attributes.get("kind") === "user-message") {
+    if (attributes.has("source-agent-id") || attributes.has("event")) return null;
+    return { id, source: null, text };
   }
-}
-
-function trimTrailingNewlines(text: string, end: number): number {
-  let cursor = end;
-  while (cursor > 0 && text.charCodeAt(cursor - 1) === 10) cursor -= 1;
-  return cursor;
+  const source = markedSourceSchema.safeParse({
+    kind: attributes.get("kind"),
+    agentId: attributes.get("source-agent-id"),
+    serverId: attributes.get("source-server-id"),
+    event: attributes.get("event"),
+    title: attributes.get("source-agent-title"),
+    url: attributes.get("source-url"),
+  });
+  return source.success ? { id, source: source.data, text } : null;
 }
 
 /** Reads markers from the end; each one claims the `length` characters before it. */
 function parseMarkedMessages(text: string): AgentMessage[] | null {
-  let end = trimTrailingNewlines(text, text.length);
-  if (end === 0) return null;
-
   const messages: AgentMessage[] = [];
-  while (end > 0) {
-    const searchFrom = end - MARKER_START.length;
-    if (searchFrom < 0) return null;
-    const markerStart = text.lastIndexOf(MARKER_START, searchFrom);
+  let rest = text.replace(/\n+$/, "");
+  while (rest) {
+    const markerStart = rest.lastIndexOf(MARKER_START);
     if (markerStart < 0) return null;
-    if (text.charCodeAt(end - 2) !== 47 || text.charCodeAt(end - 1) !== 62) return null;
-    const attrStart = markerStart + MARKER_START.length - 1;
-    const attrEnd = end - 2;
-    const attributes = attrStart < attrEnd ? parseAttributes(text, attrStart, attrEnd) : null;
-    const bodyLength =
-      attributes?.length !== undefined ? parseNonNegativeInt(attributes.length) : -1;
-    const bodyStart = bodyLength >= 0 ? markerStart - bodyLength : -1;
-    if (!attributes || bodyStart < 0) return null;
-    const message = toMessage(attributes, text.slice(bodyStart, markerStart));
+    const marker = MARKER_PATTERN.exec(rest.slice(markerStart + 2));
+    const attributes = marker ? parseAttributes(marker[1]) : null;
+    const length = attributes?.get("length");
+    if (!attributes || !length || !/^\d+$/.test(length)) return null;
+    const bodyStart = markerStart - Number(length);
+    if (bodyStart < 0) return null;
+    const message = toMessage(attributes, rest.slice(bodyStart, markerStart));
     if (!message) return null;
-    messages.push(message);
-    if (bodyStart === 0) {
-      end = 0;
-    } else {
-      // Providers replay the joined text blocks of a batch with one or two newlines between them.
-      end = trimTrailingNewlines(text, bodyStart);
-      if (end === bodyStart) return null;
-    }
+    messages.unshift(message);
+    rest = rest.slice(0, bodyStart);
+    // Providers replay the joined text blocks of a batch with one or two newlines between them.
+    const previous = rest.replace(/\n+$/, "");
+    if (previous === rest && rest) return null;
+    rest = previous;
   }
-  if (messages.length > 1) messages.reverse();
   return messages.length ? messages : null;
 }
 
@@ -379,14 +189,14 @@ const LEGACY_SCHEDULE_ENVELOPE = /^<paseo-system>\n([\s\S]*)\n<\/paseo-system>$/
 
 function parseLegacyEnvelope(text: string): AgentMessage | null {
   const envelope = LEGACY_ENVELOPE.exec(text);
-  const attributes = envelope ? parseAttributes(envelope[1], 0, envelope[1].length) : null;
-  if (!envelope || !attributes || attributes.version !== "1") return null;
+  const attributes = envelope ? parseAttributes(envelope[1]) : null;
+  if (!envelope || !attributes || attributes.get("version") !== "1") return null;
   const body = unescapeXml(envelope[2]);
   if (body === null) return null;
   // #10864 sent a child's interim "ended its turn" notice with the neutral "message" event,
   // which clients showed as a message from the child.
-  if (attributes.kind === "agent-notification" && attributes.event === "message")
-    attributes.kind = "agent-message";
+  if (attributes.get("kind") === "agent-notification" && attributes.get("event") === "message")
+    attributes.set("kind", "agent-message");
   return toMessage(attributes, body);
 }
 
