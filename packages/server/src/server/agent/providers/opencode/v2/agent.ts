@@ -32,6 +32,7 @@ import {
   type ProviderRuntimeSettings,
 } from "../../../provider-launch-config.js";
 import type { ManagedProcessRegistry } from "../../../../managed-processes/managed-processes.js";
+import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "../../../provider-refresh-schedule.js";
 
 import { importSessionFromPersistence } from "../../../provider-session-import.js";
 
@@ -77,6 +78,8 @@ export class OpenCodeV2AgentClient implements AgentClient {
   readonly capabilities: AgentCapabilityFlags;
   private readonly runtime: Pick<V2Runtime, "acquire" | "shutdown">;
   private readonly connections = new Map<string, V2Connection>();
+  /** Next time a location's server-side inventory is due a reload, by directory. */
+  private readonly catalogReloadDueAt = new Map<string, number>();
   constructor(private readonly options: V2AgentOptions) {
     const bridge = options.bridge;
     this.capabilities = { ...V2_CAPABILITIES, supportsNativePaseoTools: Boolean(bridge) };
@@ -107,10 +110,30 @@ export class OpenCodeV2AgentClient implements AgentClient {
       await activity("plugin.list", () =>
         waitForLocationReady({ client: connection.client, location, signal: request.signal }),
       );
-      if (options.force)
+      // The server inventories providers and models per location when the location initializes;
+      // model.list alone never re-reads the on-disk config, so a provider enabled after startup
+      // (for example via `enabled_providers`) stays invisible until the location reloads. A
+      // forced fetch always reloads; a passive one reloads at most once per background-refresh
+      // interval per location, which bounds the reloads passive callers (default-model
+      // resolution) can trigger while still picking external config changes up automatically.
+      const now = Date.now();
+      const reloadDueAt = this.catalogReloadDueAt.get(location.directory);
+      if (reloadDueAt === undefined) {
+        this.catalogReloadDueAt.set(
+          location.directory,
+          now + PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS,
+        );
+      }
+      const reloadDue = options.force || (reloadDueAt !== undefined && now >= reloadDueAt);
+      if (reloadDue) {
         await activity("paseo.bridge.refresh", () =>
           connection.refreshLocation(location.directory, request.signal),
         );
+        this.catalogReloadDueAt.set(
+          location.directory,
+          Date.now() + PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS,
+        );
+      }
       const [models, agents, providers] = await Promise.all([
         activity("model.list", () => connection.client.model.list({ location }, request)),
         activity("agent.list", () => connection.client.agent.list({ location }, request)),
