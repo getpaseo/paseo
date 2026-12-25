@@ -62,13 +62,14 @@ const toolCall: StreamItem = {
   id: "tc",
   timestamp: new Date(0),
   payload: {
-    source: "orchestrator",
+    source: "agent",
     data: {
-      toolCallId: "tc",
-      toolName: "bash",
-      arguments: "cmd",
-      result: null,
-      status: "executing",
+      provider: "claude",
+      callId: "tc",
+      name: "Bash",
+      status: "running",
+      error: null,
+      detail: { type: "shell", command: "ls" },
     },
   },
 };
