@@ -722,7 +722,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
         name: "Client account",
         consequence: "any folder Paseo manages",
       });
-      await expect(page.getByTestId("provider-list")).toBeVisible();
+      await expectProvidersListAlone(page);
       await expect(
         page.getByRole("button", { name: "Client account provider details", exact: true }),
       ).toHaveCount(0);
