@@ -103,20 +103,34 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   const second = await createWorkspace("feature-work");
   const nested = path.join(cwd, "nested");
   await mkdir(nested);
-  const a = await sdk.terminals.create({ workspaceId: first, name: "Main" });
-  const b = await sdk.workspaces.ref(second).terminals.create({ name: "Feature", cwd: nested });
+  // Use a controlled process: an interactive shell publishes its own title once it has started.
+  const command = { command: process.execPath, args: ["-e", "process.stdin.resume()"] };
+  const a = await sdk.terminals.create({ workspaceId: first, name: "Main", ...command });
+  const b = await sdk.workspaces
+    .ref(second)
+    .terminals.create({ name: "Feature", cwd: nested, ...command });
   const c = await sdk.terminals.create({
+    ...command,
     workspaceId: second,
     cwd: daemon.workDir,
     name: "Outside",
   });
-  expect(a.current()).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main" });
-  expect(b.current()).toEqual({ id: b.id, workspaceId: second, cwd: nested, name: "Feature" });
+  // A command terminal is titled after its command from the start.
+  const title = expect.any(String);
+  expect(a.current()).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main", title });
+  expect(b.current()).toEqual({
+    id: b.id,
+    workspaceId: second,
+    cwd: nested,
+    name: "Feature",
+    title,
+  });
   expect(c.current()).toEqual({
     id: c.id,
     workspaceId: second,
     cwd: daemon.workDir,
     name: "Outside",
+    title,
   });
   const result = await sdk.workspaces.ref(second).terminals.list({ requestId: "feature-list" });
   expect(result.requestId).toBe("feature-list");
