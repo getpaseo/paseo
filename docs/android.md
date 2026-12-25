@@ -273,6 +273,30 @@ Remove the plugin and its `app.config.js` entry when React Native ships the fix
 Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
 (react-native#60660).
 
+### Views that come and go
+
+React Native draws a plain `View` straight into its parent unless a prop needs a real Android view:
+a background, a border, clipping, an opacity, a `testID`, `pointerEvents="none"` and others. With
+preallocation on, a view crashes the app when it does all three of these:
+
+1. Its first render has such a prop.
+2. A commit in the next few frames takes the last of them away.
+3. A later commit gives one back.
+
+Decide on the first render instead:
+
+- **Fitting content to a width.** Read the width with `useMeasuredWidth`
+  (`src/hooks/use-measured-width.ts`). It measures in a layout effect, and React Native mounts the
+  first render and the corrected one together, so there is no wrong frame to hide. Do not start at
+  `opacity: 0` and wait for `onLayout`.
+- **A view that has to change this way.** Give it `collapsable={false}` in the component that makes
+  the change, with a comment naming what changes. A `testID` that is always present does the same.
+
+`src/native-view-watch` checks this in Android development builds, with preallocation on or off. It
+logs an error naming the components that wrote the view when a view completes step 2 within a second.
+It only sees screens you open. Its list of props comes from React Native 0.86, so compare it with
+`ViewShadowNode::initialize` and `HostPlatformViewTraitsInitializer.h` when you upgrade.
+
 ## F-Droid / source-only Android builds
 
 F-Droid prebuild edits `packages/app/package.json` in place to add `expo.autolinking.android` (`buildFromSource` and exclusions) so both Android builds share `packages/app` as the Expo autolinking root. Running `expo prebuild --clean` only regenerates `packages/app/android/` and does not undo those changes to `packages/app/package.json`.
