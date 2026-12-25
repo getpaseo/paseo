@@ -101,6 +101,7 @@ import {
   type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
 import { CODEX_USAGE_SOURCE_ID, readCodexRateLimitUsage } from "./codex/rate-limit-usage.js";
+import { CodexMetricsMeter } from "./codex/metrics.js";
 import {
   findExecutable,
   probeExecutable,
@@ -4093,6 +4094,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private warnedInvalidNotificationPayloads = new Set<string>();
   private warnedIncompleteEditToolCallIds = new Set<string>();
   private latestUsage: AgentUsage | undefined;
+  private readonly metrics = new CodexMetricsMeter();
   private latestPlanResult: { callId: string; text: string; turnId: string | null } | null = null;
   private readonly userMessageTurnIndexes = new Map<string, number>();
   private readonly userMessageTurnIds: string[] = [];
@@ -7668,6 +7670,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
     this.resetTurnTrackingState();
+    this.metrics.turnStarted(Date.now());
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
   }
 
@@ -7736,6 +7739,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
+      this.metrics.turnEnded();
       this.settleStreamRetry({ status: "failed", error });
       this.emitEvent({
         type: "turn_failed",
@@ -7744,6 +7748,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         ...(parsed.errorCode ? { code: parsed.errorCode } : {}),
       });
     } else if (parsed.status === "interrupted") {
+      this.metrics.turnEnded();
       this.finishInterruptedTurn();
       return;
     } else if (typeof this.turnPromptOutcome === "object") {
@@ -7759,10 +7764,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (this.planModeEnabled && this.latestPlanResult?.text) {
         this.emitSyntheticPlanApprovalRequest(this.latestPlanResult.text);
       }
+      const metrics = this.metrics.turnCompleted(Date.now());
       this.emitEvent({
         type: "turn_completed",
         provider: CODEX_PROVIDER,
         usage: this.latestUsage,
+        ...(metrics.length > 0 ? { metrics } : {}),
       });
     }
     this.clearForegroundTurn();
@@ -7948,6 +7955,14 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "usage_updated",
         provider: CODEX_PROVIDER,
         usage: this.latestUsage,
+      });
+    }
+    const sessionMetrics = this.metrics.usageUpdated(parsed.tokenUsage, Date.now());
+    if (sessionMetrics) {
+      this.notifySubscribers({
+        type: "session_metrics_updated",
+        provider: CODEX_PROVIDER,
+        metrics: sessionMetrics,
       });
     }
   }
