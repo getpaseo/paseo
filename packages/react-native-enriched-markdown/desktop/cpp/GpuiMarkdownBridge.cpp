@@ -1,8 +1,6 @@
-#ifndef BOOST_ALL_NO_LIB
-#define BOOST_ALL_NO_LIB 1
-#endif
 #include "GpuiMarkdownBridge.h"
 #include "GpuiMarkdownCache.h"
+#include "GpuiMarkdownRegex.h"
 #include "GpuiModules.h"
 
 #include "CodeBlockHighlighter.hpp"
@@ -13,7 +11,6 @@
 
 #include <react/renderer/components/EnrichedMarkdownTextSpec/Props.h>
 
-#include <boost/regex.hpp>
 #include <folly/dynamic.h>
 #include <folly/hash/SpookyHashV2.h>
 #include <folly/json.h>
@@ -38,6 +35,10 @@
 #include <vector>
 
 namespace {
+
+using markdown_regex::compileJsRegex;
+using markdown_regex::firstMatchingRegex;
+using markdown_regex::utf8ToWideWithUtf16Offsets;
 
 std::atomic<RnGpuiMarkdownMeasureFn> gMeasureFn{nullptr};
 
@@ -116,70 +117,6 @@ const char* nodeTypeName(Markdown::NodeType type) {
   return "Unknown";
 }
 
-void utf8ToWideWithUtf16Offsets(
-    std::string_view utf8,
-    std::wstring& wide,
-    std::vector<size_t>& utf16ByWideIdx) {
-  wide.clear();
-  utf16ByWideIdx.clear();
-  wide.reserve(utf8.size());
-  utf16ByWideIdx.reserve(utf8.size() + 1);
-
-  size_t i = 0;
-  size_t u16 = 0;
-  const unsigned char* bytes = reinterpret_cast<const unsigned char*>(utf8.data());
-  const size_t n = utf8.size();
-
-  auto pushCodepoint = [&](uint32_t cp) {
-    uint32_t units = cp > 0xFFFF ? 2u : 1u;
-    if constexpr (sizeof(wchar_t) == 2) {
-      if (cp <= 0xFFFF) {
-        utf16ByWideIdx.push_back(u16);
-        wide.push_back(static_cast<wchar_t>(cp));
-      } else {
-        uint32_t v = cp - 0x10000;
-        utf16ByWideIdx.push_back(u16);
-        wide.push_back(static_cast<wchar_t>(0xD800 + (v >> 10)));
-        utf16ByWideIdx.push_back(u16 + 1);
-        wide.push_back(static_cast<wchar_t>(0xDC00 + (v & 0x3FF)));
-      }
-    } else {
-      utf16ByWideIdx.push_back(u16);
-      wide.push_back(static_cast<wchar_t>(cp));
-    }
-    u16 += units;
-  };
-
-  while (i < n) {
-    unsigned char c = bytes[i];
-    if (c < 0x80) {
-      pushCodepoint(c);
-      i += 1;
-    } else if ((c & 0xE0) == 0xC0 && i + 1 < n && (bytes[i + 1] & 0xC0) == 0x80) {
-      uint32_t cp = ((c & 0x1F) << 6) | (bytes[i + 1] & 0x3F);
-      pushCodepoint(cp);
-      i += 2;
-    } else if (
-        (c & 0xF0) == 0xE0 && i + 2 < n && (bytes[i + 1] & 0xC0) == 0x80 &&
-        (bytes[i + 2] & 0xC0) == 0x80) {
-      uint32_t cp = ((c & 0x0F) << 12) | ((bytes[i + 1] & 0x3F) << 6) | (bytes[i + 2] & 0x3F);
-      pushCodepoint(cp);
-      i += 3;
-    } else if (
-        (c & 0xF8) == 0xF0 && i + 3 < n && (bytes[i + 1] & 0xC0) == 0x80 &&
-        (bytes[i + 2] & 0xC0) == 0x80 && (bytes[i + 3] & 0xC0) == 0x80) {
-      uint32_t cp = ((c & 0x07) << 18) | ((bytes[i + 1] & 0x3F) << 12) |
-                    ((bytes[i + 2] & 0x3F) << 6) | (bytes[i + 3] & 0x3F);
-      pushCodepoint(cp);
-      i += 4;
-    } else {
-      pushCodepoint(0xFFFD);
-      i += 1;
-    }
-  }
-  utf16ByWideIdx.push_back(u16);
-}
-
 std::vector<size_t> utf16ToUtf8Bytes(std::string_view utf8) {
   std::vector<size_t> bytes;
   bytes.reserve(utf8.size() + 1);
@@ -199,35 +136,6 @@ std::vector<size_t> utf16ToUtf8Bytes(std::string_view utf8) {
   }
   bytes.push_back(n);
   return bytes;
-}
-
-boost::regex_constants::syntax_option_type boostFlagsForJs(bool caseInsensitive, bool dotAll) {
-  auto syntax = boost::regex_constants::perl | boost::regex_constants::no_mod_s |
-                boost::regex_constants::no_mod_m;
-  if (caseInsensitive) {
-    syntax |= boost::regex_constants::icase;
-  }
-  if (dotAll) {
-    syntax &= ~boost::regex_constants::no_mod_s;
-  }
-  return syntax;
-}
-
-std::optional<boost::wregex> compileJsRegex(
-    std::string_view pattern,
-    bool caseInsensitive,
-    bool dotAll) {
-  if (pattern.empty()) {
-    return std::nullopt;
-  }
-  try {
-    std::wstring widePattern;
-    std::vector<size_t> dummy;
-    utf8ToWideWithUtf16Offsets(pattern, widePattern, dummy);
-    return boost::wregex(widePattern, boostFlagsForJs(caseInsensitive, dotAll));
-  } catch (...) {
-    return std::nullopt;
-  }
 }
 
 /** A highlighted span: start byte, end byte, `HighlightTokenType`. */
@@ -356,21 +264,8 @@ folly::dynamic astToDynamic(
     }
     if (node.type == Markdown::NodeType::Link && !linkVariants.empty()) {
       if (auto it = node.attributes.find("url"); it != node.attributes.end() && !it->second.empty()) {
-        std::wstring wideUrl;
-        std::vector<size_t> dummy;
-        utf8ToWideWithUtf16Offsets(it->second, wideUrl, dummy);
-        for (size_t idx = 0; idx < linkVariants.size(); idx++) {
-          if (!linkVariants[idx]) {
-            continue;
-          }
-          try {
-            boost::wsmatch m;
-            if (boost::regex_search(wideUrl, m, *linkVariants[idx])) {
-              attrs["linkVariant"] = std::to_string(idx);
-              break;
-            }
-          } catch (...) {
-          }
+        if (const auto idx = firstMatchingRegex(linkVariants, it->second)) {
+          attrs["linkVariant"] = std::to_string(*idx);
         }
       }
     }
