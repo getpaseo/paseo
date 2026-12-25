@@ -78,11 +78,13 @@ import {
 import {
   clearProviderKey,
   controlProviderReports,
-  expectInstalledVersion,
+  expectInstallationFor,
   expectNeedsKey,
   installationSettingsTest,
   openInstanceMissingItsKey,
-  watchForFailedCheck,
+  CHECKING,
+  FAILED_CHECK,
+  watchInstallation,
 } from "../support/helpers/provider-installation-settings";
 import {
   backToProviderList,
@@ -1232,7 +1234,7 @@ updateFailureTest(
 installationSettingsTest("Installation answers for the settings just saved", async ({ page }) => {
   const reports = await controlProviderReports(page);
   await openInstanceMissingItsKey(page);
-  const expectNoFailedCheck = await watchForFailedCheck(page);
+  const installation = await watchInstallation(page);
 
   await test.step("choosing a source that needs no key", async () => {
     await chooseProviderSetting(page, {
@@ -1240,8 +1242,8 @@ installationSettingsTest("Installation answers for the settings just saved", asy
       current: "API key",
       next: "CLI login",
     });
-    await expectInstalledVersion(page, "1.0.0-cli-login");
-    await expectNoFailedCheck();
+    await expectInstallationFor(page, "cli-login");
+    await installation.expectNeverShowed(FAILED_CHECK);
   });
 
   await test.step("choosing a source that needs a key", async () => {
@@ -1251,19 +1253,26 @@ installationSettingsTest("Installation answers for the settings just saved", asy
       next: "API key",
     });
     await expectNeedsKey(page);
-    await expectNoFailedCheck();
+    await installation.expectNeverShowed(FAILED_CHECK, CHECKING);
   });
 
   await test.step("saving the key", async () => {
     await saveProviderText(page, { field: "API key", value: "first-key" });
-    await expectInstalledVersion(page, "1.0.0-first-key");
-    await expectNoFailedCheck();
+    await expectInstallationFor(page, "first-key");
+    await installation.expectNeverShowed(FAILED_CHECK, "cli-login");
+  });
+
+  await test.step("saving a Base URL", async () => {
+    const answered = reports.installationAnswered();
+    await saveProviderText(page, { field: "Base URL", value: "https://proxy.example.test" });
+    await answered;
+    await installation.expectUnchanged();
   });
 
   await test.step("replacing the key", async () => {
     await saveProviderText(page, { field: "API key", value: "second-key" });
-    await expectInstalledVersion(page, "1.0.0-second-key");
-    await expectNoFailedCheck();
+    await expectInstallationFor(page, "second-key");
+    await installation.expectNeverShowed(FAILED_CHECK, CHECKING);
   });
 
   await test.step("clearing the key while the host is slow to report it gone", async () => {
@@ -1271,16 +1280,28 @@ installationSettingsTest("Installation answers for the settings just saved", asy
     const readBack = reports.secretReadBackHeld();
     await clearProviderKey(page);
     await readBack;
-    await expectInstalledVersion(page, "1.0.0-second-key");
+    await expectInstallationFor(page, "second-key");
     reports.release();
     await expectNeedsKey(page);
-    await expectNoFailedCheck();
+    await installation.expectNeverShowed(FAILED_CHECK, CHECKING);
   });
 
   await test.step("saving a key again", async () => {
     await saveProviderText(page, { field: "API key", value: "third-key" });
-    await expectInstalledVersion(page, "1.0.0-third-key");
-    await expectNoFailedCheck();
+    await expectInstallationFor(page, "third-key");
+    await installation.expectNeverShowed(FAILED_CHECK, "second-key");
+  });
+
+  await test.step("a failed update check is not kept through a change", async () => {
+    await saveProviderText(page, { field: "API key", value: "unreachable-key" });
+    await expect(page.getByTestId("provider-updates-unchecked")).toBeVisible();
+    await installation.expectNeverShowed(FAILED_CHECK);
+
+    const answered = reports.installationAnswered();
+    await saveProviderText(page, { field: "Base URL", value: "https://other.example.test" });
+    await answered;
+    await expect(page.getByTestId("provider-updates-unchecked")).toBeVisible();
+    await installation.expectShowed(CHECKING);
   });
 });
 

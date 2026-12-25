@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProviderInstallationUpdate } from "@getpaseo/protocol/messages";
 import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
@@ -28,13 +28,42 @@ export interface ProviderInstallationRead {
   refreshing: boolean;
 }
 
+/** What the host said about an installation, once it has answered. */
+type InstallationAnswer = Extract<ProviderInstallationState, { status: "ready" | "error" }>;
+type UpdatesAnswer = Extract<ProviderUpdatesState, { status: "ready" | "error" }>;
+
+function isSuccessfulInspection(answer: InstallationAnswer): boolean {
+  return answer.status === "ready" && answer.installation?.inspection?.status !== "error";
+}
+
+function isSuccessfulUpdateCheck(answer: UpdatesAnswer): boolean {
+  if (answer.status === "error") return false;
+  const status = answer.updateCheck?.status;
+  return status !== "error" && status !== "unknown";
+}
+
+/**
+ * The answer to show while the host may be being asked again: the one that arrived, else the one
+ * already on screen if `holds` it, else none.
+ */
+function useAnswerOnScreen<Answer>(
+  arrived: Answer | null,
+  holds: (onScreen: Answer) => boolean,
+): Answer | null {
+  const [onScreen, setOnScreen] = useState(arrived);
+  const next = arrived ?? (onScreen && holds(onScreen) ? onScreen : null);
+  if (next !== onScreen) setOnScreen(next);
+  return next;
+}
+
 /**
  * Reads a provider's installation from hosts that advertise `providerInstallation`. The update
  * check is a separate request that starts once the provider reports itself installed, so the
  * installed version never waits on it.
  *
- * An answer belongs to the saved settings it was read for. When they change, the old one leaves
- * the screen in the same render and the host is asked again.
+ * An answer belongs to the saved settings it was read for, so the host is asked again when they
+ * change. Until it replies, a successful read stays as it was and nothing on screen moves; a failed
+ * one is dropped at once.
  */
 export function useProviderInstallation(input: {
   serverId: string;
@@ -83,7 +112,17 @@ export function useProviderInstallation(input: {
     dataShape: "value",
     staleTimeMs: 0,
   });
-  const installed = installationQuery.data?.inspection?.status === "installed";
+  const arrivedInstallation = useMemo<InstallationAnswer | null>(() => {
+    if (installationQuery.isPending) return null;
+    if (installationQuery.error) {
+      return { status: "error", message: installationQuery.error.message };
+    }
+    return { status: "ready", installation: installationQuery.data ?? null };
+  }, [installationQuery.data, installationQuery.error, installationQuery.isPending]);
+  const installation = useAnswerOnScreen(arrivedInstallation, isSuccessfulInspection);
+  const installed =
+    installation?.status === "ready" &&
+    installation.installation?.inspection?.status === "installed";
   const updatesQuery = useFetchQuery({
     queryKey: updatesKey,
     queryFn: () => checkForUpdates(false),
@@ -92,7 +131,19 @@ export function useProviderInstallation(input: {
     staleTimeMs: 0,
   });
 
-  // Answers read for earlier settings are never shown again, even if those settings come back.
+  const arrivedUpdates = useMemo<UpdatesAnswer | null>(() => {
+    if (updatesQuery.isPending) return null;
+    if (updatesQuery.error) return { status: "error", message: updatesQuery.error.message };
+    return { status: "ready", updateCheck: updatesQuery.data ?? null };
+  }, [updatesQuery.data, updatesQuery.error, updatesQuery.isPending]);
+  // Without an installed program no update check is on screen, so there is none to keep.
+  const updateCheck = useAnswerOnScreen(
+    arrivedUpdates,
+    (previous) => installed && isSuccessfulUpdateCheck(previous),
+  );
+
+  // Only the answer on screen outlives its settings. Cached ones are dropped, so settings that
+  // come back are asked about again.
   useEffect(() => {
     if (savedSettings === null) return;
     queryClient.removeQueries({
@@ -208,16 +259,11 @@ export function useProviderInstallation(input: {
 
   let state: ProviderInstallationState;
   if (!supported) state = { status: "unsupported" };
-  else if (installationQuery.isPending) state = { status: "loading" };
-  else if (installationQuery.isError)
-    state = { status: "error", message: installationQuery.error.message };
-  else state = { status: "ready", installation: installationQuery.data ?? null };
+  else state = installation ?? { status: "loading" };
 
   let updates: ProviderUpdatesState;
   if (!supported || !installed) updates = { status: "hidden" };
-  else if (updatesQuery.isPending) updates = { status: "loading" };
-  else if (updatesQuery.isError) updates = { status: "error", message: updatesQuery.error.message };
-  else updates = { status: "ready", updateCheck: updatesQuery.data ?? null };
+  else updates = updateCheck ?? { status: "loading" };
 
   const refreshing = refreshInstallation.isPending || refreshUpdates.isPending;
   return { state, updates, action, refresh, refreshing };

@@ -17,11 +17,13 @@ const PLUGIN_ID = "provider-installation-settings";
 const PROVIDER_ID = "installation-settings";
 const INSTANCE_ID = "installation-settings-work";
 const INSTANCE_NAME = "Installation settings work";
-const FAILED_CHECK = "Couldn't check this installation";
+export const FAILED_CHECK = "Couldn't check this installation";
+export const CHECKING = "Checking";
 
 /**
- * The direct provider example, configurable per instance. Its version names the credential it was
- * launched with, so the page shows which settings its answer came from.
+ * The direct provider example, configurable per instance. Its installed and available versions name
+ * the credential it was launched with, so the page shows which settings each answer came from. No
+ * answer depends on the Base URL. With the key `unreachable-key`, the update check fails.
  */
 const SERVER_SOURCE = `import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -35,7 +37,10 @@ export default function contribute(server: PluginServerContext) {
     command: [process.execPath],
     instance: {
       instanceSettings: {
-        schema: z.object({ credentialSource: z.enum(["cli_login", "api_key"]).default("cli_login") }),
+        schema: z.object({
+          credentialSource: z.enum(["cli_login", "api_key"]).default("cli_login"),
+          baseUrl: z.string().optional(),
+        }),
         fields: [
           {
             type: "select",
@@ -54,6 +59,7 @@ export default function contribute(server: PluginServerContext) {
             required: true,
             visibleWhen: { key: "credentialSource", equals: "api_key" },
           },
+          { type: "text", key: "baseUrl", label: "Base URL" },
         ],
       },
       resolveInstance: ({ settings, secrets }) => ({
@@ -64,8 +70,13 @@ export default function contribute(server: PluginServerContext) {
       }),
     },
     installation: {
+      updateUrl: "https://example.test/update",
       async inspect({ launch }) {
         return { status: "installed", version: "1.0.0-" + launch?.env.FIXTURE_CREDENTIAL };
+      },
+      async checkForUpdates({ launch }) {
+        if (launch?.env.FIXTURE_CREDENTIAL === "unreachable-key") throw new Error("Offline");
+        return { status: "available", versions: ["2.0.0-" + launch?.env.FIXTURE_CREDENTIAL] };
       },
     },
   });
@@ -126,8 +137,10 @@ export async function expectNeedsKey(page: Page): Promise<void> {
   await expect(page.getByTestId("provider-installation")).toHaveCount(0);
 }
 
-export async function expectInstalledVersion(page: Page, version: string): Promise<void> {
-  await expect(page.getByTestId("provider-installation-version")).toHaveText(version);
+/** Both of Installation's answers, the installed and the available version, are for `credential`. */
+export async function expectInstallationFor(page: Page, credential: string): Promise<void> {
+  await expect(page.getByTestId("provider-installation-version")).toHaveText(`1.0.0-${credential}`);
+  await expect(page.getByTestId("provider-updates-version")).toHaveText(`2.0.0-${credential}`);
 }
 
 export async function clearProviderKey(page: Page): Promise<void> {
@@ -137,6 +150,11 @@ export async function clearProviderKey(page: Page): Promise<void> {
 /** Carries the host's word on which settings and keys a provider now has. */
 const PROVIDER_REPORTS = new Set(["providers_snapshot_update", "get_providers_snapshot_response"]);
 
+const INSTALLATION_ANSWERS = [
+  "provider.installation.inspect.response",
+  "provider.installation.check_updates.response",
+];
+
 /**
  * Lets a test make the host slow to report a provider, so everything else the app asks is answered
  * before the app hears what changed. Call before the page loads.
@@ -145,6 +163,8 @@ export async function controlProviderReports(page: Page) {
   let held: Array<() => void> | null = null;
   let secretSaved = false;
   let readBackHeld = () => {};
+  let unanswered = new Set<string>();
+  let answered = () => {};
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => server.send(message));
@@ -158,6 +178,7 @@ export async function controlProviderReports(page: Page) {
       }
       if (type === "provider.instance.secrets.set.response") secretSaved = true;
       browser.send(message);
+      if (unanswered.delete(type) && unanswered.size === 0) answered();
     });
   });
   return {
@@ -171,6 +192,13 @@ export async function controlProviderReports(page: Page) {
         readBackHeld = resolve;
       });
     },
+    /** Resolves once the host has next sent the app both of Installation's answers. */
+    installationAnswered(): Promise<void> {
+      unanswered = new Set(INSTALLATION_ANSWERS);
+      return new Promise((resolve) => {
+        answered = resolve;
+      });
+    },
     release(): void {
       for (const send of held ?? []) send();
       held = null;
@@ -179,22 +207,44 @@ export async function controlProviderReports(page: Page) {
 }
 
 /**
- * Notes a failed check in Installation the moment it is rendered, however briefly it stays. Call
- * the returned function after each change to learn whether that change showed one.
+ * Records everything Installation renders, however briefly it stays. Each expectation covers what
+ * was rendered since the one before it.
  */
-export async function watchForFailedCheck(page: Page): Promise<() => Promise<void>> {
-  await page.evaluate((failure) => {
-    const seen = window as unknown as { failedCheckRendered: boolean };
-    seen.failedCheckRendered = false;
+export async function watchInstallation(page: Page) {
+  await page.evaluate(() => {
+    const seen = window as unknown as { paintedInstallation: string[] };
+    const read = () =>
+      document.querySelector('[data-testid="provider-installation"]')?.textContent ?? "";
+    seen.paintedInstallation = [read()];
     new MutationObserver(() => {
-      const installation = document.querySelector('[data-testid="provider-installation"]');
-      if (installation?.textContent?.includes(failure)) seen.failedCheckRendered = true;
+      const now = read();
+      if (now !== seen.paintedInstallation.at(-1)) seen.paintedInstallation.push(now);
     }).observe(document.body, { subtree: true, childList: true, characterData: true });
-  }, FAILED_CHECK);
-  return async () => {
-    const shown = await page.evaluate(
-      () => (window as unknown as { failedCheckRendered: boolean }).failedCheckRendered,
-    );
-    expect(shown, "Installation showed a failed check").toBe(false);
+  });
+  const takePainted = () =>
+    page.evaluate(() => {
+      const seen = window as unknown as { paintedInstallation: string[] };
+      return seen.paintedInstallation
+        .splice(0, seen.paintedInstallation.length - 1)
+        .concat(seen.paintedInstallation);
+    });
+  return {
+    async expectNeverShowed(...fragments: string[]): Promise<void> {
+      const painted = await takePainted();
+      for (const fragment of fragments) {
+        expect(
+          painted.filter((text) => text.includes(fragment)),
+          `Installation showed "${fragment}"`,
+        ).toEqual([]);
+      }
+    },
+    async expectShowed(fragment: string): Promise<void> {
+      const painted = await takePainted();
+      expect(painted.join("\n")).toContain(fragment);
+    },
+    async expectUnchanged(): Promise<void> {
+      const painted = await takePainted();
+      expect(painted, "Installation changed").toHaveLength(1);
+    },
   };
 }
