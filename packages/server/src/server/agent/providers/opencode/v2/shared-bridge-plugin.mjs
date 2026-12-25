@@ -304,12 +304,30 @@ export async function registerSharedBridge(context) {
         delete input.tools[name];
     }
   }
+  // A stalled daemon event loop (for example while a provider probe spawns on
+  // Windows) can push the scope fetch past its timeout mid-turn. A timeout says
+  // nothing about the binding, so retry briefly; if every attempt times out,
+  // reuse the last scope fetched for the session instead of failing the turn.
+  const scopeRetryDelaysMs = [250, 750];
+  const lastScopes = new Map();
+  async function requestScope(binding) {
+    const pathname = `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const scope = await request(binding, pathname);
+        lastScopes.set(binding.sessionID, scope);
+        return scope;
+      } catch (error) {
+        if (error?.name !== "TimeoutError") throw error;
+        if (attempt >= scopeRetryDelaysMs.length) return lastScopes.get(binding.sessionID) ?? null;
+        await new Promise((resolve) => setTimeout(resolve, scopeRetryDelaysMs[attempt]));
+      }
+    }
+  }
   const filter = await context.session.hook("context", async (input) => {
     const binding = await find(input.sessionID);
     if (binding) await adopt(binding, input.sessionID);
-    const scope =
-      binding &&
-      (await request(binding, `/sessions/${encodeURIComponent(binding.sessionID)}/context?tools`));
+    const scope = binding && (await requestScope(binding));
     filterTools(input, scope);
     // The instructions of Paseo-hosted MCP servers go with every turn request of the session and its
     // descendants. OpenCode loads instruction entries before this hook runs, so an entry written
