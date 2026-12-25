@@ -1,10 +1,25 @@
-import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 export type { TerminalReplayEvent, TerminalStreamEvent } from "./terminal-stream-router.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 export type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { createHostActions, type PaseoHostActions } from "./hosts/index.js";
+import {
+  createProviderSubagentsHandle,
+  type PaseoAgentProviderSubagentsHandle,
+} from "./provider-subagents/index.js";
+export type {
+  PaseoAgentProviderSubagentsHandle,
+  PaseoProviderSubagent,
+  PaseoProviderSubagentArchiveOptions,
+  PaseoProviderSubagentArchiveResult,
+  PaseoProviderSubagentEvent,
+  PaseoProviderSubagentListOptions,
+  PaseoProviderSubagentListResult,
+  PaseoProviderSubagentsSubscription,
+  PaseoProviderSubagentTimelineOptions,
+  PaseoProviderSubagentTimelineResult,
+} from "./provider-subagents/index.js";
 export type { PaseoHostActions } from "./hosts/index.js";
 export type { HostAdd, HostUpdate, HostSummary, HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
@@ -78,11 +93,13 @@ import {
   AgentProviderSwitchError,
   attachAccessAccountsListener,
   DaemonClient,
+  SDK_CLIENT_CAPABILITIES,
   type AccessAccountsSnapshot,
   type AccessSessionEvictTarget,
   type CreateAgentRequestOptions,
-  type DaemonRequestOptions,
 } from "./daemon-client.js";
+import { toRequestOptions, type PaseoRequestOptions } from "./request-options/index.js";
+export type { PaseoRequestOptions };
 export {
   AgentProviderSwitchError,
   DaemonRpcError,
@@ -453,13 +470,6 @@ export interface PaseoAgentRefetchResult {
   project: ProjectPlacementPayload | null;
 }
 
-/** Request controls for one call to the host. */
-export interface PaseoRequestOptions {
-  requestId?: string;
-  /** How long to wait for the host to answer. */
-  timeoutMs?: number;
-}
-
 export interface PaseoAgentTimelineRefetchOptions {
   direction?: FetchAgentTimelineDirection;
   cursor?: FetchAgentTimelineCursor;
@@ -775,6 +785,8 @@ export interface PaseoAgentHandle {
   readonly timeline: PaseoAgentTimelineHandle;
   readonly backgroundWork: PaseoAgentBackgroundWorkHandle;
   readonly queue: PaseoAgentQueueHandle;
+  /** Subagents the provider runs inside this agent's session, not Paseo child agents. */
+  readonly providerSubagents: PaseoAgentProviderSubagentsHandle;
   current(): PaseoAgent | null;
   refresh(requestId?: string): Promise<PaseoAgentRefetchResult | null>;
   /**
@@ -1017,8 +1029,7 @@ export interface PaseoClient extends PaseoApi {
 export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
   const daemonClient = new DaemonClient({
     ...config,
-    // The SDK's archive returns warnings and takes `force`, so it asks the daemon to check.
-    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true, ...config.capabilities },
+    capabilities: { ...SDK_CLIENT_CAPABILITIES, ...config.capabilities },
     clientId: config.clientId ?? createGeneratedClientId(),
     clientType: "cli",
   });
@@ -1687,6 +1698,11 @@ function createAgentHandleFactory(
           };
         },
       },
+      providerSubagents: createProviderSubagentsHandle({
+        client: daemonClient,
+        parentAgentId: id,
+        own,
+      }),
       get workspaceId() {
         return current?.workspaceId ?? null;
       },
@@ -1926,10 +1942,6 @@ function createAgentHandleFactory(
 
     return handle;
   };
-}
-
-function toRequestOptions(options: PaseoRequestOptions | undefined): DaemonRequestOptions {
-  return { requestId: options?.requestId, timeout: options?.timeoutMs };
 }
 
 async function openWorkspace(

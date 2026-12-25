@@ -646,6 +646,10 @@ export default function contribute(server: PluginServerContext) {
     update: "ok",
     applyConfig: "ok",
     clearAttention: "ok",
+    listSubagents: "ok",
+    // Authorized calls get as far as looking the subagent up.
+    subagentTimeline: "Provider subagent not found",
+    archiveSubagents: "ok",
     cancel: "ok",
     delete: "ok",
   };
@@ -655,6 +659,7 @@ export default function contribute(server: PluginServerContext) {
     update: denied,
     applyConfig: denied,
     clearAttention: denied,
+    archiveSubagents: denied,
     cancel: denied,
     delete: denied,
   };
