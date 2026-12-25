@@ -1270,6 +1270,163 @@ describe("ScheduleService", () => {
     );
   });
 
+  test("local runs archive the run workspace with preserveBacking so a borrowed checkout survives", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const archiveCalls: Array<{
+      workspaceId: string;
+      options?: { preserveBacking?: boolean };
+    }> = [];
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      archiveWorkspace: async (workspaceId, options) => {
+        archiveCalls.push({ workspaceId, options });
+      },
+      now: () => now,
+    });
+
+    const created = await service.create({
+      prompt: "run in a borrowed directory",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          model: "test-model",
+          cwd: tempDir,
+          isolation: "local",
+        },
+      },
+      maxRuns: 1,
+    });
+
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs[0]?.status).toBe("succeeded");
+    expect(archiveCalls).toEqual([
+      { workspaceId: expect.stringMatching(/^wks_/), options: { preserveBacking: true } },
+    ]);
+  });
+
+  test("worktree runs archive the run workspace without preserveBacking so the created worktree is cleaned up", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const archiveCalls: Array<{
+      workspaceId: string;
+      options?: { preserveBacking?: boolean };
+    }> = [];
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      archiveWorkspace: async (workspaceId, options) => {
+        archiveCalls.push({ workspaceId, options });
+      },
+      now: () => now,
+    });
+
+    const created = await service.create({
+      prompt: "run in a created worktree",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          model: "test-model",
+          cwd: tempDir,
+          isolation: "worktree",
+        },
+      },
+      maxRuns: 1,
+    });
+
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs[0]?.status).toBe("succeeded");
+    expect(archiveCalls).toEqual([
+      { workspaceId: expect.stringMatching(/^wks_/), options: undefined },
+    ]);
+  });
+
+  test("startup recovery archives an interrupted local run workspace with preserveBacking", async () => {
+    const service1 = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const created = await service1.create({
+      prompt: "Interrupted local run",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: tempDir, isolation: "local" },
+      },
+      runOnCreate: false,
+    });
+    await service1.stop();
+
+    const interruptedAt = now.toISOString();
+    const workspaceId = "wks_interrupted_local";
+    const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+    await store.update(created.id, (schedule) => ({
+      ...schedule,
+      runs: [
+        ...schedule.runs,
+        {
+          id: "run-interrupted-local",
+          scheduledFor: interruptedAt,
+          startedAt: interruptedAt,
+          endedAt: null,
+          status: "running",
+          agentId: "22222222-2222-4222-8222-222222222222",
+          workspaceId,
+          output: null,
+          error: null,
+        },
+      ],
+    }));
+
+    const archiveCalls: Array<{
+      workspaceId: string;
+      options?: { preserveBacking?: boolean };
+    }> = [];
+    now = new Date("2026-01-01T00:10:00.000Z");
+    const service2 = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+      archiveWorkspace: async (archivedWorkspaceId, options) => {
+        archiveCalls.push({ workspaceId: archivedWorkspaceId, options });
+      },
+    });
+    await service2.start();
+
+    expect(archiveCalls).toEqual([{ workspaceId, options: { preserveBacking: true } }]);
+    await service2.stop();
+  });
+
   test("archives the run workspace when scheduled agent creation fails before archive opt-out can preserve an agent", async () => {
     const {
       workspaceRegistry,
