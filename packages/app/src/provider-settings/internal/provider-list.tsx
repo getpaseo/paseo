@@ -158,6 +158,7 @@ function ListedProvider({
     serverId,
     provider: entry.provider,
     visible: true,
+    settings: entry.instanceSettings,
   });
   const icon = useMemo(
     () => <ProviderGlyph serverId={serverId} provider={entry.provider} />,

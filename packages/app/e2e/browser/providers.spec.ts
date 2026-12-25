@@ -76,6 +76,15 @@ import {
   saveProviderText,
 } from "../support/helpers/provider-instances";
 import {
+  clearProviderKey,
+  controlProviderReports,
+  expectInstalledVersion,
+  expectNeedsKey,
+  installationSettingsTest,
+  openInstanceMissingItsKey,
+  watchForFailedCheck,
+} from "../support/helpers/provider-installation-settings";
+import {
   backToProviderList,
   expectNoUpdateFailure,
   expectRowReadsVersionAndModels,
@@ -1215,6 +1224,60 @@ updateFailureTest(
     });
   },
 );
+
+// ---------------------------------------------------------------------------
+// Provider installation through a settings change
+// ---------------------------------------------------------------------------
+
+installationSettingsTest("Installation answers for the settings just saved", async ({ page }) => {
+  const reports = await controlProviderReports(page);
+  await openInstanceMissingItsKey(page);
+  const failedCheckWasShown = await watchForFailedCheck(page);
+
+  await test.step("choosing a source that needs no key", async () => {
+    await chooseProviderSetting(page, {
+      field: "Credential source",
+      current: "API key",
+      next: "CLI login",
+    });
+    await expectInstalledVersion(page, "1.0.0-cli-login");
+  });
+
+  await test.step("choosing a source that needs a key", async () => {
+    await chooseProviderSetting(page, {
+      field: "Credential source",
+      current: "CLI login",
+      next: "API key",
+    });
+    await expectNeedsKey(page);
+  });
+
+  await test.step("saving the key", async () => {
+    await saveProviderText(page, { field: "API key", value: "first-key" });
+    await expectInstalledVersion(page, "1.0.0-first-key");
+  });
+
+  await test.step("replacing the key", async () => {
+    await saveProviderText(page, { field: "API key", value: "second-key" });
+    await expectInstalledVersion(page, "1.0.0-second-key");
+  });
+
+  await test.step("clearing the key while the host is slow to report it gone", async () => {
+    reports.hold();
+    await clearProviderKey(page);
+    // Long enough for an answer asked for before the report to reach the screen.
+    await page.waitForTimeout(1000);
+    reports.release();
+    await expectNeedsKey(page);
+  });
+
+  await test.step("saving a key again", async () => {
+    await saveProviderText(page, { field: "API key", value: "third-key" });
+    await expectInstalledVersion(page, "1.0.0-third-key");
+  });
+
+  expect(await failedCheckWasShown()).toBe(false);
+});
 
 // ---------------------------------------------------------------------------
 // Provider authentication flows & recovery

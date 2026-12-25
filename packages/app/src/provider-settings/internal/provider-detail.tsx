@@ -75,7 +75,6 @@ export function useProviderDetail({
   const connected = useHostRuntimeIsConnected(serverId);
   const { canRemove, remove, removing, setEnabled, togglingProviderId } =
     useProviderConfigActions(serverId);
-  const installation = useProviderInstallation({ serverId, provider, visible: true });
   const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
   const startRenaming = useCallback(
     () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
@@ -88,6 +87,13 @@ export function useProviderDetail({
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
+  const installation = useProviderInstallation({
+    serverId,
+    provider,
+    // Its answer belongs to the entry's settings, so there is nothing to ask before the entry.
+    visible: shown !== null,
+    settings: shown?.instanceSettings,
+  });
   const handleRemove = useCallback(() => {
     if (!shown) return;
     void remove(shown, label).then((removed) => {

@@ -11,6 +11,7 @@ import {
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import { replaceProvidersSnapshotFetch } from "@/data/providers-snapshot";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
+import { resetProviderInstallation } from "@/data/provider-installation";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
 
@@ -161,6 +162,9 @@ export function createProviderSettingsWriter({
       await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
         () => {},
       );
+      // A replaced value leaves the snapshot as it was. This comes after the read, so a page that
+      // has not yet heard a key is gone never shows what the host says without it.
+      resetProviderInstallation(queryClient, serverId, providerId);
     },
   };
 }

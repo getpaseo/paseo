@@ -2,6 +2,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProviderInstallationUpdate } from "@getpaseo/protocol/messages";
+import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
+import {
+  providerInstallationQueryKey,
+  providerUpdatesQueryKey,
+} from "@/data/provider-installation";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -27,20 +32,29 @@ export interface ProviderInstallationRead {
  * Reads a provider's installation from hosts that advertise `providerInstallation`. The update
  * check is a separate request that starts once the provider reports itself installed, so the
  * installed version never waits on it.
+ *
+ * An answer belongs to the saved settings it was read for. When they change, the old one leaves
+ * the screen in the same render and the host is asked again.
  */
 export function useProviderInstallation(input: {
   serverId: string;
   provider: string;
   visible: boolean;
+  /** The provider's saved settings as the host publishes them, when it has any. */
+  settings: ProviderInstanceSettingsSnapshot | undefined;
 }): ProviderInstallationRead {
-  const { serverId, provider, visible } = input;
+  const { serverId, provider, visible, settings } = input;
   const supported = useHostFeature(serverId, "providerInstallation");
   const client = useHostRuntimeClient(serverId);
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   const enabled = supported && visible && Boolean(client);
-  const installationKey = ["provider-installation", serverId, provider] as const;
-  const updatesKey = ["provider-updates", serverId, provider] as const;
+  const savedSettings = settings ? JSON.stringify([settings.values, settings.secretStatus]) : null;
+  const installationKey = [
+    ...providerInstallationQueryKey(serverId, provider),
+    savedSettings,
+  ] as const;
+  const updatesKey = [...providerUpdatesQueryKey(serverId, provider), savedSettings] as const;
 
   const inspect = useCallback(
     async (refresh: boolean) => {
@@ -77,6 +91,19 @@ export function useProviderInstallation(input: {
     dataShape: "value",
     staleTimeMs: 0,
   });
+
+  // Answers read for earlier settings are never shown again, even if those settings come back.
+  useEffect(() => {
+    if (savedSettings === null) return;
+    queryClient.removeQueries({
+      queryKey: providerInstallationQueryKey(serverId, provider),
+      type: "inactive",
+    });
+    queryClient.removeQueries({
+      queryKey: providerUpdatesQueryKey(serverId, provider),
+      type: "inactive",
+    });
+  }, [provider, queryClient, savedSettings, serverId]);
 
   // A refresh runs through the queries so its answer or its failure is what the screen shows.
   // `staleTime: 0` overrides the app default so the request always goes out.
@@ -115,9 +142,11 @@ export function useProviderInstallation(input: {
       runningId = null;
       if (operation.status !== "succeeded") return;
       void queryClient.invalidateQueries({
-        queryKey: ["provider-installation", serverId, provider],
+        queryKey: providerInstallationQueryKey(serverId, provider),
       });
-      void queryClient.invalidateQueries({ queryKey: ["provider-updates", serverId, provider] });
+      void queryClient.invalidateQueries({
+        queryKey: providerUpdatesQueryKey(serverId, provider),
+      });
     };
     const detach = subscription.subscribe({
       snapshot: (response) => {
