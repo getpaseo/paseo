@@ -513,6 +513,27 @@ function isOvertakenByLaterCanonicalWork(items: readonly StreamItem[], index: nu
   return false;
 }
 
+/**
+ * A message the daemon recorded after work already on screen: rows below it carry an earlier
+ * timeline position, so the daemon put the message after them. A steer the provider records when
+ * it reads the message lands here, and the row its sender saw at the send has to follow it down.
+ */
+function isOvertakenByEarlierTimelinePosition(
+  items: readonly StreamItem[],
+  index: number,
+  position: TimelinePosition | undefined,
+): boolean {
+  if (!position) return false;
+  for (let i = index + 1; i < items.length; i += 1) {
+    const after = items[i];
+    if (!after || !isCanonicalRow(after)) continue;
+    const cursor = "timelineCursor" in after ? after.timelineCursor : undefined;
+    if (!cursor || cursor.epoch !== position.epoch) continue;
+    if (cursor.anchorSeq < position.anchorSeq) return true;
+  }
+  return false;
+}
+
 function reconcileLiveUserMessage(
   tail: StreamItem[],
   message: UserMessageItem,
@@ -524,7 +545,15 @@ function reconcileLiveUserMessage(
     insertWhenUnmatched ? tail.length : null,
     "existing",
   );
-  if (!produced.matched || !isOvertakenByLaterCanonicalWork(produced.items, produced.index)) {
+  const overtaken =
+    produced.matched &&
+    (isOvertakenByLaterCanonicalWork(produced.items, produced.index) ||
+      isOvertakenByEarlierTimelinePosition(
+        produced.items,
+        produced.index,
+        produced.message.timelineCursor,
+      ));
+  if (!overtaken) {
     return produced;
   }
   const preceding = [
