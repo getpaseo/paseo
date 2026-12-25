@@ -1,4 +1,4 @@
-import React, { act, useCallback, useState, type ReactNode } from "react";
+import React, { act, useCallback, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
 import { createPaseoApi } from "@getpaseo/client";
@@ -8,7 +8,12 @@ import { PortalProvider } from "@gorhom/portal";
 import { router } from "expo-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { useAgent, type PluginChatFooterItemProps } from "@getpaseo/plugin/client";
+import { z } from "zod";
+import {
+  useAgent,
+  type PluginChatFooterItemProps,
+  type PluginTimelineItemProps,
+} from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { AgentStreamView } from "@/agent-stream/view";
 import type { ToastApi } from "@/components/toast-host";
@@ -21,6 +26,7 @@ import { seedSessionWorkspaces } from "@/test/seed-session";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { connectedPluginHosts } from "../client-state/connected-hosts";
 import { agent as agentFixture, workspace as workspaceFixture } from "../client-state/fixtures";
+import { Markdown } from "../react-native/markdown";
 import { pluginRegistry } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "./index";
@@ -397,5 +403,133 @@ describe("PluginChatFooterItems", () => {
     expect(
       nestedContainer.querySelectorAll('[data-testid="plugin-chat-footer-items"]'),
     ).toHaveLength(1);
+  });
+});
+
+describe("AgentStreamView plugin timeline rows and chat footers", () => {
+  const streamProps = {
+    agentId: "agent-1",
+    serverId: "host-a",
+    context: {
+      serverId: "host-a",
+      id: "agent-1",
+      status: "idle" as const,
+      cwd: "/repo/paseo",
+    },
+    streamItems: [
+      {
+        kind: "plugin" as const,
+        id: "row-1",
+        pluginId: "workspace-probe",
+        pluginItemId: "row-1",
+        itemKind: "report",
+        version: 1,
+        data: {},
+        timestamp: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    ],
+    pendingPermissions: new Map(),
+    turnPresentation: { isActive: false, isCancelling: false, startedAt: null, turnId: null },
+    isAuthoritativeHistoryReady: true,
+  };
+
+  const workspaceProbe = () =>
+    makePlugin(
+      "workspace-probe",
+      "host-a",
+      [
+        {
+          id: "status",
+          Component({ workspaceId }: PluginChatFooterItemProps) {
+            return <Text>{`footer-workspace:${workspaceId}`}</Text>;
+          },
+        },
+      ],
+      {
+        timelineRenderers: [
+          {
+            kind: "report",
+            version: 1,
+            schema: z.object({}),
+            Component({ workspaceId }: PluginTimelineItemProps) {
+              return <Text>{`row-workspace:${workspaceId}`}</Text>;
+            },
+          },
+        ],
+      },
+    );
+
+  function mountStream(props: ComponentProps<typeof AgentStreamView>) {
+    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+    return mount(
+      <PaneFocusProvider value={focus}>
+        <View style={streamFrame600Style}>
+          <AgentStreamView {...props} />
+        </View>
+      </PaneFocusProvider>,
+      makeToast(),
+    );
+  }
+
+  it.each([
+    {
+      source: "the workspace",
+      workspace: { serverId: "host-a", workspaceId: "wks-shell", key: "host-a:wks-shell" },
+      agentWorkspaceId: undefined,
+      expected: "wks-shell",
+    },
+    {
+      source: "the agent record when no workspace is mounted",
+      workspace: undefined,
+      agentWorkspaceId: "wks-agent",
+      expected: "wks-agent",
+    },
+    {
+      source: "neither for an unlinked agent",
+      workspace: undefined,
+      agentWorkspaceId: undefined,
+      expected: "undefined",
+    },
+  ])("takes workspaceId from $source", async ({ workspace, agentWorkspaceId, expected }) => {
+    setInstalledPlugins([workspaceProbe()]);
+
+    const container = mountStream({
+      ...streamProps,
+      workspace,
+      context: { ...streamProps.context, workspaceId: agentWorkspaceId },
+    });
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain(`row-workspace:${expected}`);
+      expect(container.textContent).toContain(`footer-workspace:${expected}`);
+    });
+  });
+
+  it("opens a workspace file linked from Markdown in a plugin timeline row", async () => {
+    const onOpenWorkspaceFile = vi.fn();
+    setInstalledPlugins([
+      makePlugin("workspace-probe", "host-a", [], {
+        timelineRenderers: [
+          {
+            kind: "report",
+            version: 1,
+            schema: z.object({}),
+            Component() {
+              return <Markdown>{"[the report](docs/report.md)"}</Markdown>;
+            },
+          },
+        ],
+      }),
+    ]);
+
+    mountStream({ ...streamProps, onOpenWorkspaceFile });
+    await page.getByText("the report", { exact: true }).click();
+
+    await vi.waitFor(() =>
+      expect(onOpenWorkspaceFile).toHaveBeenCalledWith({
+        location: expect.objectContaining({ path: "docs/report.md" }),
+        disposition: expect.any(String),
+      }),
+    );
   });
 });

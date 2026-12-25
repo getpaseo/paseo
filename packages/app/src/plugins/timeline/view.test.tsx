@@ -20,7 +20,8 @@ vi.mock("@/constants/layout", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/constants/layout")>()),
   useIsCompactFormFactor: () => false,
 }));
-vi.mock("../navigation", () => ({
+vi.mock("../navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../navigation")>()),
   createPluginNavigation: () => ({}),
 }));
 vi.mock("../client-runtime", () => ({
@@ -100,6 +101,28 @@ const navigatingBundle = `(function(require) {
       const open = () => props.navigation.openAgent({ agentId: "agent-2" });
       return React.createElement("button", { onClick: open }, "Open agent");
     }
+    plugin.addTimelineRenderer({
+      kind: "test-report",
+      version: 1,
+      schema: { safeParse(value) { return { success: true, data: value }; } },
+      Component: Card,
+    });
+    return function() {};
+  } };
+})`;
+
+const workspaceBundle = `(function(require) {
+  const React = require("react");
+  return { default: function(plugin) {
+    function Card(props) {
+      const open = () => props.openScreen({ screenId: "details", params: { from: "timeline" } });
+      return React.createElement(
+        "button",
+        { onClick: open },
+        "workspace:" + String(props.workspaceId),
+      );
+    }
+    plugin.addScreen({ id: "details", title: "Details", Component: function() { return null; } });
     plugin.addTimelineRenderer({
       kind: "test-report",
       version: 1,
@@ -198,6 +221,74 @@ describe("PluginTimelineItemView", () => {
     act(() => container.querySelector("button")!.click());
 
     expect(navigate).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-1", "agent-2"));
+  });
+
+  it("passes the agent's workspaceId to the renderer, and undefined without one", async () => {
+    pluginRegistry.installCatalog(
+      "host-1",
+      [
+        catalogFixture({
+          id: "reports",
+          requirements: { paseo: `>=${appPackage.version}` },
+          clientBundle: workspaceBundle,
+        }),
+      ],
+      { client: daemonClient, audio },
+    );
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    await act(async () =>
+      root.render(
+        <PluginTimelineItemView
+          serverId="host-1"
+          agentId="agent-1"
+          workspaceId="workspace-1"
+          item={timelineItem}
+        />,
+      ),
+    );
+    expect(container.textContent).toBe("workspace:workspace-1");
+
+    await act(async () =>
+      root.render(
+        <PluginTimelineItemView serverId="host-1" agentId="agent-1" item={timelineItem} />,
+      ),
+    );
+    expect(container.textContent).toBe("workspace:undefined");
+  });
+
+  it("opens one of the plugin's screens from the renderer", async () => {
+    const push = vi.spyOn(router, "push").mockImplementation(() => undefined);
+    pluginRegistry.installCatalog(
+      "host-1",
+      [
+        catalogFixture({
+          id: "reports",
+          requirements: { paseo: `>=${appPackage.version}` },
+          clientBundle: workspaceBundle,
+        }),
+      ],
+      { client: daemonClient, audio },
+    );
+    const container = document.createElement("div");
+    containers.push(container);
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <PluginTimelineItemView serverId="host-1" agentId="agent-1" item={timelineItem} />,
+      ),
+    );
+
+    act(() => container.querySelector("button")!.click());
+
+    expect(push).toHaveBeenCalledWith(
+      "/h/host-1/plugin/reports/surface/details?param.from=timeline",
+    );
   });
 
   it("contains renderer crashes to one timeline item", async () => {

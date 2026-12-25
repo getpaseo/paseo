@@ -2670,6 +2670,7 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 | ------------------------- | ----------------------------------------------------------------------- |
 | `theme`、`host`、`layout` | 同 `PluginScreenProps`。                                                |
 | `agentId`                 | 当前对话的 Agent ID。                                                   |
+| `workspaceId`             | 该 Agent 的工作区。此处没有工作区时以及旧版应用上为 `undefined`。       |
 | `navigation`              | 同 `PluginScreenProps`。旧版应用不传入。                                |
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。 |
 
@@ -2780,7 +2781,7 @@ export default function contribute(client: PluginClientContext) {
 
 `user_message` 条目在 `images` 中列出它的图片，不包含其他附件。在发送图片的客户端上，重新加载历史记录之前，图片的 `path` 为 `""`；未知的 `fileName` 或 `size` 为 `""` 或 `0`。没有图片的提示词不带 `images`，因此请用 `item.images?.length` 判断；打开图片之前先检查 `path`。
 
-渲染器接收 `agentId`、`item`、`timestamp`、`theme`、`host`、`layout` 和 `navigation`。旧版应用不会传入 `navigation`，缺少它时请隐藏依赖它的操作。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
+渲染器接收 `agentId`、`workspaceId`、`item`、`timestamp`、`theme`、`host`、`layout`、`navigation` 和 `openScreen`。`workspaceId` 是该 Agent 的工作区，此处没有工作区时为 `undefined`。`openScreen({ screenId, params? })` 打开此插件的某个界面；未知的界面 ID 会抛出错误。旧版应用不会传入 `workspaceId`、`navigation` 或 `openScreen`，缺少它们时请隐藏依赖它们的操作。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
 
 当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
 
