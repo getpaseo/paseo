@@ -11,12 +11,13 @@ import {
   selectWorkspaceIsolation,
   loadSessionMessageReaders,
 } from "./new-workspace";
-import { seedWorkspace } from "./seed-client";
+import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import {
   waitForSidebarHydration,
   switchWorkspaceViaSidebar,
   workspaceDeckEntryLocator,
 } from "./workspace-ui";
+import { expectRememberedModel } from "./model-memory";
 import { getServerId } from "./server-id";
 import { revealSidebarProjectWorkspaces } from "./sidebar";
 import { WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES } from "@/screens/workspace/workspace-deck-retention";
@@ -139,6 +140,12 @@ export async function retryNextAgentCreation(page: Page) {
   };
 }
 
+/** Send rejects the prompt until model defaults load; the picker then names the seeded model. */
+async function openReadyAgentDraft(page: Page) {
+  await createAgentTabFromMenu(page);
+  await expectRememberedModel(page, "Ten second stream");
+}
+
 export async function createCreationScenario(page: Page) {
   const requests = await observeCreationRequests(page);
   const project = await seedWorkspace({ repoPrefix: "creation-idempotency-" });
@@ -161,10 +168,10 @@ export async function createCreationScenario(page: Page) {
     },
     async openAgentDraft() {
       await gotoWorkspace(page, project.workspaceId);
-      await createAgentTabFromMenu(page);
+      await openReadyAgentDraft(page);
     },
     async startAnotherDraft() {
-      await createAgentTabFromMenu(page);
+      await openReadyAgentDraft(page);
     },
     async submitPrompt(prompt: string, button = "Send message") {
       await fillComposerDraft(page, prompt);
@@ -346,4 +353,24 @@ export function createPromptRetryScenario(
       await expect(page.getByTestId("user-message").filter({ visible: true })).toHaveCount(1);
     },
   };
+}
+
+/** Settles on exactly one new workspace holding exactly one agent, beside the seeded workspace. */
+export async function expectOneWorkspaceWithOneAgentCreated(project: SeededWorkspace) {
+  await expect
+    .poll(
+      async () => {
+        const workspaces = (await project.client.fetchWorkspaces()).entries.filter(
+          (workspace) =>
+            workspace.projectId === project.projectId && workspace.id !== project.workspaceId,
+        );
+        const ids = new Set(workspaces.map((workspace) => workspace.id));
+        const agents = (await project.client.fetchAgents()).entries.filter(({ agent }) =>
+          ids.has(agent.workspaceId ?? ""),
+        );
+        return { workspaces: workspaces.length, agents: agents.length };
+      },
+      { timeout: 15_000 },
+    )
+    .toEqual({ workspaces: 1, agents: 1 });
 }

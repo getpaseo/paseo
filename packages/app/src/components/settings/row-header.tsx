@@ -1,14 +1,14 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View, type AccessibilityState } from "react-native";
+import { View, type AccessibilityState } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { SettingsRowTitle } from "./row-label";
@@ -99,10 +99,7 @@ export function SettingsRowHeader({
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
   // summary. A label alone keeps its one-line width and the summary truncates in what is left.
   const hinted = Boolean(hint || hintStatus);
-  const contentStyle = useMemo(
-    () => (hinted ? [settingsStyles.rowContent, styles.contentRow] : styles.labelContent),
-    [hinted],
-  );
+  const contentStyle = hinted ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
     () =>
       control ? (
@@ -136,7 +133,6 @@ export function SettingsRowHeader({
             </View>
           ) : null}
           <RowTrailing
-            hinted={hinted}
             external={external}
             hovered={hovered}
             summary={summary}
@@ -153,7 +149,7 @@ export function SettingsRowHeader({
           )}
         </>
       }
-      trailingStyle={styles.trailingRow}
+      trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
     >
       {leading ? (
         <View style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
@@ -181,14 +177,12 @@ const HIDDEN_FROM_ASSISTIVE_TECH = {
 
 /** The summary before the chevron, or the external link label in its place. */
 function RowTrailing({
-  hinted,
   external,
   hovered,
   summary,
   summaryLeading,
   titleStyle,
 }: {
-  hinted: boolean;
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
@@ -197,10 +191,7 @@ function RowTrailing({
 }) {
   const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
   return (
-    <View
-      style={hinted ? styles.hintedSummaryLine : styles.summaryLine}
-      {...HIDDEN_FROM_ASSISTIVE_TECH}
-    >
+    <View style={styles.summaryLine} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
       {external ? <ExternalLinkLabel hovered={hovered}>{summary}</ExternalLinkLabel> : null}
       {!external && summaryLeading && summary ? (
@@ -220,22 +211,27 @@ function RowTrailing({
  * does not move when its value arrives or its work starts. A long error is cut to the line; the
  * row's detail says it in full.
  */
-function RowHintLine({
+export function RowHintLine({
   hint,
   status,
   hintStyle,
+  flush = false,
 }: {
   hint: string | undefined;
-  status: SettingsRowHintStatus;
+  /** Absent for a line with no mark. */
+  status: SettingsRowHintStatus | undefined;
   hintStyle: SettingsRowLayout["hint"];
+  /** Drops the space above the line, for a container that spaces its own lines. */
+  flush?: boolean;
 }) {
   const textStyle = useMemo(
     () => [hintStyle, styles.hintText, status === "error" && styles.hintError],
     [hintStyle, status],
   );
+  const lineStyle = useMemo(() => [styles.hintLine, flush && styles.hintLineFlush], [flush]);
   if (status === "pending") {
     return (
-      <View style={styles.hintLine}>
+      <View style={lineStyle}>
         {/* A blank line of hint text holds the height; the placeholder sits over it. */}
         <Text style={textStyle}> </Text>
         <HintPlaceholder />
@@ -243,12 +239,11 @@ function RowHintLine({
     );
   }
   return (
-    <View style={styles.hintLine}>
+    <View style={lineStyle}>
       {status === "busy" ? (
         <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
-      ) : (
-        <View style={styles.errorDot} testID="settings-row-error-dot" />
-      )}
+      ) : null}
+      {status === "error" ? <View style={styles.errorDot} testID="settings-row-error-dot" /> : null}
       <Text style={textStyle} numberOfLines={1}>
         {hint}
       </Text>
@@ -263,11 +258,13 @@ function HintPlaceholder() {
 
 const styles = StyleSheet.create((theme) => ({
   leading: {
+    flexShrink: 0,
     marginRight: theme.spacing[3],
     alignItems: "center",
     justifyContent: "center",
   },
   control: {
+    flexShrink: 0,
     marginRight: theme.spacing[3],
   },
   trailingAccessory: {
@@ -277,14 +274,17 @@ const styles = StyleSheet.create((theme) => ({
   pressTarget: {
     outlineOffset: -2,
   },
-  // The label keeps its one-line width and takes the free space; the summary truncates in what is
-  // left. Any shrink, even a fraction of a pixel, would wrap the label, so it does not shrink. The
-  // cap lets a long label wrap before it pushes the chevron off the row. Past the cap, the auto
-  // margin takes the rest of the row, so the control, summary and chevron stay together at the end.
+  // The label keeps its one-line width and the summary truncates in what is left. Any shrink,
+  // even a fraction of a pixel, would wrap the label, so it does not shrink. The cap lets a long
+  // label wrap before it pushes the chevron off the row. The auto right margin takes the rest of
+  // the row, so the control, summary and chevron stay together at the end. Keep `flexGrow` off
+  // both `labelContent` and `labelColumn`: under React Native's `YGErrataAll`
+  // (`Errata::StretchFlexBasis`), a growing child inside an auto-basis `flexDirection: "row"`
+  // container stretches the container's computed flex-basis to `maxWidth: "75%"` and crushes the
+  // trailing summary into the remaining 25%.
   labelContent: {
     flexDirection: "row",
     alignItems: "center",
-    flexGrow: 1,
     flexShrink: 0,
     maxWidth: "75%",
     paddingRight: theme.spacing[3],
@@ -292,12 +292,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Added to a settings row's content column, which holds the leading icon too.
   contentRow: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: theme.spacing[3],
     flexDirection: "row",
     alignItems: "center",
   },
   // Wraps inside the content's cap; the leading icon keeps its size.
   labelColumn: {
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
   },
@@ -308,12 +310,14 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   // A hinted row's column grows from zero width, so an unbounded summary would squeeze it to
-  // nothing and wrap the label one glyph per line. The summary keeps at most half the row; the
-  // accessory and chevron sit outside that cap.
-  hintedSummaryLine: {
+  // nothing and wrap the label one glyph per line. The trailing group (accessory, summary and
+  // chevron) keeps at most half the row. The cap sits on the group because the group is the row's
+  // child: a percentage inside the group resolves against the group, not the row.
+  hintedTrailingRow: {
     flexDirection: "row",
     alignItems: "center",
     flexShrink: 1,
+    minWidth: 0,
     maxWidth: "50%",
   },
   summaryLine: {
@@ -328,10 +332,14 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1.5],
     marginTop: theme.spacing[1],
   },
+  hintLineFlush: {
+    marginTop: 0,
+  },
   // The line carries the hint's top margin, so the mark and the words share one baseline box.
   hintText: {
     marginTop: 0,
     flexShrink: 1,
+    minWidth: 0,
   },
   hintError: {
     color: theme.colors.statusDanger,
@@ -339,6 +347,7 @@ const styles = StyleSheet.create((theme) => ({
   errorDot: {
     width: 8,
     height: 8,
+    flexShrink: 0,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.statusDanger,
   },
@@ -352,12 +361,14 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   summaryLeading: {
+    flexShrink: 0,
     marginRight: theme.spacing[1.5],
     alignItems: "center",
     justifyContent: "center",
   },
   summary: {
     flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foregroundMuted,
     marginRight: theme.spacing[2],
   },
@@ -369,7 +380,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Optical: the chevron's ink sits about 4px inside its box whether it points right or down; this
   // puts the ink on the card's trailing rail, where the switch and the reports' refresh buttons end.
-  chevron: { marginRight: -theme.spacing[1] },
+  chevron: { flexShrink: 0, marginRight: -theme.spacing[1] },
   chevronExpanded: {
     transform: [{ rotate: "90deg" }],
   },

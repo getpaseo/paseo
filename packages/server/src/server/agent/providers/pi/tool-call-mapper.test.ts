@@ -5,6 +5,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  resolvePiToolMcpIdentity,
   splitPiToolResultImages,
 } from "./tool-call-mapper.js";
 
@@ -59,6 +60,49 @@ describe("Pi tool call mapper", () => {
       type: "unknown",
       input: { value: 42 },
       output: { text: "custom result" },
+    });
+  });
+
+  test("extracts object result text blocks for grep, find, and ls search details", () => {
+    const result = parseToolResult({
+      content: [
+        { type: "text", text: "src/alpha.ts:12:needle" },
+        { type: "text", text: "src/beta.ts:5:needle" },
+      ],
+    });
+
+    expect(mapToolDetail(parseToolArgs("grep", { pattern: "needle" }), result)).toEqual({
+      type: "search",
+      query: "needle",
+      toolName: "grep",
+      content: "src/alpha.ts:12:needle\nsrc/beta.ts:5:needle",
+    });
+    expect(
+      mapToolDetail(parseToolArgs("find", { pattern: "needle", path: "src", limit: 5 }), result),
+    ).toEqual({
+      type: "search",
+      query: "needle",
+      toolName: "search",
+      content: "src/alpha.ts:12:needle\nsrc/beta.ts:5:needle",
+    });
+    expect(mapToolDetail(parseToolArgs("ls", { path: "src" }), result)).toEqual({
+      type: "search",
+      query: "src",
+      content: "src/alpha.ts:12:needle\nsrc/beta.ts:5:needle",
+    });
+  });
+
+  test("preserves raw string results as grep search content", () => {
+    expect(
+      mapToolDetail(
+        parseToolArgs("grep", { pattern: "needle" }),
+        parseToolResult("src/alpha.ts:12:needle"),
+      ),
+    ).toEqual({
+      type: "search",
+      query: "needle",
+      toolName: "grep",
+      content: "src/alpha.ts:12:needle",
     });
   });
 });
@@ -134,5 +178,124 @@ test("tool-result images remove nested structured image data while preserving me
       read: { type: "image", data: "[image]", mimeType: "image/png", note: "Read image file" },
       extra: { data: "keep ordinary data" },
     },
+  });
+});
+
+test("splitPiToolResultImages scrubs top-level structuredContent.image.data on projected browser_screenshot results", () => {
+  const data = Buffer.from("browser screenshot png bytes").toString("base64");
+  const result = parseToolResult({
+    content: [
+      { type: "text", text: "Captured screenshot (640x480)." },
+      { type: "image", data, mimeType: "image/png" },
+    ],
+    structuredContent: {
+      ok: true,
+      result: {
+        command: "screenshot",
+        browserId: "33333333-3333-4333-8333-333333333333",
+        mimeType: "image/png",
+        width: 640,
+        height: 480,
+      },
+      image: { type: "image", data, mimeType: "image/png" },
+      context: { workspaceId: "wks-local-1" },
+    },
+  });
+
+  const split = splitPiToolResultImages(result);
+  const detail = mapToolDetail(parseToolArgs("browser_screenshot", {}), split.result);
+
+  expect(split.images).toEqual([{ data, mimeType: "image/png" }]);
+  expect(split.result).toMatchObject({
+    content: [
+      { type: "text", text: "Captured screenshot (640x480)." },
+      { type: "text", text: "[image]" },
+    ],
+    structuredContent: {
+      ok: true,
+      result: {
+        command: "screenshot",
+        browserId: "33333333-3333-4333-8333-333333333333",
+        mimeType: "image/png",
+        width: 640,
+        height: 480,
+      },
+      image: { type: "image", data: "[image]", mimeType: "image/png" },
+      context: { workspaceId: "wks-local-1" },
+    },
+  });
+  expect(JSON.stringify(split.result)).not.toContain(data);
+  expect(JSON.stringify(detail)).not.toContain(data);
+});
+
+describe("resolvePiToolMcpIdentity", () => {
+  test("prefers extension MCP identity and identifies native Paseo tools before results arrive", () => {
+    const paseoToolNames = new Set(["list_agents", "speak", "browser_snapshot"]);
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: null,
+        extensionMcp: { server: "custom", tool: "list_agents" },
+        paseoToolNames,
+      }),
+    ).toEqual({ server: "custom", tool: "list_agents" });
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "list_agents", result: null, paseoToolNames }),
+    ).toEqual({
+      server: "paseo",
+      tool: "list_agents",
+    });
+    expect(resolvePiToolMcpIdentity({ toolName: "speak", result: null, paseoToolNames })).toEqual({
+      server: "paseo",
+      tool: "speak",
+    });
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "browser_snapshot", result: null, paseoToolNames }),
+    ).toEqual({
+      server: "paseo",
+      tool: "browser_snapshot",
+    });
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "bash", result: null, paseoToolNames }),
+    ).toBeUndefined();
+  });
+
+  test("preserves Paseo identity on error results with empty details, rejects foreign servers, and recovers identity on replay", () => {
+    const paseoToolNames = new Set(["list_agents"]);
+    const paseoResult = parseToolResult({
+      content: [{ type: "text", text: "[]" }],
+      details: { server: "paseo", tool: "list_agents" },
+    });
+    expect(resolvePiToolMcpIdentity({ toolName: "list_agents", result: paseoResult })).toEqual({
+      server: "paseo",
+      tool: "list_agents",
+    });
+    // Thrown/aborted Pi tool errors produce `{ content, details: {} }` without server metadata.
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: parseToolResult({
+          content: [{ type: "text", text: "Invalid tool input" }],
+          details: {},
+        }),
+        paseoToolNames,
+      }),
+    ).toEqual({ server: "paseo", tool: "list_agents" });
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: parseToolResult({
+          content: [{ type: "text", text: "from shadowing extension" }],
+          details: { server: "other", tool: "list_agents" },
+        }),
+        paseoToolNames,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "other_tool",
+        result: parseToolResult({ details: { server: "paseo", tool: "list_agents" } }),
+      }),
+    ).toBeUndefined();
   });
 });

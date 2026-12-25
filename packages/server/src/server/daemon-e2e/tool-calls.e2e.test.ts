@@ -1,14 +1,14 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { writeFileSync } from "fs";
 import path from "path";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import { createMessageCollector } from "../test-utils/message-collector.js";
 import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  return createTempDirSync("daemon-e2e-");
 }
 
 // Use gpt-5.4-mini with low thinking preset for faster test execution
@@ -167,7 +167,6 @@ describe("tool call structure", () => {
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
-    rmSync(cwd, { recursive: true, force: true });
   }, 180000);
 
   test("Claude agent: Bash tool", async () => {
@@ -209,7 +208,6 @@ describe("tool call structure", () => {
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
-    rmSync(cwd, { recursive: true, force: true });
   }, 180000);
 
   test("Claude agent: Edit tool", async () => {
@@ -255,7 +253,6 @@ describe("tool call structure", () => {
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
-    rmSync(cwd, { recursive: true, force: true });
   }, 180000);
 
   test("Codex agent: shell command", async () => {
@@ -298,7 +295,6 @@ describe("tool call structure", () => {
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
-    rmSync(cwd, { recursive: true, force: true });
   }, 180000);
 
   test("Codex agent: file read", async () => {
@@ -338,7 +334,6 @@ describe("tool call structure", () => {
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
-    rmSync(cwd, { recursive: true, force: true });
   }, 180000);
 
   test("Codex agent: file edit", async () => {
@@ -380,6 +375,5 @@ describe("tool call structure", () => {
 
     await ctx.client.deleteAgent(agent.id);
     collector.unsubscribe();
-    rmSync(cwd, { recursive: true, force: true });
   }, 180000);
 });

@@ -52,7 +52,12 @@ export const pluginSettings = {
     docs: "الوثائق",
     install: "تثبيت الإضافة",
     installing: "جارٍ التثبيت…",
-    status: { running: "قيد التشغيل", disabled: "معطّلة", failed: "فشلت" },
+    status: { running: "قيد التشغيل", disabled: "معطّلة", failed: "فشلت", required: "مطلوبة" },
+    required: {
+      label: "مطلوبة",
+      description: "إيقاف الخادم إذا فشلت هذه الإضافة",
+      saving: "جارٍ الحفظ…",
+    },
     actions: {
       menu: "إجراءات {{name}}",
       settings: "الإعدادات",
@@ -71,6 +76,8 @@ export const pluginSettings = {
       enable: "تم تفعيل {{name}}",
       disable: "تم تعطيل {{name}}",
       remove: "تم إلغاء تثبيت {{name}}",
+      required: "تم تحديد {{name}} كإضافة مطلوبة",
+      unrequired: "لم تعد {{name}} إضافة مطلوبة",
       kept: "تم الإبقاء على {{name}}",
       globalEnabled: "تم تفعيل الإضافات",
       globalDisabled: "تم تعطيل الإضافات",
@@ -79,7 +86,6 @@ export const pluginSettings = {
     removeConfirmMessage: "تُحذف نسختها المنزّلة وإعداداتها على هذا المضيف.",
     removeConfirmLocalMessage: "تُحذف إعداداتها. يبقى مجلدها على القرص.",
     states: {
-      offlineTitle: "مضيف الإضافات غير متصل",
       offlineDescription: "أعد الاتصال بهذا المضيف لإدارة إضافاته.",
       updateTitle: "حدّث هذا المضيف لإدارة الإضافات",
       sourceUpdateTitle: "حدّث هذا المضيف لتثبيت الإضافات",
@@ -129,7 +135,17 @@ export const pluginSettings = {
     docs: "Documentación",
     install: "Instalar plugin",
     installing: "Instalando…",
-    status: { running: "en ejecución", disabled: "desactivado", failed: "fallido" },
+    status: {
+      running: "en ejecución",
+      disabled: "desactivado",
+      failed: "fallido",
+      required: "obligatorio",
+    },
+    required: {
+      label: "Obligatorio",
+      description: "Detiene el daemon si falla este plugin",
+      saving: "Guardando…",
+    },
     actions: {
       menu: "Acciones para {{name}}",
       settings: "Configuración",
@@ -148,6 +164,8 @@ export const pluginSettings = {
       enable: "{{name}} activado",
       disable: "{{name}} desactivado",
       remove: "{{name}} desinstalado",
+      required: "{{name}} marcado como obligatorio",
+      unrequired: "{{name}} ya no es obligatorio",
       kept: "Se conservó {{name}}",
       globalEnabled: "Plugins activados",
       globalDisabled: "Plugins desactivados",
@@ -156,7 +174,6 @@ export const pluginSettings = {
     removeConfirmMessage: "Se borran su descarga y sus ajustes en este host.",
     removeConfirmLocalMessage: "Se borran sus ajustes. Su carpeta se queda en el disco.",
     states: {
-      offlineTitle: "El host de plugins está sin conexión",
       offlineDescription: "Vuelve a conectar este host para gestionar sus plugins.",
       updateTitle: "Actualiza este host para gestionar plugins",
       sourceUpdateTitle: "Actualiza este host para instalar plugins",
@@ -168,6 +185,15 @@ export const pluginSettings = {
   },
   fr: {
     ...shared,
+    logs: {
+      action: "Journaux",
+      title: "Journaux : {{name}}",
+      loading: "Chargement des journaux…",
+      refresh: "Actualiser",
+      refreshing: "Actualisation…",
+      errorTitle: "Impossible de charger les journaux du plugin",
+      empty: "Aucune sortie du plugin pour l’instant",
+    },
     gallery: pluginGallery.fr,
     screens: {
       open: "Ouvrir",
@@ -206,7 +232,12 @@ export const pluginSettings = {
     docs: "Documentation",
     install: "Installer le plugin",
     installing: "Installation…",
-    status: { running: "actif", disabled: "désactivé", failed: "échec" },
+    status: { running: "actif", disabled: "désactivé", failed: "échec", required: "requis" },
+    required: {
+      label: "Requis",
+      description: "Arrête le daemon si ce plugin échoue",
+      saving: "Enregistrement…",
+    },
     actions: {
       menu: "Actions pour {{name}}",
       settings: "Paramètres",
@@ -225,6 +256,8 @@ export const pluginSettings = {
       enable: "{{name}} activé",
       disable: "{{name}} désactivé",
       remove: "{{name}} désinstallé",
+      required: "{{name}} marqué comme requis",
+      unrequired: "{{name}} n’est plus requis",
       kept: "{{name}} conservé",
       globalEnabled: "Plugins activés",
       globalDisabled: "Plugins désactivés",
@@ -233,7 +266,6 @@ export const pluginSettings = {
     removeConfirmMessage: "Son téléchargement et ses réglages sur cet hôte sont supprimés.",
     removeConfirmLocalMessage: "Ses réglages sont supprimés. Son dossier reste sur le disque.",
     states: {
-      offlineTitle: "L’hôte des plugins est hors ligne",
       offlineDescription: "Reconnectez cet hôte pour gérer ses plugins.",
       updateTitle: "Mettez cet hôte à jour pour gérer les plugins",
       sourceUpdateTitle: "Mettez cet hôte à jour pour installer des plugins",
@@ -283,7 +315,12 @@ export const pluginSettings = {
     docs: "ドキュメント",
     install: "プラグインをインストール",
     installing: "インストール中…",
-    status: { running: "実行中", disabled: "無効", failed: "失敗" },
+    status: { running: "実行中", disabled: "無効", failed: "失敗", required: "必須" },
+    required: {
+      label: "必須",
+      description: "このプラグインが失敗するとデーモンを停止",
+      saving: "保存中…",
+    },
     actions: {
       menu: "{{name}} のアクション",
       settings: "設定",
@@ -302,6 +339,8 @@ export const pluginSettings = {
       enable: "{{name}} を有効にしました",
       disable: "{{name}} を無効にしました",
       remove: "{{name}} をアンインストールしました",
+      required: "{{name}} を必須に設定しました",
+      unrequired: "{{name}} の必須設定を解除しました",
       kept: "{{name}} を保持しました",
       globalEnabled: "プラグインを有効にしました",
       globalDisabled: "プラグインを無効にしました",
@@ -310,7 +349,6 @@ export const pluginSettings = {
     removeConfirmMessage: "このホスト上のダウンロードと設定が削除されます。",
     removeConfirmLocalMessage: "設定が削除されます。フォルダはディスクに残ります。",
     states: {
-      offlineTitle: "プラグインホストはオフラインです",
       offlineDescription: "プラグインを管理するにはホストに再接続してください。",
       updateTitle: "プラグインを管理するにはホストを更新してください",
       sourceUpdateTitle: "プラグインをインストールするにはこのホストを更新してください",
@@ -359,7 +397,12 @@ export const pluginSettings = {
     docs: "문서",
     install: "플러그인 설치",
     installing: "설치 중…",
-    status: { running: "실행 중", disabled: "비활성화", failed: "실패" },
+    status: { running: "실행 중", disabled: "비활성화", failed: "실패", required: "필수" },
+    required: {
+      label: "필수",
+      description: "이 플러그인이 실패하면 데몬 중지",
+      saving: "저장 중…",
+    },
     actions: {
       menu: "{{name}} 작업",
       settings: "설정",
@@ -378,6 +421,8 @@ export const pluginSettings = {
       enable: "{{name}} 활성화됨",
       disable: "{{name}} 비활성화됨",
       remove: "{{name}} 제거됨",
+      required: "{{name}}이(가) 필수로 설정됨",
+      unrequired: "{{name}}의 필수 설정이 해제됨",
       kept: "{{name}} 유지됨",
       globalEnabled: "플러그인 활성화됨",
       globalDisabled: "플러그인 비활성화됨",
@@ -386,7 +431,6 @@ export const pluginSettings = {
     removeConfirmMessage: "이 호스트의 다운로드와 설정이 삭제됩니다.",
     removeConfirmLocalMessage: "설정이 삭제됩니다. 폴더는 디스크에 남습니다.",
     states: {
-      offlineTitle: "플러그인 호스트가 오프라인입니다",
       offlineDescription: "플러그인을 관리하려면 호스트에 다시 연결하세요.",
       updateTitle: "플러그인을 관리하려면 호스트를 업데이트하세요",
       sourceUpdateTitle: "플러그인을 설치하려면 이 호스트를 업데이트하세요",
@@ -435,7 +479,17 @@ export const pluginSettings = {
     docs: "Documentação",
     install: "Instalar plugin",
     installing: "Instalando…",
-    status: { running: "em execução", disabled: "desativado", failed: "falhou" },
+    status: {
+      running: "em execução",
+      disabled: "desativado",
+      failed: "falhou",
+      required: "obrigatório",
+    },
+    required: {
+      label: "Obrigatório",
+      description: "Para o daemon se este plugin falhar",
+      saving: "Salvando…",
+    },
     actions: {
       menu: "Ações para {{name}}",
       settings: "Configurações",
@@ -454,6 +508,8 @@ export const pluginSettings = {
       enable: "{{name}} ativado",
       disable: "{{name}} desativado",
       remove: "{{name}} desinstalado",
+      required: "{{name}} marcado como obrigatório",
+      unrequired: "{{name}} não é mais obrigatório",
       kept: "{{name}} mantido",
       globalEnabled: "Plugins ativados",
       globalDisabled: "Plugins desativados",
@@ -462,7 +518,6 @@ export const pluginSettings = {
     removeConfirmMessage: "O download e as configurações neste host são apagados.",
     removeConfirmLocalMessage: "As configurações são apagadas. A pasta continua no disco.",
     states: {
-      offlineTitle: "O host de plugins está offline",
       offlineDescription: "Reconecte este host para gerenciar seus plugins.",
       updateTitle: "Atualize este host para gerenciar plugins",
       sourceUpdateTitle: "Atualize este host para instalar plugins",
@@ -512,7 +567,17 @@ export const pluginSettings = {
     docs: "Документация",
     install: "Установить плагин",
     installing: "Установка…",
-    status: { running: "работает", disabled: "отключён", failed: "ошибка" },
+    status: {
+      running: "работает",
+      disabled: "отключён",
+      failed: "ошибка",
+      required: "обязательный",
+    },
+    required: {
+      label: "Обязательный",
+      description: "Остановить демон при сбое этого плагина",
+      saving: "Сохранение…",
+    },
     actions: {
       menu: "Действия для {{name}}",
       settings: "Настройки",
@@ -531,6 +596,8 @@ export const pluginSettings = {
       enable: "{{name}} включён",
       disable: "{{name}} отключён",
       remove: "{{name}} удалён",
+      required: "{{name}} отмечен как обязательный",
+      unrequired: "{{name}} больше не обязательный",
       kept: "{{name}} сохранён",
       globalEnabled: "Плагины включены",
       globalDisabled: "Плагины отключены",
@@ -539,7 +606,6 @@ export const pluginSettings = {
     removeConfirmMessage: "Загруженные файлы и настройки на этом хосте будут удалены.",
     removeConfirmLocalMessage: "Настройки будут удалены. Папка останется на диске.",
     states: {
-      offlineTitle: "Хост плагинов не в сети",
       offlineDescription: "Подключите хост снова, чтобы управлять плагинами.",
       updateTitle: "Обновите хост для управления плагинами",
       sourceUpdateTitle: "Обновите этот хост для установки плагинов",
@@ -550,8 +616,16 @@ export const pluginSettings = {
     },
   },
   "zh-CN": {
-    ...shared,
     gallery: pluginGallery["zh-CN"],
+    logs: {
+      action: "日志",
+      title: "日志：{{name}}",
+      loading: "正在加载日志…",
+      refresh: "刷新",
+      refreshing: "正在刷新…",
+      errorTitle: "无法加载插件日志",
+      empty: "暂无插件输出",
+    },
     screens: {
       open: "打开",
       offline: "连接到此主机以打开插件设置。",
@@ -587,7 +661,12 @@ export const pluginSettings = {
     docs: "文档",
     install: "安装插件",
     installing: "正在安装…",
-    status: { running: "运行中", disabled: "已禁用", failed: "失败" },
+    status: { running: "运行中", disabled: "已禁用", failed: "失败", required: "必需" },
+    required: {
+      label: "必需",
+      description: "此插件失败时停止守护进程",
+      saving: "正在保存…",
+    },
     actions: {
       menu: "{{name}} 的操作",
       settings: "设置",
@@ -606,6 +685,8 @@ export const pluginSettings = {
       enable: "已启用 {{name}}",
       disable: "已禁用 {{name}}",
       remove: "已卸载 {{name}}",
+      required: "已将 {{name}} 设为必需",
+      unrequired: "已取消 {{name}} 的必需设置",
       kept: "已保留 {{name}}",
       globalEnabled: "插件已启用",
       globalDisabled: "插件已禁用",
@@ -614,7 +695,6 @@ export const pluginSettings = {
     removeConfirmMessage: "将删除此主机上的下载内容和设置。",
     removeConfirmLocalMessage: "将删除其设置。文件夹保留在磁盘上。",
     states: {
-      offlineTitle: "插件主机离线",
       offlineDescription: "重新连接此主机以管理其插件。",
       updateTitle: "更新此主机以管理插件",
       sourceUpdateTitle: "更新此主机以安装插件",

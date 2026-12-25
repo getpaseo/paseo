@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { StyleSheet, View, type ViewProps } from "react-native";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { KeyboardTranslateView, useKeyboardShift } from "@/keyboard/shift";
+import { KeyboardReservation, KeyboardTranslateView } from "@/keyboard/shift";
 
 /**
  * The editing region of a composer. Inline it only continues the shrink chain. In
@@ -25,12 +24,6 @@ export function ComposerFullscreenBody({
       {fullscreen ? <KeyboardReservation /> : null}
     </View>
   );
-}
-
-function KeyboardReservation() {
-  const { layoutShift } = useKeyboardShift();
-  const reservation = useAnimatedStyle(() => ({ height: layoutShift.value }));
-  return <Animated.View style={reservation} />;
 }
 
 /** The Send row of a fullscreen composer rides the keyboard like the inline dock surface. */

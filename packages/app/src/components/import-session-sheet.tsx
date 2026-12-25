@@ -305,7 +305,7 @@ function SheetEmptyState({ title }: { title: string }) {
   return (
     <View style={styles.emptyState} testID="import-session-empty-state">
       <View style={styles.emptyStateIcon}>
-        <Inbox size={theme.iconSize.lg} color={theme.colors.foregroundMuted} strokeWidth={1.5} />
+        <Inbox size={theme.iconSize.lg} color={theme.colors.foregroundMuted} />
       </View>
       <Text style={styles.emptyStateTitle}>{title}</Text>
     </View>

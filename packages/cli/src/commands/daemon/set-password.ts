@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Command } from "commander";
 import { isCancel, password as passwordPrompt } from "@clack/prompts";
-import { DaemonRpcError } from "@getpaseo/client";
+import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client-core";
 import { DAEMON_PASSWORD_MAX_UTF8_BYTES, hashDaemonPassword } from "@getpaseo/server/auth";
 import {
   readPersistedConfig,
@@ -173,16 +173,12 @@ export async function setDaemonPasswordInConfig(
 }
 
 function formatLiveMessage(isRemove: boolean, disconnectedSessionCount: number): string {
-  if (isRemove) {
-    return "Daemon password removed.";
+  const headline = isRemove ? "Daemon password removed." : "Daemon password updated.";
+  if (disconnectedSessionCount === 0) {
+    return headline;
   }
-  if (disconnectedSessionCount === 1) {
-    return "Daemon password updated.\nDisconnected 1 other remote session.";
-  }
-  if (disconnectedSessionCount > 1) {
-    return `Daemon password updated.\nDisconnected ${disconnectedSessionCount} other remote sessions.`;
-  }
-  return "Daemon password updated.";
+  const sessions = disconnectedSessionCount === 1 ? "session" : "sessions";
+  return `${headline}\nDisconnected ${disconnectedSessionCount} other remote ${sessions}.`;
 }
 
 interface LivePasswordConnection {
@@ -207,11 +203,13 @@ async function tryConnectLiveClient(
       target,
       instance,
       timeout: 2_000,
-      preferLocalCredential: true,
     });
     return {
       client,
-      connectedPassword: instance.listen ? resolveDaemonPassword(instance.listen) : undefined,
+      connectedPassword:
+        !instance.ownerEndpoint && instance.listen
+          ? resolveDaemonPassword(instance.listen)
+          : undefined,
     };
   }
   const client = await connectToDaemon({

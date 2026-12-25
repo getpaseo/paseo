@@ -1,7 +1,75 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
+  schedules: {
+    title: "Расписания",
+    active: "Активные",
+    ended: "Завершённые",
+    empty: "Нет активных расписаний",
+    emptyHint: "Запускайте агентов с заданной периодичностью.",
+    noEnded: "Нет завершённых расписаний",
+    loadFailed: "Не удалось загрузить расписания",
+    connecting: "Подключение",
+    docs: "Открыть документацию",
+    new: "Новое расписание",
+    edit: "Изменить расписание",
+    editHeartbeat: "Изменить пульс",
+    create: "Создать расписание",
+    save: "Сохранить изменения",
+    name: "Название",
+    nameLabel: "Название расписания",
+    optional: "Необязательно",
+    prompt: "Промпт",
+    promptHint: "Что агент должен делать при каждом запуске?",
+    maxRuns: "Максимум запусков",
+    unlimited: "Без ограничений",
+    archive: "Архивировать после завершения",
+    cadence: "Периодичность",
+    selectCadence: "Выберите периодичность",
+    cron: "Выражение cron",
+    custom: "Свой cron",
+    minute: "Каждую минуту",
+    hour: "Каждый час",
+    hourAt: "Каждый час в {{minute}} мин.",
+    dailyAtNine: "Ежедневно в 9:00",
+    weekdaysAtNine: "По будням в 9:00",
+    mondaysAtNine: "По понедельникам в 9:00",
+    at: "{{day}} в {{time}} ({{timezone}})",
+    daily: "Ежедневно",
+    weekdays: "По будням",
+    weekends: "По выходным",
+    sunday: "По воскресеньям",
+    monday: "По понедельникам",
+    tuesday: "По вторникам",
+    wednesday: "По средам",
+    thursday: "По четвергам",
+    friday: "По пятницам",
+    saturday: "По субботам",
+    selectHost: "Выберите хост",
+    selectProject: "Выберите проект",
+    hostFirst: "Сначала выберите хост.",
+    searchProjects: "Поиск проектов...",
+    thinking: "Уровень рассуждений",
+    selectThinking: "Выберите уровень рассуждений",
+    mode: "Режим",
+    selectMode: "Выберите режим",
+    defaultMode: "Режим по умолчанию",
+    noModes: "Для этой модели нет доступных режимов.",
+    selectIsolation: "Выберите изоляцию",
+    target: "Цель",
+    agentUnavailable: "Агент недоступен",
+    untitledAgent: "Агент без названия",
+    noHosts: "Хосты не найдены",
+    noProjects: "Проекты не найдены",
+    noThinking: "Нет вариантов рассуждения",
+    noModeOptions: "Режимы не найдены",
+    noIsolation: "Нет вариантов изоляции",
+    noCadences: "Варианты не найдены",
+    retry: "Повторить",
+    hostLoadFailed: "Не удалось загрузить расписания",
+  },
   pluginCombobox: {
     searching: "Поиск…",
     empty: "Нет результатов",
@@ -99,6 +167,8 @@ export const ru: TranslationResources = {
       workspacePlaceholder: "Поиск рабочих пространств...",
       actionPlaceholder: "Поиск действий...",
       searchingFiles: "Поиск файлов...",
+      searchingArchived: "Поиск в архиве…",
+      clearSearch: "Очистить поиск",
       noMatches: "Нет совпадений",
       actions: "Действия",
       agent: "Агент",
@@ -106,12 +176,17 @@ export const ru: TranslationResources = {
       workspaces: "Рабочие пространства",
       recentWorkspaces: "Недавние рабочие пространства",
       archivedWorkspaces: "Архивные рабочие пространства",
+      moreArchivedAgents: "Другие архивные агенты",
+      moreArchivedWorkspaces: "Другие архивные рабочие пространства",
+      recentlyArchived: "Недавно архивированные",
+      showAllArchived: "Показать весь архив",
+      showAllArchivedAgents: "Показать все архивные агенты",
       archivedPlaceholder: "Поиск в архиве...",
-      archivedCut: "Показаны последние {{count}}. Введите запрос.",
-      archivedMatchesCut: "Последние {{count}} совпадений. Уточните запрос.",
+      noArchivedWorkspaces: "Нет архивных рабочих пространств",
       tabs: {
         all: "Все",
         workspaces: "Рабочие пространства",
+        archived: "Архив",
         actions: "Действия",
       },
       newAgent: "Новый агент",
@@ -200,6 +275,8 @@ export const ru: TranslationResources = {
       changeRequestUpdate_mr: "Обновление MR",
       switchesTo: "Переключится на {{provider}}",
       attachmentCount_one: "Вложений: {{count}}",
+      attachmentCount_few: "Вложений: {{count}}",
+      attachmentCount_many: "Вложений: {{count}}",
       attachmentCount_other: "Вложений: {{count}}",
       alreadySending: "Сообщение уже отправляется",
       loadFailed: "Не удалось загрузить очередь",
@@ -225,10 +302,16 @@ export const ru: TranslationResources = {
       removeBrowserElement: "Удалить вложение с элементом браузера",
       openReview: "Открыть вложение проверки",
       removeReview: "Удалить вложение проверки",
+      kindImage_one: "Изображений: {{count}}",
+      kindImage_few: "Изображений: {{count}}",
+      kindImage_many: "Изображений: {{count}}",
+      kindImage_other: "Изображений: {{count}}",
+      untitledImage: "Изображение",
     },
     errors: {
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
       failedToSend: "Не удалось отправить сообщение",
+      sendConnectionLost: "Соединение прервано. Paseo не удалось подтвердить отправку сообщения.",
       failedToCreateAgent: "Не удалось создать агента.",
       noHostSelected: "Хост не выбран",
       initialPromptRequired: "Необходим инициализирующий промпт",
@@ -238,6 +321,8 @@ export const ru: TranslationResources = {
         "В текущем буфере обмена нет изображения. Попробуйте вставить его с клавиатуры.",
       pasteImageFailed: "Не удалось вставить изображение",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
+      relayFileTooLarge:
+        "Файл {{fileName}} превышает лимит загрузки через relay ({{size}}). Для загрузки файлов большего размера используйте прямое подключение или Tailscale.",
     },
     providerSwitch: {
       switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",
@@ -344,7 +429,6 @@ export const ru: TranslationResources = {
   },
   archivedAgents: {
     title: "Архивные агенты",
-    placeholder: "Поиск архивных агентов...",
     empty: "Нет архивных агентов",
     showAll: "Показать все",
     loading: "Загрузка...",
@@ -415,6 +499,10 @@ export const ru: TranslationResources = {
       insertAndSend: "Вставить транскрипцию и отправить",
       failed: "Диктовка не удалась: {{error}}",
       failedRetry: "Диктовка не удалась. Нажмите «Повторить».",
+      empty: {
+        noAudio: "Звук не записан. Возможно, микрофон занят другим приложением?",
+        noTranscript: "Текст не получен. Нажмите «Повторить».",
+      },
     },
     question: {
       responseFailed: "Не удалось отправить ответ. Попробуйте ещё раз.",
@@ -800,6 +888,7 @@ export const ru: TranslationResources = {
         preparingTerminal: "Подготовка вкладки терминала",
         preparingTerminalTooltip: "Подготовка терминала...",
         newBrowser: "Новый браузер",
+        reopenClosedTab: "Открыть закрытую вкладку",
         maximizePane: "Развернуть панель",
         restorePane: "Восстановить панель",
         closePane: "Закрыть панель",
@@ -832,6 +921,9 @@ export const ru: TranslationResources = {
           "Агент перезагружен, но история провайдера не совпадает с этим чатом, поэтому она не синхронизирована",
         failedToReloadAgent: "Не удалось перезагрузить агента",
         failedToCloseAgent: "Не удалось закрыть агента",
+        agentArchived: "Агент архивирован",
+        agentsArchivedCount: "Архивировано агентов: {{count}}",
+        undoArchive: "Отменить",
       },
       confirmations: {
         unsavedTitle: "Несохранённые изменения",
@@ -920,14 +1012,10 @@ export const ru: TranslationResources = {
         openUrl: "Открыть URL туннеля",
         copyUrl: "Скопировать URL туннеля",
         stop: "Остановить туннель",
-        loadingProviders: "Проверка провайдеров туннелей...",
-        noProviders: "Нет доступных провайдеров туннелей.",
         providersLoadFailed: "Не удалось загрузить провайдеров туннелей.",
-        retry: "Повторить",
         openFailed: "Не удалось открыть туннель для {{scriptName}}",
         stopFailed: "Не удалось остановить туннель для {{scriptName}}",
         errorFallback: "Ошибка туннеля.",
-        unavailable: "Недоступно",
       },
       states: {
         exitCode: "Код выхода: {{code}}",
@@ -1086,6 +1174,17 @@ export const ru: TranslationResources = {
           deletedLines: "Удалено строк: {{count}}",
           unpushedCommit: "Неотправленных коммитов: {{count}}",
           unpushedCommits: "Неотправленных коммитов: {{count}}",
+          runningAgent:
+            "Будет остановлен {{count}} работающий агент (отмена не возобновит остановленный ход)",
+          runningAgents:
+            "Будет остановлено работающих агентов: {{count}} (отмена не возобновит остановленный ход)",
+          uncommittedFileDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          uncommittedFilesDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          folderItemsDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          checkFailed: "Не удалось проверить рабочее пространство: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1304,6 +1403,8 @@ export const ru: TranslationResources = {
       delete: "Удалить",
       deleteTitle: "Удалить метку «{{name}}»?",
       deleteMessage_one: "Метка будет снята с {{count}} рабочего пространства на этом хосте.",
+      deleteMessage_few: "Метка будет снята с {{count}} рабочих пространств на этом хосте.",
+      deleteMessage_many: "Метка будет снята с {{count}} рабочих пространств на этом хосте.",
       deleteMessage_other: "Метка будет снята с {{count}} рабочих пространств на этом хосте.",
       offline: "Этот хост не в сети.",
       updateHost: "Обновите этот хост для управления метками.",
@@ -1398,8 +1499,6 @@ export const ru: TranslationResources = {
     },
     filterEmpty: {
       title: "Нет подходящих рабочих пространств",
-      description:
-        "Измените или очистите фильтры боковой панели, чтобы увидеть рабочие пространства.",
       clear: "Очистить фильтры",
     },
     archived: {
@@ -1410,6 +1509,16 @@ export const ru: TranslationResources = {
     },
     pinned: {
       title: "Закреплённые",
+    },
+    noProject: {
+      title: "Без проекта",
+      createWorkspace: "Создать новое рабочее пространство без проекта",
+    },
+    plugins: {
+      title: "Плагины",
+    },
+    workspaces: {
+      title: "Рабочие пространства",
     },
     host: {
       noHost: "Нет хоста",
@@ -1422,6 +1531,7 @@ export const ru: TranslationResources = {
       hosts: "Хосты",
       settings: "Настройки",
       closeSidebar: "Закрыть боковую панель",
+      more: "Ещё",
       moreActions: "Дополнительные действия",
     },
     footer: {
@@ -1462,7 +1572,30 @@ export const ru: TranslationResources = {
       confirmations: {
         removeTitle: "Удалить проект?",
         removeMessage:
-          "Удалить проект «{{projectName}}» с боковой панели?\n\nФайлы на диске не будут изменены.",
+          "Удалить проект «{{projectName}}»?\n\nПроект будет удалён из Paseo. Файлы на диске не будут изменены.",
+        removeMessageWithWorkspaces:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и закрыты терминалы. Файлы на диске не будут изменены.",
+        removeMessageWithAgents:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и {{agents}}, а терминалы будут закрыты. Файлы на диске не будут изменены.",
+        removeMessageWithRunningAgents:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и остановлено: {{runningAgents}} (с архивацией {{agents}} и закрытием терминалов). Файлы на диске не будут изменены.",
+        removeMessageDisposingWorktrees:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}}, закрыты терминалы и удалены worktree Paseo. Папка проекта не будет изменена.",
+        removeMessageDisposingWorktreesWithAgents:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и {{agents}}, закрыты терминалы и удалены worktree Paseo. Папка проекта не будет изменена.",
+        removeMessageWithWarnings: "Удалить проект «{{projectName}}»?\n\n{{warnings}}",
+        workspaceCount_one: "{{count}} рабочее пространство",
+        workspaceCount_few: "{{count}} рабочих пространства",
+        workspaceCount_many: "{{count}} рабочих пространств",
+        workspaceCount_other: "рабочих пространств: {{count}}",
+        agentCount_one: "{{count}} агент",
+        agentCount_few: "{{count}} агента",
+        agentCount_many: "{{count}} агентов",
+        agentCount_other: "агентов: {{count}}",
+        runningAgentCount_one: "{{count}} работающий агент",
+        runningAgentCount_few: "{{count}} работающих агента",
+        runningAgentCount_many: "{{count}} работающих агентов",
+        runningAgentCount_other: "работающих агентов: {{count}}",
         removeConfirm: "Удалить",
         cancel: "Отмена",
       },
@@ -1473,7 +1606,8 @@ export const ru: TranslationResources = {
       },
       empty: {
         title: "Пока нет проектов",
-        description: "Добавьте проект, чтобы начать работу",
+        addProjectDescription: "Открыть папку или репозиторий",
+        importSessionDescription: "Продолжить прошлую сессию агента",
       },
     },
     workspace: {
@@ -1539,6 +1673,8 @@ export const ru: TranslationResources = {
         archivedCount: "Архивировано рабочих пространств: {{count}}",
         undoArchive: "Отменить",
         undoArchiveFailed: "Не удалось отменить архивацию",
+        archivedDirectoryLeftBehind:
+          "Рабочее пространство архивировано. Его папка осталась на диске: {{path}}",
       },
     },
   },
@@ -1556,6 +1692,7 @@ export const ru: TranslationResources = {
       branch: "Ветка",
       baseNotApplicable: "Неприменимо",
       host: "Хост",
+      noProject: "Без проекта",
     },
     titlePlaceholder: "Заголовок (необязательно)",
     errors: {
@@ -1567,6 +1704,7 @@ export const ru: TranslationResources = {
         "Ветка {{branch}} уже открыта в папке проекта. Выберите «Папка проекта», чтобы работать в ней, или создайте от неё новую ветку.",
       branchInWorktree:
         "Ветка {{branch}} уже открыта в {{path}}. Выберите этот worktree в «Существующий worktree» или создайте от неё новую ветку.",
+      noProjectUnsupported: "Обновите хост, чтобы начать рабочее пространство без проекта.",
     },
     tooltips: {
       project: "Выберите проект",
@@ -1820,26 +1958,6 @@ export const ru: TranslationResources = {
       loadFailed: "Не удалось загрузить журналы демона: {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Добавить проект",
-        description: "Откройте папку на своем компьютере",
-      },
-      importSession: {
-        title: "Импортировать сессию",
-        description: "Импортируйте недавние сессии из внешних CLI",
-      },
-      setupProviders: {
-        title: "Настроить провайдеров",
-        description: "Настройте Claude Code, Codex и другие провайдеры",
-      },
-      pairDevice: {
-        title: "Подключить устройство",
-        description: "Подключите свой телефон к этому демону",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "Введите текст для поиска...",
     browse: "Обзор…",
@@ -1937,6 +2055,8 @@ export const ru: TranslationResources = {
             empty: "Недавних проектов не найдено",
             lastUsed: "Последнее использование {{time}}",
             addSelected_one: "Добавить {{count}} проект",
+            addSelected_few: "Добавить {{count}} проекта",
+            addSelected_many: "Добавить {{count}} проектов",
             addSelected_other: "Добавить проекты: {{count}}",
             adding: "Добавляем…",
             addFailed: "Не удалось добавить эту папку",
@@ -1963,6 +2083,28 @@ export const ru: TranslationResources = {
     actions: {
       settings: "Настройки",
     },
+    install: {
+      npm: {
+        install: "Установите Paseo на компьютер",
+        start: "Запустите его",
+        getPairingLink: "Включите ретрансляцию, чтобы получить ссылку для сопряжения",
+        getQrCode: "Включите ретрансляцию, чтобы получить QR-код",
+      },
+      docker: {
+        run: "Задайте свой пароль и выполните",
+        connect: "Выберите «{{label}}» и введите этот пароль",
+        guide: "Руководство",
+      },
+      desktop: {
+        label: "Десктоп",
+        install: "Установите приложение на компьютер",
+        download: "Скачать",
+        openSettings: "Откройте настройки",
+        selectHost: "Выберите свой хост",
+        pairDevice: "Выберите «{{label}}»",
+      },
+    },
+    alreadyRunning: "Paseo уже запущен?",
   },
   modelSelector: {
     title: "Выберите провайдера",
@@ -2038,6 +2180,19 @@ export const ru: TranslationResources = {
       hostDisconnected: "Хост не подключён",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Изменить",
+      title: "Изменить профиль",
+      name: "Имя",
+      avatar: "Аватар",
+      chooseImage: "Выбрать изображение",
+      useInitials: "Использовать инициалы",
+      save: "Сохранить изменения",
+      saved: "Профиль обновлён",
+      imageTooLarge: "Изображение слишком большое",
+    },
+  },
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",
@@ -2067,8 +2222,45 @@ export const ru: TranslationResources = {
       confirmMessage: "Это устройство подключено через Tailscale и потеряет соединение с хостом.",
       confirmAction: "Выключить",
     },
+    invite: {
+      title: "Подключить или пригласить",
+      addDeviceTitle: "Добавить устройство для {{name}}",
+      shareTitle: "Пригласить: {{name}}",
+      myDevice: "Моё устройство",
+      someoneElse: "Другой человек",
+      name: "Имя",
+      role: "Роль",
+      roleHint: "Владельцы могут приглашать людей и управлять доступом",
+      openRouteWarning:
+        "Управление доступом выключено. Любой, у кого есть этот адрес, сможет подключиться как владелец, пока вы не включите управление доступом.",
+      connection: "Подключение",
+      direct: "Прямое",
+      create: "Создать приглашение",
+      creating: "Создание...",
+      done: "Готово",
+      nameRequired: "Введите имя",
+      nameTooLong: "Не более {{max}} символов",
+      relayOff: "Ретрансляция отключена на этом хосте",
+      noAddress: "У этого хоста нет адреса для передачи",
+      connectionLost: "{{connection}} больше недоступно. Выберите другое подключение.",
+      shareHint: "Отсканируйте это в Paseo или откройте ссылку",
+      shareHintNamed: "{{name}} может отсканировать это в Paseo или открыть ссылку",
+      shareHintAddress: "Отсканируйте это в Paseo или вставьте ссылку в «Добавить хост»",
+      shareHintAddressNamed:
+        "{{name}} может отсканировать это в Paseo или вставить ссылку в «Добавить хост»",
+      expiresMinutes: "Одноразовое · Истекает через {{count}} мин",
+      expiresHours: "Одноразовое · Истекает через {{count}} ч",
+      expiresDays: "Одноразовое · Истекает через {{count}} д",
+      expired: "Срок приглашения истёк",
+      createNew: "Создать новое приглашение",
+      joined: "{{name}}: приглашение принято",
+      devicePaired: "Устройство подключено",
+      noLongerActive: "Приглашение больше не действует",
+      createFailed: "Не удалось создать приглашение",
+      noLink: "Адрес хоста изменился во время создания приглашения. Повторите попытку.",
+    },
     access: {
-      title: "Доступ",
+      title: "Управление доступом",
       passwordLabel: "Пароль",
       passwordNotSetSummary: "Не задан",
       passwordNotSetHint: "Подключиться может любой, у кого есть ссылка для сопряжения",
@@ -2076,6 +2268,63 @@ export const ru: TranslationResources = {
       passwordSetHint: "Требуется для удалённых подключений",
       passwordEnvSummary: "Задан через окружение",
       passwordEnvHint: "Управляется переменной PASEO_PASSWORD на этом хосте",
+      yourAccountTitle: "Ваш аккаунт",
+      sharedTitle: "Общий доступ",
+      enableLabel: "Включить управление доступом",
+      enableHint: "Подключаться могут только приглашённые аккаунты",
+      enableLockedHint: "Всегда включено, пока у этого хоста есть пароль",
+      relayUpgradeLabel: "Старые ссылки через relay всё ещё подключаются без приглашения.",
+      relayUpgradeAction: "Требовать приглашение через relay",
+      relayLatchWarning:
+        "Даже если позже отключить управление доступом, для подключения через relay всё равно потребуется приглашение.",
+      roleOwner: "Владелец",
+      roleCollaborator: "Участник",
+      deviceCountNone: "Нет устройств",
+      deviceCount_one: "{{count}} устройство",
+      deviceCount_few: "{{count}} устройства",
+      deviceCount_many: "{{count}} устройств",
+      deviceCount_other: "{{count}} устройства",
+      online: "В сети",
+      revoke: "Отозвать",
+      revokeAccess: "Отозвать доступ",
+      addDevice: "Добавить устройство",
+      inviteExpiresMinutes: "Приглашение истекает через {{count}} мин",
+      inviteExpiresHours: "Приглашение истекает через {{count}} ч",
+      inviteExpiresDays: "Приглашение истекает через {{count}} д",
+      inviteeUnnamed: "Приглашённый аккаунт",
+      loading: "Загрузка доступа...",
+      loadError: "Не удалось загрузить доступ",
+      disableTitle: "Отключить управление доступом?",
+      disableMessage: "Любой в вашей сети сможет подключиться без приглашения.",
+      disableRelayNote: "Для подключения через relay приглашение по-прежнему нужно.",
+      disableConfirm: "Отключить",
+      otherConnectionsTitle: "Другие подключения",
+      revokeDeviceTitle: "Отозвать {{name}}?",
+      revokeDeviceMessage: "Это устройство будет отключено и потеряет доступ.",
+      revokeAccountTitle: "Отозвать доступ для {{name}}?",
+      revokeAccountMessage: "Все устройства этого аккаунта будут отключены и потеряют доступ.",
+      revokeInviteTitle: "Отозвать приглашение для {{name}}?",
+      revokeInviteMessage: "Ссылка-приглашение перестанет работать.",
+      revokePasswordNote: "Любой, кто знает пароль хоста, по-прежнему сможет подключиться.",
+      changeError: "Не удалось изменить управление доступом",
+      revokeError: "Не удалось отозвать",
+    },
+    accessImpact: {
+      enableTitle: "Включить управление доступом",
+      enableIntro:
+        "Подключаться могут только приглашённые аккаунты. Остальные смогут переподключиться по приглашению.",
+      enableConfirm: "Включить управление доступом",
+      enabling: "Включение...",
+      relayTitle: "Требовать приглашение через relay",
+      relayIntro:
+        "Для подключения через relay понадобится приглашение. Подключения по LAN и Tailscale остаются открытыми. Это действие нельзя отменить.",
+      relayConfirm: "Требовать приглашения",
+      relayConfirming: "Обновление...",
+      staysConnected: "Останутся подключены",
+      disconnects: "Будут отключены",
+      clientsLoading: "Проверяем, кто подключён...",
+      clientsUnavailable:
+        "Не удалось проверить, кто подключён. Некоторые подключения могут отключиться.",
     },
     password: {
       setTitle: "Задать пароль",
@@ -2091,10 +2340,16 @@ export const ru: TranslationResources = {
       hide: "Скрыть пароль",
       setInfo:
         "Другие удалённые устройства немедленно отключатся и потребуют этот пароль. Это устройство останется подключённым.",
+      setInfoAccessControl:
+        "С паролем управление доступом остаётся включённым. Устройства с собственным доступом остаются подключёнными. Другие удалённые подключения немедленно разрываются, и для них нужен пароль или приглашение. Это устройство останется подключённым.",
       changeInfo:
         "Другие удалённые устройства немедленно отключатся и потребуют новый пароль. Это устройство останется подключённым.",
+      changeInfoAccessControl:
+        "Устройства с собственным доступом остаются подключёнными. Другие удалённые подключения немедленно разрываются, и для них нужен новый пароль или приглашение. Это устройство останется подключённым.",
       removeWarning:
         "Любой, у кого есть ссылка для сопряжения или доступ к сети, сможет подключаться без пароля.",
+      removeWarningKeepsAccessControl:
+        "Управление доступом остаётся включённым. Новым устройствам понадобится приглашение.",
       fields: {
         current: "Текущий пароль",
         new: "Новый пароль",
@@ -2216,6 +2471,38 @@ export const ru: TranslationResources = {
       title: "Требуется сопряжение",
       description: "Повторно выполните сопряжение этого устройства с хостом для подключения.",
     },
+    inviteRequired: {
+      title: "Требуется приглашение",
+      description:
+        "Пользоваться {{hostName}} могут только приглашённые аккаунты. Попросите приглашение у владельца.",
+    },
+    accessRevoked: {
+      title: "Доступ отозван",
+      description: "Владелец закрыл вам доступ к этому хосту. Попросите у него новое приглашение.",
+    },
+    deviceRevoked: {
+      title: "Доступ устройства отозван",
+      description:
+        "У этого устройства больше нет доступа к {{hostName}}. Попросите у владельца новое приглашение.",
+    },
+    deviceNotVerified: {
+      title: "Не удалось проверить устройство",
+      description:
+        "Не удалось проверить это устройство на {{hostName}}. Попросите у владельца новое приглашение.",
+    },
+    inviteUsed: {
+      title: "Приглашение уже использовано",
+      description: "Это приглашение уже использовано или отменено. Попросите у владельца новое.",
+    },
+    inviteExpired: {
+      title: "Приглашение истекло",
+      description: "Это приглашение больше не действует. Попросите у владельца новое приглашение.",
+    },
+    invalidInvite: {
+      title: "Недействительная ссылка-приглашение",
+      description:
+        "Эту ссылку-приглашение нельзя использовать. Попросите у владельца новое приглашение.",
+    },
     refusedByHost: {
       title: "Подключение отклонено хостом {{hostName}}",
       description: "Проверьте настройки этого хоста и повторите попытку.",
@@ -2225,13 +2512,16 @@ export const ru: TranslationResources = {
       passwordRequired: "Требуется пароль",
       updateRequired: "Требуется обновление",
       pairingRequired: "Требуется сопряжение",
+      inviteRequired: "Требуется приглашение",
+      accessRevoked: "Доступ отозван",
       refused: "Отклонено",
     },
     actions: {
       enterPassword: "Ввести пароль",
-      pairLink: "Вставить ссылку сопряжения",
+      pairLink: "Вставить ссылку-приглашение",
       scanQr: "Сканировать QR-код",
       checkForUpdates: "Проверить обновления",
+      openSignIn: "Войти",
     },
     passwordSheet: {
       title: "Пароль для {{hostName}}",
@@ -2243,6 +2533,7 @@ export const ru: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "этот хост",
     hostPassword: {
       title: "Пароль для {{host}}",
       label: "Пароль хоста",
@@ -2256,8 +2547,15 @@ export const ru: TranslationResources = {
       hostLabel: "Хост",
       fingerprintLabel: "Отпечаток ключа",
       relayLabel: "Реле",
+      addressLabel: "Адрес",
       connect: "Подключить",
       savedHostLabel: "Сохранённый хост",
+      replaceLogin: {
+        title: "Заменить ваш вход?",
+        description:
+          "В этой ссылке есть отдельный вход на «{{label}}». Если использовать её, вход, сохранённый на этом устройстве, будет заменён, и вы можете потерять имеющийся сейчас доступ.",
+        replace: "Заменить вход",
+      },
       keyChanged: {
         title: "Идентификатор хоста изменился",
         description:
@@ -2271,6 +2569,9 @@ export const ru: TranslationResources = {
     },
     connectionMethods: {
       title: "Добавить подключение",
+      manual: {
+        title: "Подключить вручную",
+      },
       direct: {
         title: "Прямое подключение",
         description: "Локальная сеть или VPN.",
@@ -2316,6 +2617,7 @@ export const ru: TranslationResources = {
         hostRequired: "Требуется хост",
         invalidPort: "Порт должен быть в диапазоне от 1 до 65535.",
         invalidConnection: "Неверное соединение",
+        emptyInvite: "В ссылке-приглашении нет приглашения",
         failedTitle: "Соединение не удалось",
         failedToConnect: "Не удалось подключиться к {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (дополнительные сведения отсутствуют)",
@@ -2383,7 +2685,6 @@ export const ru: TranslationResources = {
       cameraPermissionBody:
         "Разрешите доступ к камере, чтобы отсканировать QR-код для сопряжения с вашим демоном.",
       grantPermission: "Предоставить разрешение",
-      pairing: "Сопряжение...",
       unableToPair: "Не удалось выполнить сопряжение с хостом",
       errorTitle: "Ошибка",
     },
@@ -2434,6 +2735,7 @@ export const ru: TranslationResources = {
       both: "Откатить диалог и файлы",
     },
     errors: {
+      missingImages: "Не удалось восстановить некоторые изображения.",
       failed: "Не удалось откатить состояние агента",
     },
   },
@@ -2731,6 +3033,7 @@ export const ru: TranslationResources = {
   settings: {
     title: "Настройки",
     loading: "Загрузка настроек...",
+    loadFailed: "Не удалось загрузить настройки",
     groups: {
       app: "Это устройство",
       host: "Хост",
@@ -2777,7 +3080,45 @@ export const ru: TranslationResources = {
       addRoute: "Добавить маршрут",
       activeRoute: "Активный",
     },
-    layout: en.settings.layout,
+    layout: {
+      openInSidePane: {
+        title: "Место открытия",
+        destinations: {
+          main: "В основной панели",
+          side: "В боковой панели",
+          explorer: "В панели проводника",
+        },
+        sources: {
+          explorerFiles: {
+            label: "Нажатие на файл в панели проводника",
+            description: "Открывать выбранные в проводнике файлы рядом с текущей панелью",
+          },
+          diffs: {
+            label: "Нажатие на изменение в проводнике или чате",
+            description: "Открывать изменения из проводника и чатов рядом с текущей панелью",
+          },
+          chatFiles: {
+            label: "Нажатие на файл в чате с агентом",
+            description: "Открывать ссылки на файлы и файлы из вызовов инструментов рядом с чатом",
+          },
+          diffFiles: {
+            label: "Открытие исходного файла из просмотра изменений",
+            description: "Открывать исходный файл рядом с его изменениями",
+          },
+          subagents: {
+            label: "Нажатие на субагента в чате с агентом",
+            description: "Открывать субагентов рядом с родительским агентом",
+          },
+          pullRequests: {
+            label: "Нажатие на pull request в панели проводника",
+            description: "Открывать сведения о pull request рядом с панелью изменений",
+          },
+          serviceUrls: {
+            label: "Нажатие на URL сервиса скрипта",
+          },
+        },
+      },
+    },
     editor: {
       title: "Редактор",
       vimKeybindings: "Сочетания клавиш Vim",
@@ -2798,6 +3139,11 @@ export const ru: TranslationResources = {
         description: "Получать уведомления от агентов, терминалов и плагинов на этом устройстве",
         pausedDescription:
           "Все уведомления, включая уведомления от плагинов, приостановлены на этом устройстве",
+      },
+      hidePreviews: {
+        label: "Скрывать предпросмотр уведомлений",
+        description: "Отправлять общие push-уведомления без текста сообщений и команд",
+        info: "Мобильные push-уведомления проходят через серверы Expo и Google или Apple без шифрования. Включите этот параметр, чтобы код, промпты, пути и данные плагинов оставались на устройстве.",
       },
       events: {
         title: "События",
@@ -2833,6 +3179,9 @@ export const ru: TranslationResources = {
       legacyHostTitle: "Обновите хост для настроек push-уведомлений",
       legacyHostHint:
         "Обновите подключённые хосты для синхронизации настроек push-уведомлений с этого устройства",
+      legacyHidePreviewsHostTitle: "Обновите хост для скрытия предпросмотра",
+      legacyHidePreviewsHostHint:
+        "Обновите подключённые хосты, чтобы удалять предпросмотр из push-уведомлений до отправки с вашего компьютера",
       desktop: {
         title: "Система",
       },
@@ -3116,10 +3465,17 @@ export const ru: TranslationResources = {
       versionDiffers: "Версия отличается от версии на этом устройстве",
       releaseChannel: {
         label: "Канал выпуска",
-        description:
-          "Переключитесь на бета-канал, чтобы раньше получать обновления и помогать развивать Paseo.",
+        description: "Сборки Nightly выходят в дни, когда меняется main",
+        nightlyDescription: "Собирается из main в дни, когда он меняется. Что-то может сломаться.",
+        leavingNightly: "Эта сборка Nightly останется, пока стабильный канал её не догонит",
         stable: "Стабильный",
-        beta: "Бета",
+        nightly: "Nightly",
+        reportIssue: "Сообщить о проблеме",
+        viewChanges: "Посмотреть изменения",
+        confirmTitle: "Переключиться на Nightly?",
+        confirmMessage:
+          "Новая сборка Nightly собирается из main в дни, когда он меняется. Что-то может сломаться. Выберите стабильный канал, если вы используете Paseo в повседневной работе.",
+        confirmLabel: "Использовать Nightly",
       },
       autoUpdate: {
         label: "Автообновления",
@@ -3166,6 +3522,7 @@ export const ru: TranslationResources = {
           midnight: "Полночь",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Абсолютно чёрная",
           auto: "Системная",
         },
@@ -3193,6 +3550,12 @@ export const ru: TranslationResources = {
           title: "Низ",
           description:
             "Выберите, какие строки отображаются внизу боковой панели и в каком порядке. «Добавить проект» и ряд значков видны всегда",
+        },
+        plugins: {
+          title: "Плагины",
+        },
+        more: {
+          title: "Меню «Ещё»",
         },
         moveUp: "Переместить вверх",
         moveDown: "Переместить вниз",
@@ -3271,6 +3634,7 @@ export const ru: TranslationResources = {
         archiveWorkspace: "Архивировать рабочее пространство",
         newTab: "Новая вкладка",
         closeCurrentTab: "Закрыть текущую вкладку",
+        reopenClosedTab: "Открыть закрытую вкладку",
         jumpToWorkspace: "Перейти к рабочему пространству",
         switchRecentWorkspace: "Переключить недавнее рабочее пространство",
         switchRecentWorkspaceReverse: "Переключить недавнее рабочее пространство (назад)",
@@ -3289,10 +3653,12 @@ export const ru: TranslationResources = {
         moveTabRight: "Переместить вкладку вправо",
         moveTabUp: "Переместить вкладку вверх",
         moveTabDown: "Переместить вкладку вниз",
+        toggleMaximizePane: "Развернуть или восстановить панель",
         closePane: "Закрыть панель",
         newTerminal: "Новый терминал",
         searchFiles: "Поиск файлов",
         toggleCommandCenter: "Переключить командный центр",
+        showArchived: "Показать архив",
         showKeyboardShortcuts: "Показать сочетания клавиш",
         toggleLeftSidebar: "Переключить левую боковую панель",
         toggleRightSidebar: "Переключить боковую панель",
@@ -3402,9 +3768,13 @@ export const ru: TranslationResources = {
         relay: "Ретранслятор",
         local: "Локальный",
         remoteSsh: "Удалённый SSH",
+        routedVia: "Через {{origin}}",
       },
       connectionKinds: {
         local: "Локальный",
+        localSocket: "Локальный сокет",
+        localPipe: "Локальный канал",
+        localhost: "Локальный хост",
         relay: "Ретранслятор",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3526,7 +3896,20 @@ export const ru: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Архивировать рабочие пространства после слияния PR",
+          description:
+            "Автоматически архивировать рабочие пространства Paseo без незафиксированных изменений после слияния их pull request",
+        },
         unavailable: "Подключитесь к этому хосту, чтобы управлять рабочими пространствами",
+      },
+      terminalAgents: {
+        title: "Агенты в терминале",
+        hooks: {
+          label: "Включить хуки для агентов в терминале",
+          description:
+            "Получать уведомления и сведения о состоянии агентов в терминале. Хуки будут добавлены в файлы конфигурации агентов.",
+        },
       },
       terminalProfiles: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями терминала",
@@ -3695,6 +4078,12 @@ export const ru: TranslationResources = {
           errorMessage: "Не удалось удалить хост",
           localErrorMessage: "Не удалось удалить подключение к localhost",
         },
+        leave: {
+          title: "Покинуть хост",
+          hint: "Отзывает доступ этого устройства и удаляет сохранённые подключения к хосту",
+          confirmMessage:
+            "Покинуть {{name}}? Доступ этого устройства будет отозван, а сохранённые подключения удалены.",
+        },
       },
     },
     providers: {
@@ -3707,15 +4096,10 @@ export const ru: TranslationResources = {
       detail: {
         backToProviders: "Назад к провайдерам",
         notOnHost: "Этого провайдера нет на этом хосте",
-        enabled: "Включён",
         unavailableTitle: "{{name}} недоступен",
-        troubleshooting: "Диагностика",
-        status: "Состояние провайдера",
         checked: "Проверено {{time}}",
         diagnosticReport: "Диагностический отчёт",
         docs: "Документация",
-        dangerZone: "Опасная зона",
-        removeHint: "Удаляет этого провайдера из config.json",
       },
       providerDetails: "Сведения о провайдере {{name}}",
       enableProvider: "Включить {{name}}",
@@ -3723,9 +4107,47 @@ export const ru: TranslationResources = {
       loading: "Загрузка...",
       addErrorTitle: "Не удалось добавить провайдера",
       updateErrorTitle: "Не удалось обновить провайдера",
+      instance: {
+        saveField: "Сохранить {{label}}",
+        clear: "Очистить",
+        clearField: "Очистить {{label}}",
+        secretSaved: "Сохранено",
+        notSet: "Не задано",
+        settings: "Настройки",
+        name: "Название",
+        description: "Описание",
+        optional: "Необязательно",
+        namePlaceholder: "например, {{baseLabel}} (Работа)",
+        defaultMode: "По умолчанию",
+        managedMode: "Управляемая",
+        customMode: "Своя",
+        managedHint: "Paseo управляет этой папкой и удаляет её вместе с провайдером.",
+        folderPath: "Путь к папке",
+        copyField: "Копировать {{label}}",
+        customHint: "Папки за пределами папки под управлением Paseo сохраняются.",
+        removeDirectory:
+          "Удаляет провайдера, его сохранённые ключи и все папки, которыми Paseo управляет для него. Остальные папки сохраняются.",
+        signInTitle: "Вход из терминала",
+        command: "команда",
+        copySignInCommand: "Копировать команду входа",
+        duplicate: "Дублировать",
+        duplicateProvider: "Дублировать провайдера",
+        base: "Провайдер",
+        create: "Создать",
+        advanced: "Дополнительно",
+        advancedHint: "Читается из config.json",
+        launchCommand: "Команда запуска",
+        defaultValue: "По умолчанию",
+        environment: "Переменные окружения",
+        none: "Нет",
+        secretRequiredTitle: "Требуется: {{field}}",
+        needsField: "Нужно указать: {{field}}",
+        removeMessageWithoutFolder:
+          "Провайдер и сохранённые ключи будут удалены. Это нельзя отменить.",
+      },
       actions: {
         menu: "Действия с {{name}}",
-        remove: "Удалить провайдера",
+        checkAgain: "Проверить снова",
         removing: "Удаление...",
       },
       remove: {
@@ -3898,6 +4320,8 @@ export const ru: TranslationResources = {
         saving: "Сохранение...",
         cancel: "Отмена",
       },
+      dangerZone: "Опасная зона",
+      removeHint: "Удаляет проект из Paseo, не затрагивая файлы на диске",
     },
   },
   externalProtocolPrompt: {
@@ -3919,4 +4343,11 @@ export const ru: TranslationResources = {
       cancel: "отмена",
     },
   },
+  tunnels: {
+    unavailable: "Недоступно",
+    loadingProviders: "Проверка провайдеров туннелей...",
+    noProviders: "Нет доступных провайдеров туннелей.",
+    retry: "Повторить",
+  },
+  mcpServer: mcpServer.ru,
 };

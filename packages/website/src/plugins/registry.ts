@@ -7,6 +7,7 @@ import {
   pluginFundingLinks,
   pluginHasMediaUrl,
   pluginLocalizedMedia,
+  pluginLocalizedOverview,
   pluginLocalizedText,
   pluginReleasesUrl,
   pluginReportBugUrl,
@@ -20,9 +21,31 @@ import {
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { DEFAULT_LOCALE, type Locale } from "~/i18n";
 import type { LocalizedMarkdown } from "~/markdown-content";
-import { CATEGORIES, type CategorySlug } from "./categories";
+import {
+  categoryDescription,
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  getCategory,
+  isKnownCategorySlug,
+  resolveCategories,
+  type CategorySlug,
+  type KnownCategorySlug,
+  type PluginCategory,
+} from "./categories";
 import type { InstallCounts, InstallWindow } from "./installs";
-export { CATEGORIES, type CategorySlug };
+export {
+  categoryDescription,
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  getCategory,
+  isKnownCategorySlug,
+  resolveCategories,
+  type CategorySlug,
+  type KnownCategorySlug,
+  type PluginCategory,
+};
 export type { InstallCounts, InstallWindow };
 export {
   pluginAuthorCount,
@@ -50,9 +73,6 @@ export interface Author {
   website?: string;
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
-export function getCategory(slug: string): CategorySlug | null {
-  return CATEGORIES.find((category) => category === slug) ?? null;
-}
 /** The name and description in a language. Each field falls back to English on its own. */
 export function pluginListing(plugin: Plugin, locale: Locale): PluginListing {
   return pluginLocalizedText(plugin, locale);
@@ -62,10 +82,8 @@ export function pluginListing(plugin: Plugin, locale: Locale): PluginListing {
  * of the two.
  */
 export function pluginOverview(plugin: PluginDetail, locale: Locale): LocalizedMarkdown {
-  const translation = plugin.overviewTranslations?.[locale];
-  return translation === undefined
-    ? { raw: plugin.readme, locale: DEFAULT_LOCALE }
-    : { raw: translation, locale };
+  const { overview, localized } = pluginLocalizedOverview(plugin, locale);
+  return { raw: overview, locale: localized ? locale : DEFAULT_LOCALE };
 }
 /** The plugin's first HTTPS image in `locale`, for cards and link previews; videos never stand in for one. */
 export function firstMediaImage(
@@ -184,6 +202,8 @@ export function searchPlugins(plugins: Plugin[], term: string, locale: Locale): 
     .sort((a, b) => a.rank.field - b.rank.field || a.rank.tier - b.rank.tier)
     .map(({ plugin }) => plugin);
 }
+/** How many featured plugins the landing pages show. */
+export const SHOWCASE_SIZE = 4;
 /** The featured IDs that name a listed plugin, in the registry's order, each once. */
 export function featuredPlugins(plugins: Plugin[], featured: string[]): Plugin[] {
   const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));

@@ -3,10 +3,10 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { isNative } from "@/constants/platform";
-import { settingsStyles } from "@/styles/settings";
 import { getMobileExternalProtocolRuntime } from "./internal/mobile-policy";
 
 /**
@@ -52,6 +52,17 @@ function NativeExternalProtocolPromptSheet() {
     [t],
   );
 
+  const pendingUrl = pending?.url;
+  const destinationHint = useMemo(
+    () =>
+      pendingUrl ? (
+        <Text style={styles.urlHint} selectable testID="external-protocol-prompt-url">
+          {pendingUrl}
+        </Text>
+      ) : undefined,
+    [pendingUrl],
+  );
+
   if (!pending) {
     return null;
   }
@@ -61,30 +72,18 @@ function NativeExternalProtocolPromptSheet() {
       <Text style={styles.message}>
         {t("externalProtocolPrompt.message", { protocol: pending.protocol })}
       </Text>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>
-              {t("externalProtocolPrompt.destinationLabel")}
-            </Text>
-            <Text style={settingsStyles.rowHint} selectable testID="external-protocol-prompt-url">
-              {pending.url}
-            </Text>
-          </View>
-        </View>
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>
-              {t("externalProtocolPrompt.alwaysAllow", { protocol: pending.protocol })}
-            </Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow label={t("externalProtocolPrompt.destinationLabel")} hint={destinationHint} />
+        <SettingsRow
+          label={t("externalProtocolPrompt.alwaysAllow", { protocol: pending.protocol })}
+        >
           <Switch
             value={alwaysAllow}
             onValueChange={setAlwaysAllow}
             testID="external-protocol-prompt-always-allow"
           />
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
       <View style={styles.actions}>
         <Button
           variant="secondary"
@@ -111,6 +110,11 @@ const styles = StyleSheet.create((theme) => ({
   message: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+  },
+  urlHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: theme.spacing[1],
   },
   actions: {
     flexDirection: "row",

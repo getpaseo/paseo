@@ -6,7 +6,7 @@ import { startIsolatedHostDaemon } from "./isolated-host-daemon";
 import { seedMockAgentWorkspace, openAgentRoute } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { copyPluginExample } from "./plugin-fixture";
+import { copyPluginExample, withInstalledPreparedPlugins } from "./plugin-fixture";
 import { getServerId } from "./server-id";
 import { selectWorkspaceInSidebar } from "./sidebar";
 
@@ -17,38 +17,34 @@ export const SHORTCUTS_PLUGIN_NAME = "Shortcut examples";
  * Installs `plugin-examples/shortcuts` on the worker's daemon, opens a workspace with an agent and
  * allows the plugin to run. The page stays on that workspace.
  */
-export async function installShortcutsExample(page: Page) {
+export async function withShortcutsExample(
+  page: Page,
+  run: (example: { openWorkspace: () => Promise<void> }) => Promise<void>,
+) {
   const example = await copyPluginExample("shortcuts");
   const workspace = await seedMockAgentWorkspace({
     repoPrefix: "plugin-shortcuts-",
     title: "Shortcuts agent",
   });
-  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
-  const previous = await client.getDaemonConfig();
-  async function close() {
-    await client.removePlugin(SHORTCUTS_PLUGIN).catch(() => undefined);
-    await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled ?? false });
-    await client.close();
+  try {
+    await withInstalledPreparedPlugins(
+      [{ id: SHORTCUTS_PLUGIN, directory: example.directory }],
+      async () => {
+        await page.setViewportSize({ width: 1600, height: 900 });
+        await openAgentRoute(page, workspace);
+        await approveClientPluginsInUi(page, [SHORTCUTS_PLUGIN]);
+        // Shortcut badges show once a hardware keyboard has been seen.
+        await page.keyboard.press("Shift");
+        await run({
+          /** Opens the seeded workspace from the sidebar. */
+          openWorkspace: () => selectWorkspaceInSidebar(page, workspace.workspaceId),
+        });
+      },
+    );
+  } finally {
     await workspace.cleanup();
     await example.cleanup();
   }
-  try {
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(example.directory);
-    await page.setViewportSize({ width: 1600, height: 900 });
-    await openAgentRoute(page, workspace);
-    await approveClientPluginsInUi(page, [SHORTCUTS_PLUGIN]);
-    // Shortcut badges show once a hardware keyboard has been seen.
-    await page.keyboard.press("Shift");
-  } catch (error) {
-    await close();
-    throw error;
-  }
-  return {
-    close,
-    /** Opens the seeded workspace from the sidebar. */
-    openWorkspace: () => selectWorkspaceInSidebar(page, workspace.workspaceId),
-  };
 }
 
 export function decisionList(page: Page, title: string): Locator {

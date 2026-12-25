@@ -11,10 +11,13 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   createControlGeometry,
   controlIconSize,
+  segmentHeightForLayout,
+  TOUCH_TARGET,
   type ControlSize,
 } from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 
 type SegmentedControlIconRenderer = (props: { color: string; size: number }) => ReactNode;
@@ -30,6 +33,7 @@ export interface SegmentedControlOption<T extends string> {
 }
 
 export type SegmentedControlVariant = "track" | "pills";
+export type SegmentedControlFill = boolean | "content";
 
 interface SegmentedControlProps<T extends string> {
   options: SegmentedControlOption<T>[];
@@ -38,8 +42,17 @@ interface SegmentedControlProps<T extends string> {
   size?: ControlSize;
   variant?: SegmentedControlVariant;
   hideLabels?: boolean;
-  /** Share the container's width equally between the segments, for a control that heads a surface. */
-  fill?: boolean;
+  /**
+   * Fill the container's width, for a control that heads a surface. `true` gives every segment an
+   * equal share. `"content"` shares only the room the labels leave, so a long label beside short
+   * ones stays whole on a narrow phone.
+   */
+  fill?: SegmentedControlFill;
+  /**
+   * Each segment takes presses across a full touch-target line centred on it, for a strip that
+   * stands alone on a touch screen. The segments still draw at their size.
+   */
+  touchLine?: boolean;
   onOptionLayout?: (value: T, event: LayoutChangeEvent) => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -68,12 +81,19 @@ export function SegmentedControl<T extends string>({
   variant = "track",
   hideLabels = false,
   fill = false,
+  touchLine = false,
   onOptionLayout,
   style,
   testID,
 }: SegmentedControlProps<T>) {
   const containedSize = useContainedControlSize();
+  const isCompact = useIsCompactFormFactor();
   const size = sizeProp ?? containedSize ?? "md";
+  const hitSlop = useMemo(() => {
+    if (!touchLine) return undefined;
+    const reach = Math.max(0, (TOUCH_TARGET - segmentHeightForLayout(size, isCompact)) / 2);
+    return { top: reach, bottom: reach };
+  }, [isCompact, size, touchLine]);
   const sizeStyles = {
     sm: {
       container: variant === "pills" ? styles.containerPillsSm : styles.containerSm,
@@ -93,8 +113,14 @@ export function SegmentedControl<T extends string>({
   const iconSize = controlIconSize[size];
 
   const containerStyle = useMemo(
-    () => [styles.container, containerVariantStyle, containerSizeStyle, style],
-    [containerSizeStyle, containerVariantStyle, style],
+    () => [
+      styles.container,
+      containerVariantStyle,
+      containerSizeStyle,
+      touchLine && styles.containerTouchLine,
+      style,
+    ],
+    [containerSizeStyle, containerVariantStyle, style, touchLine],
   );
 
   return (
@@ -111,6 +137,7 @@ export function SegmentedControl<T extends string>({
             iconSize={iconSize}
             hideLabels={hideLabels}
             fill={fill}
+            hitSlop={hitSlop}
             segmentSizeStyle={segmentSizeStyle}
             labelSizeStyle={labelSizeStyle}
             currentValue={value}
@@ -130,6 +157,7 @@ function SegmentItem<T extends string>({
   iconSize,
   hideLabels,
   fill,
+  hitSlop,
   segmentSizeStyle,
   labelSizeStyle,
   currentValue,
@@ -141,7 +169,8 @@ function SegmentItem<T extends string>({
   variant: SegmentedControlVariant;
   iconSize: number;
   hideLabels: boolean;
-  fill: boolean;
+  fill: SegmentedControlFill;
+  hitSlop?: { top: number; bottom: number };
   segmentSizeStyle: StyleProp<ViewStyle>;
   labelSizeStyle: StyleProp<TextStyle>;
   currentValue: T | null;
@@ -168,7 +197,8 @@ function SegmentItem<T extends string>({
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.segment,
       segmentSizeStyle,
-      fill && styles.segmentFill,
+      fill === true && styles.segmentFill,
+      fill === "content" && styles.segmentFillContent,
       isSelected && selectedStyle,
       Boolean(hovered) && !isSelected && styles.segmentHover,
       pressed && !isSelected && styles.segmentPressed,
@@ -187,6 +217,7 @@ function SegmentItem<T extends string>({
       aria-selected={isSelected}
       disabled={option.disabled}
       testID={option.testID}
+      hitSlop={hitSlop}
       onPress={handlePress}
       onLayout={onOptionLayout ? handleLayout : undefined}
       style={pressableStyle}
@@ -242,6 +273,10 @@ const styles = StyleSheet.create((theme) => {
     containerPillsMd: {
       ...geometry.segmentedPillsContainerMd,
     },
+    // Room for the segments' press lines, which reach past them inside the strip.
+    containerTouchLine: {
+      minHeight: TOUCH_TARGET,
+    },
     segment: {
       flexDirection: "row",
       alignItems: "center",
@@ -262,6 +297,14 @@ const styles = StyleSheet.create((theme) => {
       flexBasis: 0,
       flexShrink: 1,
       minWidth: 0,
+    },
+    segmentFillContent: {
+      flexGrow: 1,
+      flexBasis: "auto",
+      flexShrink: 1,
+      minWidth: 0,
+      // The least room beside a label; growing the segments adds the rest.
+      paddingHorizontal: theme.spacing[2],
     },
     segmentSelected: {
       backgroundColor: theme.colors.surfaceSegmentThumb,

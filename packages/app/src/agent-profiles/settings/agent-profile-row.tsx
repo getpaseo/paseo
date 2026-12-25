@@ -44,10 +44,10 @@ import { buildAgentProfileRosterSummary } from "../internal/profile-summary";
 /** Shared column & rail geometry consumed by both RosterTableHeader and AgentProfileRow. */
 export const ROSTER_COL_PROFILE_WIDTH = 184;
 export const ROSTER_COL_RUNTIME_WIDTH = 248;
-export const ROSTER_TRAILING_WIDTH = bySizing({ touch: TOUCH_TARGET + 14, pointer: 42 });
+const ROSTER_TRAILING_SIZES = { touch: TOUCH_TARGET + 14, pointer: 42 } as const;
+export const ROSTER_TRAILING_WIDTH = bySizing(ROSTER_TRAILING_SIZES);
 
 const ROW_MIN_HEIGHT = bySizing({ touch: TOUCH_TARGET + 16, pointer: 56 });
-const KEBAB_WIDTH = bySizing(ICON_BUTTON_SIZES.small);
 const KEBAB_GLYPH_SIZE = ICON_SIZE.sm;
 // The kebab's hitbox is larger than its glyph; it overhangs the row so the glyph sits on the
 // card's trailing rail and the hitbox does not make the row taller.
@@ -614,10 +614,18 @@ const styles = StyleSheet.create((theme) => ({
   // The kebab and chevron end the row in the roster header's trailing column, the kebab a
   // spacing[1] before the chevron.
   kebabSlot: {
-    marginLeft: {
-      xs: kebabLeadingSpace(ROSTER_TRAILING_WIDTH.xs, KEBAB_WIDTH.xs, theme.spacing[1]),
-      md: kebabLeadingSpace(ROSTER_TRAILING_WIDTH.md, KEBAB_WIDTH.md, theme.spacing[1]),
-    },
+    marginLeft: bySizing({
+      touch: kebabLeadingSpace(
+        ROSTER_TRAILING_SIZES.touch,
+        ICON_BUTTON_SIZES.small.touch,
+        theme.spacing[1],
+      ),
+      pointer: kebabLeadingSpace(
+        ROSTER_TRAILING_SIZES.pointer,
+        ICON_BUTTON_SIZES.small.pointer,
+        theme.spacing[1],
+      ),
+    }),
     alignItems: "center",
     justifyContent: "center",
   },
