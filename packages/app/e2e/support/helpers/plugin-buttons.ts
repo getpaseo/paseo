@@ -15,8 +15,10 @@ import {
   goBackInMenu,
   openCompactWorkspaceMenu,
 } from "./compact-workspace-scripts";
-import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { connectNewWorkspaceDaemonClient, openGlobalNewWorkspaceComposer } from "./new-workspace";
 import { seedWorkspace } from "./seed-client";
+import { getServerId } from "./server-id";
+import { switchWorkspaceViaSidebar } from "./workspace-ui";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements, trackReleasedSubscriptions } from "./plugin-fixture";
 
@@ -30,7 +32,16 @@ function clientSource(workspaceId: string, agentId: string): string {
 import { Text, View, Pressable } from "react-native";
 import { useWorkspace, useRpc, usePaseo } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { summary } from "./shared/rpc";
+
+function DeploymentsScreen({ theme }) {
+  return <Text style={{ color: theme.colors.foreground }}>Deployments screen</Text>;
+}
+
+function DeploymentsItem({ currentScreen, openScreen }) {
+  return <SidebarRow icon="Rocket" active={currentScreen?.screenId === "deployments"} onPress={() => openScreen({ screenId: "deployments" })} />;
+}
 
 function StatusIcon({ size, theme }) {
   return <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: theme.colors.statusSuccess }} />;
@@ -97,6 +108,8 @@ export default function contribute(client) {
   const review = pill("review", { title: "Run review", icon: "Scan", label: "Review", behavior: { kind: "action", async onPress() { await new Promise((resolve) => { finishReview = resolve; }); review.update({ label: "Reviewed" }); } } });
   const pillMenu = pill("checks", { title: "Composer checks", icon: "ListChecks", label: "Checks", behavior: menu });
   const usage = pill("usage", { title: "Composer status", icon: StatusIcon, label: ${JSON.stringify(STATUS_LABEL)}, behavior: { kind: "popover", Content: Details } });
+  client.addScreen({ id: "deployments", title: "Deployments", Component: DeploymentsScreen });
+  client.addSidebarHeaderItem({ id: "deployments", title: "Deployments", Component: DeploymentsItem });
   const command = (id, title, onSelect) => client.addCommandCenterItem({ id, title, icon: "Settings", context: "workspace", onSelect });
   command("finish", "Finish deployment", () => finish());
   command("finish-review", "Finish review", () => finishReview());
@@ -337,6 +350,7 @@ export async function withButtonShowcase(
     hideAndUnloadOpenButtons(): Promise<void>;
     readComposerStatus(): Promise<void>;
     verifyObservationLifetime(): Promise<void>;
+    openOnceAfterReturningFromPluginScreen(): Promise<void>;
   }) => Promise<void>,
 ) {
   const released = trackReleasedSubscriptions(page);
@@ -730,6 +744,29 @@ export async function withButtonShowcase(
           await expect(page.getByTestId("workspace-header-title")).toHaveText(
             "Healthy app after plugin unload",
           );
+        }),
+      openOnceAfterReturningFromPluginScreen: () =>
+        test.step("a hidden copy of the workspace neither opens nor closes the pressed button", async () => {
+          // Opening a plugin screen from an app-wide route stacks a second host route, which leaves
+          // a hidden copy of this workspace, and of its buttons, mounted beneath the visible one.
+          await openGlobalNewWorkspaceComposer(page);
+          await page.getByTestId(`plugin-sidebar-${PLUGIN_ID}-deployments`).click();
+          await expect(page.getByText("Deployments screen", { exact: true })).toBeVisible();
+          await switchWorkspaceViaSidebar({
+            page,
+            serverId: getServerId(),
+            workspaceId: workspace.workspaceId,
+          });
+          const details = page.getByText("Deployment status", { exact: true });
+          for (const title of ["Header status", "Composer status"]) {
+            const mountsBefore = await contentMounts(page);
+            await press(page, title);
+            await expectDetails(page);
+            await expect(details).toHaveCount(1);
+            await press(page, "Close deployment details");
+            await expect(details).toHaveCount(0);
+            expect(await contentMounts(page)).toBe(mountsBefore + 1);
+          }
         }),
     });
   } finally {

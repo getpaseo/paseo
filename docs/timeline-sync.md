@@ -179,6 +179,10 @@ with cursors the daemon answers after it attaches, and the client drops live row
 it does not know yet. A cache that can only be read asynchronously does not count as empty: the chat
 waits for the read and resumes from what it finds.
 
+A chat whose history has never arrived still opens with its header and composer when the agent is
+known. An offline host or a failed first load is reported where the history would be, so the pane
+never claims the chat has no messages and the draft stays editable.
+
 Cached history remains readable during recovery. The chat shows Reconnecting to host while the host
 is offline and until a reconnected chat's check answers, so an unchanged chat never shows a second
 toast. Returning from background on a socket that stayed connected shows nothing until the check
@@ -281,8 +285,8 @@ owner wraps cached preparation, network catch-up, accepted timeline application,
 behind one interface. React supplies transport and projection operations without selecting a cache
 path or issuing a separate persistence notification.
 
-The viewed-timeline owner also owns how long a transcript stays in memory. A shown chat, a chat a
-mounted panel renders (a background tab or a retained workspace), and a chat with an unacknowledged
+The viewed-timeline owner also owns how long a transcript stays in memory. A shown chat, a chat with a
+mounted panel (a background tab or a retained workspace), and a chat with an unacknowledged
 send keep theirs. Of the other active chats, the most recently shown keep theirs, up to
 `hiddenTimelineRetentionLimit` in [`resource-budget-tables.ts`](../packages/app/src/constants/resource-budget-tables.ts),
 so switching back to one needs no fetch. A new owner over the same session, as after a connection
@@ -297,9 +301,9 @@ transcript when the chat stops being shown.
 
 A chat released for either reason leaves the opened chats. When it is shown again, it reads the
 replica cache and catches up again. A history page, live event, or cache read that arrives after the
-release is dropped. A mounted `useAgentStreamTail` reader keeps its chat's transcript, so render a
-session transcript through that hook. A surface that reads the store another way while hidden can be
-emptied by the limit.
+release is dropped. A chat panel registers itself with `useMountedAgentTimeline`, whether or not its
+history has arrived. `useAgentStreamTail` only reads, so a surface that renders a session transcript
+outside the chat panel needs both hooks, or the limit can empty it while hidden.
 
 The active-list reconciliation does not release transcripts itself. An archived agent's fresh
 history response can arrive before the active-list response that omits it, while the chat is

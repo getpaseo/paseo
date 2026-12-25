@@ -1,36 +1,60 @@
 import { expect } from "@playwright/test";
-import { startLocalRelayBridge } from "../../../server/src/server/test-utils/local-relay";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { test } from "../support/fixtures";
+import { expectAccessControlLockedByPassword } from "../support/helpers/access-control";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
-import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import {
+  cancelHostConfirmation,
+  expectReplaceLoginQuestion,
+  onAppUnderTest,
+  PAIRING_LANDING_ROUTE,
+  reopenPairingLinkWithSavedHosts,
+  replaceLogin,
+} from "../support/helpers/host-confirmation";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { expectPairingSheetClosed } from "../support/helpers/opened-link";
+import { renameHostFromSettings } from "../support/helpers/hosts";
+import { expectPendingInviteFor } from "../support/helpers/pair-device";
 import {
   confirmNewRouteToHost,
   createInviteLinkFor,
+  createOwnDeviceInviteLink,
+  expectHostPageAccount,
+  expectInviteJoined,
+  expectInviteNoLongerActive,
   expectInviteRefused,
   expectPastedLinkAccepted,
   expectSignedInAs,
+  joinFromAnotherBrowser,
+  listPendingInvitees,
   openHostDevices,
   openPasteLink,
+  revokeInviteFor,
+  showAnotherInvite,
+  showInviteFor,
+  showNextInviteFor,
   submitPastedLink,
 } from "../support/helpers/paste-invite";
+import { startRelayHost } from "../support/helpers/relay-host";
+import { expectAppRoute } from "../support/helpers/route-assertions";
 import {
   addDirectHostFromSettings,
   openClientHostSettings,
   removeCurrentHostFromSettings,
 } from "../support/helpers/settings";
 
+const PASSWORD = "invite-link-password";
+const SAVED_LABEL = "Studio Mac";
+
+/** A password-protected daemon with a relay, and the address its owner types to add it. */
+async function startSharedHost(serverId: string) {
+  const host = await startRelayHost(serverId, { password: PASSWORD });
+  return { ...host, address: { host: "127.0.0.1", port: host.daemon.port, password: PASSWORD } };
+}
+
 test("an already paired device switches accounts by pasting invite links", async ({ page }) => {
-  const password = "invite-paste-password";
-  // Invites are shareable over the relay; a loopback address is not.
-  const relay = await startLocalRelayBridge();
-  const daemon = await startIsolatedHostDaemon("invite-paste-link", {
-    environment: { ...process.env, PASEO_PASSWORD: password },
-    mutableRelay: { enabled: true, endpoint: `127.0.0.1:${relay.port}` },
-  }).catch(async (error: unknown) => {
-    await relay.close();
-    throw error;
-  });
-  const address = { host: "127.0.0.1", port: daemon.port, password };
+  const host = await startSharedHost("invite-paste-link");
+  const { daemon, address } = host;
   let demoLink = "";
   let reviewerLink = "";
 
@@ -41,8 +65,10 @@ test("an already paired device switches accounts by pasting invite links", async
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "Owner");
+      await expectAccessControlLockedByPassword(page);
       demoLink = await createInviteLinkFor(page, "demo");
       reviewerLink = await createInviteLinkFor(page, "reviewer");
+      await expectHostPageAccount(page, daemon, { name: "Owner", role: "Owner" });
     });
 
     await test.step("pastes the demo invite and becomes demo at once", async () => {
@@ -52,6 +78,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await expectPastedLinkAccepted(page);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "demo");
+      await expectHostPageAccount(page, daemon, { name: "demo", role: "Collaborator" });
     });
 
     await test.step("is told the demo invite is spent, then accepts a fresh one", async () => {
@@ -79,10 +106,92 @@ test("an already paired device switches accounts by pasting invite links", async
       ).toHaveCount(1);
     });
   } finally {
-    try {
-      await daemon.close();
-    } finally {
-      await relay.close();
-    }
+    await host.close();
+  }
+});
+
+test("an opened invite link asks before it replaces a saved login", async ({ page }) => {
+  const host = await startSharedHost("invite-open-link");
+  const { daemon, address } = host;
+  let demoLink = "";
+
+  try {
+    await test.step("the owner saves the host's relay route and invites demo", async () => {
+      await gotoAppShell(page);
+      await openSettings(page);
+      await addDirectHostFromSettings(page, address);
+      await openHostDevices(page, daemon);
+      const ownLink = await createOwnDeviceInviteLink(page);
+      await openPasteLink(page);
+      await submitPastedLink(page, ownLink);
+      await confirmNewRouteToHost(page);
+      await expectPastedLinkAccepted(page);
+      await openHostDevices(page, daemon);
+      await expectSignedInAs(page, "Owner");
+      demoLink = onAppUnderTest(await createInviteLinkFor(page, "demo"));
+      await openClientHostSettings(page, daemon.serverId);
+      await renameHostFromSettings(page, SAVED_LABEL);
+    });
+
+    await test.step("Cancel keeps the owner signed in and the invite unused", async () => {
+      await reopenPairingLinkWithSavedHosts(page, demoLink);
+      await expectReplaceLoginQuestion(page, SAVED_LABEL);
+      await cancelHostConfirmation(page);
+      await expectPairingSheetClosed(page);
+      await expectAppRoute(page, PAIRING_LANDING_ROUTE);
+      await openHostDevices(page, daemon);
+      await expectSignedInAs(page, "Owner");
+      await expectPendingInviteFor(page, "demo", "Collaborator");
+      expect(await listPendingInvitees(daemon)).toEqual(["demo"]);
+    });
+
+    await test.step("Replace login switches to demo", async () => {
+      await reopenPairingLinkWithSavedHosts(page, demoLink);
+      await expectReplaceLoginQuestion(page, SAVED_LABEL);
+      await replaceLogin(page);
+      await expectAppRoute(page, buildNewWorkspaceRoute({ serverId: daemon.serverId }));
+      await openSettings(page);
+      await openHostDevices(page, daemon);
+      await expectSignedInAs(page, "demo");
+    });
+  } finally {
+    await host.close();
+  }
+});
+
+test("the open invite sheet says what became of the invite", async ({ browser, page }) => {
+  const host = await startSharedHost("invite-live-status");
+  const { daemon, address } = host;
+  const ownerConnection = await installDaemonWebSocketGate(page, { port: daemon.port });
+  const invitee = await browser.newContext();
+
+  try {
+    await test.step("the owner shows demo an invite and someone else redeems it", async () => {
+      await gotoAppShell(page);
+      await openSettings(page);
+      await addDirectHostFromSettings(page, address);
+      await openHostDevices(page, daemon);
+      const link = await showInviteFor(page, "demo");
+      await joinFromAnotherBrowser(invitee, page, link);
+      await expectInviteJoined(page, "demo");
+    });
+
+    await test.step("an invite revoked elsewhere stops being offered", async () => {
+      await showNextInviteFor(page, "reviewer");
+      await revokeInviteFor(daemon, "reviewer");
+      await expectInviteNoLongerActive(page);
+    });
+
+    await test.step("a revoke missed while disconnected shows on reconnect", async () => {
+      await showAnotherInvite(page, "reviewer");
+      await ownerConnection.drop();
+      await ownerConnection.waitForBlockedConnection();
+      await revokeInviteFor(daemon, "reviewer");
+      ownerConnection.restore();
+      await expectInviteNoLongerActive(page);
+    });
+  } finally {
+    await invitee.close();
+    await host.close();
   }
 });

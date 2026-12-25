@@ -58,6 +58,23 @@ const ALL_RELEASES_COMPONENTS = {
   ),
 };
 
+function StableVersionLine({ version }: { version: string }) {
+  const { t } = useTranslation();
+  const locale = useLocale();
+  return (
+    <p className="text-muted-foreground">
+      v{version}
+      <span className="mx-2 text-muted-foreground/40">·</span>
+      <Link
+        {...changelogLink(version, locale)}
+        className="underline underline-offset-4 decoration-border hover:text-foreground hover:decoration-current transition-colors"
+      >
+        {t("download.whatsNew")}
+      </Link>
+    </p>
+  );
+}
+
 function Download() {
   const { t } = useTranslation();
   const locale = useLocale();
@@ -75,7 +92,6 @@ function Download() {
     );
   }
 
-  const { version } = stable;
   const urls = downloadUrls(stable);
   const thanks = (fileUrl: string) => thanksPageHref(fileUrl, locale);
 
@@ -86,16 +102,7 @@ function Download() {
           <h1 className="text-3xl md:text-4xl font-semibold tracking-tight mb-2">
             {t("download.title")}
           </h1>
-          <p className="text-muted-foreground">
-            v{version}
-            <span className="mx-2 text-muted-foreground/40">·</span>
-            <Link
-              {...changelogLink(version, locale)}
-              className="underline underline-offset-4 decoration-border hover:text-foreground hover:decoration-current transition-colors"
-            >
-              {t("download.whatsNew")}
-            </Link>
-          </p>
+          {stable && <StableVersionLine version={stable.version} />}
         </div>
         {nightly && <ChannelSwitch onNightly={false} />}
       </div>

@@ -37,7 +37,9 @@ development libraries, and Vulkan. The tested Linux x86_64 host already had
 most build tools; it additionally needed `libxkbcommon-x11-dev`. Microphone capture links ALSA, so
 install `libasound2-dev` (Debian, Ubuntu) or `alsa-lib-devel` (Fedora). A clean-machine
 prerequisite check is still needed. The first native build downloads dependencies
-and builds Rust/C++; allow several minutes and several GB of disk.
+and builds Rust/C++; allow several minutes and several GB of disk. It also fetches
+`libghostty-vt` for the [terminal host](../../paseo-ghostty-terminal/README.md), which
+needs libclang.
 
 `dev:gpui` bundles the app, autolinks native modules, builds, and opens the window.
 Restart after editing. It uses an offline production JavaScript bundle (`paseo.bundle`)
@@ -354,6 +356,20 @@ the same way and set `PASEO_GPUI_TEST_SCENE=pane-surface` for `pane-surface.nati
 not report a node's cursor, so also launch the binary with `RUST_LOG=react_native_gpui::style=debug`, redirect
 its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
 resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
+
+For workspace tab widths, bundle `tab-strip-regression.fixture.js` the same way and set
+`PASEO_GPUI_TEST_SCENE=tab-strip` for `tab-strip.native.test.ts`. It measures the chips in a fitting,
+a scrolling and a tight strip, and in split panes that draw their own actions beside the rail. Use it
+for layout that Yoga and CSS flexbox resolve differently, which the browser tests cannot see. No daemon
+is needed.
+
+For the terminal painter, bundle `terminal-regression.fixture.js` the same way and set
+`PASEO_GPUI_TEST_SCENE=terminal` for `terminal.native.test.ts`. It checks the pixels of colors,
+attributes, box drawing, wide characters, every cursor shape and a theme change, then drags a selection,
+copies it from the context menu, right-clicks a program that tracks the mouse, and hovers and clicks
+each kind of link. It writes
+screenshots to `.artifacts/gpui/terminal/`. It clicks to move focus, so it needs a driver that
+reaches an active window. No daemon is needed.
 
 For tab drag and drop, run the full app against an isolated daemon with a disposable workspace listed
 first in the sidebar, then set `PASEO_GPUI_TEST_SCENE=tab-drag` for `tab-drag.native.test.ts`. It

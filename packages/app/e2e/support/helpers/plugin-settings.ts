@@ -10,18 +10,19 @@ import {
 } from "./plugin-fixture";
 import { expect, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
-import { goBackInSettings, openCompactSettings, openHostSection } from "./settings";
+import { goBackInSettings, openCompactSettings } from "./settings";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   backToPlugins,
+  expectPluginsRoute,
+  openHostPlugins,
   openPluginPage,
   openPluginPageActions,
   pluginPageName,
   pluginPageRoute,
   pluginRow,
-  pluginsRoute,
   turnPluginOff,
   turnPluginOn,
 } from "./plugin-gallery";
@@ -106,7 +107,7 @@ export async function openCompactDisplaySettings(page: Page) {
   await openSettingsExamplePage(page);
 }
 async function openSettingsExamplePage(page: Page) {
-  await openHostSection(page, getServerId(), "plugins");
+  await openHostPlugins(page);
   await openPluginPage(page, "settings-example");
   await expectSettingsExampleScreen(page);
 }
@@ -232,13 +233,13 @@ export async function discardTitle(page: Page) {
 }
 export async function returnAndReopenSettings(page: Page) {
   await goBackInSettings(page);
-  await expectAppRoute(page, pluginsRoute());
+  await expectPluginsRoute(page);
   await openPluginPage(page, "settings-example");
   await expectSettingsExampleScreen(page);
 }
 export async function returnToPluginsPage(page: Page) {
   await backToPlugins(page, "settings-example");
-  await expectAppRoute(page, pluginsRoute());
+  await expectPluginsRoute(page);
 }
 export async function expectSettingsUnavailable(page: Page) {
   await expect(

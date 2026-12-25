@@ -588,12 +588,15 @@ test("a message that cannot be read is dropped instead of blocking the ones behi
       },
     ],
   });
-  await queue(daemon.delivery, "fine");
+  const fine = await queue(daemon.delivery, "fine");
 
   await daemon.endTurn();
   await daemon.tick();
 
   await expect(broken.dispatched).rejects.toThrow("Uploaded image");
+  // Reading the attachment is file I/O, which `settle` does not track.
+  await expect(fine.dispatched).resolves.toBe("turn_started");
+  await daemon.settle();
   expect(daemon.ids()).toEqual([["fine"]]);
   expect(await daemon.saved("parent")).toEqual([]);
   await daemon.delivery.close();

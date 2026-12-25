@@ -86,7 +86,6 @@ export const pluginSettings = {
     removeConfirmMessage: "تُحذف نسختها المنزّلة وإعداداتها على هذا المضيف.",
     removeConfirmLocalMessage: "تُحذف إعداداتها. يبقى مجلدها على القرص.",
     states: {
-      offlineTitle: "مضيف الإضافات غير متصل",
       offlineDescription: "أعد الاتصال بهذا المضيف لإدارة إضافاته.",
       updateTitle: "حدّث هذا المضيف لإدارة الإضافات",
       sourceUpdateTitle: "حدّث هذا المضيف لتثبيت الإضافات",
@@ -175,7 +174,6 @@ export const pluginSettings = {
     removeConfirmMessage: "Se borran su descarga y sus ajustes en este host.",
     removeConfirmLocalMessage: "Se borran sus ajustes. Su carpeta se queda en el disco.",
     states: {
-      offlineTitle: "El host de plugins está sin conexión",
       offlineDescription: "Vuelve a conectar este host para gestionar sus plugins.",
       updateTitle: "Actualiza este host para gestionar plugins",
       sourceUpdateTitle: "Actualiza este host para instalar plugins",
@@ -268,7 +266,6 @@ export const pluginSettings = {
     removeConfirmMessage: "Son téléchargement et ses réglages sur cet hôte sont supprimés.",
     removeConfirmLocalMessage: "Ses réglages sont supprimés. Son dossier reste sur le disque.",
     states: {
-      offlineTitle: "L’hôte des plugins est hors ligne",
       offlineDescription: "Reconnectez cet hôte pour gérer ses plugins.",
       updateTitle: "Mettez cet hôte à jour pour gérer les plugins",
       sourceUpdateTitle: "Mettez cet hôte à jour pour installer des plugins",
@@ -352,7 +349,6 @@ export const pluginSettings = {
     removeConfirmMessage: "このホスト上のダウンロードと設定が削除されます。",
     removeConfirmLocalMessage: "設定が削除されます。フォルダはディスクに残ります。",
     states: {
-      offlineTitle: "プラグインホストはオフラインです",
       offlineDescription: "プラグインを管理するにはホストに再接続してください。",
       updateTitle: "プラグインを管理するにはホストを更新してください",
       sourceUpdateTitle: "プラグインをインストールするにはこのホストを更新してください",
@@ -435,7 +431,6 @@ export const pluginSettings = {
     removeConfirmMessage: "이 호스트의 다운로드와 설정이 삭제됩니다.",
     removeConfirmLocalMessage: "설정이 삭제됩니다. 폴더는 디스크에 남습니다.",
     states: {
-      offlineTitle: "플러그인 호스트가 오프라인입니다",
       offlineDescription: "플러그인을 관리하려면 호스트에 다시 연결하세요.",
       updateTitle: "플러그인을 관리하려면 호스트를 업데이트하세요",
       sourceUpdateTitle: "플러그인을 설치하려면 이 호스트를 업데이트하세요",
@@ -523,7 +518,6 @@ export const pluginSettings = {
     removeConfirmMessage: "O download e as configurações neste host são apagados.",
     removeConfirmLocalMessage: "As configurações são apagadas. A pasta continua no disco.",
     states: {
-      offlineTitle: "O host de plugins está offline",
       offlineDescription: "Reconecte este host para gerenciar seus plugins.",
       updateTitle: "Atualize este host para gerenciar plugins",
       sourceUpdateTitle: "Atualize este host para instalar plugins",
@@ -612,7 +606,6 @@ export const pluginSettings = {
     removeConfirmMessage: "Загруженные файлы и настройки на этом хосте будут удалены.",
     removeConfirmLocalMessage: "Настройки будут удалены. Папка останется на диске.",
     states: {
-      offlineTitle: "Хост плагинов не в сети",
       offlineDescription: "Подключите хост снова, чтобы управлять плагинами.",
       updateTitle: "Обновите хост для управления плагинами",
       sourceUpdateTitle: "Обновите этот хост для установки плагинов",
@@ -702,7 +695,6 @@ export const pluginSettings = {
     removeConfirmMessage: "将删除此主机上的下载内容和设置。",
     removeConfirmLocalMessage: "将删除其设置。文件夹保留在磁盘上。",
     states: {
-      offlineTitle: "插件主机离线",
       offlineDescription: "重新连接此主机以管理其插件。",
       updateTitle: "更新此主机以管理插件",
       sourceUpdateTitle: "更新此主机以安装插件",

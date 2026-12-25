@@ -16,6 +16,7 @@ import {
   seedParentWithSubagent,
   seedSubagent,
   seedSubagentInOtherProject,
+  visibleSubagentsPill,
   watchProvidersSnapshot,
 } from "../support/helpers/subagents";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
@@ -132,7 +133,7 @@ test.describe("Subagents", () => {
       const childCatalog = await watchProvidersSnapshot(page, child.cwd);
 
       await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: parent.id });
-      await expect(page.getByTestId("subagents-track-header")).toBeVisible({ timeout: 30_000 });
+      await expect(visibleSubagentsPill(page)).toBeVisible({ timeout: 30_000 });
       await expect
         .poll(() => childCatalog.settled(), {
           message:

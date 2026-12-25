@@ -10,7 +10,7 @@ import { RootApp } from "../src/root-app";
 import { startAppRuntime } from "../src/bootstrap-app-runtime";
 
 // The runtime's default menu would close the window on the close-tab shortcut.
-void installApplicationMenu(Menu);
+void installApplicationMenu(Menu, { dev: __DEV__ });
 
 startAppRuntime();
 

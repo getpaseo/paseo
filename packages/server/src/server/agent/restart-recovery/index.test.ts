@@ -4,7 +4,15 @@ import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { AgentStorage, parseStoredAgentRecord } from "../agent-storage.js";
+import { agentStorageSchema, parseStoredAgentRecord } from "../agent-storage.js";
+import { openDaemonDatabase } from "../../database/index.js";
+import type { ManagedAgent } from "../agent-manager.js";
+import { createManagedAgent } from "../test-utils/managed-agent.js";
+import {
+  TestAgentStorage as AgentStorage,
+  withHomeAgentStorage,
+} from "../../test-utils/agent-storage.js";
+import { buildArchivedAgentRecord } from "../agent-archive.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
 import { createMemoryAgentMessageQueueStore } from "../agent-messages/index.js";
@@ -127,7 +135,6 @@ test("startup recovery rewrites only records whose recovery state changes", asyn
       { id: "running", lastStatus: "running" },
       { id: "initializing", lastStatus: "initializing" },
       { id: "pending-closed", lastStatus: "closed", resumeOnStartup: true },
-      { id: "stale-intent", lastStatus: "closed", resumeOnStartup: true, archivedAt: "today" },
       { id: "idle", lastStatus: "idle" },
       { id: "closed", lastStatus: "closed", resumeOnStartup: false },
       { id: "archived", lastStatus: "closed", archivedAt: "today" },
@@ -157,12 +164,11 @@ test("startup recovery rewrites only records whose recovery state changes", asyn
       report: () => {},
     });
     await recovery.prepareStartup();
-    expect(written.sort()).toEqual(["initializing", "running", "stale-intent"]);
+    expect(written.sort()).toEqual(["initializing", "running"]);
     expect((await storage.get("running"))?.lastStatus).toBe("closed");
     expect((await storage.get("running"))?.resumeOnStartup).toBe(true);
     expect((await storage.get("initializing"))?.lastStatus).toBe("closed");
     expect((await storage.get("pending-closed"))?.resumeOnStartup).toBe(true);
-    expect((await storage.get("stale-intent"))?.resumeOnStartup).toBe(false);
     recovery.resumePending();
     const signal = new AbortController().signal;
     await recovery.waitForResume("pending-closed", signal);
@@ -174,14 +180,11 @@ test("startup recovery rewrites only records whose recovery state changes", asyn
   }
 });
 
-/**
- * A store holding one "running" record per id, as a daemon leaves them behind. Records stay in
- * memory: these tests are about ordering, and hundreds of fsyncs would only make them slow.
- */
+/** A store holding one "running" record per id, as a daemon leaves them behind. */
 async function seedRunningAgents(ids: readonly string[]) {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
-  const storage = new AgentStorage(root, createTestLogger(), { writeRecord: async () => {} });
+  const storage = new AgentStorage(root, createTestLogger());
   for (const id of ids) {
     await storage.upsert(
       parseStoredAgentRecord({
@@ -388,14 +391,8 @@ test("a daemon that is already closing starts no resumes", async () => {
 test("stopping a queued agent twice waits for one write that keeps a change in flight", async () => {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
-  const rename = gate();
   const clear = gate();
-  const storage = new AgentStorage(root, createTestLogger(), {
-    writeRecord: async (_path, record) => {
-      if (record.title !== "Renamed") return;
-      await (record.resumeOnStartup ? rename.pass() : clear.pass());
-    },
-  });
+  const storage = new AgentStorage(root, createTestLogger());
   await storage.upsert(
     parseStoredAgentRecord({
       id: "agent",
@@ -408,8 +405,14 @@ test("stopping a queued agent twice waits for one write that keeps a change in f
   );
   const recovery = createRecovery(storage, heldDispatches().dispatch);
   await recovery.prepareStartup();
+  // Queue the real write at once, then report it stored only when the test says so.
+  const clearResume = storage.clearResumeOnStartup.bind(storage);
+  let clears = 0;
+  storage.clearResumeOnStartup = async (agentId) => {
+    clears += 1;
+    await Promise.all([clearResume(agentId), clear.pass()]);
+  };
   const renamed = storage.setTitle("agent", "Renamed");
-  await rename.entered;
 
   const first = recovery.cancelPending("agent");
   const again = recovery.cancelPending("agent");
@@ -418,10 +421,11 @@ test("stopping a queued agent twice waits for one write that keeps a change in f
     stored = true;
     return undefined;
   });
-  rename.release();
   await clear.entered;
+  await renamed;
 
   expect([first?.dropped, again?.dropped]).toEqual([true, false]);
+  expect(clears).toBe(1);
   expect(stored).toBe(false);
   clear.release();
   await Promise.all([renamed, first?.persisted, again?.persisted]);
@@ -603,7 +607,8 @@ test("opening a queued agent does not lose its resume", async () => {
   const daemon = await restartWithQueuedAgent();
 
   await daemon.load();
-  expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBe(false);
+  // Opening ran no turn, so a crash now still owes the resume.
+  expect((await daemon.agentStorage.get(daemon.queuedId))?.resumeOnStartup).toBe(true);
   await daemon.drain();
 
   expect(daemon.resumed.sort()).toEqual([daemon.blockerId, daemon.queuedId].sort());
@@ -844,6 +849,80 @@ test("a resume leaves a turn the daemon started meanwhile running", async () => 
   expect(daemon.agentManager.hasInFlightRun(daemon.queuedId)).toBe(true);
 });
 
+test("opening an agent that waits for its resume keeps the intent for another crash", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
+  const storage = new AgentStorage(join(root, "agents"), createTestLogger());
+  const restarted = new AgentStorage(join(root, "agents"), createTestLogger());
+  try {
+    const record = parseStoredAgentRecord({
+      id: "waiting",
+      lastStatus: "running",
+      provider: "codex",
+      cwd: root,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await storage.upsert(record);
+    const settings = () => ({ enabled: true, prompt: "Resume working." });
+    const dependencies = { settings, eligible: async () => true, report: () => {} };
+    await createRestartRecovery({
+      ...dependencies,
+      storage,
+      dispatch: async () => {},
+    }).prepareStartup();
+
+    // Opening a stored agent saves it as initializing, then idle. No turn ran.
+    for (const lifecycle of ["initializing", "idle"] as const) {
+      await storage.applySnapshot(openedAgent({ id: "waiting", cwd: root, lifecycle }));
+    }
+
+    const dispatched: string[] = [];
+    const recovery = createRestartRecovery({
+      ...dependencies,
+      storage: restarted,
+      dispatch: async (id) => {
+        dispatched.push(id);
+      },
+    });
+    await recovery.prepareStartup();
+    recovery.resumePending();
+    await recovery.waitForResume("waiting", new AbortController().signal);
+    expect(dispatched).toEqual(["waiting"]);
+
+    // A turn that finishes owes no resume.
+    const running = { id: "waiting", cwd: root, lifecycle: "running" as const };
+    await restarted.applySnapshot(openedAgent(running));
+    await restarted.upsert({ ...(await restarted.get("waiting"))!, resumeOnStartup: true });
+    await restarted.applySnapshot(openedAgent({ ...running, lifecycle: "idle" }));
+    expect((await restarted.get("waiting"))?.resumeOnStartup).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+function openedAgent(input: {
+  id: string;
+  cwd: string;
+  lifecycle: "initializing" | "idle" | "running";
+}): ManagedAgent {
+  return createManagedAgent({ provider: "codex", ...input });
+}
+
+test("archiving an agent drops its pending resume", () => {
+  const record = parseStoredAgentRecord({
+    id: "waiting",
+    provider: "codex",
+    cwd: "/repo",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    resumeOnStartup: true,
+  });
+  const archivedAt = "2026-01-02T00:00:00.000Z";
+  expect(
+    buildArchivedAgentRecord(record, { archivedAt, updatedAt: archivedAt }).resumeOnStartup,
+  ).toBe(false);
+});
+
 const bashAvailable =
   process.platform !== "win32" &&
   spawnSync("bash", ["-c", "true"], { stdio: "ignore" }).status === 0;
@@ -852,11 +931,17 @@ for (const seeder of ["setup", "shell", "setup-bom"] as const) {
     `${seeder} seed never dispatches copied running or pending agents and excludes automation`,
     async () => {
       const root = await mkdtemp(join(tmpdir(), "inert-seed-"));
+      const source = join(root, "source");
+      await mkdir(source, { recursive: true });
+      const database = openDaemonDatabase({
+        path: join(source, "paseo.db"),
+        modules: [agentStorageSchema],
+        logger: createTestLogger(),
+      });
       try {
-        const source = join(root, "source");
         const targetRoot = join(root, "target");
         const target = join(targetRoot, ".dev/paseo-home");
-        const storage = new AgentStorage(join(root, "source-records"), createTestLogger());
+        const storage = new AgentStorage(join(source, "agents"), createTestLogger(), { database });
         for (const [id, lastStatus, resumeOnStartup] of [
           ["live", "running", false],
           ["crashed", "running", true],
@@ -875,12 +960,6 @@ for (const seeder of ["setup", "shell", "setup-bom"] as const) {
           );
         }
         await storage.flush();
-        await mkdir(source, { recursive: true });
-        await symlink(
-          join(root, "source-records"),
-          join(source, "agents"),
-          process.platform === "win32" ? "junction" : "dir",
-        );
         await mkdir(join(source, "schedules"), { recursive: true });
         await writeFile(join(source, "schedules", "schedule.json"), '{"kind":"scheduled"}');
         await writeFile(join(source, "schedules", "heartbeat.json"), '{"kind":"heartbeat"}');
@@ -936,9 +1015,10 @@ for (const seeder of ["setup", "shell", "setup-bom"] as const) {
           ["closed", false],
         ]);
         expect(readPersistedConfig(source).agents?.resumeOnStartup).toBe(true);
-        const unchangedSource = new AgentStorage(join(root, "source-records"), createTestLogger());
-        expect((await unchangedSource.get("live"))?.lastStatus).toBe("running");
+        const untouched = await withHomeAgentStorage(source, (reopened) => reopened.get("live"));
+        expect(untouched?.lastStatus).toBe("running");
       } finally {
+        database.close();
         await rm(root, { recursive: true, force: true });
       }
     },

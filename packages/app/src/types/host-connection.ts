@@ -109,9 +109,9 @@ export function normalizeHostLabel(value: string | null | undefined, serverId: s
 }
 
 export function orderHostsLocalFirst<T extends { serverId: string }>(
-  hosts: T[],
+  hosts: readonly T[],
   localServerId: string | null,
-): T[] {
+): readonly T[] {
   if (!localServerId) {
     return hosts;
   }

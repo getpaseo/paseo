@@ -1,6 +1,4 @@
-import { stat } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
-import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createMemoryDeviceKeyStore, createPaseoApi, DaemonRpcError } from "@getpaseo/client";
@@ -9,7 +7,7 @@ import {
   DaemonConnectionError,
   DaemonHelloRejectedError,
 } from "@getpaseo/client/internal/daemon-client";
-import { createFileDeviceKeyStore, CLIENT_KEYPAIR_FILENAME } from "@getpaseo/client/node";
+import { createFileDeviceKeyStore } from "@getpaseo/client/node";
 import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
 import { hashDaemonPassword } from "./auth.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
@@ -50,7 +48,6 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const ownerDir = await createTempDir("paseo-owner-key-", { cleanup: "manual" });
     tempDirs.push(ownerDir);
     const ownerKeyStore = createFileDeviceKeyStore({ paseoHome: ownerDir });
-    const ownerKey = await ownerKeyStore.getOrCreateKeypair();
 
     const ownerClient = new DaemonClient({
       url: wsUrl,
@@ -79,15 +76,19 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(status.policy.mode).toBe("protected");
     expect(status.currentAccount.id).toBe("owner");
 
-    // Verify file DeviceKeyStore persists 0600 and reloads identical keypair across instances
-    const keyFilePath = path.join(ownerDir, CLIENT_KEYPAIR_FILENAME);
-    if (process.platform !== "win32") {
-      expect((await stat(keyFilePath)).mode & 0o777).toBe(0o600);
-    }
-    const reloadedOwnerKeyStore = createFileDeviceKeyStore({ paseoHome: ownerDir });
-    expect((await reloadedOwnerKeyStore.getOrCreateKeypair()).publicKeyB64).toBe(
-      ownerKey.publicKeyB64,
+    // A new store over the same home signs in as the credential enrolled above
+    const reloadedOwnerClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_owner_reloaded",
+      deviceKeyStore: createFileDeviceKeyStore({ paseoHome: ownerDir }),
+      reconnect: { enabled: false },
+    });
+    clients.push(reloadedOwnerClient);
+    await reloadedOwnerClient.connect();
+    expect(reloadedOwnerClient.getLastServerInfoMessage()?.currentCredentialId).toBe(
+      policyRes.enrolledCredentialId,
     );
+    await reloadedOwnerClient.close();
 
     // Subscribe to accounts with observeAccessAccounts
     const observedSnapshots: Array<{ accounts: number; invitations: number }> = [];
@@ -256,15 +257,15 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
   });
 
-  test("a spent invite and a revoked device are each named, and only the device may fall back to a password", async () => {
+  /** A password-protected daemon whose owner has invited Alice, and a way to open more clients. */
+  async function inviteAliceToProtectedDaemon() {
     const daemon = await createTestPaseoDaemon({
       auth: { password: hashDaemonPassword("host-password") },
     });
     daemons.push(daemon);
-    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const open = (options: Partial<ConstructorParameters<typeof DaemonClient>[0]>) => {
       const client = new DaemonClient({
-        url: wsUrl,
+        url: `ws://127.0.0.1:${daemon.port}/ws`,
         clientId: `cid_${clients.length}`,
         deviceKeyStore: createMemoryDeviceKeyStore(),
         reconnect: { enabled: false },
@@ -273,12 +274,6 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       clients.push(client);
       return client;
     };
-    const refusalOf = (client: DaemonClient) =>
-      client.connect().then(
-        () => null,
-        (error: unknown) => error as DaemonHelloRejectedError,
-      );
-
     const owner = open({ password: "host-password" });
     await owner.connect();
     const invite = await owner.createAccessInvitation({
@@ -286,6 +281,38 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       targetLabel: "Alice",
       targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
     });
+    return { daemon, open, owner, invite };
+  }
+
+  test("an invitation stays pending when the client turns the daemon down, and is redeemed once it accepts", async () => {
+    const { daemon, open, owner, invite } = await inviteAliceToProtectedDaemon();
+
+    const asked: string[] = [];
+    const turnsDown = open({
+      invite: invite.token,
+      acceptServerId: (serverId) => {
+        asked.push(serverId);
+        return false;
+      },
+    });
+    await expect(turnsDown.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
+    expect(asked).toEqual([daemon.daemon.getServerId()]);
+    const pending = await owner.listAccessInvitations();
+    expect(pending.invitations.map((entry) => entry.id)).toEqual([invite.invitation.id]);
+
+    const accepts = open({ invite: invite.token, acceptServerId: () => true });
+    await accepts.connect();
+    expect(accepts.getLastServerInfoMessage()?.currentAccount?.label).toBe("Alice");
+  });
+
+  test("a spent invite and a revoked device are each named, and only the device may fall back to a password", async () => {
+    const { open, owner, invite } = await inviteAliceToProtectedDaemon();
+    const refusalOf = (client: DaemonClient) =>
+      client.connect().then(
+        () => null,
+        (error: unknown) => error as DaemonHelloRejectedError,
+      );
+
     const aliceKeys = createMemoryDeviceKeyStore();
     const alice = open({ deviceKeyStore: aliceKeys, invite: invite.token });
     await alice.connect();

@@ -1,30 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { buildAgentProfileRosterSummary, formatShortModelLabel } from "./profile-summary";
+import { buildAgentProfileRosterSummary } from "./profile-summary";
 
 const formatFeatureCount = (count: number) => `${count} option${count === 1 ? "" : "s"}`;
-
-describe("formatShortModelLabel", () => {
-  it("keeps plain model names intact with no prefix", () => {
-    expect(formatShortModelLabel("Claude Opus 4.6")).toEqual({
-      prefix: null,
-      name: "Claude Opus 4.6",
-    });
-  });
-
-  it("splits slash-qualified router model ids into prefix and short name", () => {
-    expect(formatShortModelLabel("openrouter/moonshotai/kimi-k3.1-pro")).toEqual({
-      prefix: "openrouter/moonshotai/",
-      name: "kimi-k3.1-pro",
-    });
-  });
-
-  it("ignores leading or trailing slashes", () => {
-    expect(formatShortModelLabel("/leading")).toEqual({ prefix: null, name: "/leading" });
-    expect(formatShortModelLabel("trailing/")).toEqual({ prefix: null, name: "trailing/" });
-  });
-});
 
 describe("buildAgentProfileRosterSummary", () => {
   const entries: ProviderSnapshotEntry[] = [

@@ -1,4 +1,5 @@
 import type { ForgeService, PullRequestCheckoutTarget } from "../services/forge-service.js";
+import { describeHeadRepository } from "../utils/change-request-checkout.js";
 import type { WorktreeCheckoutRef, WorktreeSource } from "../utils/worktree.js";
 import type { RemoteBranch } from "../utils/worktree-base-ref.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
@@ -7,20 +8,6 @@ export type WorktreeCreationIntent = Exclude<
   WorktreeSource,
   { kind: "restore" | "restore-from-base" | "restore-commit" }
 > & { untrustedSource?: UntrustedWorkspaceSource };
-
-export function worktreeUntrustedSource(
-  intent: WorktreeCreationIntent,
-): UntrustedWorkspaceSource | undefined {
-  if (intent.kind === "checkout-change-request" && intent.headRepository) {
-    return {
-      kind: "change_request",
-      forge: intent.forge,
-      number: intent.changeRequestNumber,
-      headRepository: intent.headRepository,
-    };
-  }
-  return intent.untrustedSource;
-}
 
 export interface ResolveWorktreeCreationIntentInput {
   worktreeSlug?: string;
@@ -191,7 +178,7 @@ async function fetchChangeRequestHead(params: {
     repoRoot,
     deps,
   });
-  const untrustedSource = worktreeUntrustedSource(checkout);
+  const { untrustedSource } = checkout;
   const startPoint = `refs/paseo/change-requests/${changeRequest.number}`;
   const remote = await deps.fetchRef({
     repoRoot,
@@ -275,6 +262,15 @@ async function resolvePrCheckoutIntent(params: PrCheckoutIntentParams): Promise<
   const crossRepository = resolveCrossRepositoryFields(checkoutTarget);
   const trackOriginHead =
     !checkoutTarget.isCrossRepository && checkoutTarget.headRefKind !== "pull-ref";
+  const { headTrust } = checkoutTarget;
+  const untrustedSource: UntrustedWorkspaceSource | undefined = headTrust.trusted
+    ? undefined
+    : {
+        kind: "change_request",
+        forge: deps.forge,
+        number: params.changeRequestNumber,
+        headRepository: headTrust.headRepository,
+      };
 
   return {
     kind: "checkout-change-request",
@@ -286,6 +282,7 @@ async function resolvePrCheckoutIntent(params: PrCheckoutIntentParams): Promise<
     checkoutRefs: checkoutTarget.checkoutRefs ?? defaultRefs,
     ...(localBranchName && localBranchName !== headRef ? { localBranchName } : {}),
     ...(trackOriginHead ? { trackOriginHead } : {}),
+    ...(untrustedSource ? { untrustedSource } : {}),
   };
 }
 
@@ -296,25 +293,13 @@ function resolveCrossRepositoryFields(target: PullRequestCheckoutTarget): {
 } {
   if (!target.isCrossRepository) return {};
   const headRepositoryOwner = target.headOwnerLogin?.trim() || undefined;
-  const headRepository = resolveHeadRepository(target);
+  const headRepository = describeHeadRepository(target);
   const pushRemoteUrl = target.headRepositorySshUrl || target.headRepositoryUrl || undefined;
   return {
     ...(headRepositoryOwner ? { headRepositoryOwner } : {}),
-    ...(headRepository ? { headRepository } : {}),
+    headRepository,
     ...(pushRemoteUrl ? { pushRemoteUrl } : {}),
   };
-}
-
-function resolveHeadRepository(target: PullRequestCheckoutTarget): string | undefined {
-  const url = target.headRepositoryUrl ?? target.headRepositorySshUrl;
-  if (!url) return target.headOwnerLogin?.trim() || "unknown repository";
-  const path = url
-    .replace(/\.git$/, "")
-    .split(/[/:]/)
-    .filter(Boolean);
-  const repository = path.at(-1);
-  const owner = target.headOwnerLogin?.trim() || path.at(-2);
-  return (owner && repository ? `${owner}/${repository}` : repository) ?? "unknown repository";
 }
 
 function hasCheckoutRefs(target: PullRequestCheckoutTarget): boolean {

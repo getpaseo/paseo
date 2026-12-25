@@ -61,15 +61,17 @@ describe("PaseoLogo", () => {
 
       const explicit = renderToStaticMarkup(<PaseoLogo size={24} color="#123456" />);
       const light = renderToStaticMarkup(<PaseoLogo size={32} />);
+      const cropped = renderToStaticMarkup(<PaseoLogo size={72} cropped />);
       UnistylesRuntime.setTheme("dark");
       const dark = renderToStaticMarkup(<PaseoLogo size={32} />);
-      console.log(JSON.stringify({ explicit, light, dark }));
+      console.log(JSON.stringify({ explicit, light, cropped, dark }));
     `);
 
     expect(result.status, result.stderr).toBe(0);
     const rendered = JSON.parse(result.stdout) as {
       explicit: string;
       light: string;
+      cropped: string;
       dark: string;
     };
 
@@ -83,6 +85,9 @@ describe("PaseoLogo", () => {
     expect(rendered.explicit).toContain('stroke-linecap="round"');
     expect(rendered.explicit).toContain('stroke-linejoin="round"');
     expect(rendered.explicit).toContain('fill="none"');
+
+    expect(rendered.cropped).toContain('width="72"');
+    expect(rendered.cropped).toContain('viewBox="86.4 86.4 527.4 527.4"');
 
     expect(rendered.light).toContain('width="32"');
     expect(rendered.light).toContain('stroke="#111111"');

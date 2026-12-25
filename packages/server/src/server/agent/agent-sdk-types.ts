@@ -915,8 +915,28 @@ export interface AgentUsageSession {
   sessionKey: string;
 }
 
+/** An enabled provider that runs under the host's own env, supplied to host usage discovery. */
+export interface HostUsageProvider {
+  id: string;
+  label: string;
+  /** Base provider ID (the provider it extends, or its own ID). */
+  provider: string;
+}
+
+/** One configuration's enabled providers, as host usage discovery needs them. */
+export interface UsageProviders {
+  /** Providers configured with their own env, command or instance settings. */
+  environments: ProviderUsageEnvironment[];
+  /** Providers that launch with nothing of their own, so they run on the host's logins. */
+  hostProviders: HostUsageProvider[];
+}
+
 /** An enabled provider configured with its own env, supplied to host usage discovery. */
 export interface ProviderUsageEnvironment {
+  /** The configured provider's own ID. */
+  id: string;
+  /** The provider's own folder, when it has one. */
+  managedDirPath?: string;
   /** Base provider ID (the provider a custom provider extends, or its own ID). */
   provider: string;
   /** Provider display label, used to name logins discovered through it. */
@@ -1128,7 +1148,7 @@ export async function checkClientAvailability(
 
 /** A provider instance that has a directory of its own. */
 export interface NativeSessionStoreInstance {
-  directory: string;
+  directories: import("@getpaseo/plugin/server/provider").ProviderInstanceContext["directories"];
   /** What the user set in the instance's own `env`. */
   env: Readonly<Record<string, string>>;
 }
@@ -1190,8 +1210,16 @@ export interface AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog>;
-  /** Apply provider-owned defaults to a model supplied through provider configuration. */
-  resolveConfiguredModel?(model: AgentModelDefinition): AgentModelDefinition;
+  /**
+   * The models provider configuration declares, one per ID, handed over when the client is built,
+   * so runtime controls can follow what those entries say.
+   */
+  declareConfiguredModels?(models: readonly AgentModelDefinition[]): void;
+  /** Fill in provider defaults for a configured model that `catalogModels` does not list. */
+  resolveConfiguredModel?(
+    model: AgentModelDefinition,
+    catalogModels: readonly AgentModelDefinition[],
+  ): AgentModelDefinition;
   resolveDefaultModeId?(input: ResolveAgentDefaultModeInput): Promise<string | undefined>;
   resolveCreateConfig?(input: ResolveAgentCreateConfigInput): ResolveAgentCreateConfigResult;
   isCreateConfigUnattended?(input: AgentCreateConfigUnattendedInput): boolean;

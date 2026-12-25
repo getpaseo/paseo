@@ -1,7 +1,8 @@
 import { Await } from "@tanstack/react-router";
-import { ArrowRight } from "lucide-react";
 import * as React from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useTranslation } from "react-i18next";
+import { QuietLink } from "~/components/quiet-link";
+import { PART_GAP_CLASS } from "~/components/section";
 import { CONTRIBUTORS_URL, type Contributor, type Contributors } from "~/contributors";
 
 /**
@@ -22,8 +23,6 @@ const LINK_FOCUS_CLASS =
 function facesThatFit(total: number, slots: number): number {
   return total > slots ? slots - 1 : total;
 }
-
-const COUNT_COMPONENTS = { count: <span className="text-foreground" /> };
 
 function ContributorAvatar({
   contributor,
@@ -99,28 +98,16 @@ function ContributorWall({ contributors }: { contributors: Contributors }) {
 function ContributorsBandContent({ contributors }: { contributors: Contributors }) {
   const { t } = useTranslation();
   return (
-    <div className="mt-10 border-t border-hairline pt-8 md:mt-14 md:pt-10">
-      <div className="flex items-baseline justify-between gap-6">
-        <p className="font-mono text-[11px] font-medium uppercase leading-none tracking-[0.14em] text-extra-muted-foreground">
-          <Trans
-            i18nKey="sponsor.contributors.count"
-            count={contributors.total}
-            components={COUNT_COMPONENTS}
-          />
+    <div className={PART_GAP_CLASS}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6">
+        <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
+          <span>{t("sponsor.contributors.count", { count: contributors.total })}</span>{" "}
+          <span>{t("sponsor.contributors.thanks")}</span>
         </p>
-        <a
-          href={CONTRIBUTORS_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm text-[13px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-text"
-        >
+        <QuietLink href={CONTRIBUTORS_URL} external>
           {t("sponsor.contributors.all")}
-          <ArrowRight aria-hidden="true" className="size-[13px] text-extra-muted-foreground" />
-        </a>
+        </QuietLink>
       </div>
-      <p className="mt-3.5 max-w-2xl text-sm leading-relaxed text-pretty text-prose">
-        {t("sponsor.contributors.thanks")}
-      </p>
       <ContributorWall contributors={contributors} />
     </div>
   );

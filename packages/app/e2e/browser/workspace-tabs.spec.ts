@@ -11,6 +11,7 @@ import {
   closeWorkspaceAgentTab,
   createIdleAgent,
   createMockIdleAgent,
+  expectWorkspaceAgentTabSelected,
   expectWorkspaceTabHidden,
   expectWorkspaceTabVisible,
   fetchAgentArchivedAt,
@@ -35,6 +36,7 @@ import {
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { delayBrowserAgentCreatedStatus } from "../support/helpers/new-workspace";
 import { renameModalInput, renameModalSubmit } from "../support/helpers/rename";
+import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import {
   seedWorkspace,
   type SeedDaemonClient,
@@ -64,6 +66,7 @@ import {
   selectFirstWorkspaceTab,
   switchWorkspaceTab,
 } from "../support/helpers/workspace-tabs-wheel-scroll";
+import { waitForWorkspaceInSidebar } from "../support/helpers/workspace-ui";
 import { IDLE_ARCHIVE_DISPATCH_DELAY_MS } from "../../src/runtime/agent-archive-reconciler";
 
 const REOPEN_WEB_SHORTCUT = "Alt+Shift+T";
@@ -848,6 +851,51 @@ test.describe("Workspace tab recovery", () => {
       });
     } finally {
       await workspace.cleanup();
+    }
+  });
+
+  test("an agent link opens on the cached workspace and never overrides a later tab choice", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const workspace = await seedWorkspace({ repoPrefix: "tab-link-cached-" });
+    const seeded: SeededWorkspace[] = [workspace];
+    try {
+      const gate = await installDaemonWebSocketGate(page);
+      const owner = { cwd: workspace.repoPath, workspaceId: workspace.workspaceId };
+      const linked = await createMockIdleAgent(workspace.client, {
+        ...owner,
+        title: "Linked Agent",
+      });
+      const picked = await createMockIdleAgent(workspace.client, {
+        ...owner,
+        title: "Picked Agent",
+      });
+      await openWorkspaceWithAgents(page, [linked, picked]);
+      await selectWorkspaceAgentTab(page, picked.id);
+      await waitForWorkspaceInReplicaCache(page, workspace.workspaceId);
+
+      await test.step("the link selects its agent before the host lists its workspaces", async () => {
+        gate.holdNextClientRequest("fetch_workspaces_request");
+        await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: linked.id });
+        await gate.waitForHeldClientRequest();
+        await expectWorkspaceAgentTabSelected(page, linked.id);
+      });
+
+      await test.step("a tab chosen meanwhile stays selected once the list arrives", async () => {
+        await selectWorkspaceAgentTab(page, picked.id);
+        // Only the held list can bring this workspace, so its row shows the list has been applied.
+        const added = await seedWorkspace({ repoPrefix: "tab-link-added-" });
+        seeded.push(added);
+        gate.releaseHeldClientRequest();
+        await waitForWorkspaceInSidebar(page, {
+          serverId: getServerId(),
+          workspaceId: added.workspaceId,
+        });
+        await expectWorkspaceAgentTabSelected(page, picked.id);
+      });
+    } finally {
+      await Promise.all(seeded.map((entry) => entry.cleanup()));
     }
   });
 

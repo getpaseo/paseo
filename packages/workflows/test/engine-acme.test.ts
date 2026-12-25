@@ -62,7 +62,7 @@ function createAcmeIntegration(id = "acme"): AcmeHarness {
           conclusion: z.string(),
           failure_summary: z.string().nullable().optional(),
         }),
-        outcomes: ["green", "red", "timeout"],
+        outcomes: ["green", "red"],
         async execute(input) {
           const waitKey = `ci:${String(input["repo"])}#${String(input["pr_number"])}@${String(input["head_sha"])}`;
           return { status: "suspended", waitKey };
@@ -266,8 +266,8 @@ describe("fake acme integration end-to-end engine contract", () => {
           review: step.agent({
             auth: { acme: { connection: "acme-main" } },
             prompt: tpl`Review #${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
+            outcomes: ["approved", "changes_requested"],
             output: z.object({
-              outcome: z.enum(["approved", "changes_requested"]),
               confidence: z.number().int(),
             }),
             on: {
@@ -279,7 +279,7 @@ describe("fake acme integration end-to-end engine contract", () => {
         publish: {
           key: tpl`review:${ref("inputs.repo")}#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
           payload: {
-            verdict: ref("steps.review.outputs.outcome"),
+            verdict: ref("steps.review.outcome"),
             confidence: ref("steps.review.outputs.confidence"),
           },
         },
@@ -305,15 +305,15 @@ describe("fake acme integration end-to-end engine contract", () => {
             maxLoops: 3,
             auth: { acme: { connection: "acme-main" } },
             prompt: tpl`Fix #${ref("event.issue_number")}`,
+            outcomes: ["pr_ready"],
             output: z.object({
-              outcome: z.enum(["pr_ready"]),
               pr_number: z.number().int(),
               head_sha: z.string(),
             }),
             on: {
               pr_ready: "wait_ci",
-              max_loops_exceeded: terminal.failed("too_many_loops"),
             },
+            onMaxLoopsExceeded: terminal.failed("too_many_loops"),
           }),
           wait_ci: step.integration("acme.wait_ci", {
             input: {
@@ -325,8 +325,8 @@ describe("fake acme integration end-to-end engine contract", () => {
             on: {
               green: "wait_review",
               red: "fix",
-              timeout: terminal.failed("ci_timeout"),
             },
+            onTimeout: terminal.failed("ci_timeout"),
           }),
           wait_review: step.waitWorkflow({
             workflow: "acme-review",
@@ -341,8 +341,8 @@ describe("fake acme integration end-to-end engine contract", () => {
             on: {
               approved: "merge",
               changes_requested: "fix",
-              timeout: terminal.failed("review_timeout"),
             },
+            onTimeout: terminal.failed("review_timeout"),
           }),
           merge: step.integration("acme.merge_pr", {
             auth: { acme: { connection: "acme-main" } },
@@ -350,7 +350,7 @@ describe("fake acme integration end-to-end engine contract", () => {
               repo: ref("event.repo"),
               pr_number: ref("steps.fix.outputs.pr_number"),
             },
-            on: { merged: terminal.done() },
+            on: { merged: terminal.done(), conflict: terminal.failed("merge_conflict") },
           }),
         },
       }),
@@ -361,7 +361,8 @@ describe("fake acme integration end-to-end engine contract", () => {
       if (req.workflowId === "acme-issue-to-pr" && req.stepId === "fix") {
         return {
           status: "completed",
-          output: { outcome: "pr_ready", pr_number: 55, head_sha: "sha_1" },
+          outcome: "pr_ready",
+          output: { pr_number: 55, head_sha: "sha_1" },
         };
       }
       if (req.workflowId === "acme-review") {
@@ -421,7 +422,8 @@ describe("fake acme integration end-to-end engine contract", () => {
     const reviewRun = await engine.completeAgentStep({
       runId: pendingReviewExecs[0]!.runId,
       executionId: pendingReviewExecs[0]!.executionId,
-      output: { outcome: "approved", confidence: 5 },
+      outcome: "approved",
+      output: { confidence: 5 },
     });
     expect(reviewRun.status).toBe("done");
 
@@ -446,13 +448,13 @@ describe("fake acme integration end-to-end engine contract", () => {
         steps: {
           review: step.agent({
             prompt: tpl`Review #${ref("inputs.pr_number")}`,
-            output: z.object({ outcome: z.enum(["approved"]) }),
+            outcomes: ["approved"],
             on: { approved: terminal.done() },
           }),
         },
         publish: {
           key: tpl`review:acme/widget#${ref("inputs.pr_number")}@${ref("inputs.head_sha")}`,
-          payload: { verdict: ref("steps.review.outputs.outcome") },
+          payload: { verdict: ref("steps.review.outcome") },
         },
       }),
     );
@@ -477,7 +479,7 @@ describe("fake acme integration end-to-end engine contract", () => {
 
     const runner = createFakeAgentRunner(() => {
       reviewCalls += 1;
-      return { status: "completed", output: { outcome: "approved" } };
+      return { status: "completed", outcome: "approved" };
     });
 
     const engine = createWorkflowEngine({
@@ -514,7 +516,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     expect(reviewCalls).toBe(2);
   });
 
-  it("enforces maxLoops + max_loops_exceeded, native gate choices + notes, and gate timeout", async () => {
+  it("enforces maxLoops + onMaxLoopsExceeded, native gate choices + notes, and gate timeout", async () => {
     const acme = createAcmeIntegration();
     const clock = createFakeClock();
     const gates = createFakeGateSink();
@@ -529,10 +531,9 @@ describe("fake acme integration end-to-end engine contract", () => {
           fix: step.agent({
             maxLoops: 2,
             prompt: tpl`Attempt fix #${ref("event.issue_number")}`,
-            on: {
-              red: "fix",
-              max_loops_exceeded: "maintainer_gate",
-            },
+            outcomes: ["red"],
+            on: { red: "fix" },
+            onMaxLoopsExceeded: "maintainer_gate",
           }),
           maintainer_gate: step.gate({
             title: tpl`Need decision on #${ref("event.issue_number")}`,
@@ -631,7 +632,7 @@ describe("fake acme integration end-to-end engine contract", () => {
           work: step.agent({
             auth: { acme: { connection: "acme-main" } },
             prompt: "work",
-            output: z.object({ outcome: z.enum(["ok"]), required_num: z.number().int() }),
+            output: z.object({ required_num: z.number().int() }),
             on: { ok: "nap" },
           }),
           nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }),
@@ -660,7 +661,7 @@ describe("fake acme integration end-to-end engine contract", () => {
     // 2. Output fails JSON Schema validation -> lease revoked
     runner.setHandler(() => ({
       status: "completed",
-      output: { outcome: "ok", required_num: "not-a-number" as unknown as number },
+      output: { required_num: "not-a-number" as unknown as number },
     }));
     const rBadOut = await engine.start({ workflowId: "acme-auth-test" });
     expect(rBadOut.status).toBe("failed");
@@ -686,7 +687,7 @@ describe("fake acme integration end-to-end engine contract", () => {
 
     runner.setHandler(() => ({
       status: "completed",
-      output: { outcome: "ok", required_num: 42 },
+      output: { required_num: 42 },
     }));
     const rResumed = await engine.resume(rPauseTarget.id);
     expect(rResumed.status).toBe("waiting");
@@ -721,7 +722,8 @@ describe("fake acme integration end-to-end engine contract", () => {
             optional_prep: step.agent({
               when: expr.not(ref("inputs.skip_first")),
               prompt: "prep",
-              on: { ok: "main", skipped: "main" },
+              on: { ok: "main" },
+              onSkipped: "main",
             }),
             main: step.agent({
               auth: { acme: { connection: "acme-main" } },
@@ -899,7 +901,7 @@ describe("fake acme integration end-to-end engine contract", () => {
         steps: {
           wait_ci: step.integration("acme.wait_ci", {
             input: { repo: "acme/widget", pr_number: 5, head_sha: "sha_p" },
-            on: { green: terminal.done("ci_green") },
+            on: { green: terminal.done("ci_green"), red: terminal.failed("ci_red") },
           }),
         },
       }),
@@ -1087,10 +1089,8 @@ function makeAuthedAgentWorkflow(
           env: { REPO: "acme/widget" },
           auth: { acme: { connection: "acme-main" } },
           prompt: "work",
-          on: {
-            ok: terminal.done(),
-            max_loops_exceeded: terminal.failed("too_many_loops"),
-          },
+          on: { ok: terminal.done() },
+          onMaxLoopsExceeded: terminal.failed("too_many_loops"),
         }),
       },
     }),
