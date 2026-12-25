@@ -360,6 +360,9 @@ describe("OpenCodeBridge", () => {
             z.record(z.string(), z.unknown()).parse(createDefinition.inputSchema.properties),
           ),
         );
+        await expect
+          .poll(() => agentManager.getAgent(child.id)?.lifecycle, { timeout: 10_000 })
+          .toBe("idle");
         const sendInput = { agentId: child.id, prompt: "Hello again" };
         expect(ajv.compile(sendDefinition.inputSchema)(sendInput)).toBe(true);
         await expect(
