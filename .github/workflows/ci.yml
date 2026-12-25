@@ -279,29 +279,8 @@ jobs:
       - name: Run website tests
         run: npx vitest run packages/website/src --bail=1
 
-      # WebKit needs about 180 system packages (125 MB) from the Ubuntu mirror. The mirror
-      # sometimes serves them at under 100 kB/s, which turns a 1-minute step into 25 minutes.
-      # Keep the downloaded .deb files in the Actions cache so apt installs them without the mirror.
-      - name: Restore website browser system packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/website-browser-debs
-          key: website-browser-debs-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: website-browser-debs-${{ runner.os }}-
-
       - name: Install website test browsers
-        run: |
-          mkdir -p ~/website-browser-debs
-          shopt -s nullglob
-          cached_debs=(~/website-browser-debs/*.deb)
-          if (( ${#cached_debs[@]} > 0 )); then
-            sudo cp "${cached_debs[@]}" /var/cache/apt/archives/
-          fi
-          npx playwright install --with-deps chromium webkit
-          archive_debs=(/var/cache/apt/archives/*.deb)
-          if (( ${#archive_debs[@]} > 0 )); then
-            cp "${archive_debs[@]}" ~/website-browser-debs/
-          fi
+        run: npx playwright install chromium
 
       - name: Run website E2E tests
         run: npm run test:e2e --workspace=@getpaseo/website

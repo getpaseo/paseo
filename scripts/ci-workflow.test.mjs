@@ -666,7 +666,7 @@ test("website tests run in their own website-gated job without blocking typechec
   assert.match(website, /^    runs-on: ubuntu-24\.04$/m);
   assert.match(website, /run: npm run build:protocol$/m);
   assert.match(website, /run: npx vitest run packages\/website\/src --bail=1$/m);
-  assert.match(website, /npx playwright install --with-deps chromium webkit/);
+  assert.match(website, /run: npx playwright install chromium$/m);
   assert.match(website, /run: npm run test:e2e --workspace=@getpaseo\/website$/m);
   assert.match(website, /name: website-playwright-results/);
 });
