@@ -8,11 +8,15 @@ import { isPlatform } from "../test-utils/platform.js";
 import { classifyTerminalProgramProcess } from "./terminal-worker-ownership.js";
 import { currentBootId } from "../server/pid-lock.js";
 import {
+  collectDescendants,
   createTerminalWorkerProcessInspector,
+  getProcessTableIndex,
+  type ProcessTableEntry,
   type TerminalWorkerProcessInspector,
 } from "./terminal-worker-processes.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import {
+  collectTerminalCleanupCandidates,
   readUnconfirmedTerminalCleanup,
   reapTerminalWorkers,
   retryUnconfirmedTerminalCleanup,
@@ -919,4 +923,215 @@ describe("terminal worker reaper without process identity", () => {
       ]);
     },
   );
+});
+
+function baselineCollectDescendants(
+  snapshot: readonly ProcessTableEntry[],
+  rootPid: number,
+): ProcessTableEntry[] {
+  const childrenByParent = new Map<number, ProcessTableEntry[]>();
+  for (const entry of snapshot) {
+    const siblings = childrenByParent.get(entry.ppid) ?? [];
+    siblings.push(entry);
+    childrenByParent.set(entry.ppid, siblings);
+  }
+  const found = new Map<number, ProcessTableEntry>();
+  const queue = [rootPid];
+  for (const entry of snapshot) {
+    if (entry.sessionId === rootPid && entry.pid !== rootPid) {
+      found.set(entry.pid, entry);
+      queue.push(entry.pid);
+    }
+  }
+  while (queue.length > 0) {
+    const parent = queue.shift()!;
+    for (const child of childrenByParent.get(parent) ?? []) {
+      if (child.pid === rootPid || found.has(child.pid)) continue;
+      found.set(child.pid, child);
+      queue.push(child.pid);
+    }
+  }
+  return Array.from(found.values());
+}
+
+describe("collectDescendants and process table index equivalence", () => {
+  const birth = "Mon Jan  1 00:00:00 2026";
+
+  it("caches the process table index per snapshot array and preserves first-match byPid semantics", () => {
+    const first: ProcessTableEntry = { pid: 100, ppid: 1, startedAt: birth, sessionId: 100 };
+    const duplicate: ProcessTableEntry = {
+      pid: 100,
+      ppid: 1,
+      startedAt: "Tue Jan  2 00:00:00 2026",
+      sessionId: 100,
+    };
+    const snapshot: ProcessTableEntry[] = [first, duplicate];
+
+    const idx1 = getProcessTableIndex(snapshot);
+    const idx2 = getProcessTableIndex(snapshot);
+    const idxOther = getProcessTableIndex([...snapshot]);
+
+    expect(idx1).toBe(idx2);
+    expect(idx1).not.toBe(idxOther);
+    expect(idx1.byPid.get(100)).toBe(first);
+  });
+
+  it("matches baseline exactly on deep process chains", () => {
+    const snapshot: ProcessTableEntry[] = [{ pid: 100, ppid: 1, startedAt: birth, sessionId: 100 }];
+    for (let i = 1; i <= 250; i += 1) {
+      snapshot.push({
+        pid: 100 + i,
+        ppid: 100 + i - 1,
+        startedAt: birth,
+        sessionId: i % 5 === 0 ? 100 : 999,
+      });
+    }
+    snapshot.push({ pid: 9999, ppid: 1, startedAt: birth, sessionId: 9999 });
+
+    const actual = collectDescendants(snapshot, 100);
+    const expected = baselineCollectDescendants(snapshot, 100);
+
+    expect(actual).toEqual(expected);
+    expect(actual).toHaveLength(250);
+  });
+
+  it("matches baseline exactly on wide multi-level trees", () => {
+    const snapshot: ProcessTableEntry[] = [{ pid: 10, ppid: 1, startedAt: birth, sessionId: null }];
+    let nextPid = 100;
+    for (let c = 0; c < 40; c += 1) {
+      const childPid = nextPid++;
+      snapshot.push({ pid: childPid, ppid: 10, startedAt: birth, sessionId: null });
+      for (let g = 0; g < 6; g += 1) {
+        snapshot.push({ pid: nextPid++, ppid: childPid, startedAt: birth, sessionId: null });
+      }
+    }
+    // Unrelated subtree
+    snapshot.push({ pid: 5000, ppid: 1, startedAt: birth, sessionId: null });
+    snapshot.push({ pid: 5001, ppid: 5000, startedAt: birth, sessionId: null });
+
+    const actual = collectDescendants(snapshot, 10);
+    const expected = baselineCollectDescendants(snapshot, 10);
+
+    expect(actual).toEqual(expected);
+    expect(actual).toHaveLength(40 + 40 * 6);
+  });
+
+  it("matches baseline exactly for sessionId matches, reparented orphans, and descendants of session members", () => {
+    const snapshot: ProcessTableEntry[] = [
+      { pid: 500, ppid: 1, startedAt: birth, sessionId: 500 }, // root itself (must be excluded)
+      { pid: 501, ppid: 500, startedAt: birth, sessionId: 500 }, // direct child + session member
+      { pid: 502, ppid: 1, startedAt: birth, sessionId: 500 }, // reparented orphan in root's session
+      { pid: 503, ppid: 502, startedAt: birth, sessionId: 900 }, // child of orphan in a new session
+      { pid: 504, ppid: 501, startedAt: birth, sessionId: 901 }, // child of direct child in a new session
+      { pid: 505, ppid: 500, startedAt: birth, sessionId: 902 }, // direct child in a new session
+      { pid: 600, ppid: 1, startedAt: birth, sessionId: 600 }, // unrelated
+    ];
+
+    expect(collectDescendants(snapshot, 500)).toEqual(baselineCollectDescendants(snapshot, 500));
+    expect(collectDescendants(snapshot, 500).map((entry) => entry.pid)).toEqual([
+      501, 502, 505, 504, 503,
+    ]);
+  });
+
+  it("matches baseline exactly for missing roots with and without session members", () => {
+    const snapshot: ProcessTableEntry[] = [
+      { pid: 1, ppid: 0, startedAt: birth, sessionId: 1 },
+      { pid: 701, ppid: 1, startedAt: birth, sessionId: 700 },
+      { pid: 702, ppid: 701, startedAt: birth, sessionId: 700 },
+      { pid: 703, ppid: 702, startedAt: birth, sessionId: 800 },
+      { pid: 704, ppid: 700, startedAt: birth, sessionId: 800 },
+    ];
+
+    expect(collectDescendants(snapshot, 700)).toEqual(baselineCollectDescendants(snapshot, 700));
+    expect(collectDescendants(snapshot, 99999)).toEqual([]);
+  });
+
+  it("matches baseline exactly when the process table contains cycles", () => {
+    const snapshot: ProcessTableEntry[] = [
+      { pid: 10, ppid: 12, startedAt: birth, sessionId: 10 }, // cycle back to root
+      { pid: 11, ppid: 10, startedAt: birth, sessionId: 10 },
+      { pid: 12, ppid: 11, startedAt: birth, sessionId: 10 },
+      { pid: 13, ppid: 13, startedAt: birth, sessionId: 10 }, // self-cycle in session
+      { pid: 14, ppid: 15, startedAt: birth, sessionId: 10 }, // 2-node cycle in session
+      { pid: 15, ppid: 14, startedAt: birth, sessionId: 99 },
+      { pid: 16, ppid: 15, startedAt: birth, sessionId: 99 },
+    ];
+
+    const actual = collectDescendants(snapshot, 10);
+    const expected = baselineCollectDescendants(snapshot, 10);
+
+    expect(actual).toEqual(expected);
+    expect(actual.map((entry) => entry.pid)).not.toContain(10);
+    expect(actual.map((entry) => entry.pid)).toEqual([11, 12, 13, 14, 15, 16]);
+  });
+
+  it("collectTerminalCleanupCandidates handles live roots, reused pids, missing roots, and session proofs", async () => {
+    const birthA = "Mon Jan  1 00:00:00 2026";
+    const birthReused = "Tue Jan  2 00:00:00 2026";
+    const snapshot: ProcessTableEntry[] = [
+      // Live root 1000 with child 1001 and grandchild 1002
+      { pid: 1000, ppid: 1, startedAt: birthA, sessionId: 1000 },
+      { pid: 1001, ppid: 1000, startedAt: birthA, sessionId: 1000 },
+      { pid: 1002, ppid: 1001, startedAt: birthA, sessionId: 1000 },
+      // Reused root 2000 (startedAt differs in table) with unrelated child 2001
+      { pid: 2000, ppid: 1, startedAt: birthReused, sessionId: 2000 },
+      { pid: 2001, ppid: 2000, startedAt: birthReused, sessionId: 2000 },
+      // Gone root 3000 (not in table) with 3 session members: owned, unrelated, scrubbed
+      { pid: 3001, ppid: 1, startedAt: birthA, sessionId: 3000 },
+      { pid: 3002, ppid: 1, startedAt: birthA, sessionId: 3000 },
+      { pid: 3003, ppid: 1, startedAt: birthA, sessionId: 3000 },
+      // Missing root 4000 with no descendants
+    ];
+
+    const mockInspector: TerminalWorkerProcessInspector = {
+      reportsSessions: true,
+      reportsBirthTimes: true,
+      inspect: async (pid) => {
+        if (pid === 1000 || pid === 2000) {
+          return {
+            status: "alive",
+            snapshot: { pid, startedAt: birthA, commandLine: "sh" },
+          };
+        }
+        return { status: "not-found" };
+      },
+      listProcesses: async () => snapshot,
+      readEnvironment: async (pid) => {
+        if (pid === 3001) return ["PASEO_TERMINAL_ID=t-gone"];
+        if (pid === 3002) return ["PASEO_TERMINAL_ID=t-other"];
+        if (pid === 3003) return ["PATH=/usr/bin"];
+        return null;
+      },
+    };
+
+    const record: TerminalWorkerRecord = {
+      recordId: "test-record",
+      bootId: currentBootId(),
+      createdAt: new Date().toISOString(),
+      identity: { startedAt: birthA, commandLine: "node terminal-worker" },
+      protocolVersion: 1,
+      paseoVersion: "0.0.0-test",
+      socketPath: "/tmp/test.sock",
+      secret: "secret",
+      pid: 999,
+      terminals: [
+        { id: "t-live", pid: 1000, startedAt: birthA },
+        { id: "t-reused", pid: 2000, startedAt: birthA },
+        { id: "t-gone", pid: 3000, startedAt: birthA },
+        { id: "t-empty", pid: 4000, startedAt: birthA },
+      ],
+    };
+
+    const discovery = await collectTerminalCleanupCandidates(record, mockInspector);
+
+    expect(discovery.tableError).toBeNull();
+    expect(discovery.candidates.map((c) => c.pid)).toEqual([
+      1000, 2000, 3000, 4000, 1001, 1002, 3001,
+    ]);
+    expect(discovery.candidates.find((c) => c.pid === 3000)?.descendantsUnconfirmed).toContain(
+      "session member 3003",
+    );
+    expect(discovery.candidates.find((c) => c.pid === 1001)?.terminalId).toBe("t-live");
+    expect(discovery.candidates.find((c) => c.pid === 3001)?.terminalId).toBe("t-gone");
+  });
 });
