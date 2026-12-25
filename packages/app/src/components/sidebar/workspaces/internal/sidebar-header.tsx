@@ -130,6 +130,7 @@ function navigateToCreateTarget(
         sourceDirectory: host.iconWorkingDir,
         displayName: target.displayName,
         projectId: host.projectId,
+        preferLastHost: true,
       }) as Href,
     );
     return;

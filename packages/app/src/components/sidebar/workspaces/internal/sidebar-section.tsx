@@ -527,6 +527,7 @@ function NewWorkspaceGhostRow({
         sourceDirectory: host.iconWorkingDir,
         displayName: target.displayName,
         projectId: host.projectId,
+        preferLastHost: true,
       }) as Href,
     );
   }, [onBeforeCreateNavigate, stores, target]);

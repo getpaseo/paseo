@@ -3,6 +3,7 @@ import { CreateAgentPreferencesService } from "./service";
 import {
   applyAgentProfilePreferences,
   mergeCreateAgentSelectionPreferences,
+  mergeProjectHostPreference,
   mergeProviderPreferences,
   parseFormPreferences,
 } from "./preferences";
@@ -297,6 +298,35 @@ describe("create agent preferences", () => {
     expect(await new CreateAgentPreferencesService(storage).load()).toEqual({
       isolation: "worktree",
     });
+  });
+
+  it("persists and reloads the last-used host of a project", async () => {
+    const storage = new FakeCreateAgentPreferenceStorage();
+    const preferences = new CreateAgentPreferencesService(storage);
+
+    const save = preferences.update((current) =>
+      mergeProjectHostPreference({
+        preferences: current,
+        projectViewKey: "github.com/acme/app",
+        serverId: "remote",
+      }),
+    );
+    await storage.nextWrite();
+    storage.finishOldestWrite();
+    await save;
+
+    expect(await new CreateAgentPreferencesService(storage).load()).toEqual({
+      projectHosts: { "github.com/acme/app": "remote" },
+    });
+  });
+
+  it("replaces a project's remembered host and keeps other projects", () => {
+    const next = mergeProjectHostPreference({
+      preferences: { projectHosts: { a: "local", b: "local" } },
+      projectViewKey: "a",
+      serverId: "remote",
+    });
+    expect(next.projectHosts).toEqual({ a: "remote", b: "local" });
   });
 
   it("preserves legacy favourites across preference writes until host migration", async () => {

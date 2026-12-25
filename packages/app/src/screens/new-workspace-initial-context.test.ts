@@ -4,6 +4,7 @@ import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import {
   resolveNewWorkspaceAutomaticServerId,
   resolveNewWorkspaceInitialServerId,
+  resolveRememberedProjectServerId,
 } from "./new-workspace-initial-context";
 
 function projectFor(serverId: string, key = "project"): HostProjectListItem {
@@ -35,7 +36,34 @@ function multiplicity(entries: Record<string, boolean> = {}): ReadonlyMap<string
   return new Map(Object.entries(entries));
 }
 
+function groupedProject(serverIds: string[], key = "project"): HostProjectListItem {
+  return {
+    ...projectFor(serverIds[0] ?? "", key),
+    viewKey: key,
+    hosts: serverIds.map((serverId) => ({
+      serverId,
+      projectId: `${key}-${serverId}`,
+      iconWorkingDir: `/work/${key}`,
+      worktreeSupport: "supported" as const,
+    })),
+  };
+}
+
 describe("resolveNewWorkspaceInitialServerId", () => {
+  it("prefers the project's remembered host over the route host", () => {
+    expect(
+      resolveNewWorkspaceInitialServerId({
+        allServerIds: ["local", "remote"],
+        routeServerId: "local",
+        lastActiveProject: null,
+        projects: [],
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+        workspaceMultiplicityByServerId: multiplicity(),
+        rememberedServerId: "remote",
+      }),
+    ).toBe("remote");
+  });
+
   it("prefers explicit route host context over online-host fallback", () => {
     expect(
       resolveNewWorkspaceInitialServerId({
@@ -186,7 +214,64 @@ describe("resolveNewWorkspaceInitialServerId", () => {
   });
 });
 
+describe("resolveRememberedProjectServerId", () => {
+  const grouped = groupedProject(["local", "remote"]);
+  const base = {
+    project: grouped,
+    allServerIds: ["local", "remote", "other"],
+    projects: [grouped],
+    workspaceMultiplicityByServerId: multiplicity(),
+  };
+
+  it("returns the remembered host when it is online and holds the project", () => {
+    expect(
+      resolveRememberedProjectServerId({
+        ...base,
+        rememberedServerId: "remote",
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+      }),
+    ).toBe("remote");
+  });
+
+  it("ignores the remembered host while it is offline", () => {
+    expect(
+      resolveRememberedProjectServerId({
+        ...base,
+        rememberedServerId: "remote",
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "offline" }),
+      }),
+    ).toBeNull();
+  });
+
+  it("ignores a remembered host where the project has no placement", () => {
+    expect(
+      resolveRememberedProjectServerId({
+        ...base,
+        rememberedServerId: "other",
+        hostConnectionStatusByServerId: statuses({ local: "online", other: "online" }),
+      }),
+    ).toBeNull();
+  });
+});
+
 describe("resolveNewWorkspaceAutomaticServerId", () => {
+  it("moves to the remembered host once it comes online", () => {
+    const grouped = groupedProject(["local", "remote"]);
+    expect(
+      resolveNewWorkspaceAutomaticServerId({
+        allServerIds: ["local", "remote"],
+        routeServerId: "local",
+        lastActiveProject: null,
+        projects: [grouped],
+        hostConnectionStatusByServerId: statuses({ local: "online", remote: "online" }),
+        workspaceMultiplicityByServerId: multiplicity(),
+        rememberedServerId: "remote",
+        currentServerId: "local",
+        nextServerId: "remote",
+      }),
+    ).toBe("remote");
+  });
+
   it("keeps a usable automatic host stable when the computed default changes", () => {
     expect(
       resolveNewWorkspaceAutomaticServerId({

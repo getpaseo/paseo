@@ -428,6 +428,8 @@ interface NewWorkspaceRouteOptions {
   draftId?: string;
   /** Starts the workspace with no project. */
   noProject?: boolean;
+  /** Opens on the host the project was last used on, when it can; `serverId` is the fallback. */
+  preferLastHost?: boolean;
 }
 
 function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
@@ -450,6 +452,9 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   }
   if (options.noProject) {
     params.set("noProject", "1");
+  }
+  if (options.preferLastHost) {
+    params.set("lastHost", "1");
   }
   return params.toString();
 }
