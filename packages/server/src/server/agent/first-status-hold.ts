@@ -6,8 +6,8 @@ export const SIGN_IN_COMMAND_HOLD_MS = 500;
 export interface FirstStatusHoldOptions {
   /** The reads still under way among `providers`. A provider that is gone has none. */
   reads: (providers: Iterable<AgentProvider>) => Promise<void>[];
-  /** Tell subscribers what they were kept from, naming the providers invalidated meanwhile. */
-  release: (invalidated: AgentProvider[] | undefined) => void;
+  /** Tell subscribers what they were kept from, naming every provider that was held. */
+  release: (providers: AgentProvider[]) => void;
 }
 
 /**
@@ -16,32 +16,29 @@ export interface FirstStatusHoldOptions {
  * wait; the snapshot changes at once.
  */
 export class FirstStatusHold {
-  private held: { deadline: NodeJS.Timeout; invalidated: Set<AgentProvider> } | undefined;
+  private held: { deadline: NodeJS.Timeout; providers: Set<AgentProvider> } | undefined;
 
   constructor(private readonly options: FirstStatusHoldOptions) {}
 
-  /** Hold if `providers` have reads under way. A hold already running keeps its deadline. */
-  open(providers: readonly AgentProvider[]): void {
-    if (this.held || this.options.reads(providers).length === 0) return;
-    this.held = {
-      deadline: setTimeout(() => this.release(), SIGN_IN_COMMAND_HOLD_MS).unref(),
-      invalidated: new Set(),
-    };
+  /** Whether subscribers have to wait. */
+  get holding(): boolean {
+    return this.held !== undefined;
   }
 
-  /** Whether a notification has to wait; what it invalidates is named on release. */
-  keeps(invalidated: readonly AgentProvider[] = []): boolean {
-    if (!this.held) return false;
-    for (const provider of invalidated) this.held.invalidated.add(provider);
-    return true;
-  }
-
-  /** Release as soon as nothing it holds for is still being read. */
-  releaseWhenRead(): void {
-    if (!this.held) return;
-    const reads = this.options.reads(this.held.invalidated);
-    if (reads.length === 0) return this.release();
-    void Promise.all(reads).then(() => this.releaseWhenRead());
+  /**
+   * Call before publishing a change to `providers`. Holds while any of them is being read. Providers
+   * that join a running hold are released with it, by the deadline it already has.
+   */
+  hold(providers: readonly AgentProvider[]): void {
+    if (!this.held) {
+      if (this.options.reads(providers).length === 0) return;
+      this.held = {
+        deadline: setTimeout(() => this.release(), SIGN_IN_COMMAND_HOLD_MS).unref(),
+        providers: new Set(),
+      };
+    }
+    for (const provider of providers) this.held.providers.add(provider);
+    void this.releaseWhenRead();
   }
 
   /** Forget the hold without telling anyone: there is nobody left to tell. */
@@ -50,10 +47,18 @@ export class FirstStatusHold {
     this.held = undefined;
   }
 
+  /** Never releases within the caller's own turn, so what followed `hold` is published by then. */
+  private async releaseWhenRead(): Promise<void> {
+    await Promise.all(this.options.reads(this.held?.providers ?? []));
+    if (!this.held) return;
+    if (this.options.reads(this.held.providers).length > 0) return this.releaseWhenRead();
+    this.release();
+  }
+
   private release(): void {
-    const invalidated = this.held?.invalidated;
-    if (!invalidated) return;
+    const held = this.held;
+    if (!held) return;
     this.drop();
-    this.options.release(invalidated.size > 0 ? [...invalidated] : undefined);
+    this.options.release([...held.providers]);
   }
 }

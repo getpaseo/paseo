@@ -379,7 +379,7 @@ export class ProviderSnapshotManager {
   private readonly signInCommands = new LatestReading<ProviderInstancePort, string>();
   private readonly firstStatusHold = new FirstStatusHold({
     reads: (providers) => this.signInCommandReads(providers),
-    release: (invalidated) => this.notifySubscribers(this.targets.values(), invalidated),
+    release: (providers) => this.notifySubscribers(this.targets.values(), providers),
   });
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
@@ -520,7 +520,6 @@ export class ProviderSnapshotManager {
     }
     this.holdForSignInCommands(providers);
     this.publishTargets(this.targets.keys(), providers);
-    this.firstStatusHold.releaseWhenRead();
   }
 
   /** Start reading what the first status of these providers has to carry, and hold it until then. */
@@ -531,7 +530,7 @@ export class ProviderSnapshotManager {
       const definition = this.generation.definitions[provider];
       if (definition) void this.readSignInCommand(provider, definition);
     }
-    this.firstStatusHold.open(providers);
+    this.firstStatusHold.hold(providers);
   }
 
   private signInCommandReads(providers: Iterable<AgentProvider>): Promise<void>[] {
@@ -2246,7 +2245,7 @@ export class ProviderSnapshotManager {
     targets: Iterable<Target>,
     invalidatedProviders?: readonly AgentProvider[],
   ): void {
-    if (this.firstStatusHold.keeps(invalidatedProviders)) return;
+    if (this.firstStatusHold.holding) return;
     const transitions: ProviderSnapshotTransition[] = [];
     for (const target of targets) {
       const { pending, snapshot: current } = target;

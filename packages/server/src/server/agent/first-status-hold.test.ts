@@ -12,18 +12,18 @@ describe("first status hold", () => {
   });
 
   test("a dropped hold releases nothing and keeps nothing back", async () => {
-    const released: unknown[] = [];
+    const released: string[][] = [];
     const hold = new FirstStatusHold({
       reads: () => [new Promise<void>(() => {})],
-      release: (invalidated) => released.push(invalidated),
+      release: (providers) => released.push(providers),
     });
-    hold.open(["work"]);
-    expect(hold.keeps(["work"])).toBe(true);
+    hold.hold(["work"]);
+    expect(hold.holding).toBe(true);
 
     hold.drop();
     await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
 
     expect(released).toEqual([]);
-    expect(hold.keeps(["work"])).toBe(false);
+    expect(hold.holding).toBe(false);
   });
 });
