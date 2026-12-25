@@ -150,6 +150,7 @@ import {
 import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { providerInstancesSchema } from "./agent/provider-instances/index.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
+import { setAgentProviderToolCatalogFactory } from "./agent/provider-tool-catalog.js";
 import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "./agent/provider-refresh-schedule.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
 import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "./sqlite-workspace-registry.js";
@@ -2110,9 +2111,15 @@ async function assemblePaseoDaemon({
   mcpServerRoutes = mcpServer.routes;
   let mcpEnabled = config.mcpEnabled ?? true;
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
-    agentProviderRuntime.setPaseoToolCatalogFactory(
-      enabled ? () => createPaseoAgentToolManifest(createAgentToolHostDependencies({})) : null,
-    );
+    setAgentProviderToolCatalogFactory({
+      agentProviderRuntime,
+      enabled,
+      wiring: {
+        createHostDependencies: createAgentToolHostDependencies,
+        createManifest: createPaseoAgentToolManifest,
+        getPaseoToolPolicy: (callerAgentId) => agentManager.getPaseoToolPolicy(callerAgentId),
+      },
+    });
   };
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);
   const initialTools = getCurrentToolsConfig();
