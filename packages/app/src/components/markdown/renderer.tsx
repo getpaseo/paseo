@@ -22,6 +22,7 @@ import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
+import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
@@ -37,7 +38,7 @@ import {
 } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
-import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
+import { isBuiltInTextLink, PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
 import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
@@ -54,6 +55,14 @@ import { CodeFenceDocument, useCodeFenceSegments } from "./fence";
 
 export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
+
+/** Extra links in prose, supplied by whoever renders the Markdown. Paseo's own links win. */
+export interface MarkdownMatchers {
+  /** Recognized in this order. Pass a stable array. */
+  readonly patterns: readonly MarkdownMatcherPattern[];
+  /** What pressing `matchedText` does, or null when none of the matchers owns it. */
+  pressFor(matchedText: string): (() => void) | null;
+}
 
 const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
 const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
@@ -132,6 +141,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Matches get no link menu. */
+  matchers?: MarkdownMatchers;
   /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
   occurrenceKey?: string;
 }
@@ -185,6 +196,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
           key="tail"
           {...props}
           text={stableTail}
+          revealedText={props.text}
           streaming
           preStabilized
           imageOccurrence={imageOccurrence}
@@ -197,6 +209,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
 
 interface MarkdownPartProps extends MarkdownRendererProps {
   preStabilized?: boolean;
+  /** The message as it has arrived, for a part whose `text` was stabilized. */
+  revealedText?: string;
   /** Identity of the message's image acquisitions, shared by its parts. */
   imageOccurrence: string;
   ephemeralOccurrence?: boolean;
@@ -211,6 +225,7 @@ type ReadMarkdownLink =
   | { kind: "web"; url: string }
   | { kind: "command"; command: string }
   | { kind: "source"; source: AssistantFileLinkSource }
+  | { kind: "matcher"; press: () => void }
   | { kind: "inert" };
 
 /** The text view, with the link menu's native gestures. */
@@ -269,6 +284,8 @@ const MarkdownPart = memo(function MarkdownPart({
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
+  matchers,
+  revealedText,
   commandHints = null,
   occurrenceKey: _occurrenceKey,
   imageOccurrence,
@@ -292,6 +309,7 @@ const MarkdownPart = memo(function MarkdownPart({
       commandNames: commandHints?.names,
       forgeReferencePattern: activeForgeShorthand?.pattern,
       destinations,
+      matcherPatterns: matchers?.patterns,
     },
     imageOccurrence,
     { ephemeral: ephemeralOccurrence, streaming },
@@ -306,6 +324,20 @@ const MarkdownPart = memo(function MarkdownPart({
     if (command) return { kind: "command", command };
     const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
     if (forgeUrl) return { kind: "web", url: forgeUrl };
+    const matcherPress =
+      matchers &&
+      sourceType === "text" &&
+      !isBuiltInTextLink(url, {
+        destinations,
+        forgeReferencePattern: activeForgeShorthand?.pattern,
+      })
+        ? matchers.pressFor(url)
+        : null;
+    if (matcherPress) {
+      // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`.
+      if (streaming && (revealedText ?? text).endsWith(url)) return { kind: "inert" };
+      return { kind: "matcher", press: matcherPress };
+    }
     if (httpsOnly) {
       // The parser still autolinks bare http, www and email text; only https links open.
       const safe = pluginOverviewUrl(url);
@@ -324,6 +356,8 @@ const MarkdownPart = memo(function MarkdownPart({
       commandHints?.insert(link.command);
     } else if (link.kind === "source") {
       actions.open(link.source, "preferred");
+    } else if (link.kind === "matcher") {
+      link.press();
     }
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {

@@ -1,6 +1,7 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
+import { combineMarkdownPatterns, type MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { LRUCache } from "@/utils/lru-cache";
 import {
   CELL_LINE_BREAK,
@@ -136,21 +137,57 @@ function httpsTextPattern(forgeReferencePattern?: string): RegExp {
 
 export type MarkdownDestinations = "host" | "https";
 
-function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
+/** The links Paseo recognizes in prose by itself. */
+function builtInTextPattern(
+  destinations: MarkdownDestinations | undefined,
+  forgeReferencePattern: string | undefined,
+): RegExp {
+  return destinations === "https"
+    ? httpsTextPattern(forgeReferencePattern)
+    : textPattern(forgeReferencePattern);
+}
+
+// Keyed by the combined source; reuse keeps the engine's regex identity stable.
+const textPatternsWithMatchers = new LRUCache<string, RegExp>(32);
+/** Paseo's own pattern is tried first, so matchers only get the prose it leaves. */
+function withMatcherPatterns(
+  own: RegExp,
+  matcherPatterns: readonly MarkdownMatcherPattern[] = [],
+): RegExp {
+  if (matcherPatterns.length === 0) return own;
+  const source = combineMarkdownPatterns(own.source, matcherPatterns);
+  let pattern = textPatternsWithMatchers.get(source);
+  if (!pattern) {
+    pattern = new RegExp(source, "g");
+    textPatternsWithMatchers.set(source, pattern);
+  }
+  return pattern;
+}
+
+/**
+ * Whether one of Paseo's own links covers all of `text`. The engine reports only the matched text,
+ * so this is how a press tells Paseo's links from a matcher's.
+ */
+export function isBuiltInTextLink(
+  text: string,
+  {
+    destinations,
+    forgeReferencePattern,
+  }: { destinations?: MarkdownDestinations; forgeReferencePattern?: string },
+): boolean {
+  const own = builtInTextPattern(destinations, forgeReferencePattern);
+  return new RegExp(`^(?:${own.source})$`).test(text);
+}
+
+function inlineCodePattern(inlineCodePaths: ReadonlySet<string>): RegExp {
   // The engine accepts regexes on both platforms. Classify complete code spans
   // first, then pass literal matches rather than maintaining a second path grammar.
   const alternatives = [...inlineCodePaths].map((path) =>
     path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
-  return {
-    linkRecognition: {
-      text: textPattern(forgeReferencePattern),
-      inlineCode: new RegExp(
-        String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
-      ),
-    },
-    linkSource: markdownLinkSource,
-  };
+  return new RegExp(
+    String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
+  );
 }
 
 function collectInlineCodePaths(
@@ -254,12 +291,14 @@ interface MarkdownSourceOptions {
    *   nothing is recognized as a local file path.
    */
   destinations?: MarkdownDestinations;
+  /** Extra links to recognize in prose, after Paseo's own. Code spans are not matched. */
+  matcherPatterns?: readonly MarkdownMatcherPattern[];
 }
 
 /** Read-only because every mount that asks for the same source gets the same object. */
 export interface PreparedMarkdownSource {
   readonly images: readonly MarkdownImage[];
-  readonly linkRecognition: Readonly<ReturnType<typeof linkMetadata>["linkRecognition"]>;
+  readonly linkRecognition: Readonly<{ text: RegExp; inlineCode: RegExp }>;
   readonly linkSource: typeof markdownLinkSource;
   readonly render: ReturnType<typeof createRender>;
 }
@@ -317,18 +356,18 @@ function adaptMarkdownSource(
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
   const httpsOnly = options.destinations === "https";
-  const metadata = httpsOnly
-    ? {
-        linkRecognition: {
-          text: httpsTextPattern(options.forgeReferencePattern),
-          inlineCode: HTTPS_INLINE_CODE_PATTERN,
-        },
-        linkSource: markdownLinkSource,
-      }
-    : linkMetadata(
-        collectInlineCodePaths(source, workspaceRoot, options.commandNames),
-        options.forgeReferencePattern,
-      );
+  const metadata = {
+    linkRecognition: {
+      text: withMatcherPatterns(
+        builtInTextPattern(options.destinations, options.forgeReferencePattern),
+        options.matcherPatterns,
+      ),
+      inlineCode: httpsOnly
+        ? HTTPS_INLINE_CODE_PATTERN
+        : inlineCodePattern(collectInlineCodePaths(source, workspaceRoot, options.commandNames)),
+    },
+    linkSource: markdownLinkSource,
+  };
   const edits: SourceEdit[] = [];
   if (
     !source.includes("![") &&
