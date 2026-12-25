@@ -4,6 +4,7 @@ import { MenuSurface, useMenuContext, type MenuSurfaceProps } from "@/components
 import { ToastApiProvider, type useToast } from "@/contexts/toast-context";
 import type { createPluginClientStateSource } from "./client-state/source";
 import { PluginInstallationProvider } from "./installation-provider";
+import { PluginOverlayLeaveProvider } from "./overlay-leave";
 import { PluginSurfaceScope } from "./shortcuts";
 import type { InstalledPlugin } from "./types";
 
@@ -65,9 +66,20 @@ export function PluginPopoverSurface({ scrollable = false, ...props }: PluginPop
  * the plugin so `<View style={{ flex: 1, minHeight: 0 }}>` + `<ScrollView style={{ flex: 1 }}>`
  * receives the bounded host container without an intermediate wrapper breaking flex sizing.
  * While open, the popover is the plugin surface the user is in, so its scopes take the keys.
+ * `leave` closes what the popover covers the app with, for links that go elsewhere.
  */
-export function PluginPopoverContent({ children }: { children: ReactNode }) {
-  return <PluginSurfaceScope active>{children}</PluginSurfaceScope>;
+export function PluginPopoverContent({
+  leave,
+  children,
+}: {
+  leave: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <PluginOverlayLeaveProvider value={leave}>
+      <PluginSurfaceScope active>{children}</PluginSurfaceScope>
+    </PluginOverlayLeaveProvider>
+  );
 }
 
 function assignRef(ref: RefObject<View | null>, node: View | null) {

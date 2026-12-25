@@ -2877,10 +2877,34 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` is the only prop and must be a string. Updating it renders the new content
-immediately; an empty string renders nothing. The host supplies theme, text selection,
-code blocks, tables, diagrams, and link handling. Workspace file links and images use
-workspace context when the containing surface supplies it.
+| Prop        | Type                     | Meaning                                                                  |
+| ----------- | ------------------------ | ------------------------------------------------------------------------ |
+| `children`  | `string`                 | The Markdown. Updating it renders the new content; `""` renders nothing. |
+| `workspace` | `WorkspaceRef \| string` | Optional. The workspace the content belongs to.                          |
+
+The host supplies theme, text selection, code blocks, tables, diagrams, and link handling.
+
+Relative file links and images, and forge references such as `#12`, resolve against a
+workspace. Inside one, such as in a workspace panel, `Markdown` uses it. Pass `workspace`
+on a screen, settings screen, or sidebar item, or to use a different workspace. A string is
+a workspace ID on your plugin's host. A `WorkspaceRef` can point to another host.
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+With `workspace`, a file link opens the file in that workspace and closes the popover,
+modal, or compact sidebar that the Markdown is in. A workspace that the host does not have
+resolves nothing. `workspace` requires a Paseo app newer than 0.22.4. Older apps ignore it,
+so set [`requirements.app`](#requirements) if your plugin depends on those links.
 
 The component adds no page padding or scroll container. Use a surrounding layout or
 scroll view when needed. Fetching content and showing loading or error states belong

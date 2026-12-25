@@ -204,7 +204,7 @@ function ButtonPopoverBody({
     onNavigate: close,
   });
   return (
-    <PluginPopoverContent>
+    <PluginPopoverContent leave={close}>
       <Content {...view.props} navigation={navigation} close={close} />
     </PluginPopoverContent>
   );

@@ -2376,9 +2376,32 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` 是唯一的属性，必须为字符串。更新它会立即渲染新内容；空字符串不渲染任何内容。
+| 属性        | 类型                     | 含义                                                     |
+| ----------- | ------------------------ | -------------------------------------------------------- |
+| `children`  | `string`                 | Markdown 内容。更新它会渲染新内容；`""` 不渲染任何内容。 |
+| `workspace` | `WorkspaceRef \| string` | 可选。内容所属的工作区。                                 |
+
 宿主提供主题、文本选择、代码块、表格、图表和链接处理。
-当所在界面提供工作区上下文时，工作区文件链接和图片会使用该上下文。
+
+相对文件链接、相对图片以及 `#12` 这类代码托管引用需要依据某个工作区解析。在工作区内部（例如工作区面板中），
+`Markdown` 使用当前工作区。在插件屏幕、设置屏幕或侧边栏项目中，或者需要使用另一个工作区时，请传入
+`workspace`。字符串表示插件所在宿主上的工作区 ID；`WorkspaceRef` 可以指向另一个宿主。
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+传入 `workspace` 后，点击文件链接会在该工作区中打开文件，并关闭 Markdown 所在的弹出框、弹窗或紧凑布局下的
+侧边栏。宿主上不存在的工作区不会解析任何内容。`workspace` 需要高于 0.22.4 的 Paseo 应用；旧版应用会忽略它，
+如果插件依赖这些链接，请设置 [`requirements.app`](#requirements)。
 
 组件不添加页面内边距或滚动容器。需要时请在外层使用布局或滚动视图。
 内容获取以及加载和错误状态由插件负责。

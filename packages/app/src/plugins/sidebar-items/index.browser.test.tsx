@@ -4,6 +4,8 @@ import { router } from "expo-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { openTestPluginScreen, type TestPluginScreen } from "@/plugins/testing-screen";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { pluginRegistry } from "../registry";
 import { groupPluginSidebarItems } from "../sidebar-groups";
@@ -22,8 +24,17 @@ const CLIENT_BUNDLE = `(function(require) {
       React.createElement(Text, null, label),
     );
   }
+  const { Markdown } = require("@getpaseo/plugin/client/ui");
+  function fileLink(label) {
+    return React.createElement(Markdown, { workspace: "ws-a" }, "[" + label + "](src/index.ts)");
+  }
   function Popover({ navigation }) {
-    return button("Open agent from popover", () => navigation.openAgent({ agentId: "from-popover" }));
+    return React.createElement(
+      View,
+      null,
+      button("Open agent from popover", () => navigation.openAgent({ agentId: "from-popover" })),
+      fileLink("file from popover"),
+    );
   }
   function Item({ navigation, openPopover }) {
     return React.createElement(
@@ -31,6 +42,7 @@ const CLIENT_BUNDLE = `(function(require) {
       null,
       button("Open agent from item", () => navigation.openAgent({ agentId: "from-item" })),
       button("Show popover", () => openPopover(Popover)),
+      fileLink("file from item"),
     );
   }
   return { default: function(plugin) {
@@ -78,4 +90,52 @@ it("passes navigation to an item and its popover, dismissing what covers the des
   expect(navigate).toHaveBeenLastCalledWith(buildHostAgentDetailRoute(HOST, "from-popover"));
   expect(beforeNavigate).toHaveBeenCalledTimes(2);
   await expect.element(page.getByText("Open agent from popover")).not.toBeInTheDocument();
+});
+
+const WORKSPACE: WorkspaceDescriptor = {
+  createdAt: null,
+  lastUserMessageAt: null,
+  id: "ws-a",
+  projectId: "project-a",
+  projectDisplayName: "a",
+  projectRootPath: "/repo/a",
+  workspaceDirectory: "/repo/a",
+  projectKind: "git",
+  workspaceKind: "local_checkout",
+  name: "a",
+  status: "done",
+  statusEnteredAt: null,
+  archivingAt: null,
+  diffStat: null,
+  scripts: [],
+};
+
+it("dismisses what covers the workspace when a Markdown file link opens in it", async () => {
+  vi.spyOn(router, "navigate").mockImplementation(() => undefined);
+  seedSessionHosts([HOST]);
+  await vi.waitFor(() => expect(useSessionStore.getState().sessions[HOST]).toBeDefined());
+  seedSessionWorkspaces(HOST, new Map([[WORKSPACE.id, WORKSPACE]]));
+  const beforeNavigate = vi.fn();
+  const [group] = groupPluginSidebarItems(pluginRegistry.getSnapshot(), "header");
+  const sidebar = createRef<View>();
+  screen.render(
+    <View ref={sidebar} style={SIDEBAR_STYLE}>
+      <PluginSidebarItem
+        group={group!}
+        section="header"
+        fallbackAnchorRef={sidebar}
+        onBeforeNavigate={beforeNavigate}
+      />
+    </View>,
+  );
+
+  await page.getByRole("link", { name: "file from item" }).click();
+
+  await vi.waitFor(() => expect(beforeNavigate).toHaveBeenCalledTimes(1));
+
+  await page.getByRole("button", { name: "Show popover" }).click();
+  await page.getByRole("link", { name: "file from popover" }).click();
+
+  await vi.waitFor(() => expect(beforeNavigate).toHaveBeenCalledTimes(2));
+  await expect.element(page.getByText("file from popover")).not.toBeInTheDocument();
 });

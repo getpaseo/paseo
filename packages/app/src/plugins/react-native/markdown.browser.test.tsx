@@ -1,30 +1,43 @@
-import React, { type ReactNode } from "react";
+import React, { useCallback, type ReactNode } from "react";
 import { createInstalledPlugin, disposeInstalledPlugin } from "@/test/installed-plugin";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
+import { router } from "expo-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import {
   AssistantFileLinkResolverProvider,
   useAssistantFileLinkEnvironmentBridge,
+  type InlinePathTarget,
 } from "@/assistant-file-links";
 import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
+import * as adaptiveModalSheet from "@/components/adaptive-modal-sheet";
 import { PENDING_MARKDOWN_IMAGE } from "@/components/markdown/source";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
+import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
-import { seedSessionHosts } from "@/test/seed-session";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
 import {
   PluginInstallationProvider,
   usePluginInstallationServerIdBridge,
 } from "../installation-provider";
 import type { InstalledPlugin } from "../types";
 import { Markdown } from "./markdown";
+import { Modal } from "./modal";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 
 // Valid 1x1 PNG so Chromium's Image decoder reports naturalWidth = 1, naturalHeight = 1.
 const TINY_PNG_BASE64 =
@@ -103,6 +116,7 @@ const createdClients: DaemonClient[] = [];
 function createFakeHostClient() {
   const reads: { cwd: string; path: string; ifRevision?: string }[] = [];
   const fullTransfers: { cwd: string; path: string; revision: string }[] = [];
+  const directories = new Set<string>();
   let currentRevision = "rev-plugin-1";
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1",
@@ -142,10 +156,15 @@ function createFakeHostClient() {
       bytes: TINY_PNG_BYTES,
     };
   };
+  client.listDirectory = async (cwd: string, path = ".") => {
+    if (!directories.has(path)) throw new Error("Not a directory");
+    return { cwd, path, entries: [], error: null, requestId: "list" };
+  };
   createdClients.push(client);
   return {
     reads,
     fullTransfers,
+    directories,
     setRevision(revision: string) {
       currentRevision = revision;
     },
@@ -461,5 +480,340 @@ describe("plugin Markdown local images", () => {
       portalTrigger.unmount();
       thirdMount.unmount();
     }
+  });
+});
+
+const REPO_WEB_URL = "https://github.com/acme/repo";
+
+/** A mounted app with no host stack yet, so a workspace route goes to `router.dismissTo`. */
+function mountNavigation(): () => void {
+  const navigation = {
+    isReady: () => true,
+    getRootState: () => undefined,
+    getState: () => undefined,
+  };
+  return registerWorkspaceRouteNavigationRef({
+    ...navigation,
+    current: navigation,
+    addListener: () => () => {},
+  } as never);
+}
+
+function workspaceDescriptor(id: string): WorkspaceDescriptor {
+  return {
+    createdAt: null,
+    lastUserMessageAt: null,
+    id,
+    projectId: `project-${id}`,
+    projectDisplayName: id,
+    projectRootPath: `/repo/${id}`,
+    workspaceDirectory: `/repo/${id}`,
+    projectKind: "git",
+    workspaceKind: "local_checkout",
+    name: id,
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+    forge: "github",
+    gitRuntime: { remoteUrl: `${REPO_WEB_URL}.git` },
+  };
+}
+
+/** A connected host that knows `workspaceIds`, with a plugin client that serves its files. */
+async function connectHost(serverId: string, workspaceIds: readonly string[]) {
+  await vi.waitFor(() =>
+    expect(useSessionStore.getState().sessions[serverId]?.hasRestoredCachedDirectory).toBe(true),
+  );
+  seedSessionWorkspaces(serverId, new Map(workspaceIds.map((id) => [id, workspaceDescriptor(id)])));
+  const host = createFakeHostClient();
+  setHostRuntimeClient(serverId, host.client);
+  return host;
+}
+
+function openedTabs(serverId: string, workspaceId: string) {
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[`${serverId}:${workspaceId}`];
+  return layout ? collectAllTabs(layout.root).map((tab) => tab.target) : [];
+}
+
+/** The workspace a plugin surface happens to be in, as the workspace shell provides it. */
+function AmbientWorkspace({
+  serverId,
+  workspaceId,
+  client,
+  opened,
+  children,
+}: {
+  serverId: string;
+  workspaceId: string;
+  client: DaemonClient;
+  opened: string[];
+  children: ReactNode;
+}) {
+  const openFile = useCallback(
+    (target: InlinePathTarget) => {
+      opened.push(target.path);
+    },
+    [opened],
+  );
+  return (
+    <AssistantFileLinkResolverProvider
+      client={client}
+      serverId={serverId}
+      workspace={workspaceRef(serverId, workspaceId)}
+      workspaceRoot={`/repo/${workspaceId}`}
+      onOpenWorkspaceFile={openFile}
+    >
+      <ForgeShorthandProvider forge="github" remoteUrl={`${REPO_WEB_URL}.git`} forgeWeb={null}>
+        {children}
+      </ForgeShorthandProvider>
+    </AssistantFileLinkResolverProvider>
+  );
+}
+
+const sourceLink = () => page.getByRole("link", { name: "source", exact: true });
+const SOURCE_MARKDOWN = "[source](src/index.ts:42)";
+const SOURCE_TAB = { kind: "file", path: "src/index.ts", lineStart: 42 };
+/** Named outside a render, so links can offer a menu without a new object on each one. */
+const SILENT_TOAST = { show: () => () => {}, copied: () => {}, error: () => {} };
+const actionScopes = createActionScopeStore();
+const actions = createActionRegistry({ scopes: actionScopes });
+const OTHER_HOST_WORKSPACE = {
+  kind: "workspace",
+  key: "srv_ws_ref_other:ws-a",
+  hostId: "srv_ws_ref_other",
+  id: "ws-a",
+} as const;
+
+describe("plugin Markdown workspace", () => {
+  let unmountNavigation: () => void;
+
+  beforeEach(async () => {
+    unmountNavigation = mountNavigation();
+    await vi.waitFor(() => expect(useWorkspaceLayoutStore.persist.hasHydrated()).toBe(true));
+    useWorkspaceLayoutStore.setState({
+      layoutByWorkspace: {},
+      explorerSidebarPaneIdByWorkspace: {},
+    });
+  });
+
+  afterEach(() => {
+    unmountNavigation();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    useSessionStore.setState({ sessions: {} });
+  });
+
+  it("keeps the surrounding workspace when workspace is omitted", async () => {
+    const serverId = "srv_ws_omitted";
+    seedSessionHosts([serverId]);
+    const host = await connectHost(serverId, ["ws-a"]);
+    const opened: string[] = [];
+
+    const { container } = render(
+      <AmbientWorkspace serverId={serverId} workspaceId="ws-a" client={host.client} opened={opened}>
+        <PluginInstallationProvider plugin={makePlugin(serverId)}>
+          <Markdown>{`![Chart](docs/chart.png)\n\n${SOURCE_MARKDOWN}`}</Markdown>
+        </PluginInstallationProvider>
+      </AmbientWorkspace>,
+    );
+
+    await expectLoadedImage(container, "Chart", "blob:");
+    await sourceLink().click();
+    await vi.waitFor(() => expect(opened).toEqual(["/repo/ws-a/src/index.ts"]));
+    expect(host.reads).toEqual([{ cwd: "/repo/ws-a", path: "docs/chart.png" }]);
+    expect(openedTabs(serverId, "ws-a")).toEqual([]);
+  });
+
+  it("resolves images, forge references and file links of a named workspace outside any workspace", async () => {
+    const serverId = "srv_ws_named";
+    seedSessionHosts([serverId]);
+    const host = await connectHost(serverId, ["ws-a"]);
+    const navigate = vi.spyOn(router, "dismissTo").mockImplementation(() => undefined);
+    const openWindow = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    const { container } = render(
+      <PluginInstallationProvider plugin={makePlugin(serverId)}>
+        <Markdown workspace="ws-a">
+          {`![Chart](docs/chart.png)\n\nFixed in #12\n\n${SOURCE_MARKDOWN}`}
+        </Markdown>
+      </PluginInstallationProvider>,
+    );
+
+    await expectLoadedImage(container, "Chart", "blob:");
+    expect(host.reads).toEqual([{ cwd: "/repo/ws-a", path: "docs/chart.png" }]);
+
+    await page.getByRole("link", { name: "#12", exact: true }).click();
+    await vi.waitFor(() => expect(openWindow).toHaveBeenCalledTimes(1));
+    expect(openWindow.mock.calls[0]?.[0]).toBe(`${REPO_WEB_URL}/issues/12`);
+
+    await sourceLink().click();
+    await vi.waitFor(() => expect(openedTabs(serverId, "ws-a")).toContainEqual(SOURCE_TAB));
+    expect(navigate).toHaveBeenCalledWith(buildHostWorkspaceRoute(serverId, "ws-a"));
+  });
+
+  it("goes to the workspace to show one of its folders", async () => {
+    const serverId = "srv_ws_folder";
+    seedSessionHosts([serverId]);
+    const host = await connectHost(serverId, ["ws-a"]);
+    host.directories.add("src");
+    const navigate = vi.spyOn(router, "dismissTo").mockImplementation(() => undefined);
+
+    render(
+      <PluginInstallationProvider plugin={makePlugin(serverId)}>
+        <Markdown workspace="ws-a">{"[folder](src/)"}</Markdown>
+      </PluginInstallationProvider>,
+    );
+
+    await page.getByRole("link", { name: "folder", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith(buildHostWorkspaceRoute(serverId, "ws-a")),
+    );
+    expect(openedTabs(serverId, "ws-a")).toContainEqual({ kind: "files" });
+  });
+
+  it("uses the named workspace instead of the surrounding one", async () => {
+    const serverId = "srv_ws_override";
+    seedSessionHosts([serverId]);
+    const host = await connectHost(serverId, ["ws-a", "ws-b"]);
+    vi.spyOn(router, "dismissTo").mockImplementation(() => undefined);
+    const openedInA: string[] = [];
+
+    const { container } = render(
+      <AmbientWorkspace
+        serverId={serverId}
+        workspaceId="ws-a"
+        client={host.client}
+        opened={openedInA}
+      >
+        <PluginInstallationProvider plugin={makePlugin(serverId)}>
+          <Markdown workspace="ws-b">{`![Chart](docs/chart.png)\n\n${SOURCE_MARKDOWN}`}</Markdown>
+        </PluginInstallationProvider>
+      </AmbientWorkspace>,
+    );
+
+    await expectLoadedImage(container, "Chart", "blob:");
+    expect(host.reads).toEqual([{ cwd: "/repo/ws-b", path: "docs/chart.png" }]);
+    await sourceLink().click();
+    await vi.waitFor(() => expect(openedTabs(serverId, "ws-b")).toContainEqual(SOURCE_TAB));
+    expect(openedInA).toEqual([]);
+  });
+
+  it("opens files the way the surrounding workspace does when it is the named one", async () => {
+    const serverId = "srv_ws_same_named";
+    seedSessionHosts([serverId]);
+    const host = await connectHost(serverId, ["ws-a"]);
+    const navigate = vi.spyOn(router, "dismissTo").mockImplementation(() => undefined);
+    const opened: string[] = [];
+
+    render(
+      <AmbientWorkspace serverId={serverId} workspaceId="ws-a" client={host.client} opened={opened}>
+        <PluginInstallationProvider plugin={makePlugin(serverId)}>
+          <Markdown workspace="ws-a">{SOURCE_MARKDOWN}</Markdown>
+        </PluginInstallationProvider>
+      </AmbientWorkspace>,
+    );
+
+    await sourceLink().click();
+    await vi.waitFor(() => expect(opened).toEqual(["/repo/ws-a/src/index.ts"]));
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("reads a workspace reference's files from that reference's host", async () => {
+    const pluginHostId = "srv_ws_ref_plugin";
+    const otherHostId = OTHER_HOST_WORKSPACE.hostId;
+    seedSessionHosts([pluginHostId, otherHostId]);
+    const pluginHost = await connectHost(pluginHostId, ["ws-a"]);
+    const otherHost = await connectHost(otherHostId, ["ws-a"]);
+    const navigate = vi.spyOn(router, "dismissTo").mockImplementation(() => undefined);
+
+    const { container } = render(
+      <PluginInstallationProvider plugin={makePlugin(pluginHostId)}>
+        <Markdown workspace={OTHER_HOST_WORKSPACE}>
+          {`![Chart](docs/chart.png)\n\n${SOURCE_MARKDOWN}`}
+        </Markdown>
+      </PluginInstallationProvider>,
+    );
+
+    await expectLoadedImage(container, "Chart", "blob:");
+    expect(otherHost.reads).toEqual([{ cwd: "/repo/ws-a", path: "docs/chart.png" }]);
+    expect(pluginHost.reads).toEqual([]);
+    await sourceLink().click();
+    await vi.waitFor(() => expect(openedTabs(otherHostId, "ws-a")).toContainEqual(SOURCE_TAB));
+    expect(openedTabs(pluginHostId, "ws-a")).toEqual([]);
+    expect(navigate).toHaveBeenCalledWith(buildHostWorkspaceRoute(otherHostId, "ws-a"));
+  });
+
+  it("resolves nothing for a workspace the host does not have, not even the surrounding one", async () => {
+    const serverId = "srv_ws_unknown";
+    seedSessionHosts([serverId]);
+    const host = await connectHost(serverId, ["ws-a"]);
+    const opened: string[] = [];
+
+    const { container } = render(
+      <AmbientWorkspace serverId={serverId} workspaceId="ws-a" client={host.client} opened={opened}>
+        <PluginInstallationProvider plugin={makePlugin(serverId)}>
+          <Markdown workspace="gone">{`![Chart](docs/chart.png) then #12`}</Markdown>
+        </PluginInstallationProvider>
+      </AmbientWorkspace>,
+    );
+
+    await vi.waitFor(() => expect(container.textContent).toContain("Chart"));
+    expect(container.querySelector('img[alt="Chart"]')).toBeNull();
+    expect(page.getByRole("link", { name: "#12" }).query()).toBeNull();
+    expect(host.reads).toEqual([]);
+  });
+
+  it("offers no action that only changes a workspace that is not on screen", async () => {
+    const serverId = "srv_ws_menu";
+    seedSessionHosts([serverId]);
+    await connectHost(serverId, ["ws-a"]);
+
+    render(
+      <ToastApiProvider api={SILENT_TOAST}>
+        <ActionRegistryProvider actions={actions} scopes={actionScopes}>
+          <PluginInstallationProvider plugin={makePlugin(serverId)}>
+            <Markdown workspace="ws-a">{SOURCE_MARKDOWN}</Markdown>
+          </PluginInstallationProvider>
+        </ActionRegistryProvider>
+      </ToastApiProvider>,
+    );
+
+    await sourceLink().click({ button: "right" });
+    await expect.element(page.getByTestId("markdown-link-menu-copy-path")).toBeVisible();
+    await expect.element(page.getByTestId("markdown-link-menu-open")).toBeVisible();
+    expect(page.getByTestId("markdown-link-menu-reveal-in-files").query()).toBeNull();
+  });
+
+  it("closes a plugin modal to show the file a link in it opens", async () => {
+    const serverId = "srv_ws_modal";
+    seedSessionHosts([serverId]);
+    await connectHost(serverId, ["ws-a"]);
+    vi.spyOn(router, "dismissTo").mockImplementation(() => undefined);
+    const onOpenChange = vi.fn();
+    // Modal.Content loads its sheet with a Metro `require`, which Vite does not provide.
+    vi.stubGlobal("require", () => adaptiveModalSheet);
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastApiProvider api={SILENT_TOAST}>
+          <ActionRegistryProvider actions={actions} scopes={actionScopes}>
+            <PluginInstallationProvider plugin={makePlugin(serverId)}>
+              <Modal title="Summary" open onOpenChange={onOpenChange}>
+                <Modal.Content>
+                  <Markdown workspace="ws-a">{SOURCE_MARKDOWN}</Markdown>
+                </Modal.Content>
+              </Modal>
+            </PluginInstallationProvider>
+          </ActionRegistryProvider>
+        </ToastApiProvider>
+      </QueryClientProvider>,
+    );
+
+    await sourceLink().click();
+
+    await vi.waitFor(() => expect(openedTabs(serverId, "ws-a")).toContainEqual(SOURCE_TAB));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });
