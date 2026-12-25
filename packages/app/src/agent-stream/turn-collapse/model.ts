@@ -1,4 +1,9 @@
-import { continuesProjectedTrigger, isTurnBoundary, isTurnTrigger } from "../turn-membership";
+import {
+  continuesProjectedTrigger,
+  isTurnBoundary,
+  isTurnTrigger,
+  turnSource,
+} from "../turn-membership";
 import {
   getStreamItemMessageId,
   getAssistantReply,
@@ -116,10 +121,11 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
+  const { kind } = turnSource(item);
   return (
     isTurnTrigger(item) ||
-    item.kind === "compaction" ||
-    item.kind === "provider_switch" ||
+    kind === "compaction" ||
+    kind === "provider_switch" ||
     (item.kind === "plugin" && item.keepVisible === true)
   );
 }

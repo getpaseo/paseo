@@ -15,7 +15,6 @@ import {
   findReleaseByTag,
   findReusableAndroidRun,
   findReusableDesktopRun,
-  gpuiNightlyAssetNames,
   isNightlyReleaseTag,
   listPrunedNightlyReleases,
   markReleasePublished,
@@ -172,7 +171,7 @@ test("one release cycle: versions, notes since Nightly and Stable, and a cherry-
       renderNightlyNotes(recordAll(wednesday.state, wednesday.version, 16), {
         repository: "getpaseo/paseo",
       }),
-      /Move workspaces into a collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Mon, Dec 14/,
+      /Move workspaces into a collapsible sidebar \(\[#201\]\(https:\/\/github\.com\/getpaseo\/paseo\/pull\/201\)\)/,
     );
   } finally {
     repository.cleanup();
@@ -186,15 +185,16 @@ test("notes render the same text for the same record", () => {
     const first = renderNightlyNotes(state, { repository: "getpaseo/paseo" });
     const second = renderNightlyNotes(structuredClone(state), { repository: "getpaseo/paseo" });
     assert.equal(first, second);
+    assert.match(first, /## Changes since v0\.21\.3-nightly\.20261214\.1\n\n- Reconnect after/);
     assert.match(
       first,
-      /### Since last Nightly v0\.21\.3-nightly\.20261214\.1\n\n- Reconnect after/,
+      /<summary>All changes since Stable 0\.21\.2 \(2 pull requests\)<\/summary>\n\n- Reconnect after the laptop wakes/,
     );
-    assert.match(first, /### Since Stable 0\.21\.2\n\n- Reconnect after the laptop wakes/);
     assert.match(
       first,
-      /Move workspaces into a collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Mon, Dec 14/,
+      /Move workspaces into a collapsible sidebar \(\[#201\]\(https:\/\/github\.com\/getpaseo\/paseo\/pull\/201\)\)/,
     );
+    assert.doesNotMatch(first, /first in Nightly/);
   } finally {
     repository.cleanup();
   }
@@ -294,9 +294,12 @@ test("a Nightly that published nowhere is not a baseline and does not block the 
 
     const tuesdayState = recordAll(tuesday.state, tuesday.version, 15);
     const notes = renderNightlyNotes(tuesdayState, { repository: "getpaseo/paseo" });
-    assert.match(notes, /\*\*v0\.21\.3-nightly\.20261215\.1\*\*/);
-    assert.match(notes, /collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Tue, Dec 15/);
-    assert.doesNotMatch(notes, /Since last Nightly/);
+    assert.match(
+      notes,
+      /## Changes since Stable 0\.21\.2\n\n- Move workspaces into a collapsible sidebar \(\[#201\]\(https:\/\/github\.com\/getpaseo\/paseo\/pull\/201\)\)/,
+    );
+    assert.doesNotMatch(notes, /<details>/);
+    assert.doesNotMatch(notes, /Changes since v0\.21\.3-nightly/);
 
     // Wednesday's notes measure from Tuesday, the Nightly testers actually had.
     repository.merge(202, "Reconnect after the laptop wakes from sleep");
@@ -313,36 +316,23 @@ test("a Nightly that published nowhere is not a baseline and does not block the 
   }
 });
 
-test("a change is first in Nightly when a platform first offered it, not when it was planned", () => {
-  const repository = createRepository();
-  try {
-    repository.commit("Initial commit");
-    repository.cutStable("0.21.2", { baseTag: "main" });
-    repository.merge(201, "Move workspaces into a collapsible sidebar");
-    const monday = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
-    // Planned Monday night, published after midnight on Tuesday.
-    const state = markReleasePublished(monday.state, {
-      version: monday.version,
-      platforms: ["macos", "windows", "linux"],
-      at: new Date("2026-12-15T02:00:00.000Z"),
-    }).state;
-    assert.match(
-      renderNightlyNotes(state, { repository: "getpaseo/paseo" }),
-      /collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Tue, Dec 15/,
-    );
-  } finally {
-    repository.cleanup();
-  }
-});
-
-test("notes link the exact source commit without any rolling-release archive warning", () => {
+test("notes include off-GitHub download links without platform status tables or rolling-release warnings", () => {
   const { repository, tuesday } = runReleaseCycle();
   try {
-    const commit = tuesday.state.nightlies[0].commit;
     const notes = renderNightlyNotes(recordAll(tuesday.state, tuesday.version, 15), {
       repository: "getpaseo/paseo",
     });
-    assert.ok(notes.includes(`https://github.com/getpaseo/paseo/commit/${commit}`));
+    assert.ok(
+      notes.startsWith("Nightly builds are built directly from `main` and may be unstable.\n"),
+    );
+    assert.match(notes, /Desktop installers and the Android APK are in \*\*Assets\*\* below\./);
+    assert.match(
+      notes,
+      /- \*\*iOS:\*\* \[TestFlight\]\(https:\/\/testflight\.apple\.com\/join\/Y5HpSQjJ\)/,
+    );
+    assert.match(notes, /- \*\*CLI:\*\* `npm install -g @getpaseo\/cli@nightly`/);
+    assert.doesNotMatch(notes, /\| Platform \| Status \| Available since \|/);
+    assert.doesNotMatch(notes, /paseo\.sh\/download/);
     assert.doesNotMatch(notes, /Source code archives below are not this Nightly/);
   } finally {
     repository.cleanup();
@@ -485,7 +475,7 @@ test("the command line plans, retries and renders from nightly.json with v<versi
         "--version",
         "0.21.3-nightly.20261214.1",
       ]),
-      /\*\*v0\.21\.3-nightly\.20261214\.1\*\*/,
+      /Nightly builds are built directly from `main` and may be unstable\./,
     );
 
     const updated = markReleasePublished(parseNightlyState(readFileSync(statePath, "utf8")), {
@@ -500,8 +490,8 @@ test("the command line plans, retries and renders from nightly.json with v<versi
       `action=skip\nreason=main is still at ${source.slice(0, 12)}, published as 0.21.3-nightly.20261214.1.\ntarget_version=0.21.3-nightly.20261214.1\n`,
     );
     const notes = run(["notes", "--state", statePath, "--repository", "getpaseo/paseo"]);
-    assert.match(notes, /\| Linux \| 0\.21\.3-nightly\.20261214\.1 \|/);
-    assert.match(notes, /\| npm \| Not included \| \|/);
+    assert.match(notes, /## Changes since Stable 0\.21\.2/);
+    assert.match(notes, /- Move workspaces into a collapsible sidebar \(\[#201\]/);
     assert.equal(JSON.parse(readFileSync(statePath, "utf8")).nightlies.length, 1);
   } finally {
     repository.cleanup();
@@ -717,8 +707,8 @@ test("pendingPlatforms.ios counts as zero exposure until backfilled or approved"
     assert.equal(entry.pendingPlatforms, undefined);
     assert.equal(platformHead(backfilled.state, "ios").version, planned.version);
     const notes = renderNightlyNotes(backfilled.state, { repository: "getpaseo/paseo" });
-    assert.match(notes, /\| iOS \| 0\.21\.4-nightly\.20261214\.1 \| 2026-12-15T05:10:00\.000Z \|/);
-    assert.match(notes, /first in Nightly Tue, Dec 15/);
+    assert.match(notes, /TestFlight/);
+    assert.doesNotMatch(notes, /Pending review/);
   } finally {
     repository.cleanup();
   }
@@ -1069,7 +1059,7 @@ test("reusable Android run lookup finds valid android-nightly-apk artifacts", ()
   );
 });
 
-test("notes render exact GPUI NATIVE-EXPERIMENTAL assets when attached and honestly note when absent", () => {
+test("notes include the GPUI preview section only when GPUI builds are attached", () => {
   const { repository, tuesday } = runReleaseCycle();
   try {
     const withoutGpui = recordAll(tuesday.state, tuesday.version, 15, [
@@ -1079,10 +1069,19 @@ test("notes render exact GPUI NATIVE-EXPERIMENTAL assets when attached and hones
       "npm",
     ]);
     const notesWithoutGpui = renderNightlyNotes(withoutGpui, { repository: "getpaseo/paseo" });
-    assert.match(
-      notesWithoutGpui,
-      /GPUI Native \(`NATIVE-EXPERIMENTAL`\) builds were not included in this Nightly\./,
-    );
+    assert.doesNotMatch(notesWithoutGpui, /Experimental native desktop preview \(GPUI\)/);
+    assert.doesNotMatch(notesWithoutGpui, /Paseo-GPUI-NATIVE-EXPERIMENTAL/);
+
+    const macosOnly = recordAll(tuesday.state, tuesday.version, 15, [
+      "macos",
+      "windows",
+      "linux",
+      "npm",
+      "gpui-macos",
+    ]);
+    const notesMacosOnly = renderNightlyNotes(macosOnly, { repository: "getpaseo/paseo" });
+    assert.match(notesMacosOnly, /testers on macOS 15\+ \(Apple Silicon\)\./);
+    assert.doesNotMatch(notesMacosOnly, /Linux x64 \(Vulkan\)/);
 
     const withGpui = recordAll(tuesday.state, tuesday.version, 15, [
       "macos",
@@ -1094,35 +1093,32 @@ test("notes render exact GPUI NATIVE-EXPERIMENTAL assets when attached and hones
     ]);
     const snapshotBefore = serializeNightlyState(withGpui);
     const notes = renderNightlyNotes(withGpui, { repository: "getpaseo/paseo" });
-    const names = gpuiNightlyAssetNames(tuesday.version);
 
     assert.equal(serializeNightlyState(withGpui), snapshotBefore);
-    const tableEnd = notes.indexOf("| GPUI Linux (NATIVE-EXPERIMENTAL) |");
-    const regularHeading = notes.indexOf("### Regular desktop downloads");
-    const gpuiHeading = notes.indexOf("### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL");
-    const changelogHeading = notes.indexOf("### Since last Nightly v0.21.3-nightly.20261214.1");
+    const downloadsHeading = notes.indexOf("## Downloads");
+    const gpuiHeading = notes.indexOf("### Experimental native desktop preview (GPUI)");
+    const changelogHeading = notes.indexOf("## Changes since v0.21.3-nightly.20261214.1");
 
-    assert.ok(tableEnd !== -1);
-    assert.ok(regularHeading > tableEnd);
-    assert.ok(gpuiHeading > regularHeading);
+    assert.ok(downloadsHeading !== -1);
+    assert.ok(gpuiHeading > downloadsHeading);
     assert.ok(changelogHeading > gpuiHeading);
+    assert.match(
+      notes,
+      /The `Paseo-GPUI-NATIVE-EXPERIMENTAL` files in \*\*Assets\*\* are an early native preview for testers on macOS 15\+ \(Apple Silicon\) and Linux x64 \(Vulkan\)\./,
+    );
 
-    assert.ok(notes.includes(names.macos));
-    assert.ok(notes.includes(names.linux));
-    assert.ok(notes.includes(names.checksums));
-
-    // Re-rendering never duplicates the warning section.
+    // Re-rendering never duplicates the preview section.
     const rerendered = renderNightlyNotes(parseNightlyState(snapshotBefore), {
       repository: "getpaseo/paseo",
     });
     assert.equal(rerendered, notes);
-    assert.equal(rerendered.split("### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL").length - 1, 1);
+    assert.equal(rerendered.split("### Experimental native desktop preview (GPUI)").length - 1, 1);
   } finally {
     repository.cleanup();
   }
 });
 
-test("notes show Pending review for the first-ever iOS Nightly submission", () => {
+test("notes omit iOS review status even when the first-ever iOS Nightly submission is pending", () => {
   const repository = createRepository();
   try {
     repository.commit("Initial commit");
@@ -1154,7 +1150,8 @@ test("notes show Pending review for the first-ever iOS Nightly submission", () =
     ).state;
 
     const notes = renderNightlyNotes(withPendingIos, { repository: "getpaseo/paseo" });
-    assert.match(notes, /\| iOS \| Pending review \| \|/);
+    assert.doesNotMatch(notes, /Pending review/);
+    assert.match(notes, /TestFlight/);
   } finally {
     repository.cleanup();
   }

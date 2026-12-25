@@ -15,7 +15,12 @@ import invariant from "tiny-invariant";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
-import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import {
+  usePaneContext,
+  usePaneFocus,
+  usePaneTarget,
+  usePanelRevision,
+} from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -40,6 +45,7 @@ import {
   resolvePluginPanelPresentation,
   type ParsedPluginPanelParams,
 } from "./resolution";
+import { PluginCodeBlockSurface } from "../code-block-renderers";
 import { resolvePluginPlatform } from "../platform";
 
 const pluginThemeMapping = (theme: Theme) => ({
@@ -165,7 +171,9 @@ function ValidatedPluginPanel({
 }
 
 function PluginPanelBody({ theme }: { theme: PluginTheme }) {
-  const { workspace, target, panelRevision } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const target = usePaneTarget();
+  const panelRevision = usePanelRevision();
   const { serverId, workspaceId } = workspace;
   const { isInteractive } = usePaneFocus();
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
@@ -215,23 +223,29 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         Surface={contribution.Component}
         key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
       >
-        <PluginInstallationProvider plugin={plugin}>
-          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-            <PluginSurfaceScope active={isInteractive}>
-              <ValidatedPluginPanel
-                contribution={contribution}
-                target={target}
-                theme={theme}
-                host={host}
-                layout={layout}
-                navigation={navigation}
-                openScreen={openScreen}
-                workspaceId={workspaceId}
-                revision={panelRevision ?? 0}
-              />
-            </PluginSurfaceScope>
-          </MarkdownOccurrenceContext.Provider>
-        </PluginInstallationProvider>
+        <PluginCodeBlockSurface
+          serverId={serverId}
+          workspaceId={workspaceId}
+          agentId={target.context === "agent" ? target.agentId : undefined}
+        >
+          <PluginInstallationProvider plugin={plugin}>
+            <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+              <PluginSurfaceScope active={isInteractive}>
+                <ValidatedPluginPanel
+                  contribution={contribution}
+                  target={target}
+                  theme={theme}
+                  host={host}
+                  layout={layout}
+                  navigation={navigation}
+                  openScreen={openScreen}
+                  workspaceId={workspaceId}
+                  revision={panelRevision ?? 0}
+                />
+              </PluginSurfaceScope>
+            </MarkdownOccurrenceContext.Provider>
+          </PluginInstallationProvider>
+        </PluginCodeBlockSurface>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>
   );

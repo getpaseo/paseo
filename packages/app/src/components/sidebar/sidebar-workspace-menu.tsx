@@ -162,7 +162,9 @@ function WorkspaceMenuItem({
   children,
   ...props
 }: PropsWithChildren<
-  Omit<ComponentProps<typeof DropdownMenuItem>, "children"> & { surface: MenuSurface }
+  Omit<ComponentProps<typeof DropdownMenuItem>, "children"> & {
+    surface: MenuSurface;
+  }
 >) {
   if (surface === "context") {
     return <ContextMenuItem {...props}>{children}</ContextMenuItem>;
@@ -544,8 +546,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 4,
-    // Center the touch box on the 20px title line it is anchored to.
-    marginTop: bySizing({ touch: -6, pointer: 0 }),
     // The padded hit box grows out from the dots, which sit on the trailing glyph rail.
     marginRight: trailingRailMargin(KEBAB_BOX),
   },

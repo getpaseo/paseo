@@ -7,6 +7,7 @@ import type {
   AgentOptionToggleControlSchema,
   UserMessageAuthorSchema,
 } from "./messages.js";
+import type { ProviderInstanceSettingsSnapshot } from "./provider-config.js";
 import type { z } from "zod";
 
 export type AgentProvider = string;
@@ -154,6 +155,10 @@ export interface ProviderSnapshotEntry {
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
+  /** Absent when the provider declares no instance settings. */
+  instanceSettings?: ProviderInstanceSettingsSnapshot;
+  /** A line to paste into a terminal on the host to sign this instance in. Holds no secret. */
+  signInCommand?: string;
 }
 
 export interface AgentFeatureToggle {

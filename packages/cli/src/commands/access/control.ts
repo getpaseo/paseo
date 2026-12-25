@@ -1,10 +1,12 @@
 import type {
   AccessAccountEntry,
+  AccessAccountSummary,
   AccessInvitationRequest,
   AccessInvitationSummary,
   AccessPolicy,
 } from "@getpaseo/protocol/access";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
+import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClientCore } from "@getpaseo/client/node/lean";
 import {
@@ -26,7 +28,12 @@ export interface AccessSnapshot {
 
 export interface AccessStatus {
   policy: AccessPolicy;
-  account: { id: string; label: string };
+  account: Pick<AccessAccountSummary, "id" | "service" | "label">;
+  /**
+   * Set by a running daemon whose host password and access control do not change each other.
+   * Absent from a daemon that ties them together, and from a stopped one.
+   */
+  independentHostPassword?: { configured: boolean };
 }
 
 export interface AccessPolicyChange {
@@ -37,12 +44,6 @@ export interface AccessPolicyChange {
 export interface CreatedInvitation {
   invitation: AccessInvitationSummary;
   token: string;
-}
-
-export interface DirectEndpoint {
-  /** `host:port`, with IPv6 hosts bracketed. */
-  hostPort: string;
-  useTls: boolean;
 }
 
 export interface RevokeTarget {
@@ -154,7 +155,15 @@ function createOnlineControl(
     getStatus: () =>
       translateErrors(async () => {
         const status = await client.getAccessStatus();
-        return { policy: status.policy, account: status.currentAccount };
+        const serverInfo = client.getLastServerInfoMessage();
+        return {
+          policy: status.policy,
+          account: status.currentAccount,
+          // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+          ...(serverInfo?.features?.independentHostPassword === true
+            ? { independentHostPassword: { configured: serverInfo.passwordConfigured === true } }
+            : {}),
+        };
       }),
     setPolicy: (input) =>
       translateErrors(async () => {

@@ -6,7 +6,6 @@ import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
-import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import { ProjectIconView } from "@/components/project-icon-view";
 import type {
@@ -25,6 +24,7 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
+import { TitleEditButton } from "@/components/ui/title-edit-button";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectEditSheet } from "@/components/project-edit-sheet";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -336,16 +336,11 @@ function ProjectSettingsBody({
   );
   const editButton = useMemo(
     () => (
-      <Pressable
-        testID="project-edit-button"
-        accessibilityRole="button"
-        accessibilityLabel={t("settings.project.edit.title")}
+      <TitleEditButton
+        label={t("settings.project.edit.title")}
         onPress={openEditSheet}
-        hitSlop={8}
-        style={styles.editButton}
-      >
-        <Pencil size={ICON_SIZE} color={styles.iconColor.color} />
-      </Pressable>
+        testID="project-edit-button"
+      />
     ),
     [openEditSheet, t],
   );
@@ -1206,9 +1201,6 @@ const styles = StyleSheet.create((theme) => ({
   noTargetText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
-  },
-  editButton: {
-    padding: theme.spacing[1],
   },
   titleIconFallbackText: {
     fontSize: theme.fontSize.base,

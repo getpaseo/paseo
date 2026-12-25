@@ -136,7 +136,9 @@ The packaged smoke catches it after merge. PRs need the fast dependency-closure 
 
 `packages/highlight/src/__tests__/dependency-closure.test.ts` replicates the packer's traversal statically and runs with the normal unit tests. It is scoped to `@getpaseo/highlight` on purpose: that tree is small and pure, so the check is exact. Running the same walk over `@getpaseo/server` produces dozens of false positives from optional dependencies loaded behind `try`/`catch`.
 
-Prefer a `@lezer/*` grammar. When a language only ships inside an editor extension, vendor the grammar into `packages/highlight/src/<lang>/` — see `svelte/`, `nix/`, and `csharp/`.
+The same file requires `@pierre/highlights` to be the only dependency of `@getpaseo/highlight`, and follows real imports from its entry points: `./rules` and `./themes` reach no package, so mobile can import them.
+
+The web editor's grammars live in `packages/app/src/file-panels/source/editor/language/`, which only `.web` files import. That keeps Lezer and CodeMirror out of the daemon, CLI, and mobile bundles. When adding an editor language, prefer a `@lezer/*` grammar. When a language only ships inside an editor extension, vendor the parser into `grammars/<lang>/` under that directory — see `svelte/`, `nix/`, and `csharp/`.
 
 ### Desktop browser regression
 
@@ -217,6 +219,12 @@ PR checks are routed by the behavior each suite proves, using `.github/ci-paths.
 Required matrix legs are declared as statically named jobs. Their shared steps use YAML anchors, while job-level `if` conditions let GitHub report an unaffected leg as genuinely skipped without allocating a runner or losing the exact required-check name.
 
 The smallest meaningful contract wins over package ownership. Tiny structural invariants such as daemon launch supervision run unconditionally in the always-running routing job instead of maintaining a transitive file list; this check reads source entrypoints and builds no product. Routed integration contracts use stable domain directories. Browser changes select the required Playwright shards; desktop changes select the existing required desktop jobs, with renderer and real-Electron coverage together in the Ubuntu leg. Packaging runs on main in the Desktop Packages, Docker, and Nix workflows. CLI-side Hub changes select one focused test inside the existing required server jobs. The CLI source suite runs once in the third required CLI job; only the separate local E2E runner is sharded, and that runner owns its dependency build. Repository scripts and the shared Vitest configuration run every PR contract because they are cross-cutting toolchain inputs.
+
+## Server integration tests on Windows
+
+CI runs the files listed in `test:integration:files` in `packages/server/package.json`. Ubuntu runs all of them, then the tests `test:integration:named` selects by name. Windows runs the same list minus the `--exclude` entries in the `server-integration (windows-latest)` job in `.github/workflows/ci.yml`. From the named tests it runs only `test:integration:named:windows`: the Git worktree merges and the OpenCode bridge.
+
+A new file runs on Windows until someone excludes it. Exclude a file when everything it asserts is WebSocket, RPC or JSON behavior that is the same on every OS. Keep it when it covers process spawning or shutdown, PTYs, Git or worktrees, paths, file watching or shells, when it has caught a Windows-only product bug, or when you are unsure.
 
 ## Agent authentication in tests
 

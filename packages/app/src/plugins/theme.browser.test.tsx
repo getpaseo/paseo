@@ -22,6 +22,7 @@ import { seedSessionHosts } from "@/test/seed-session";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -95,7 +96,7 @@ describe("plugin theme.fontSize", () => {
     pluginRegistry.installCatalog(
       SERVER_ID,
       [
-        {
+        catalogFixture({
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -112,7 +113,7 @@ describe("plugin theme.fontSize", () => {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client, audio: { play: async () => 0 } },
     );

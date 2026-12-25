@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
+import { getUploadMaxBytes } from "@/attachments/upload-limit";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { Button } from "@/components/ui/button";
@@ -80,9 +81,9 @@ export function ProjectEditSheet({
     form.setPickedImage({
       fileName: file.fileName,
       mimeType: file.mimeType,
-      data: Buffer.from(await file.readBytes()).toString("base64"),
+      data: Buffer.from(await file.readBytes(getUploadMaxBytes(client))).toString("base64"),
     });
-  }, [form, pickFiles]);
+  }, [client, form, pickFiles]);
 
   const handleChooseImage = useCallback(() => {
     void chooseImage();

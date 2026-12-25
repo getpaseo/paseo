@@ -166,6 +166,7 @@ function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSS
           ref={handleRef}
           initialText=""
           resetKey="initial"
+          documentKey="initial"
           placeholder="Message agent..."
           accessibilityLabel="Message agent"
           editable
@@ -239,6 +240,11 @@ export async function composeText(text: string): Promise<void> {
 /** Commits the composition as `text`, as an IME does when the user accepts it. */
 export async function commitComposition(text: string): Promise<void> {
   await cdp().send("Input.insertText", { text });
+}
+
+/** Abandons the composition without committing, as an IME does when the user cancels it. */
+export async function cancelComposition(): Promise<void> {
+  await cdp().send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
 }
 
 /** Presses Enter while composing: the browser reports it as an IME key (`Process`, key code 229). */

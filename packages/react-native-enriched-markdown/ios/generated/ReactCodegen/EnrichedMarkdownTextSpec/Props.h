@@ -1040,19 +1040,27 @@ static inline folly::dynamic toDynamic(const EnrichedMarkdownMarkdownStyleListSt
 
 struct EnrichedMarkdownMarkdownStyleCodeBlockSyntaxColorsStruct {
   SharedColor keyword{};
-  SharedColor operatorColor{};
-  SharedColor punctuation{};
+  SharedColor comment{};
   SharedColor string{};
   SharedColor number{};
-  SharedColor constant{};
-  SharedColor comment{};
+  SharedColor literal{};
   SharedColor function{};
+  SharedColor definition{};
+  SharedColor classColor{};
   SharedColor type{};
-  SharedColor variable{};
-  SharedColor property{};
   SharedColor tag{};
   SharedColor attribute{};
-  SharedColor embedded{};
+  SharedColor property{};
+  SharedColor variable{};
+  SharedColor operatorColor{};
+  SharedColor punctuation{};
+  SharedColor regexp{};
+  SharedColor escape{};
+  SharedColor meta{};
+  SharedColor heading{};
+  SharedColor link{};
+  SharedColor diffAddition{};
+  SharedColor diffDeletion{};
 
 
 #ifdef RN_SERIALIZABLE_STATE
@@ -1061,19 +1069,27 @@ struct EnrichedMarkdownMarkdownStyleCodeBlockSyntaxColorsStruct {
   folly::dynamic toDynamic() const {
     folly::dynamic result = folly::dynamic::object();
     result["keyword"] = ::facebook::react::toDynamic(keyword);
-    result["operatorColor"] = ::facebook::react::toDynamic(operatorColor);
-    result["punctuation"] = ::facebook::react::toDynamic(punctuation);
+    result["comment"] = ::facebook::react::toDynamic(comment);
     result["string"] = ::facebook::react::toDynamic(string);
     result["number"] = ::facebook::react::toDynamic(number);
-    result["constant"] = ::facebook::react::toDynamic(constant);
-    result["comment"] = ::facebook::react::toDynamic(comment);
+    result["literal"] = ::facebook::react::toDynamic(literal);
     result["function"] = ::facebook::react::toDynamic(function);
+    result["definition"] = ::facebook::react::toDynamic(definition);
+    result["classColor"] = ::facebook::react::toDynamic(classColor);
     result["type"] = ::facebook::react::toDynamic(type);
-    result["variable"] = ::facebook::react::toDynamic(variable);
-    result["property"] = ::facebook::react::toDynamic(property);
     result["tag"] = ::facebook::react::toDynamic(tag);
     result["attribute"] = ::facebook::react::toDynamic(attribute);
-    result["embedded"] = ::facebook::react::toDynamic(embedded);
+    result["property"] = ::facebook::react::toDynamic(property);
+    result["variable"] = ::facebook::react::toDynamic(variable);
+    result["operatorColor"] = ::facebook::react::toDynamic(operatorColor);
+    result["punctuation"] = ::facebook::react::toDynamic(punctuation);
+    result["regexp"] = ::facebook::react::toDynamic(regexp);
+    result["escape"] = ::facebook::react::toDynamic(escape);
+    result["meta"] = ::facebook::react::toDynamic(meta);
+    result["heading"] = ::facebook::react::toDynamic(heading);
+    result["link"] = ::facebook::react::toDynamic(link);
+    result["diffAddition"] = ::facebook::react::toDynamic(diffAddition);
+    result["diffDeletion"] = ::facebook::react::toDynamic(diffDeletion);
     return result;
   }
 #endif
@@ -1086,13 +1102,9 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   if (tmp_keyword != map.end()) {
     fromRawValue(context, tmp_keyword->second, result.keyword);
   }
-  auto tmp_operatorColor = map.find("operatorColor");
-  if (tmp_operatorColor != map.end()) {
-    fromRawValue(context, tmp_operatorColor->second, result.operatorColor);
-  }
-  auto tmp_punctuation = map.find("punctuation");
-  if (tmp_punctuation != map.end()) {
-    fromRawValue(context, tmp_punctuation->second, result.punctuation);
+  auto tmp_comment = map.find("comment");
+  if (tmp_comment != map.end()) {
+    fromRawValue(context, tmp_comment->second, result.comment);
   }
   auto tmp_string = map.find("string");
   if (tmp_string != map.end()) {
@@ -1102,29 +1114,25 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   if (tmp_number != map.end()) {
     fromRawValue(context, tmp_number->second, result.number);
   }
-  auto tmp_constant = map.find("constant");
-  if (tmp_constant != map.end()) {
-    fromRawValue(context, tmp_constant->second, result.constant);
-  }
-  auto tmp_comment = map.find("comment");
-  if (tmp_comment != map.end()) {
-    fromRawValue(context, tmp_comment->second, result.comment);
+  auto tmp_literal = map.find("literal");
+  if (tmp_literal != map.end()) {
+    fromRawValue(context, tmp_literal->second, result.literal);
   }
   auto tmp_function = map.find("function");
   if (tmp_function != map.end()) {
     fromRawValue(context, tmp_function->second, result.function);
   }
+  auto tmp_definition = map.find("definition");
+  if (tmp_definition != map.end()) {
+    fromRawValue(context, tmp_definition->second, result.definition);
+  }
+  auto tmp_classColor = map.find("classColor");
+  if (tmp_classColor != map.end()) {
+    fromRawValue(context, tmp_classColor->second, result.classColor);
+  }
   auto tmp_type = map.find("type");
   if (tmp_type != map.end()) {
     fromRawValue(context, tmp_type->second, result.type);
-  }
-  auto tmp_variable = map.find("variable");
-  if (tmp_variable != map.end()) {
-    fromRawValue(context, tmp_variable->second, result.variable);
-  }
-  auto tmp_property = map.find("property");
-  if (tmp_property != map.end()) {
-    fromRawValue(context, tmp_property->second, result.property);
   }
   auto tmp_tag = map.find("tag");
   if (tmp_tag != map.end()) {
@@ -1134,9 +1142,49 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   if (tmp_attribute != map.end()) {
     fromRawValue(context, tmp_attribute->second, result.attribute);
   }
-  auto tmp_embedded = map.find("embedded");
-  if (tmp_embedded != map.end()) {
-    fromRawValue(context, tmp_embedded->second, result.embedded);
+  auto tmp_property = map.find("property");
+  if (tmp_property != map.end()) {
+    fromRawValue(context, tmp_property->second, result.property);
+  }
+  auto tmp_variable = map.find("variable");
+  if (tmp_variable != map.end()) {
+    fromRawValue(context, tmp_variable->second, result.variable);
+  }
+  auto tmp_operatorColor = map.find("operatorColor");
+  if (tmp_operatorColor != map.end()) {
+    fromRawValue(context, tmp_operatorColor->second, result.operatorColor);
+  }
+  auto tmp_punctuation = map.find("punctuation");
+  if (tmp_punctuation != map.end()) {
+    fromRawValue(context, tmp_punctuation->second, result.punctuation);
+  }
+  auto tmp_regexp = map.find("regexp");
+  if (tmp_regexp != map.end()) {
+    fromRawValue(context, tmp_regexp->second, result.regexp);
+  }
+  auto tmp_escape = map.find("escape");
+  if (tmp_escape != map.end()) {
+    fromRawValue(context, tmp_escape->second, result.escape);
+  }
+  auto tmp_meta = map.find("meta");
+  if (tmp_meta != map.end()) {
+    fromRawValue(context, tmp_meta->second, result.meta);
+  }
+  auto tmp_heading = map.find("heading");
+  if (tmp_heading != map.end()) {
+    fromRawValue(context, tmp_heading->second, result.heading);
+  }
+  auto tmp_link = map.find("link");
+  if (tmp_link != map.end()) {
+    fromRawValue(context, tmp_link->second, result.link);
+  }
+  auto tmp_diffAddition = map.find("diffAddition");
+  if (tmp_diffAddition != map.end()) {
+    fromRawValue(context, tmp_diffAddition->second, result.diffAddition);
+  }
+  auto tmp_diffDeletion = map.find("diffDeletion");
+  if (tmp_diffDeletion != map.end()) {
+    fromRawValue(context, tmp_diffDeletion->second, result.diffDeletion);
   }
 }
 
@@ -5592,19 +5640,27 @@ static inline folly::dynamic toDynamic(const EnrichedMarkdownTextMarkdownStyleLi
 
 struct EnrichedMarkdownTextMarkdownStyleCodeBlockSyntaxColorsStruct {
   SharedColor keyword{};
-  SharedColor operatorColor{};
-  SharedColor punctuation{};
+  SharedColor comment{};
   SharedColor string{};
   SharedColor number{};
-  SharedColor constant{};
-  SharedColor comment{};
+  SharedColor literal{};
   SharedColor function{};
+  SharedColor definition{};
+  SharedColor classColor{};
   SharedColor type{};
-  SharedColor variable{};
-  SharedColor property{};
   SharedColor tag{};
   SharedColor attribute{};
-  SharedColor embedded{};
+  SharedColor property{};
+  SharedColor variable{};
+  SharedColor operatorColor{};
+  SharedColor punctuation{};
+  SharedColor regexp{};
+  SharedColor escape{};
+  SharedColor meta{};
+  SharedColor heading{};
+  SharedColor link{};
+  SharedColor diffAddition{};
+  SharedColor diffDeletion{};
 
 
 #ifdef RN_SERIALIZABLE_STATE
@@ -5613,19 +5669,27 @@ struct EnrichedMarkdownTextMarkdownStyleCodeBlockSyntaxColorsStruct {
   folly::dynamic toDynamic() const {
     folly::dynamic result = folly::dynamic::object();
     result["keyword"] = ::facebook::react::toDynamic(keyword);
-    result["operatorColor"] = ::facebook::react::toDynamic(operatorColor);
-    result["punctuation"] = ::facebook::react::toDynamic(punctuation);
+    result["comment"] = ::facebook::react::toDynamic(comment);
     result["string"] = ::facebook::react::toDynamic(string);
     result["number"] = ::facebook::react::toDynamic(number);
-    result["constant"] = ::facebook::react::toDynamic(constant);
-    result["comment"] = ::facebook::react::toDynamic(comment);
+    result["literal"] = ::facebook::react::toDynamic(literal);
     result["function"] = ::facebook::react::toDynamic(function);
+    result["definition"] = ::facebook::react::toDynamic(definition);
+    result["classColor"] = ::facebook::react::toDynamic(classColor);
     result["type"] = ::facebook::react::toDynamic(type);
-    result["variable"] = ::facebook::react::toDynamic(variable);
-    result["property"] = ::facebook::react::toDynamic(property);
     result["tag"] = ::facebook::react::toDynamic(tag);
     result["attribute"] = ::facebook::react::toDynamic(attribute);
-    result["embedded"] = ::facebook::react::toDynamic(embedded);
+    result["property"] = ::facebook::react::toDynamic(property);
+    result["variable"] = ::facebook::react::toDynamic(variable);
+    result["operatorColor"] = ::facebook::react::toDynamic(operatorColor);
+    result["punctuation"] = ::facebook::react::toDynamic(punctuation);
+    result["regexp"] = ::facebook::react::toDynamic(regexp);
+    result["escape"] = ::facebook::react::toDynamic(escape);
+    result["meta"] = ::facebook::react::toDynamic(meta);
+    result["heading"] = ::facebook::react::toDynamic(heading);
+    result["link"] = ::facebook::react::toDynamic(link);
+    result["diffAddition"] = ::facebook::react::toDynamic(diffAddition);
+    result["diffDeletion"] = ::facebook::react::toDynamic(diffDeletion);
     return result;
   }
 #endif
@@ -5638,13 +5702,9 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   if (tmp_keyword != map.end()) {
     fromRawValue(context, tmp_keyword->second, result.keyword);
   }
-  auto tmp_operatorColor = map.find("operatorColor");
-  if (tmp_operatorColor != map.end()) {
-    fromRawValue(context, tmp_operatorColor->second, result.operatorColor);
-  }
-  auto tmp_punctuation = map.find("punctuation");
-  if (tmp_punctuation != map.end()) {
-    fromRawValue(context, tmp_punctuation->second, result.punctuation);
+  auto tmp_comment = map.find("comment");
+  if (tmp_comment != map.end()) {
+    fromRawValue(context, tmp_comment->second, result.comment);
   }
   auto tmp_string = map.find("string");
   if (tmp_string != map.end()) {
@@ -5654,29 +5714,25 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   if (tmp_number != map.end()) {
     fromRawValue(context, tmp_number->second, result.number);
   }
-  auto tmp_constant = map.find("constant");
-  if (tmp_constant != map.end()) {
-    fromRawValue(context, tmp_constant->second, result.constant);
-  }
-  auto tmp_comment = map.find("comment");
-  if (tmp_comment != map.end()) {
-    fromRawValue(context, tmp_comment->second, result.comment);
+  auto tmp_literal = map.find("literal");
+  if (tmp_literal != map.end()) {
+    fromRawValue(context, tmp_literal->second, result.literal);
   }
   auto tmp_function = map.find("function");
   if (tmp_function != map.end()) {
     fromRawValue(context, tmp_function->second, result.function);
   }
+  auto tmp_definition = map.find("definition");
+  if (tmp_definition != map.end()) {
+    fromRawValue(context, tmp_definition->second, result.definition);
+  }
+  auto tmp_classColor = map.find("classColor");
+  if (tmp_classColor != map.end()) {
+    fromRawValue(context, tmp_classColor->second, result.classColor);
+  }
   auto tmp_type = map.find("type");
   if (tmp_type != map.end()) {
     fromRawValue(context, tmp_type->second, result.type);
-  }
-  auto tmp_variable = map.find("variable");
-  if (tmp_variable != map.end()) {
-    fromRawValue(context, tmp_variable->second, result.variable);
-  }
-  auto tmp_property = map.find("property");
-  if (tmp_property != map.end()) {
-    fromRawValue(context, tmp_property->second, result.property);
   }
   auto tmp_tag = map.find("tag");
   if (tmp_tag != map.end()) {
@@ -5686,9 +5742,49 @@ static inline void fromRawValue(const PropsParserContext& context, const RawValu
   if (tmp_attribute != map.end()) {
     fromRawValue(context, tmp_attribute->second, result.attribute);
   }
-  auto tmp_embedded = map.find("embedded");
-  if (tmp_embedded != map.end()) {
-    fromRawValue(context, tmp_embedded->second, result.embedded);
+  auto tmp_property = map.find("property");
+  if (tmp_property != map.end()) {
+    fromRawValue(context, tmp_property->second, result.property);
+  }
+  auto tmp_variable = map.find("variable");
+  if (tmp_variable != map.end()) {
+    fromRawValue(context, tmp_variable->second, result.variable);
+  }
+  auto tmp_operatorColor = map.find("operatorColor");
+  if (tmp_operatorColor != map.end()) {
+    fromRawValue(context, tmp_operatorColor->second, result.operatorColor);
+  }
+  auto tmp_punctuation = map.find("punctuation");
+  if (tmp_punctuation != map.end()) {
+    fromRawValue(context, tmp_punctuation->second, result.punctuation);
+  }
+  auto tmp_regexp = map.find("regexp");
+  if (tmp_regexp != map.end()) {
+    fromRawValue(context, tmp_regexp->second, result.regexp);
+  }
+  auto tmp_escape = map.find("escape");
+  if (tmp_escape != map.end()) {
+    fromRawValue(context, tmp_escape->second, result.escape);
+  }
+  auto tmp_meta = map.find("meta");
+  if (tmp_meta != map.end()) {
+    fromRawValue(context, tmp_meta->second, result.meta);
+  }
+  auto tmp_heading = map.find("heading");
+  if (tmp_heading != map.end()) {
+    fromRawValue(context, tmp_heading->second, result.heading);
+  }
+  auto tmp_link = map.find("link");
+  if (tmp_link != map.end()) {
+    fromRawValue(context, tmp_link->second, result.link);
+  }
+  auto tmp_diffAddition = map.find("diffAddition");
+  if (tmp_diffAddition != map.end()) {
+    fromRawValue(context, tmp_diffAddition->second, result.diffAddition);
+  }
+  auto tmp_diffDeletion = map.find("diffDeletion");
+  if (tmp_diffDeletion != map.end()) {
+    fromRawValue(context, tmp_diffDeletion->second, result.diffDeletion);
   }
 }
 

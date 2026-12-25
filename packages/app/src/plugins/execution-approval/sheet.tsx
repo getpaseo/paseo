@@ -66,16 +66,19 @@ export function PluginExecutionApprovalSheet() {
         })
       : null;
 
+  const codeChanged = request?.reason === "changed";
   const header = useMemo<SheetHeader>(
     () => ({
-      title: t("settings.plugins.clientExecution.promptTitle"),
+      title: codeChanged
+        ? t("settings.plugins.clientExecution.changedPromptTitle")
+        : t("settings.plugins.clientExecution.promptTitle"),
       actions: progressText ? (
         <Text style={styles.progress} testID="plugin-execution-approval-progress">
           {progressText}
         </Text>
       ) : undefined,
     }),
-    [progressText, t],
+    [codeChanged, progressText, t],
   );
 
   return (
@@ -88,6 +91,11 @@ export function PluginExecutionApprovalSheet() {
     >
       {request ? (
         <>
+          {codeChanged ? (
+            <Text style={styles.confirmText}>
+              {t("settings.plugins.clientExecution.changedPromptDescription")}
+            </Text>
+          ) : null}
           <Text style={styles.confirmText}>
             {t("settings.plugins.clientExecution.promptDescription")}
           </Text>

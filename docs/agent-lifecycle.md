@@ -25,9 +25,13 @@ agents or workspaces, private helpers and Hub-owned executions retain their own 
 Explicit creation environment overrides are saved with the agent and reapplied when reopening.
 
 Startup chooses candidates before anything else reads or repairs persisted running state, then
-opens connections and resumes every candidate in the background. A provider that is slow to reopen
-holds back only its own agent; a failed reopen is logged. Graceful shutdown records intent before
-closing runtimes.
+opens connections and resumes the candidates in the background, four at a time. A provider that is
+slow to reopen gives up its place after 30 seconds and carries on; a failed reopen is logged.
+Graceful shutdown records intent before closing runtimes, including for agents still in line.
+
+An agent in line counts as working. A prompt replaces its resume once the provider accepts it, or
+once it is queued; Stop, archive and kill cancel it. A refused prompt or a slash command leaves the
+resume in place.
 
 This is best-effort continuation. A crash between saving intent and dispatching a prompt can lose
 or repeat a continuation. Provider resume owns conversation restoration; there is no recovery retry
@@ -438,7 +442,7 @@ Workspace status is an aggregate activity signal computed **per `workspaceId`**.
 
 Running provider-native subagents contribute `running` to the workspace owned by their parent agent. Their completed, failed, and canceled states stay in the parent's subagents track.
 
-Only the parent's current runtime makes a provider child running. A child's stored status is the last report about it, and that report can come from provider history or from a runtime an earlier daemon ran, so a stored `running` child does not make the workspace running or keep the parent's runtime alive. It counts again once the live session reports it running. Closing a runtime cancels the children that runtime reported running; children it never reported keep their stored status.
+Only the parent's current runtime makes a provider child running. A child's stored status is the last report about it, and that report can come from provider history, so a stored `running` child does not make the workspace running or keep the parent's runtime alive. It counts again once the live session reports it running. Closing a runtime cancels the children that runtime reported running; children it never reported keep their stored status. A crash skips that close, so the daemon cancels every child still stored as `running` when it starts, as it closes agents left mid-turn. A child whose provider reports it running again is running again.
 
 A finished or failed workspace can be marked unread after it has been reviewed. The daemon restores
 attention on its newest eligible workspace-root agent, `error` for an agent whose lifecycle is
@@ -527,6 +531,7 @@ Claude Code announces subagent lifecycle on the SDK stream (`task_started` / `ta
 - **Effort is only reachable through hooks.** It appears nowhere on the message stream at any depth, and the level Paseo requests is not necessarily the level that runs — a model that does not support it is silently downgraded. A hook firing inside a subagent reports the active post-downgrade level next to its `agent_id`, which is the same id `task_started` calls `task_id`.
 - **Backgrounded subagents emit no frames carrying `parent_tool_use_id` at all.** Everything keyed off that field sees nothing for one; they are visible only because the task protocol announces them.
 - **Only `system/init` and `result` bracket a main-session turn.** Background subagents emit neither on the main stream, while their task frames, their own background jobs' `task_notification`, and `rate_limit_event` arrive with no `parent_tool_use_id`, the same shape as main-session work. `session_state_changed` stays `running` for as long as any background subagent lives (Claude Code 2.1.280), so it cannot open a turn; its `idle` can close one.
+- **A bracket does not say which prompt it answers; `command_lifecycle` does.** A prompt sent as Claude wakes up on its own is only `queued`: the wake-up runs to its own `result` first, or Claude merges the prompt into it and answers both with one `result`. Output belongs to a prompt from its `started` frame on. `main-session-runs.ts` owns this. Claude Code before 2.1.207 sends no lifecycle frames, so there the newest prompt claims whatever Claude does next.
 - **Nested ownership comes from the launching sidechain, not `spawn_depth` alone.** A sidechain's Agent or Bash tool call records the direct owner of that `tool_use_id`; the following `task_started` inherits it. This routes a grandchild descriptor and child-owned background notifications without relying on labels or flattening them into the managed parent.
 - **On replay, `<session>/subagents/` holds every descendant beside the root.** Resolve the tree one proven generation at a time: the root transcript admits direct children, then each admitted sidechain transcript admits its children by `toolUseId`. `spawnDepth` orders candidates but does not establish ownership. Unresolved sidecars remain excluded as ambient or unrelated work.
 - **Replay `totalTokens` is a context-size reading, not cumulative spend.** Claude Code finalizes a subagent by summing the _last_ assistant message's usage block and shipping that as `usage.total_tokens`. Summing per-entry usage instead multiplies the cached prefix by the turn count and reports a number several times larger than the live path.
@@ -561,13 +566,8 @@ Closing a subagent's tab on one client doesn't affect other clients' layouts. Th
 
 ## Storage
 
-```
-$PASEO_HOME/agents/{cwd-with-dashes}/{agent-id}.json
-```
-
-`{cwd-with-dashes}` is derived from the agent's filesystem `cwd`. It is not the workspace id; agent storage stays cwd-keyed while workspace identity is the opaque workspace id.
-
-Each agent is a single JSON file. Fields relevant to this doc:
+Each agent is one record in the daemon database, keyed by agent id. See
+[data-model.md](data-model.md#1-agent-record). Fields relevant to this doc:
 
 | Field                                        | Type          | Meaning                                                                            |
 | -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------- |

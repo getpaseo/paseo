@@ -30,7 +30,7 @@ describe("Theme catalog", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "light",
       "dark",
-      "auto",
+      "system",
       "zinc",
       "midnight",
       "claude",
@@ -38,8 +38,13 @@ describe("Theme catalog", () => {
       "nikus",
       "pureBlack",
     ]);
-    expect(getNextThemePreference("dark")).toBe("auto");
+    expect(getNextThemePreference("dark")).toBe("system");
+    expect(getNextThemePreference("system")).toBe("zinc");
     expect(getNextThemePreference("pureBlack")).toBe("light");
+  });
+
+  it("cycles on from the older System look as it does from System", () => {
+    expect(getNextThemePreference("auto")).toBe("zinc");
   });
 });
 

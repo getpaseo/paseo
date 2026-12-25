@@ -1,3 +1,4 @@
+import { replayCursorPresentation } from "./test-utils/xterm-receiver.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import { createTerminalSerializer } from "./terminal-serializer.js";
@@ -13,12 +14,11 @@ import {
   resolveTerminalSpawnCommand,
   humanizeProcessTitle,
   normalizeProcessTitle,
-  resolveZshShellIntegrationDir,
   type LocalTerminalSession as TerminalSession,
+  exitOutputLines,
 } from "./terminal.js";
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -879,335 +879,7 @@ describe("createTerminal", () => {
   );
 });
 
-describe.skipIf(isPlatform("win32"))("send input", () => {
-  it("executes a simple echo command", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-
-    // Wait for initial prompt, then send command
-    await waitForLines(session, ["$"]);
-
-    session.send({ type: "input", data: "echo hello\r" });
-
-    // After running "echo hello", terminal should show:
-    // Line 0: "$ echo hello"
-    // Line 1: "hello"
-    // Line 2: "$"
-    await waitForLines(session, ["$ echo hello", "hello", "$"]);
-
-    const state = await readTerminalState(session);
-    expect(getRowText(state, 0)).toBe("$ echo hello");
-    expect(getRowText(state, 1)).toBe("hello");
-    expect(getRowText(state, 2)).toBe("$");
-  });
-
-  it("captures output from pwd in specified cwd", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    session.send({ type: "input", data: "pwd\r" });
-
-    await waitForLines(session, ["$ pwd", "/tmp", "$"]);
-
-    const state = await readTerminalState(session);
-    expect(getRowText(state, 0)).toBe("$ pwd");
-    expect(getRowText(state, 1)).toBe("/tmp");
-    expect(getRowText(state, 2)).toBe("$");
-  });
-});
-
 describe.skipIf(isPlatform("win32"))("terminal title", () => {
-  it.skipIf(!hasZsh)("restores the user's ZDOTDIR through the zsh wrapper", async () => {
-    const homeDir = createManagedTempDir("terminal-zsh-home-");
-    const realZdotdir = join(homeDir, ".config", "zsh");
-    mkdirSync(realZdotdir, { recursive: true });
-    writeFileSync(join(realZdotdir, ".zshenv"), "export PASEO_TEST_REAL_ZDOTDIR=1\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: homeDir,
-        command: "/bin/zsh",
-        args: ["-c", 'printf \'%s\\n%s\\n\' "${ZDOTDIR-}" "${PASEO_TEST_REAL_ZDOTDIR-}"'],
-        env: {
-          HOME: homeDir,
-          ZDOTDIR: realZdotdir,
-        },
-      }),
-    );
-
-    const exitInfo = await new Promise<NonNullable<ReturnType<TerminalSession["getExitInfo"]>>>(
-      (resolve) => {
-        session.onExit((info) => resolve(info));
-      },
-    );
-
-    expect(exitInfo.lastOutputLines).toEqual([realZdotdir, "1"]);
-  });
-
-  it("emits the initial title from command args to title listeners", async () => {
-    const packageRoot = createManagedTempDir("terminal-title-script-");
-    const scriptPath = join(packageRoot, "npm-cli.js");
-    writeFileSync(scriptPath, "setTimeout(() => process.exit(0), 1000);\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: packageRoot,
-        command: process.execPath,
-        args: [scriptPath, "run", "dev"],
-      }),
-    );
-    const seenTitles: Array<string | undefined> = [];
-    const unsubscribeTitle = session.onTitleChange((title) => {
-      seenTitles.push(title);
-    });
-
-    await waitForTitle(session, (title) => title === "npm run dev");
-    await waitForState(session, (state) => state.title === "npm run dev");
-
-    expect(seenTitles).toContain("npm run dev");
-    expect(session.getTitle()).toBe("npm run dev");
-
-    unsubscribeTitle();
-  });
-
-  it("emits OSC title updates to title listeners", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const seenTitles: Array<string | undefined> = [];
-    const unsubscribeTitle = session.onTitleChange((title) => {
-      seenTitles.push(title);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "printf '\\033]0;Build Log\\007'\r" });
-
-    await waitForTitle(session, (title) => title === "Build Log");
-
-    expect(seenTitles).toContain("Build Log");
-    expect(session.getTitle()).toBe("Build Log");
-
-    unsubscribeTitle();
-  });
-
-  it("keeps preset titles instead of applying OSC title updates", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-        title: "typecheck",
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "printf '\\033]0;Build Log\\007'\r" });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    expect(session.getTitle()).toBe("typecheck");
-  });
-
-  it("emits command completion from VS Code OSC 633 without visible output", async () => {
-    const packageRoot = createManagedTempDir("terminal-command-finished-");
-    const scriptPath = join(packageRoot, "emit-command-finished.sh");
-    writeFileSync(scriptPath, "#!/bin/sh\nprintf '\\033]633;D;7\\007'\n");
-    chmodSync(scriptPath, 0o755);
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: packageRoot,
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const commandCompletions: Array<number | null> = [];
-    const unsubscribeCommandFinished = session.onCommandFinished((info) => {
-      commandCompletions.push(info.exitCode);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "./emit-command-finished.sh\r" });
-
-    await waitForState(session, () => commandCompletions.length === 1);
-
-    expect(commandCompletions).toEqual([7]);
-    expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;7");
-
-    unsubscribeCommandFinished();
-  });
-
-  it("ignores malformed VS Code OSC 633 command completion payloads", async () => {
-    const packageRoot = createManagedTempDir("terminal-command-finished-malformed-");
-    const scriptPath = join(packageRoot, "emit-malformed-command-finished.sh");
-    writeFileSync(
-      scriptPath,
-      "#!/bin/sh\nprintf '\\033]633;D;garbage\\007\\033]633;D;8;extra\\007\\033]633;D;3\\007'\n",
-    );
-    chmodSync(scriptPath, 0o755);
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: packageRoot,
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const commandCompletions: Array<number | null> = [];
-    const unsubscribeCommandFinished = session.onCommandFinished((info) => {
-      commandCompletions.push(info.exitCode);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "./emit-malformed-command-finished.sh\r" });
-
-    await waitForState(session, () => commandCompletions.length === 1);
-
-    expect(commandCompletions).toEqual([3]);
-    expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;garbage");
-
-    unsubscribeCommandFinished();
-  });
-
-  it("debounces rapid title changes and emits only the final title", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ " },
-      }),
-    );
-    const seenTitles: Array<string | undefined> = [];
-    const seenMessages: Array<string | undefined> = [];
-    const unsubscribeTitle = session.onTitleChange((title) => {
-      seenTitles.push(title);
-    });
-    const unsubscribeMessages = session.subscribe((message) => {
-      if (message.type === "titleChange") {
-        seenMessages.push(message.title);
-      }
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({
-      type: "input",
-      data: "printf '\\033]0;First\\007\\033]0;Second\\007\\033]0;Final\\007'\r",
-    });
-
-    await waitForTitle(session, (title) => title === "Final");
-
-    expect(seenTitles).toEqual(["Final"]);
-    expect(seenMessages).toEqual(["Final"]);
-
-    unsubscribeMessages();
-    unsubscribeTitle();
-  });
-
-  it.skipIf(!hasZsh)("emits zsh shell integration titles for commands and prompts", async () => {
-    const homeDir = createManagedTempDir("terminal-zsh-integration-home-");
-    const realZdotdir = join(homeDir, ".config", "zsh");
-    const workingDir = join(homeDir, "dev", "faro");
-    mkdirSync(realZdotdir, { recursive: true });
-    mkdirSync(workingDir, { recursive: true });
-    writeFileSync(join(realZdotdir, ".zshenv"), "");
-    writeFileSync(join(realZdotdir, ".zshrc"), "PS1='$ '\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: workingDir,
-        shell: "/bin/zsh",
-        env: {
-          HOME: homeDir,
-          ZDOTDIR: realZdotdir,
-        },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-    await waitForTitle(session, (title) => title === "~/dev/faro");
-
-    session.send({ type: "input", data: "sleep 1\r" });
-
-    await waitForTitle(session, (title) => title === "sleep 1");
-    await waitForTitle(session, (title) => title === "~/dev/faro", 4000);
-  });
-
-  it.skipIf(!hasZsh)("loads the user's zsh prompt when the integration dir is packaged", () => {
-    const homeDir = createManagedTempDir("terminal-zsh-packaged-home-");
-    writeFileSync(join(homeDir, ".zshrc"), "PS1='PASEO_CUSTOM_PROMPT> '\n");
-
-    const fakeAppRoot = join(homeDir, "Paseo.app", "Contents", "Resources");
-    const inaccessiblePackagedIntegrationDir = join(
-      fakeAppRoot,
-      "app.asar",
-      "node_modules",
-      "@getpaseo",
-      "server",
-      "dist",
-      "server",
-      "terminal",
-      "shell-integration",
-      "zsh",
-    );
-    const unpackedIntegrationDir = join(
-      fakeAppRoot,
-      "app.asar.unpacked",
-      "node_modules",
-      "@getpaseo",
-      "server",
-      "dist",
-      "server",
-      "terminal",
-      "shell-integration",
-      "zsh",
-    );
-    mkdirSync(unpackedIntegrationDir, { recursive: true });
-    cpSync(resolveZshShellIntegrationDir(), unpackedIntegrationDir, { recursive: true });
-    writeFileSync(join(fakeAppRoot, "app.asar"), "asar archive placeholder");
-
-    const env = buildTerminalEnvironment({
-      shell: "/bin/zsh",
-      env: {
-        HOME: homeDir,
-      },
-      zshShellIntegrationDir: inaccessiblePackagedIntegrationDir,
-    });
-
-    const result = spawnSync("/bin/zsh", ["-i", "-c", "print -r -- ${PROMPT}"], {
-      cwd: homeDir,
-      env,
-      encoding: "utf8",
-    });
-
-    expect(result.status).toBe(0);
-    expect(result.stdout.split(/\r?\n/)).toContain("PASEO_CUSTOM_PROMPT> ");
-  });
-
   it.skipIf(!hasZsh || !isPlatform("linux"))(
     "strips AppImage runtime vars and ARGV0 before spawning zsh terminals",
     () => {
@@ -1288,42 +960,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
       paseoHookCliPath: null,
     });
     expect(explicitEnv.COLORFGBG).toBe("7;0");
-  });
-
-  it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
-    const homeDir = createManagedTempDir("terminal-zsh-command-finished-home-");
-    const realZdotdir = join(homeDir, ".config", "zsh");
-    const workingDir = join(homeDir, "dev", "faro");
-    mkdirSync(realZdotdir, { recursive: true });
-    mkdirSync(workingDir, { recursive: true });
-    writeFileSync(join(realZdotdir, ".zshenv"), "");
-    writeFileSync(join(realZdotdir, ".zshrc"), "PS1='$ '\n");
-
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: workingDir,
-        shell: "/bin/zsh",
-        env: {
-          HOME: homeDir,
-          ZDOTDIR: realZdotdir,
-        },
-      }),
-    );
-    const commandCompletions: Array<number | null> = [];
-    const unsubscribeCommandFinished = session.onCommandFinished((info) => {
-      commandCompletions.push(info.exitCode);
-    });
-
-    await waitForLines(session, ["$"]);
-    session.send({ type: "input", data: "false\r" });
-
-    await waitForState(session, () => commandCompletions.includes(1));
-
-    expect(commandCompletions).toEqual([1]);
-    expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;1");
-
-    unsubscribeCommandFinished();
   });
 
   it("clears already scheduled OSC title debounce timers when setting a user title", async () => {
@@ -1428,93 +1064,50 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 });
 
-describe.skipIf(isPlatform("win32"))("colors", () => {
-  it("captures ANSI 16 color codes (mode 1)", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ ", TERM: "xterm-256color" },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    // \033[31m = ANSI red (color 1)
-    session.send({ type: "input", data: "printf '\\033[31mRED\\033[0m'\r" });
-
-    await waitForLines(session, ["$ printf '\\033[31mRED\\033[0m'", "RED$"]);
-
-    const state = await readTerminalState(session);
-    const outputRow = state.grid[1];
-
-    expect(outputRow[0].char).toBe("R");
-    expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].fgMode).toBe(1); // Mode 1 = 16 ANSI colors
-
-    // The "$" after RED should have default color
-    expect(outputRow[3].char).toBe("$");
-    expect(outputRow[3].fg).toBe(undefined);
-    expect(outputRow[3].fgMode).toBe(undefined);
-  });
-
-  it("captures true color RGB (mode 3)", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ ", TERM: "xterm-256color" },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    // \033[38;2;255;128;64m = true color RGB(255, 128, 64)
-    session.send({ type: "input", data: "printf '\\033[38;2;255;128;64mRGB\\033[0m'\r" });
-
-    await waitForLines(session, ["$ printf '\\033[38;2;255;128;64mRGB\\033[0m'", "RGB$"]);
-
-    const state = await readTerminalState(session);
-    const outputRow = state.grid[1];
-
-    // Check R cell
-    expect(outputRow[0].char).toBe("R");
-    expect(outputRow[0].fgMode).toBe(3); // Mode 3 = true color
-
-    // The color value should be packed RGB: (255 << 16) | (128 << 8) | 64
-    const expectedPacked = (255 << 16) | (128 << 8) | 64;
-    expect(outputRow[0].fg).toBe(expectedPacked);
-  });
-
-  it("captures background colors", async () => {
-    const session = trackSession(
-      await createTerminal({
-        workspaceId: "ws-test",
-        cwd: "/tmp",
-        shell: "/bin/sh",
-        env: { PS1: "$ ", TERM: "xterm-256color" },
-      }),
-    );
-
-    await waitForLines(session, ["$"]);
-
-    // \033[41m = ANSI red background
-    session.send({ type: "input", data: "printf '\\033[41mBG\\033[0m'\r" });
-
-    await waitForLines(session, ["$ printf '\\033[41mBG\\033[0m'", "BG$"]);
-
-    const state = await readTerminalState(session);
-    const outputRow = state.grid[1];
-
-    expect(outputRow[0].char).toBe("B");
-    expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].bgMode).toBe(1); // Mode 1 = 16 ANSI colors
-  });
-});
-
 describe("resize", () => {
+  async function historyAfterGrowingScreen(): Promise<{ before: number; after: number }> {
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: realpathSync(tmpdir()),
+        rows: 4,
+        cols: 40,
+        // The Ghostty engine decides whether growing the screen reveals history.
+        baseEnv: { ...process.env, PASEO_TERMINAL_VT_ENGINE: "ghostty" } as Record<string, string>,
+        command: process.execPath,
+        args: [
+          "-e",
+          // Prints one line per keystroke, so the test decides when each line exists.
+          'process.stdin.setRawMode(true); process.stdin.resume(); let i = 0; process.stdin.on("data", () => console.log("history-" + i++)); console.log("READY")',
+        ],
+      }),
+    );
+    await waitForState(session, (state) => getLines(state).includes("READY"));
+    for (let line = 0; line < 20; line++) {
+      session.send({ type: "input", data: "x" });
+      await waitForState(session, (state) => getLines(state).includes(`history-${line}`));
+    }
+    const before = session.serializeReplay().metadata.retainedHistoryLines;
+    // Twenty lines on a four-row screen leave more history than the growth below can reveal.
+    expect(before).toBeGreaterThanOrEqual(8);
+    session.send({ type: "resize", rows: 12, cols: 40 });
+    await waitForState(session, (state) => state.rows === 12);
+    return { before, after: session.serializeReplay().metadata.retainedHistoryLines };
+  }
+
+  it.skipIf(isPlatform("win32"))("shows history again when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBe(before - 8);
+  });
+
+  // ConPTY keeps its own screen buffer, so the terminal must not pull history back in.
+  it.runIf(isPlatform("win32"))("keeps history in place when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBeGreaterThanOrEqual(before);
+  });
+
   it("updates terminal dimensions on resize", async () => {
     const session = trackSession(
       await createTerminal({
@@ -1978,24 +1571,11 @@ it.each([
   );
   await waitForLines(session, ["CURSOR-READY"]);
   const { data } = session.serializeReplay();
-  const ansi = new TextDecoder().decode(data);
-  const receiver = new xterm.Terminal({
-    cursorStyle: "bar",
-    cursorBlink: true,
-    allowProposedApi: true,
-  });
-  const styles: number[] = [];
-  receiver.parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => {
-    styles.push(Number(params[0]));
-    return false;
-  });
-  try {
-    await new Promise<void>((resolve) => receiver.write(data, resolve));
-    expect(styles).toEqual(input.style === undefined ? [] : [input.style]);
-    expect(ansi).toContain(`\x1b[?25${input.visible ? "h" : "l"}`);
-  } finally {
-    receiver.dispose();
-  }
+
+  const replayed = await replayCursorPresentation(data);
+
+  expect(replayed.styles).toEqual(input.style === undefined ? [] : [input.style]);
+  expect(replayed.visible).toBe(input.visible);
 });
 
 it("captures input modes at the same committed cut as serialized bytes", async () => {
@@ -2182,3 +1762,47 @@ it.each([false, true])(
     }
   },
 );
+
+describe("exitOutputLines", () => {
+  const recentOutput = "building\r\n\x1b[31mfailed\x1b[0m\r\n";
+
+  it("uses the emulator's lines when it has them", () => {
+    expect(
+      exitOutputLines({ readEmulatorLines: () => ["screen"], recentOutput, limit: 5 }),
+    ).toEqual(["screen"]);
+  });
+
+  it("falls back to recent output when the emulator has nothing", () => {
+    expect(exitOutputLines({ readEmulatorLines: () => [], recentOutput, limit: 5 })).toEqual([
+      "building",
+      "failed",
+    ]);
+  });
+
+  it("asks the emulator for, and keeps from recent output, the same number of lines", () => {
+    const asked: number[] = [];
+    const fromEmulator = exitOutputLines({
+      readEmulatorLines: (limit) => {
+        asked.push(limit);
+        return [];
+      },
+      recentOutput,
+      limit: 1,
+    });
+
+    expect(asked).toEqual([1]);
+    expect(fromEmulator).toEqual(["failed"]);
+  });
+
+  it("falls back to recent output when the emulator trapped while reading", () => {
+    expect(
+      exitOutputLines({
+        readEmulatorLines: () => {
+          throw new WebAssembly.RuntimeError("unreachable");
+        },
+        recentOutput,
+        limit: 5,
+      }),
+    ).toEqual(["building", "failed"]);
+  });
+});

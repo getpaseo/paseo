@@ -14,7 +14,7 @@ Provider 是 Paseo 与外部 Agent CLI 之间的约定：daemon 如何启动二�
 
 Paseo 通过三种方式连接编程 Agent：
 
-- **原生 Provider**：Paseo 为 10 个 Agent 提供了结构化集成，在 CLI 支持的情况下包含权限模式元数据、会话导入和用量报告。
+- **原生 Provider**：Paseo 为 11 个 Agent 提供了结构化集成，在 CLI 支持的情况下包含权限模式元数据、会话导入和用量报告。
 - **ACP 目录中的 Agent**：Paseo 通过通用适配器运行任何使用 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的 Agent。应用内目录列出了 37 个以上的 ACP Agent，你可以直接从设置中添加。
 - **自定义 Provider 和 Provider 插件**：在[自定义 Provider](/docs/providers/custom) 中配置额外的 Provider 条目、替代 API 端点、自定义二进制文件或未列入目录的 ACP Agent，也可以构建或安装 [Provider 插件](/docs/plugins/providers)。
 
@@ -32,6 +32,7 @@ Paseo 通过三种方式连接编程 Agent：
 | [fx](/docs/providers/fx)                         | `fx`（`fx acp`）             | 从设置中添加 | 经由 ACP 运行 Vercel Labs 的编程 Agent。                          |
 | [GitHub Copilot](/docs/providers/github-copilot) | `copilot`（`copilot --acp`） | 默认启用     | 经由 ACP 运行 GitHub 的 AI 结对编程助手。                         |
 | [Hoplite](/docs/providers/hoplite)               | `hoplite`（`hoplite acp`）   | 从设置中添加 | 经由 ACP 运行云端编程 Agent。                                     |
+| [Mistral Vibe](/docs/providers/mistral-vibe)     | `vibe-acp`                   | 默认启用     | 经由 ACP 运行 Mistral 的编程 Agent。                              |
 | [Muse Code](/docs/providers/muse-code)           | `muse`（`muse serve`）       | 默认启用     | 经由 MSP 运行 Meta 的终端编程 Agent。                             |
 | [Oh My Pi](/docs/providers/omp)                  | `omp`                        | 默认关闭     | 支持多家 Provider 的编程 Agent，可在设置或 `config.json` 中启用。 |
 | [OpenCode](/docs/providers/opencode)             | `opencode`                   | 默认启用     | 开源编程助手。                                                    |
@@ -77,7 +78,6 @@ Paseo 可以运行任何使用 [Agent Client Protocol](https://agentclientprotoc
 - [Kiro CLI](https://kiro.dev/docs/cli/acp/)：Amazon 的编程 Agent。
 - [MiniMax Code](https://agent.minimax.io)：MiniMax 的终端编程 Agent。
 - [Minion Code](https://github.com/femto/minion-code)：基于 Minion 框架的编程 Agent。
-- [Mistral Vibe](https://github.com/mistralai/mistral-vibe)：Mistral 的开源 CLI 助手。
 - [Nova](https://www.compassap.ai/portfolio/nova.html)：Compass AI 的软件工程师。
 - [Poolside](https://docs.poolside.ai/cli/pool)：Poolside 的编程 Agent。
 - [Qoder](https://qoder.com)：Agent 式编程助手。

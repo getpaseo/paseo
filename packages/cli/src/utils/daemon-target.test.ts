@@ -102,6 +102,14 @@ test("TLS guidance keeps port 80 from the bare endpoint", () => {
   expect(result.details).toContain("wss://example.test:80/ws");
 });
 
+test("a refused connection points at the endpoint and credentials", () => {
+  const result = buildDaemonConnectionCommandError({
+    target: { kind: "endpoint", host: "example.test:12345" },
+    error: new Error("connect ECONNREFUSED"),
+  });
+  expect(result.details).toContain("Check the selected endpoint and credentials");
+});
+
 test("explicit network targets use the supplied password", () => {
   expect(resolveDaemonPassword("tcp://localhost:6767?password=explicit")).toBe("explicit");
 });

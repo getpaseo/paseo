@@ -14,6 +14,7 @@ import * as ReactNative from "react-native";
 import * as ReactQuery from "@tanstack/react-query";
 import * as Zod from "zod";
 import { type PluginCleanup } from "@getpaseo/plugin";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import {
   type PluginClientContext,
   type PluginAgentPanelContribution,
@@ -55,19 +56,29 @@ import {
   defaultSidebarViewSelectionStore,
   type SidebarViewSelectionStore,
 } from "./sidebar-view/selection";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
-const TIMELINE_ITEM_TYPES = new Set([
-  "user_message",
-  "assistant_message",
-  "reasoning",
-  "tool_call",
-  "todo",
-  "notification",
-  "error",
-  "compaction",
-]);
+// Exhaustive so that a new item type does not compile until it is marked here.
+const TRANSFORMABLE_ITEM_TYPES: Record<AgentTimelineItem["type"], boolean> = {
+  user_message: true,
+  assistant_message: true,
+  reasoning: true,
+  tool_call: true,
+  todo: true,
+  notification: true,
+  error: true,
+  compaction: true,
+  provider_switch: true,
+  // Transformers emit plugin rows, so they never receive them.
+  plugin: false,
+};
+const TIMELINE_ITEM_TYPES = new Set(
+  Object.entries(TRANSFORMABLE_ITEM_TYPES).flatMap(([type, transformable]) =>
+    transformable ? [type] : [],
+  ),
+);
 
 function normalizePanelLocations(
   panelId: string,
@@ -193,29 +204,7 @@ export function runPluginClientBundle(
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
   const id = installation.pluginId;
-  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
-    surfaces: [],
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-  };
+  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = emptyPluginContributions();
   const surfaceIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
   const settingsScreenIds = new Set<string>();
@@ -1063,6 +1052,7 @@ export function runPluginClientBundle(
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
+    codeBlockRenderers: collector.codeBlockRenderers,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

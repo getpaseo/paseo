@@ -27,22 +27,24 @@ import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { SeparateSettingsCards, useIsNestedCard } from "./nested-cards";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
+export { NestedSettingsCards, SeparateSettingsCards, SettingsCardHeader } from "./nested-cards";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
 export { SettingsCollapsibleRow } from "./collapsible-row";
 export { SettingsDetailRow } from "./detail-row";
-export type { SettingsRowHintStatus } from "./row-header";
+export { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsRowMenu } from "./row-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
-export type SettingsRowControlLayout = "intrinsic" | "fill";
+export type SettingsRowControlLayout = "intrinsic" | "fill" | "paired" | "stacked";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -59,6 +61,12 @@ interface AppRowExtras {
    * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
    * - `"fill"`: holds a compact inline width via a 999:1 flex ratio with the label and stretches
    *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
+   * - `"paired"`: like `"fill"`, with a column wide enough for a select and a text field beside
+   *   it. The column keeps its width whatever it holds, so the select's left edge never moves.
+   *   Its error takes a line under the whole row, so a failure never moves the label off the
+   *   select's line.
+   * - `"stacked"`: always takes its own line under the label, at the row's full inner width (for
+   *   values too long to read beside it, with their actions).
    */
   controlLayout?: SettingsRowControlLayout;
   /** Marks a text hint as work under way, a fault, or a value still loading. */
@@ -77,16 +85,18 @@ interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, 
 }
 
 export function SettingsCard({ children, testID }: { children: ReactNode; testID?: string }) {
+  const nested = useIsNestedCard();
+  const rows = Children.toArray(children).map((child, index) => (
+    <View
+      key={isValidElement(child) ? child.key : index}
+      style={index ? settingsStyles.rowBorder : undefined}
+    >
+      {child}
+    </View>
+  ));
   return (
-    <View style={settingsStyles.card} testID={testID}>
-      {Children.toArray(children).map((child, index) => (
-        <View
-          key={isValidElement(child) ? child.key : index}
-          style={index ? settingsStyles.rowBorder : undefined}
-        >
-          {child}
-        </View>
-      ))}
+    <View style={nested ? styles.nestedCard : settingsStyles.card} testID={testID}>
+      {nested ? <SeparateSettingsCards>{rows}</SeparateSettingsCards> : rows}
     </View>
   );
 }
@@ -107,7 +117,12 @@ export function SettingsRow({
   const layout = useSettingsRowLayout();
   const hasLinks = links !== undefined && links.length > 0;
   const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
-  const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
+  // A plugin may put a row beside its cards.
+  const looseInCard = useIsNestedCard();
+  const rowStyle = useMemo(
+    () => [layout.row, styles.adaptiveRow, looseInCard && styles.fullBleed],
+    [layout, looseInCard],
+  );
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
     [hasSubtext],
@@ -116,7 +131,22 @@ export function SettingsRow({
     () => (label ? layout.hint : [layout.hint, styles.hintOnly]),
     [label, layout],
   );
-  const controlStyle = controlLayout === "fill" ? styles.controlFluid : styles.control;
+  const controlStyle = {
+    intrinsic: styles.control,
+    fill: styles.controlFluid,
+    paired: styles.controlPaired,
+    stacked: styles.controlStacked,
+  }[controlLayout];
+  const errorBelow = controlLayout === "paired";
+  const errorLine = error ? (
+    <Text
+      accessibilityRole="alert"
+      style={errorBelow ? styles.errorBelow : settingsStyles.rowError}
+      testID={errorTestID}
+    >
+      {error}
+    </Text>
+  ) : null;
 
   return (
     <View style={rowStyle} testID={testID}>
@@ -132,11 +162,7 @@ export function SettingsRow({
               ))}
             </View>
           ) : null}
-          {error ? (
-            <Text accessibilityRole="alert" style={settingsStyles.rowError} testID={errorTestID}>
-              {error}
-            </Text>
-          ) : null}
+          {errorBelow ? null : errorLine}
         </View>
       </View>
       {children ? (
@@ -144,6 +170,7 @@ export function SettingsRow({
           <ControlSizeProvider size={layout.controlSize}>{children}</ControlSizeProvider>
         </View>
       ) : null}
+      {errorBelow ? errorLine : null}
     </View>
   );
 }
@@ -228,30 +255,54 @@ export function SettingsSelect<Value extends string>({
   options,
   onValueChange,
   disabled,
+  placeholder,
+  beside,
   ...row
-}: SettingsSelectProps<Value> & AppRowExtras) {
-  const selectedLabel = options.find((option) => option.value === value)?.label ?? value;
+}: Omit<SettingsSelectProps<Value>, "value"> &
+  AppRowExtras & {
+    /** Undefined while nothing is chosen, which no option stands for. */
+    value: Value | undefined;
+    placeholder?: string;
+    /**
+     * A control on the select's own line, such as the key a chosen option needs. Drawn in the
+     * `"paired"` layout, which keeps the line while there is nothing beside the select.
+     */
+    beside?: ReactNode;
+  }) {
+  const selectedLabel =
+    options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
+  const paired = row.controlLayout === "paired";
+  const menu = (
+    <DropdownMenu>
+      <DropdownTrigger
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={`${row.label}: ${selectedLabel}`}
+      >
+        {selectedLabel}
+      </DropdownTrigger>
+      <DropdownMenuContent side="bottom" align={paired ? "start" : "end"} width={220} scrollable>
+        {options.map((option) => (
+          <SettingsOption
+            key={option.value}
+            option={option}
+            selected={option.value === value}
+            onValueChange={onValueChange}
+          />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  if (!paired) {
+    return <SettingsRow {...row}>{menu}</SettingsRow>;
+  }
   return (
     <SettingsRow {...row}>
-      <DropdownMenu>
-        <DropdownTrigger
-          disabled={disabled}
-          accessibilityRole="button"
-          accessibilityLabel={`${row.label}: ${selectedLabel}`}
-        >
-          {selectedLabel}
-        </DropdownTrigger>
-        <DropdownMenuContent side="bottom" align="end" width={220}>
-          {options.map((option) => (
-            <SettingsOption
-              key={option.value}
-              option={option}
-              selected={option.value === value}
-              onValueChange={onValueChange}
-            />
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <View style={styles.pairedLine}>
+        {/* Alone, the select fills the line; with a control beside it, it keeps to its label. */}
+        <View style={beside ? undefined : styles.pairedSelectAlone}>{menu}</View>
+        {beside}
+      </View>
     </SettingsRow>
   );
 }
@@ -259,12 +310,13 @@ export function SettingsSelect<Value extends string>({
 export function SettingsInput({
   initialValue,
   onChangeText,
+  onSubmitEditing,
   placeholder,
   disabled,
   secureTextEntry,
   ref,
   ...row
-}: SettingsInputProps & AppRowExtras) {
+}: SettingsInputProps & AppRowExtras & { onSubmitEditing?: () => void }) {
   const input = useRef<EditingTextInputHandle>(null);
   useImperativeHandle(
     ref,
@@ -282,6 +334,7 @@ export function SettingsInput({
         ref={input}
         initialValue={initialValue}
         onChangeText={onChangeText}
+        onSubmitEditing={onSubmitEditing}
         placeholder={placeholder}
         editable={!disabled}
         secureTextEntry={secureTextEntry}
@@ -307,6 +360,9 @@ export function SettingsAction({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // In a card inside another, rows reach the edges of the one around them, past its inset.
+  fullBleed: { marginHorizontal: -theme.spacing[4] },
+  nestedCard: { marginHorizontal: -theme.spacing[4], marginBottom: -theme.spacing[2] },
   switchWithMenu: {
     flexDirection: "row",
     alignItems: "center",
@@ -352,5 +408,29 @@ const styles = StyleSheet.create((theme) => ({
     flexBasis: 240,
     minWidth: 0,
     maxWidth: "100%",
+  },
+  controlPaired: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 480,
+    minWidth: 0,
+    maxWidth: "100%",
+  },
+  controlStacked: { flexGrow: 1, flexBasis: "100%", minWidth: 0 },
+  pairedLine: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  pairedSelectAlone: { flexGrow: 1 },
+  errorBelow: {
+    flexBasis: "100%",
+    // Without it the line is as wide as the longest word, and a URL or token leaves the card.
+    minWidth: 0,
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.sm,
+    // Pulls the sentence back up toward the control the row's wrap gap pushed it from.
+    marginTop: -theme.spacing[2],
   },
 }));

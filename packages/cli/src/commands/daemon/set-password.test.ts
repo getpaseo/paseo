@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, test } from "vitest";
 import http from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import type { Command } from "commander";
@@ -13,6 +13,7 @@ import { connectToDaemon } from "../../utils/client.js";
 import {
   persistDaemonPasswordHash,
   runSetPasswordCommand,
+  setDaemonPasswordInConfig,
   type PromptPassword,
 } from "./set-password.js";
 
@@ -160,6 +161,62 @@ describe("daemon set-password command", () => {
     expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
   });
 
+  test("preserves other config fields and replaces the hash already saved", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-preserve-"));
+    homes.push(home);
+    const configPath = path.join(home, "config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        daemon: { listen: "127.0.0.1:9999", relay: { enabled: false } },
+        app: { baseUrl: "https://app.paseo.sh" },
+      }),
+    );
+
+    const written = await setDaemonPasswordInConfig("shared-secret", { home });
+    expect(written.configPath).toBe(configPath);
+    expect(written.restartCommand).toBe(`paseo daemon restart --home ${JSON.stringify(home)}`);
+    const config = JSON.parse(await readFile(configPath, "utf-8"));
+    expect(config.daemon.listen).toBe("127.0.0.1:9999");
+    expect(config.daemon.relay.enabled).toBe(false);
+    expect(config.app.baseUrl).toBe("https://app.paseo.sh");
+    const firstHash = config.daemon.auth.password;
+    expect(firstHash).toMatch(/^\$2[aby]\$12\$/);
+    expect(await isBearerTokenValidAsync({ password: firstHash, token: "shared-secret" })).toBe(
+      true,
+    );
+
+    await runSetPasswordCommand(
+      {
+        home,
+        daemonTarget: { kind: "instance", home },
+        promptPassword: promptSequence(["new-secret", "new-secret"]),
+      },
+      {} as Command,
+    );
+    const hash = readPersistedConfig(home).daemon?.auth?.password;
+    expect(hash).toBeTruthy();
+    expect(await isBearerTokenValidAsync({ password: hash, token: "new-secret" })).toBe(true);
+    // Four cost-12 bcrypt operations overrun the 5 s default on a loaded machine.
+  }, 30_000);
+
+  test("refuses a mismatched confirmation", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-mismatch-"));
+    homes.push(home);
+
+    await expect(
+      runSetPasswordCommand(
+        {
+          home,
+          daemonTarget: { kind: "instance", home },
+          promptPassword: promptSequence(["first-secret", "second-secret"]),
+        },
+        {} as Command,
+      ),
+    ).rejects.toMatchObject({ code: "PASSWORD_MISMATCH" });
+  });
+
   test("rejects passwords over 72 UTF-8 bytes", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-len-"));
     homes.push(home);
@@ -228,6 +285,37 @@ describe("daemon set-password command", () => {
     expect(removeRes.data.appliedLive).toBe(true);
     expect(calls).toEqual([{ password: "live-secret" }, { password: null }]);
   });
+
+  test.each([
+    { disconnected: 0, message: "Daemon password removed." },
+    { disconnected: 1, message: "Daemon password removed.\nDisconnected 1 other remote session." },
+    { disconnected: 3, message: "Daemon password removed.\nDisconnected 3 other remote sessions." },
+  ])(
+    "says how many sessions a removal disconnected: $disconnected",
+    async ({ disconnected, message }) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-removed-"));
+      homes.push(home);
+
+      const result = await runSetPasswordCommand(
+        {
+          home,
+          remove: true,
+          daemonTarget: { kind: "instance", home },
+          connectLiveClient: async () => ({
+            getLastServerInfoMessage: () => ({ features: { daemonPasswordManagement: true } }),
+            setDaemonPassword: async () => ({
+              passwordConfigured: false,
+              disconnectedSessionCount: disconnected,
+            }),
+            close: async () => {},
+          }),
+        },
+        {} as Command,
+      );
+
+      expect(result.data.message).toBe(message);
+    },
+  );
 
   test("persistDaemonPasswordHash removes empty auth object cleanly", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-persist-"));

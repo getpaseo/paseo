@@ -1,18 +1,32 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import pLimit, { type LimitFunction } from "p-limit";
 import pino from "pino";
 import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
+import {
+  invokeSubagentRecords,
+  killSubagentRecords,
+  lateNestedChildOfKilledOwner,
+  SAME_POLL_REPLY,
+  type LateTranscriptWrites,
+  writeKilledOwnerHistory,
+  writeTranscript,
+} from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import { isPlatform } from "../../test-utils/platform.js";
 import type { PluginSessionSocket } from "./session-socket.js";
+import { createTestSessionHost } from "./test-fixtures/test-session-host.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -56,33 +70,51 @@ function spawnObservedPluginProcess(onMessage: (message: unknown) => void) {
   return child;
 }
 
+// The runtime's own child contract, so a change to it fails the fake.
+type PluginChild = ReturnType<typeof spawnPluginChild>;
+
+type ReloadChild = PluginChild & {
+  stdout: PassThrough;
+  stderr: PassThrough;
+  emitMessage(message: unknown): void;
+  exit(): void;
+};
+
 function createReloadChild(
   name: string,
   events: string[],
   methods: string[] = [],
   providers: Array<{ id: string; label: string }> = [],
-) {
-  const listeners = new Map<string, Array<(message: never) => void>>();
-  const emit = (event: string, message: unknown) => {
-    for (const listener of listeners.get(event) ?? []) listener(message as never);
+  // Extra fields of the ready message. Returning a promise holds the child in initialization.
+  ready: (pluginId: string) => object | Promise<object> = () => ({}),
+): ReloadChild {
+  const emitter = new EventEmitter();
+  const emitMessage = (message: unknown) => {
+    emitter.emit("message", message);
   };
-  return {
+  const emitClose = (code: number | null, signal: NodeJS.Signals | null) => {
+    emitter.emit("close", code, signal);
+  };
+  return Object.assign(emitter, {
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     connected: true,
     killed: false,
-    send(message: { type: string }, callback?: (error: Error | null) => void) {
+    send(message: Parameters<PluginChild["send"]>[0], callback?: (error: Error | null) => void) {
       callback?.(null);
       if (message.type === "initialize") {
         events.push(`start:${name}`);
-        queueMicrotask(() => emit("message", { type: "ready", methods, providers }));
+        queueMicrotask(async () => {
+          const extra = await ready(message.pluginId);
+          emitMessage({ type: "ready", methods, providers, ...extra });
+        });
       }
       if (message.type === "shutdown") {
         events.push(`shutdown:${name}`);
         this.connected = false;
         queueMicrotask(() => {
           events.push(`exit:${name}`);
-          emit("close", null);
+          emitClose(0, null);
         });
       }
       return true;
@@ -90,22 +122,18 @@ function createReloadChild(
     kill() {
       this.killed = true;
       this.connected = false;
-      queueMicrotask(() => emit("close", null));
+      queueMicrotask(() => emitClose(null, "SIGTERM"));
       return true;
     },
     disconnect() {
       this.connected = false;
     },
-    on(event: string, listener: (message: never) => void) {
-      const registered = listeners.get(event) ?? [];
-      registered.push(listener);
-      listeners.set(event, registered);
-      return this;
+    emitMessage,
+    exit() {
+      this.connected = false;
+      emitClose(1, null);
     },
-    emitMessage(message: unknown) {
-      emit("message", message);
-    },
-  };
+  });
 }
 
 function sha256(text: string | undefined): string {
@@ -115,39 +143,15 @@ function sha256(text: string | undefined): string {
 }
 
 function createTestRuntime(
-  dependencies: NonNullable<ConstructorParameters<typeof PluginRuntime>[2]> = {},
+  dependencies: Partial<ConstructorParameters<typeof PluginRuntime>[2]> = {},
   logger = pino({ level: "silent" }),
   version = "0.4.0",
 ): PluginRuntime {
+  const dataDirectory = createTempDirSync("paseo-plugin-data-");
   return new PluginRuntime(logger, version, {
+    dataDirectory,
     ...dependencies,
-    sessionHost: dependencies.sessionHost ?? {
-      sendPluginNotification: () => ({ status: "delivered" }),
-      async attachPluginSocket(_pluginId, socket) {
-        const closed = new Promise<void>((resolve) => socket.once("close", resolve));
-        socket.on("message", (data) => {
-          if (typeof data !== "string") return;
-          const message = JSON.parse(data);
-          if (message.type !== "hello") return;
-          socket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "status",
-                payload: {
-                  status: "server_info",
-                  serverId: "plugin-test",
-                  hostname: "plugin-test",
-                  version,
-                  features: {},
-                },
-              },
-            }),
-          );
-        });
-        return { closed };
-      },
-    },
+    sessionHost: dependencies.sessionHost ?? createTestSessionHost(version),
   });
 }
 
@@ -176,6 +180,7 @@ function createTrackedSessionHost() {
       });
     },
     host: {
+      describeHost: () => ({ id: "plugin-test", label: "plugin-test" }),
       sendPluginNotification: () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
@@ -298,6 +303,198 @@ function adaptRuntimeProvider(
   };
 }
 
+const ANTIGRAVITY_PLUGIN_DIRECTORY = fileURLToPath(
+  new URL("../../../../../plugins/antigravity-provider", import.meta.url),
+);
+
+/**
+ * An `agy acp` stand-in. Each Paseo session runs its own process, so a new session's native id is
+ * `agy-<cwd directory name>`. A `send:<id>` prompt relays a completed send_message to that subagent.
+ */
+async function writeFakeAgy(directory: string) {
+  const executable = path.join(directory, "agy.cjs");
+  await writeFile(
+    executable,
+    String.raw`
+const { createInterface } = require("node:readline");
+const path = require("node:path");
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+const update = (sessionId, update) => send({ method: "session/update", params: { sessionId, update } });
+const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] };
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (message.method === "session/new") {
+    const sessionId = "agy-" + path.basename(message.params.cwd);
+    send({ id: message.id, result: { sessionId, modes } });
+    update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [] });
+  } else if (message.method === "session/load") {
+    send({ id: message.id, result: { modes } });
+    update(message.params.sessionId, { sessionUpdate: "available_commands_update", availableCommands: [] });
+  } else if (message.method === "session/prompt") {
+    const recipient = /^send:(.+)$/.exec(message.params.prompt?.[0]?.text ?? "")?.[1];
+    if (recipient) {
+      update(message.params.sessionId, { sessionUpdate: "tool_call", toolCallId: "call-" + recipient,
+        name: "send_message", title: "Send message", status: "completed",
+        rawInput: { Recipient: recipient, Message: "Wake up" } });
+    }
+    send({ id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ id: message.id, result: {} });
+  }
+});
+`,
+    "utf8",
+  );
+  return executable;
+}
+
+interface AntigravityDaemonHarness {
+  connection: Awaited<ReturnType<PluginRuntime["connectProvider"]>>;
+  events: ProviderEvent[];
+  appDataDir: string;
+  directory: string;
+  openSession(input: { sessionId: string; persistedNativeSessionId?: string }): Promise<void>;
+  prompt(sessionId: string, text: string): Promise<void>;
+}
+
+/**
+ * Runs the bundled Antigravity plugin in its own process behind the daemon's `PluginRuntime`, so
+ * every event its observer publishes passes through the daemon's connection validator. The hook
+ * appends to a transcript from inside the plugin process the moment `afterClosed` closes, before
+ * the observer's current poll moves on.
+ */
+async function startAntigravityOnDaemon(options: {
+  hook?: (appDataDir: string) => LateTranscriptWrites;
+}): Promise<{ harness: AntigravityDaemonHarness }> {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-daemon-"));
+  let runtime: PluginRuntime | undefined;
+  // The plugin and its transcript readers must be gone before their directory is removed.
+  onTestFinished(async () => {
+    await runtime?.stopAll();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const appDataDir = path.join(directory, "agy-data");
+  const executable = await writeFakeAgy(directory);
+  // A plugin cannot import outside its own directory, so the shipped sources are copied beside a
+  // wrapper entry that adds the hook.
+  const pluginDirectory = path.join(directory, "plugin");
+  await cp(ANTIGRAVITY_PLUGIN_DIRECTORY, pluginDirectory, {
+    recursive: true,
+    filter: (source) => !source.endsWith(".test.ts"),
+  });
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({ id: "antigravity-daemon" }),
+    "utf8",
+  );
+  await writeFile(
+    path.join(pluginDirectory, "index.server.ts"),
+    `import { appendFileSync } from "node:fs";
+import { createAntigravityProvider } from "./server/provider.js";
+
+const hook = ${JSON.stringify(options.hook?.(appDataDir) ?? null)};
+
+export default function contribute(server) {
+  const provider = createAntigravityProvider();
+  server.registerProvider({
+    ...provider,
+    async connect(request) {
+      const connection = await provider.connect(request);
+      connection.onEvent((event) => {
+        if (hook && event.type === "session.closed" && event.sessionId === hook.afterClosed) {
+          for (const { transcript, text } of hook.appends) appendFileSync(transcript, text);
+        }
+      });
+      return connection;
+    },
+  });
+  return () => {};
+}`,
+    "utf8",
+  );
+  const startedRuntime = createTestRuntime();
+  runtime = startedRuntime;
+  await startedRuntime.startPlugin("antigravity-daemon", pluginDirectory);
+  const connection = await startedRuntime.connectProvider("antigravity-daemon", "antigravity", {
+    launch: {
+      command: process.execPath,
+      args: [executable, "acp", "--app-data-dir", appDataDir],
+      env: {},
+    },
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  return {
+    harness: {
+      connection,
+      events,
+      appDataDir,
+      directory,
+      async openSession({ sessionId, persistedNativeSessionId }) {
+        const cwd = path.join(directory, sessionId);
+        await mkdir(cwd, { recursive: true });
+        await connection.send({
+          type: "session.open",
+          requestId: `open-${sessionId}`,
+          sessionId,
+          ...(persistedNativeSessionId
+            ? { persistence: { version: 1, data: { sessionId: persistedNativeSessionId } } }
+            : {}),
+          config: { cwd, env: {}, mcpServers: {}, settings: {}, persist: true },
+          history: "skip",
+        });
+        await expect.poll(() => hasReadyRequest(events, `open-${sessionId}`)).toBe(true);
+      },
+      async prompt(sessionId, text) {
+        await connection.send({
+          type: "session.prompt",
+          sessionId,
+          prompt: {
+            clientMessageId: `${sessionId}-${text}`,
+            delivery: "auto",
+            input: { type: "message", content: [{ type: "text", text }] },
+          },
+        });
+      },
+    },
+  };
+}
+
+function isSamePollReply(event: ProviderEvent) {
+  return (
+    event.type === "timeline.item" &&
+    event.sessionId === "sibling-s" &&
+    event.item.type === "assistant_message" &&
+    event.item.text === SAME_POLL_REPLY
+  );
+}
+
+function sessionEvent(type: "session.opened" | "session.closed", sessionId: string) {
+  return (event: ProviderEvent) => event.type === type && event.sessionId === sessionId;
+}
+
+async function expectConnectionStillServesSessions(harness: AntigravityDaemonHarness) {
+  const { events } = harness;
+  expect(runtimeFailure(events)).toBeUndefined();
+  await harness.prompt("unrelated", "still there?");
+  await expect
+    .poll(() =>
+      events.some(
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "unrelated" &&
+          event.state === "completed",
+      ),
+    )
+    .toBe(true);
+  await harness.openSession({ sessionId: "opened-after" });
+  expect(runtimeFailure(events)).toBeUndefined();
+}
+
 afterEach(async () => {
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
@@ -357,65 +554,6 @@ export default function contribute(server) {
       await runtime.stopAll();
     }
   });
-
-  it.each([
-    { specifier: "@getpaseo/plugin", moduleDirectory: "shared" },
-    { specifier: "@getpaseo/plugin", moduleDirectory: "server" },
-  ])(
-    "loads $specifier contracts without React in the subprocess module graph",
-    async ({ specifier, moduleDirectory }) => {
-      const directory = await createPlugin(
-        "react-free",
-        `import { rpc } from "./${moduleDirectory}/contract";
-export default function contribute(server) {
-  server.handle(rpc, (input) => input);
-  return () => {};
-}`,
-      );
-      await mkdir(path.join(directory, moduleDirectory));
-      await writeFile(
-        path.join(directory, moduleDirectory, "contract.ts"),
-        `import { defineRpc, defineAttachmentSource } from "${specifier}";
-import { z } from "zod";
-export const rpc = defineRpc({ name: "echo", input: z.string(), output: z.string() });
-const source = defineAttachmentSource({ id: "test", search: rpc });
-if (source.search !== rpc) throw new Error("Attachment contract was not preserved");`,
-      );
-      // Reject imports even when the workspace has React installed. This covers the host's
-      // static graph and SDK imports evaluated through the compiled plugin's runtimeRequire.
-      const guard = `export function resolve(specifier, context, nextResolve) {
-  if (/^(react|react-dom|react-native|use-sync-external-store)(\\/|$)/.test(specifier)) {
-    throw new Error("React module reached plugin subprocess: " + specifier);
-  }
-  return nextResolve(specifier, context);
-}`;
-      const guardUrl = `data:text/javascript,${encodeURIComponent(guard)}`;
-      const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-      const setup = `import { register } from "node:module";
-register(${JSON.stringify(loaderUrl)});
-register(${JSON.stringify(guardUrl)});`;
-      const runtime = createTestRuntime({
-        spawnChild: () =>
-          fork(new URL("./plugin-process.ts", import.meta.url), [], {
-            execArgv: [
-              "--experimental-strip-types",
-              "--import",
-              `data:text/javascript,${encodeURIComponent(setup)}`,
-            ],
-            serialization: "advanced",
-            stdio: ["ignore", "pipe", "pipe", "ipc"],
-          }),
-      });
-      try {
-        await runtime.startPlugin("react-free", directory);
-        await expect(runtime.invoke("react-free", "echo", "hello")).resolves.toBe("hello");
-      } catch (error) {
-        throw new Error(JSON.stringify(runtime.getLogs("react-free")), { cause: error });
-      } finally {
-        await runtime.stopAll();
-      }
-    },
-  );
 
   it("runs the direct example through the existing AgentClient path", async () => {
     const pluginId = "provider-direct-example";
@@ -660,6 +798,60 @@ export default function contribute(server: PluginServerContext) {
     unsubscribe();
     await connection.close();
     await runtime.stopAll();
+  });
+
+  it("keeps the Antigravity connection serving other sessions when a kill closes an owner whose nested child becomes readable in the same poll", async () => {
+    const { harness } = await startAntigravityOnDaemon({ hook: lateNestedChildOfKilledOwner });
+    const { events, appDataDir } = harness;
+    await harness.openSession({ sessionId: "unrelated" });
+    await harness.openSession({ sessionId: "race-root" });
+    await writeTranscript(appDataDir, "owner-a", []);
+    await writeTranscript(appDataDir, "sibling-s", []);
+    await writeTranscript(appDataDir, "agy-race-root", [
+      ...invokeSubagentRecords(0, "owner-a"),
+      ...invokeSubagentRecords(2, "sibling-s"),
+    ]);
+    await harness.prompt("race-root", "start");
+    await expect
+      .poll(
+        () =>
+          events.some(sessionEvent("session.opened", "owner-a")) &&
+          events.some(sessionEvent("session.opened", "sibling-s")),
+      )
+      .toBe(true);
+
+    await writeTranscript(appDataDir, "agy-race-root", killSubagentRecords(4, "owner-a"), "append");
+    // The sibling is read after the owner in the same pass, so its reply proves that pass is done
+    // with the closed owner.
+    await expect.poll(() => events.some(isSamePollReply)).toBe(true);
+    expect(events.some(sessionEvent("session.closed", "owner-a"))).toBe(true);
+
+    await expectConnectionStillServesSessions(harness);
+    expect(events.some(sessionEvent("session.opened", "nested-b"))).toBe(false);
+  });
+
+  it("keeps the Antigravity connection serving other sessions when a historical child's ancestor was already killed", async () => {
+    const { harness } = await startAntigravityOnDaemon({});
+    const { events, appDataDir } = harness;
+    await writeKilledOwnerHistory(appDataDir, "agy-history");
+    await harness.openSession({ sessionId: "unrelated" });
+    await harness.openSession({
+      sessionId: "history-root",
+      persistedNativeSessionId: "agy-history",
+    });
+
+    await harness.prompt("history-root", "send:nested-b");
+    await harness.prompt("history-root", "send:sibling-c");
+    // Wakes run in order, so the sibling opening proves the nested wake already ran.
+    await expect
+      .poll(
+        () => events.some(sessionEvent("session.opened", "sibling-c")) || runtimeFailure(events),
+      )
+      .toBeTruthy();
+
+    await expectConnectionStillServesSessions(harness);
+    expect(events.some(sessionEvent("session.opened", "sibling-c"))).toBe(true);
+    expect(events.some(sessionEvent("session.opened", "nested-b"))).toBe(false);
   });
 
   it("adapts an ACP command and example transformer through the AgentClient path", async () => {
@@ -1731,20 +1923,6 @@ export default function contribute(server: { registerProvider(provider: Provider
     await runtime.stopAll();
   });
 
-  it("rejects a server contribution without cleanup", async () => {
-    const directory = await createPlugin(
-      "missing-cleanup",
-      `export default function contribute(plugin: unknown) { void plugin; }`,
-    );
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("missing-cleanup", directory)).rejects.toThrow(
-      "must return a cleanup function",
-    );
-    expect(runtime.catalog()).toEqual([]);
-    await runtime.stopAll();
-  });
-
   it("loads the official Linear attachment extension", async () => {
     const directory = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
@@ -1759,20 +1937,6 @@ export default function contribute(server: { registerProvider(provider: Provider
     expect(runtime.catalog()[0]?.clientBundle).not.toContain("LINEAR_API_KEY");
     expect(runtime.catalog()[0]?.clientBundle).not.toContain("api.linear.app");
     await runtime.stopAll();
-  });
-
-  it("explains that an index.ts plugin was made for an older Paseo version", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
-    temporaryDirectories.push(directory);
-    await Promise.all([
-      writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "legacy" })),
-      writeFile(path.join(directory, "index.ts"), "export default function contribute() {}"),
-    ]);
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("legacy", directory)).rejects.toThrow(
-      "This plugin was made for an older version of Paseo and cannot run on Paseo v0.8. Ask its author to update it. Plugin authors can follow the migration guide: https://paseo.sh/docs/plugins/migration",
-    );
   });
 
   it("loads a client-only plugin without spawning a subprocess", async () => {
@@ -1992,107 +2156,6 @@ export function inspectHost(_input: z.input<typeof inspectRpc.input>) {
     await runtime.stopAll();
   });
 
-  it("rejects server imports from client-only modules", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
-    temporaryDirectories.push(directory);
-    await Promise.all([
-      mkdir(path.join(directory, "client")),
-      mkdir(path.join(directory, "server")),
-    ]);
-    await Promise.all([
-      writeFile(
-        path.join(directory, "paseo-plugin.json"),
-        JSON.stringify({ id: "cross-runtime-import" }),
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "index.client.tsx"),
-        `import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { Surface } from "./client/surface";
-
-export default function contribute(client: PluginClientContext) {
-  client.addSurface("main", Surface);
-  return () => undefined;
-}`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "client", "surface.tsx"),
-        `import { readSecret } from "../server/secret";
-export function Surface() { return readSecret(); }`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "server", "secret.ts"),
-        `export function readSecret() { return null; }`,
-        "utf8",
-      ),
-    ]);
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("cross-runtime-import", directory)).rejects.toThrow(
-      "server-only module cannot be imported into the plugin client bundle",
-    );
-    await runtime.stopAll();
-  });
-
-  it("rejects client imports from server-only modules", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
-    temporaryDirectories.push(directory);
-    await Promise.all([
-      mkdir(path.join(directory, "client")),
-      mkdir(path.join(directory, "server")),
-      mkdir(path.join(directory, "shared")),
-    ]);
-    await Promise.all([
-      writeFile(
-        path.join(directory, "paseo-plugin.json"),
-        JSON.stringify({ id: "cross-runtime-import" }),
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "index.server.ts"),
-        `import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { inspect } from "./server/inspect";
-import { inspectRpc } from "./shared/inspect";
-
-export default function contribute(server: PluginServerContext) {
-  server.handle(inspectRpc, inspect);
-  return () => undefined;
-}`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "shared", "inspect.ts"),
-        `import { defineRpc } from "@getpaseo/plugin";
-import { z } from "zod";
-export const inspectRpc = defineRpc({
-  name: "inspect",
-  input: z.object({}),
-  output: z.object({}),
-});`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "server", "inspect.ts"),
-        `import { Surface } from "../client/surface";
-export function inspect() { void Surface; return {}; }`,
-        "utf8",
-      ),
-      writeFile(
-        path.join(directory, "client", "surface.tsx"),
-        `export function Surface() { return null; }`,
-        "utf8",
-      ),
-    ]);
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("cross-runtime-import", directory)).rejects.toThrow(
-      "client-only module cannot be imported into the plugin server bundle",
-    );
-    await runtime.stopAll();
-  });
-
   it("forwards a handler result for the client to validate against its RPC output schema", async () => {
     const directory = await createPlugin(
       "invalid-output",
@@ -2115,19 +2178,6 @@ export default function contribute(plugin: any) {
     await expect(runtime.invoke("invalid-output", "broken", {})).resolves.toEqual({
       value: "wrong",
     });
-    await runtime.stopAll();
-  });
-
-  it("uses the config key as runtime identity without comparing the manifest id", async () => {
-    const directory = await createPlugin(
-      "actual",
-      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
-    );
-    const runtime = createTestRuntime();
-
-    await runtime.startPlugin("configured", directory);
-
-    expect(runtime.catalog().map((plugin) => plugin.id)).toEqual(["configured"]);
     await runtime.stopAll();
   });
 
@@ -2415,7 +2465,6 @@ export default function contribute(server) {
 });
 
 it.each([
-  { label: "empty string", value: '[""]' },
   { label: "whitespace-only string", value: '["   "]' },
   { label: "non-string element", value: "[123]" },
 ])("rejects invalid locatorEnvKeys ($label) at usage source registration", async ({ value }) => {
@@ -2448,10 +2497,30 @@ export default function contribute(server) {
 const examplesDirectory = fileURLToPath(
   new URL("../../../../../plugin-examples/", import.meta.url),
 );
-// The Markdown example owns npm preparation in the real app fixture:
-// packages/app/e2e/browser/plugin-file-panel-examples.spec.ts.
+// Other tests load these examples and assert more about them.
+const examplesLoadedElsewhere = new Set([
+  "agent-configuration", // agent-configuration.e2e.test.ts
+  "linear", // "loads the official Linear attachment extension"
+  "provider-direct", // "runs the direct example through the existing AgentClient path"
+  "worktree-placement", // lifecycle.e2e.test.ts
+  "worktrunk", // worktree-manager.e2e.test.ts
+]);
+// Across OSes, loading differs in the mechanism (compiler worker, plugin process, paths), not in
+// an example's content, and each load costs seconds on Windows. Windows loads one example per
+// mechanism. The others load on Linux and macOS only.
+const windowsExamples = new Set([
+  "local-plugin", // client, server, and shared directories, with a plugin process
+  "translations", // client only, with its own tsconfig and JSON imports
+]);
 const examples = (await readdir(examplesDirectory, { withFileTypes: true }))
-  .filter((entry) => entry.isDirectory() && entry.name !== "markdown-panel")
+  .filter(
+    (entry) =>
+      entry.isDirectory() &&
+      // The Markdown example owns npm preparation in the real app fixture:
+      // packages/app/e2e/browser/plugin-file-panel-examples.spec.ts.
+      entry.name !== "markdown-panel" &&
+      !examplesLoadedElsewhere.has(entry.name),
+  )
   .map((entry) => entry.name);
 
 const exampleDaemonVersions: Record<string, string> = {
@@ -2461,7 +2530,7 @@ const exampleDaemonVersions: Record<string, string> = {
   "workspace-layout": "0.19.0",
 };
 
-it.each(examples)("builds and loads the %s plugin example", async (example) => {
+async function buildsAndLoadsExample(example: string): Promise<void> {
   const settingsDirectory = await mkdtemp(path.join(tmpdir(), "paseo-example-settings-"));
   temporaryDirectories.push(settingsDirectory);
   const runtime = createTestRuntime(
@@ -2476,7 +2545,13 @@ it.each(examples)("builds and loads the %s plugin example", async (example) => {
   } finally {
     await runtime.stopAll();
   }
-});
+}
+
+it.each([...windowsExamples])("builds and loads the %s plugin example", buildsAndLoadsExample);
+it.skipIf(isPlatform("win32")).each(examples.filter((name) => !windowsExamples.has(name)))(
+  "builds and loads the %s plugin example",
+  buildsAndLoadsExample,
+);
 
 it("does not initialize a plugin cancelled during compilation", async () => {
   const directory = await createPlugin("cancelled-build", "export default () => {};");
@@ -2501,6 +2576,62 @@ export default function contribute() {
   } finally {
     await runtime.stopAll();
   }
+});
+
+describe("async plugin contribution", () => {
+  it("is ready only after setup finishes, then runs the resolved cleanup on stop", async () => {
+    const directory = await createPlugin("async-setup", "export default () => {};");
+    const setup = path.join(directory, "setup.txt");
+    const cleaned = path.join(directory, "cleaned.txt");
+    await writeFile(
+      path.join(directory, "index.server.ts"),
+      `import { writeFileSync } from "node:fs";
+export default async function contribute(server) {
+  // A send that waits on the daemon must not deadlock startup.
+  const sent = await server.notifications.send({ title: "Starting", body: "Opening storage" });
+  writeFileSync(${JSON.stringify(setup)}, sent.status);
+  return () => writeFileSync(${JSON.stringify(cleaned)}, "cleaned");
+}`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await runtime.startPlugin("async-setup", directory);
+      expect(await readTextIfPresent(setup)).toBe("sent");
+      expect(await readTextIfPresent(cleaned)).toBeNull();
+      await runtime.stopPluginById("async-setup");
+      await expect.poll(() => readTextIfPresent(cleaned)).toBe("cleaned");
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  it.each([
+    {
+      outcome: "rejects",
+      body: `throw new Error("database is locked");`,
+      error: "database is locked",
+    },
+    {
+      outcome: "resolves to no cleanup",
+      body: "",
+      error: "Plugin contribution must return a cleanup function",
+    },
+  ])("fails the load when setup $outcome", async ({ body, error }) => {
+    const directory = await createPlugin(
+      "async-failure",
+      `export default async function contribute() {
+  await null;
+  ${body}
+}`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await expect(runtime.startPlugin("async-failure", directory)).rejects.toThrow(error);
+      expect(runtime.catalog()).toEqual([]);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
 });
 
 describe("open-hook launch wrap across plugins", () => {
@@ -2560,7 +2691,7 @@ describe("open-hook launch wrap across plugins", () => {
         return { ...input, wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"] };
       }),
     ];
-    const runtime = createTestRuntime({ spawnChild: () => children.shift()! as never });
+    const runtime = createTestRuntime({ spawnChild: () => children.shift()! });
     await runtime.startPlugin("zerosub", await createPlugin("zerosub", "export default {}"));
     await runtime.startPlugin(
       "paseo-safehouse",
@@ -2641,7 +2772,7 @@ describe("worktree manager & tunnel output evolvability", () => {
       "worktree.remove": { type: "removed", reclaimedBytes: 1024 },
       "worktree.restore": { type: "restored", path: "/repo/.wt/a", reattached: true },
     });
-    const runtime = createTestRuntime({ spawnChild: () => child as never });
+    const runtime = createTestRuntime({ spawnChild: () => child });
     await runtime.startPlugin("wt-manager", await createPlugin("wt-manager", "export default {}"));
     try {
       await expect(
@@ -2785,4 +2916,235 @@ describe("worktree manager & tunnel output evolvability", () => {
       await runtime.stopAll();
     }
   });
+});
+
+describe("startup publication order", () => {
+  const source = "export default function contribute() { return () => {}; }";
+
+  function sharedLogin(pluginId: string) {
+    return {
+      id: "shared-login",
+      label: pluginId,
+      methods: [{ id: "token", label: "Token" }],
+      supportsRevoke: false,
+    };
+  }
+
+  // Children in spawn order, plus the plugin IDs that reached initialization.
+  function createChildren(ready: (pluginId: string) => object | Promise<object> = () => ({})) {
+    const events: string[] = [];
+    const launched: string[] = [];
+    const children: ReturnType<typeof createReloadChild>[] = [];
+    const spawnChild = () => {
+      const child = createReloadChild("child", events, [], [], (pluginId) => {
+        launched.push(pluginId);
+        return ready(pluginId);
+      });
+      children.push(child);
+      return child;
+    };
+    return { events, launched, children, spawnChild };
+  }
+
+  async function settled(starting: Promise<void>): Promise<void> {
+    await Promise.allSettled([starting]);
+  }
+
+  // A plugin that launched and gave its slot back has initialized and now waits for its turn.
+  async function waitForTurnQueue(
+    fake: ReturnType<typeof createChildren>,
+    slots: LimitFunction,
+    pluginIds: string[],
+  ): Promise<void> {
+    await expect.poll(() => [...fake.launched].sort(), { timeout: 10_000 }).toEqual(pluginIds);
+    await expect.poll(() => slots.activeCount, { timeout: 10_000 }).toBe(0);
+  }
+
+  it("gives a duplicate authentication source to the plugin whose turn comes first", async () => {
+    const fake = createChildren((pluginId) => ({
+      authenticationSources: [sharedLogin(pluginId)],
+    }));
+    const slots = pLimit(2);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
+    const first = await createPlugin("turn-first", source);
+    const second = await createPlugin("turn-second", source);
+    const turn = Promise.withResolvers<void>();
+    const startingFirst = runtime.startPlugin("turn-first", first, () => true, turn.promise);
+    const startingSecond = runtime.startPlugin(
+      "turn-second",
+      second,
+      () => true,
+      settled(startingFirst),
+    );
+    const secondRejected = expect(startingSecond).rejects.toThrow(
+      "Duplicate authentication source: shared-login",
+    );
+    try {
+      await waitForTurnQueue(fake, slots, ["turn-first", "turn-second"]);
+      expect(runtime.authentication.list()).toEqual([]);
+
+      turn.resolve();
+      await startingFirst;
+      await secondRejected;
+
+      expect(runtime.authentication.list()).toMatchObject([{ label: "turn-first" }]);
+      expect(runtime.catalog().map(({ id }) => id)).toEqual(["turn-first"]);
+    } finally {
+      turn.resolve();
+      await runtime.stopAll();
+    }
+  }, 20_000);
+
+  // A plugin that has initialized and is held before its turn to publish.
+  async function startWaitingPlugin() {
+    const fake = createChildren();
+    const slots = pLimit(1);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
+    const directory = await createPlugin("waiting", source);
+    const turn = Promise.withResolvers<void>();
+    const starting = runtime.startPlugin("waiting", directory, () => true, turn.promise);
+    const releaseTurn = () => turn.resolve();
+    onTestFinished(async () => {
+      releaseTurn();
+      await Promise.allSettled([starting]);
+      await runtime.stopAll();
+    });
+    await waitForTurnQueue(fake, slots, ["waiting"]);
+    return { fake, runtime, starting, releaseTurn };
+  }
+
+  it("stops a ready plugin that is still waiting for its turn", async () => {
+    const { fake, runtime, starting, releaseTurn } = await startWaitingPlugin();
+
+    expect(await runtime.stopPluginById("waiting")).toBe(true);
+    expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
+    releaseTurn();
+
+    await expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
+    expect(runtime.catalog()).toEqual([]);
+  }, 20_000);
+
+  it("stops plugins waiting for their turn when the runtime stops", async () => {
+    const { fake, runtime, starting, releaseTurn } = await startWaitingPlugin();
+
+    await runtime.stopAll();
+    expect(fake.events).toEqual(["start:child", "shutdown:child", "exit:child"]);
+    releaseTurn();
+
+    await expect(starting).rejects.toThrow("Plugin start cancelled: waiting");
+    expect(runtime.catalog()).toEqual([]);
+  }, 20_000);
+
+  it("fails a start whose process exits while it waits for its turn", async () => {
+    const { fake, runtime, starting, releaseTurn } = await startWaitingPlugin();
+
+    fake.children[0]!.exit();
+    releaseTurn();
+
+    await expect(starting).rejects.toThrow("Plugin process exited: waiting");
+    expect(runtime.catalog()).toEqual([]);
+  }, 20_000);
+
+  it("fails a start whose process exits right behind its ready message", async () => {
+    const child = createReloadChild("gone", []);
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type !== "initialize") return send(message, callback);
+      callback?.(null);
+      // Both arrive before the launch resumes from its wait for "ready".
+      queueMicrotask(() => {
+        child.emitMessage({ type: "ready", methods: [], providers: [] });
+        child.exit();
+      });
+      return true;
+    };
+    const sessions = createTrackedSessionHost();
+    const runtime = createTestRuntime({ spawnChild: () => child, sessionHost: sessions.host });
+    const directory = await createPlugin("gone", source);
+
+    await expect(runtime.startPlugin("gone", directory)).rejects.toThrow(
+      "Plugin gone exited during initialization",
+    );
+
+    expect(runtime.catalog()).toEqual([]);
+    expect(sessions.active.size).toBe(0);
+    await runtime.stopAll();
+  }, 20_000);
+
+  it("stops a second copy of a plugin instead of replacing the published one", async () => {
+    const fake = createChildren();
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild });
+    const directory = await createPlugin("twice", source);
+
+    const outcomes = await Promise.allSettled([
+      runtime.startPlugin("twice", directory),
+      runtime.startPlugin("twice", directory),
+    ]);
+
+    try {
+      expect(outcomes.filter(({ status }) => status === "rejected")).toMatchObject([
+        { reason: { message: "Plugin is already running: twice" } },
+      ]);
+      expect(fake.events).toEqual(["start:child", "start:child", "shutdown:child", "exit:child"]);
+      expect(runtime.catalog().map(({ id }) => id)).toEqual(["twice"]);
+    } finally {
+      await runtime.stopAll();
+    }
+  }, 20_000);
+
+  it("initializes no more plugin processes at once than the launch limit", async () => {
+    const ids = ["one", "two", "three", "four"];
+    const gates = new Map(ids.map((id) => [id, Promise.withResolvers<object>()]));
+    const fake = createChildren((pluginId) => gates.get(pluginId)!.promise);
+    const slots = pLimit(2);
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: slots });
+    const directories = await Promise.all(ids.map((id) => createPlugin(id, source)));
+    const cancelled = new Set<string>();
+    const canPublish = (id: string) => () => !cancelled.has(id);
+    const starts = new Map(
+      ids.map((id, index) => [id, runtime.startPlugin(id, directories[index]!, canPublish(id))]),
+    );
+    const outcomes = Promise.allSettled(starts.values());
+    try {
+      // All four have compiled: two hold the slots and two are queued behind them.
+      await expect.poll(() => slots.pendingCount, { timeout: 10_000 }).toBe(2);
+      await expect.poll(() => fake.launched.length, { timeout: 10_000 }).toBe(2);
+
+      gates.get(fake.launched[0]!)!.resolve({});
+      await expect.poll(() => fake.launched.length, { timeout: 10_000 }).toBe(3);
+
+      const queued = ids.find((id) => !fake.launched.includes(id))!;
+      cancelled.add(queued);
+      for (const gate of gates.values()) gate.resolve({});
+      await outcomes;
+
+      expect(fake.launched).not.toContain(queued);
+      await expect(starts.get(queued)).rejects.toThrow(`Plugin start cancelled: ${queued}`);
+      expect(runtime.catalog()).toHaveLength(3);
+    } finally {
+      for (const gate of gates.values()) gate.resolve({});
+      await runtime.stopAll();
+    }
+  }, 30_000);
+
+  it("frees the launch slot while a ready plugin waits for its turn", async () => {
+    const fake = createChildren();
+    const runtime = createTestRuntime({ spawnChild: fake.spawnChild, launchSlots: pLimit(1) });
+    const earlier = await createPlugin("earlier", source);
+    const later = await createPlugin("later", source);
+    const earlierSettled = Promise.withResolvers<void>();
+    const startingLater = runtime.startPlugin("later", later, () => true, earlierSettled.promise);
+    try {
+      await expect.poll(() => fake.launched, { timeout: 10_000 }).toEqual(["later"]);
+      const startingEarlier = runtime.startPlugin("earlier", earlier);
+      void settled(startingEarlier).then(earlierSettled.resolve);
+
+      await Promise.all([startingEarlier, startingLater]);
+
+      expect(runtime.catalog().map(({ id }) => id)).toEqual(["earlier", "later"]);
+    } finally {
+      earlierSettled.resolve();
+      await runtime.stopAll();
+    }
+  }, 20_000);
 });

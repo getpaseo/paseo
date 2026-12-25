@@ -319,6 +319,8 @@ export const fr: TranslationResources = {
         "Aucune image dans le presse-papiers. Essayez de coller depuis votre clavier.",
       pasteImageFailed: "Impossible de coller l’image",
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} dépasse la limite d’envoi de {{size}} du relais. Utilisez une connexion directe ou Tailscale pour envoyer des fichiers plus volumineux.",
     },
     providerSwitch: {
       switchingNextMessage: "Passage à {{provider}} au prochain message",
@@ -2101,6 +2103,28 @@ export const fr: TranslationResources = {
     actions: {
       settings: "Paramètres",
     },
+    install: {
+      npm: {
+        install: "Installez Paseo sur votre ordinateur",
+        start: "Lancez-le",
+        getPairingLink: "Activez le relais pour obtenir un lien d’association",
+        getQrCode: "Activez le relais pour obtenir un code QR",
+      },
+      docker: {
+        run: "Choisissez votre mot de passe, puis lancez",
+        connect: "Utilisez « {{label}} » avec ce mot de passe",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Bureau",
+        install: "Installez l’application sur votre ordinateur",
+        download: "Télécharger",
+        openSettings: "Ouvrez les Paramètres",
+        selectHost: "Sélectionnez votre hôte",
+        pairDevice: "Choisissez « {{label}} »",
+      },
+    },
+    alreadyRunning: "Paseo tourne déjà ?",
   },
   modelSelector: {
     title: "Sélectionner le fournisseur",
@@ -2176,6 +2200,19 @@ export const fr: TranslationResources = {
       hostDisconnected: "L’hôte n’est pas connecté",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Modifier",
+      title: "Modifier le profil",
+      name: "Nom",
+      avatar: "Avatar",
+      chooseImage: "Choisir une image",
+      useInitials: "Utiliser les initiales",
+      save: "Enregistrer",
+      saved: "Profil mis à jour",
+      imageTooLarge: "L’image est trop volumineuse",
+    },
+  },
   devices: {
     title: "Appareils",
     waysToConnect: "Moyens de connexion",
@@ -2205,34 +2242,154 @@ export const fr: TranslationResources = {
       confirmMessage: "Cet appareil est connecté via Tailscale et perdra sa connexion à l’hôte.",
       confirmAction: "Désactiver",
     },
+    invite: {
+      title: "Associer ou inviter",
+      addDeviceTitle: "Ajouter un appareil pour {{name}}",
+      shareTitle: "Inviter {{name}}",
+      myDevice: "Mon appareil",
+      someoneElse: "Quelqu'un d'autre",
+      name: "Nom",
+      role: "Rôle",
+      roleHint: "Les propriétaires peuvent inviter des personnes et gérer l'accès",
+      openRouteWarning:
+        "Le contrôle d'accès est désactivé. Toute personne disposant de cette adresse peut se connecter en tant que propriétaire tant que vous ne l'activez pas.",
+      connection: "Connexion",
+      direct: "Directe",
+      create: "Créer l'invitation",
+      creating: "Création...",
+      done: "Terminé",
+      nameRequired: "Saisissez un nom",
+      nameTooLong: "Utilisez {{max}} caractères maximum",
+      relayOff: "Le relais est désactivé sur cet hôte",
+      noAddress: "Cet hôte n'a aucune adresse à partager",
+      connectionLost: "{{connection}} n'est plus disponible. Choisissez une autre connexion.",
+      shareHint: "Scannez ceci avec Paseo ou ouvrez le lien",
+      shareHintNamed: "{{name}} peut scanner ceci avec Paseo ou ouvrir le lien",
+      shareHintAddress: "Scannez ceci avec Paseo ou collez le lien dans Ajouter un hôte",
+      shareHintAddressNamed:
+        "{{name}} peut scanner ceci avec Paseo ou coller le lien dans Ajouter un hôte",
+      expiresMinutes: "Usage unique · Expire dans {{count}} min",
+      expiresHours: "Usage unique · Expire dans {{count}} h",
+      expiresDays: "Usage unique · Expire dans {{count}} j",
+      expired: "Invitation expirée",
+      createNew: "Créer une nouvelle invitation",
+      joined: "{{name}} a rejoint l’hôte",
+      devicePaired: "Appareil associé",
+      noLongerActive: "L’invitation n’est plus active",
+      createFailed: "Impossible de créer l'invitation",
+      noLink: "L'adresse de l'hôte a changé pendant la création de l'invitation. Réessayez.",
+    },
+    signIn: {
+      notRequired: "Aucune authentification requise",
+      notRequiredHint: "Toute personne pouvant joindre cet hôte peut se connecter",
+      notRequiredOnDirect: "Aucune authentification requise en connexion directe",
+      notRequiredOnDirectHint: "Invitation requise via le relais",
+      inviteRequired: "Invitation requise",
+      inviteRequiredHint: "Seules les personnes que vous invitez peuvent se connecter",
+      passwordOrInviteRequired: "Mot de passe de l’hôte ou invitation requis",
+      passwordOrInviteRequiredHint:
+        "Toute personne disposant de l’un ou de l’autre peut se connecter",
+      afterChange: "Après cette modification",
+    },
     access: {
       title: "Accès",
-      passwordLabel: "Mot de passe",
-      passwordNotSetSummary: "Non défini",
+      passwordLabel: "Mot de passe de l’hôte",
+      passwordOff: "Désactivé",
       passwordNotSetHint: "Toute personne disposant d’un lien d’association peut se connecter",
-      passwordSetSummary: "Défini",
+      passwordOn: "Activé",
       passwordSetHint: "Requis pour les connexions distantes",
-      passwordEnvSummary: "Défini par l’environnement",
-      passwordEnvHint: "Contrôlé par PASEO_PASSWORD sur cet hôte",
+      passwordEnvHint: "Défini par PASEO_PASSWORD",
+      yourAccountTitle: "Votre compte",
+      sharedTitle: "Accès partagé",
+      enableLabel: "Contrôle d'accès",
+      enableHint: "Les appareils doivent s’authentifier pour se connecter",
+      enableWithPasswordHint: "Invitez des personnes sur cet hôte",
+      enableLockedHint: "Toujours activé tant que cet hôte a un mot de passe",
+      relayUpgradeLabel: "Les anciens liens de relais se connectent encore sans invitation.",
+      relayUpgradeAction: "Exiger une invitation via le relais",
+      relayLatchWarning:
+        "Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+      roleOwner: "Propriétaire",
+      roleCollaborator: "Collaborateur",
+      deviceCountNone: "Aucun appareil",
+      deviceCount_one: "{{count}} appareil",
+      deviceCount_other: "{{count}} appareils",
+      online: "En ligne",
+      revoke: "Révoquer",
+      revokeAccess: "Révoquer l'accès",
+      addDevice: "Ajouter un appareil",
+      inviteExpiresMinutes: "L'invitation expire dans {{count}} min",
+      inviteExpiresHours: "L'invitation expire dans {{count}} h",
+      inviteExpiresDays: "L'invitation expire dans {{count}} j",
+      inviteeUnnamed: "Compte invité",
+      loading: "Chargement de l'accès...",
+      loadError: "Impossible de charger l'accès",
+      disableTitle: "Désactiver le contrôle d'accès ?",
+      disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
+      disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
+      disableConfirm: "Désactiver",
+      otherConnectionsTitle: "Autres connexions",
+      revokeDeviceTitle: "Révoquer {{name}} ?",
+      revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
+      revokeAccountTitle: "Révoquer l'accès de {{name}} ?",
+      revokeAccountMessage: "Tous ses appareils sont déconnectés et perdent leur accès.",
+      revokeInviteTitle: "Révoquer l'invitation de {{name}} ?",
+      revokeInviteMessage: "Le lien d'invitation cesse de fonctionner.",
+      revokePasswordNote:
+        "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
+      changeError: "Impossible de modifier le contrôle d'accès",
+      revokeError: "Impossible de révoquer",
+    },
+    accessImpact: {
+      enableTitle: "Activer le contrôle d'accès",
+      enableIntro:
+        "Seuls les comptes invités peuvent se connecter. Les autres peuvent se reconnecter avec une invitation.",
+      enableConfirm: "Activer le contrôle d'accès",
+      enabling: "Activation...",
+      relayTitle: "Exiger une invitation via le relais",
+      relayIntro:
+        "Les connexions via le relais exigeront une invitation. Les connexions LAN et Tailscale restent ouvertes. Cette action est irréversible.",
+      relayConfirm: "Exiger les invitations",
+      relayConfirming: "Mise à jour...",
+      staysConnected: "Restent connectés",
+      disconnects: "Sont déconnectés",
+      clientsLoading: "Vérification des connexions en cours...",
+      clientsUnavailable:
+        "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
     },
     password: {
-      setTitle: "Définir le mot de passe",
-      changeTitle: "Modifier le mot de passe",
-      removeTitle: "Supprimer le mot de passe",
+      setTitle: "Définir le mot de passe de l’hôte",
+      changeTitle: "Modifier le mot de passe de l’hôte",
+      removeTitle: "Supprimer le mot de passe de l’hôte",
       setAction: "Définir le mot de passe",
       setting: "Configuration...",
-      saveAction: "Enregistrer le mot de passe",
-      saving: "Enregistrement...",
+      changeAction: "Modifier le mot de passe",
+      changing: "Modification...",
       removeAction: "Supprimer le mot de passe",
       removing: "Suppression...",
       show: "Afficher le mot de passe",
       hide: "Masquer le mot de passe",
-      setInfo:
-        "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
-      changeInfo:
-        "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
+      intro: {
+        set: "Toute personne disposant de ce mot de passe a le contrôle total. Vous restez connecté.",
+        setHoldsAccessControl:
+          "Toute personne disposant de ce mot de passe a le contrôle total. Un mot de passe maintient le contrôle d'accès activé. Vous restez connecté.",
+        change:
+          "Toutes les personnes utilisant le mot de passe actuel sont déconnectées. Vous restez connecté.",
+        changeKeepsSignedInDevices:
+          "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
+        removeSignsIn: "Cet appareil se connecte en tant que {{name}}.",
+        removeSignsOut:
+          "Toutes les personnes utilisant le mot de passe sont déconnectées. Vous restez connecté.",
+        removeSignsOutAndIn:
+          "Toutes les personnes utilisant le mot de passe sont déconnectées. Cet appareil se connecte en tant que {{name}}.",
+        removeKeepsAccessControl:
+          "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
+        removeKeepsAccessControlAndSignsIn:
+          "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation. Cet appareil se connecte en tant que {{name}}.",
+      },
       removeWarning:
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
+      disconnected: "Déconnectés jusqu’à leur prochaine connexion",
       fields: {
         current: "Mot de passe actuel",
         new: "Nouveau mot de passe",
@@ -2241,7 +2398,7 @@ export const fr: TranslationResources = {
       },
       errors: {
         currentRequired: "Saisissez le mot de passe actuel.",
-        currentIncorrect: "Le mot de passe actuel est incorrect.",
+        currentIncorrect: "Le mot de passe de l’hôte est incorrect.",
         tooShort: "Utilisez au moins 8 caractères.",
         tooLong: "Le mot de passe doit faire 72 octets ou moins.",
         mismatch: "Les mots de passe ne correspondent pas.",
@@ -2250,11 +2407,10 @@ export const fr: TranslationResources = {
         set: "Mot de passe défini.",
         setDisconnectedOne: "Mot de passe défini. 1 autre appareil déconnecté.",
         setDisconnectedOther: "Mot de passe défini. {{count}} autres appareils déconnectés.",
-        updated: "Mot de passe mis à jour.",
-        updatedDisconnectedOne: "Mot de passe mis à jour. 1 autre appareil déconnecté.",
-        updatedDisconnectedOther:
-          "Mot de passe mis à jour. {{count}} autres appareils déconnectés.",
-        removed: "Mot de passe supprimé.",
+        changed: "Mot de passe modifié.",
+        changedSignedOutOne: "Mot de passe modifié. 1 autre session déconnectée.",
+        changedSignedOutOther: "Mot de passe modifié. {{count}} autres sessions déconnectées.",
+        removed: "Mot de passe de l’hôte supprimé",
       },
     },
     connected: {
@@ -2355,6 +2511,41 @@ export const fr: TranslationResources = {
       title: "Appairage requis",
       description: "Associez de nouveau cet appareil à l'hôte pour vous connecter.",
     },
+    inviteRequired: {
+      title: "Invitation requise",
+      description:
+        "Seuls les comptes invités peuvent utiliser {{hostName}}. Demandez une invitation à un propriétaire.",
+    },
+    accessRevoked: {
+      title: "Accès révoqué",
+      description:
+        "Un propriétaire a retiré votre accès à cet hôte. Demandez-lui une nouvelle invitation.",
+    },
+    deviceRevoked: {
+      title: "Accès de l'appareil révoqué",
+      description:
+        "Cet appareil n'a plus accès à {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    deviceNotVerified: {
+      title: "Échec de la vérification de l'appareil",
+      description:
+        "Cet appareil n'a pas pu être vérifié par {{hostName}}. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    inviteUsed: {
+      title: "Invitation déjà utilisée",
+      description:
+        "Cette invitation a déjà été utilisée ou annulée. Demandez-en une nouvelle à un propriétaire.",
+    },
+    inviteExpired: {
+      title: "Invitation expirée",
+      description:
+        "Cette invitation n'est plus valide. Demandez une nouvelle invitation à un propriétaire.",
+    },
+    invalidInvite: {
+      title: "Lien d'invitation non valide",
+      description:
+        "Ce lien d'invitation est inutilisable. Demandez une nouvelle invitation à un propriétaire.",
+    },
     refusedByHost: {
       title: "Connexion refusée par {{hostName}}",
       description: "Vérifiez les paramètres de cet hôte et réessayez.",
@@ -2364,13 +2555,16 @@ export const fr: TranslationResources = {
       passwordRequired: "Mot de passe requis",
       updateRequired: "Mise à jour requise",
       pairingRequired: "Appairage requis",
+      inviteRequired: "Invitation requise",
+      accessRevoked: "Accès révoqué",
       refused: "Refusé",
     },
     actions: {
       enterPassword: "Saisir le mot de passe",
-      pairLink: "Coller le lien d'appairage",
+      pairLink: "Coller le lien d'invitation",
       scanQr: "Scanner le code QR",
       checkForUpdates: "Rechercher des mises à jour",
+      openSignIn: "Se connecter",
     },
     passwordSheet: {
       title: "Mot de passe pour {{hostName}}",
@@ -2382,6 +2576,7 @@ export const fr: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "cet hôte",
     hostPassword: {
       title: "Mot de passe pour {{host}}",
       label: "Mot de passe de l’hôte",
@@ -2395,8 +2590,15 @@ export const fr: TranslationResources = {
       hostLabel: "Hôte",
       fingerprintLabel: "Empreinte de la clé",
       relayLabel: "Relais",
+      addressLabel: "Adresse",
       connect: "Se connecter",
       savedHostLabel: "Hôte enregistré",
+      replaceLogin: {
+        title: "Remplacer votre connexion ?",
+        description:
+          "Ce lien contient sa propre connexion à « {{label}} ». L’utiliser remplace la connexion enregistrée sur cet appareil, et vous pourriez perdre l’accès dont vous disposez actuellement.",
+        replace: "Remplacer la connexion",
+      },
       keyChanged: {
         title: "L’identité de l’hôte a changé",
         description:
@@ -2410,6 +2612,9 @@ export const fr: TranslationResources = {
     },
     connectionMethods: {
       title: "Ajouter une connexion",
+      manual: {
+        title: "Se connecter manuellement",
+      },
       direct: {
         title: "Connexion directe",
         description: "Réseau local ou VPN.",
@@ -2455,6 +2660,7 @@ export const fr: TranslationResources = {
         hostRequired: "L’hôte est requis",
         invalidPort: "Le port doit être compris entre 1 et 65535",
         invalidConnection: "Connexion invalide",
+        emptyInvite: "Le lien d'invitation ne contient aucune invitation",
         failedTitle: "Échec de la connexion",
         failedToConnect: "Impossible de se connecter à {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (aucun détail supplémentaire)",
@@ -2522,7 +2728,6 @@ export const fr: TranslationResources = {
       cameraPermissionBody:
         "Autorisez l’accès à la caméra pour scanner le code QR d’association affiché par votre daemon.",
       grantPermission: "Accorder l’autorisation",
-      pairing: "Association…",
       unableToPair: "Impossible d’associer l’hôte",
       errorTitle: "Erreur",
     },
@@ -2982,6 +3187,11 @@ export const fr: TranslationResources = {
         pausedDescription:
           "Toutes les notifications, y compris celles des plugins, sont suspendues sur cet appareil",
       },
+      hidePreviews: {
+        label: "Masquer les aperçus des notifications",
+        description: "Envoyer des alertes push génériques sans texte de message ni commande",
+        info: "Les notifications push mobiles transitent sans chiffrement par les serveurs d’Expo et de Google ou d’Apple. Activez cette option pour garder le code, les prompts, les chemins et les détails des plugins sur votre appareil.",
+      },
       events: {
         title: "Événements",
         agentPermission: {
@@ -3017,6 +3227,9 @@ export const fr: TranslationResources = {
       legacyHostTitle: "Mettez à jour l’hôte pour les préférences push",
       legacyHostHint:
         "Mettez à jour les hôtes connectés pour synchroniser les préférences de notifications push de cet appareil",
+      legacyHidePreviewsHostTitle: "Mettez à jour l’hôte pour masquer les aperçus",
+      legacyHidePreviewsHostHint:
+        "Mettez à jour les hôtes connectés pour retirer les aperçus des notifications push avant qu’elles ne quittent votre machine",
       desktop: {
         title: "Système",
       },
@@ -3358,7 +3571,7 @@ export const fr: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "Noir pur",
-          auto: "Système",
+          system: "Système",
         },
       },
       detailLevel: {
@@ -3487,6 +3700,7 @@ export const fr: TranslationResources = {
         moveTabRight: "Déplacer l’onglet vers la droite",
         moveTabUp: "Déplacer l’onglet vers le haut",
         moveTabDown: "Déplacer l’onglet vers le bas",
+        toggleMaximizePane: "Agrandir/restaurer le panneau",
         closePane: "Fermer le panneau",
         newTerminal: "Nouveau terminal",
         searchFiles: "Rechercher des fichiers",
@@ -3906,6 +4120,12 @@ export const fr: TranslationResources = {
           errorMessage: "Impossible de supprimer l’hôte",
           localErrorMessage: "Impossible de supprimer la connexion localhost",
         },
+        leave: {
+          title: "Quitter l’hôte",
+          hint: "Révoque l’accès de cet appareil et supprime les connexions enregistrées de l’hôte",
+          confirmMessage:
+            "Quitter {{name}} ? L’accès de cet appareil sera révoqué et les connexions enregistrées seront supprimées.",
+        },
       },
     },
     providers: {
@@ -3918,15 +4138,10 @@ export const fr: TranslationResources = {
       detail: {
         backToProviders: "Retour aux fournisseurs",
         notOnHost: "Ce fournisseur n'est pas sur cet hôte",
-        enabled: "Activé",
         unavailableTitle: "{{name}} n'est pas disponible",
-        troubleshooting: "Dépannage",
-        status: "État du fournisseur",
         checked: "Vérifié {{time}}",
         diagnosticReport: "Rapport de diagnostic",
         docs: "Documentation",
-        dangerZone: "Zone de danger",
-        removeHint: "Supprime ce fournisseur de config.json",
       },
       providerDetails: "Détails du fournisseur {{name}}",
       enableProvider: "Activer {{name}}",
@@ -3934,10 +4149,50 @@ export const fr: TranslationResources = {
       loading: "Chargement…",
       addErrorTitle: "Impossible d’ajouter le fournisseur",
       updateErrorTitle: "Impossible de mettre à jour le fournisseur",
+      instance: {
+        saveField: "Enregistrer {{label}}",
+        clear: "Effacer",
+        clearField: "Effacer {{label}}",
+        notSet: "Non défini",
+        settings: "Réglages",
+        name: "Nom",
+        description: "Description pour les agents",
+        renameProvider: "Renommer le fournisseur",
+        optional: "Facultatif",
+        namePlaceholder: "p. ex. {{baseLabel}} (Travail)",
+        defaultMode: "Par défaut",
+        managedMode: "Géré",
+        customMode: "Personnalisé",
+        managedHint: "Paseo gère ce dossier et le supprime avec le fournisseur.",
+        folderPath: "Chemin du dossier",
+        copyField: "Copier {{label}}",
+        customHint: "Les dossiers hors du dossier géré par Paseo sont conservés.",
+        removeDirectory:
+          "Supprime le fournisseur, ses clés enregistrées et tout dossier que Paseo gère pour lui. Les autres dossiers sont conservés.",
+        signInTitle: "Se connecter depuis un terminal",
+        command: "commande",
+        copySignInCommand: "Copier la commande de connexion",
+        duplicate: "Dupliquer",
+        duplicateProvider: "Dupliquer un fournisseur",
+        base: "Fournisseur",
+        create: "Créer",
+        advanced: "Avancé",
+        advancedHint: "Lu depuis config.json",
+        launchCommand: "Commande de lancement",
+        defaultValue: "Par défaut",
+        environment: "Variables d'environnement",
+        none: "Aucune",
+        secretRequiredTitle: "{{field}} requis",
+        needsField: "Il manque : {{field}}",
+        removeMessageWithoutFolder:
+          "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",
+      },
       actions: {
         menu: "Actions de {{name}}",
-        remove: "Supprimer le fournisseur",
+        checkAgain: "Vérifier à nouveau",
         removing: "Suppression…",
+        rename: "Renommer",
+        renameNamed: "Renommer {{name}}",
       },
       remove: {
         confirmTitle: "Supprimer {{name}} ?",

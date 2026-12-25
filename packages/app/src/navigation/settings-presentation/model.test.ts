@@ -177,7 +177,7 @@ describe("Settings sidebar visit", () => {
 
     settings.beginSidebarVisit(origin);
     settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
-    settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
+    settings.enterRoute(null, "host");
     expect(settings.getSidebarWorkspace()).toBeNull();
     expect(settings.presentContent()).toBe(false);
 

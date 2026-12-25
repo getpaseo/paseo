@@ -8,7 +8,7 @@ import invariant from "tiny-invariant";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
 import { openUrlInWorkspaceBrowser } from "@/desktop/browser/open-url-in-workspace";
-import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import { usePaneContext, usePaneFocus, usePaneTarget } from "@/panels/pane-context";
 import { createLazyPanel } from "@/panels/lazy-panel";
 import { PanelLoading } from "@/panels/panel-loading";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
@@ -21,7 +21,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
 import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
-import type { TerminalLocalFileLinkTarget } from "@/terminal/local-links/terminal-local-link-provider";
+import type { TerminalLocalFileLinkTarget } from "@/components/terminal-emulator-contract";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 import { createInlinePathOpener } from "@/assistant-file-links";
 
@@ -83,7 +83,9 @@ function useTerminalPanelDescriptor(
 }
 
 function TerminalPanel() {
-  const { workspace, target, openFileInWorkspace } = usePaneContext();
+  const { workspace, commands } = usePaneContext();
+  const { openFileInWorkspace } = commands;
+  const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   const { isWorkspaceFocused, isPaneFocused } = usePaneFocus();
   const active = useRetainedPanelActive() && isWorkspaceFocused;

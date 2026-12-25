@@ -4,9 +4,12 @@ import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { PairOrInviteModal } from "@/devices/access";
+import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
+import { canManageAccess } from "./can-manage-access";
 import { PairDeviceSection } from "./pair-device-section";
-import { DaemonPasswordFormContent } from "./daemon-password-sheet";
+import { useSetPasswordStep } from "./daemon-password-sheet";
 import { WaysToConnect } from "./ways-to-connect";
 
 const SNAP_POINTS: string[] = ["80%", "92%"];
@@ -17,12 +20,48 @@ const iconProps = (theme: Theme) => ({
 });
 const plusIcon = <ThemedPlus uniProps={iconProps} />;
 
-type PairStep = "ways" | "relay" | "password";
+type PairStep = "ways" | "relay";
 
+/**
+ * The Devices header action. A host with accounts offers `Pair or invite` to whoever may manage
+ * access and nothing to anyone else; an older host keeps `Pair a device`.
+ */
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  if (serverInfo?.features?.daemonAccounts !== true) {
+    return <LegacyPairDeviceAction serverId={serverId} />;
+  }
+  return canManageAccess(serverInfo.permissions) ? (
+    <PairOrInviteAction serverId={serverId} />
+  ) : null;
+}
+
+function PairOrInviteAction({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const [visible, setVisible] = useState(false);
+  const handleOpen = useCallback(() => setVisible(true), []);
+  const handleClose = useCallback(() => setVisible(false), []);
+  return (
+    <>
+      <Button
+        variant="secondary"
+        leftIcon={plusIcon}
+        onPress={handleOpen}
+        testID="devices-pair-button"
+      >
+        {t("devices.invite.title")}
+      </Button>
+      <PairOrInviteModal serverId={serverId} visible={visible} onClose={handleClose} />
+    </>
+  );
+}
+
+function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");
+  const password = useSetPasswordStep(serverId, visible);
+  const { close: closePassword } = password;
 
   const handleOpen = useCallback(() => {
     setStep("ways");
@@ -33,22 +72,12 @@ export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   }, []);
   const handleDismiss = useCallback(() => {
     setStep("ways");
-  }, []);
+    closePassword();
+  }, [closePassword]);
   const handleOpenRelay = useCallback(() => setStep("relay"), []);
   const handleBackToWays = useCallback(() => setStep("ways"), []);
-  const handleOpenPassword = useCallback(() => setStep("password"), []);
-  const handleBackToRelay = useCallback(() => setStep("relay"), []);
 
   const header = useMemo<SheetHeader>(() => {
-    if (step === "password") {
-      return {
-        title: t("devices.password.setTitle"),
-        back: {
-          onPress: handleBackToRelay,
-          label: t("common.actions.back"),
-        },
-      };
-    }
     if (step === "relay") {
       return {
         title: t("devices.relay.title"),
@@ -61,30 +90,18 @@ export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
     return {
       title: t("settings.host.pairDevices.rowTitle"),
     };
-  }, [handleBackToRelay, handleBackToWays, step, t]);
+  }, [handleBackToWays, step, t]);
 
   let sheetTestID = "devices-pair-sheet";
-  if (step === "relay") sheetTestID = "devices-relay-pairing";
-  else if (step === "password") sheetTestID = "devices-pair-password-step";
+  if (password.shown) sheetTestID = "devices-pair-password-step";
+  else if (step === "relay") sheetTestID = "devices-relay-pairing";
 
   let sheetContent: React.ReactNode;
-  if (step === "password") {
-    sheetContent = (
-      <DaemonPasswordFormContent
-        key={`${serverId}:pair-password`}
-        serverId={serverId}
-        initialMode="set"
-        onCancel={handleBackToRelay}
-        onCompleted={handleBackToRelay}
-      />
-    );
+  if (password.shown) {
+    sheetContent = password.shown.content;
   } else if (step === "relay") {
     sheetContent = (
-      <PairDeviceSection
-        serverId={serverId}
-        onClose={handleClose}
-        onOpenPassword={handleOpenPassword}
-      />
+      <PairDeviceSection serverId={serverId} onClose={handleClose} onOpenPassword={password.open} />
     );
   } else {
     sheetContent = <WaysToConnect serverId={serverId} onOpenRelay={handleOpenRelay} />;
@@ -101,10 +118,11 @@ export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
         {t("settings.host.pairDevices.rowTitle")}
       </Button>
       <AdaptiveModalSheet
-        header={header}
+        header={password.shown?.header ?? header}
         visible={visible}
         onClose={handleClose}
         onDismiss={handleDismiss}
+        dismissible={password.dismissible}
         snapPoints={SNAP_POINTS}
         desktopMaxWidth={480}
         desktopHeight={560}

@@ -123,9 +123,16 @@ npm run dev:ios         # Build/install the iOS development app
 `artifacts/paseo-dogfood-arm64.apk`. Neither command launches or installs on a device. Both enable
 `PASEO_WATCHDOG_BUILD=1`, the production React profiling renderer, and Android's shell-profileable
 flag. These builds keep the production package ID (`sh.paseo`) and release optimizations. Use this APK for
-personal dogfooding. Android system-trace spans require the separate `PASEO_PROFILE_BUILD=1` flag;
+personal dogfooding. Set `PASEO_REACT_PROFILING=0` to ship the standard React renderer and keep the
+rest of the diagnostics; the recording then has no React commit timings. Android system-trace spans
+require the separate `PASEO_PROFILE_BUILD=1` flag;
 watchdog recording does not send duplicate spans to that sink by default. Normal store/release
 workflows leave diagnostics disabled.
+
+Recordings place `android.frame.metrics` on the native `monoMs` clock and JS events on `jsMonoMs`. Each
+`workspace.switch.press` carries one instant on both, so
+`monoMs = jsMonoMs - clockJsMonoMs + clockMonoMs`. Garbage-collection deltas on a frame are
+process-wide and cover everything since the previous logged frame.
 
 The older `android`, `android:development`, and `ios` commands remain aliases for development.
 `android:production` still builds and installs a release through Expo; use `build:apk` when you
@@ -265,6 +272,30 @@ Remove the plugin and its `app.config.js` entry when React Native ships the fix
 [react-native-releases#1547](https://github.com/reactwg/react-native-releases/issues/1547)) and
 Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
 (react-native#60660).
+
+### Views that come and go
+
+React Native draws a plain `View` straight into its parent unless a prop needs a real Android view:
+a background, a border, clipping, an opacity, a `testID`, `pointerEvents="none"` and others. With
+preallocation on, a view crashes the app when it does all three of these:
+
+1. Its first render has such a prop.
+2. A commit in the next few frames takes the last of them away.
+3. A later commit gives one back.
+
+Decide on the first render instead:
+
+- **Fitting content to a width.** Read the width with `useMeasuredWidth`
+  (`src/hooks/use-measured-width.ts`). It measures in a layout effect, and React Native mounts the
+  first render and the corrected one together, so there is no wrong frame to hide. Do not start at
+  `opacity: 0` and wait for `onLayout`.
+- **A view that has to change this way.** Give it `collapsable={false}` in the component that makes
+  the change, with a comment naming what changes. A `testID` that is always present does the same.
+
+`src/native-view-watch` checks this in Android development builds, with preallocation on or off. It
+logs an error naming the components that wrote the view when a view completes step 2 within a second.
+It only sees screens you open. Its list of props comes from React Native 0.86, so compare it with
+`ViewShadowNode::initialize` and `HostPlatformViewTraitsInitializer.h` when you upgrade.
 
 ## F-Droid / source-only Android builds
 

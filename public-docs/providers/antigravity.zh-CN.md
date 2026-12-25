@@ -56,7 +56,7 @@ API 密钥认证没有订阅配额，所以使用 API 密钥时，Antigravity �
 
 ## 故障排查 {#troubleshooting}
 
-在 Paseo 中打开 **设置 → Providers → Antigravity** 并选择 **诊断报告**。报告会显示 Paseo 运行的命令、daemon 找到 `agy` 的位置、`agy` 的版本、模型数量，以及 `agy` 是否在 SSH 会话中运行。
+在 Paseo 中打开 **设置 → Providers → Antigravity**，然后在 ⋮ 菜单中选择 **诊断报告**。报告会显示 Paseo 运行的命令、daemon 找到 `agy` 的位置、`agy` 的版本、模型数量，以及 `agy` 是否在 SSH 会话中运行。
 
 ### 缺少新模型 {#new-models-are-missing}
 

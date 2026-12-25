@@ -1,4 +1,3 @@
-import { router } from "expo-router";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -14,8 +13,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { formatInstallCount, listingAuthor, listingText } from "./listing";
 import { PluginTile } from "./plugin-row";
-import { usePrefetchPluginListing } from "./queries";
-import { buildPluginListingRoute } from "./routes";
+import type { MergedPluginDirectory } from "./queries";
 
 function toneDotStyle(tone: PluginMeterTone) {
   if (tone === "warning") return styles.dotWarning;
@@ -24,26 +22,21 @@ function toneDotStyle(tone: PluginMeterTone) {
 }
 
 function RelatedPluginCard({
-  serverId,
   listing,
   wide,
-  onPrepareOpen,
+  directory,
 }: {
-  serverId: string;
   listing: PluginListing;
   wide: boolean;
-  onPrepareOpen(listingId: string): void;
+  directory: MergedPluginDirectory;
 }) {
   const { t, i18n } = useTranslation();
   const text = listingText(listing, i18n.language);
   const author = listingAuthor(listing);
   const reviewStatus = listing.scorecardSummary?.review?.status;
   const knownStatus = reviewStatus ? pluginKnownReviewStatus(reviewStatus) : undefined;
-  const open = useCallback(
-    () => router.push(buildPluginListingRoute(serverId, listing.id)),
-    [listing.id, serverId],
-  );
-  const prepare = useCallback(() => onPrepareOpen(listing.id), [listing.id, onPrepareOpen]);
+  const open = useCallback(() => directory.open(listing.id), [directory, listing.id]);
+  const prepare = useCallback(() => directory.prefetch(listing.id), [directory, listing.id]);
 
   return (
     <PressHighlight
@@ -97,15 +90,15 @@ function RelatedPluginCard({
 }
 
 export function RelatedPluginsSection({
-  serverId,
   plugins,
+  directory,
 }: {
-  serverId: string;
   plugins: readonly PluginListing[];
+  /** Where the page got them, which their own pages read them from too. */
+  directory: MergedPluginDirectory;
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
-  const prefetchListing = usePrefetchPluginListing(serverId);
   if (plugins.length === 0) return null;
 
   return (
@@ -115,10 +108,9 @@ export function RelatedPluginsSection({
           {plugins.map((listing) => (
             <RelatedPluginCard
               key={listing.id}
-              serverId={serverId}
               listing={listing}
               wide={!compact}
-              onPrepareOpen={prefetchListing}
+              directory={directory}
             />
           ))}
         </View>
