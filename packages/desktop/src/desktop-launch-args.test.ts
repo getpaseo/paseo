@@ -24,6 +24,14 @@ describe("getDesktopLaunchArgs", () => {
     ).toEqual(["daemon", "start"]);
   });
 
+  it("strips the switch the Windows installer adds when it reopens the app after an update", () => {
+    const exe = "C:\\Users\\me\\AppData\\Local\\Programs\\Paseo\\Paseo.exe";
+    expect(getDesktopLaunchArgs({ argv: [exe, "--updated"], isDefaultApp: false })).toEqual([]);
+    expect(
+      getDesktopLaunchArgs({ argv: [exe, "--updated", "daemon", "status"], isDefaultApp: false }),
+    ).toEqual(["daemon", "status"]);
+  });
+
   it("keeps Electron-like values after the -- terminator", () => {
     expect(
       getDesktopLaunchArgs({
