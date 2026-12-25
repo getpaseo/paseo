@@ -21,6 +21,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
 - transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
+- [code block renderers](#code-block-renderers) for fenced blocks in Markdown;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
 - [hooks](#hooks) that change or observe workspace, worktree, and agent operations;
@@ -3400,6 +3401,110 @@ same plugin and `id`. If its renderer is missing, Paseo shows the existing unava
 rule `addTimelineRenderer` applies. Daemons reject any other `kind`. Daemons reject `data` over the
 limit rather than truncating it. Daemons that support this operation advertise
 `server_info.features.pluginTimelineItems`.
+
+## Code block renderers {#code-block-renderers}
+
+`client.addCodeBlockRenderer({ id, languages, render })` draws a fenced code block with your element in place of the normal code block. Use it for content that reads better drawn than as text, such as a table, a chart or a card. It returns a cleanup function.
+
+This plugin turns a `checklist` code block into rows the user can tick:
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+
+function Checklist({ items, color }: { items: string[]; color: string }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) => {
+    const next = new Set(done);
+    if (!next.delete(index)) next.add(index);
+    setDone(next);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      {items.map((item, index) => (
+        <Pressable
+          key={index}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: done.has(index) }}
+          onPress={() => toggle(index)}
+        >
+          <Text style={{ color }}>
+            {done.has(index) ? "☑" : "☐"} {item}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addCodeBlockRenderer) return () => {};
+  return client.addCodeBlockRenderer({
+    id: "checklist",
+    languages: ["checklist"],
+    render({ code, phase, theme }) {
+      if (phase === "streaming") return null;
+      const items = code.split("\n").filter((line) => line.trim() !== "");
+      if (items.length === 0) return null;
+      return <Checklist items={items} color={theme.colors.foreground} />;
+    },
+  });
+}
+```
+
+| Field       | Meaning                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Unique among your plugin's code block renderers. A lowercase letter, then letters, digits or hyphens.               |
+| `languages` | The fence languages to draw: the first word after the opening backticks or tildes. Case is ignored.                 |
+| `render`    | Returns the element to show, or `null` or `undefined` to leave the block alone. Runs synchronously, so not `async`. |
+
+`render` is a plain function, not a component. Do not call hooks in it. Return a component, such as `<Checklist />`, and call hooks there. Paseo can call `render` many times for one block, so keep it fast and free of side effects.
+
+`render` receives `PluginCodeBlockRenderInput`:
+
+| Field                     | Meaning                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| `code`                    | The text between the fence lines.                                              |
+| `language`                | The block's language in lowercase. One renderer can handle several.            |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                               |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                     |
+
+`phase` is about one block. A block becomes `"complete"` when its fence closes, even if the agent is still writing the rest of the reply.
+
+`context` decides which IDs you get:
+
+| `context`     | IDs                      | Where the block is                                                                                  |
+| ------------- | ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `"agent"`     | `workspaceId`, `agentId` | An agent's chat, including plans and questions, and agent panels and composer popovers.             |
+| `"workspace"` | `workspaceId`            | Other workspace content, such as file previews, pull request comments and read-only subagent chats. |
+| `"global"`    | None                     | Markdown outside a workspace, such as in one of your screens.                                       |
+
+Check `context` before you read an ID:
+
+```tsx
+render(input) {
+  if (input.context !== "agent") return null;
+  return <AgentCard agentId={input.agentId} source={input.code} />;
+}
+```
+
+A renderer applies to the Markdown of its plugin's host: chat, plan and question cards, file previews, pull request comments and [`<Markdown>`](#markdown) in plugin UI. It does not apply to Paseo's changelog or the READMEs in the plugin gallery.
+
+When several renderers name a language, Paseo asks them in order of plugin ID and then registration, and uses the first element returned. A renderer for `mermaid` comes before Paseo's diagram; return `null` to keep the diagram. `math` blocks are always drawn as equations, so a renderer cannot claim them.
+
+Failures leave the user with the code:
+
+- If `render` returns `null` or `undefined`, or throws, Paseo asks the next renderer and then shows the normal code block.
+- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block changes or the plugin reloads.
+
+Your element fills the Markdown column with no padding or card around it. Copying a selection across it on web and desktop copies the original code block. On iOS and Android, a text selection stops at your element.
+
+Component state is not saved. Paseo can remount a block while its reply is still being written and when the reply finishes, which resets the state.
+
+Apps older than this API have no `addCodeBlockRenderer`, so check for it as the example does. The [code block renderers example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/code-block-renderers) draws `csv` and `tsv` blocks as sortable tables.
 
 ## Theme and layout
 

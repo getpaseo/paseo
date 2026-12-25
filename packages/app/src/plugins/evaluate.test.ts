@@ -125,6 +125,7 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addAttachmentSource({ id: "issues", title: "Issues", icon: "Blocks", pickerTitle: "Attach issue", searchPlaceholder: "Search", search: { name: "issues.search", input: {}, output: {} } }),
           plugin.addTheme({ id: "night", name: "Night", appearance: "dark", colors: { background: "#000", foreground: "#fff", raised: "#111", control: "#222", border: "#333", mutedForeground: "#aaa", ring: "#555" } }),
           plugin.addChatFooterItem({ id: "footer", Component }),
+          plugin.addCodeBlockRenderer({ id: "table", languages: ["csv"], render() { return null; } }),
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
           plugin.onNotificationOpen(function handleOpen() {}),
@@ -161,6 +162,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.attachmentSources,
         plugin.themes,
         plugin.chatFooterItems,
+        plugin.codeBlockRenderers,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
@@ -186,6 +188,7 @@ describe("evaluatePluginClientBundle", () => {
         plugin.attachmentSources,
         plugin.themes,
         plugin.chatFooterItems,
+        plugin.codeBlockRenderers,
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
@@ -1613,5 +1616,60 @@ describe("actions and keybindings", () => {
         `),
       ),
     ).toThrow("Duplicate chat footer item: dup");
+  });
+});
+
+describe("code block renderer registration", () => {
+  it("registers a code block renderer under its lowercase, distinct fence languages", () => {
+    const plugin = evaluatePluginClientBundle(
+      "tables",
+      bundle(`
+        plugin.addCodeBlockRenderer({
+          id: "table",
+          languages: [" CSV ", "csv", "Tsv"],
+          render(input) { return input.code; },
+        });
+      `),
+    );
+    expect(plugin.codeBlockRenderers).toEqual([
+      { id: "table", languages: ["csv", "tsv"], render: expect.any(Function) },
+    ]);
+    expect(plugin.codeBlockRenderers[0].render({ code: "a,b" } as never)).toBe("a,b");
+  });
+
+  const NEEDS_LANGUAGES = "Code block renderer table needs languages";
+  it.each([
+    [`id: "Table", languages: ["csv"], render`, "Invalid code block renderer id: Table"],
+    [`id: " ", languages: ["csv"], render`, "Invalid code block renderer id"],
+    [`id: "table", render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: "csv", render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: [], render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: ["csv", ""], render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: ["   "], render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: [1], render`, NEEDS_LANGUAGES],
+    [`id: "table", languages: ["csv"]`, "Code block renderer table has no render function"],
+    [
+      `id: "table", languages: ["csv"], render: "table"`,
+      "Code block renderer table has no render function",
+    ],
+  ])("rejects a malformed code block renderer: %s", (fields, message) => {
+    expect(() =>
+      evaluatePluginClientBundle(
+        "tables",
+        bundle(`function render() { return null; } plugin.addCodeBlockRenderer({ ${fields} });`),
+      ),
+    ).toThrow(message);
+  });
+
+  it("rejects a code block renderer id until the one holding it is removed", () => {
+    const register = `plugin.addCodeBlockRenderer({ id: "table", languages: ["csv"], render() { return null; } })`;
+    expect(() => evaluatePluginClientBundle("tables", bundle(`${register}; ${register};`))).toThrow(
+      "Duplicate code block renderer: table",
+    );
+    const plugin = evaluatePluginClientBundle(
+      "tables",
+      bundle(`const remove = ${register}; remove(); ${register};`),
+    );
+    expect(plugin.codeBlockRenderers.map((renderer) => renderer.id)).toEqual(["table"]);
   });
 });

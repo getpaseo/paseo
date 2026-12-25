@@ -67,7 +67,7 @@ While streaming, `streaming.ts` keeps open `$$`, `\[`, and `math` fences in the 
 
 ### Code fence renderers
 
-A fence can be drawn as something other than code. `components/markdown/fence` keeps the renderers by fence language, and Mermaid is the built-in one. A renderer returns an element or declines, and a declined fence stays a normal code block.
+A fence can be drawn as something other than code. `components/markdown/fence` keeps the renderers by fence language, and Mermaid is the built-in one. A renderer returns an element or declines, and a declined fence stays a normal code block. Plugins add theirs with [`addCodeBlockRenderer`](../public-docs/reference/plugins.md#code-block-renderers); `plugins/code-block-renderers` asks them ahead of the built-in ones.
 
 A surface adds renderers with `createSurfaceCodeFenceRegistry`, which keeps the built-in ones, and provides the result through `CodeFenceRegistryContext`. A registry never changes; provide a new one when the renderers change, so memoized segments are rebuilt.
 

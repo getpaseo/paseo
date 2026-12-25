@@ -6,7 +6,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { usePaseo } from "@getpaseo/plugin/client";
+import type { PluginCleanup } from "@getpaseo/plugin";
+import {
+  usePaseo,
+  type PluginClientContext,
+  type PluginCodeBlockRendererContribution,
+  type PluginCodeBlockRenderInput,
+} from "@getpaseo/plugin/client";
 import { AgentStreamView } from "@/agent-stream/view";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
 import { CodeFenceRegistryContext, type CodeFenceRegistry } from "@/components/markdown/fence";
@@ -32,11 +38,7 @@ import { pluginExecutionApprovals } from "../execution-approval";
 import { Markdown } from "../react-native/markdown";
 import { PluginInstallationProvider } from "../installation-provider";
 import { pluginRegistry } from "../registry";
-import type {
-  InstalledPlugin,
-  PluginCodeBlockRendererContribution,
-  PluginCodeBlockRenderInput,
-} from "../types";
+import type { InstalledPlugin } from "../types";
 import { PluginCodeBlockSurface, usePluginCodeBlockSurfaceBridge } from "./index";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -81,37 +83,51 @@ function plugin(
   return { id, serverId, renderers };
 }
 
-/** Registers nothing, as code block renderers have no public registration yet. */
-const EMPTY_BUNDLE = `(function() {
-  return { default: function() { return function() {}; } };
-})`;
+/** What a test hands its plugin's entry point, and what that entry point hands back. */
+interface Fixture {
+  renderers: PluginCodeBlockRendererContribution[];
+  client?: PluginClientContext;
+  removals?: PluginCleanup[];
+}
 
-/**
- * Publishes each named host's catalog through the app's registry, and puts the renderers on its
- * installations.
- */
+const fixtures: Record<string, Fixture> = {};
+Object.assign(globalThis, { __codeBlockFixtures: fixtures });
+
+/** A client bundle that registers its fixture's renderers. Naming them makes a change a reload. */
+function clientBundle(key: string, renderers: PluginCodeBlockRendererContribution[]): string {
+  return `(function() {
+  // ${renderers.map((entry) => entry.id).join(" ")}
+  return { default: function(client) {
+    var fixture = globalThis.__codeBlockFixtures[${JSON.stringify(key)}];
+    fixture.client = client;
+    fixture.removals = fixture.renderers.map(function(entry) {
+      return client.addCodeBlockRenderer(entry);
+    });
+    return function() {};
+  } };
+})`;
+}
+
+/** Publishes each named host's catalog through the app's registry, which evaluates the bundles. */
 function install(...specs: PluginSpec[]): void {
   act(() => {
     for (const serverId of new Set(specs.map((spec) => spec.serverId))) {
       const ofHost = specs.filter((spec) => spec.serverId === serverId);
-      for (const { id } of ofHost) {
+      for (const { id, renderers } of ofHost) {
         pluginExecutionApprovals.setDecision(serverId, id, "approved");
+        fixtures[`${serverId}/${id}`] = { ...fixtures[`${serverId}/${id}`], renderers };
       }
       pluginRegistry.installCatalog(
         serverId,
-        ofHost.map(({ id }) =>
+        ofHost.map(({ id, renderers }) =>
           catalogFixture({
             id,
             requirements: { paseo: ">=0.8.0" },
-            clientBundle: EMPTY_BUNDLE,
+            clientBundle: clientBundle(`${serverId}/${id}`, renderers),
           }),
         ),
         { audio: { play: async () => 0 } },
       );
-      for (const { id, renderers } of ofHost) {
-        const { codeBlockRenderers } = installation(id, serverId);
-        codeBlockRenderers.splice(0, codeBlockRenderers.length, ...renderers);
-      }
     }
   });
 }
@@ -302,6 +318,49 @@ describe("plugin code block renderers", () => {
     install(plugin("alpha", []), plugin("beta", [renderer("late")]));
 
     expect(drawnBy()).toEqual(["late"]);
+  });
+
+  it("keeps the code block while its fence streams and draws it once the fence closes", () => {
+    install(
+      plugin("alpha", [
+        {
+          id: "chart",
+          languages: ["chart"],
+          render: ({ code, phase }) =>
+            phase === "streaming" ? null : <output data-renderer="chart">{code}</output>,
+        },
+      ]),
+    );
+
+    renderOnHost("```chart\na,b", { streaming: true });
+    expect(drawnBy()).toEqual([]);
+    expect(container.textContent).toContain("a,b");
+
+    // Closed, though the reply is still being written.
+    renderOnHost(`${fence("a,b")}\n\nAnd`, { streaming: true });
+    expect(drawnBy()).toEqual(["chart"]);
+  });
+
+  it("takes a removed renderer off the Markdown on screen and draws one added later", () => {
+    install(plugin("alpha", [renderer("alpha")]));
+    renderOnHost(fence("a,b"));
+    const { client, removals } = fixtures["host-a/alpha"];
+
+    act(() => void removals![0]());
+    expect(drawnBy()).toEqual([]);
+    expect(container.textContent).toContain("a,b");
+
+    act(() => void client!.addCodeBlockRenderer(renderer("again")));
+    expect(drawnBy()).toEqual(["again"]);
+  });
+
+  it("draws the new renderer of a reloaded plugin", () => {
+    install(plugin("alpha", [renderer("before")]));
+    renderOnHost(fence("a,b"));
+
+    install(plugin("alpha", [renderer("after")]));
+
+    expect(drawnBy()).toEqual(["after"]);
   });
 
   it("keeps its registry while unrelated state changes", () => {

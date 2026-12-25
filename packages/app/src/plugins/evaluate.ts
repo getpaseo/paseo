@@ -120,6 +120,19 @@ function isComponentType(value: unknown): boolean {
   );
 }
 
+/** A code block renderer's fence languages as they are matched: lowercase, each once. */
+function requireFenceLanguages(rendererId: string, languages: unknown): string[] {
+  const names = Array.isArray(languages)
+    ? languages.map((name) => (typeof name === "string" ? name.trim().toLowerCase() : ""))
+    : [];
+  if (names.length === 0 || names.includes("")) {
+    throw new Error(
+      `Code block renderer ${rendererId} needs languages: a non-empty array of fence language names`,
+    );
+  }
+  return [...new Set(names)];
+}
+
 function normalizePluginText(text: import("@getpaseo/plugin/client").PluginText) {
   return typeof text === "string" ? text.trim() : requirePluginText(text);
 }
@@ -216,6 +229,7 @@ export function runPluginClientBundle(
   const attachmentSourceIds = new Set<string>();
   const themeIds = new Set<string>();
   const chatFooterItemIds = new Set<string>();
+  const codeBlockRendererIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
@@ -885,6 +899,20 @@ export function runPluginClientBundle(
         collector.chatFooterItems,
         { id: normalizedId, Component: contribution.Component },
         () => chatFooterItemIds.delete(normalizedId),
+      );
+    },
+    addCodeBlockRenderer(contribution) {
+      const normalizedId = requireId(contribution.id, "code block renderer id");
+      if (codeBlockRendererIds.has(normalizedId))
+        throw new Error(`Duplicate code block renderer: ${normalizedId}`);
+      const languages = requireFenceLanguages(normalizedId, contribution.languages);
+      if (typeof contribution.render !== "function")
+        throw new Error(`Code block renderer ${normalizedId} has no render function`);
+      codeBlockRendererIds.add(normalizedId);
+      return register(
+        collector.codeBlockRenderers,
+        { id: normalizedId, languages, render: contribution.render },
+        () => codeBlockRendererIds.delete(normalizedId),
       );
     },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {

@@ -2331,3 +2331,55 @@ describe("provider instance SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("plugin code block renderer SDK boundary", () => {
+  it("narrows a renderer's input by where the Markdown is shown", () => {
+    expect(
+      typeErrors(`
+      import type { PluginCleanup } from "@getpaseo/plugin";
+      import type {
+        PluginClientContext,
+        PluginCodeBlockContext,
+        PluginCodeBlockRendererContribution,
+        PluginCodeBlockRenderInput,
+      } from "@getpaseo/plugin/client";
+      import { Text } from "react-native";
+
+      function describePlace(input: PluginCodeBlockRenderInput): string {
+        const fence: string = input.code + input.language;
+        const phase: "streaming" | "complete" = input.phase;
+        const look: string = input.theme.colors.foreground + input.host.id + input.layout.platform;
+        if (input.context === "agent") return input.workspaceId.concat(input.agentId);
+        if (input.context === "workspace") {
+          // @ts-expect-error a workspace's Markdown names no agent
+          input.agentId;
+          return input.workspaceId.concat(fence, phase, look);
+        }
+        // @ts-expect-error host-wide Markdown names no workspace
+        input.workspaceId;
+        const context: "global" = input.context;
+        return context;
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        const renderer: PluginCodeBlockRendererContribution = {
+          id: "table",
+          languages: ["csv"] as const,
+          render: (input) =>
+            input.phase === "streaming" ? null : <Text>{describePlace(input)}</Text>,
+        };
+        const cleanup: PluginCleanup = client.addCodeBlockRenderer(renderer);
+        client.addCodeBlockRenderer({ id: "skip", languages: ["csv"], render: () => undefined });
+        // @ts-expect-error render returns an element, null or undefined
+        client.addCodeBlockRenderer({ id: "text", languages: ["csv"], render: () => "text" });
+        // @ts-expect-error render is synchronous
+        client.addCodeBlockRenderer({ id: "later", languages: ["csv"], render: async () => null });
+        const global: PluginCodeBlockContext = { context: "global" };
+        // @ts-expect-error an agent context names its workspace and agent
+        const unnamed: PluginCodeBlockContext = { context: "agent" };
+        return cleanup;
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});
