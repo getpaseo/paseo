@@ -1,11 +1,16 @@
+import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { isLibuvPosixSpawnSupported } from "../process-launcher/index.js";
+import { setProcessSpawnBackend } from "@getpaseo/plugin/internal/process-backend";
+
+import { createProcessLauncher, isLibuvPosixSpawnSupported } from "../process-launcher/index.js";
 import { buildSelfNodeCommand } from "../server/paseo-env.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
+import { settleSpawnCommandResolutions } from "./resolve-spawn-command.js";
 import { acquireDaemonProcessLauncher, execCommand, spawnProcess } from "./spawn.js";
 
 const printEnvScript = `
@@ -261,6 +266,196 @@ describe("execCommand", () => {
       // After the final lease releases, execCommand falls back to direct spawning.
       const direct = await execCommand("sh", ["-c", "echo $PPID"]);
       expect(Number(direct.stdout.trim())).toBe(process.pid);
+    },
+  );
+});
+
+describe("spawnProcess", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const tempDir of tempDirs) {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+    tempDirs.length = 0;
+  });
+
+  async function runToCompletion(
+    child: ChildProcess,
+  ): Promise<{ code: number | null; stdout: string }> {
+    const chunks: Buffer[] = [];
+    child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    return { code, stdout: Buffer.concat(chunks).toString() };
+  }
+
+  function createGitPath() {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "spawn-stale-path-")));
+    tempDirs.push(root);
+    const firstBin = path.join(root, "first");
+    const secondBin = path.join(root, "second");
+    const firstGit = path.join(firstBin, "git");
+    const secondGit = path.join(secondBin, "git");
+    fs.mkdirSync(firstBin);
+    fs.mkdirSync(secondBin);
+    fs.writeFileSync(firstGit, "#!/bin/sh\necho first\n", { mode: 0o755 });
+    fs.writeFileSync(secondGit, "#!/bin/sh\necho second\n", { mode: 0o755 });
+    return { firstGit, secondGit, env: { PATH: [firstBin, secondBin].join(path.delimiter) } };
+  }
+
+  // libuv on macOS finds a bare command by trying posix_spawn in each PATH directory, and every
+  // miss runs on the event loop. Once spawnProcess knows where a command lives it hands libuv
+  // that file instead.
+  test.skipIf(process.platform === "win32")(
+    "starts a bare command from its resolved PATH location, keeping argv[0]",
+    async () => {
+      const root = realpathSync(mkdtempSync(path.join(tmpdir(), "spawn-path-")));
+      tempDirs.push(root);
+      const misses = Array.from({ length: 20 }, (_, index) => path.join(root, `miss-${index}`));
+      for (const miss of misses) fs.mkdirSync(miss);
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(bin);
+      const tool = path.join(bin, "paseo-spawn-test-tool");
+      fs.writeFileSync(tool, "#!/bin/sh\necho tool-ran\n", { mode: 0o755 });
+      const options = {
+        env: { PATH: [...misses, bin, "/usr/bin", "/bin"].join(path.delimiter) },
+        stdio: ["ignore", "pipe", "pipe"] as const,
+      };
+
+      const first = spawnProcess("paseo-spawn-test-tool", [], {
+        ...options,
+        stdio: [...options.stdio],
+      });
+      expect(await runToCompletion(first)).toEqual({ code: 0, stdout: "tool-ran\n" });
+      await settleSpawnCommandResolutions();
+
+      const second = spawnProcess("paseo-spawn-test-tool", [], {
+        ...options,
+        stdio: [...options.stdio],
+      });
+      expect(second.spawnfile).toBe(tool);
+      expect(second.spawnargs[0]).toBe("paseo-spawn-test-tool");
+      expect(await runToCompletion(second)).toEqual({ code: 0, stdout: "tool-ran\n" });
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "passes a bare command to the launch wrapper after the PATH cache is warm",
+    async () => {
+      const { firstGit, env } = createGitPath();
+      await runToCompletion(spawnProcess("git", [], { env }));
+      await settleSpawnCommandResolutions();
+      const cached = spawnProcess("git", [], { env });
+      expect(cached.spawnfile).toBe(firstGit);
+      await runToCompletion(cached);
+
+      const wrapped = spawnProcess("git", ["--version"], {
+        env,
+        wrap: [process.execPath, "-p", "JSON.stringify(process.argv.slice(1))", "--"],
+      });
+      const { code, stdout } = await runToCompletion(wrapped);
+      expect(code).toBe(0);
+      expect(JSON.parse(stdout)).toEqual(["git", "--version"]);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "finds the next git on PATH after the cached executable is removed",
+    async () => {
+      const { firstGit, secondGit, env } = createGitPath();
+
+      expect(await runToCompletion(spawnProcess("git", ["--version"], { env }))).toEqual({
+        code: 0,
+        stdout: "first\n",
+      });
+      await settleSpawnCommandResolutions();
+      const cached = spawnProcess("git", ["--version"], { env });
+      expect(cached.spawnfile).toBe(firstGit);
+      expect(await runToCompletion(cached)).toEqual({ code: 0, stdout: "first\n" });
+
+      fs.rmSync(firstGit);
+      const retried = spawnProcess("git", ["--version"], { env });
+      expect(await runToCompletion(retried)).toEqual({ code: 0, stdout: "second\n" });
+      expect(retried.spawnfile).toBe("git");
+      await settleSpawnCommandResolutions();
+      const refreshed = spawnProcess("git", ["--version"], { env });
+      expect(refreshed.spawnfile).toBe(secondGit);
+      expect(await runToCompletion(refreshed)).toEqual({ code: 0, stdout: "second\n" });
+    },
+  );
+
+  // The Linux process launcher returns its child before the pid arrives, so a missing pid is not a
+  // failed start there. Retrying on it would start the command twice.
+  test.skipIf(process.platform === "win32")(
+    "starts a resolved command once through a launcher that reports the pid later",
+    async () => {
+      const root = createTempDirSync("spawn-launcher-");
+      const starts = path.join(root, "starts.log");
+      const firstBin = path.join(root, "first");
+      const secondBin = path.join(root, "second");
+      const firstTool = path.join(firstBin, "paseo-launcher-test-tool");
+      const secondTool = path.join(secondBin, "paseo-launcher-test-tool");
+      for (const [bin, tool] of [
+        [firstBin, firstTool],
+        [secondBin, secondTool],
+      ] as const) {
+        fs.mkdirSync(bin);
+        fs.writeFileSync(tool, `#!/bin/sh\necho "${bin}" >> "${starts}"\n`, { mode: 0o755 });
+      }
+      const env = { PATH: [firstBin, secondBin, "/usr/bin", "/bin"].join(path.delimiter) };
+      await runToCompletion(spawnProcess("paseo-launcher-test-tool", [], { env }));
+      await settleSpawnCommandResolutions();
+      fs.rmSync(starts);
+
+      const launcher = createProcessLauncher({ mode: "proxy" });
+      await launcher.start();
+      setProcessSpawnBackend(launcher);
+      try {
+        const child = spawnProcess("paseo-launcher-test-tool", [], { env });
+        expect(child.pid).toBeUndefined();
+        expect(child.spawnfile).toBe(firstTool);
+        expect((await runToCompletion(child)).code).toBe(0);
+        expect(fs.readFileSync(starts, "utf8")).toBe(`${firstBin}\n`);
+
+        // A failed start reaches the caller once, and the next spawn searches PATH again.
+        fs.rmSync(firstTool);
+        const failed = spawnProcess("paseo-launcher-test-tool", [], { env });
+        await expect(runToCompletion(failed)).rejects.toMatchObject({ code: "ENOENT" });
+        await settleSpawnCommandResolutions();
+        const refreshed = spawnProcess("paseo-launcher-test-tool", [], { env });
+        expect(refreshed.spawnfile).toBe(secondTool);
+        expect((await runToCompletion(refreshed)).code).toBe(0);
+        expect(fs.readFileSync(starts, "utf8")).toBe(`${firstBin}\n${secondBin}\n`);
+      } finally {
+        setProcessSpawnBackend(null);
+        await launcher.close();
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "only surfaces the bare spawn error if both attempts fail",
+    async () => {
+      const { firstGit, secondGit, env } = createGitPath();
+      await runToCompletion(spawnProcess("git", [], { env }));
+      await settleSpawnCommandResolutions();
+      fs.rmSync(firstGit);
+      fs.rmSync(secondGit);
+
+      const unhandled = vi.fn();
+      process.on("uncaughtExceptionMonitor", unhandled);
+      try {
+        const child = spawnProcess("git", [], { env });
+        await expect(runToCompletion(child)).rejects.toMatchObject({ code: "ENOENT", path: "git" });
+        expect(child.spawnfile).toBe("git");
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off("uncaughtExceptionMonitor", unhandled);
+        await settleSpawnCommandResolutions();
+      }
     },
   );
 });

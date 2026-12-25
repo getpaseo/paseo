@@ -253,6 +253,7 @@ import { createGitMutationService } from "./session/git-mutation/git-mutation-se
 import { workspaceIdsOnCheckout } from "./workspace-directory.js";
 import { configureGitProcessPolicy } from "../utils/run-git-command.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
+import { configureSpawnCommandResolution } from "../utils/resolve-spawn-command.js";
 import { acquireDaemonProcessLauncher } from "../utils/spawn.js";
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import {
@@ -652,6 +653,9 @@ export async function createPaseoDaemon(
 ): Promise<PaseoDaemon> {
   applyWindowsNoDefaultCurrentDirectoryInExePath(process.env);
   const logger = rootLogger.child({ module: "bootstrap" });
+  configureSpawnCommandResolution({
+    logger: rootLogger.child({ module: "spawn-command-resolution" }),
+  });
   // Start the tiny Linux process-launcher helper before loading SQLite, registries,
   // or workspaces while daemon RSS is small so the one-time helper fork() stays cheap.
   const releaseProcessLauncher = await acquireDaemonProcessLauncher({
