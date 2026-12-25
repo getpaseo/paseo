@@ -8,12 +8,22 @@ import { PatternProblem } from "./internal/syntax";
  * A Markdown matcher's pattern, rewritten in the regex syntax that JavaScript, ICU,
  * java.util.regex and Boost all read the same way. It needs no flags.
  */
-export interface MarkdownMatcherPattern {
+class CompiledPattern {
   /** The pattern on its own. */
   readonly source: string;
+
+  constructor(private readonly alternatives: readonly PortableAlternative[]) {
+    this.source = joinAlternatives(alternatives);
+  }
+
   /** The parts `combineMarkdownPatterns` regroups across matchers. */
-  readonly alternatives: readonly PortableAlternative[];
+  static alternativesOf(pattern: CompiledPattern): readonly PortableAlternative[] {
+    return pattern.alternatives;
+  }
 }
+
+/** Only `compileMarkdownMatcherPattern` makes one. */
+export type MarkdownMatcherPattern = CompiledPattern;
 
 export type MarkdownMatcherPatternResult =
   | { ok: true; pattern: MarkdownMatcherPattern }
@@ -27,8 +37,7 @@ export function compileMarkdownMatcherPattern(pattern: RegExp): MarkdownMatcherP
   try {
     const parsed = parsePattern(pattern);
     requireFastMatching(parsed);
-    const alternatives = parsed.map(emitAlternative);
-    return { ok: true, pattern: { source: joinAlternatives(alternatives), alternatives } };
+    return { ok: true, pattern: new CompiledPattern(parsed.map(emitAlternative)) };
   } catch (error) {
     if (error instanceof PatternProblem) {
       return { ok: false, problem: error.message };
@@ -46,7 +55,7 @@ export function combineMarkdownPatterns(
   own: string,
   matchers: readonly MarkdownMatcherPattern[],
 ): string {
-  const alternatives = matchers.flatMap((matcher) => matcher.alternatives);
+  const alternatives = matchers.flatMap((matcher) => CompiledPattern.alternativesOf(matcher));
   if (alternatives.length === 0) {
     return own;
   }

@@ -22,6 +22,8 @@ import { type Chars, type Group, type Item, PatternProblem, type Sequence } from
  */
 export const MAX_WORK = 8;
 export const MAX_ALTERNATIVES = 32;
+/** The walk over start positions follows each way through parts that consume nothing. */
+const MAX_WALKED_WAYS = 1024;
 
 /** Throws a PatternProblem unless every engine matches `alternatives` in time linear in the text. */
 export function requireFastMatching(alternatives: readonly Sequence[]): void {
@@ -42,19 +44,32 @@ function requireFastAlternative(alternative: Sequence): void {
       "the pattern can match empty text; make at least one character required",
     );
   }
+  const { ways, endless } = restOfPattern(alternative, END_OF_PATTERN);
+  if (ways > MAX_WALKED_WAYS) {
+    throw tooManyWays(ways);
+  }
   const windows = startWindows(alternative);
   const { restarts } = restartsInSequence(alternative, NO_CHARS, { windows, passed: [] });
-  const { ways } = restOfPattern(alternative, END_OF_PATTERN);
+  // Reported after the restarts, whose advice (guard the start) is the first thing to fix.
+  if (endless) {
+    throw new PatternProblem(
+      `"${endless.text}" can also match the text that follows it, and that text has no length limit, which is slow on long text; make the part after "${endless.text}" start with a character that "${endless.text}" cannot match`,
+    );
+  }
   if ((restarts + 1) * ways <= MAX_WORK) {
     return;
   }
   if (ways > restarts + 1) {
-    throw new PatternProblem(
-      `the pattern can read the same text in ${ways} ways, which is slow on long text; make each repeated or optional part unable to match the character that follows it`,
-    );
+    throw tooManyWays(ways);
   }
   throw new PatternProblem(
     `the pattern can start again in ${restarts} places inside text it is already reading, which is slow on long text; start it with \\b or a lookbehind such as (?<![A-Za-z0-9_-]), or with a character that the rest cannot match`,
+  );
+}
+
+function tooManyWays(ways: number): PatternProblem {
+  return new PatternProblem(
+    `the pattern can read the same text in ${ways} ways, which is slow on long text; make each repeated or optional part unable to match the character that follows it`,
   );
 }
 
@@ -249,9 +264,13 @@ interface Rest {
   ways: number;
   /** The most characters the rest can consume. */
   maxLength: number;
+  /** True when the rest can succeed without consuming a character. */
+  canBeEmpty: boolean;
+  /** A repeat without a limit whose text the unlimited rest can also take. */
+  endless?: Chars;
 }
 
-const END_OF_PATTERN: Rest = { first: NO_CHARS, ways: 1, maxLength: 0 };
+const END_OF_PATTERN: Rest = { first: NO_CHARS, ways: 1, maxLength: 0, canBeEmpty: true };
 
 function restOfPattern(sequence: Sequence, after: Rest): Rest {
   let rest = after;
@@ -270,21 +289,21 @@ function restOfPattern(sequence: Sequence, after: Rest): Rest {
 function charsThenRest(item: Chars, rest: Rest): Rest {
   const first = item.min === 0 ? union(item.set, rest.first) : item.set;
   const maxLength = item.max + rest.maxLength;
+  const canBeEmpty = item.min === 0 && rest.canBeEmpty;
+  const after = { first, maxLength, canBeEmpty, endless: rest.endless };
   // The engine tries every count the repeat allows. When the rest cannot begin with a character
   // the repeat matches, all but one of those tries fail at once.
   const hasOneWay = item.min === item.max || !overlaps(item.set, rest.first);
   if (hasOneWay) {
-    return { first, ways: rest.ways, maxLength };
+    return { ...after, ways: rest.ways };
   }
   if (item.max !== Infinity) {
-    return { first, ways: (item.max - item.min + 1) * rest.ways, maxLength };
+    return { ...after, ways: (item.max - item.min + 1) * rest.ways };
   }
   if (rest.maxLength === Infinity) {
-    throw new PatternProblem(
-      `"${item.text}" can also match the text that follows it, and that text has no length limit, which is slow on long text; make the part after "${item.text}" start with a character that "${item.text}" cannot match`,
-    );
+    return { ...after, ways: rest.ways, endless: rest.endless ?? item };
   }
-  return { first, ways: (1 + rest.maxLength) * rest.ways, maxLength };
+  return { ...after, ways: (1 + rest.maxLength) * rest.ways };
 }
 
 function groupThenRest(group: Group, after: Rest): Rest {
@@ -302,6 +321,8 @@ function groupThenRest(group: Group, after: Rest): Rest {
       first: branches.map((branch) => branch.rest.first).reduce(union),
       ways: mostWaysOverSameText(branches, 0),
       maxLength: Math.max(...branches.map((branch) => branch.rest.maxLength)),
+      canBeEmpty: branches.some((branch) => branch.rest.canBeEmpty),
+      endless: branches.find((branch) => branch.rest.endless)?.rest.endless,
     };
   }
   return rest;
@@ -330,6 +351,10 @@ function mostWaysOverSameText(candidates: readonly Branch[], chosen: number): nu
 }
 
 function canMatchSameText(a: Branch, b: Branch): boolean {
+  // Both succeed on no text at all, so whatever fails afterwards runs once for each.
+  if (a.rest.canBeEmpty && b.rest.canBeEmpty) {
+    return true;
+  }
   if (!overlaps(a.rest.first, b.rest.first)) {
     return false;
   }

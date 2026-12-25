@@ -105,7 +105,7 @@ const REAL_WORLD_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/(?:😀|🎉)!/, "(?:😀|🎉)!"],
 ];
 
-const REAL_WORLD_TRANSLATIONS = REAL_WORLD_PATTERNS.map(([, translation]) => translation);
+const REAL_WORLD_SOURCES = REAL_WORLD_PATTERNS.map(([pattern]) => pattern);
 
 const SAMPLE_TEXT = [
   "Fix ENG-123, eng-7 and OPS-42; see SEC-9x and XENG-1 or ENG-1_2.",
@@ -209,7 +209,7 @@ describe("compileMarkdownMatcherPattern", () => {
         translate(/(?<![+*{(?<!)])#\d+/),
         translate(/(?<=[)}+])\+\d{2}/),
         translate(/\b\w+\+\+/),
-        ...REAL_WORLD_TRANSLATIONS,
+        ...REAL_WORLD_SOURCES.map(translate),
       ];
       for (const source of sources) {
         // The wrapper reads from the first "(?<=" or "(?<!" up to the first ")".
@@ -456,6 +456,16 @@ describe("compileMarkdownMatcherPattern", () => {
       expect(problemWith(pattern)).toBe(problem);
     });
 
+    // Choices that consume nothing still multiply when something after them fails.
+    it.each([
+      `x${"(?:(?=a)|(?=[ab]))".repeat(16)}(?=b)`,
+      "x(?:(?=a)|(?=[ab])){16}(?=b)",
+      `${"(?:a?)?".repeat(17)}z`,
+      `x${"(?:(?=a))?".repeat(17)}(?=b)`,
+    ])("counts the ways through parts that can consume nothing in %s", (source) => {
+      expect(problemWith(written(source))).toMatch(/can read the same text in \d+ ways/);
+    });
+
     it.each([
       // A repeat is safe behind \b when it holds only word characters.
       /\b\d+x/,
@@ -514,6 +524,13 @@ describe("combineMarkdownPatterns", () => {
 
   it("returns Paseo's own pattern unchanged when no matcher adds one", () => {
     expect(combineMarkdownPatterns("(?<![a-z])own", [])).toBe("(?<![a-z])own");
+  });
+
+  it("cannot be handed a copy whose source disagrees with what it combines", () => {
+    const [matcher] = accepted(/#\d/);
+    // @ts-expect-error only compileMarkdownMatcherPattern makes a compiled pattern
+    const copy: MarkdownMatcherPattern = { ...matcher, source: "@\\w" };
+    expect(copy.source).not.toBe(matcher.source);
   });
 
   it("tries Paseo's own pattern first, then each matcher in order", () => {
