@@ -75,6 +75,37 @@ const gatedCiJobs = new Map([
   ["cli-tests-3", { name: "cli-tests (shard 3/3)", contract: "cli" }],
 ]);
 
+// The jobs behind the checks the `main` ruleset requires. ci.yml's `required` job
+// summarizes exactly these.
+const requiredCheckJobs = [
+  "quality",
+  "typecheck",
+  "app-tests",
+  "server-tests-ubuntu",
+  "server-tests-windows",
+  "server-integration-windows",
+  "desktop-tests-ubuntu",
+  "desktop-tests-windows",
+  "cli-tests-1",
+  "cli-tests-2",
+  "cli-tests-3",
+  "playwright-1",
+  "playwright-2",
+  "playwright-3",
+  "playwright-4",
+  "playwright-5",
+  "playwright-6",
+  "playwright-7",
+  "playwright-8",
+];
+const optionalJobs = [
+  "changes",
+  "sdk-tests-windows",
+  "website-tests",
+  "server-tests-macos",
+  "web-bundle",
+];
+
 function jobBlocks(source) {
   const jobs = new Map();
   let currentJob;
@@ -156,6 +187,40 @@ test("gated checks are statically named jobs with real job-level gating", () => 
   }
 });
 
+test("the required job covers the jobs behind every required check", () => {
+  const { jobs } = loadWorkflowYaml(".github/workflows/ci.yml");
+
+  assert.deepEqual(jobs.required.needs.toSorted(), requiredCheckJobs.toSorted());
+  assert.deepEqual(
+    Object.keys(jobs).toSorted(),
+    [...requiredCheckJobs, ...optionalJobs, "required"].toSorted(),
+    "classify every job as required or optional",
+  );
+  for (const jobId of requiredCheckJobs) {
+    assert.match(
+      jobs[jobId].if,
+      /^\$\{\{ !cancelled\(\) && /,
+      `${jobId} must not be skipped by a failed upstream job`,
+    );
+  }
+  assert.equal(jobs.required.if, "${{ always() }}");
+});
+
+test("the required job passes only when every need succeeded or was skipped", () => {
+  const [step] = loadWorkflowYaml(".github/workflows/ci.yml").jobs.required.steps;
+  assert.equal(step.env.NEEDS, "${{ toJSON(needs) }}");
+  const passes = (...results) => {
+    const needs = Object.fromEntries(results.map((result, index) => [`job-${index}`, { result }]));
+    const env = { ...process.env, NEEDS: JSON.stringify(needs) };
+    return spawnSync("bash", ["-e", "-c", step.run], { env }).status === 0;
+  };
+
+  assert.equal(passes("success", "skipped"), true);
+  assert.equal(passes("skipped", "skipped"), true);
+  assert.equal(passes("success", "failure"), false);
+  assert.equal(passes("cancelled", "success"), false);
+});
+
 test("CI injects OpenRouter as its only provider inference secret", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const providerSecrets = new Set(
@@ -189,7 +254,8 @@ test("superseded CI and packaging runs cancel everywhere except main", () => {
     assert.equal(cancels("refs/heads/release/1.0"), true, workflowPath.pathname);
   }
   for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, nixWorkflowPath]) {
-    const source = readFileSync(workflowPath, "utf8");
+    // ci.yml's `required` job must outlive cancellation to report it as a failure.
+    const source = readFileSync(workflowPath, "utf8").replace("    if: ${{ always() }}\n", "");
     assert.doesNotMatch(
       source,
       /\$\{\{\s*always\(\)/,
@@ -674,7 +740,7 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 24);
+  assert.equal(jobs.size, 25);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(
@@ -706,8 +772,9 @@ test("eight Playwright shards share three-worker coverage", () => {
   assert.ok(weights.every((weight) => weight > 0));
   assert.match(shared, /npm run test:e2e --workspace=@getpaseo\/app -- --shard=/);
 
-  // No fan-in result job: a gate needs its own runner and under contention it
-  // queued 8m08s behind the last shard. Required checks name the shards directly.
+  // No Playwright-only result job. The ruleset names the shards directly; `required`
+  // covers them but is not required. A fan-in job needs its own runner, and under
+  // contention one queued 8m08s behind the last shard.
   assert.equal(jobs.has("playwright"), false);
 });
 
