@@ -148,6 +148,22 @@ export function providersSnapshotQuery(input: {
   };
 }
 
+/** Takes a provider the host has removed out of what is cached, ahead of the host's next update. */
+export function dropProvidersSnapshotEntry(input: {
+  queryClient: QueryClient;
+  serverId: string;
+  providerId: string;
+}): void {
+  input.queryClient.setQueriesData<Snapshot>(
+    { queryKey: providersSnapshotQueryRoot(input.serverId) },
+    (snapshot) =>
+      snapshot && {
+        ...snapshot,
+        entries: snapshot.entries.filter((entry) => entry.provider !== input.providerId),
+      },
+  );
+}
+
 /**
  * Fetches a snapshot in place of whatever is fetching it now. Whoever was waiting on the old fetch
  * gets the new answer. Never cancel a snapshot fetch any other way: TanStack Query hands a plainly

@@ -14,7 +14,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { DraggableListHandle } from "@/components/draggable-list";
-import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
+import { useOpenKebabMenuVisibility } from "@/components/ui/use-open-kebab-menu-visibility";
 import {
   bySizing,
   ICON_BUTTON_SIZES,
@@ -35,7 +35,7 @@ import {
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressRow } from "@/components/ui/press-row";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useShowsRowControlsWithoutHover } from "@/hooks/hover-reveal";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
@@ -321,10 +321,9 @@ export function AgentProfileRow({
 }: AgentProfileRowProps): ReactElement {
   const { t } = useTranslation();
   const isCompactFormFactor = useIsCompactFormFactor();
-  const { finePointer, touchScreen } = usePointerCapabilities();
   const [isHovered, setIsHovered] = useState(false);
 
-  const alwaysShowAffordances = !finePointer || touchScreen || isCompactFormFactor;
+  const alwaysShowAffordances = useShowsRowControlsWithoutHover();
   const { showKebab, menuProps } = useOpenKebabMenuVisibility(
     isHovered || dragging || alwaysShowAffordances,
   );

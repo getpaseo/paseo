@@ -1,11 +1,10 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { View, type ViewProps } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
+import { useOpenKebabMenuVisibility } from "@/components/ui/use-open-kebab-menu-visibility";
 import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
 import { iconButtonChromeHang } from "@/components/ui/icon-button-chrome";
-import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
-import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useShowsRowControlsWithoutHover } from "@/hooks/hover-reveal";
 import { SettingsRowMenu } from "./row-menu";
 
 const HANG = iconButtonChromeHang("small");
@@ -22,8 +21,8 @@ export interface SettingsRowHeaderMenu {
 
 /**
  * A row's menu button and the row handlers that reveal it. The button shows while the row is
- * pointed at or holds keyboard focus and while the menu is open, and always where a pointer
- * cannot hover. Hidden, it keeps its place, so nothing in the row moves.
+ * pointed at or holds keyboard focus and while the menu is open, and always on a touch screen or
+ * where a pointer cannot hover. Hidden, it keeps its place, so nothing in the row moves.
  */
 export function useRowHeaderMenu(
   menu: SettingsRowHeaderMenu | undefined,
@@ -33,11 +32,10 @@ export function useRowHeaderMenu(
   onFocus: NonNullable<ViewProps["onFocus"]>;
   onBlur: NonNullable<ViewProps["onBlur"]>;
 } {
-  const revealsWithoutHover = useRevealsWithoutHover();
-  const { touchScreen } = usePointerCapabilities();
+  const shownWithoutHover = useShowsRowControlsWithoutHover();
   const [keyboardFocused, setKeyboardFocused] = useState(false);
   const { showKebab: shown, menuProps } = useOpenKebabMenuVisibility(
-    pointerOver || keyboardFocused || revealsWithoutHover || touchScreen,
+    pointerOver || keyboardFocused || shownWithoutHover,
   );
   const onFocus = useCallback<NonNullable<ViewProps["onFocus"]>>(
     (event) => setKeyboardFocused(focusCameFromKeyboard(event.target)),

@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { ProviderAuthentication } from "@/authentication";
@@ -47,7 +48,7 @@ export interface ProviderDetailState {
   toggling: boolean;
   setEnabled: (enabled: boolean) => void;
   installation: ProviderInstallationRead;
-  /** A Check again asked for here is running. */
+  /** A Check again is running, asked for on the row or the page. */
   checking: boolean;
   /** Asks for the provider's status, version and models again. */
   checkAgain: () => void;
@@ -73,9 +74,9 @@ export function useProviderDetail({
   /** The provider was removed; leave its detail. */
   onRemoved: () => void;
 }): ProviderDetailState {
-  const { entries, error, refresh, isRefreshing } = useProvidersSnapshot(serverId);
+  const { entries, error, refresh } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
+  const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
   const listed = Boolean(entries?.some((entry) => entry.provider === provider));
   const removing = useProviderRemoval({ serverId, providerId: provider, listed });
   const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
@@ -102,11 +103,17 @@ export function useProviderDetail({
     (enabled: boolean) => setEnabled(provider, enabled),
     [provider, setEnabled],
   );
+  // A row and the page beside it each hold this state, so they read a check from its mutation.
+  const checkKey = ["provider-check", serverId, provider];
   const refreshInstallation = installation.refresh;
-  const checkAgain = useCallback(() => {
-    void refresh([provider]);
-    refreshInstallation();
-  }, [provider, refresh, refreshInstallation]);
+  const { mutate: check } = useMutation({
+    mutationKey: checkKey,
+    // The host may be on this machine or the local network while the browser reports offline.
+    networkMode: "always",
+    mutationFn: () => Promise.allSettled([refresh([provider]), refreshInstallation()]),
+  });
+  const checking = useIsMutating({ mutationKey: checkKey }) > 0;
+  const checkAgain = useCallback(() => check(), [check]);
   return {
     provider,
     label,
@@ -114,10 +121,10 @@ export function useProviderDetail({
     canRemove,
     removing: removing !== null,
     remove: handleRemove,
-    toggling: togglingProviderId === provider,
+    toggling: isToggling(provider),
     setEnabled: handleSetEnabled,
     installation,
-    checking: isRefreshing || installation.refreshing,
+    checking,
     checkAgain,
     renameSheet,
     startRenaming,

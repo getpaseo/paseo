@@ -81,6 +81,8 @@ import {
   expectRowMenuShown,
   openRowMenu,
   providerListRow,
+  providerPageSwitch,
+  providerRowSwitch,
   providerRowText,
   readHeaderMenuItems,
   readRowMenuItems,
@@ -136,6 +138,7 @@ const CUSTOM_PROVIDER = {
   installGuide: "https://junie.jetbrains.com/docs/junie-cli-acp.html",
 } as const;
 
+const MOCK = { id: "mock", name: "Mock Load Test" } as const;
 // A custom command that is not installed: its row has no Enabled switch.
 const ROW_CUSTOM = { id: "row-custom", name: "Row custom", command: "row-custom-missing" } as const;
 const ROW_COPY = { id: "codex-row-copy", name: "Row copy" } as const;
@@ -155,6 +158,7 @@ const MISSING_NOTICE = '[data-testid="provider-detail-missing"]';
 const CONFIG_RESPONSE = "set_daemon_config_response";
 const REFRESH_RESPONSE = "refresh_providers_snapshot_response";
 const SNAPSHOT_UPDATE = "providers_snapshot_update";
+const SNAPSHOT_RESPONSE = "get_providers_snapshot_response";
 
 interface ProviderRemovalDaemonClient {
   connect(): Promise<void>;
@@ -483,7 +487,7 @@ test.describe("Provider settings, catalog, and removal", () => {
         await expect(page.getByTestId("provider-detail-title")).toHaveText(CUSTOM_PROVIDER.name);
         gate.releaseHeldServerMessage(CONFIG_RESPONSE);
         // Removing leaves the provider's page for the list, without first calling it missing.
-        await expect(page.getByTestId("provider-list")).toBeVisible();
+        await expectProvidersListAlone(page);
         await expectMissingNoticeNeverShown(page);
 
         await expect(
@@ -816,14 +820,29 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       await expectProviderBesideList(page, { id: "claude", name: "Claude" });
     });
 
-    await test.step("says on the row that Check again is running", async () => {
+    await test.step("says on the row and the page beside it that Check again is running", async () => {
+      await providerListRow(page, MOCK.name).click();
+      await expectProviderBesideList(page, MOCK);
       gate.holdNextServerMessage(REFRESH_RESPONSE);
-      await chooseRowAction(page, "Codex", "Check again");
+      await chooseRowAction(page, MOCK.name, "Check again");
       await gate.waitForHeldServerMessage(REFRESH_RESPONSE);
-      await expect(providerRowText(page, "codex")).toContainText("Checking...");
+      await expect(providerRowText(page, MOCK.id)).toContainText("Checking...");
       await expect(providerRowText(page, "claude")).not.toContainText("Checking...");
+      await expect(page.getByTestId("provider-refresh")).toHaveAccessibleName("Refreshing...");
       gate.releaseHeldServerMessage(REFRESH_RESPONSE);
-      await expect(providerRowText(page, "codex")).not.toContainText("Checking...");
+      await expect(providerRowText(page, MOCK.id)).not.toContainText("Checking...");
+      await expect(page.getByTestId("provider-refresh")).toHaveAccessibleName("Refresh");
+    });
+
+    await test.step("holds the page's switch while the row's switch is being saved", async () => {
+      gate.holdNextServerMessage(CONFIG_RESPONSE);
+      await providerRowSwitch(page, MOCK.name).click();
+      await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
+      await expect(providerPageSwitch(page, MOCK.name)).toBeDisabled();
+      gate.releaseHeldServerMessage(CONFIG_RESPONSE);
+      await expect(providerPageSwitch(page, MOCK.name)).toBeEnabled();
+      await providerRowSwitch(page, MOCK.name).click();
+      await expect(providerPageSwitch(page, MOCK.name)).toBeChecked();
     });
 
     await test.step("duplicates from a row and opens the copy beside the list", async () => {
@@ -846,20 +865,30 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       await expectProviderBesideList(page, ROW_RENAMED);
     });
 
-    await test.step("removes another provider and leaves the open page", async () => {
+    await test.step("removes another provider, whose row no longer opens it", async () => {
+      // The row stays listed until the host tells the list.
+      gate.holdNextServerMessage(SNAPSHOT_UPDATE);
+      gate.holdNextServerMessage(CONFIG_RESPONSE);
       await clickRemoveProviderAndAcceptWarning(page, {
         name: ROW_CUSTOM.name,
         consequence: "This deletes the provider entry from config.json.",
         choose: () => chooseRowAction(page, ROW_CUSTOM.name, "Remove"),
       });
+      await gate.waitForHeldServerMessage(CONFIG_RESPONSE);
+      await providerListRow(page, ROW_CUSTOM.name).click();
+      gate.releaseHeldServerMessage(CONFIG_RESPONSE);
       await expect(providerListRow(page, ROW_CUSTOM.name)).toHaveCount(0);
       await expectProviderBesideList(page, ROW_RENAMED);
+      await gate.waitForHeldServerMessage(SNAPSHOT_UPDATE);
+      gate.releaseHeldServerMessage(SNAPSHOT_UPDATE);
     });
 
     await test.step("removes the open provider and closes its page", async () => {
       await watchForMissingNotice(page);
-      // The host can answer a Remove before it has told the list, so the list's news stays held.
+      // The host can answer a Remove before it has told the list. Neither that news nor another
+      // read of the list arrives here, so the answer alone has to take the provider out.
       gate.holdNextServerMessage(SNAPSHOT_UPDATE);
+      gate.setServerMessageSuppressed(SNAPSHOT_RESPONSE, true);
       gate.holdNextServerMessage(CONFIG_RESPONSE);
       await clickRemoveProviderAndAcceptWarning(page, {
         name: ROW_RENAMED.name,
@@ -874,7 +903,9 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       gate.releaseHeldServerMessage(CONFIG_RESPONSE);
       await expectProvidersListAlone(page);
       await expect(providerListRow(page, ROW_RENAMED.name)).toHaveCount(0);
+      await gate.waitForHeldServerMessage(SNAPSHOT_UPDATE);
       gate.releaseHeldServerMessage(SNAPSHOT_UPDATE);
+      gate.setServerMessageSuppressed(SNAPSHOT_RESPONSE, false);
       await expectMissingNoticeNeverShown(page);
     });
   } finally {

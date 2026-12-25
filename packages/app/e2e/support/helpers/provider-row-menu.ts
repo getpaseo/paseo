@@ -21,6 +21,18 @@ export function providerRowText(page: Page, providerId: string): Locator {
   return providerList(page).getByTestId(`provider-row-${providerId}`);
 }
 
+export function providerRowSwitch(page: Page, name: string): Locator {
+  return providerList(page).getByRole("switch", { name: `Enable ${name}`, exact: true });
+}
+
+/** The Enabled switch in the header of the open provider's page. */
+export function providerPageSwitch(page: Page, name: string): Locator {
+  return page
+    .getByTestId("provider-detail-page")
+    .filter({ visible: true })
+    .getByRole("switch", { name: `Enable ${name}`, exact: true });
+}
+
 export async function openRowMenu(page: Page, name: string): Promise<void> {
   await providerListRow(page, name).hover();
   await rowMenuButton(page, name).click();

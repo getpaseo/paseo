@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
@@ -10,6 +10,7 @@ import {
   getAcpProviderCatalog,
   type AcpProviderCatalogItem,
 } from "@/hooks/use-acp-provider-catalog";
+import { dropProvidersSnapshotEntry } from "@/data/providers-snapshot";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -22,13 +23,18 @@ import {
   type NewInstance,
 } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
-import { forgetRemoval, recordRemoval } from "./provider-removal";
+import { providerRemovalKey } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
+interface Toggle {
+  providerId: string;
+  enabled: boolean;
+}
+
 export interface ProviderConfigActions {
-  /** The provider whose Enabled switch is being saved. */
-  togglingProviderId: string | null;
+  /** The provider's Enabled switch is being saved, from its row or its page. */
+  isToggling: (providerId: string) => boolean;
   setEnabled: (providerId: string, enabled: boolean) => void;
   /** Config owns the provider, so Remove can delete it. */
   canRemove: (entry: ProviderEntry) => boolean;
@@ -47,28 +53,34 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const { t } = useTranslation();
   const toast = useToast();
   const { config, patchConfig } = useDaemonConfig(serverId);
-  const { entries, refresh, reload } = useProvidersSnapshot(serverId);
+  const { entries, refresh } = useProvidersSnapshot(serverId);
+  const queryClient = useQueryClient();
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
-  const [togglingProviderId, setTogglingProviderId] = useState<string | null>(null);
   const removingRef = useRef<string | null>(null);
   const [addingProviderId, setAddingProviderId] = useState<string | null>(null);
   const addingRef = useRef<string | null>(null);
 
+  // A row and the page beside it each hold these actions, so they read a write from its mutation.
+  const toggleKey = ["provider-enabled", serverId];
+  const { mutate: toggle } = useMutation({
+    mutationKey: toggleKey,
+    // The host may be on this machine or the local network while the browser reports offline.
+    networkMode: "always",
+    mutationFn: ({ providerId, enabled }: Toggle) =>
+      patchConfig({ providers: { [providerId]: { enabled } } }),
+    onError: (error) => Alert.alert(t("settings.providers.updateErrorTitle"), error.message),
+  });
+  const togglingIds = useMutationState({
+    filters: { mutationKey: toggleKey, status: "pending" },
+    select: (mutation) => (mutation.state.variables as Toggle).providerId,
+  });
+  const isToggling = useCallback(
+    (providerId: string) => togglingIds.includes(providerId),
+    [togglingIds],
+  );
   const setEnabled = useCallback(
-    (providerId: string, enabled: boolean) => {
-      setTogglingProviderId(providerId);
-      void patchConfig({ providers: { [providerId]: { enabled } } })
-        .catch((error: unknown) => {
-          Alert.alert(
-            t("settings.providers.updateErrorTitle"),
-            error instanceof Error ? error.message : String(error),
-          );
-        })
-        .finally(() => {
-          setTogglingProviderId((current) => (current === providerId ? null : current));
-        });
-    },
-    [patchConfig, t],
+    (providerId: string, enabled: boolean) => toggle({ providerId, enabled }),
+    [toggle],
   );
 
   // Config owns derived providers and the opt-in bundled catalog providers.
@@ -86,6 +98,17 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     [config, supportsProviderRemoval],
   );
 
+  const { mutateAsync: removeFromHost } = useMutation({
+    mutationKey: providerRemovalKey(serverId),
+    networkMode: "always",
+    mutationFn: async (entry: ProviderEntry) => {
+      const saved = await patchConfig({ removeProviders: [entry.provider] });
+      if (!saved) throw new Error(t("workspace.terminal.hostDisconnected"));
+      // The host can answer before it has told the list.
+      dropProvidersSnapshotEntry({ queryClient, serverId, providerId: entry.provider });
+    },
+  });
+
   const remove = useCallback(
     async (entry: ProviderEntry, providerLabel: string) => {
       if (removingRef.current) return false;
@@ -98,15 +121,9 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
           destructive: true,
         });
         if (!confirmed) return false;
-        recordRemoval(serverId, { entry, done: false });
-        await patchConfig({ removeProviders: [entry.provider] });
-        // The host can answer before it has told the list, and a finished removal of a listed
-        // provider reads as one added back.
-        await reload();
-        recordRemoval(serverId, { entry, done: true });
+        await removeFromHost(entry);
         return true;
       } catch (error) {
-        forgetRemoval(serverId, entry.provider);
         Alert.alert(
           t("settings.providers.remove.errorTitle"),
           error instanceof Error ? error.message : String(error),
@@ -116,7 +133,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [patchConfig, reload, serverId, t],
+    [removeFromHost, t],
   );
 
   const add = useCallback(
@@ -165,7 +182,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   );
 
   return {
-    togglingProviderId,
+    isToggling,
     setEnabled,
     canRemove,
     remove,

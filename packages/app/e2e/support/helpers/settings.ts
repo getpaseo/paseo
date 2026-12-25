@@ -730,8 +730,12 @@ export async function expectProviderPageLoaded(page: Page, providerName: string)
   await expect(page.getByTestId("provider-detail-title")).toHaveText(providerName, {
     timeout: 30_000,
   });
+  // Scoped to the page: the list beside it has a row menu of the same name.
   await expect(
-    page.getByRole("button", { name: `${providerName} actions`, exact: true }),
+    page
+      .getByTestId("provider-detail-page")
+      .filter({ visible: true })
+      .getByRole("button", { name: `${providerName} actions`, exact: true }),
   ).toBeVisible({ timeout: 30_000 });
 }
 

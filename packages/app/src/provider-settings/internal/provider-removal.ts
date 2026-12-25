@@ -1,27 +1,13 @@
-import { useEffect, useState } from "react";
-import { create } from "zustand";
+import { useState } from "react";
+import { useMutationState } from "@tanstack/react-query";
 import type { ProviderEntry } from "./provider-config";
 
-/** A Remove the user confirmed. It is done once the host has answered. */
-interface Removal {
-  entry: ProviderEntry;
-  done: boolean;
-}
-
-// Shared, because the list row that starts a removal and the page open beside it are not the same
-// component, and the provider leaves the host's list before the removal answers.
-const useRemovals = create<Record<string, Removal | undefined>>(() => ({}));
-
-function removalKey(serverId: string, providerId: string): string {
-  return JSON.stringify([serverId, providerId]);
-}
-
-export function recordRemoval(serverId: string, removal: Removal): void {
-  useRemovals.setState({ [removalKey(serverId, removal.entry.provider)]: removal });
-}
-
-export function forgetRemoval(serverId: string, providerId: string): void {
-  useRemovals.setState({ [removalKey(serverId, providerId)]: undefined });
+/**
+ * Names the Removes on one host. The list row that starts one and the page open beside it are not
+ * the same component, so both read it from here. A Remove's variables are the provider's entry.
+ */
+export function providerRemovalKey(serverId: string) {
+  return ["provider-removal", serverId] as const;
 }
 
 /**
@@ -39,13 +25,18 @@ export function useProviderRemoval({
   /** The host's list has the provider. */
   listed: boolean;
 }): ProviderEntry | null {
-  const removal = useRemovals((removals) => removals[removalKey(serverId, providerId)]);
+  const removals = useMutationState({
+    filters: { mutationKey: providerRemovalKey(serverId) },
+    select: (mutation) => mutation.state,
+  });
+  const latest = removals.findLast(
+    (removal) => (removal.variables as ProviderEntry).provider === providerId,
+  );
   // A removal that finished before this opened is history: the provider is just not there.
-  const [finishedBefore] = useState(() => (removal?.done ? removal : undefined));
-  const relisted = listed && removal?.done === true;
-  useEffect(() => {
-    if (relisted) forgetRemoval(serverId, providerId);
-  }, [providerId, relisted, serverId]);
-  if (!removal || removal === finishedBefore) return null;
-  return removal.entry;
+  const [finishedBefore] = useState(() =>
+    latest?.status === "success" ? latest.submittedAt : null,
+  );
+  if (!latest) return null;
+  const succeeded = latest.status === "success" && !listed && latest.submittedAt !== finishedBefore;
+  return latest.status === "pending" || succeeded ? (latest.variables as ProviderEntry) : null;
 }

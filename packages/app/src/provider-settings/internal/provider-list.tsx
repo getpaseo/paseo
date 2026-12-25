@@ -138,6 +138,14 @@ function ListedProvider({
     entry,
     onOpenProvider: onOpen,
   });
+  const { removing } = detail;
+  // A detail opened on a provider being removed would outlive the removal that closes it.
+  const handleOpen = useCallback(
+    (provider: string) => {
+      if (!removing) onOpen(provider);
+    },
+    [onOpen, removing],
+  );
   const icon = useMemo(
     () => <ProviderGlyph serverId={serverId} provider={entry.provider} />,
     [entry.provider, serverId],
@@ -158,7 +166,7 @@ function ListedProvider({
         enabled={entry.enabled}
         busy={detail.toggling || detail.removing}
         selected={selected}
-        onOpen={onOpen}
+        onOpen={handleOpen}
         onToggle={detail.setEnabled}
       />
       {/* Outside the row: a press or the pointer in a sheet is not one on the row. */}

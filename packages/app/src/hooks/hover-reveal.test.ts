@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveRevealsWithoutHover } from "./hover-reveal";
+import { resolveRevealsWithoutHover, resolveShowsRowControlsWithoutHover } from "./hover-reveal";
 import {
   createNativePointerCapabilitiesSource,
   createPointerCapabilitiesSource,
@@ -28,6 +28,12 @@ const touchBrowser = browserPointer({
   "(any-pointer: coarse)": true,
   "(pointer: coarse)": true,
 });
+// A laptop with a touch screen: a mouse hovers, a finger cannot.
+const touchLaptop = browserPointer({
+  "(hover: hover) and (pointer: fine)": true,
+  "(any-pointer: coarse)": true,
+  "(pointer: coarse)": false,
+});
 const gpuiDesktop = gpuiPointerCapabilities();
 const nativeTouch = createNativePointerCapabilitiesSource().getSnapshot();
 
@@ -45,5 +51,11 @@ describe("hover-revealed controls per target", () => {
   it("pins them in the compact layout whatever the pointer", () => {
     expect(resolveRevealsWithoutHover(gpuiDesktop, true)).toBe(true);
     expect(resolveRevealsWithoutHover(desktopBrowser, true)).toBe(true);
+  });
+
+  it("pins a row's controls wherever a finger can reach the row", () => {
+    expect(resolveShowsRowControlsWithoutHover(touchLaptop, false)).toBe(true);
+    expect(resolveShowsRowControlsWithoutHover(desktopBrowser, false)).toBe(false);
+    expect(resolveShowsRowControlsWithoutHover(desktopBrowser, true)).toBe(true);
   });
 });
