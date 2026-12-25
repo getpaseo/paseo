@@ -1,3 +1,4 @@
+import { BUILTIN_CLIENT_FORGE_HOST } from "@/git/client-forge-registry";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { View } from "react-native";
@@ -71,13 +72,16 @@ function PickerHarness({ onToggleItem }: { onToggleItem: (item: ForgeSearchItem)
         Attach GitHub
       </Button>
       <ComposerGithubPicker
+        clientForgeHost={BUILTIN_CLIENT_FORGE_HOST}
         items={FORGE_ITEMS}
         searchQuery={query}
         emptyText="No results"
         selectedAttachments={selected}
         open={open}
         anchorRef={anchorRef}
-        changeRequestContext={getForgePresentation("github").changeRequestContext}
+        changeRequestContext={
+          getForgePresentation("github", BUILTIN_CLIENT_FORGE_HOST).changeRequestContext
+        }
         onOpenChange={setOpen}
         onSearchQueryChange={setQuery}
         onToggleItem={handleToggle}
@@ -167,7 +171,10 @@ function QueryBackedPickerHarness({
       setQuery("");
     }
   }, []);
-  const context = useMemo(() => getForgePresentation("github").changeRequestContext, []);
+  const context = useMemo(
+    () => getForgePresentation("github", BUILTIN_CLIENT_FORGE_HOST).changeRequestContext,
+    [],
+  );
 
   return (
     <View ref={anchorRef}>
@@ -175,6 +182,7 @@ function QueryBackedPickerHarness({
         Attach GitHub
       </Button>
       <ComposerGithubPicker
+        clientForgeHost={BUILTIN_CLIENT_FORGE_HOST}
         items={items}
         searchQuery={query}
         searchPending={searchQuery.isPlaceholderData || searchQuery.isFetching}

@@ -207,6 +207,7 @@ import {
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
 } from "../persistence-hooks.js";
+import { renderForgePromptAttachments, type ForgeDefinitionLookup } from "./prompt-attachments.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -847,6 +848,7 @@ export interface AgentManagerOptions {
     agentId: string;
     expectedTurnId: string;
   }) => Promise<void>;
+  forgeDefinitionLookup?: ForgeDefinitionLookup;
   logger: Logger;
 }
 
@@ -1707,6 +1709,7 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private readonly forgeDefinitionLookup?: ForgeDefinitionLookup;
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1732,6 +1735,7 @@ export class AgentManager {
         options.rescueTimeouts?.interruptSessionMs ?? INTERRUPT_SESSION_TIMEOUT_MS,
     };
     this.beforeSteerUnavailableFallback = options.beforeSteerUnavailableFallback;
+    this.forgeDefinitionLookup = options.forgeDefinitionLookup;
     this.agentStreamCoalescer = new AgentStreamCoalescer({
       windowMs: options.agentStreamCoalesceWindowMs ?? AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS,
       timers: { setTimeout, clearTimeout },
@@ -5847,6 +5851,12 @@ export class AgentManager {
     };
   }
 
+  private preparePromptForProvider(prompt: AgentPromptInput): AgentPromptInput {
+    return this.forgeDefinitionLookup
+      ? renderForgePromptAttachments(prompt, this.forgeDefinitionLookup)
+      : prompt;
+  }
+
   /**
    * Try to run a prompt out-of-band — i.e. without allocating a foreground turn
    * and without canceling any active turn. Returns true when the session
@@ -5866,7 +5876,7 @@ export class AgentManager {
     // must reach them without its sender envelope.
     const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
     const handler = agent.session.tryHandleOutOfBand?.(
-      agentMessage?.source ? agentMessage.text : prompt,
+      this.preparePromptForProvider(agentMessage?.source ? agentMessage.text : prompt),
     );
     if (!handler) {
       return false;
@@ -6054,7 +6064,9 @@ export class AgentManager {
       {
         agentId,
         displayText: submittedPromptText(effectivePrompt),
-        providerPromptText: renderProviderPromptText(effectivePrompt),
+        providerPromptText: renderProviderPromptText(
+          this.preparePromptForProvider(effectivePrompt),
+        ),
         authorsByMessageId: options.authorsByMessageId,
       },
     );
@@ -6103,7 +6115,10 @@ export class AgentManager {
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      const result = await agent.session.startTurn(
+        this.preparePromptForProvider(effectivePrompt),
+        toProviderRunOptions(options),
+      );
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -6490,7 +6505,9 @@ export class AgentManager {
         uploadedImagesByMessageId: options.uploadedImagesByMessageId,
         authorsByMessageId: options.authorsByMessageId,
         providerMessageId: echoItem?.messageId,
-        providerPromptText: echoItem ? echoItem.text : renderProviderPromptText(effectivePrompt),
+        providerPromptText: echoItem
+          ? echoItem.text
+          : renderProviderPromptText(this.preparePromptForProvider(effectivePrompt)),
       },
     );
     this.trackTimelineWrite(agent.id, recordWrite);
@@ -6663,10 +6680,13 @@ export class AgentManager {
       return { status: "unavailable" };
     }
     const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-      const admission = await agent.session.steerActiveTurn!(prompt, {
-        ...toProviderSteerOptions(options),
-        expectedTurnId,
-      });
+      const admission = await agent.session.steerActiveTurn!(
+        this.preparePromptForProvider(prompt),
+        {
+          ...toProviderSteerOptions(options),
+          expectedTurnId,
+        },
+      );
       if (admission.status === "accepted") {
         this.applySteerCaller(agent, expectedTurnId, options?.caller);
         this.runs.noteSteeredNotificationSources(
@@ -6712,10 +6732,13 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(prompt, {
-            ...toProviderSteerOptions(options),
-            expectedTurnId,
-          });
+          const admission = await agent.session.steerActiveTurn!(
+            this.preparePromptForProvider(prompt),
+            {
+              ...toProviderSteerOptions(options),
+              expectedTurnId,
+            },
+          );
           if (admission.status === "accepted") {
             this.applySteerCaller(agent, expectedTurnId, options?.caller);
             this.runs.noteSteeredNotificationSources(
@@ -9836,7 +9859,9 @@ export class AgentManager {
       clientMessageId,
       ...(images.length > 0 && !perMessageImages ? { images } : {}),
     });
-    const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
+    const providerPromptText =
+      options?.providerPromptText ??
+      renderProviderPromptText(this.preparePromptForProvider(prompt));
     const writes: Promise<void>[] = [];
     for (const item of items) {
       // Human attempts stay in history on rejection; delivery notifications require acceptance.

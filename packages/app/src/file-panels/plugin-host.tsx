@@ -5,6 +5,7 @@ import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-cont
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePanelTab } from "@/panels/panel-instance-attributes";
 import { usePaneFocus } from "@/panels/pane-context";
+import { usePluginHostNavigation } from "@/plugins/host-navigation";
 import { PluginInstallationProvider } from "@/plugins/installation-provider";
 import { usePluginOpenScreen } from "@/plugins/navigation";
 import { SurfaceErrorBoundary } from "@/plugins/surface-error-boundary";
@@ -36,6 +37,7 @@ export function PluginFilePanelHost({
 }: PluginFilePanelHostProps) {
   const { plugin, contribution } = panel;
   const openScreen = usePluginOpenScreen(plugin);
+  const navigation = usePluginHostNavigation(plugin.serverId, plugin.id);
   const { isInteractive } = usePaneFocus();
   const Component = contribution.Component;
   const occurrenceContext = useMemo(
@@ -54,6 +56,7 @@ export function PluginFilePanelHost({
               <MountedPluginFilePanel
                 {...props}
                 openScreen={openScreen}
+                navigation={navigation}
                 panel={panel}
                 suspendPendingSave={suspendPendingSave}
               />

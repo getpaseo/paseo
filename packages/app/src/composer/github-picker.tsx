@@ -10,6 +10,7 @@ import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/com
 import { AfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { findForgeItemByOption, isAttachmentSelectedForForgeItem } from "@/composer/actions";
 import { getForgePresentation, type ForgePresentation } from "@/git/forge";
+import type { ClientForgeHostSnapshot } from "@/git/client-forge-registry";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
@@ -56,6 +57,7 @@ function GithubPickerOption({
 
 export interface ComposerGithubPickerProps {
   items: readonly ForgeSearchItem[];
+  clientForgeHost: ClientForgeHostSnapshot;
   searchQuery: string;
   searchPending?: boolean;
   emptyText: string;
@@ -78,6 +80,7 @@ export function ComposerGithubPicker(props: ComposerGithubPickerProps) {
 
 function GithubCombobox({
   items,
+  clientForgeHost,
   searchQuery,
   searchPending = false,
   emptyText,
@@ -94,7 +97,7 @@ function GithubCombobox({
   const options: ComboboxOption[] = useMemo(
     () =>
       items.map((item) => {
-        const presentation = getForgePresentation(item.forge ?? "github");
+        const presentation = getForgePresentation(item.forge ?? "github", clientForgeHost);
         const numberPrefix =
           item.kind === "change_request"
             ? presentation.numberPrefix
@@ -105,7 +108,7 @@ function GithubCombobox({
           description: trimmedQuery,
         };
       }),
-    [items, trimmedQuery],
+    [clientForgeHost, items, trimmedQuery],
   );
 
   const mutableItems = items as ForgeSearchItem[];

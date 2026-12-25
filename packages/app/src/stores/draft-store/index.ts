@@ -17,6 +17,7 @@ import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachment
 import {
   applyClearDraftRecord,
   editDraftRecordText,
+  keepsEmptiedDraftBound,
   collectReferencedAttachmentIdsFromState,
   DRAFT_STORE_VERSION,
   DraftStoreStateSchema,
@@ -28,6 +29,7 @@ import {
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
   type DraftInput,
+  type AgentLaunchDraftMetadata,
   type DraftLifecycleState,
   type DraftRecord,
   type DraftStoreState,
@@ -46,7 +48,7 @@ import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
 import { hasDraftContent } from "@/composer/draft/input-draft-core";
 
-export type { DraftInput, DraftLifecycleState } from "./state";
+export type { AgentLaunchDraftMetadata, DraftInput, DraftLifecycleState } from "./state";
 
 interface DraftStoreActions {
   getDraftRevision: (draftKey: string) => number;
@@ -67,6 +69,16 @@ interface DraftStoreActions {
    * `editDraftText` for the input's own edits.
    */
   replaceDraftText: (input: { draftKey: string; text: string }) => void;
+  getAgentLaunchMetadata: (draftId: string) => AgentLaunchDraftMetadata | undefined;
+  setAgentLaunchMetadata: (input: {
+    draftKey: string;
+    draft: DraftInput;
+    metadata: AgentLaunchDraftMetadata;
+  }) => void;
+  updateAgentLaunchSubmissionState: (input: {
+    draftId: string;
+    submissionState: AgentLaunchDraftMetadata["submissionState"];
+  }) => void;
   markDraftLifecycle: (input: { draftKey: string; lifecycle: DraftLifecycleState }) => void;
   clearDraftInput: (input: {
     draftKey: string;
@@ -125,6 +137,7 @@ function createDraftRecord(input: {
   draft: DraftInput;
   lifecycle: DraftLifecycleState;
   previousVersion?: number;
+  agentLaunch?: AgentLaunchDraftMetadata;
 }): DraftRecord {
   return {
     input: {
@@ -132,6 +145,7 @@ function createDraftRecord(input: {
       attachments: input.draft.attachments.map(normalizeComposerAttachment),
     },
     lifecycle: input.lifecycle,
+    ...(input.agentLaunch ? { agentLaunch: input.agentLaunch } : {}),
     updatedAt: Date.now(),
     version: (input.previousVersion ?? 0) + 1,
   };
@@ -335,6 +349,7 @@ export const useDraftStore = create<DraftStore>()(
                 draft: migratedDraft,
                 lifecycle: existing.lifecycle,
                 previousVersion: existing.version,
+                agentLaunch: existing.agentLaunch,
               }),
             },
           };
@@ -354,6 +369,7 @@ export const useDraftStore = create<DraftStore>()(
                 draft,
                 lifecycle: "active",
                 previousVersion: existing?.version,
+                agentLaunch: existing?.agentLaunch,
               }),
             },
           };
@@ -377,8 +393,11 @@ export const useDraftStore = create<DraftStore>()(
       updateDraftInput: ({ draftKey, update }) => {
         get().flushDraftText(draftKey);
         const next = update(get().getDraftInput(draftKey) ?? { text: "", attachments: [] });
-        if (hasDraftContent(next)) get().saveDraftInput({ draftKey, draft: next });
-        else get().clearDraftInput({ draftKey, lifecycle: "abandoned" });
+        if (hasDraftContent(next) || keepsEmptiedDraftBound(get().drafts[draftKey])) {
+          get().saveDraftInput({ draftKey, draft: next });
+        } else {
+          get().clearDraftInput({ draftKey, lifecycle: "abandoned" });
+        }
       },
 
       stageDraftText: ({ draftKey, text }) => {
@@ -412,6 +431,49 @@ export const useDraftStore = create<DraftStore>()(
             [draftKey]: (state.textReplacementRequestByDraftKey[draftKey] ?? 0) + 1,
           },
         }));
+      },
+
+      getAgentLaunchMetadata: (draftId) =>
+        Object.values(get().drafts).find((record) => record.agentLaunch?.draftId === draftId)
+          ?.agentLaunch,
+
+      setAgentLaunchMetadata: ({ draftKey, draft, metadata }) => {
+        set((state) => {
+          const existing = state.drafts[draftKey];
+          return {
+            drafts: {
+              ...state.drafts,
+              [draftKey]: createDraftRecord({
+                draft,
+                lifecycle: "active",
+                previousVersion: existing?.version,
+                agentLaunch: metadata,
+              }),
+            },
+          };
+        });
+        scheduleAttachmentGc();
+      },
+
+      updateAgentLaunchSubmissionState: ({ draftId, submissionState }) => {
+        set((state) => {
+          const entry = Object.entries(state.drafts).find(
+            ([, record]) => record.agentLaunch?.draftId === draftId,
+          );
+          if (!entry || entry[1].agentLaunch?.submissionState === submissionState) return state;
+          const [draftKey, record] = entry;
+          return {
+            drafts: {
+              ...state.drafts,
+              [draftKey]: {
+                ...record,
+                agentLaunch: { ...record.agentLaunch!, submissionState },
+                updatedAt: Date.now(),
+                version: record.version + 1,
+              },
+            },
+          };
+        });
       },
 
       markDraftLifecycle: ({ draftKey, lifecycle }) => {
@@ -526,6 +588,7 @@ export const useDraftStore = create<DraftStore>()(
                 },
                 lifecycle: "active",
                 previousVersion: existing?.version,
+                agentLaunch: existing?.agentLaunch,
               }),
             },
             attachmentFocusRequestByDraftKey: {

@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProcessLauncher } from "../process-launcher/index.js";
 import { flushGitCommandTrace } from "./git-command-trace.js";
-import { runGitCommand } from "./run-git-command.js";
+import { runGitCommand, startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
 
 // Like a proxied child: no pid when returned, then spawn, exit and close arrive
 // without yielding to promise continuations.
@@ -126,4 +126,25 @@ describe("git command trace", () => {
       });
     },
   );
+
+  it("keeps remote config credentials out of trace and metrics while executing the original URL", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-git-trace-redaction-"));
+    tempDirectories.push(directory);
+    const tracePath = path.join(directory, "git.jsonl");
+    const remoteUrl =
+      "https://forge-user:forge-secret@forge.example.com/acme/repo.git?X-Amz-Signature=query-secret";
+    await runGitCommand(["init"], { cwd: directory });
+    vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
+    startGitCommandMetrics();
+
+    await runGitCommand(["config", "remote.paseo-pr-7.url", remoteUrl], { cwd: directory });
+    const metrics = stopGitCommandMetrics();
+    await flushGitCommandTrace();
+
+    const config = await readFile(path.join(directory, ".git", "config"), "utf8");
+    const trace = await readFile(tracePath, "utf8");
+    expect(config).toContain(remoteUrl);
+    expect(trace).toContain("https://[REDACTED]@forge.example.com/acme/repo.git?[REDACTED]");
+    expect(JSON.stringify({ metrics, trace })).not.toMatch(/forge-user|forge-secret|query-secret/);
+  });
 });

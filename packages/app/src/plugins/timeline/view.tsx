@@ -10,11 +10,12 @@ import { isWeb } from "@/constants/platform";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { PluginTimelineStreamItem } from "@/types/stream";
+import { usePluginHostNavigation } from "../host-navigation";
 import { useInstalledPlugin } from "../registry";
 import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { resolvePluginPlatform } from "../platform";
+import { usePluginLayout } from "../layout";
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
@@ -59,10 +60,11 @@ function PluginTimelineItemBody({
   );
   const parsed = parseRendererData(renderer, item.data);
   const compact = useIsCompactFormFactor();
+  const navigation = usePluginHostNavigation(serverId, item.pluginId);
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
-  const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  const layout = usePluginLayout(compact);
   const itemTimestampMs = item.timestamp.getTime();
   const occurrenceContext = useMemo(
     () => ({
@@ -82,6 +84,7 @@ function PluginTimelineItemBody({
     theme,
     host,
     layout,
+    navigation,
     timestamp: item.timestamp,
     item: {
       type: "plugin",

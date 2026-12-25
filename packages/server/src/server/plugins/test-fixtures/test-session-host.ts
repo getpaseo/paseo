@@ -35,6 +35,7 @@ export function createTestSessionHost(daemonVersion: string): PluginPaseoSession
   return {
     describeHost: () => ({ id: "plugin-test", label: "plugin-test" }),
     sendPluginNotification: () => ({ status: "delivered" }),
+    getClientPresence: () => ({ userPresent: false, clients: [] }),
     attachPluginSocket,
   };
 }

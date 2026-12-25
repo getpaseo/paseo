@@ -492,6 +492,46 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Duplicate sidebar header item: entry");
   });
 
+  it("normalizes sidebar badges and republishes only when one changes", () => {
+    let changes = 0;
+    const plugin = runPluginClientBundle(
+      { serverId: "server-1", pluginId: "badges" },
+      bundle(`
+        function Surface() { return null; }
+        plugin.addSurface("main", Surface);
+        plugin.addSidebarItem({ id: "main", title: "Todo", icon: "Blocks", surface: "main", badge: 2.7 });
+        globalThis.__pluginBadgeClient = plugin;
+      `),
+      runtime,
+      () => {
+        changes += 1;
+      },
+    );
+    const client = Reflect.get(globalThis, "__pluginBadgeClient") as {
+      setSidebarBadge(id: string, badge: number | null): void;
+    };
+
+    expect(plugin.legacySidebarItems[0]?.badge).toBe(2);
+
+    client.setSidebarBadge("main", 5);
+    expect(plugin.legacySidebarItems[0]?.badge).toBe(5);
+    expect(changes).toBe(1);
+
+    client.setSidebarBadge("main", 5);
+    expect(changes).toBe(1);
+
+    client.setSidebarBadge("main", 0);
+    expect(plugin.legacySidebarItems[0]?.badge).toBeUndefined();
+    expect(changes).toBe(2);
+
+    client.setSidebarBadge("main", null);
+    expect(changes).toBe(2);
+
+    expect(() => client.setSidebarBadge("missing", 1)).toThrow(
+      "Sidebar item is unavailable: missing",
+    );
+  });
+
   it("collects a declarative attachment source", () => {
     const plugin = evaluatePluginClientBundle(
       "linear",
@@ -786,6 +826,57 @@ describe("evaluatePluginClientBundle", () => {
         ),
       ).toThrow("minWidth");
     }
+  });
+
+  it("keeps legacy commands with invalid shortcuts and validates/normalizes Forge client providers", () => {
+    const cmd = evaluatePluginClientBundle(
+      "review",
+      bundle(
+        `plugin.addCommandCenterItem({ id: "open", title: "Open", icon: "File", context: "global", shortcut: "Mod+", onSelect() {} });`,
+      ),
+    );
+    expect(cmd.commandCenterItems).toEqual([
+      expect.objectContaining({ id: "open", context: "global", title: "Open" }),
+    ]);
+    expect(cmd.keybindings).toEqual([]);
+
+    const forgeDef = (extra = "") =>
+      `{ id: "acme", displayName: " Acme ", changeRequestAbbrev: "MR", changeRequestNoun: "merge request", changeRequestNumberPrefix: "!", issueNumberPrefix: "#", signIn: null, ${extra} }`;
+
+    const valid = evaluatePluginClientBundle(
+      "acme",
+      bundle(`
+        plugin.addForgeClientProvider({
+          definition: { ...${forgeDef()}, id: " 1.acme_forge ", cloudHosts: [" Code.Acme.Test. ", "ssh.code.acme.test"] },
+          facts: { family: " 2.shared_facts ", schema: { safeParse: (v) => ({ success: true, data: v }) } },
+          view: { icon: { kind: "svg-path", viewBox: [0, 0, 24, 24], path: "M0 0h24v24H0z" }, brandColor: { light: "#ff6a00", dark: "#ff6a00" } },
+        });
+      `),
+    );
+    expect(valid.forgeClientProviders?.[0]?.definition).toMatchObject({
+      id: "1.acme_forge",
+      displayName: "Acme",
+      cloudHosts: ["code.acme.test", "ssh.code.acme.test"],
+    });
+    expect(valid.forgeClientProviders?.[0]?.facts?.family).toBe("2.shared_facts");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "acme",
+        bundle(
+          `plugin.addForgeClientProvider({ definition: ${forgeDef('cloudHosts: ["Code.Acme.Test.", "code.acme.test"]')} });`,
+        ),
+      ),
+    ).toThrow("duplicate cloud hosts");
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "acme",
+        bundle(
+          `plugin.addForgeClientProvider({ definition: ${forgeDef()}, view: { icon: { kind: "svg-path", viewBox: [0, 0, 0, 24], path: "M0 0" } } });`,
+        ),
+      ),
+    ).toThrow("invalid SVG path icon");
   });
 
   it("rejects duplicate workspace panel and Command Center ids", () => {
@@ -1100,6 +1191,7 @@ describe("evaluatePluginClientBundle", () => {
     "@getpaseo/plugin/server",
     "@getpaseo/plugin/server/provider",
     "@getpaseo/plugin/server/acp",
+    "@getpaseo/plugin/server/forge-toolkit",
     "@getpaseo/plugin/client/host",
     "@getpaseo/plugin/react-native",
     "@getpaseo/plugin/ui",
@@ -1137,6 +1229,32 @@ describe("evaluatePluginClientBundle", () => {
     );
 
     expect(plugin.attachmentSources.map((source) => source.search.name)).toEqual(["issues.search"]);
+  });
+
+  it("provides Forge helpers through the shared SDK runtime", () => {
+    const plugin = evaluatePluginClientBundle(
+      "acme",
+      `(function(require) {
+        const shared = require("@getpaseo/plugin");
+        const definition = shared.defineForgeClientProvider({
+          definition: {
+            id: "acme",
+            displayName: "Acme",
+            changeRequestAbbrev: "CR",
+            changeRequestNoun: "change request",
+            changeRequestNumberPrefix: "!",
+            issueNumberPrefix: "#",
+            signIn: null,
+          },
+        });
+        return { default: function(plugin) {
+          plugin.addForgeClientProvider(definition);
+          return function() {};
+        } };
+      })`,
+    );
+
+    expect(plugin.forgeClientProviders?.[0]?.definition.displayName).toBe("Acme");
   });
 
   it("rejects modules that are not part of the client runtime", () => {

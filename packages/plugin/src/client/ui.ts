@@ -430,3 +430,47 @@ export declare const Toggle: ComponentType<ToggleProps>;
 export declare function Select<Value extends string>(props: SelectProps<Value>): ReactNode;
 export declare const Action: ComponentType<ActionProps>;
 export declare function Combobox<Item extends ComboboxItem>(props: ComboboxProps<Item>): ReactNode;
+export interface OverlayProps {
+  open: boolean;
+  onClose(): void;
+  backdrop?: "dim" | "clear";
+  accessibilityLabel?: string;
+  children: ReactNode;
+}
+export declare const Overlay: ComponentType<OverlayProps>;
+
+export interface PickImagesOptions {
+  multiple?: boolean;
+  limit?: number;
+}
+export interface PickedImage {
+  uri: string;
+  base64: string;
+  mimeType: string;
+  fileName?: string;
+  width: number;
+  height: number;
+  byteLength: number;
+}
+export declare function pickImages(options?: PickImagesOptions): Promise<PickedImage[]>;
+
+export interface PickFilesOptions {
+  multiple?: boolean;
+}
+export interface PickedFile {
+  fileName: string;
+  mimeType: string;
+  byteLength: number;
+  readBase64(offset: number, length: number): Promise<string>;
+}
+export declare function pickFiles(options?: PickFilesOptions): Promise<PickedFile[]>;
+
+export interface ImagePreviewItem {
+  uri: string;
+  name?: string;
+}
+export interface ImagePreviewOptions {
+  images: readonly ImagePreviewItem[];
+  index?: number;
+}
+export declare function openImagePreview(options: ImagePreviewOptions): void;

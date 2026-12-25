@@ -19,6 +19,7 @@ import {
   type PluginAgentPanelContribution,
   type PluginPanelParamsSchema,
   type PluginWorkspacePanelContribution as WorkspacePanelInput,
+  type PluginForgeClientProviderContribution,
   type PluginScreenProps,
   type PluginScreenTitle,
   type PluginText,
@@ -30,6 +31,7 @@ import {
   type PluginActionContribution,
   type PluginKeybindingContribution,
 } from "@getpaseo/plugin/client";
+import { normalizeHost } from "@getpaseo/protocol/git-remote";
 import type {
   EvaluatedPlugin,
   PluginSidebarSection,
@@ -103,6 +105,9 @@ function normalizePanelLocations(
   }
   return normalized;
 }
+const FORGE_ID = /^[a-z0-9][a-z0-9._-]*$/;
+const FORGE_COLOR = /^(?:#[0-9a-f]{6}|#[0-9a-f]{8})$/i;
+const MAX_FORGE_ICON_PATH_LENGTH = 16_384;
 
 function normalizePanelMinWidth(label: string, minWidth: unknown): number | undefined {
   if (minWidth === undefined) return undefined;
@@ -123,6 +128,13 @@ function normalizePluginText(text: import("@getpaseo/plugin/client").PluginText)
   return typeof text === "string" ? text.trim() : requirePluginText(text);
 }
 
+/** Badges count things, so anything that is not a positive whole number means "no badge". */
+function normalizeSidebarBadge(badge: number | null | undefined): number | undefined {
+  if (typeof badge !== "number" || !Number.isFinite(badge)) return undefined;
+  const count = Math.floor(badge);
+  return count > 0 ? count : undefined;
+}
+
 function requireId(value: string, label: string): string {
   const id = value.trim();
   if (!CONTRIBUTION_ID.test(id)) throw new Error(`Invalid ${label}: ${value}`);
@@ -136,6 +148,102 @@ function requireScreenTitle(screenId: string, title: unknown): PluginScreenTitle
     return requirePluginText(title);
   } catch {}
   throw new Error(`Screen ${screenId} needs a title: a non-empty string or a function of params`);
+}
+
+function requireForgeId(value: string, label: string): string {
+  const id = value.trim();
+  if (!FORGE_ID.test(id)) throw new Error(`Invalid ${label}: ${value}`);
+  return id;
+}
+
+function normalizeForgeDefinition(
+  def: PluginForgeClientProviderContribution["definition"],
+): PluginForgeClientProviderContribution["definition"] {
+  const id = requireForgeId(def.id, "Forge provider id");
+  const req = (value: string, label: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) throw new Error(`Forge provider ${id} has no ${label}`);
+    return trimmed;
+  };
+  const signIn = def.signIn
+    ? {
+        cli: def.signIn.cli.trim(),
+        command: def.signIn.command.trim(),
+        hostnameFlag: def.signIn.hostnameFlag?.trim() || undefined,
+      }
+    : null;
+  if (signIn && (!signIn.cli || !signIn.command))
+    throw new Error(`Forge provider ${id} has an invalid sign-in recipe`);
+  const cloudHosts = def.cloudHosts?.map(normalizeHost);
+  if (cloudHosts?.some((h) => !h)) throw new Error(`Forge provider ${id} has an empty cloud host`);
+  if (cloudHosts && new Set(cloudHosts).size !== cloudHosts.length)
+    throw new Error(`Forge provider ${id} has duplicate cloud hosts`);
+  return {
+    ...def,
+    id,
+    displayName: req(def.displayName, "display name"),
+    changeRequestAbbrev: req(def.changeRequestAbbrev, "change-request abbreviation"),
+    changeRequestNoun: req(def.changeRequestNoun, "change-request noun"),
+    changeRequestNumberPrefix: req(def.changeRequestNumberPrefix, "change-request number prefix"),
+    issueNumberPrefix: req(def.issueNumberPrefix, "issue number prefix"),
+    signIn,
+    cloudHosts,
+  };
+}
+
+function validateForgeGrammar(
+  g: PluginForgeClientProviderContribution["urlGrammar"],
+  id: string,
+): void {
+  if (!g) return;
+  if (!g.treeInfix.startsWith("/") || !g.blobInfix.startsWith("/"))
+    throw new Error(`Forge provider ${id} URL infix must start with /`);
+  if (g.changeRequestChecksSuffix && !g.changeRequestChecksSuffix.startsWith("/"))
+    throw new Error(`Forge provider ${id} checks URL suffix must start with /`);
+  for (const ref of g.referencePaths ?? []) {
+    if (ref.kind !== "change_request" && ref.kind !== "issue")
+      throw new Error(`Forge provider ${id} has an invalid reference path kind`);
+    if (!ref.infix.startsWith("/") || !ref.infix.endsWith("/"))
+      throw new Error(`Forge provider ${id} reference path infix must start and end with /`);
+  }
+}
+
+function validateForgeView(v: PluginForgeClientProviderContribution["view"], id: string): void {
+  if (!v) return;
+  const { icon, brandColor } = v;
+  const ok =
+    icon.kind === "svg-path" &&
+    icon.viewBox.length === 4 &&
+    icon.viewBox.every(Number.isFinite) &&
+    icon.viewBox[2] > 0 &&
+    icon.viewBox[3] > 0 &&
+    icon.path.trim().length > 0 &&
+    icon.path.length <= MAX_FORGE_ICON_PATH_LENGTH;
+  if (!ok) throw new Error(`Forge provider ${id} has an invalid SVG path icon`);
+  if (brandColor && (!FORGE_COLOR.test(brandColor.light) || !FORGE_COLOR.test(brandColor.dark)))
+    throw new Error(`Forge provider ${id} has invalid brand colors`);
+}
+
+function normalizeForgeClientProvider(
+  contribution: PluginForgeClientProviderContribution,
+): PluginForgeClientProviderContribution {
+  const definition = normalizeForgeDefinition(contribution.definition);
+  const { id } = definition;
+  let facts = contribution.facts;
+  if (facts) {
+    const family = requireForgeId(facts.family, "Forge facts family");
+    if (typeof facts.schema?.safeParse !== "function")
+      throw new Error(`Forge provider ${id} has no valid facts schema`);
+    if (
+      facts.deriveMergeCapability !== undefined &&
+      typeof facts.deriveMergeCapability !== "function"
+    )
+      throw new Error(`Forge provider ${id} has an invalid merge capability callback`);
+    facts = { ...facts, family };
+  }
+  validateForgeGrammar(contribution.urlGrammar, id);
+  validateForgeView(contribution.view, id);
+  return { ...contribution, definition, ...(facts ? { facts } : {}) };
 }
 
 export type PluginClientRuntime = Pick<
@@ -215,6 +323,7 @@ export function runPluginClientBundle(
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    forgeClientProviders: [],
   };
   const surfaceIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
@@ -239,6 +348,7 @@ export function runPluginClientBundle(
   const chatFooterItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
+  const forgeProviderIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
   let setupComplete = false;
   let stopped = false;
@@ -428,6 +538,32 @@ export function runPluginClientBundle(
     store: runtime.sidebarViewStore ?? defaultSidebarViewSelectionStore,
     trackCleanup,
   });
+
+  function legacyShortcutCombo(value: unknown): string | undefined {
+    if (typeof value !== "string" || !value.trim()) return undefined;
+    const combo = value.trim();
+    try {
+      parseChordString(combo);
+      return combo;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const legacyShortcutAction = (
+    item: Extract<PluginCommandCenterItemContribution, { context: string }>,
+    actionId: string,
+    title: PluginText,
+    icon: ReturnType<typeof parsePluginIcon>,
+  ) =>
+    ({
+      id: actionId,
+      title,
+      icon,
+      context: item.context,
+      run: item.onSelect,
+    }) as PluginActionContribution<PluginText>;
+
   const pluginContext: PluginClientContext = {
     ...runtime,
     sidebarView,
@@ -560,6 +696,7 @@ export function runPluginClientBundle(
         title: normalizePluginText(contribution.title),
         icon: parsePluginIcon(`Sidebar item ${normalizedId}`, contribution.icon),
         surface: requireId(contribution.surface, "sidebar surface id"),
+        badge: normalizeSidebarBadge(contribution.badge),
       };
       // Shares the header's ids: the sidebar orders both kinds of item under one key.
       const ids = sidebarItemIds.header;
@@ -567,6 +704,17 @@ export function runPluginClientBundle(
       if (!legacy.title) throw new Error(`Sidebar item ${normalizedId} has no title`);
       ids.add(normalizedId);
       return register(collector.legacySidebarItems, legacy, () => ids.delete(normalizedId));
+    },
+    setSidebarBadge(itemId: string, badge: number | null) {
+      if (stopped) return;
+      const item = collector.legacySidebarItems.find((candidate) => candidate.id === itemId.trim());
+      if (!item) throw new Error(`Sidebar item is unavailable: ${itemId}`);
+      const next = normalizeSidebarBadge(badge);
+      if (item.badge === next) return;
+      // Mutated in place: `register` removes contributions by identity, so the array entry has to
+      // stay the same object. The registry republishes a fresh snapshot, which is what re-renders.
+      item.badge = next;
+      notifyChange();
     },
     addFilePanel(contribution) {
       const panelId = requireId(contribution.id, "file panel id");
@@ -804,6 +952,36 @@ export function runPluginClientBundle(
       if (typeof contribution.onSelect !== "function") {
         throw new Error(`Command Center item ${normalizedId} has no callback`);
       }
+      const combo = legacyShortcutCombo(contribution.shortcut);
+      if (combo) {
+        // An underscore excludes this internal id from the plugin's bare action namespace.
+        const encodedId = Array.from(normalizedId, (char) => char.codePointAt(0)!.toString(16));
+        const actionId = `legacy_command.${encodedId.join("-")}`;
+        const removeAction = register(
+          collector.actions,
+          legacyShortcutAction(contribution, actionId, title, icon),
+          () => undefined,
+        );
+        const removeBinding = register(
+          collector.keybindings,
+          { id: actionId, action: actionId, combo, legacyCommandId: normalizedId },
+          () => undefined,
+        );
+        commandCenterItemIds.add(normalizedId);
+        return register(
+          collector.commandCenterItems,
+          {
+            id: normalizedId,
+            action: actionId,
+            keywords: contribution.keywords?.map((keyword) => keyword.trim()).filter(Boolean),
+          },
+          () => {
+            commandCenterItemIds.delete(normalizedId);
+            removeBinding();
+            removeAction();
+          },
+        );
+      }
       commandCenterItemIds.add(normalizedId);
       return register(
         collector.commandCenterItems,
@@ -959,6 +1137,17 @@ export function runPluginClientBundle(
       }
       return register(collector.notificationOpenHandlers, handler, () => {});
     },
+    addForgeClientProvider(contribution: PluginForgeClientProviderContribution) {
+      const normalized = normalizeForgeClientProvider(contribution);
+      const providerId = normalized.definition.id;
+      if (forgeProviderIds.has(providerId)) {
+        throw new Error(`Duplicate Forge provider: ${providerId}`);
+      }
+      forgeProviderIds.add(providerId);
+      return register(collector.forgeClientProviders!, normalized, () =>
+        forgeProviderIds.delete(providerId),
+      );
+    },
     addComposerPill(contribution) {
       if (stopped) throw new Error("Plugin has stopped");
       return trackButton(runtime.addComposerPill(contribution));
@@ -1066,5 +1255,6 @@ export function runPluginClientBundle(
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,
+    forgeClientProviders: collector.forgeClientProviders,
   };
 }

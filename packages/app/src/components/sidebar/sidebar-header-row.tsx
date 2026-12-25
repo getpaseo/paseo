@@ -55,6 +55,25 @@ interface SidebarHeaderRowProps {
    */
   trailing?: ReactNode;
   rowRef?: Ref<View>;
+  /** Trailing count. Zero, null and undefined render nothing. */
+  badge?: number | null;
+}
+
+function resolveSidebarTrailing(input: {
+  trailing?: ReactNode;
+  badge: number | null;
+  shortcutKeys: ShortcutKey[][] | null;
+  isHovered: boolean;
+}): ReactNode {
+  const { trailing, badge, shortcutKeys, isHovered } = input;
+  if (trailing !== undefined && trailing !== null) return trailing;
+  if (!badge && !(shortcutKeys && isHovered)) return null;
+  return (
+    <>
+      {badge ? <Text style={styles.badge}>{badge > 99 ? "99+" : badge}</Text> : null}
+      {shortcutKeys && isHovered ? <Shortcut chord={shortcutKeys} /> : null}
+    </>
+  );
 }
 
 export function SidebarHeaderRow({
@@ -69,6 +88,7 @@ export function SidebarHeaderRow({
   shortcutKeys = null,
   trailing,
   rowRef,
+  badge = null,
 }: SidebarHeaderRowProps) {
   const isCompact = useIsCompactFormFactor();
   const [isHovered, setIsHovered] = useState(false);
@@ -77,10 +97,7 @@ export function SidebarHeaderRow({
   const isHighlighted = isHovered || isActive;
   const iconSize = ROW_ICON_SIZES[variant];
 
-  let right = trailing ?? null;
-  if (right === null && shortcutKeys && isHovered) {
-    right = <Shortcut chord={shortcutKeys} />;
-  }
+  const right = resolveSidebarTrailing({ trailing, badge, shortcutKeys, isHovered });
 
   // Its own press target, so a press on passive content in the slot presses the row and a button
   // inside it presses on its own.
@@ -255,6 +272,13 @@ const styles = StyleSheet.create((theme) => {
     },
     labelHighlighted: {
       color: theme.colors.foreground,
+    },
+    badge: {
+      marginLeft: "auto",
+      fontSize: theme.fontSize.sm,
+      fontWeight: theme.fontWeight.normal,
+      color: theme.colors.foregroundMuted,
+      fontVariant: ["tabular-nums"],
     },
     trailing: {
       flexDirection: "row",

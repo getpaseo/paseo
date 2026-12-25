@@ -11,6 +11,7 @@ import type pino from "pino";
 import { ForgeAuthenticationError, ForgeCliMissingError } from "../services/forge-cli-command.js";
 import type { ForgeService } from "../services/forge-service.js";
 import { createGitHubService } from "../services/github-service.js";
+import { ForgeRegistry } from "../services/forge-registry.js";
 import type {
   CheckoutIdentity,
   CheckoutSnapshotFacts,
@@ -284,6 +285,7 @@ interface CreateServiceTestOptions {
   getWorkspaceGitSelfHealPhaseMs?: (cwd: string) => number;
   workspaceFolderExists?: (cwd: string) => Promise<boolean>;
   now?: () => Date;
+  forgeRegistry?: ForgeRegistry;
 }
 
 function buildDefaultTestServiceDeps() {
@@ -369,6 +371,7 @@ function createService(options?: CreateServiceTestOptions) {
   return new WorkspaceGitServiceImpl({
     logger: (options?.logger ?? createLogger()) as unknown as pino.Logger,
     paseoHome: "/tmp/paseo-test",
+    ...(options?.forgeRegistry ? { forgeRegistry: options.forgeRegistry } : {}),
     deps,
   });
 }
@@ -1028,6 +1031,86 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
 
     service.dispose();
+  });
+
+  test("does not publish a stale unresolved forge snapshot after the registry revision changes", async () => {
+    const remoteUrl = "https://git.acme.internal/acme/repo.git";
+    const [oldProbeStarted, oldProbeResult, currentStatusStarted, currentStatusResult] = [
+      createDeferred<void>(),
+      createDeferred<boolean>(),
+      createDeferred<void>(),
+      createDeferred<PullRequestStatusResult>(),
+    ];
+    const registry = new ForgeRegistry();
+    const [oldService, currentService] = [createGitHubServiceStub(), createGitHubServiceStub()];
+    const unregisterOld = registry.register("old", {
+      createService: () => oldService,
+      probeHost: async () => (oldProbeStarted.resolve(), oldProbeResult.promise),
+    });
+    let unregisterCurrent: (() => void) | undefined;
+    const getPullRequestStatus = vi.fn(async (_cwd, forgeService) => {
+      expect(forgeService).toBe(currentService);
+      currentStatusStarted.resolve();
+      return currentStatusResult.promise;
+    });
+    const service = createService({
+      forgeRegistry: registry,
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        remoteUrl,
+      })),
+      getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd, { remoteUrl })),
+      getPullRequestStatus,
+    });
+    const store = createWorkspaceRuntimeStore();
+    service.onSnapshotUpdated((s) => store.set(s));
+    const listener = vi.fn();
+    const sub = service.registerWorkspace({ cwd: REPO_CWD }, listener);
+    try {
+      await oldProbeStarted.promise;
+      unregisterOld();
+      unregisterCurrent = registry.register("current", {
+        createService: () => currentService,
+        matchesHost: (host) => host === "git.acme.internal",
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      oldProbeResult.resolve(true);
+      await currentStatusStarted.promise;
+      expect(store.get(REPO_CWD)?.forge).toEqual({
+        featuresEnabled: false,
+        authState: "no_remote",
+        pullRequest: null,
+        error: null,
+      });
+      expect(listener.mock.calls.map(([s]) => s.forge)).not.toContainEqual(
+        expect.objectContaining({ forge: "git.acme.internal" }),
+      );
+      currentStatusResult.resolve(
+        createPullRequestStatusResult({
+          status: {
+            url: "https://git.acme.internal/acme/repo/changes/7",
+            title: "Current registry result",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "feature",
+            isMerged: false,
+          },
+        }),
+      );
+      await flushPromises();
+      await vi.waitFor(() =>
+        expect(store.get(REPO_CWD)?.forge).toMatchObject({
+          forge: "current",
+          authState: "authenticated",
+          pullRequest: { title: "Current registry result" },
+        }),
+      );
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      sub.unsubscribe();
+      await service.dispose();
+      unregisterCurrent?.();
+    }
   });
 
   test("getSnapshot does not probe isAuthenticated for a forge adapter that never throws from it", async () => {

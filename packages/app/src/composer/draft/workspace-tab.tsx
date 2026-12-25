@@ -19,10 +19,16 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
-import type { Agent } from "@/stores/session-store";
+import { useSessionStore, type Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
+import {
+  markAgentCreated,
+  markAgentRequestStarted,
+  useLaunchOutcomeUnknown,
+} from "@/plugins/agent-launch";
+import { useDraftStore } from "@/stores/draft-store";
 import { shouldAutoFocusWorkspaceDraftComposer } from "@/screens/workspace/workspace-draft-pane-focus";
 import {
   resolveDraftWorkingDirectory,
@@ -136,7 +142,7 @@ function resolveDraftCreateConfig(input: {
 
 async function submitDraftCreateRequest(input: {
   draftId: string;
-  attempt: { clientMessageId: string };
+  attempt: { clientMessageId: string; labels?: Record<string, string> };
   text: string;
   images?: AttachmentMetadata[];
   attachments?: unknown;
@@ -195,6 +201,7 @@ async function submitDraftCreateRequest(input: {
     workspaceId,
     initialPrompt: text,
     clientMessageId: attempt.clientMessageId,
+    ...(attempt.labels ? { labels: attempt.labels } : {}),
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
@@ -351,9 +358,7 @@ export function WorkspaceDraftComposer({
     },
   });
   const composerState = draftInput.composerState;
-  if (!composerState) {
-    throw new Error("Workspace draft composer state is required");
-  }
+  invariant(composerState, "Workspace draft composer state is required");
 
   const clearDraftInput = draftInput.clear;
   const replaceDraftText = draftInput.replaceText;
@@ -376,6 +381,7 @@ export function WorkspaceDraftComposer({
     }
     return {
       clientMessageId: pendingCreateAttempt.clientMessageId,
+      ...(pendingCreateAttempt.labels ? { labels: pendingCreateAttempt.labels } : {}),
       text: pendingCreateAttempt.text,
       timestamp: new Date(pendingCreateAttempt.timestamp),
       ...(pendingCreateAttempt.images && pendingCreateAttempt.images.length > 0
@@ -452,6 +458,16 @@ export function WorkspaceDraftComposer({
         (document.activeElement as HTMLElement | null)?.blur?.();
       }
       Keyboard.dismiss();
+      const metadata = useDraftStore.getState().getAgentLaunchMetadata(draftId);
+      if (metadata) {
+        const launchWorkspace = useSessionStore
+          .getState()
+          .sessions[serverId]?.workspaces.get(workspaceId);
+        if (!launchWorkspace || launchWorkspace.projectId !== metadata.projectId) {
+          throw new Error("The selected workspace is no longer in the launch project.");
+        }
+        await markAgentRequestStarted(draftId, workspaceId);
+      }
     },
     buildDraftAgent: (attempt) =>
       buildDraftAgentSnapshot({
@@ -484,13 +500,17 @@ export function WorkspaceDraftComposer({
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
       });
     },
-    onCreateSuccess: ({ result }) => {
+    onCreateSuccess: async ({ result }) => {
+      if (useDraftStore.getState().getAgentLaunchMetadata(draftId)) {
+        await markAgentCreated({ draftId, workspaceId, agentId: result.id });
+      }
       clearDraftInput("sent");
       clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
       useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
       onCreated(result);
     },
   });
+  const launchOutcome = useLaunchOutcomeUnknown(draftId);
   const composerError = useMemo(
     () => (formErrorMessage ? { message: formErrorMessage, dismiss: dismissFormError } : null),
     [dismissFormError, formErrorMessage],
@@ -533,6 +553,12 @@ export function WorkspaceDraftComposer({
           cwd: submission.cwd,
         });
     void createPromise.catch(() => {
+      if (
+        useDraftStore.getState().getAgentLaunchMetadata(draftId)?.submissionState ===
+        "outcome_unknown_readonly"
+      ) {
+        return;
+      }
       replaceDraftText(submission.text);
       setDraftAttachments(composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments));
       autoSubmitKeyRef.current = null;
@@ -590,7 +616,9 @@ export function WorkspaceDraftComposer({
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
         onSubmitMessage={handleCreateFromInput}
-        isSubmitLoading={isSubmitting}
+        isSubmitLoading={isSubmitting || launchOutcome.readOnly}
+        readOnly={launchOutcome.readOnly}
+        placeholder={launchOutcome.placeholder}
         blurOnSubmit={true}
         textSource={draftInput.textSource}
         onChangeText={draftInput.editText}

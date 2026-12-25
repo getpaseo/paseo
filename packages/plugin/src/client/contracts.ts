@@ -36,6 +36,7 @@ import type {
 } from "../contracts.js";
 import type { PluginIconProps, PluginSerializableIcon } from "../icons.js";
 import type { PluginNotificationOpenHandler } from "./notifications.js";
+import type { PluginForgeClientProviderContribution } from "../forge.js";
 
 export interface PluginHostProps {
   theme: PluginTheme;
@@ -46,6 +47,7 @@ export interface PluginHostProps {
   layout: {
     compact: boolean;
     platform: "ios" | "android" | "web";
+    insets?: PluginSafeAreaInsets;
   };
 }
 
@@ -55,6 +57,7 @@ export interface PluginHostNavigationActions {
     readonly serverId?: string;
     /** Select only the destination host in the sidebar and clear project/label filters. */
     readonly focusHost?: boolean;
+    readonly pendingMessage?: PluginPendingAgentMessage;
   }) => void;
   readonly openWorkspace: (input: {
     readonly workspaceId: string;
@@ -64,7 +67,14 @@ export interface PluginHostNavigationActions {
   }) => void;
 }
 
-interface PluginNavigableHostProps extends PluginHostProps {
+export interface PluginSafeAreaInsets {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+export interface PluginNavigableHostProps extends PluginHostProps {
   /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
   readonly navigation?: PluginHostNavigationActions & {
     /** This client supports the focusHost option on agent/workspace navigation. */
@@ -75,6 +85,16 @@ interface PluginNavigableHostProps extends PluginHostProps {
       readonly workspaceId: string;
       readonly serverId?: string;
     }) => void;
+    readonly withdrawPendingAgentMessage?: (input: {
+      readonly agentId: string;
+      readonly clientMessageId: string;
+      readonly serverId?: string;
+    }) => void;
+    readonly openAgentLaunch?: (
+      request: PluginAgentLaunchRequest,
+    ) => Promise<PluginAgentLaunchOpenResult>;
+    readonly openSurface?: (id: string) => void;
+    readonly openOverlay?: (Component: ComponentType<PluginOverlayProps>) => PluginOverlayHandle;
   };
 }
 
@@ -90,6 +110,83 @@ export interface PluginScreenLocation {
   screenId: string;
   params: PluginScreenParams;
 }
+
+export interface PluginPendingAgentMessage {
+  readonly clientMessageId: string;
+  readonly text: string;
+  readonly images?: readonly { readonly data: string; readonly mimeType: string }[];
+  readonly attachments?: readonly {
+    readonly type: "uploaded_file";
+    readonly id: string;
+    readonly fileName: string;
+    readonly mimeType: string;
+    readonly size: number;
+    readonly path: string;
+  }[];
+}
+
+export interface PluginOverlayProps extends PluginNavigableHostProps {
+  close(): void;
+}
+export interface PluginOverlayHandle {
+  close(): void;
+}
+export interface PluginAgentLaunchRequest {
+  launchId: string;
+  documentIncarnationId: string;
+  requestFingerprint: string;
+  projectId: string;
+  defaultWorkspaceId?: string;
+  title?: string;
+  seedPrompt: string;
+  clientMessageId: string;
+  labels: Readonly<Record<string, string>>;
+  expectedClientInstanceId?: string;
+  workspace: { allowExisting: boolean; allowCreate: boolean };
+  onEvent?: (event: PluginAgentLaunchEvent) => void;
+}
+
+export type PluginAgentLaunchOpenResult =
+  | {
+      status: "opened" | "restored";
+      clientInstanceId: string;
+      journalVersion: number;
+      submissionState: "editable" | "outcome_unknown_readonly";
+    }
+  | {
+      status: "completed";
+      clientInstanceId: string;
+      journalVersion: number;
+      terminalOutcome: "agent_known" | "discarded";
+      workspaceId?: string;
+      agentId?: string;
+    }
+  | {
+      status: "rejected";
+      code:
+        | "wrong_device"
+        | "launch_key_conflict"
+        | "journal_invalid"
+        | "journal_persist_failed"
+        | "no_eligible_workspace";
+      message: string;
+    };
+
+export type PluginAgentLaunchEvent =
+  | { type: "journal_ready"; clientInstanceId: string; journalVersion: number }
+  | { type: "workspace_request_started"; journalVersion: number }
+  | { type: "workspace_created"; workspaceId: string; journalVersion: number }
+  | { type: "agent_request_started"; workspaceId: string; journalVersion: number }
+  | { type: "agent_created"; workspaceId: string; agentId: string; journalVersion: number }
+  | { type: "discarded"; certainty: "not_submitted"; journalVersion: number }
+  | {
+      type: "failed";
+      stage: "journal" | "open" | "workspace_create" | "agent_create";
+      certainty: "not_submitted" | "outcome_unknown";
+      message: string;
+      workspaceId?: string;
+      journalVersion?: number;
+    };
 
 export interface PluginSurfaceProps extends PluginNavigableHostProps {}
 
@@ -330,6 +427,8 @@ interface PluginClientContextAliases {
   addSurface(id: string, Component: ComponentType<PluginSurfaceProps>): PluginCleanup;
   /** @deprecated Use `addSidebarHeaderItem`. */
   addSidebarItem(contribution: PluginSidebarContribution<PluginText>): PluginCleanup;
+  /** Set a sidebar item's count. Undefined on older hosts; the item still renders without it. */
+  setSidebarBadge?(id: string, badge: number | null): void;
 }
 
 export interface PluginClientContext extends PluginCommandCapabilities, PluginClientContextAliases {
@@ -407,6 +506,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
     contribution: PluginTimelineRendererContribution<Schema>,
   ): PluginCleanup;
   onNotificationOpen(handler: PluginNotificationOpenHandler): PluginCleanup;
+  addForgeClientProvider(contribution: PluginForgeClientProviderContribution): PluginCleanup;
   /**
    * A handle on a workspace's panes and tabs on this client, for any workspace of the plugin's
    * host. Components use `useWorkspaceLayout`, which returns the same handle.
@@ -530,6 +630,8 @@ export interface PluginSidebarContribution<Text extends PluginText = string> {
   title: Text;
   icon: PluginIcon;
   surface: string;
+  /** Count beside the item. Zero and undefined render nothing. */
+  badge?: number;
 }
 
 /** A per-agent surface at the bottom of the scrolling chat, before Paseo's turn status. */
@@ -558,7 +660,7 @@ export type PluginTimelineTransformerContribution<
     }
   : never;
 
-export interface PluginTimelineItemProps<Data = unknown> extends PluginHostProps {
+export interface PluginTimelineItemProps<Data = unknown> extends PluginNavigableHostProps {
   agentId: string;
   item: {
     type: "plugin";
@@ -576,8 +678,17 @@ export interface PluginTimelineRendererContribution<Schema extends ZodType = Zod
   Component: ComponentType<PluginTimelineItemProps<ZodOutput<Schema>>>;
 }
 
+export interface PluginNotifier {
+  /** Confirms an action the user just took. */
+  success(message: string): void;
+  info(message: string): void;
+  error(message: string): void;
+}
+
 export interface PluginCommandCapabilities {
   paseo: PluginPaseoApi;
+  /** Transient app-level feedback. Undefined on older hosts; skip the message when absent. */
+  notify?: PluginNotifier;
   rpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
     contract: PluginRpcContract<InputSchema, OutputSchema>,
     input: PluginWireInput<ZodInput<InputSchema>>,
@@ -588,6 +699,11 @@ export interface PluginCommandCapabilities {
   /** @deprecated Use `openScreen`. */
   openSurface(id: string): void;
   openSettings(id: string): void;
+  /**
+   * Mounts `Component` over the page the user is on, without navigating. Undefined on older
+   * hosts. See `PluginOverlayProps`.
+   */
+  openOverlay?(Component: ComponentType<PluginOverlayProps>): PluginOverlayHandle;
 }
 
 export interface PluginGlobalCommandContext extends PluginCommandCapabilities {
@@ -623,6 +739,12 @@ interface PluginCommandCenterItemBase<Text extends PluginText = string> {
   title: Text;
   icon: PluginIcon;
   keywords?: readonly string[];
+  /**
+   * Default keybinding, in Paseo's combo grammar: modifiers `Mod`, `Cmd`, `Ctrl`, `Alt`, `Shift`
+   * joined to one key with `+` ("Mod+Shift+T"), chords separated by a space. Ignored by hosts that
+   * do not support it, and by any host where a built-in shortcut already claims the keys.
+   */
+  shortcut?: string;
 }
 
 /**

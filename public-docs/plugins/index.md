@@ -22,7 +22,8 @@ A plugin is a TypeScript project installed into one Paseo daemon. It can add
 [attachment sources](/docs/reference/plugins#add-a-composer-attachment-source),
 [lifecycle hooks](/docs/reference/plugins#hooks), and
 [daemon-side RPCs](/docs/reference/plugins#add-plugin-specific-backend-behavior). It can also
-[connect a coding agent as a provider](/docs/plugins/providers) or replace the sidebar with a
+[connect a coding agent as a provider](/docs/plugins/providers),
+[add a Git Forge provider](/docs/reference/plugins#add-a-git-forge-provider), or replace the sidebar with a
 [custom sidebar view](/docs/plugins/sidebar-views). Client contributions run on every Paseo client
 connected to that daemon, including mobile.
 

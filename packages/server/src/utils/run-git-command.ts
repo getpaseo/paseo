@@ -292,6 +292,23 @@ function getEnvOverlayKeys(envOverlay: ProcessEnvRecord | undefined): string[] {
   return Object.keys(envOverlay ?? {}).sort();
 }
 
+const HTTP_URL_PATTERN = /https?:\/\/[^\s"'<>]+/giu;
+
+function redactSensitiveHttpUrl(value: string): string {
+  const withoutUserInfo = value.replace(/^(https?:\/\/)[^/?#]*@/iu, "$1[REDACTED]@");
+  return withoutUserInfo.replace(/\?[^#]*/u, "?[REDACTED]");
+}
+
+const redactGitCommandText = (value: string) =>
+  value.replace(HTTP_URL_PATTERN, redactSensitiveHttpUrl);
+
+function sanitizeGitProcessError(error: unknown): Error {
+  const source = error instanceof Error ? error : new Error(String(error));
+  const sanitized = new Error(redactGitCommandText(source.message));
+  sanitized.name = redactGitCommandText(source.name);
+  return sanitized;
+}
+
 function decodeUtf8(output: Buffer): string {
   return output.toString("utf8");
 }
@@ -319,8 +336,14 @@ function executeGitCommand<Output>(
   const priority = submission.priority ?? gitCommandPriority.getStore() ?? "normal";
   // Read at submission: the scheduler may start the process from another async context.
   const repositoryRootGitDir = readRepositoryRootGitDir(options.cwd);
-  const metricsState = submitGitCommandMetric(args, options.cwd, priority, submission.provenance);
-  const commandTrace = submitGitCommandTrace(args, options.cwd, {
+  const displayArgs = args.map(redactGitCommandText);
+  const metricsState = submitGitCommandMetric(
+    displayArgs,
+    options.cwd,
+    priority,
+    submission.provenance,
+  );
+  const commandTrace = submitGitCommandTrace(displayArgs, options.cwd, {
     active: gitProcessScheduler.activeCount,
     pending: gitProcessScheduler.pendingCount,
   });
@@ -341,7 +364,7 @@ function executeGitCommand<Output>(
       const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
       const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_STDERR_LIMIT;
       const acceptExitCodes = options.acceptExitCodes ?? [0];
-      const command = formatGitCommand(args);
+      const command = formatGitCommand(displayArgs);
       const envOverlay = mergeEnvOverlays(
         mergeEnvOverlays(options.env, options.envOverlay),
         launch.envOverlay,
@@ -352,7 +375,7 @@ function executeGitCommand<Output>(
       const traceContext = logger
         ? {
             command: "git",
-            args,
+            args: displayArgs,
             cwd: options.cwd,
             timeout,
             maxOutputBytes,
@@ -427,7 +450,7 @@ function executeGitCommand<Output>(
         );
         finishMetricOnce(
           {
-            args,
+            args: displayArgs,
             cwd: options.cwd,
             startedAtMs: startedAt,
             durationMs: Date.now() - startedAt,
@@ -446,7 +469,7 @@ function executeGitCommand<Output>(
       };
 
       const rejectSpawnFailure = (error: unknown) => {
-        processError = error instanceof Error ? error : new Error(String(error));
+        processError = sanitizeGitProcessError(error);
         markProcessExited(null, null);
         const suspend = sharedSuspendGapDetector.measureOverlap(
           submittedMonotonicMs,
@@ -555,12 +578,12 @@ function executeGitCommand<Output>(
       });
 
       child.on("error", (error) => {
-        processError = error;
+        processError = sanitizeGitProcessError(error);
         if (logger && traceContext) {
           logger.trace(
             {
               ...traceContext,
-              err: error,
+              err: processError,
               durationMs: Date.now() - startedAt,
             },
             "Git command process error",
@@ -587,7 +610,7 @@ function executeGitCommand<Output>(
         markProcessExited(exitCode, signal);
         const result: GitCommandResult<Output> = {
           stdout: decode(Buffer.concat(stdoutChunks)),
-          stderr: Buffer.concat(stderrChunks).toString("utf8"),
+          stderr: redactGitCommandText(Buffer.concat(stderrChunks).toString("utf8")),
           truncated,
           exitCode,
           signal,

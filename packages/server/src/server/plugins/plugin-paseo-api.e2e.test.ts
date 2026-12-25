@@ -762,3 +762,67 @@ test("keeps reload and enable responsive while compiling a real plugin", async (
     .parse(JSON.parse(stdout));
   for (const result of results) expect(result.blockingMs).toBeLessThan(20);
 });
+
+test("plugins read client presence from app heartbeats", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "paseo-presence-plugin-"));
+  roots.push(dir);
+  await writeFile(
+    path.join(dir, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "presence",
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    path.join(dir, "index.server.ts"),
+    `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+const read = defineRpc({ name: "read", input: z.object({}), output: z.unknown() });
+export default function contribute(server: any) { server.handle(read, () => server.presence()); return () => undefined; }`,
+  );
+  const daemon = await createTestPaseoDaemon({ agentClients: createTestAgentClients() });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.4.0" });
+  const readPresence = () => client.invokePluginRpc("presence", "read", {});
+  try {
+    await client.connect();
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(dir);
+    await expect(readPresence()).resolves.toEqual({ userPresent: false, clients: [] });
+
+    const activeAt = new Date().toISOString();
+    client.sendHeartbeat({
+      deviceType: "mobile",
+      focusedAgentId: "agent-1",
+      lastActivityAt: activeAt,
+      appVisible: true,
+    });
+    await expect.poll(readPresence, { timeout: 10_000 }).toEqual({
+      userPresent: true,
+      clients: [
+        {
+          deviceType: "mobile",
+          appVisible: true,
+          focusedAgentId: "agent-1",
+          lastActivityAt: activeAt,
+        },
+      ],
+    });
+
+    const idleAt = new Date(Date.now() - 10 * 60_000).toISOString();
+    client.sendHeartbeat({
+      deviceType: "mobile",
+      focusedAgentId: null,
+      lastActivityAt: idleAt,
+      appVisible: false,
+    });
+    await expect.poll(readPresence, { timeout: 10_000 }).toEqual({
+      userPresent: false,
+      clients: [
+        { deviceType: "mobile", appVisible: false, focusedAgentId: null, lastActivityAt: idleAt },
+      ],
+    });
+  } finally {
+    await client.close().catch(() => undefined);
+    await daemon.close();
+  }
+}, 60_000);

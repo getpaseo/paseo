@@ -1,6 +1,12 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginRpcContract, PluginSubscriptionContract, PluginWireInput } from "../rpc.js";
+import type {
+  DeepReadonly,
+  PluginSettingsDecision,
+  PluginSettingsErrorCode,
+  SettingsDefinition,
+} from "../settings.js";
 import type { PluginCleanup } from "../contracts.js";
 import type { AccessAuthenticatorRegistration, PluginAccount, PluginCallOrigin } from "./access.js";
 import type { ProviderRegistration } from "./provider.js";
@@ -9,6 +15,7 @@ import type { PluginLifecycleRegistration } from "./lifecycle.js";
 import type { PluginNotifications } from "./notifications.js";
 import type { TunnelProviderRegistration } from "./tunnel.js";
 import type { WorktreeManagerRegistration } from "./worktree.js";
+import type { PluginForgeServerProviderContribution } from "../forge.js";
 
 export interface PluginHandlerContext {
   /** Caller-scoped Paseo API acting as the calling `Account` with its live permissions. */
@@ -41,11 +48,41 @@ export type PluginSettingsState<Schema extends ZodType> =
       status: "invalid";
       revision: string;
       error: string;
+      code?: PluginSettingsErrorCode;
     };
+
+export type PluginSettingsUpdateResult<Schema extends ZodType, Result> =
+  | { status: "saved" | "unchanged"; revision: string; values: ZodOutput<Schema>; result: Result }
+  | { status: "invalid"; revision: string; error: string; code: PluginSettingsErrorCode };
 
 export interface PluginSettings<Schema extends ZodType> {
   read(): Promise<PluginSettingsState<Schema>>;
   subscribe(listener: (state: PluginSettingsState<Schema>) => void | Promise<void>): PluginCleanup;
+  update<Result>(
+    mutate: (
+      current: DeepReadonly<ZodOutput<Schema>>,
+    ) => PluginSettingsDecision<ZodInput<Schema>, Result>,
+  ): Promise<PluginSettingsUpdateResult<Schema, Result>>;
+}
+
+export interface PluginSecretStore {
+  get(key: string): Promise<string | null>;
+  has(key: string): Promise<boolean>;
+  keys(): Promise<string[]>;
+  set(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export interface PluginClientPresence {
+  readonly deviceType: "web" | "mobile";
+  readonly appVisible: boolean;
+  readonly focusedAgentId: string | null;
+  readonly lastActivityAt: string | null;
+}
+
+export interface PluginPresence {
+  readonly userPresent: boolean;
+  readonly clients: readonly PluginClientPresence[];
 }
 
 /** The daemon a server plugin runs in. */
@@ -78,8 +115,11 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
     source: import("./authentication.js").AuthenticationSource<T>,
   ): { changed(): void };
   authentication: import("./authentication.js").PluginAuthentication;
+  readonly secrets: PluginSecretStore;
+  /** The daemon's current view of connected app clients. */
+  presence(): Promise<PluginPresence>;
   registerSettings<Schema extends ZodType>(
-    definition: import("../settings.js").SettingsDefinition<Schema>,
+    definition: SettingsDefinition<Schema>,
   ): PluginSettings<Schema>;
   /**
    * Serves a subscription.
@@ -113,6 +153,7 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
   registerTunnelProvider(provider: TunnelProviderRegistration): () => void;
   registerAccessAuthenticator(authenticator: AccessAuthenticatorRegistration): () => void;
   notifications: PluginNotifications;
+  addForgeServerProvider(contribution: PluginForgeServerProviderContribution): void;
 }
 
 /**
