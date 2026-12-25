@@ -1483,10 +1483,15 @@ describe("stalled folder reads", () => {
     };
   }
 
-  function search(options: { readDirectory: ReadDirectory; root?: string; deadlineMs?: number }) {
+  function search(options: {
+    query?: string;
+    readDirectory: ReadDirectory;
+    root?: string;
+    deadlineMs?: number;
+  }) {
     return searchDirectoryEntries({
       root: path.join(scanRoot, options.root ?? "."),
-      query: "match",
+      query: options.query ?? "match",
       pathFormat: "relative",
       pathQueryPolicy: "slashes",
       blankQueryBehavior: "children",
@@ -1552,6 +1557,21 @@ describe("stalled folder reads", () => {
     await Promise.all(Array.from({ length: 8 }, () => search({ readDirectory })));
 
     expect(startedReads.filter((name) => name === "a-stalled")).toHaveLength(1);
+  });
+
+  it("ranks a shared folder listing separately for each overlapping query", async () => {
+    for (const name of ["blue-red", "red-blue", "red", "blue"]) {
+      mkdirSync(path.join(scanRoot, name));
+    }
+    const readDirectory = readDirectoryStallingOn([]);
+
+    const [red, blue] = await Promise.all([
+      search({ readDirectory, query: "red" }),
+      search({ readDirectory, query: "blue" }),
+    ]);
+
+    expect(red).toEqual(["red", "red-blue", "blue-red"]);
+    expect(blue).toEqual(["blue", "blue-red", "red-blue"]);
   });
 
   it("answers with partial results at the deadline", async () => {
