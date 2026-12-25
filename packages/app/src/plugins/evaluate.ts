@@ -67,6 +67,7 @@ const TIMELINE_ITEM_TYPES = new Set([
   "notification",
   "error",
   "compaction",
+  "provider_switch",
 ]);
 
 function normalizePanelLocations(
