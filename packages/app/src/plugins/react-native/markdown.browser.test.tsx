@@ -14,7 +14,7 @@ import {
 import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
-import * as adaptiveModalSheet from "@/components/adaptive-modal-sheet";
+import { stubModalSheetRequire } from "@/test-utils/modal-sheet-require";
 import { PENDING_MARKDOWN_IMAGE } from "@/components/markdown/source";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
@@ -853,13 +853,7 @@ describe("plugin Markdown workspace", () => {
     seedSessionHosts([serverId]);
     await connectHost(serverId, ["ws-a"]);
     const onOpenChange = vi.fn();
-    // Modal.Content loads its sheet with a Metro `require`, which Vite does not provide.
-    vi.stubGlobal("require", (request: string) => {
-      if (request !== "../../components/adaptive-modal-sheet") {
-        throw new Error(`Unexpected require: ${request}`);
-      }
-      return adaptiveModalSheet;
-    });
+    stubModalSheetRequire();
 
     renderInApp(
       <ToastApiProvider api={SILENT_TOAST}>

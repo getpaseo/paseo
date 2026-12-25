@@ -11,7 +11,6 @@ import { userEvent } from "vitest/browser";
 import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
 import type { PluginMarkdownMatcherPressContext } from "@getpaseo/plugin/client";
 import { AgentStreamView } from "@/agent-stream/view";
-import * as adaptiveModalSheet from "@/components/adaptive-modal-sheet";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { HostMarkdownMatchersContext } from "@/components/markdown/host-matchers";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
@@ -25,6 +24,7 @@ import { SheetPane, SheetPaneHostProvider } from "@/screens/workspace/sheet-pane
 import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useSessionStore } from "@/stores/session-store";
+import { stubModalSheetRequire } from "@/test-utils/modal-sheet-require";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
 import type { SheetTab } from "@/stores/workspace-layout-store";
@@ -394,8 +394,7 @@ describe("plugin Markdown matcher press context", () => {
   });
 
   it("closes the modal it was pressed in before it opens a screen over it", async () => {
-    // Modal.Content loads its sheet with a Metro `require`, which Vite does not provide.
-    vi.stubGlobal("require", () => adaptiveModalSheet);
+    stubModalSheetRequire();
     const tracker = pluginRegistry.getSnapshot()[0];
     render(
       <CoreRegistriesProvider>
