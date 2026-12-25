@@ -13,6 +13,7 @@ import type { DaemonDatabase } from "../database/index.js";
 import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
+import { SIGN_IN_COMMAND_HOLD_MS } from "./first-status-hold.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
 import { codexInstanceHooks } from "./providers/codex/instance-hooks.js";
@@ -91,6 +92,7 @@ describe("provider snapshot manager instances", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     manager.destroy();
     database.close();
@@ -755,6 +757,148 @@ describe("provider snapshot manager instances", () => {
     expect(JSON.stringify(entry)).not.toContain("sk-secret");
   });
 
+  test("the first status after a required key is cleared has no sign-in command", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ signInCommand: () => ["tool", "login"] })),
+    ]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    expect((await workEntry())?.signInCommand).toBe("tool login");
+    const published: (string | undefined)[] = [];
+    manager.on("change", ({ current }) => {
+      published.push(publishedWorkEntry(current)?.signInCommand);
+    });
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await workEntry();
+
+    expect(published.length).toBeGreaterThan(0);
+    expect(published).toEqual(published.map(() => undefined));
+  });
+
+  type SignInAnswer = () => readonly string[] | Promise<readonly string[]>;
+
+  /**
+   * `work`, settled and offering `tool login`, on faked timers from here on: `published` collects the
+   * sign-in command of every status published after that, and `rebuild` returns once the rebuilt
+   * instance's hook has been asked for it.
+   */
+  async function offeringSignIn() {
+    let answer: SignInAnswer = () => ["tool", "login"];
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ signInCommand: async () => await answer() })),
+    ]);
+    const configure = (env: Record<string, string>) =>
+      manager.applyMutableProviderConfig({
+        work: {
+          extends: "inst",
+          label: "Work",
+          env,
+          instanceSettings: { config: { mode: "managed" } },
+        },
+      });
+    configure({});
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    await manager.refreshSettingsSnapshot({ providers: ["work"] });
+    const published: (string | undefined)[] = [];
+    manager.on("change", ({ current }) => {
+      published.push(publishedWorkEntry(current)?.signInCommand);
+    });
+    // Only timers: the instance's files and database still answer in their own time.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    async function rebuild(edit: string, next: SignInAnswer) {
+      const asked = Promise.withResolvers<void>();
+      answer = () => {
+        asked.resolve();
+        return next();
+      };
+      configure({ EDIT: edit });
+      await asked.promise;
+    }
+
+    return { published, rebuild };
+  }
+
+  /** Let whatever has answered run, without any time passing. */
+  const runAnswered = () => vi.advanceTimersByTimeAsync(0);
+
+  test("subscribers hear nothing until a rebuilt instance's command is read, then at once", async () => {
+    const { published, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS - 1);
+    expect(published).toEqual([]);
+
+    command.resolve(["tool", "login", "--again"]);
+    await runAnswered();
+
+    expect(published).toEqual(["tool login --again"]);
+  });
+
+  test("a command slower than the bound follows the status that stopped waiting for it", async () => {
+    const { published, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    expect(published).toEqual([undefined]);
+
+    command.resolve(["tool", "login"]);
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    expect(published.at(-1)).toBe("tool login");
+  });
+
+  test("a sign-in command read that throws releases the status without it", async () => {
+    const { published, rebuild } = await offeringSignIn();
+
+    await rebuild("1", () => {
+      throw new Error("no command");
+    });
+    await runAnswered();
+
+    expect(published).toEqual([undefined]);
+  });
+
+  test("removing an instance whose command is being read releases the status at once", async () => {
+    const { published, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    manager.applyMutableProviderConfig({}, { removeProviders: ["work"] });
+
+    expect(published).toEqual([undefined]);
+    command.resolve(["tool", "login"]);
+  });
+
+  test("an instance rebuilt while its command is being read publishes only the newest", async () => {
+    const { published, rebuild } = await offeringSignIn();
+    const first = Promise.withResolvers<string[]>();
+    await rebuild("1", () => first.promise);
+    const second = rebuild("2", () => ["tool", "login", "--second"]);
+    expect(published).toEqual([]);
+
+    // The replacement takes over the instance's files once the first read is done with them.
+    first.resolve(["tool", "login", "--first"]);
+    await second;
+    await runAnswered();
+
+    expect(published).toEqual(["tool login --second"]);
+  });
+
+  test("stopping the daemon while a command is being read publishes nothing", async () => {
+    const { published, rebuild } = await offeringSignIn();
+    const command = Promise.withResolvers<string[]>();
+    await rebuild("1", () => command.promise);
+
+    const stopped = manager.shutdown();
+    await vi.advanceTimersByTimeAsync(SIGN_IN_COMMAND_HOLD_MS);
+    command.resolve(["tool", "login"]);
+    await stopped;
+
+    expect(published).toEqual([]);
+  });
+
   test("a change to an instance's secrets names the providers whose usage is now stale", async () => {
     const changed: string[][] = [];
     manager.onInstanceSecretsChanged((providers) => changed.push([...providers]));
@@ -957,6 +1101,47 @@ describe("built-in Claude and Codex instances", () => {
     expect(defaultStore).toEqual(expect.any(String));
     expect(workStore).not.toBe(defaultStore);
   });
+
+  /** The sign-in command of `provider` in every status published after its settings change. */
+  async function signInCommandsAfter(provider: "claude-work" | "codex-work", settings: object) {
+    const signInCommand = async () => (await entries())[provider].signInCommand;
+    await expect.poll(signInCommand, settles).toEqual(expect.any(String));
+    const published: (string | undefined)[] = [];
+    manager.on("change", ({ current }) => {
+      const record = current.records.find(({ entry }) => entry.provider === provider);
+      published.push(record?.entry.signInCommand);
+    });
+    const saved = instances()[provider];
+    manager.applyMutableProviderConfig({
+      [provider]: { ...saved, instanceSettings: { ...saved.instanceSettings, ...settings } },
+    });
+    await entries();
+    expect(published.length).toBeGreaterThan(0);
+    return published;
+  }
+
+  test.each([
+    ["claude-work", "a toggle", { shareStaticConfig: true }],
+    ["claude-work", "the Base URL", { baseUrl: "https://llm.example.test" }],
+    ["codex-work", "a toggle", { shareStaticConfig: true }],
+    ["codex-work", "the Base URL", { baseUrl: "https://llm.example.test/v1" }],
+  ] as const)(
+    "%s keeps its sign-in command in every status after %s changes",
+    async (provider, _field, settings) => {
+      const published = await signInCommandsAfter(provider, settings);
+
+      expect(published).toEqual(published.map(() => expect.stringContaining("login")));
+    },
+  );
+
+  test.each(["claude-work", "codex-work"] as const)(
+    "%s drops its sign-in command in the first status after it moves to an API key",
+    async (provider) => {
+      const published = await signInCommandsAfter(provider, { credentialSource: "api_key" });
+
+      expect(published).toEqual(published.map(() => undefined));
+    },
+  );
 
   test("a gateway key lives in the secrets file and nowhere a client can read", async () => {
     await manager.setInstanceSecrets("claude-zai", { apiKey: SECRET });
