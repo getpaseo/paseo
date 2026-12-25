@@ -16,7 +16,7 @@ import { PaseoToolInputError } from "./tools/types.js";
 
 const RESERVED_AGENT_LABEL_PREFIX = "paseo.";
 
-type AgentCallerLineage = "self" | "descendant" | "unrelated";
+export type AgentCallerLineage = "self" | "descendant" | "unrelated";
 
 interface AgentRecordSummary {
   provider: AgentProvider;
@@ -72,7 +72,7 @@ function isReservedAgentLabel(label: string): boolean {
   return label.trim().toLowerCase().startsWith(RESERVED_AGENT_LABEL_PREFIX);
 }
 
-async function resolveAgentLineage(input: {
+export async function resolveAgentLineage(input: {
   caller: AgentAddress;
   target: AgentAddress;
   targetLabels?: Record<string, string>;
