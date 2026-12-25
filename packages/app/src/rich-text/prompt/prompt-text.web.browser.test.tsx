@@ -25,7 +25,7 @@ import {
   mountEditor,
   onCleanup,
 } from "./prompt-editor.browser-support";
-import { paintTestTheme } from "../../../test-stubs/react-native-unistyles";
+import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
 
 // A sent prompt and the prompt being typed are two views of one string. Both are held here to the
 // same hand-written expectations, so neither can drift from the other.
@@ -109,7 +109,7 @@ function expectedPills(source: string, tokens: readonly PromptToken[]) {
 function paintWith(theme: Theme): () => void {
   let restore = () => {};
   act(() => {
-    restore = paintTestTheme(theme);
+    restore = paintTestColors(theme.colors);
   });
   const restoreInAct = () => act(restore);
   onCleanup(restoreInAct);
