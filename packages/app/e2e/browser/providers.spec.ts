@@ -693,75 +693,72 @@ const NOISY_PROVIDER = { id: "noisy-acp", name: "Noisy ACP" } as const;
 const NOISY_SCRIPT =
   'for (let i = 1; i <= 60; i++) console.error("frame " + i); console.error("the last line"); process.exit(1);';
 
-test("reads a long provider error to its end on a short phone", async ({ page }) => {
-  const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
-    clientIdPrefix: "provider-long-error-e2e",
-  });
-  try {
-    await client.patchDaemonConfig({
-      providers: {
-        [NOISY_PROVIDER.id]: {
-          extends: "acp",
-          label: NOISY_PROVIDER.name,
-          command: [process.execPath, "-e", NOISY_SCRIPT],
-        },
-      },
+/** A provider that always fails with a long error, added for one test and removed after it. */
+const noisyProviderTest = test.extend<{ noisyProvider: typeof NOISY_PROVIDER }>({
+  noisyProvider: async ({ page: _page }, provide) => {
+    const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+      clientIdPrefix: "provider-noisy-e2e",
     });
+    try {
+      await client.patchDaemonConfig({
+        providers: {
+          [NOISY_PROVIDER.id]: {
+            extends: "acp",
+            label: NOISY_PROVIDER.name,
+            command: [process.execPath, "-e", NOISY_SCRIPT],
+          },
+        },
+      });
+      await provide(NOISY_PROVIDER);
+    } finally {
+      await client
+        .patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] })
+        .catch(() => undefined);
+      await client.close().catch(() => undefined);
+    }
+  },
+});
+
+noisyProviderTest(
+  "reads a long provider error to its end on a short phone",
+  async ({ page, noisyProvider }) => {
     await gotoAppShell(page);
     await openSettings(page);
     await openSettingsHost(page, getServerId());
     await openSettingsHostSection(page, getServerId(), "providers");
-    await openProviderDetail(page, NOISY_PROVIDER.name);
+    await openProviderDetail(page, noisyProvider.name);
     await page.setViewportSize({ width: 375, height: 568 });
-    await expectProviderStatus(page, `${NOISY_PROVIDER.name} isn't available`);
+    await expectProviderStatus(page, `${noisyProvider.name} isn't available`);
 
     await openProviderError(page);
     await page.getByTestId("provider-error").getByText("frame 1", { exact: true }).hover();
     await page.mouse.wheel(0, 10_000);
 
     await expect(page.getByText("the last line", { exact: true })).toBeInViewport({ ratio: 1 });
-  } finally {
-    await client.patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] }).catch(() => undefined);
-    await client.close().catch(() => undefined);
-  }
-});
+  },
+);
 
 // The status line lets a press beside its text through to the pencil above it. The text takes its own.
 for (const input of [
   { name: "with a pointer at 1280", viewport: { width: 1280, height: 800 }, touch: false },
   { name: "by touch at 390", viewport: MOBILE_VIEWPORT, touch: true },
 ]) {
-  test.describe(`a failing provider's status text, pressed ${input.name}`, () => {
-    test.use({ viewport: input.viewport, hasTouch: input.touch, isMobile: input.touch });
+  noisyProviderTest.describe(`a failing provider's status text, pressed ${input.name}`, () => {
+    noisyProviderTest.use({
+      viewport: input.viewport,
+      hasTouch: input.touch,
+      isMobile: input.touch,
+    });
 
-    test("opens the error sheet", async ({ page }) => {
-      const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
-        clientIdPrefix: "provider-error-press-e2e",
-      });
-      try {
-        await client.patchDaemonConfig({
-          providers: {
-            [NOISY_PROVIDER.id]: {
-              extends: "acp",
-              label: NOISY_PROVIDER.name,
-              command: [process.execPath, "-e", NOISY_SCRIPT],
-            },
-          },
-        });
-        await gotoAppShell(page);
-        await gotoProviderPage(page, getServerId(), NOISY_PROVIDER.id);
-        await expectProviderStatus(page, `${NOISY_PROVIDER.name} isn't available`);
+    noisyProviderTest("opens the error sheet", async ({ page, noisyProvider }) => {
+      await gotoAppShell(page);
+      await gotoProviderPage(page, getServerId(), noisyProvider.id);
+      await expectProviderStatus(page, `${noisyProvider.name} isn't available`);
 
-        const status = page.getByTestId("provider-status").getByText("isn't available");
-        await (input.touch ? status.tap() : status.click());
+      const status = page.getByTestId("provider-status").getByText("isn't available");
+      await (input.touch ? status.tap() : status.click());
 
-        await expect(page.getByTestId("provider-error")).toContainText("the last line");
-      } finally {
-        await client
-          .patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] })
-          .catch(() => undefined);
-        await client.close().catch(() => undefined);
-      }
+      await expect(page.getByTestId("provider-error")).toContainText("the last line");
     });
   });
 }

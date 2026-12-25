@@ -1,7 +1,5 @@
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
-import { View } from "react-native";
 import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
@@ -11,11 +9,8 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
-import {
-  ProviderHeaderActions,
-  ProviderHeaderRename,
-  ProviderHeaderStatus,
-} from "./provider-header";
+import { ProviderHeaderRename, ProviderHeaderStatus } from "./provider-header";
+import { ProviderRenameSheet } from "./provider-rename-sheet";
 import { ProviderStatusLine } from "./provider-status-line";
 import { renderInHost } from "./render-in-host";
 
@@ -60,7 +55,7 @@ function found(entry: ProviderEntry): ProviderDetailState {
     installation: installedState,
     checking: false,
     checkAgain: stay,
-    renaming: false,
+    renameSheet: { visible: false, opening: 0 },
     startRenaming: stay,
     stopRenaming: stay,
   };
@@ -275,35 +270,6 @@ it("follows accepted config for the selected account without a catalog refresh",
   await expect.element(input).toHaveValue("https://work.example");
 });
 
-const HEADER_ROW = { flexDirection: "row", gap: 16 } as const;
-
-/** A header's name controls, with the rename state its frame holds. */
-function RenamableHeader({ entry }: { entry: ProviderEntry }) {
-  const [renaming, setRenaming] = useState(false);
-  const detail = useMemo<ProviderDetailState>(
-    () => ({
-      ...found(entry),
-      label: entry.label ?? entry.provider,
-      renaming,
-      startRenaming: () => setRenaming(true),
-      stopRenaming: () => setRenaming(false),
-    }),
-    [entry, renaming],
-  );
-  return (
-    <View style={HEADER_ROW}>
-      <ProviderHeaderRename serverId="host" detail={detail} entry={entry} />
-      <ProviderHeaderActions
-        serverId="host"
-        detail={detail}
-        entry={entry}
-        frame="page"
-        onOpenProvider={stay}
-      />
-    </View>
-  );
-}
-
 const work: ProviderEntry = {
   provider: "claude-work",
   extends: "claude",
@@ -311,21 +277,22 @@ const work: ProviderEntry = {
   status: "ready",
   enabled: true,
 };
+const workDetail: ProviderDetailState = { ...found(work), label: "Claude Work" };
+const workConfig = {
+  ...config,
+  providers: {
+    "claude-work": { extends: "claude", label: "Claude Work", description: "Client work" },
+  },
+};
 
-function renderHeader(entry: ProviderEntry) {
+/** The rename sheet, open, on a host that cannot be reached to write. */
+function renderRenameSheet() {
   const queryClient = new QueryClient();
   connectHost(queryClient, "host");
-  queryClient.setQueryData(daemonConfigQueryKey("host"), {
-    ...config,
-    providers: {
-      "claude-work": { extends: "claude", label: "Claude Work", description: "Client work" },
-    },
-  });
+  queryClient.setQueryData(daemonConfigQueryKey("host"), workConfig);
   renderInHost(
     <QueryClientProvider client={queryClient}>
-      <ToastApiProvider api={toast}>
-        <RenamableHeader entry={entry} />
-      </ToastApiProvider>
+      <ProviderRenameSheet serverId="host" entry={work} visible opening={1} onClose={stay} />
     </QueryClientProvider>,
   );
 }
@@ -336,9 +303,7 @@ const descriptionField = () =>
 const save = () => page.getByTestId("provider-rename-save");
 
 it("opens the rename sheet on what the host holds, and saves only a named change", async () => {
-  renderHeader(work);
-
-  await page.getByRole("button", { name: "Rename Claude Work" }).click();
+  renderRenameSheet();
 
   await expect.element(nameField()).toHaveValue("Claude Work");
   await expect.element(descriptionField()).toHaveValue("Client work");
@@ -351,8 +316,7 @@ it("opens the rename sheet on what the host holds, and saves only a named change
 });
 
 it("keeps the rename sheet and what was typed when the host cannot be reached", async () => {
-  renderHeader(work);
-  await page.getByRole("button", { name: "Rename Claude Work" }).click();
+  renderRenameSheet();
   await nameField().fill("Client account");
 
   await save().click();
@@ -361,12 +325,23 @@ it("keeps the rename sheet and what was typed when the host cannot be reached", 
   await expect.element(nameField()).toHaveValue("Client account");
 });
 
-it("gives a built-in provider no pencil and no Rename", async () => {
-  renderHeader({ provider: "claude", label: "Claude", status: "ready", enabled: true });
+it("offers the pencil once the host's config says what a rename would replace", async () => {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.removeQueries({ queryKey: daemonConfigQueryKey("host") });
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <ToastApiProvider api={toast}>
+        <ProviderHeaderRename serverId="host" detail={workDetail} entry={work} />
+        <ProviderHeaderStatus serverId="host" detail={workDetail} entry={work} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
+  );
+  const pencil = page.getByRole("button", { name: "Rename Claude Work" });
+  await expect.element(page.getByTestId("provider-status")).toBeVisible();
+  expect(pencil.elements()).toHaveLength(0);
 
-  await page.getByRole("button", { name: "Claude actions" }).click();
+  queryClient.setQueryData(daemonConfigQueryKey("host"), workConfig);
 
-  await expect.element(page.getByRole("menuitem", { name: "Diagnostic report" })).toBeVisible();
-  expect(page.getByRole("menuitem", { name: "Rename" }).elements()).toHaveLength(0);
-  expect(page.getByRole("button", { name: "Rename Claude" }).elements()).toHaveLength(0);
+  await expect.element(pencil).toBeVisible();
 });

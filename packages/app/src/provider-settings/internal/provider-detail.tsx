@@ -49,8 +49,8 @@ export interface ProviderDetailState {
   checking: boolean;
   /** Asks for the provider's status, version and models again. */
   checkAgain: () => void;
-  /** The sheet that renames the provider is open. */
-  renaming: boolean;
+  /** The sheet that renames the provider. Each opening is counted, so it starts a fresh form. */
+  renameSheet: { visible: boolean; opening: number };
   startRenaming: () => void;
   stopRenaming: () => void;
 }
@@ -75,9 +75,15 @@ export function useProviderDetail({
   const { canRemove, remove, removing, setEnabled, togglingProviderId } =
     useProviderConfigActions(serverId);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
-  const [renaming, setRenaming] = useState(false);
-  const startRenaming = useCallback(() => setRenaming(true), []);
-  const stopRenaming = useCallback(() => setRenaming(false), []);
+  const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
+  const startRenaming = useCallback(
+    () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
+    [],
+  );
+  const stopRenaming = useCallback(
+    () => setRenameSheet(({ opening }) => ({ visible: false, opening })),
+    [],
+  );
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
@@ -109,7 +115,7 @@ export function useProviderDetail({
     installation,
     checking: isRefreshing || installation.refreshing,
     checkAgain,
-    renaming,
+    renameSheet,
     startRenaming,
     stopRenaming,
   };
@@ -143,8 +149,6 @@ export function readProviderView({
   const models = readShownModels(entry, installation);
   return {
     missingSecret,
-    // A duplicate's name and description are the user's; a provider's own are not.
-    renamable: instances && Boolean(entry.extends),
     installation,
     models,
     refresh,

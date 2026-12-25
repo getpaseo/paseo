@@ -15,6 +15,8 @@ interface ProviderRenameSheetProps {
   serverId: string;
   entry: ProviderEntry;
   visible: boolean;
+  /** How many times the sheet has been opened. */
+  opening: number;
   onClose: () => void;
 }
 
@@ -26,20 +28,16 @@ export function ProviderRenameSheet({
   serverId,
   entry,
   visible,
+  opening,
   onClose,
 }: ProviderRenameSheetProps) {
   const { config } = useDaemonConfig(serverId);
-  // Each opening is a new form, so a dismissed edit never comes back. A closed one stays mounted
-  // to fade out.
-  const [session, setSession] = useState({ visible: false, opening: 0 });
-  if (session.visible !== visible) {
-    setSession({ visible, opening: session.opening + (visible ? 1 : 0) });
-  }
-  // The fields start from what the host holds, so there is nothing to edit until it has loaded.
-  if (session.opening === 0 || !config) return null;
+  // The fields start from what the host holds. Each opening is a new form, so a dismissed edit
+  // never comes back, and a closed one stays mounted to fade out.
+  if (opening === 0 || !config) return null;
   return (
     <RenameForm
-      key={session.opening}
+      key={opening}
       serverId={serverId}
       providerId={entry.provider}
       savedName={entry.label ?? entry.provider}

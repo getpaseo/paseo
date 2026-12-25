@@ -16,6 +16,7 @@ import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { Switch } from "@/components/ui/switch";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import type { ProviderEntry } from "./provider-config";
 import { readProviderView, type ProviderDetailState } from "./provider-detail";
@@ -52,6 +53,13 @@ export function ProviderHeaderStatus({
   );
 }
 
+/** A duplicate's name and description are the user's, once the host's config says what they are. */
+function useRenamable(serverId: string, entry: ProviderEntry): boolean {
+  const instances = useHostFeature(serverId, "providerInstances");
+  const { config } = useDaemonConfig(serverId);
+  return instances && Boolean(entry.extends) && config !== null;
+}
+
 /** The pencil after the name of a provider the user can rename. */
 export function ProviderHeaderRename({
   serverId,
@@ -64,8 +72,7 @@ export function ProviderHeaderRename({
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
-  const instances = useHostFeature(serverId, "providerInstances");
-  if (!readProviderView({ detail, entry, instances }).renamable) return null;
+  if (!useRenamable(serverId, entry)) return null;
   return (
     <View style={styles.pencil}>
       <ToolbarButton
@@ -101,13 +108,13 @@ export function ProviderHeaderActions({
 }) {
   const { t } = useTranslation();
   const instances = useHostFeature(serverId, "providerInstances");
-  const view = readProviderView({ detail, entry, instances });
+  const renamable = useRenamable(serverId, entry);
   const menu = useProviderMenu({
     serverId,
     entry,
     removable: detail.canRemove(entry),
-    refresh: view.refresh,
-    onRename: view.renamable ? detail.startRenaming : null,
+    refresh: readProviderView({ detail, entry, instances }).refresh,
+    onRename: renamable ? detail.startRenaming : null,
     onRemove: detail.remove,
     onDuplicated: onOpenProvider,
   });
@@ -138,11 +145,11 @@ export function ProviderHeaderActions({
         accessibilityLabel={t("settings.providers.enableProvider", { name: detail.label })}
       />
       {menu.overlays}
-      {view.renamable ? (
+      {renamable ? (
         <ProviderRenameSheet
           serverId={serverId}
           entry={entry}
-          visible={detail.renaming}
+          {...detail.renameSheet}
           onClose={detail.stopRenaming}
         />
       ) : null}
