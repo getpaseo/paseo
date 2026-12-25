@@ -1314,6 +1314,29 @@ describe("plugin notifications SDK boundary", () => {
   });
 });
 
+describe("STT provider SDK boundary", () => {
+  it("types committed audio, cancellation and cleanup on the server entry", () => {
+    expect(
+      typeErrors(`
+      import type { PluginServerContext, SttProviderRegistration } from "@getpaseo/plugin/server";
+
+      export default function contribute(server: PluginServerContext) {
+        const provider: SttProviderRegistration = {
+          id: "offline", name: "Offline", sampleRate: 16000,
+          async transcribe(pcm, { signal, language, prompt }) {
+            signal.throwIfAborted();
+            const audio: Uint8Array = pcm;
+            return [audio.byteLength, language, prompt].join(" ");
+          },
+        };
+        const dispose: () => void = server.registerSttProvider(provider);
+        return dispose;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("tunnel provider SDK boundary", () => {
   it("types tunnel provider registration, status union, lifecycle events, and cleanup", () => {
     expect(

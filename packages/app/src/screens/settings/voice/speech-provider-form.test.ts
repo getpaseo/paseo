@@ -23,6 +23,30 @@ async function savedPatch(
 }
 
 describe("speech provider form", () => {
+  it("keeps the language but drops provider-specific fields when switching to a plugin", async () => {
+    const form = open({
+      siteId: "dictation.stt",
+      site: { provider: "openai", hasApiKey: true, language: "fr" },
+    });
+    form.setApiKey("sk-test");
+    form.setOpenAiModel("whisper-1");
+    form.setProvider("plugin:offline/recognizer");
+    expect(await savedPatch(form)).toEqual({
+      dictation: { stt: { provider: "plugin:offline/recognizer", language: "fr" } },
+    });
+  });
+
+  it("lets voice mode switch away from a saved plugin even if it stopped", async () => {
+    const form = open({
+      site: { provider: "plugin:offline/recognizer", language: "de" },
+    });
+    expect(form.getState().canSave).toBe(false);
+    form.setProvider("local");
+    expect(await savedPatch(form)).toEqual({
+      voiceMode: { stt: { provider: "local", language: "de" } },
+    });
+  });
+
   it("edits and clears local STT language from the saved snapshot", async () => {
     const form = open({ site: { provider: "local", language: "fr" } });
     expect(form.getState()).toMatchObject({ language: "fr", canSave: false });

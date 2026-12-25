@@ -6,6 +6,32 @@ import { PersistedConfigSchema } from "../persisted-config.js";
 import { resolveSpeechConfig } from "./speech-config-resolver.js";
 
 describe("resolveSpeechConfig", () => {
+  test("selects installed plugin engines independently for each STT site", () => {
+    const persisted = PersistedConfigSchema.parse({
+      features: {
+        dictation: { stt: { provider: "plugin:offline/english", language: "en" } },
+        voiceMode: { enabled: true, stt: { provider: "plugin:offline/mandarin", language: "zh" } },
+      },
+    });
+    const { speech } = resolveSpeechConfig({ paseoHome: "/tmp/paseo-home", env: {}, persisted });
+    expect(speech.providers.dictationStt.provider).toBe("plugin:offline/english");
+    expect(speech.providers.voiceStt.provider).toBe("plugin:offline/mandarin");
+    expect(speech.sttLanguages).toEqual({ dictation: "en", voice: "zh" });
+    expect(speech.providers.voiceTts.provider).toBe("local");
+  });
+
+  test("rejects invalid plugin IDs and plugin selections outside STT", () => {
+    for (const voiceMode of [
+      { stt: { provider: "plugin:offline" } },
+      { stt: { provider: "plugin:offline/" } },
+      { stt: { provider: "plugin:offline/engine", apiKey: "secret" } },
+      { tts: { provider: "plugin:offline/engine" } },
+      { turnDetection: { provider: "plugin:offline/engine" } },
+    ]) {
+      expect(PersistedConfigSchema.safeParse({ features: { voiceMode } }).success).toBe(false);
+    }
+  });
+
   test("resolves local-first defaults with voice mode off until turned on", () => {
     const paseoHome = "/tmp/paseo-home";
     const persisted = PersistedConfigSchema.parse({});

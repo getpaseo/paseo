@@ -97,7 +97,7 @@ export function openSpeechProviderForm(
   };
   const initialLanguage = site.language ?? "";
   // The daemon reports env vars for the provider that is in effect, so they only describe the
-  // provider-specific fields while that provider is selected. Language applies to either STT provider.
+  // provider-specific fields while that provider is selected. Language applies to all STT providers.
   const savedFields = buildFieldSources(siteId, envOverrides);
   const switchedFields = {
     ...buildFieldSources(siteId, {}),
@@ -135,7 +135,10 @@ export function openSpeechProviderForm(
     if (next.provider === "local") {
       return next.localModel !== null && next.localModel !== next.savedLocalModel;
     }
-    return next.apiKey.trim().length > 0 || changedOpenAiFields(next).length > 0;
+    return (
+      next.provider === "openai" &&
+      (next.apiKey.trim().length > 0 || changedOpenAiFields(next).length > 0)
+    );
   }
 
   function changedOpenAiFields(next: SpeechProviderFormState): (keyof OpenAiValues)[] {
@@ -161,6 +164,7 @@ export function openSpeechProviderForm(
           : {}),
       };
     }
+    if (next.provider !== "openai") return { provider: next.provider, ...languagePatch };
     const patch: Record<string, string | null> = { provider: "openai", ...languagePatch };
     const apiKey = next.apiKey.trim();
     if (apiKey) patch.apiKey = apiKey;

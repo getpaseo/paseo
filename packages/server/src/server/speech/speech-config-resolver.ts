@@ -6,7 +6,7 @@ import { resolveLocalSpeechConfig } from "./providers/local/config.js";
 import { resolveOpenAiSpeechConfig } from "./providers/openai/config.js";
 import {
   SpeechProviderIdSchema,
-  type RequestedSpeechProvider,
+  SttProviderIdSchema,
   type RequestedSpeechProviders,
 } from "./speech-types.js";
 
@@ -36,10 +36,12 @@ const OptionalBooleanFlagSchema = z
     return undefined;
   });
 
+const SttProviderSchema = z.string().trim().toLowerCase().pipe(SttProviderIdSchema);
+
 const RequestedSpeechProvidersSchema = z.object({
-  dictationStt: OptionalSpeechProviderSchema.default("local"),
+  dictationStt: SttProviderSchema,
   voiceTurnDetection: OptionalSpeechProviderSchema.default("local"),
-  voiceStt: OptionalSpeechProviderSchema.default("local"),
+  voiceStt: SttProviderSchema,
   voiceTts: OptionalSpeechProviderSchema.default("local"),
 });
 
@@ -115,10 +117,10 @@ function buildFeatureProviderInputs(params: {
   };
 }
 
-function buildRequestedFeatureProvider(
+function buildRequestedFeatureProvider<T extends z.infer<typeof SttProviderIdSchema>>(
   inputs: FeatureProviderInputs,
-  parsedValue: z.infer<typeof SpeechProviderIdSchema>,
-): RequestedSpeechProvider {
+  parsedValue: T,
+) {
   return {
     provider: parsedValue,
     explicit: inputs.configuredValue !== undefined,

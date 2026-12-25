@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import {
   buildOpenAiModelOptions,
+  buildPluginSttOptions,
   getSpeechSite,
   formatLanguages,
   formatModelSize,
@@ -37,6 +38,29 @@ const catalog = [
 ];
 
 describe("voice settings", () => {
+  it("identifies plugins by source and keeps a stopped recognizer editable", () => {
+    const id = "plugin:office/whisper";
+    const features = {
+      dictation: { enabled: true, stt: { provider: id, language: "fr" } },
+      voiceMode: {
+        enabled: false,
+        stt: { provider: id, language: "de" },
+        tts: { provider: id },
+      },
+    };
+    const providers = [
+      { id, name: "Whisper" },
+      { id: "plugin:home/whisper", name: "Whisper" },
+    ];
+    expect(buildPluginSttOptions(providers)).toEqual([
+      { value: id, label: "Whisper · office" },
+      { value: "plugin:home/whisper", label: "Whisper · home" },
+    ]);
+    expect(getSpeechSite(features, "dictation.stt")).toEqual({ provider: id, language: "fr" });
+    expect(getSpeechSite(features, "voiceMode.stt")).toEqual({ provider: id, language: "de" });
+    expect(getSpeechSite(features, "voiceMode.tts")).toEqual({ provider: "unknown", id });
+  });
+
   it("keeps local STT language from the wire when opening a provider sheet", () => {
     const features = {
       dictation: { enabled: true, stt: { provider: "local", language: "fr" } },

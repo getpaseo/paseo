@@ -64,6 +64,7 @@ import type {
   PluginWorktreeCreateInput,
   PluginWorktreeRemoveRequest,
   PluginWorktreeRestoreRequest,
+  SttProviderRegistration,
   TunnelEvent,
   TunnelProviderStatus,
   TunnelTarget,
@@ -97,6 +98,7 @@ import type {
   PluginProcessMessage,
   PluginProcessRequest,
   PluginProviderMetadata,
+  PluginSttProviderMetadata,
   PluginTunnelProviderMetadata,
   PluginUsageSourceMetadata,
   PluginWorktreeManagerCapabilities,
@@ -277,6 +279,7 @@ interface LoadedPlugin {
   accessAuthenticators: string[];
   providers: readonly PluginProviderMetadata[];
   usageSources: readonly PluginUsageSourceMetadata[];
+  sttProviders: readonly PluginSttProviderMetadata[];
   tunnelProviders: readonly PluginTunnelProviderMetadata[];
   authenticationSources: NonNullable<
     Extract<PluginProcessMessage, { type: "ready" }>["authenticationSources"]
@@ -345,6 +348,7 @@ interface PluginRuntimeDependencies {
   /** Holds one writable directory per plugin, which Paseo never deletes. */
   dataDirectory: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
+  onSttProvidersChanged?: (pluginId: string, providers: readonly SttProviderRegistration[]) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
   isPluginRequired?: (pluginId: string) => boolean;
@@ -665,7 +669,14 @@ export class PluginRuntime {
       throw error;
     }
     this.plugins.set(loaded.id, loaded);
+    if (loaded.sttProviders.length) this.publishSttProviders(loaded);
     this.appendLog(loaded.id, "stdout", "[paseo] Plugin ready");
+  }
+
+  private unpublishPlugin(loaded: LoadedPlugin): void {
+    if (this.plugins.get(loaded.id) !== loaded) return;
+    this.plugins.delete(loaded.id);
+    if (loaded.sttProviders.length) this.dependencies.onSttProvidersChanged?.(loaded.id, []);
   }
 
   async validatePlugin(configuredPath: string): Promise<void> {
@@ -677,7 +688,7 @@ export class PluginRuntime {
       this.plugins.get(pluginId) ??
       [...this.awaitingPublication].find((waiting) => waiting.id === pluginId);
     if (!loaded) return false;
-    this.plugins.delete(pluginId);
+    this.unpublishPlugin(loaded);
     this.awaitingPublication.delete(loaded);
     this.notifications.clearPlugin(pluginId);
     this.rejectPending(loaded, `Plugin stopped: ${pluginId}`);
@@ -707,6 +718,37 @@ export class PluginRuntime {
 
   getUsageSourceRegistrations(pluginId: string): readonly PluginUsageSourceMetadata[] {
     return this.plugins.get(pluginId)?.usageSources ?? [];
+  }
+
+  private publishSttProviders(loaded: LoadedPlugin): void {
+    if (this.plugins.get(loaded.id) !== loaded) return;
+    this.dependencies.onSttProvidersChanged?.(
+      loaded.id,
+      loaded.sttProviders.map<SttProviderRegistration>(({ registrationId, ...metadata }) => ({
+        ...metadata,
+        transcribe: async (pcm16, { language, prompt, signal }) => {
+          if (
+            this.plugins.get(loaded.id) !== loaded ||
+            !loaded.sttProviders.some((entry) => entry.registrationId === registrationId)
+          )
+            throw new Error(`STT provider unavailable: ${loaded.id}/${metadata.id}`);
+          const output = await this.request(
+            loaded,
+            {
+              type: "stt.transcribe",
+              requestId: randomUUID(),
+              registrationId,
+              pcm16,
+              language,
+              prompt,
+            },
+            { signal },
+          );
+          if (typeof output !== "string") throw new Error("Invalid STT provider result");
+          return output;
+        },
+      })),
+    );
   }
 
   getTunnelProviderRegistrations(pluginId: string): readonly PluginTunnelProviderMetadata[] {
@@ -1717,6 +1759,8 @@ export class PluginRuntime {
           void send(child, { type: "worktree.cancel", requestId }).catch(() => {});
         if (isInstallationRequest(message))
           void send(child, { type: "provider.installation.cancel", requestId }).catch(() => {});
+        if (message.type === "stt.transcribe")
+          void send(child, { type: "stt.cancel", requestId }).catch(() => {});
         if (message.type === "tunnel.status")
           void send(child, { type: "tunnel.status.cancel", requestId }).catch(() => {});
         if (message.type === "access.authenticate")
@@ -1772,7 +1816,7 @@ export class PluginRuntime {
 
   async stopAll(): Promise<void> {
     const loaded = [...this.plugins.values(), ...this.awaitingPublication];
-    this.plugins.clear();
+    for (const plugin of this.plugins.values()) this.unpublishPlugin(plugin);
     this.awaitingPublication.clear();
     this.notifications.clearAll();
     for (const plugin of loaded) {
@@ -1810,6 +1854,7 @@ export class PluginRuntime {
         accessAuthenticators: [],
         providers: [],
         usageSources: [],
+        sttProviders: [],
         tunnelProviders: [],
         authenticationSources: [],
         authenticationBridge: null,
@@ -1978,6 +2023,7 @@ export class PluginRuntime {
       accessAuthenticators: ready.accessAuthenticators ?? [],
       providers: ready.providers ?? [],
       usageSources: ready.usageSources ?? [],
+      sttProviders: ready.sttProviders ?? [],
       tunnelProviders: ready.tunnelProviders ?? [],
       authenticationSources: ready.authenticationSources ?? [],
       authenticationBridge,
@@ -2128,6 +2174,11 @@ export class PluginRuntime {
     }
     if (message.type === "access_authenticators.changed") {
       loaded.accessAuthenticators = message.ids;
+      return;
+    }
+    if (message.type === "stt_providers.changed") {
+      loaded.sttProviders = message.sttProviders;
+      this.publishSttProviders(loaded);
       return;
     }
     if (this.handleTunnelMessage(loaded, message)) return;
@@ -2502,7 +2553,7 @@ export class PluginRuntime {
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
     loaded.authenticationBridge?.close();
-    if (wasPublished) this.plugins.delete(loaded.id);
+    if (wasPublished) this.unpublishPlugin(loaded);
     this.notifications.clearPlugin(loaded.id);
     this.rejectPending(loaded, `Plugin process exited: ${loaded.id}`);
     for (const state of loaded.providerConnections.values()) {

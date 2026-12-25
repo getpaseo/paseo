@@ -25,11 +25,16 @@ export interface SpeechSettingsOwner {
 export function createSpeechSettingsOwner(params: {
   paseoHome: string;
   env: NodeJS.ProcessEnv;
-  speechService: Pick<SpeechService, "reconfigure">;
+  speechService: Pick<SpeechService, "reconfigure" | "listPluginSttProviders">;
 }): SpeechSettingsOwner {
   const { paseoHome, env, speechService } = params;
   return {
-    read: (persisted) => readSpeechSettings(persisted, env),
+    read: (persisted) => {
+      const settings = readSpeechSettings(persisted, env);
+      const providers = speechService.listPluginSttProviders();
+      if (providers.length) settings.features.sttProviders = providers;
+      return settings;
+    },
     apply: (persisted) => {
       const resolved = resolveSpeechConfig({ paseoHome, env, persisted });
       speechService.reconfigure({ openaiConfig: resolved.openai, speechConfig: resolved.speech });
@@ -65,7 +70,9 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
     const configured = site?.provider === provider ? site : undefined;
     const { apiKey, ...fields } = configured ?? {};
     const openaiModelEnv = kind === "stt" ? "STT_MODEL" : "TTS_MODEL";
-    recordOverride(`${path}.model`, [provider === "openai" ? openaiModelEnv : localModelEnv]);
+    if (provider === "openai" || provider === "local") {
+      recordOverride(`${path}.model`, [provider === "openai" ? openaiModelEnv : localModelEnv]);
+    }
     if (kind === "stt") {
       const languageVars =
         path === "features.dictation.stt"

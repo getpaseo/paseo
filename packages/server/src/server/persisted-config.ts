@@ -23,6 +23,7 @@ import {
 } from "./private-files.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
+import { PluginSttIdSchema } from "./speech/speech-types.js";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
 import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
@@ -113,7 +114,8 @@ const OpenAiConnectionFields = {
   baseUrl: z.string().trim().min(1).optional(),
 };
 
-export const SpeechSttConfigSchema = z.discriminatedUnion("provider", [
+export const SpeechSttConfigSchema = z.union([
+  z.object({ provider: PluginSttIdSchema, language: z.string().trim().min(1).optional() }).strict(),
   z
     .object({
       provider: z.literal("local"),

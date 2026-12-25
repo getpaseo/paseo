@@ -30,6 +30,7 @@ export type {
 export type {
   PluginHandlerContext,
   PluginServerContext,
+  SttProviderRegistration,
   PluginServerContribution,
   PluginServerHost,
   PluginSettings,

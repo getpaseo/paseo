@@ -1,4 +1,5 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import {
   DaemonPermissionSchema,
   type DaemonPermission,
@@ -137,6 +138,15 @@ export interface PluginWorktreeManagerCapabilities {
 export interface PluginAuthenticationSourceMetadata extends Omit<AuthSource, "status"> {
   credentialBindingKey?: string;
 }
+
+export const SttProviderMetadataSchema = z.object({
+  id: PluginIdSchema,
+  name: z.string().trim().min(1),
+  sampleRate: z.number().int().min(8000).max(192000),
+  registrationId: z.string().min(1),
+});
+
+export type PluginSttProviderMetadata = z.infer<typeof SttProviderMetadataSchema>;
 
 export interface PluginTunnelProviderMetadata {
   id: string;
@@ -297,6 +307,15 @@ export type PluginProcessRequest =
       origin?: PluginCallOrigin;
     }
   | { type: "worktree.cancel"; requestId: string }
+  | {
+      type: "stt.transcribe";
+      requestId: string;
+      registrationId: string;
+      pcm16: Uint8Array;
+      language?: string;
+      prompt?: string;
+    }
+  | { type: "stt.cancel"; requestId: string }
   | { type: "tunnel.status"; requestId: string; providerId: string }
   | { type: "tunnel.status.cancel"; requestId: string }
   | { type: "tunnel.open"; exposureId: string; providerId: string; target: TunnelTarget }
@@ -363,6 +382,7 @@ export type PluginProcessMessage =
       type: "worktree_manager.changed";
       worktreeManager: PluginWorktreeManagerCapabilities | null;
     }
+  | { type: "stt_providers.changed"; sttProviders: PluginSttProviderMetadata[] }
   | {
       type: "tunnel_providers.changed";
       tunnelProviders: PluginTunnelProviderMetadata[];
@@ -382,6 +402,7 @@ export type PluginProcessMessage =
       authenticationSources?: PluginAuthenticationSourceMetadata[];
       hooks?: string[];
       worktreeManager?: PluginWorktreeManagerCapabilities | null;
+      sttProviders?: PluginSttProviderMetadata[];
       tunnelProviders?: PluginTunnelProviderMetadata[];
       accessAuthenticators?: string[];
     }
@@ -695,6 +716,17 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
     z.object({ type: z.literal("worktree.cancel"), requestId: z.string().min(1) }).strict(),
     z
       .object({
+        type: z.literal("stt.transcribe"),
+        requestId: z.string().min(1),
+        registrationId: z.string().min(1),
+        pcm16: z.instanceof(Uint8Array),
+        language: z.string().optional(),
+        prompt: z.string().optional(),
+      })
+      .strict(),
+    z.object({ type: z.literal("stt.cancel"), requestId: z.string().min(1) }).strict(),
+    z
+      .object({
         type: z.literal("tunnel.status"),
         requestId: z.string().min(1),
         providerId: z.string().min(1),
@@ -832,6 +864,12 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
       .strict(),
     z
       .object({
+        type: z.literal("stt_providers.changed"),
+        sttProviders: z.array(SttProviderMetadataSchema),
+      })
+      .strict(),
+    z
+      .object({
         type: z.literal("tunnel_providers.changed"),
         tunnelProviders: z.array(tunnelProviderMetadataSchema),
       })
@@ -854,6 +892,7 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         authenticationSources: z.array(pluginAuthenticationSourceMetadataSchema).optional(),
         hooks: hooksSchema.optional(),
         worktreeManager: worktreeManagerCapabilitiesSchema.nullable().optional(),
+        sttProviders: z.array(SttProviderMetadataSchema).optional(),
         tunnelProviders: z.array(tunnelProviderMetadataSchema).optional(),
         accessAuthenticators: z.array(z.string().min(1)).optional(),
       })

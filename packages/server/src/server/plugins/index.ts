@@ -3,6 +3,7 @@ import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
 import { stat, rm } from "node:fs/promises";
 import type pino from "pino";
+import type { SttProviderRegistration as PluginSttProvider } from "@getpaseo/plugin/server";
 import type { ProviderInstallation, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import type { HostedProviderRegistration } from "../agent/plugin-provider.js";
 import {
@@ -31,7 +32,7 @@ import {
   type PluginRpcCaller,
   type PluginWorktreeManagerRuntime,
 } from "./runtime.js";
-export type { PluginRpcCaller };
+export type { PluginRpcCaller, PluginSttProvider };
 import type { PluginRuntimeSubscription } from "./runtime-subscription.js";
 import { BuiltinPluginLoader, type BuiltinPlugin } from "./builtin/index.js";
 import { startInPublishOrder } from "./publish-order.js";
@@ -121,6 +122,7 @@ interface PluginServiceDependencies {
     typeof import("../authentication/index.js").AuthenticationService
   >[0];
   usageAgents?: AgentUsageLookup;
+  onSttProvidersChanged?: (pluginId: string, providers: readonly PluginSttProvider[]) => void;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
   dataDirectory: string;
@@ -202,6 +204,7 @@ export class PluginService {
           this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);
         },
+        onSttProvidersChanged: dependencies.onSttProvidersChanged,
         onTunnelProvidersChanged: (pluginId) => {
           void this.syncTunnelProviders(pluginId).catch((error) => {
             this.logger.warn(

@@ -954,6 +954,39 @@ export default function contribute(server: PluginServerContext) {
 
 See the complete [worktrunk example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk).
 
+## Speech-to-text providers {#speech-to-text-providers}
+
+Register an engine in `index.server.ts`. In **Settings → Voice**, choose it separately for
+dictation or voice mode. Only the selected engine receives audio. Paseo handles capture,
+resampling and segmentation on the way to the plugin.
+
+```ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { recognize } from "./server/recognizer";
+
+export default function contribute(server: PluginServerContext) {
+  return server.registerSttProvider({
+    id: "offline",
+    name: "Offline recognizer",
+    sampleRate: 16000,
+    async transcribe(pcm16, { language, signal }) {
+      return recognize(pcm16, { language, signal });
+    },
+  });
+}
+```
+
+Implement `recognize` in your plugin. Each call receives one committed segment as a
+`Uint8Array` of mono PCM16LE at the requested sample rate, plus optional `language` and
+`prompt` hints. Return the final text, or an empty string for silence. Stop work when
+`signal` aborts. Recording can continue while a previous segment is being transcribed.
+
+The setting stores `plugin:<installation-id>/<provider-id>`. For example, an installation
+named `my-speech` registers the engine above as `plugin:my-speech/offline`. Calling the
+returned cleanup function unregisters it. If the selected engine disappears, recognition
+becomes unavailable until it returns or you select another provider. If an engine stops
+during a voice session, restart voice mode after the engine returns.
+
 ## Tunnel providers {#tunnel-providers}
 
 **Requires Paseo 0.18.** Register a tunnel provider from `index.server.ts` with

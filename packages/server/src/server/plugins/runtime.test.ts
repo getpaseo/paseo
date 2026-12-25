@@ -21,6 +21,7 @@ import {
   writeKilledOwnerHistory,
   writeTranscript,
 } from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
+import type { PluginSttProvider } from "./index.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
@@ -2900,6 +2901,125 @@ describe("open-hook launch wrap across plugins", () => {
     await expect(
       openWith((input) => ({ ...input, wrap: ["/usr/bin/other-sandbox"] })),
     ).rejects.toThrow(/Plugin zerosub agent.open.before failed: .*cannot change a wrap/u);
+  });
+});
+
+describe("STT providers", () => {
+  it("transcribes committed PCM in a server plugin and retires disposed STT registrations", async () => {
+    const dir = await createPlugin(
+      "speech",
+      `export default function contribute(server) {
+        let cancelled = false;
+        const dispose = server.registerSttProvider({
+          id: "offline", name: "Offline", sampleRate: 16000,
+          async transcribe(pcm, { language, prompt, signal }) {
+            if (prompt === "wait") {
+              return new Promise(resolve => signal.addEventListener("abort", () => {
+                cancelled = true;
+                resolve("late");
+              }));
+            }
+            if (prompt === "retire") {
+              dispose();
+              server.registerSttProvider({
+                id: "offline", name: "Replacement", sampleRate: 16000,
+                async transcribe() { return "replacement"; },
+              });
+              return "retired";
+            }
+            return [language, prompt, ...pcm, cancelled].join(":");
+          },
+        });
+        return dispose;
+      }`,
+    );
+
+    let providers: readonly PluginSttProvider[] = [];
+    const runtime = createTestRuntime({
+      onSttProvidersChanged(pluginId, entries) {
+        expect(pluginId).toBe("speech");
+        providers = entries;
+      },
+    });
+    onTestFinished(() => runtime.stopAll());
+    await runtime.startPlugin("speech", dir);
+    const [provider] = providers;
+    expect(provider).toMatchObject({ id: "offline", name: "Offline", sampleRate: 16000 });
+    const bytes = Uint8Array.of(70, 0, 1, 255);
+    const context = { language: "zh", prompt: "words", signal: new AbortController().signal };
+    await expect(provider.transcribe(bytes, context)).resolves.toBe("zh:words:70:0:1:255:false");
+
+    const controller = new AbortController();
+    const pending = provider.transcribe(bytes, { signal: controller.signal, prompt: "wait" });
+    controller.abort(new Error("cancelled"));
+    await expect(pending).rejects.toThrow("cancelled");
+    await expect(provider.transcribe(bytes, context)).resolves.toBe("zh:words:70:0:1:255:true");
+
+    await expect(provider.transcribe(bytes, { ...context, prompt: "retire" })).rejects.toThrow(
+      "cancelled",
+    );
+    await vi.waitFor(() => expect(providers[0]?.name).toBe("Replacement"));
+    await expect(provider.transcribe(bytes, context)).rejects.toThrow("unavailable");
+    await expect(providers[0].transcribe(bytes, context)).resolves.toBe("replacement");
+  });
+
+  it.each([
+    [
+      "invalid sample rate",
+      "server.registerSttProvider({ ...engine, sampleRate: 0 })",
+      /sampleRate/,
+    ],
+    [
+      "duplicate id",
+      "server.registerSttProvider(engine); server.registerSttProvider(engine)",
+      /Duplicate STT/,
+    ],
+  ] as const)("rejects STT registration with %s", async (_, register, message) => {
+    const dir = await createPlugin(
+      "speech",
+      `export default function contribute(server) {
+        const engine = { id: "offline", name: "Offline", sampleRate: 16000, async transcribe() { return ""; } };
+        ${register};
+      }`,
+    );
+    const runtime = createTestRuntime();
+    onTestFinished(() => runtime.stopAll());
+    await expect(runtime.startPlugin("speech", dir)).rejects.toThrow(message);
+  });
+
+  it("publishes STT providers registered while loading plugin icons and withdraws them on stop", async () => {
+    const dir = await createPlugin(
+      "speech",
+      `export default function contribute(server) {
+        server.registerAuthenticationSource({
+          id: "speaker", label: "Speaker", icon: "icon.svg",
+          methods: [{ id: "sign-in", label: "Sign in" }],
+          async status() { return { status: "sign_in_required", reason: "missing" }; },
+          async authenticate() {}, async disconnect() {},
+        });
+        let dispose;
+        setImmediate(() => {
+          dispose = server.registerSttProvider({
+            id: "offline", name: "Offline", sampleRate: 16000,
+            async transcribe() { return "hello"; },
+          });
+        });
+        return () => dispose?.();
+      }`,
+    );
+    await writeFile(
+      path.join(dir, "icon.svg"),
+      '<svg viewBox="0 0 24 24"><path d="M0 0h1v1z" /></svg>',
+    );
+    const changes: string[][] = [];
+    const runtime = createTestRuntime({
+      onSttProvidersChanged: (_, providers) =>
+        changes.push(providers.map((provider) => provider.id)),
+    });
+    onTestFinished(() => runtime.stopAll());
+    await runtime.startPlugin("speech", dir);
+    await runtime.stopPluginById("speech");
+    expect(changes).toEqual([["offline"], []]);
   });
 });
 

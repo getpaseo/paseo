@@ -697,6 +697,30 @@ export default function contribute(server: PluginServerContext) {
 
 完整插件见 [worktrunk 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/worktrunk)。
 
+## 语音识别 Provider {#speech-to-text-providers}
+
+在 `index.server.ts` 中注册识别引擎。在**设置 → 语音**中，可为听写和语音模式分别选择引擎。Paseo 负责录音、重采样和分段，音频只会发给选中的引擎。
+
+```ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { recognize } from "./server/recognizer";
+
+export default function contribute(server: PluginServerContext) {
+  return server.registerSttProvider({
+    id: "offline",
+    name: "Offline recognizer",
+    sampleRate: 16000,
+    async transcribe(pcm16, { language, signal }) {
+      return recognize(pcm16, { language, signal });
+    },
+  });
+}
+```
+
+在插件中实现 `recognize`。每次调用都会收到一段已提交的音频，格式为指定采样率的单声道 PCM16LE，类型为 `Uint8Array`。`language` 和 `prompt` 是可选提示。返回该段的最终文本，静音时返回空字符串。`signal` 中止时应停止处理。转写期间，Paseo 可以继续录制下一段。
+
+设置中保存的标识为 `plugin:<安装 ID>/<引擎 ID>`。例如，安装 ID 为 `my-speech` 时，上面的引擎标识为 `plugin:my-speech/offline`。调用注册时返回的清理函数即可注销引擎。如果选中的引擎不可用，识别会暂停，直到该引擎恢复或你选择其他引擎。如果引擎在语音会话期间停止，请在引擎恢复后重新打开语音模式。
+
 ## 隧道 Provider {#tunnel-providers}
 
 **需要 Paseo 0.18**。在服务端入口 `index.server.ts` 中调用 `server.registerTunnelProvider()` 注册隧道 Provider，可将本地 HTTP `host:port` 目标转为公网 HTTPS URL。注册返回一个清理函数，调用后会注销该 Provider 并关闭其所有活动的暴露。

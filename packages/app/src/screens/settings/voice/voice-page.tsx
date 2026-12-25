@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -20,6 +20,7 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
 import {
+  buildPluginSttOptions,
   getSpeechSite,
   summarizeSpeechSite,
   type SpeechSiteId,
@@ -46,6 +47,8 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "speechSettings");
   const { config, patchConfig } = useDaemonConfig(serverId);
+  const sttProviders = config?.features?.sttProviders;
+  const pluginOptions = useMemo(() => buildPluginSttOptions(sttProviders), [sttProviders]);
   const localModels = useLocalSpeechModels(serverId);
   const { refresh: refreshModels } = localModels;
   const [sheet, setSheet] = useState<OpenSheet | null>(null);
@@ -110,6 +113,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
         site: getSpeechSite(features, siteId),
         envOverrides,
         localModels: localModels.models,
+        pluginOptions,
       })}
       onOpen={openSheet}
     />
@@ -155,6 +159,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           site={sheetSite}
           envOverrides={envOverrides}
           localModels={localModels}
+          pluginOptions={pluginOptions}
           visible={sheet.visible}
           onClose={closeSheet}
           onDismiss={dismissSheet}
@@ -238,6 +243,8 @@ function summaryLabel(t: TFunction, summary: SpeechSiteSummary): string {
       }`;
     case "unknown":
       return t("settings.voice.unknownProvider", { provider: summary.provider });
+    case "plugin":
+      return summary.label ?? `${t("providerSelection.unavailable")} · ${summary.id}`;
   }
 }
 

@@ -785,6 +785,12 @@ async function assemblePaseoDaemon({
   const tunnelManager = new TunnelManager({ logger });
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     tunnelManager,
+    onSttProvidersChanged(pluginId, providers) {
+      speechService.setPluginSttProviders(pluginId, providers);
+      void daemonConfigStore.refreshSpeechSettings().catch((error) => {
+        logger.error({ err: error, pluginId }, "Failed to refresh speech providers");
+      });
+    },
     authenticationOptions: dependencies.authenticationOptions,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,

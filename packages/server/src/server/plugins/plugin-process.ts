@@ -6,6 +6,8 @@ import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/
 import {
   buildContractPermissionsCatalog,
   PluginProcessRequestSchema,
+  SttProviderMetadataSchema,
+  type PluginSttProviderMetadata,
   TunnelEventSchema,
   TunnelProviderStatusSchema,
   type PluginProcessMessage,
@@ -30,6 +32,7 @@ import type {
   PluginWorktreeCreateInput,
   PluginWorktreeRemoveRequest,
   PluginWorktreeRestoreRequest,
+  SttProviderRegistration,
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
@@ -195,6 +198,11 @@ export function createPluginWorker(options: {
   const subscriptions = new PluginSubscriptionHandlers({ send, sendAndWait });
   const providers = new Map<string, ProviderRegistration>();
   const usageSources = new Map<string, UsageSourceRegistration>();
+  const sttProviders = new Map<
+    string,
+    { metadata: PluginSttProviderMetadata; provider: SttProviderRegistration }
+  >();
+  const sttRequests = new Map<string, { registrationId: string; controller: AbortController }>();
   const tunnelProviders = new Map<string, TunnelProviderRegistration>();
   const tunnelStatusRequests = new Map<string, AbortController>();
   const activeTunnels = new Map<
@@ -415,6 +423,59 @@ export function createPluginWorker(options: {
         send({ type: "access_authenticators.changed", ids: accessAuthenticatorIds() });
       }
     };
+  }
+
+  function sttProviderCatalog(): PluginSttProviderMetadata[] {
+    return [...sttProviders.values()].map(({ metadata }) => metadata);
+  }
+
+  function registerSttProvider(provider: SttProviderRegistration): () => void {
+    // A late segment must never reach a replacement registered under the same ID.
+    const registrationId = randomUUID();
+    const metadata = SttProviderMetadataSchema.parse({ ...provider, registrationId });
+    if (typeof provider.transcribe !== "function")
+      throw new Error(`STT provider ${metadata.id} must implement transcribe()`);
+    if (sttProviderCatalog().some(({ id }) => id === metadata.id))
+      throw new Error(`Duplicate STT provider ID: ${metadata.id}`);
+    sttProviders.set(registrationId, { metadata, provider });
+    function publish() {
+      if (readySent && !stopping)
+        send({ type: "stt_providers.changed", sttProviders: sttProviderCatalog() });
+    }
+    publish();
+    return () => {
+      if (!sttProviders.delete(registrationId)) return;
+      publish();
+      for (const request of sttRequests.values()) {
+        if (request.registrationId === registrationId) request.controller.abort();
+      }
+    };
+  }
+
+  async function transcribe(message: Extract<PluginProcessRequest, { type: "stt.transcribe" }>) {
+    const { requestId, registrationId, pcm16, language, prompt } = message;
+    const controller = new AbortController();
+    const { signal } = controller;
+    sttRequests.set(requestId, { registrationId, controller });
+    signal.addEventListener(
+      "abort",
+      () => {
+        sttRequests.delete(requestId);
+        send({ type: "error", requestId, error: "STT transcription cancelled" });
+      },
+      { once: true },
+    );
+    try {
+      const entry = sttProviders.get(registrationId);
+      if (!entry) throw new Error("STT provider unavailable");
+      const output = await entry.provider.transcribe(pcm16, { language, prompt, signal });
+      if (typeof output !== "string") throw new Error("STT provider must return a string");
+      if (!signal.aborted) send({ type: "result", requestId, output });
+    } catch (error) {
+      if (!signal.aborted) send({ type: "error", requestId, error: describeError(error) });
+    } finally {
+      sttRequests.delete(requestId);
+    }
   }
 
   function tunnelProviderCatalog(): PluginTunnelProviderMetadata[] {
@@ -816,6 +877,7 @@ export function createPluginWorker(options: {
       registerProvider,
       registerUsageSource,
       registerWorktreeManager,
+      registerSttProvider,
       registerTunnelProvider,
       registerAccessAuthenticator,
       registerAuthenticationSource: auth.register,
@@ -867,6 +929,7 @@ export function createPluginWorker(options: {
           return source;
         }),
       ),
+      sttProviders: sttProviderCatalog(),
     });
     readySent = true;
   }
@@ -889,6 +952,8 @@ export function createPluginWorker(options: {
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
     for (const request of worktreeRequests.values()) request.abort(new Error("Plugin is stopping"));
+    for (const request of sttRequests.values()) request.controller.abort();
+    sttProviders.clear();
     for (const request of tunnelStatusRequests.values())
       request.abort(new Error("Plugin is stopping"));
     const closingTunnels: Promise<void>[] = [];
@@ -953,9 +1018,8 @@ export function createPluginWorker(options: {
       message.type === "provider.instance" ||
       message.type === "usage.fetch" ||
       message.type === "usage.discover" ||
-      message.type === "worktree.create" ||
-      message.type === "worktree.remove" ||
-      message.type === "worktree.restore" ||
+      (isWorktreeMessage(message) && message.type !== "worktree.cancel") ||
+      message.type === "stt.transcribe" ||
       message.type === "tunnel.status" ||
       message.type === "subscribe"
     ) {
@@ -1223,6 +1287,12 @@ export function createPluginWorker(options: {
       void shutdown();
       return;
     }
+    handleRequest(message);
+  }
+
+  function handleRequest(
+    message: Exclude<PluginProcessRequest, { type: "initialize" | "shutdown" }>,
+  ): void {
     if (handleNotificationMessage(message)) return;
     if (auth.receive(message)) return;
     if (stopping) {
@@ -1243,6 +1313,14 @@ export function createPluginWorker(options: {
     }
     if (isWorktreeMessage(message)) {
       handleWorktreeMessage(message);
+      return;
+    }
+    if (message.type === "stt.transcribe") {
+      void transcribe(message);
+      return;
+    }
+    if (message.type === "stt.cancel") {
+      sttRequests.get(message.requestId)?.controller.abort();
       return;
     }
     if (isTunnelMessage(message)) {

@@ -7,10 +7,32 @@ import type {
 // What the Voice page needs to know about speech providers and models, kept free of React
 // so the option lists and model states are testable on their own.
 
-export type SpeechProvider = "local" | "openai";
+type PluginSttId = `plugin:${string}/${string}`;
+export type SpeechProvider = "local" | "openai" | PluginSttId;
 export type SpeechModelKind = "stt" | "tts";
 
-export const SPEECH_PROVIDERS: readonly SpeechProvider[] = ["local", "openai"];
+export const SPEECH_PROVIDERS = ["local", "openai"] as const;
+
+export interface PluginSttOption {
+  value: PluginSttId;
+  label: string;
+}
+
+function isPluginSttId(id: string): id is PluginSttId {
+  return /^plugin:[^/]+\/[^/]+$/.test(id);
+}
+
+export function buildPluginSttOptions(
+  providers: SpeechSettings["sttProviders"],
+): PluginSttOption[] {
+  const options: PluginSttOption[] = [];
+  for (const { id, name } of providers ?? []) {
+    if (!isPluginSttId(id)) continue;
+    const pluginId = id.slice("plugin:".length, id.indexOf("/"));
+    options.push({ value: id, label: `${name} · ${pluginId}` });
+  }
+  return options;
+}
 
 // The three places that use speech. Each carries its own provider settings in config.json
 // under `features.<site>`.
@@ -29,6 +51,7 @@ export function speechSiteFieldPath(siteId: SpeechSiteId, field: string): string
 
 /** One site's settings as the daemon reports them, narrowed to what the app can edit. */
 export type SpeechSite =
+  | { provider: PluginSttId; language?: string }
   | { provider: "local"; model?: string; language?: string }
   | {
       provider: "openai";
@@ -45,15 +68,15 @@ type SpeechSiteSettings = SpeechSettings["dictation"]["stt"] | SpeechSettings["v
 export function getSpeechSite(features: SpeechSettings, siteId: SpeechSiteId): SpeechSite {
   switch (siteId) {
     case "dictation.stt":
-      return toSpeechSite(features.dictation.stt);
+      return toSpeechSite(features.dictation.stt, "stt");
     case "voiceMode.stt":
-      return toSpeechSite(features.voiceMode.stt);
+      return toSpeechSite(features.voiceMode.stt, "stt");
     case "voiceMode.tts":
-      return toSpeechSite(features.voiceMode.tts);
+      return toSpeechSite(features.voiceMode.tts, "tts");
   }
 }
 
-function toSpeechSite(settings: SpeechSiteSettings): SpeechSite {
+function toSpeechSite(settings: SpeechSiteSettings, kind: SpeechModelKind): SpeechSite {
   const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
   if (settings.provider === "local")
     return { provider: "local", model: text(settings.model), language: text(settings.language) };
@@ -66,6 +89,9 @@ function toSpeechSite(settings: SpeechSiteSettings): SpeechSite {
       language: text(settings.language),
       voice: text(settings.voice),
     };
+  }
+  if (kind === "stt" && isPluginSttId(settings.provider)) {
+    return { provider: settings.provider, language: text(settings.language) };
   }
   return { provider: "unknown", id: settings.provider };
 }
@@ -151,6 +177,7 @@ function withSelected(options: SpeechModelOption[], selected: string): SpeechMod
 export type SpeechSiteSummary =
   | { kind: "local"; model: string | null }
   | { kind: "openai"; model: string; missingKey: boolean }
+  | { kind: "plugin"; label?: string; id: string }
   | { kind: "unknown"; provider: string };
 
 export function summarizeSpeechSite(input: {
@@ -158,6 +185,7 @@ export function summarizeSpeechSite(input: {
   site: SpeechSite;
   envOverrides: Record<string, string>;
   localModels: readonly LocalSpeechModel[];
+  pluginOptions?: readonly PluginSttOption[];
 }): SpeechSiteSummary {
   const { site, siteId } = input;
   const kind = SPEECH_SITE_KIND[siteId];
@@ -174,6 +202,10 @@ export function summarizeSpeechSite(input: {
       };
     case "unknown":
       return { kind: "unknown", provider: site.id };
+    default: {
+      const plugin = input.pluginOptions?.find((option) => option.value === site.provider);
+      return { kind: "plugin", label: plugin?.label, id: site.provider.slice("plugin:".length) };
+    }
   }
 }
 
