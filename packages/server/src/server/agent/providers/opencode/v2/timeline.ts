@@ -501,7 +501,7 @@ function cloneJsonValue<T>(value: T): T {
   }
   if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
   const src = value as Record<string, unknown>;
-  const copy: Record<string, unknown> = {};
+  const copy: Record<string, unknown> = Object.create(null);
   for (const key in src) {
     if (!Object.hasOwn(src, key)) continue;
     const v = src[key];

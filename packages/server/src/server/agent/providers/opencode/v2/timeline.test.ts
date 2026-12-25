@@ -294,6 +294,7 @@ test("repeated tool-part snapshot polls deduplicate unchanged parts and detect n
   }): SessionMessageAssistant => {
     const status = overrides?.status ?? "running";
     const metadata: Record<string, unknown> = {
+      ["__proto__"]: { value: "kept" },
       nested: { progress: overrides?.progress ?? 10, tags: ["a", "b"] },
     };
     if (overrides?.extraUndefined) {
