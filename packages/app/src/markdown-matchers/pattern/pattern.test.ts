@@ -5,20 +5,16 @@ import {
   compileMarkdownMatcherPattern,
 } from "./index";
 
-function translate(pattern: RegExp): string {
-  const result = compileMarkdownMatcherPattern(pattern);
-  if (!result.ok) {
-    throw new Error(`${pattern} was rejected: ${result.problem}`);
-  }
-  return result.pattern.source;
-}
-
 function compiled(pattern: RegExp): MarkdownMatcherPattern {
   const result = compileMarkdownMatcherPattern(pattern);
   if (!result.ok) {
     throw new Error(`${pattern} was rejected: ${result.problem}`);
   }
   return result.pattern;
+}
+
+function translate(pattern: RegExp): string {
+  return compiled(pattern).source;
 }
 
 function problemWith(pattern: RegExp): string | null {
@@ -574,13 +570,7 @@ describe("matching a match on its own", () => {
 
 describe("combineMarkdownPatterns", () => {
   function accepted(...patterns: RegExp[]): MarkdownMatcherPattern[] {
-    return patterns.map((pattern) => {
-      const result = compileMarkdownMatcherPattern(pattern);
-      if (!result.ok) {
-        throw new Error(`${pattern} was rejected: ${result.problem}`);
-      }
-      return result.pattern;
-    });
+    return patterns.map(compiled);
   }
 
   function combinedSpans(own: string, patterns: RegExp[], text: string): string[] {

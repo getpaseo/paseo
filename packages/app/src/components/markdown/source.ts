@@ -155,12 +155,11 @@ function withMatcherPatterns(
 }
 
 /**
- * Whether `own` covers all of a text. The engine reports only the matched text, so this is how a
- * press tells Paseo's links from a matcher's. Built out here so a cached result does not keep the
- * parsed tree alive.
+ * Whether `builtInLinkPattern` covers all of a text. Built out here so a cached result does not
+ * keep the parsed tree alive.
  */
-function createBuiltInLinkCheck(own: RegExp) {
-  return (text: string): boolean => new RegExp(`^(?:${own.source})$`).test(text);
+function createBuiltInLinkCheck(builtInLinkPattern: string) {
+  return (text: string): boolean => new RegExp(builtInLinkPattern).test(text);
 }
 
 function inlineCodePattern(inlineCodePaths: ReadonlySet<string>): RegExp {
@@ -286,6 +285,11 @@ export interface PreparedMarkdownSource {
   readonly linkSource: typeof markdownLinkSource;
   /** Whether a text match is one of Paseo's own links and not a matcher's. */
   readonly isBuiltInLink: (text: string) => boolean;
+  /**
+   * `^(?:…)$` over Paseo's own links. The engine reports only the matched text, so this is how a
+   * press or a style tells those links from a matcher's.
+   */
+  readonly builtInLinkPattern: string;
   readonly render: ReturnType<typeof createRender>;
 }
 
@@ -345,6 +349,7 @@ function adaptMarkdownSource(
   const ownTextPattern = httpsOnly
     ? httpsTextPattern(options.forgeReferencePattern)
     : textPattern(options.forgeReferencePattern);
+  const builtInLinkPattern = `^(?:${ownTextPattern.source})$`;
   const metadata = {
     linkRecognition: {
       text: withMatcherPatterns(ownTextPattern, options.matcherPatterns),
@@ -353,7 +358,8 @@ function adaptMarkdownSource(
         : inlineCodePattern(collectInlineCodePaths(source, workspaceRoot, options.commandNames)),
     },
     linkSource: markdownLinkSource,
-    isBuiltInLink: createBuiltInLinkCheck(ownTextPattern),
+    isBuiltInLink: createBuiltInLinkCheck(builtInLinkPattern),
+    builtInLinkPattern,
   };
   const edits: SourceEdit[] = [];
   if (

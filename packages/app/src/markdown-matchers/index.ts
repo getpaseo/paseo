@@ -10,9 +10,7 @@ export function findOwningMatcher<Matcher extends HostMarkdownMatcher>(
   matchers: readonly Matcher[],
   matchedText: string,
 ): Matcher | null {
-  return (
-    inPrecedenceOrder(matchers).find((matcher) => matcher.pattern.matchesText(matchedText)) ?? null
-  );
+  return firstFitting(inPrecedenceOrder(matchers), matchedText);
 }
 
 /** What `MarkdownRenderer` takes for a host's matchers. Keep the result: it holds the patterns. */
@@ -24,8 +22,15 @@ export function createMarkdownMatchers<Matcher extends HostMarkdownMatcher>(
   return {
     patterns: ordered.map((matcher) => matcher.pattern),
     pressFor(matchedText) {
-      const owner = findOwningMatcher(ordered, matchedText);
+      const owner = firstFitting(ordered, matchedText);
       return owner && (() => press(owner, matchedText));
     },
   };
+}
+
+function firstFitting<Matcher extends HostMarkdownMatcher>(
+  ordered: readonly Matcher[],
+  matchedText: string,
+): Matcher | null {
+  return ordered.find((matcher) => matcher.pattern.matchesText(matchedText)) ?? null;
 }

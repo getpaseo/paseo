@@ -34,8 +34,8 @@ function paseoStyles(theme: Theme) {
   return createMarkdownStyles(theme, { blockGap: 16 }).markdownStyle;
 }
 
-function paseoOwnPatternSource(): string {
-  return prepareMarkdownSource("", undefined, {}).linkRecognition.text.source;
+function builtInLinkPattern(options: Parameters<typeof prepareMarkdownSource>[2] = {}): string {
+  return prepareMarkdownSource("", undefined, options).builtInLinkPattern;
 }
 
 describe("findOwningMatcher", () => {
@@ -98,22 +98,18 @@ describe("createMarkdownMatchers", () => {
 describe("buildMarkdownMatcherLinkVariants", () => {
   const theme = darkTheme;
   const { link } = paseoStyles(theme);
+  const options = { theme, builtInLinkPattern: builtInLinkPattern() };
 
   it("adds no styles when no matcher sets one", () => {
     const tickets = matcher("linear", "issue", /\bENG-\d+\b/);
-    expect(buildMarkdownMatcherLinkVariants([], { theme })).toBeUndefined();
-    expect(
-      buildMarkdownMatcherLinkVariants([tickets], {
-        theme,
-        ownTextPatternSource: paseoOwnPatternSource(),
-      }),
-    ).toBeUndefined();
+    expect(buildMarkdownMatcherLinkVariants([], options)).toBeUndefined();
+    expect(buildMarkdownMatcherLinkVariants([tickets], options)).toBeUndefined();
   });
 
   it("draws a matcher with a style from scratch, not on top of the link look", () => {
     const variants = buildMarkdownMatcherLinkVariants(
       [matcher("linear", "issue", /\bENG-\d+\b/, {})],
-      { theme },
+      options,
     );
     expect(lookOf(variants, "ENG-1")).toStrictEqual({
       color: theme.colors.foreground,
@@ -124,7 +120,7 @@ describe("buildMarkdownMatcherLinkVariants", () => {
   it("keeps a reset match muted on a muted surface", () => {
     const variants = buildMarkdownMatcherLinkVariants(
       [matcher("linear", "issue", /\bENG-\d+\b/, { underline: true })],
-      { theme, muted: true },
+      { ...options, muted: true },
     );
     expect(lookOf(variants, "ENG-1")).toStrictEqual({
       color: theme.colors.foregroundMuted,
@@ -143,7 +139,7 @@ describe("buildMarkdownMatcherLinkVariants", () => {
           backgroundColor: "surface2",
         }),
       ],
-      { theme: selected, muted: true },
+      { ...options, theme: selected, muted: true },
     );
     expect(lookOf(variants, "ENG-1")).toStrictEqual({
       color: selected.colors.statusWarning,
@@ -152,20 +148,26 @@ describe("buildMarkdownMatcherLinkVariants", () => {
     });
   });
 
-  it("draws Paseo's own links as links, whatever a matcher says", () => {
-    const variants = buildMarkdownMatcherLinkVariants(
-      [matcher("linear", "path", /\bdocs\/ENG-\d+\.md\b/, { color: "statusDanger" })],
-      { theme, ownTextPatternSource: paseoOwnPatternSource() },
-    );
-    expect(lookOf(variants, "docs/ENG-1.md")).toEqual(link);
-    expect(lookOf(variants, "https://example.com")).toEqual(link);
+  it.each([
+    ["host", {}, "docs/ENG-1.md"],
+    ["https-only", { destinations: "https" as const }, "https://example.com/ENG-1"],
+    ["forge", { forgeReferencePattern: "#\\d+" }, "#12"],
+  ])("draws the built-in links of a %s source as links", (_name, source, ownLink) => {
+    const everything = matcher("linear", "path", /\bdocs\/ENG-\d+\.md\b|#\d+|https:\/\/[a-z./]+/, {
+      color: "statusDanger",
+    });
+    const variants = buildMarkdownMatcherLinkVariants([everything], {
+      theme,
+      builtInLinkPattern: builtInLinkPattern(source),
+    });
+    expect(lookOf(variants, ownLink)).toEqual(link);
   });
 
   it("gives a matcher without a style the link look, ahead of a later styled one", () => {
     const plain = matcher("acme", "issue", /\bENG-\d+\b/);
     const styled = matcher("zed", "any", /\b[A-Z]+-\d+\b/, { color: "statusDanger" });
 
-    const variants = buildMarkdownMatcherLinkVariants([styled, plain], { theme });
+    const variants = buildMarkdownMatcherLinkVariants([styled, plain], options);
 
     expect(lookOf(variants, "ENG-1")).toEqual(link);
     expect(lookOf(variants, "OPS-1")?.color).toBe(theme.colors.statusDanger);
@@ -175,10 +177,10 @@ describe("buildMarkdownMatcherLinkVariants", () => {
     const first = matcher("acme", "first", /\bENG-\d+\b/, { color: "statusWarning" });
     const second = matcher("acme", "second", /\bENG-\d+\b/, { color: "statusDanger" });
 
-    const variants = buildMarkdownMatcherLinkVariants([first, second], { theme });
+    const variants = buildMarkdownMatcherLinkVariants([first, second], options);
 
     expect(lookOf(variants, "ENG-1")?.color).toBe(theme.colors.statusWarning);
-    expect(Object.keys(variants ?? {})).toHaveLength(1);
+    expect(Object.keys(variants ?? {})).toHaveLength(2);
   });
 
   it("keeps a digits-only pattern in its place", () => {
@@ -187,7 +189,7 @@ describe("buildMarkdownMatcherLinkVariants", () => {
         matcher("acme", "any", /[0-9]{3}/, { color: "statusWarning" }),
         matcher("zed", "missing", /404/, { color: "statusDanger" }),
       ],
-      { theme, ownTextPatternSource: "own" },
+      { theme, builtInLinkPattern: "^(?:own)$" },
     );
     expect(Object.keys(variants ?? {})).toEqual(["^(?:own)$", "^(?:[0-9]{3})$", "^(?:404)$"]);
     expect(lookOf(variants, "404")?.color).toBe(theme.colors.statusWarning);

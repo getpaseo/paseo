@@ -11,8 +11,8 @@ interface LinkVariantOptions {
   theme: Theme;
   /** The surface draws its prose muted. */
   muted?: boolean;
-  /** The source of the pattern for Paseo's own links, which keep the link look. */
-  ownTextPatternSource?: string;
+  /** From the prepared Markdown source. Paseo's own links keep the link look. */
+  builtInLinkPattern: string;
 }
 
 /**
@@ -24,16 +24,13 @@ interface LinkVariantOptions {
  */
 export function buildMarkdownMatcherLinkVariants(
   matchers: readonly HostMarkdownMatcher[],
-  { theme, muted = false, ownTextPatternSource }: LinkVariantOptions,
+  { theme, muted = false, builtInLinkPattern }: LinkVariantOptions,
 ): LinkVariants | undefined {
   if (matchers.every((matcher) => matcher.style === undefined)) {
     return undefined;
   }
   const linkLook = markdownLinkLook(theme);
-  const variants: LinkVariants = {};
-  if (ownTextPatternSource !== undefined) {
-    variants[`^(?:${ownTextPatternSource})$`] = linkLook;
-  }
+  const variants: LinkVariants = { [builtInLinkPattern]: linkLook };
   // A matcher without a style still gets an entry, so a later styled one cannot restyle its matches.
   for (const { pattern, style } of inPrecedenceOrder(matchers)) {
     variants[pattern.wholeTextSource] ??= style ? resetLook(style, theme, muted) : linkLook;
