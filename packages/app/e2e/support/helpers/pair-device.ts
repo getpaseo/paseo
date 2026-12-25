@@ -614,13 +614,19 @@ export async function chooseSomeoneElseAsCollaborator(page: Page, name: string):
   await page.getByRole("button", { name: "Collaborator", exact: true }).click();
 }
 
+function openRouteWarning(page: Page) {
+  return page.getByTestId("pair-or-invite-open-route");
+}
+
 /** Access control is off on the host, so the address being shared admits anyone as an owner. */
 export async function expectOpenRouteWarning(page: Page): Promise<void> {
-  await expect(page.getByText(/^Access control is off\. Anyone with this address/)).toBeVisible();
+  await expect(openRouteWarning(page)).toContainText(
+    "Access control is off. Anyone with this address",
+  );
 }
 
 export async function expectNoOpenRouteWarning(page: Page): Promise<void> {
-  await expect(page.getByTestId("pair-or-invite-open-route")).toHaveCount(0);
+  await expect(openRouteWarning(page)).toHaveCount(0);
 }
 
 /** The form is filled in and can be sent: nothing put it back into loading. */
