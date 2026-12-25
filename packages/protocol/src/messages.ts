@@ -3788,6 +3788,8 @@ export const ClientHeartbeatMessageSchema = z.object({
   focusedTerminalId: z.string().nullable().optional().default(null),
   lastActivityAt: z.string(),
   appVisible: z.boolean(),
+  // COMPAT(windowFocusHeartbeat): added in v0.22.4, keep optional while older clients send heartbeats without window focus.
+  windowFocused: z.boolean().optional(),
   appVisibilityChangedAt: z.string().optional(),
 });
 

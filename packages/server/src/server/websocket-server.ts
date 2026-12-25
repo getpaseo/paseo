@@ -5405,6 +5405,7 @@ export class VoiceAssistantWebSocketServer {
     if (!activity) {
       return {
         appVisible: false,
+        windowFocused: false,
         focusedAgentId: null,
         focusedTerminalId: null,
         lastActivityAtMs: null,
@@ -5413,6 +5414,7 @@ export class VoiceAssistantWebSocketServer {
 
     return {
       appVisible: activity.appVisible,
+      windowFocused: activity.windowFocused,
       focusedAgentId: activity.focusedAgentId,
       focusedTerminalId: activity.focusedTerminalId,
       lastActivityAtMs: activity.lastActivityAt.getTime(),

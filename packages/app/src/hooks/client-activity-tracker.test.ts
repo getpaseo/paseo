@@ -67,6 +67,7 @@ function buildTracker(
     initialFocusedAgentId: overrides.initialFocusedAgentId ?? "agent-1",
     initialFocusedTerminalId: overrides.initialFocusedTerminalId ?? null,
     initialAppVisible: overrides.initialAppVisible ?? true,
+    initialWindowFocused: overrides.initialWindowFocused ?? true,
     now: clock.now,
     onAppResumed: overrides.onAppResumed,
   });
@@ -219,6 +220,41 @@ describe("client activity tracker", () => {
       appVisibilityChangedAt: new Date(START_MS + 10_000).toISOString(),
       lastActivityAt: new Date(START_MS + 10_000).toISOString(),
     });
+  });
+
+  it("reports window focus on its own, separate from app visibility", () => {
+    const { tracker, client } = buildTracker({
+      initialAppVisible: true,
+      initialWindowFocused: true,
+    });
+
+    tracker.sendHeartbeat();
+    expect(client.latest()).toMatchObject({ appVisible: true, windowFocused: true });
+
+    expect(tracker.notifyWindowFocus(false).changed).toBe(true);
+    expect(tracker.notifyWindowFocus(false).changed).toBe(false);
+    tracker.sendHeartbeat();
+    expect(client.latest()).toMatchObject({ appVisible: true, windowFocused: false });
+
+    expect(tracker.notifyWindowFocus(true).changed).toBe(true);
+    tracker.sendHeartbeat();
+    expect(client.latest()).toMatchObject({ appVisible: true, windowFocused: true });
+  });
+
+  it("does not treat a window losing focus as the app being backgrounded", () => {
+    let resumed: number | null = null;
+    const { tracker } = buildTracker({
+      initialAppVisible: true,
+      initialWindowFocused: true,
+      onAppResumed: (awayMs) => {
+        resumed = awayMs;
+      },
+    });
+
+    tracker.notifyWindowFocus(false);
+    tracker.notifyWindowFocus(true);
+
+    expect(resumed).toBeNull();
   });
 
   it("treats no-op visibility transitions as no change", () => {

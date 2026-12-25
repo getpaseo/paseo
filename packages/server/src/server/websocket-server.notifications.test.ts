@@ -185,6 +185,7 @@ function createSessionWithActivity(
     focusedAgentId: string | null;
     lastActivityAt: Date;
     appVisible: boolean;
+    windowFocused: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
   subscribed = true,
@@ -206,6 +207,7 @@ function connectClient(
     focusedAgentId: string | null;
     lastActivityAt: Date;
     appVisible: boolean;
+    windowFocused: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
   options: { subscribed?: boolean; supportsAgentWorkspace?: boolean } = {},
@@ -257,6 +259,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       {
         deviceType: "web",
         appVisible: true,
+        windowFocused: true,
         focusedAgentId: "agent-1",
         lastActivityAt: now,
       },
@@ -281,6 +284,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       {
         deviceType: "web",
         appVisible: true,
+        windowFocused: true,
         focusedAgentId: "agent-1",
         lastActivityAt: new Date(),
       },
@@ -365,12 +369,14 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     const electronWs = connectClient(server, {
       deviceType: "web",
       appVisible: false,
+      windowFocused: false,
       focusedAgentId: "agent-Y",
       lastActivityAt: new Date(nowMs - 5_000),
     });
     const firefoxWs = connectClient(server, {
       deviceType: "web",
       appVisible: false,
+      windowFocused: false,
       focusedAgentId: "agent-X",
       lastActivityAt: new Date(nowMs - 300_000),
     });
@@ -511,6 +517,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     const activity = {
       deviceType: "web" as const,
       appVisible: true,
+      windowFocused: true,
       focusedAgentId: "agent-1" as string | null,
       lastActivityAt: new Date(),
     };
@@ -529,6 +536,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
 
     // The user leaves; the agent keeps finishing turns it starts on its own.
     activity.appVisible = false;
+    activity.windowFocused = false;
     activity.focusedAgentId = null;
     activity.lastActivityAt = new Date(Date.now() - 600_000);
     await broadcast();

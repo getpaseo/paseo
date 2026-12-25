@@ -2393,6 +2393,42 @@ test("push token revocation only acknowledges durable removal", async () => {
   });
 });
 
+test("client heartbeats record window focus, treating older clients as focused", async () => {
+  const session = createSessionForTest();
+  const source = {};
+
+  await session.handleMessage(
+    {
+      type: "client_heartbeat",
+      deviceType: "web",
+      focusedAgentId: "agent-1",
+      lastActivityAt: "2026-08-10T00:00:00.000Z",
+      appVisible: true,
+    },
+    source,
+  );
+  expect(session.getClientActivity(source)).toMatchObject({
+    appVisible: true,
+    windowFocused: true,
+  });
+
+  await session.handleMessage(
+    {
+      type: "client_heartbeat",
+      deviceType: "web",
+      focusedAgentId: "agent-1",
+      lastActivityAt: "2026-08-10T00:00:00.000Z",
+      appVisible: true,
+      windowFocused: false,
+    },
+    source,
+  );
+  expect(session.getClientActivity(source)).toMatchObject({
+    appVisible: true,
+    windowFocused: false,
+  });
+});
+
 describe("daemon status + pairing RPC", () => {
   const tempDirs: string[] = [];
 

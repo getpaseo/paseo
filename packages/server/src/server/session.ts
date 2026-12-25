@@ -946,6 +946,7 @@ interface ClientActivity {
   focusedTerminalId: string | null;
   lastActivityAt: Date;
   appVisible: boolean;
+  windowFocused: boolean;
   appVisibilityChangedAt: Date;
 }
 
@@ -7116,6 +7117,7 @@ export class Session {
     focusedTerminalId?: string | null;
     lastActivityAt: string;
     appVisible: boolean;
+    windowFocused?: boolean;
     appVisibilityChangedAt?: string;
   }): void {
     const focusedTerminalId = msg.focusedTerminalId?.trim() || null;
@@ -7131,6 +7133,9 @@ export class Session {
       focusedTerminalId,
       lastActivityAt: new Date(msg.lastActivityAt),
       appVisible: msg.appVisible,
+      // COMPAT(windowFocusHeartbeat): clients older than v0.22.4 do not report focus;
+      // treating them as focused keeps the previous suppression behaviour.
+      windowFocused: msg.windowFocused ?? true,
       appVisibilityChangedAt,
     };
     if (
