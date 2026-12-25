@@ -249,9 +249,17 @@ async function changePasswordFromSheet(
     client,
     payload: input,
     connections: app.getHosts().find((host) => host.serverId === serverId)!.connections,
+    savedPassword: app.getHosts().find((host) => host.serverId === serverId)!.password,
     saveHostPassword: (password) => app.setHostPassword(serverId, password),
   });
-  await vi.waitFor(() => expect(app.getClient(serverId)).not.toBe(client), { timeout: 20_000 });
+  await vi.waitFor(
+    () => {
+      const replacement = app.getClient(serverId);
+      expect(replacement).not.toBe(client);
+      expect(replacement?.isConnected).toBe(true);
+    },
+    { timeout: 20_000 },
+  );
 }
 
 async function bootPasswordDaemon(password: string) {

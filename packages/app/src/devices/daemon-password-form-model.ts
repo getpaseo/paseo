@@ -82,8 +82,10 @@ export function isLocalOnlyHostConnection(connection: HostConnection): boolean {
 export function shouldSyncHostProfilePassword(input: {
   localCredentialAuth: boolean;
   connections: readonly HostConnection[];
+  savedPassword?: string;
 }): boolean {
-  if (!input.localCredentialAuth) {
+  // A copy saved on this device, say over a route since removed, must not outlive the password.
+  if (!input.localCredentialAuth || input.savedPassword) {
     return true;
   }
   return input.connections.some((connection) => !isLocalOnlyHostConnection(connection));
@@ -94,9 +96,10 @@ export async function changeDaemonPassword(input: {
   client: Pick<DaemonClient, "setDaemonPassword" | "getLastServerInfoMessage">;
   payload: { password: string | null; currentPassword?: string };
   connections: readonly HostConnection[];
+  savedPassword?: string;
   saveHostPassword(password: string): Promise<void>;
 }) {
-  const { client, payload, connections, saveHostPassword } = input;
+  const { client, payload, connections, savedPassword, saveHostPassword } = input;
   const result = await client.setDaemonPassword(payload);
 
   // Saving reconnects the host and retires `client`, so it comes last.
@@ -104,6 +107,7 @@ export async function changeDaemonPassword(input: {
   const sync = shouldSyncHostProfilePassword({
     localCredentialAuth: serverInfo?.localCredentialAuth === true,
     connections,
+    savedPassword,
   });
   if (sync) {
     await saveHostPassword(payload.password ?? "");
