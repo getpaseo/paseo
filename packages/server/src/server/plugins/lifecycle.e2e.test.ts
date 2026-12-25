@@ -15,14 +15,157 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
+import type { AgentPromptInput } from "../agent/agent-sdk-types.js";
 import { createGitFixture } from "../../test-utils/git-fixture.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createLaunchRecorder, readJsonLines } from "../test-utils/launch-recorder.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { createPaseoApi } from "@getpaseo/client";
 import { readStoredWorkspaces } from "../test-utils/workspace-registry.js";
+
+test.each([
+  { loader: "directory", behavior: "interrupt", canSteer: false },
+  { loader: "directory", behavior: "steer", canSteer: false },
+  { loader: "builtin", behavior: "steer", canSteer: true },
+] as const)(
+  "$loader prompt admission checks a replacement once ($behavior, canSteer=$canSteer)",
+  async ({ loader, behavior, canSteer }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-prompt-admission-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const directory = path.join(root, "prompt-admission");
+    await mkdir(directory);
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: "prompt-admission", requirements: { paseo: ">=0.8.0" } }),
+    );
+    await writeFile(
+      path.join(directory, "index.server.ts"),
+      `export default function contribute(server) {
+  let remaining = 2;
+  return server.addHook("agent.prompt.before", async () => {
+    if (remaining === 0) throw new Error("Quota maximum reached");
+    remaining--;
+  });
+}`,
+    );
+
+    const firstTurn = Promise.withResolvers<void>();
+    const starts: AgentPromptInput[] = [];
+    let interrupts = 0;
+    let steers = 0;
+    const daemon = await createTestPaseoDaemon({
+      pluginsEnabled: true,
+      builtinPlugins:
+        loader === "builtin" ? new BuiltinPluginLoader(root, ["prompt-admission"]) : undefined,
+      agentClients: createTestAgentClients({
+        onStartTurn: (prompt) => starts.push(prompt),
+        beforeTurnComplete: (prompt) =>
+          prompt === "Original prompt" ? firstTurn.promise : Promise.resolve(),
+        onInterrupt: () => {
+          interrupts++;
+          firstTurn.resolve();
+        },
+        steerActiveTurn: canSteer
+          ? async () => {
+              steers++;
+              return { status: "unavailable" };
+            }
+          : undefined,
+      }),
+    });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.17.4",
+    });
+    try {
+      await client.connect();
+      await client.fetchAgents({ subscribe: {} });
+      if (loader === "directory") {
+        expect((await client.installDirectoryPlugin(directory)).status).toBe("running");
+      }
+      const agent = await client.createAgent({ provider: "codex", cwd: root });
+      await client.sendMessage(agent.id, "Original prompt");
+      expect(starts).toEqual(["Original prompt"]);
+
+      const outcome = await client
+        .sendMessage(agent.id, "Replacement prompt", { activeTurnBehavior: behavior })
+        .then(
+          () => "accepted",
+          (error: Error) => error.message,
+        );
+      expect({ outcome, starts, interrupts, steers }).toEqual({
+        outcome: "accepted",
+        starts: ["Original prompt", "Replacement prompt"],
+        interrupts: 1,
+        steers: canSteer ? 1 : 0,
+      });
+
+      await expect(client.sendMessage(agent.id, "Over quota")).rejects.toThrow(
+        "Quota maximum reached",
+      );
+      expect(starts).toEqual(["Original prompt", "Replacement prompt"]);
+    } finally {
+      firstTurn.resolve();
+      await client.close();
+      await daemon.close();
+    }
+  },
+  60_000,
+);
+
+test("a heartbeat on an open subagent checks prompt admission again", async () => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "paseo-heartbeat-admission-"));
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  await writeFile(
+    path.join(cwd, "paseo-plugin.json"),
+    JSON.stringify({ id: "budget", requirements: { paseo: ">=0.8.0" } }),
+  );
+  await writeFile(
+    path.join(cwd, "index.server.ts"),
+    `export default function contribute(server) {
+  const seen = new Set();
+  return server.addHook("agent.prompt.before", async ({ request }) => {
+    if (seen.has(request.agentId)) throw new Error("Budget exhausted");
+    seen.add(request.agentId);
+  });
+}`,
+  );
+
+  const starts: AgentPromptInput[] = [];
+  const daemon = await createTestPaseoDaemon({
+    pluginsEnabled: true,
+    plugins: { budget: { source: "directory", path: cwd, enabled: true, required: true } },
+    agentClients: createTestAgentClients({ onStartTurn: (prompt) => starts.push(prompt) }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const parent = await client.createAgent({ provider: "codex", cwd });
+    const child = await client.createAgent({ provider: "codex", cwd, callerAgentId: parent.id });
+    await client.sendMessage(child.id, "First prompt");
+    expect((await client.waitForFinish(child.id, 10_000)).status).toBe("idle");
+
+    const { schedule } = await client.scheduleCreate({
+      prompt: "Follow up",
+      target: { type: "agent", agentId: child.id },
+      cadence: { type: "every", everyMs: 1_800_000 },
+      runOnCreate: false,
+    });
+    if (!schedule) throw new Error("Expected a heartbeat");
+    const result = await client.scheduleRunOnce({ id: schedule.id });
+    expect(result.schedule?.runs[0]).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("Budget exhausted"),
+    });
+    expect(starts).toEqual(["First prompt"]);
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
 
 test("a plugin transforms workspace creation once across receipt replays and observes its committed lifecycle", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-lifecycle-"));
