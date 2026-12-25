@@ -26,16 +26,18 @@ async function playEncodedAudio(
   signal: AbortSignal,
   context: { isCaptureActive(): boolean },
 ): Promise<number> {
-  // Capture owns its audio session while active. File playback alone must not
-  // initialize the microphone or the native two-way engine.
-  if (!context.isCaptureActive()) {
-    await setAudioModeAsync({
-      playsInSilentMode: true,
-      allowsRecording: false,
-      interruptionMode: "duckOthers",
-      interruptionModeAndroid: "duckOthers",
-    });
-  }
+  // Capture holds the session in PlayAndRecord, whose default output is the receiver, so
+  // encoded audio played while the microphone is live comes out of the earpiece and is
+  // effectively inaudible. Ask for the speaker explicitly, and keep recording allowed so
+  // the running capture is not cut. With nothing capturing this behaves as before.
+  const captureActive = context.isCaptureActive();
+  await setAudioModeAsync({
+    playsInSilentMode: true,
+    allowsRecording: captureActive,
+    shouldRouteThroughEarpiece: false,
+    interruptionMode: "duckOthers",
+    interruptionModeAndroid: "duckOthers",
+  });
   if (signal.aborted) throw new Error("Playback stopped");
   const extension = FILE_EXTENSIONS[mimeType.split(";")[0].trim()] ?? "audio";
   const file = new File(Paths.cache, `paseo-audio-${Date.now()}-${nextFileId++}.${extension}`);
@@ -43,7 +45,7 @@ async function playEncodedAudio(
     file.write(bytes);
     const player = createAudioPlayer(file.uri, {
       updateInterval: 100,
-      keepAudioSessionActive: context.isCaptureActive(),
+      keepAudioSessionActive: captureActive,
     });
     return await playFile(player, signal);
   } finally {
