@@ -125,6 +125,14 @@ function useAccessControl(input: {
 
   const hostName = hostLabel ?? serverInfo?.hostname ?? t("devices.hosts.unnamed");
   const openModel = model?.mode === "owner_open" ? model : null;
+  // A change made elsewhere can withdraw what a confirmation offers. That closes it for good, so
+  // it does not reopen by itself when the host offers the same change again.
+  const withdrawn =
+    (confirming === "enable" && !openModel) ||
+    (confirming === "relayInvites" && !openModel?.relayUpgradeImpact);
+  if (withdrawn) {
+    setConfirming(null);
+  }
   const sheets = (
     <>
       {openModel ? (

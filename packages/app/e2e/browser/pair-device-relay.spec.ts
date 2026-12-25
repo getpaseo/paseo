@@ -53,6 +53,7 @@ import {
   expectAccessControl,
   expectAccessControlLockedByPassword,
   expectHostPassword,
+  expectNoEnableConfirmation,
   expectNoRelayInvitesOffer,
   expectNoRelayLatchWarning,
   expectRelayLatchWarning,
@@ -217,10 +218,20 @@ test("an open Devices page follows access changes made on the host and from anot
       await expectSignInStatus(page, "No sign-in required on direct connections");
     });
 
-    await test.step("Turning access control on on the host", async () => {
+    await test.step("Turning access control on on the host, under an open confirmation", async () => {
+      await openEnableAccessControl(page);
       await changeAccessFromHostCli(daemon, "enable");
+      await expectNoEnableConfirmation(page);
       await expectAccessControl(page, "on");
       await expectSignInStatus(page, "Invite required");
+    });
+
+    await test.step("Turning it off again does not bring the confirmation back", async () => {
+      await changeAccessFromHostCli(daemon, "disable");
+      await expectAccessControl(page, "off");
+      await expectNoEnableConfirmation(page);
+      await changeAccessFromHostCli(daemon, "enable");
+      await expectAccessControl(page, "on");
     });
 
     await test.step("Setting and removing the host password from another device", async () => {

@@ -1,6 +1,5 @@
-import { createHostClient } from "@getpaseo/client/node";
 import { expect, type Page } from "@playwright/test";
-import { readOwnerEndpointFromHome } from "../../../../server/src/server/test-utils/owner-request";
+import { connectAsOwner } from "./host-owner";
 import { runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
 
 function accessControlSwitch(page: Page) {
@@ -54,7 +53,7 @@ export async function setHostPassword(page: Page, password: string): Promise<voi
   await page.getByTestId("daemon-password-confirm-input").fill(password);
   await page.getByTestId("daemon-password-submit-button").click();
   await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await expect(page.getByTestId("devices-password-row")).toContainText("On");
+  await expectHostPassword(page, "On");
 }
 
 export async function removeHostPassword(page: Page, currentPassword: string): Promise<void> {
@@ -63,7 +62,7 @@ export async function removeHostPassword(page: Page, currentPassword: string): P
   await page.getByTestId("daemon-password-current-input").fill(currentPassword);
   await page.getByTestId("daemon-password-submit-button").click();
   await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await expect(page.getByTestId("devices-password-row")).toContainText("Off");
+  await expectHostPassword(page, "Off");
 }
 
 export async function disableAccessControl(page: Page): Promise<void> {
@@ -77,9 +76,9 @@ export async function disableAccessControl(page: Page): Promise<void> {
 }
 
 export async function enableAccessControl(page: Page): Promise<void> {
-  await accessControlSwitch(page).click();
+  await openEnableAccessControl(page);
   await page.getByTestId("enable-access-control-confirm").click();
-  await expect(page.getByTestId("enable-access-control-sheet")).toHaveCount(0);
+  await expectNoEnableConfirmation(page);
 }
 
 /** `paseo access <command>`, run on the host machine while the app is open somewhere else. */
@@ -95,15 +94,8 @@ export async function setHostPasswordFromAnotherDevice(
   daemon: IsolatedHostDaemon,
   password: string | null,
 ): Promise<void> {
-  const endpoint = readOwnerEndpointFromHome(daemon.paseoHome);
-  if (!endpoint) throw new Error(`Daemon in ${daemon.paseoHome} published no owner endpoint`);
-  const device = createHostClient(endpoint, {
-    clientId: "cid_e2e_other_device",
-    clientType: "cli",
-    reconnect: { enabled: false },
-  });
+  const device = await connectAsOwner(daemon, "cid_e2e_other_device");
   try {
-    await device.connect();
     await device.setDaemonPassword({ password });
   } finally {
     await device.close();
@@ -122,6 +114,10 @@ export async function openEnableAccessControl(page: Page): Promise<void> {
 
 export async function cancelEnableAccessControl(page: Page): Promise<void> {
   await page.getByTestId("enable-access-control-cancel").click();
+  await expectNoEnableConfirmation(page);
+}
+
+export async function expectNoEnableConfirmation(page: Page): Promise<void> {
   await expect(page.getByTestId("enable-access-control-sheet")).toHaveCount(0);
 }
 
