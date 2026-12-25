@@ -191,6 +191,12 @@ Add any agent that speaks [ACP](https://agentclientprotocol.com) over stdio by s
 }
 ```
 
+When you change a model's `id`, list the old ID in `aliases`. Agents saved under the old ID keep the model's label and thinking options in the app. They still send the old ID to the provider, so the endpoint has to accept it.
+
+```json
+{ "id": "new-gateway/fast-model", "aliases": ["old-gateway/fast-model"], "label": "Fast" }
+```
+
 ## Disabling a provider
 
 Set `enabled` to `false` to hide a built-in provider from the app:

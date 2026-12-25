@@ -189,6 +189,12 @@ Z.AI 通过兼容 Anthropic 的端点提供 GLM 模型。把 `ANTHROPIC_BASE_URL
 }
 ```
 
+修改模型的 `id` 时，请把旧 ID 写进 `aliases`。用旧 ID 保存的 Agent 会在应用中继续显示该模型的名称和思考选项。这些 Agent 仍会向 Provider 发送旧 ID，因此端点必须接受旧 ID。
+
+```json
+{ "id": "new-gateway/fast-model", "aliases": ["old-gateway/fast-model"], "label": "Fast" }
+```
+
 ## 禁用 Provider {#disabling-a-provider}
 
 将 `enabled` 设为 `false`，即可在应用中隐藏某个内置 Provider：
