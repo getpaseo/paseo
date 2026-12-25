@@ -42,6 +42,7 @@ vi.mock("../icons", () => ({
 }));
 
 import { pluginExecutionApprovals } from "../execution-approval";
+import { PluginNavigateProvider } from "../navigation";
 import { pluginRegistry } from "../registry";
 import { PluginTimelineItemView } from "./view";
 import { catalogFixture } from "@/plugins/catalog-fixture";
@@ -165,6 +166,45 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+interface WorkspaceCardProps {
+  workspaceId?: string;
+  navigate?: (route: string) => void;
+}
+
+async function mountWorkspaceCard(initial: WorkspaceCardProps) {
+  pluginRegistry.installCatalog(
+    "host-1",
+    [
+      catalogFixture({
+        id: "reports",
+        requirements: { paseo: `>=${appPackage.version}` },
+        clientBundle: workspaceBundle,
+      }),
+    ],
+    { client: daemonClient, audio },
+  );
+  const container = document.createElement("div");
+  containers.push(container);
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const render = ({ workspaceId, navigate }: WorkspaceCardProps) =>
+    act(async () =>
+      root.render(
+        <PluginNavigateProvider navigate={navigate}>
+          <PluginTimelineItemView
+            serverId="host-1"
+            agentId="agent-1"
+            workspaceId={workspaceId}
+            item={timelineItem}
+          />
+        </PluginNavigateProvider>,
+      ),
+    );
+  await render(initial);
+  return { container, render };
+}
+
 describe("PluginTimelineItemView", () => {
   it("validates and renders the matching plugin component", async () => {
     pluginRegistry.installCatalog(
@@ -224,69 +264,20 @@ describe("PluginTimelineItemView", () => {
   });
 
   it("passes the agent's workspaceId to the renderer, and undefined without one", async () => {
-    pluginRegistry.installCatalog(
-      "host-1",
-      [
-        catalogFixture({
-          id: "reports",
-          requirements: { paseo: `>=${appPackage.version}` },
-          clientBundle: workspaceBundle,
-        }),
-      ],
-      { client: daemonClient, audio },
-    );
-    const container = document.createElement("div");
-    containers.push(container);
-    const root = createRoot(container);
-    roots.push(root);
+    const card = await mountWorkspaceCard({ workspaceId: "workspace-1" });
+    expect(card.container.textContent).toBe("workspace:workspace-1");
 
-    await act(async () =>
-      root.render(
-        <PluginTimelineItemView
-          serverId="host-1"
-          agentId="agent-1"
-          workspaceId="workspace-1"
-          item={timelineItem}
-        />,
-      ),
-    );
-    expect(container.textContent).toBe("workspace:workspace-1");
-
-    await act(async () =>
-      root.render(
-        <PluginTimelineItemView serverId="host-1" agentId="agent-1" item={timelineItem} />,
-      ),
-    );
-    expect(container.textContent).toBe("workspace:undefined");
+    await card.render({});
+    expect(card.container.textContent).toBe("workspace:undefined");
   });
 
   it("opens one of the plugin's screens from the renderer", async () => {
-    const push = vi.spyOn(router, "push").mockImplementation(() => undefined);
-    pluginRegistry.installCatalog(
-      "host-1",
-      [
-        catalogFixture({
-          id: "reports",
-          requirements: { paseo: `>=${appPackage.version}` },
-          clientBundle: workspaceBundle,
-        }),
-      ],
-      { client: daemonClient, audio },
-    );
-    const container = document.createElement("div");
-    containers.push(container);
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    roots.push(root);
-    await act(async () =>
-      root.render(
-        <PluginTimelineItemView serverId="host-1" agentId="agent-1" item={timelineItem} />,
-      ),
-    );
+    const navigate = vi.fn();
+    const card = await mountWorkspaceCard({ navigate });
 
-    act(() => container.querySelector("button")!.click());
+    act(() => card.container.querySelector("button")!.click());
 
-    expect(push).toHaveBeenCalledWith(
+    expect(navigate).toHaveBeenCalledWith(
       "/h/host-1/plugin/reports/surface/details?param.from=timeline",
     );
   });

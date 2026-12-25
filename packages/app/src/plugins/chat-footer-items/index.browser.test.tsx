@@ -124,6 +124,18 @@ const hostWidth600Style = { width: 600 };
 const streamFrame600Style = { width: 600, height: 300 };
 const nestedStreamFrame400Style = { width: 400, height: 150 };
 
+function mountStream(props: ComponentProps<typeof AgentStreamView>) {
+  const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+  return mount(
+    <PaneFocusProvider value={focus}>
+      <View style={streamFrame600Style}>
+        <AgentStreamView {...props} />
+      </View>
+    </PaneFocusProvider>,
+    makeToast(),
+  );
+}
+
 describe("PluginChatFooterItems", () => {
   beforeEach(async () => {
     await page.viewport(1280, 900);
@@ -352,25 +364,10 @@ describe("PluginChatFooterItems", () => {
       isAuthoritativeHistoryReady: true,
     };
 
-    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-    const interactiveContainer = mount(
-      <PaneFocusProvider value={focus}>
-        <View style={streamFrame600Style}>
-          <AgentStreamView {...streamProps} />
-        </View>
-      </PaneFocusProvider>,
-      makeToast(),
-    );
+    const interactiveContainer = mountStream(streamProps);
     expect(interactiveContainer.textContent).toContain("stream-footer:agent-1");
 
-    const readOnlyContainer = mount(
-      <PaneFocusProvider value={focus}>
-        <View style={streamFrame600Style}>
-          <AgentStreamView {...streamProps} readOnly />
-        </View>
-      </PaneFocusProvider>,
-      makeToast(),
-    );
+    const readOnlyContainer = mountStream({ ...streamProps, readOnly: true });
     expect(readOnlyContainer.textContent).not.toContain("stream-footer:agent-1");
     expect(readOnlyContainer.querySelector('[data-testid="plugin-chat-footer-items"]')).toBeNull();
 
@@ -390,14 +387,7 @@ describe("PluginChatFooterItems", () => {
       },
     ]);
     setInstalledPlugins([nestedPlugin]);
-    const nestedContainer = mount(
-      <PaneFocusProvider value={focus}>
-        <View style={streamFrame600Style}>
-          <AgentStreamView {...streamProps} />
-        </View>
-      </PaneFocusProvider>,
-      makeToast(),
-    );
+    const nestedContainer = mountStream(streamProps);
     expect(nestedContainer.textContent).toContain("outer:agent-1");
     expect(nestedContainer.textContent).not.toContain("outer:nested-agent");
     expect(
@@ -458,18 +448,6 @@ describe("AgentStreamView plugin timeline rows and chat footers", () => {
         ],
       },
     );
-
-  function mountStream(props: ComponentProps<typeof AgentStreamView>) {
-    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
-    return mount(
-      <PaneFocusProvider value={focus}>
-        <View style={streamFrame600Style}>
-          <AgentStreamView {...props} />
-        </View>
-      </PaneFocusProvider>,
-      makeToast(),
-    );
-  }
 
   it.each([
     {
