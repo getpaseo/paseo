@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, test as base } from "../support/fixtures";
 import { awaitAssistantMessage } from "../support/helpers/agent-stream";
 import {
@@ -21,10 +23,16 @@ import { getServerId } from "../support/helpers/server-id";
 import { seedSavedSettingsHosts } from "../support/helpers/settings";
 import {
   expectPickerSelected,
+  openStartingRefPicker,
+  startingRefRow,
   selectWorkspaceIsolation,
   submitNewWorkspaceEmpty,
 } from "../support/helpers/new-workspace";
-import { checkoutBranch } from "../support/helpers/workspace";
+import {
+  checkoutBranch,
+  commitLocalOnly,
+  readWorktreeBranchInfo,
+} from "../support/helpers/workspace";
 
 const test = base.extend<{
   seedForkWorkspace: (options: MockAgentOptions) => Promise<MockAgentWorkspace>;
@@ -205,6 +213,57 @@ test.describe("Assistant fork menu", () => {
       .getByTestId("new-workspace-host-picker-option-secondary-assistant-fork-host")
       .click();
     await expectChatHistoryAttachment(page);
+  });
+
+  test("requires an explicit starting ref when forking a detached source", async ({
+    page,
+    seedForkWorkspace,
+  }, testInfo) => {
+    const session = await seedForkWorkspace({
+      repoPrefix: "assistant-fork-detached-",
+      repo: { withRemote: true },
+      title: "Assistant fork submit",
+      initialPrompt: "emit 1 coalesced agent stream updates for assistant fork submit.",
+      model: "ten-second-stream",
+    });
+
+    await openAgentRoute(page, session);
+    await expectComposerVisible(page);
+    await awaitAssistantMessage(page);
+    await session.client.waitForFinish(session.agentId, 45_000);
+
+    const before = await session.client.fetchWorkspaces();
+    execFileSync("git", ["checkout", "--detach", "refs/remotes/origin/main"], { cwd: session.cwd });
+    const localHead = commitLocalOnly(session.cwd, "fork-source-only");
+    execFileSync("git", ["branch", "fork-source-only", localHead], { cwd: session.cwd });
+    await session.client.checkoutRefresh(session.cwd);
+    await forkMostRecentAssistantTurnToNewWorkspace(page);
+    await expectChatHistoryAttachment(page);
+    await selectWorkspaceIsolation(page, "worktree");
+    await expect(page.getByRole("button", { name: "Starting ref" })).toHaveText("Start from");
+    await submitNewWorkspaceEmpty(page);
+    await expect(page.getByTestId("composer-error")).toContainText("Choose where to start from");
+    expect(
+      (await session.client.fetchWorkspaces()).entries.map((entry) => entry.id).sort(),
+    ).toEqual(before.entries.map((entry) => entry.id).sort());
+    await page.screenshot({ path: testInfo.outputPath("detached-fork-requires-ref.png") });
+    await openStartingRefPicker(page);
+    await startingRefRow(page, "fork-source-only, local branch").click();
+    await expectPickerSelected(page, "fork-source-only");
+    await page.screenshot({ path: testInfo.outputPath("detached-fork-selected-ref.png") });
+
+    await submitNewWorkspaceEmpty(page);
+
+    await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
+    const { entries } = await session.client.fetchWorkspaces();
+    const created = entries.find((entry) =>
+      page.url().includes(buildHostWorkspaceRoute(getServerId(), entry.id)),
+    );
+    expect(created).toBeDefined();
+    if (!created) throw new Error("Fork workspace was not created");
+    const branchInfo = await readWorktreeBranchInfo({ worktreePath: created.workspaceDirectory });
+    expect(branchInfo.hasAncestor(localHead)).toBe(true);
+    await session.client.archiveWorkspace(created.id);
   });
 
   test("keeps the fork attachment after the new agent receives its user message", async ({

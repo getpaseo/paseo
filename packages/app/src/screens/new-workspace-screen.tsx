@@ -1149,8 +1149,9 @@ export function NewWorkspaceScreen({
   );
   const triggerLabel = useMemo(() => {
     const displayItem = itemById.get(selectedOptionId);
-    return displayItem ? pickerItemLabel(displayItem) : "main";
-  }, [itemById, selectedOptionId]);
+    if (displayItem) return pickerItemLabel(displayItem);
+    return workspaceStart === "fork" ? null : "main";
+  }, [itemById, selectedOptionId, workspaceStart]);
   const selectPickerItem = useCallback(
     (item: PickerItem) => {
       setup.chooseRef(item);
@@ -1317,6 +1318,9 @@ export function NewWorkspaceScreen({
             t,
           )
         : undefined;
+      if (createsWorktree && workspaceStart === "fork" && !checkoutRequest) {
+        throw new Error(t("newWorkspace.tooltips.startingRef"));
+      }
       const normalizedWorkspace = await createNewWorkspace({
         ...creation,
         placement: {
