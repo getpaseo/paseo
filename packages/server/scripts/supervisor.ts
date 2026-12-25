@@ -7,6 +7,7 @@ import {
 import { signalProcessTree } from "../src/utils/tree-kill.js";
 
 const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
+const WORKER_RESUME_AFTER_UNANSWERED_CHECKS = 5;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
 
 interface SupervisorLogFileOptions {
@@ -42,6 +43,14 @@ type WorkerLifecycleMessage =
 
 interface SupervisorHeartbeatMessage {
   type: "paseo:supervisor-heartbeat";
+}
+
+function isHeartbeatReply(msg: unknown): boolean {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    (msg as { type?: unknown }).type === "paseo:supervisor-heartbeat-reply"
+  );
 }
 
 interface SupervisorGracefulShutdownMessage {
@@ -374,10 +383,64 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
     const currentChild = child;
     let reachedReady = false;
+    // The worker answers every heartbeat. One that leaves several checks in a row unanswered
+    // may be stopped, by SIGSTOP or by macOS when swap runs out. SIGCONT resumes a stopped
+    // worker and does nothing to a running one, so silence never restarts the worker: it
+    // cannot tell a stopped worker from a starved one. Counting checks, not time, keeps host
+    // sleep, when no check runs, from counting as silence. Counting starts at the worker's
+    // first reply: heartbeats sent while it still loads its modules go unanswered, and a
+    // worker from before replies existed never answers.
+    let heartbeatState: "unarmed" | "answered" | "unanswered" = "unarmed";
+    let unansweredHeartbeatChecks = 0;
+    let resumeLogged = false;
+    const resumeWorker = (): void => {
+      const workerPid = currentChild.pid;
+      // During a restart or stop, the force kill owns a worker that does not exit.
+      if (process.platform === "win32" || workerPid === undefined || restarting || shuttingDown) {
+        return;
+      }
+      try {
+        process.kill(workerPid, "SIGCONT");
+      } catch (error) {
+        writeLifecycleLog("Failed to send SIGCONT to worker", {
+          error: error instanceof Error ? error.message : String(error),
+          workerPid,
+        });
+        return;
+      }
+      if (!resumeLogged) {
+        resumeLogged = true;
+        writeLifecycleLog("Worker did not answer heartbeats; sent SIGCONT", {
+          unansweredHeartbeatChecks,
+          supervisorPid: process.pid,
+          workerPid,
+        });
+      }
+    };
+    const recordHeartbeatReply = (): void => {
+      heartbeatState = "answered";
+      if (resumeLogged) {
+        resumeLogged = false;
+        writeLifecycleLog("Worker answers heartbeats again", {
+          unansweredHeartbeatChecks,
+          supervisorPid: process.pid,
+          workerPid: currentChild.pid ?? null,
+        });
+      }
+      unansweredHeartbeatChecks = 0;
+    };
     // Serialize endpoint writes with exit/clear before allowing another worker to spawn.
     const heartbeat = setInterval(() => {
       const message: SupervisorHeartbeatMessage = { type: "paseo:supervisor-heartbeat" };
       if (currentChild.connected) {
+        if (heartbeatState === "answered") {
+          heartbeatState = "unanswered";
+        } else if (heartbeatState === "unanswered") {
+          unansweredHeartbeatChecks += 1;
+          if (unansweredHeartbeatChecks >= WORKER_RESUME_AFTER_UNANSWERED_CHECKS) {
+            resumeWorker();
+          }
+        }
         currentChild.send?.(message, (error) => {
           if (error) {
             writeLifecycleLog("Worker heartbeat IPC send failed", {
@@ -406,6 +469,10 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     });
 
     child.on("message", (msg: unknown) => {
+      if (isHeartbeatReply(msg)) {
+        recordHeartbeatReply();
+        return;
+      }
       const lifecycleMessage = parseLifecycleMessage(msg);
       if (!lifecycleMessage || child !== currentChild) {
         return;
