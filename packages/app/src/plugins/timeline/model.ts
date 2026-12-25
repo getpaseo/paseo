@@ -1,7 +1,8 @@
-import type {
-  PluginTimelineData,
-  PluginTimelineItem,
-  PluginTimelineTransformResult,
+import {
+  CONTRIBUTION_ID,
+  type PluginTimelineData,
+  type PluginTimelineItem,
+  type PluginTimelineTransformResult,
 } from "@getpaseo/plugin";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { InstalledPlugin } from "../types";
@@ -55,7 +56,7 @@ function parseTransformResult(value: unknown): PluginTimelineTransformResult {
     const kind = Reflect.get(item, "kind");
     const id = Reflect.get(item, "id");
     const version = Reflect.get(item, "version");
-    if (typeof kind !== "string" || !/^[a-z][a-z0-9-]*$/.test(kind)) {
+    if (typeof kind !== "string" || !CONTRIBUTION_ID.test(kind)) {
       throw new Error(`invalid transformed timeline item kind: ${String(kind)}`);
     }
     if (id !== undefined && (typeof id !== "string" || id.length === 0)) {

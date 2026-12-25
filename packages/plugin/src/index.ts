@@ -42,6 +42,7 @@ export {
   type PluginSerializableIcon,
   type PluginSvgIcon,
 } from "./icons.js";
+export { CONTRIBUTION_ID, assertContributionId } from "./contribution-id.js";
 export type { SessionScope } from "@getpaseo/protocol/session-scope";
 
 export {

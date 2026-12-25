@@ -56,6 +56,8 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
+视图 `id` 必须匹配 `/^[a-z][a-z0-9-]*$/`（小写 kebab-case，不允许 `.` 或 `_`），见[创建插件](/docs/plugins#create-a-plugin)。
+
 注册后，用户可以在**设置 → 侧边栏 → 侧边栏视图**中选择该视图。安装插件不会切换当前视图。页眉导航、插件页眉项、提示区域和页脚保持可见。所选视图缺失或被禁用时，显示默认视图。视图抛出异常时，显示带有**使用默认视图**按钮的占位界面。
 
 视图同时展示所有已连接主机的数据。`active.workspace` 和 `active.agent` 是引用或 `null`。将引用传给 `navigation.openWorkspace`、`openAgent`、`openTerminal` 或 `openProject`；`openProject` 打开新建工作区流程。导航会关闭紧凑布局的侧边栏。如果插件自行执行导航，完成后调用 `dismiss()`。

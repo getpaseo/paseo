@@ -214,16 +214,16 @@ SDK 根入口（`@getpaseo/plugin`）只包含共享数据、schema 和与运行
 
 Paseo 为客户端代码提供以下模块：
 
-| 模块                         | 用于                                                                                         |
-| ---------------------------- | -------------------------------------------------------------------------------------------- |
-| `@getpaseo/plugin`           | 共享数据、`defineRpc`、`defineSettings`、`defineAttachmentSource`、`RpcInput` 和 `RpcOutput` |
-| `@getpaseo/plugin/client/ui` | Paseo UI 组件和 UI hook                                                                      |
-| `@getpaseo/plugin/client`    | 客户端贡献 context、`usePaseo`、`useRpc`、`useSettings` 和数据 hook                          |
-| `@tanstack/react-query`      | 请求状态和缓存                                                                               |
-| `react`                      | 组件和 hook                                                                                  |
-| `react/jsx-runtime`          | 编译后的 JSX                                                                                 |
-| `react-native`               | 跨平台 UI                                                                                    |
-| `zod`                        | 共享 schema                                                                                  |
+| 模块                         | 用于                                                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `@getpaseo/plugin`           | 共享数据、`CONTRIBUTION_ID`、`assertContributionId`、`defineRpc`、`defineSettings`、`defineAttachmentSource`、`RpcInput` 和 `RpcOutput` |
+| `@getpaseo/plugin/client/ui` | Paseo UI 组件和 UI hook                                                                                                                 |
+| `@getpaseo/plugin/client`    | 客户端贡献 context、`usePaseo`、`useRpc`、`useSettings` 和数据 hook                                                                     |
+| `@tanstack/react-query`      | 请求状态和缓存                                                                                                                          |
+| `react`                      | 组件和 hook                                                                                                                             |
+| `react/jsx-runtime`          | 编译后的 JSX                                                                                                                            |
+| `react-native`               | 跨平台 UI                                                                                                                               |
+| `zod`                        | 共享 schema                                                                                                                             |
 
 宿主拥有与之配套的 React 和渲染器版本。SDK 的 React peer 范围允许补丁版本差异，以便工具链和 Node 使用者使用；它不会改变应用固定的 React 版本，也不保证与其他宿主的渲染器兼容。
 

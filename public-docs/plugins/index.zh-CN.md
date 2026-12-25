@@ -80,6 +80,8 @@ export default function contribute(server: PluginServerContext) {
 }
 ```
 
+客户端贡献 ID（界面、面板、侧边栏视图与项、Command Center 项、客户端斜杠命令名称、设置界面、主题、附件来源、按钮与时间线条目）必须匹配 `/^[a-z][a-z0-9-]*$/`（小写 kebab-case，不允许 `.` 或 `_`）。daemon 端 RPC 与订阅名称允许 `.` 和 `_`，动作与快捷键 ID 允许 `.`。在测试中可从 `@getpaseo/plugin` 导入 `CONTRIBUTION_ID` 或 `assertContributionId` 提前校验 ID。
+
 目录就是边界。`client/` 下的代码只编译进应用的包，`server/` 下的代码只编译进 daemon 的包，`shared/` 则编译进两者。跨越这条边界导入、在根目录添加代码文件，或在客户端代码中导入 `node:` 模块，都会导致编译错误。没有 daemon 端工作的插件可以省略 `index.server.ts`；没有 UI 的插件可以省略 `index.client.tsx`。
 
 客户端代码既在浏览器中运行，也在手机上运行。项目在不包含 DOM 库的情况下进行类型检查，因此在 `client/web.ts` 之外使用 `document` 和 `window` 都会报错；`client/web.ts` 演示了如何用 `Platform.OS` 把浏览器 API 隔离开，并提供原生端的后备实现。编写 UI 之前，请先阅读[跨平台规则](/docs/reference/plugins#cross-platform-rules)。
