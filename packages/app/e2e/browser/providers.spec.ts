@@ -1023,7 +1023,8 @@ test("Create never writes onto a provider that exists", async ({ page }) => {
       stopListening(true);
       await otherDevice.patchDaemonConfig({ providers: { junie: theirs } });
       await addJunie.click();
-      stopListening(false);
+      // Only the list comes back. A config push arriving late would fill the cache Add must fill.
+      gate.setServerMessageSuppressed("providers_snapshot_update", false);
       await expect(page.getByTestId("provider-detail-title")).toHaveText("Their Junie", {
         timeout: 30_000,
       });
