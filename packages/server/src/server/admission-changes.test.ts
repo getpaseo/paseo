@@ -498,10 +498,11 @@ describe("access control changes", () => {
       relayRequiresAuth: true,
     });
 
+    const returned = await host.connect("relay", { key });
+    expect(returned.outcome).toBe("owner + device credential");
     expect(response.payload).toMatchObject({
-      enrolledCredentialId: expect.stringMatching(/^cred_/),
+      enrolledCredentialId: signedIn(returned).credentialId,
     });
-    expect(await host.admissionOutcome("relay", { key })).toBe("owner + device credential");
   });
 
   test.each([

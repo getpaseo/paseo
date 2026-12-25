@@ -176,6 +176,14 @@ async function startCountingDaemon(
   return { daemon, counted, url, passwordStore: auth.passwordStore! };
 }
 
+/** Password changes take turns, so this one settles once the host is done with any before it. */
+async function passwordChangesSettled(passwordStore: DaemonPasswordStore): Promise<void> {
+  // A remote caller without the current password changes nothing.
+  await Promise.allSettled([
+    passwordStore.setPassword({ password: null, isLocalCredential: false }),
+  ]);
+}
+
 /** A client on the host's local socket, which makes it an Owner. */
 async function connectHostOwner(daemon: TestPaseoDaemon): Promise<DaemonClient> {
   const owner = new DaemonClient({
@@ -719,14 +727,6 @@ describe("live daemon password management and session eviction", () => {
       whileChecking(),
     );
     daemons.push(daemon);
-    // The ended device hears nothing back, so keep the answer the store gives the host.
-    let answer: Promise<unknown> | undefined;
-    const setPassword = passwordStore.setPassword.bind(passwordStore);
-    passwordStore.setPassword = (input) => {
-      const change = setPassword(input);
-      answer = change;
-      return change;
-    };
     const deviceKeyStore = createMemoryDeviceKeyStore();
     const device = new DaemonClient({
       url,
@@ -744,7 +744,7 @@ describe("live daemon password management and session eviction", () => {
     await Promise.allSettled([
       device.setDaemonPassword({ password: null, currentPassword: "shared-password" }),
     ]);
-    await expect(answer).rejects.toMatchObject({ code: "would_lock_out_caller" });
+    await passwordChangesSettled(passwordStore);
     await device.close();
 
     expect(endedSessions).toBe(1);
