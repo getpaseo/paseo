@@ -65,35 +65,59 @@ function describePolicy(view: AccessPolicyView): string {
     : "off (no pairing required)";
 }
 
+/** Who can connect, in the words of the app's Devices page (`devices.signIn.*`). */
+function describeSignIn(view: AccessPolicyView, hostPasswordConfigured: boolean): string {
+  if (hostPasswordConfigured) {
+    return "host password or invite required: anyone with either can connect";
+  }
+  if (view.mode === "protected") {
+    return "invite required: only people you invite can connect";
+  }
+  if (view.relayRequiresAuth) {
+    return "no sign-in required on direct connections: invite required over the relay";
+  }
+  return "no sign-in required: anyone who can reach this host can connect";
+}
+
 const PASSWORD_NOTE =
   "A daemon password also admits its holder and keeps access control on. Manage it with: paseo daemon set-password";
 
-const policySchema: OutputSchema<AccessPolicyView> = {
-  idField: "mode",
-  columns: [
-    { header: "ACCESS CONTROL", field: (view) => (view.mode === "protected" ? "on" : "off") },
-    {
-      header: "RELAY INVITES",
-      field: (view) => (view.relayRequiresAuth ? "required" : "not required"),
+/** The host's answer words the output without being part of it: `--json` is the same on every host. */
+function policySchema(
+  independentHostPassword: AccessStatus["independentHostPassword"],
+): OutputSchema<AccessPolicyView> {
+  return {
+    idField: "mode",
+    columns: [
+      { header: "ACCESS CONTROL", field: (view) => (view.mode === "protected" ? "on" : "off") },
+      {
+        header: "RELAY INVITES",
+        field: (view) => (view.relayRequiresAuth ? "required" : "not required"),
+      },
+      { header: "ACCOUNT", field: (view) => view.account.label },
+    ],
+    renderHuman: (result) => {
+      const view = result.data as AccessPolicyView;
+      const accessControl = independentHostPassword
+        ? `${view.mode === "protected" ? "on" : "off"} (${describeSignIn(view, independentHostPassword.configured)})`
+        : describePolicy(view);
+      const lines = [
+        `Access control: ${accessControl}`,
+        `Account:        ${view.account.label} (${view.account.id})`,
+        view.offline
+          ? "Daemon:         stopped, editing paseo.db directly; the next start picks this up"
+          : "Daemon:         running",
+      ];
+      if (!independentHostPassword) {
+        lines.push(PASSWORD_NOTE);
+      }
+      if (view.disconnectedSessionCount) {
+        lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);
+      }
+      return lines.join("\n");
     },
-    { header: "ACCOUNT", field: (view) => view.account.label },
-  ],
-  renderHuman: (result) => {
-    const view = result.data as AccessPolicyView;
-    const lines = [
-      `Access control: ${describePolicy(view)}`,
-      `Account:        ${view.account.label} (${view.account.id})`,
-      view.offline
-        ? "Daemon:         stopped, editing paseo.db directly; the next start picks this up"
-        : "Daemon:         running",
-      PASSWORD_NOTE,
-    ];
-    if (view.disconnectedSessionCount) {
-      lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);
-    }
-    return lines.join("\n");
-  },
-};
+  };
+}
 
 function toPolicyView(input: {
   control: AccessControl;
@@ -115,9 +139,10 @@ export async function runStatusCommand(
   options: CommandOptions,
   _command: Command,
 ): Promise<SingleResult<AccessPolicyView>> {
-  return withAccessControl(options, async (control) =>
-    single(toPolicyView({ control, state: await control.getStatus() }), policySchema),
-  );
+  return withAccessControl(options, async (control) => {
+    const state = await control.getStatus();
+    return single(toPolicyView({ control, state }), policySchema(state.independentHostPassword));
+  });
 }
 
 async function changePolicy(
@@ -133,7 +158,7 @@ async function changePolicy(
         state: { ...status, policy: applied.policy },
         disconnectedSessionCount: applied.disconnectedSessionCount,
       }),
-      policySchema,
+      policySchema(status.independentHostPassword),
     );
   });
 }
