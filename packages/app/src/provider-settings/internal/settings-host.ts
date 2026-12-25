@@ -1,3 +1,4 @@
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import {
   MutableDaemonConfigSchema,
   type GetProvidersSnapshotResponseMessage,
@@ -25,12 +26,12 @@ export function hostWith(stored: Stored) {
   const answers: ((error?: string) => void)[] = [];
   const secrets: unknown[] = [];
   /** One entry per snapshot the app asked for; calling it answers that request. */
-  const snapshots: ((generatedAt: string) => void)[] = [];
+  const snapshots: ((generatedAt: string, entries?: ProviderSnapshotEntry[]) => void)[] = [];
   const client = {
     getProvidersSnapshot: () =>
       new Promise<GetProvidersSnapshotResponseMessage["payload"]>((resolve) => {
-        snapshots.push((generatedAt) =>
-          resolve({ requestId: "snapshot", entries: [], generatedAt }),
+        snapshots.push((generatedAt, entries = []) =>
+          resolve({ requestId: "snapshot", entries, generatedAt }),
         );
       }),
     patchDaemonConfig: (patch: MutableDaemonConfigPatch) =>

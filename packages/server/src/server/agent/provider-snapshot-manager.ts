@@ -469,6 +469,9 @@ export class ProviderSnapshotManager {
       this.targetUsageScopes.delete(provider);
       this.usageActivityCache.delete(provider);
       this.usageActivityEpoch.set(provider, (this.usageActivityEpoch.get(provider) ?? 0) + 1);
+      // The client stays, and its installation answers came from the old credentials.
+      const client = this.providerClients[provider];
+      if (client) this.installations.forget(client);
     }
     this.clearProviderSnapshots(providers);
   }

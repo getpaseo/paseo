@@ -3,10 +3,6 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { ProviderAuthentication } from "@/authentication";
 import { ProviderInstallationSection } from "@/components/provider-installation-section";
-import {
-  useProviderInstallation,
-  type ProviderInstallationRead,
-} from "@/components/provider-installation";
 import { readAcpProviderInstallGuide } from "@/hooks/use-acp-provider-catalog";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -31,6 +27,10 @@ import { ProviderNotice } from "./provider-notice";
 import type { ProviderRefresh } from "./provider-refresh";
 import { ProviderSettingsForm } from "./provider-settings-form";
 import { SignInCommand } from "./sign-in-command";
+import {
+  useProviderInstallation,
+  type ProviderInstallationRead,
+} from "./use-provider-installation";
 
 export interface ProviderDetailState {
   provider: string;
@@ -75,7 +75,6 @@ export function useProviderDetail({
   const connected = useHostRuntimeIsConnected(serverId);
   const { canRemove, remove, removing, setEnabled, togglingProviderId } =
     useProviderConfigActions(serverId);
-  const installation = useProviderInstallation({ serverId, provider, visible: true });
   const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
   const startRenaming = useCallback(
     () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
@@ -88,6 +87,7 @@ export function useProviderDetail({
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
+  const installation = useProviderInstallation({ serverId, provider, entry: shown });
   const handleRemove = useCallback(() => {
     if (!shown) return;
     void remove(shown, label).then((removed) => {
@@ -139,7 +139,6 @@ export function readProviderView({
     entry,
     installation: detail.installation.state,
     installGuide: readAcpProviderInstallGuide(detail.provider),
-    secretMissing: missingSecret !== null,
   });
   const refresh: ProviderRefresh = {
     checkedAt: entry.fetchedAt,
