@@ -1232,7 +1232,7 @@ updateFailureTest(
 installationSettingsTest("Installation answers for the settings just saved", async ({ page }) => {
   const reports = await controlProviderReports(page);
   await openInstanceMissingItsKey(page);
-  const failedCheckWasShown = await watchForFailedCheck(page);
+  const expectNoFailedCheck = await watchForFailedCheck(page);
 
   await test.step("choosing a source that needs no key", async () => {
     await chooseProviderSetting(page, {
@@ -1241,6 +1241,7 @@ installationSettingsTest("Installation answers for the settings just saved", asy
       next: "CLI login",
     });
     await expectInstalledVersion(page, "1.0.0-cli-login");
+    await expectNoFailedCheck();
   });
 
   await test.step("choosing a source that needs a key", async () => {
@@ -1250,33 +1251,37 @@ installationSettingsTest("Installation answers for the settings just saved", asy
       next: "API key",
     });
     await expectNeedsKey(page);
+    await expectNoFailedCheck();
   });
 
   await test.step("saving the key", async () => {
     await saveProviderText(page, { field: "API key", value: "first-key" });
     await expectInstalledVersion(page, "1.0.0-first-key");
+    await expectNoFailedCheck();
   });
 
   await test.step("replacing the key", async () => {
     await saveProviderText(page, { field: "API key", value: "second-key" });
     await expectInstalledVersion(page, "1.0.0-second-key");
+    await expectNoFailedCheck();
   });
 
   await test.step("clearing the key while the host is slow to report it gone", async () => {
     reports.hold();
+    const readBack = reports.secretReadBackHeld();
     await clearProviderKey(page);
-    // Long enough for an answer asked for before the report to reach the screen.
-    await page.waitForTimeout(1000);
+    await readBack;
+    await expectInstalledVersion(page, "1.0.0-second-key");
     reports.release();
     await expectNeedsKey(page);
+    await expectNoFailedCheck();
   });
 
   await test.step("saving a key again", async () => {
     await saveProviderText(page, { field: "API key", value: "third-key" });
     await expectInstalledVersion(page, "1.0.0-third-key");
+    await expectNoFailedCheck();
   });
-
-  expect(await failedCheckWasShown()).toBe(false);
 });
 
 // ---------------------------------------------------------------------------

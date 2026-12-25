@@ -162,9 +162,10 @@ export function createProviderSettingsWriter({
       await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
         () => {},
       );
-      // A replaced value leaves the snapshot as it was. This comes after the read, so a page that
-      // has not yet heard a key is gone never shows what the host says without it.
-      resetProviderInstallation(queryClient, serverId, providerId);
+      // A replaced value leaves the snapshot as it was, so ask again here. Clearing always changes
+      // it, and asking before the page knows that would show a refusal for a key it still lists.
+      // This comes after the read, so a first save is not answered ahead of the status line.
+      if (value !== null) resetProviderInstallation(queryClient, serverId, providerId);
     },
   };
 }

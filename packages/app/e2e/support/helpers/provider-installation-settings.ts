@@ -143,19 +143,33 @@ const PROVIDER_REPORTS = new Set(["providers_snapshot_update", "get_providers_sn
  */
 export async function controlProviderReports(page: Page) {
   let held: Array<() => void> | null = null;
+  let secretSaved = false;
+  let readBackHeld = () => {};
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const envelope = parseWsJsonFrame<{ type?: string; message?: { type?: string } }>(message);
       const type = (envelope?.message ?? envelope)?.type ?? "";
-      if (held && PROVIDER_REPORTS.has(type)) held.push(() => browser.send(message));
-      else browser.send(message);
+      if (held && PROVIDER_REPORTS.has(type)) {
+        held.push(() => browser.send(message));
+        if (secretSaved && type === "get_providers_snapshot_response") readBackHeld();
+        return;
+      }
+      if (type === "provider.instance.secrets.set.response") secretSaved = true;
+      browser.send(message);
     });
   });
   return {
     hold(): void {
       held = [];
+      secretSaved = false;
+    },
+    /** Resolves once the host has stored a secret and the app's read of the result is waiting. */
+    secretReadBackHeld(): Promise<void> {
+      return new Promise((resolve) => {
+        readBackHeld = resolve;
+      });
     },
     release(): void {
       for (const send of held ?? []) send();
@@ -164,17 +178,23 @@ export async function controlProviderReports(page: Page) {
   };
 }
 
-/** Notes a failed check the moment it is rendered, however briefly it stays. */
-export async function watchForFailedCheck(page: Page): Promise<() => Promise<boolean>> {
+/**
+ * Notes a failed check in Installation the moment it is rendered, however briefly it stays. Call
+ * the returned function after each change to learn whether that change showed one.
+ */
+export async function watchForFailedCheck(page: Page): Promise<() => Promise<void>> {
   await page.evaluate((failure) => {
     const seen = window as unknown as { failedCheckRendered: boolean };
     seen.failedCheckRendered = false;
     new MutationObserver(() => {
-      if (document.body.innerText.includes(failure)) seen.failedCheckRendered = true;
+      const installation = document.querySelector('[data-testid="provider-installation"]');
+      if (installation?.textContent?.includes(failure)) seen.failedCheckRendered = true;
     }).observe(document.body, { subtree: true, childList: true, characterData: true });
   }, FAILED_CHECK);
-  return () =>
-    page.evaluate(
+  return async () => {
+    const shown = await page.evaluate(
       () => (window as unknown as { failedCheckRendered: boolean }).failedCheckRendered,
     );
+    expect(shown, "Installation showed a failed check").toBe(false);
+  };
 }
