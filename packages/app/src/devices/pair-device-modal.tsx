@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PairDeviceSection } from "@/devices/pair-device-section";
@@ -15,15 +15,7 @@ const SNAP_POINTS: string[] = ["80%", "92%"];
 
 export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDeviceModalProps) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<"relay" | "password">("relay");
-
-  const showRelay = useCallback(() => setStep("relay"), []);
-  const password = useSetPasswordStep({ serverId, sheetVisible: visible, onDone: showRelay });
-  const { begin: beginPassword } = password;
-  const handleOpenPassword = useCallback(() => {
-    beginPassword();
-    setStep("password");
-  }, [beginPassword]);
+  const password = useSetPasswordStep(serverId, visible);
 
   const relayHeader = useMemo<SheetHeader>(
     () => ({ title: t("settings.host.pairDevices.rowTitle") }),
@@ -32,23 +24,17 @@ export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDevi
 
   return (
     <AdaptiveModalSheet
-      header={step === "password" ? password.header : relayHeader}
+      header={password.shown?.header ?? relayHeader}
       visible={visible}
       onClose={onClose}
-      onDismiss={showRelay}
+      onDismiss={password.close}
       dismissible={password.dismissible}
       snapPoints={SNAP_POINTS}
       desktopMaxWidth={480}
       testID={testID}
     >
-      {step === "password" ? (
-        password.content
-      ) : (
-        <PairDeviceSection
-          serverId={serverId}
-          onClose={onClose}
-          onOpenPassword={handleOpenPassword}
-        />
+      {password.shown?.content ?? (
+        <PairDeviceSection serverId={serverId} onClose={onClose} onOpenPassword={password.open} />
       )}
     </AdaptiveModalSheet>
   );

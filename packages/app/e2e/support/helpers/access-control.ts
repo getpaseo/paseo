@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import type { ClientRequestRouteHandle, DaemonWebSocketGate } from "./daemon-websocket-gate";
 import { connectAsOwner } from "./host-owner";
 import { runBuiltCli, type IsolatedHostDaemon } from "./isolated-host-daemon";
 
@@ -94,6 +95,14 @@ export async function submitNewHostPassword(page: Page, password: string): Promi
   await page.getByTestId("daemon-password-new-input").fill(password);
   await page.getByTestId("daemon-password-confirm-input").fill(password);
   await submitHostPasswordSheet(page);
+}
+
+/** Keeps the next password change from reaching the host until the test releases it. */
+export function holdPasswordChange(gate: DaemonWebSocketGate): ClientRequestRouteHandle {
+  return gate.routeClientRequests(
+    (request) => (request.type === "daemon.auth.password.set.request" ? "hold" : null),
+    "The password change is held",
+  );
 }
 
 /** The password was submitted and its form is still open, waiting for the host. */

@@ -250,57 +250,66 @@ function useOpenPasswordForm(model: DaemonPasswordFormModel, host: PasswordHost)
   return { model, state };
 }
 
+/** Setting a password as one step of another sheet. */
 export interface SetPasswordStep {
-  /** Starts the step with an empty form. */
-  begin: () => void;
+  /** Enters the step with an empty form. */
+  open: () => void;
+  /** Leaves the step for good, with what was typed in it. */
+  close: () => void;
+  /** What the sheet shows during the step. Null outside it. */
+  shown: { header: SheetHeader; content: ReactNode } | null;
   /** False while the host has yet to answer, when leaving would lose its answer. */
   dismissible: boolean;
-  header: SheetHeader;
-  content: ReactNode;
 }
 
-/** Setting a password as one step of another sheet, which shows it between `begin` and `onDone`. */
-export function useSetPasswordStep({
-  serverId,
-  sheetVisible,
-  onDone,
-}: {
-  serverId: string;
-  sheetVisible: boolean;
-  /** The password was set, or the user turned back. */
-  onDone: () => void;
-}): SetPasswordStep {
+const subscribeToNothing = () => () => {};
+
+export function useSetPasswordStep(serverId: string, sheetVisible: boolean): SetPasswordStep {
   const { t } = useTranslation();
   // Read from the moment the sheet opens, so the step has it all on its first frame.
   const host = usePasswordHost(serverId, useLiveClients(serverId, sheetVisible), sheetVisible);
-  const [model, setModel] = useState(() => openDaemonPasswordForm({ mode: "set", host }));
-  const form = useOpenPasswordForm(model, host);
-  const { submitting } = form.state;
+  const [model, setModel] = useState<DaemonPasswordFormModel | null>(null);
+  const isSubmitting = () => model?.getState().submitting === true;
+  const submitting = useSyncExternalStore(
+    model?.subscribe ?? subscribeToNothing,
+    isSubmitting,
+    isSubmitting,
+  );
 
-  const begin = useCallback(() => setModel(openDaemonPasswordForm({ mode: "set", host })), [host]);
-  // A form that succeeded stays submitted, which would hold the sheet on the step it goes back to.
-  const finish = useCallback(() => {
-    begin();
-    onDone();
-  }, [begin, onDone]);
+  const open = useCallback(() => setModel(openDaemonPasswordForm({ mode: "set", host })), [host]);
+  const close = useCallback(() => setModel(null), []);
   const header = useMemo<SheetHeader>(
     () => ({
       title: t("devices.password.setTitle"),
       back: {
         onPress: () => {
-          if (!submitting) finish();
+          if (!submitting) close();
         },
         label: t("common.actions.back"),
       },
     }),
-    [finish, submitting, t],
+    [close, submitting, t],
   );
-  return {
-    begin,
-    dismissible: !submitting,
+  const shown = model && {
     header,
-    content: <DaemonPasswordForm serverId={serverId} form={form} onClose={finish} />,
+    content: <SetPasswordForm serverId={serverId} model={model} host={host} onClose={close} />,
   };
+  return { open, close, shown, dismissible: !submitting };
+}
+
+function SetPasswordForm({
+  serverId,
+  model,
+  host,
+  onClose,
+}: {
+  serverId: string;
+  model: DaemonPasswordFormModel;
+  host: PasswordHost;
+  onClose: () => void;
+}) {
+  const form = useOpenPasswordForm(model, host);
+  return <DaemonPasswordForm serverId={serverId} form={form} onClose={onClose} />;
 }
 
 interface DaemonPasswordFormProps {

@@ -20,7 +20,7 @@ const iconProps = (theme: Theme) => ({
 });
 const plusIcon = <ThemedPlus uniProps={iconProps} />;
 
-type PairStep = "ways" | "relay" | "password";
+type PairStep = "ways" | "relay";
 
 /**
  * The Devices header action. A host with accounts offers `Pair or invite` to whoever may manage
@@ -60,6 +60,8 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");
+  const password = useSetPasswordStep(serverId, visible);
+  const { close: closePassword } = password;
 
   const handleOpen = useCallback(() => {
     setStep("ways");
@@ -70,20 +72,12 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   }, []);
   const handleDismiss = useCallback(() => {
     setStep("ways");
-  }, []);
+    closePassword();
+  }, [closePassword]);
   const handleOpenRelay = useCallback(() => setStep("relay"), []);
   const handleBackToWays = useCallback(() => setStep("ways"), []);
-  const password = useSetPasswordStep({ serverId, sheetVisible: visible, onDone: handleOpenRelay });
-  const { begin: beginPassword, header: passwordHeader } = password;
-  const handleOpenPassword = useCallback(() => {
-    beginPassword();
-    setStep("password");
-  }, [beginPassword]);
 
   const header = useMemo<SheetHeader>(() => {
-    if (step === "password") {
-      return passwordHeader;
-    }
     if (step === "relay") {
       return {
         title: t("devices.relay.title"),
@@ -96,22 +90,18 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
     return {
       title: t("settings.host.pairDevices.rowTitle"),
     };
-  }, [handleBackToWays, passwordHeader, step, t]);
+  }, [handleBackToWays, step, t]);
 
   let sheetTestID = "devices-pair-sheet";
-  if (step === "relay") sheetTestID = "devices-relay-pairing";
-  else if (step === "password") sheetTestID = "devices-pair-password-step";
+  if (password.shown) sheetTestID = "devices-pair-password-step";
+  else if (step === "relay") sheetTestID = "devices-relay-pairing";
 
   let sheetContent: React.ReactNode;
-  if (step === "password") {
-    sheetContent = password.content;
+  if (password.shown) {
+    sheetContent = password.shown.content;
   } else if (step === "relay") {
     sheetContent = (
-      <PairDeviceSection
-        serverId={serverId}
-        onClose={handleClose}
-        onOpenPassword={handleOpenPassword}
-      />
+      <PairDeviceSection serverId={serverId} onClose={handleClose} onOpenPassword={password.open} />
     );
   } else {
     sheetContent = <WaysToConnect serverId={serverId} onOpenRelay={handleOpenRelay} />;
@@ -128,7 +118,7 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
         {t("settings.host.pairDevices.rowTitle")}
       </Button>
       <AdaptiveModalSheet
-        header={header}
+        header={password.shown?.header ?? header}
         visible={visible}
         onClose={handleClose}
         onDismiss={handleDismiss}

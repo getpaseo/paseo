@@ -44,6 +44,7 @@ import {
   expectRelayOffInPairOrInvite,
   openDevicesPage,
   openPasswordStepOfPairing,
+  openRelayPairing,
   goBackInSheet,
   expectPairingSaysPasswordProtected,
   openPairOrInviteSheet,
@@ -75,6 +76,7 @@ import {
   expectThisDeviceListedOnce,
   expectToast,
   expectWrongHostPassword,
+  holdPasswordChange,
   openEnableAccessControl,
   openHostPasswordSheet,
   requireInvitesOverRelay,
@@ -282,10 +284,14 @@ test("sets, changes and removes the password of a host without accounts", async 
   try {
     await stripServerFeature(page, { port: String(daemon.port), feature: "daemonAccounts" });
     await openDevicesPage(page, daemon);
-    await openHostPasswordSheet(page);
-    await expectPasswordSheetSays(page, "Anyone with this password gets full control.");
-    await submitNewHostPassword(page, "correct-horse-battery");
-    await expectHostPasswordSheetClosed(page);
+    await test.step("Setting it from the sheet that pairs a device", async () => {
+      await openRelayPairing(page);
+      await openPasswordStepOfPairing(page);
+      await expectPasswordSheetSays(page, "Anyone with this password gets full control.");
+      await submitNewHostPassword(page, "correct-horse-battery");
+      await expectPairingSaysPasswordProtected(page);
+      await closeRelayPairing(page.getByTestId("devices-relay-pairing"));
+    });
     await expectHostPassword(page, "On");
 
     await openHostPasswordSheet(page);
@@ -384,10 +390,7 @@ test("the host password sheet keeps saying what was submitted until the host ans
   try {
     const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
     await preparePairingHost(page, daemon);
-    const passwordChange = gate.routeClientRequests(
-      (request) => (request.type === "daemon.auth.password.set.request" ? "hold" : null),
-      "The password change is held",
-    );
+    const passwordChange = holdPasswordChange(gate);
     await openHostPasswordSheet(page);
     await submitNewHostPassword(page, "correct-horse-battery");
     await passwordChange.waitForHeldRequest();
@@ -412,10 +415,7 @@ test("a pairing sheet stays on its password step until the host answers", async 
   try {
     const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
     await openSetupMobileStep(page, daemon);
-    const passwordChange = gate.routeClientRequests(
-      (request) => (request.type === "daemon.auth.password.set.request" ? "hold" : null),
-      "The password change is held",
-    );
+    const passwordChange = holdPasswordChange(gate);
     const pairing = await openRelayPairingFromSetup(page);
     await openPasswordStepOfPairing(pairing);
     await submitNewHostPassword(page, "correct-horse-battery");
