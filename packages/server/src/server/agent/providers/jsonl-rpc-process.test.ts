@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import pino from "pino";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { JsonlRpcProcess, type JsonlRpcExit } from "./jsonl-rpc-process.js";
 
@@ -546,6 +546,128 @@ describe("JsonlRpcProcess", () => {
     } finally {
       await transport.close();
     }
+  });
+});
+
+describe("stdin failure before exit", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("blocks writes immediately and reports exit stderr before rejecting pending requests", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const events: string[] = [];
+    const exit = nextExit(transport);
+    transport.onExit(() => events.push("exit"));
+    const { id, promise } = transport.startRequest({ type: "get_state" }, 1);
+    const pending = transport.request({ type: "hang" }, null);
+    function recordRejection(error: Error) {
+      events.push("rejected");
+      return error;
+    }
+    const outcomes = [promise.catch(recordRejection), pending.catch(recordRejection)];
+    const failure = new Error("broken pipe");
+    const written = child.stdin.readableLength;
+    child.stdin.emit("error", failure);
+    expect(transport.closed.reason).toBe(failure);
+    transport.send({ type: "notice" });
+    await expect(transport.request({ type: "echo" })).rejects.toThrow("process is closed");
+    expect(child.stdin.readableLength).toBe(written);
+
+    child.stdout.write(`${JSON.stringify({ type: "response", id, success: true })}\n`);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(events).toEqual([]);
+    child.stderr.write("Error: Unknown option: --invalid-option\n");
+    child.emit("exit", 1, null);
+    const { error } = await exit;
+    expect(error.message).toContain("Error: Unknown option: --invalid-option");
+    for (const outcome of outcomes) expect(await outcome).toBe(error);
+    expect(events).toEqual(["exit", "rejected", "rejected"]);
+    expect(transport.closed.reason).toBe(failure);
+  });
+
+  test("keeps the original error on a silent exit", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const failure = new Error("broken pipe");
+    const request = transport.request({ type: "hang" }, null);
+    child.stdin.emit("error", failure);
+    child.emit("exit", 1, null);
+    await expect(request).rejects.toBe(failure);
+  });
+
+  test("bounds the wait even without a request timeout and refuses Stop without exit", async () => {
+    const child = createInMemoryChildProcess();
+    const kill = vi.fn(() => true);
+    child.kill = kill;
+    const transport = startProcess({ child, gracefulSignalScope: "process" });
+    const failure = new Error("broken pipe");
+    const rejected = vi.fn();
+    void transport.request({ type: "hang" }, null).catch(rejected);
+    child.stdin.emit("error", failure);
+    const stopped = vi.fn();
+    void transport.requestStopWork({ type: "abort" }).then(stopped, stopped);
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(90);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    expect(stopped).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    expect(kill).toHaveBeenLastCalledWith("SIGKILL");
+    expect(stopped).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+  });
+
+  test("explicit close rejects immediately and waits with Stop for cleanup", async () => {
+    const child = createInMemoryChildProcess();
+    child.kill = () => true;
+    const transport = startProcess({ child });
+    const rejected = vi.fn();
+    void transport.request({ type: "hang" }).catch(rejected);
+    child.stdin.emit("error", new Error("broken pipe"));
+    const reason = new Error("canceled");
+    const cleanedUp = vi.fn();
+    const stopped = transport.requestStopWork({ type: "abort" }).then(cleanedUp);
+    const closed = transport.close(reason).then(cleanedUp);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(cleanedUp).not.toHaveBeenCalled();
+    child.emit("exit", null, "SIGTERM");
+    await Promise.all([stopped, closed]);
+    expect(cleanedUp).toHaveBeenCalledTimes(2);
+  });
+
+  test("a stream failure takes precedence over stdin and exit stderr", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const exit = nextExit(transport);
+    const rejected = vi.fn();
+    void transport.request({ type: "hang" }).catch(rejected);
+    child.stdin.emit("error", new Error("broken pipe"));
+    child.stderr.write("other diagnostics");
+    child.stdout.write(Buffer.alloc(64 * 1024 * 1024 + 1, "x"));
+    await vi.advanceTimersByTimeAsync(0);
+    const { error } = await exit;
+    expect(error.name).toBe("ProviderStreamLimitError");
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
+  test("a child error rejects immediately during the wait", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const rejected = vi.fn();
+    void transport.request({ type: "hang" }).catch(rejected);
+    child.stdin.emit("error", new Error("broken pipe"));
+    const failure = new Error("spawn failed");
+    child.emit("error", failure);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith(failure);
   });
 });
 
