@@ -3073,13 +3073,14 @@ it("launches past stale records without signaling an unrelated live pid", async 
   const paseoHome = createTemporaryHome();
   // One worker died; another died and its pid now runs an unrelated process, so nothing
   // listens on its socket. Neither may count against the two-worker limit or be signaled.
-  const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  await waitForProcessExit({ kind: "child-process", child: exited }, { timeoutMs: 5_000 });
   const reusedPortFile = join(paseoHome, "reused.port");
   const reused = spawn(process.execPath, ["-e", buildTcpTestProgramScript(reusedPortFile)], {
     stdio: "ignore",
   });
   try {
+    // Spawned while `reused` runs, so the two stale records get different pids and files.
+    const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    await waitForProcessExit({ kind: "child-process", child: exited }, { timeoutMs: 5_000 });
     const reusedPort = await waitForTcpPortFile(reusedPortFile);
     for (const pid of [exited.pid!, reused.pid!]) {
       writeTerminalWorkerRecord(paseoHome, {
@@ -3098,9 +3099,10 @@ it("launches past stale records without signaling an unrelated live pid", async 
     trackTerminal(await manager.createTerminal({ workspaceId: "ws-no-identity", cwd: paseoHome }));
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(exited.pid);
-    expect(records.map((record) => record.pid)).not.toContain(reused.pid);
+    // Only the new worker's record is left. Its pid can be the exited process's, so the
+    // record id is what tells it apart from the stale ones.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toMatch(/^dead-worker-/);
     expect(reused.exitCode).toBeNull();
     expect(reused.signalCode).toBeNull();
     expect(await probeTcpPort(reusedPort)).toBe("alive");
@@ -3180,8 +3182,9 @@ it("reaps a stranded worker on startup and launches a fresh worker without leaki
     await expectEcho(session, "fresh:", "ok");
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(stranded.pid);
+    // The new worker can get the stranded one's pid, so the record id tells them apart.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toBe(strandedRecordId);
   } finally {
     if (stranded.exitCode === null && stranded.signalCode === null) {
       stranded.kill("SIGKILL");
@@ -3275,6 +3278,7 @@ async function withRegisteredWorker(
   run: (registered: {
     worker: Awaited<ReturnType<typeof spawnStrandableWorker>>;
     recordPath: string;
+    recordId: string;
   }) => Promise<void>,
 ): Promise<void> {
   const { paseoHome, protocolVersion } = options;
@@ -3295,7 +3299,7 @@ async function withRegisteredWorker(
       secret: "registered-worker-secret",
       terminals: [],
     });
-    await run({ worker, recordPath });
+    await run({ worker, recordPath, recordId });
   } finally {
     worker.kill();
     await waitForProcessExit(
@@ -3308,7 +3312,7 @@ async function withRegisteredWorker(
 it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
   const paseoHome = createTemporaryHome();
   const protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION;
-  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ worker }) => {
+  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ worker, recordId }) => {
     manager = await startRealWorkerManager({ paseoHome });
     worker.strand();
     await waitForProcessExit({ kind: "child-process", child: worker.child }, { timeoutMs: 40_000 });
@@ -3323,8 +3327,9 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
     await expectEcho(session, "replaced:", "ok");
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(worker.pid);
+    // The new worker can get the stranded one's pid, so the record id tells them apart.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toBe(recordId);
   });
 }, 90000);
 

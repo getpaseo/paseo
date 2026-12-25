@@ -1,5 +1,5 @@
 import type { ProviderInstallationState } from "@/components/provider-installation-section";
-import { readBlocker } from "./row-summary";
+import { readBlocker, type Blocker } from "./blocker";
 import type { ProviderEntry } from "./provider-config";
 
 /** What the status line of a provider's header says. */
@@ -7,10 +7,7 @@ export type ProviderStatus =
   | { kind: "removing" }
   | { kind: "checking" }
   | { kind: "available" }
-  | { kind: "notInstalled" }
-  | { kind: "disabled" }
-  /** Cannot run until this required secret is set. */
-  | { kind: "secretRequired"; field: string }
+  | Exclude<Blocker, { kind: "failing" }>
   /** The provider failed. `error` is the host's whole message, or null when it gave none. */
   | { kind: "unavailable"; error: string | null };
 

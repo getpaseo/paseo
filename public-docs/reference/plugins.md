@@ -383,7 +383,7 @@ Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navi
 
 #### Open a workspace browser
 
-Use `navigation.openBrowser` from a surface or panel. Check availability before rendering
+Use `navigation.openBrowser` from any surface that receives `navigation`. Check availability before rendering
 the action. This workspace panel chooses an external link on other platforms:
 
 ```tsx
@@ -2624,15 +2624,16 @@ of its items, else the first host.
 
 `Component` receives `PluginSidebarItemProps`:
 
-| Field                     | Meaning                                                                                       |
-| ------------------------- | --------------------------------------------------------------------------------------------- |
-| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                    |
-| `currentScreen`           | `{ screenId, params }` of this plugin's screen open on the item's host, or `null`.            |
-| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.        |
-| `openPopover(Content)`    | Opens `Content` anchored to the pressed row on wide layouts and as a bottom sheet on compact. |
+| Field                     | Meaning                                                                                                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                       |
+| `navigation`              | As in `PluginScreenProps`. Opening a target closes the item's popover and compact sidebar. Older apps pass none. |
+| `currentScreen`           | `{ screenId, params }` of this plugin's screen open on the item's host, or `null`.                               |
+| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.                           |
+| `openPopover(Content)`    | Opens `Content` anchored to the pressed row on wide layouts and as a bottom sheet on compact.                    |
 
-`Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
-closes the popover.
+`Content` receives `theme`, `host`, `layout`, `navigation`, `close()`, and `openScreen(input)`.
+Opening a screen, agent, workspace, or browser closes the popover.
 
 Popovers hand your component a raw bounded canvas with no host scroll wrapper or outer padding
 (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at
@@ -3221,6 +3222,7 @@ Unknown providers render Paseo's standard provider fallback.
 | ------------------------- | ------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                      |
 | `agentId`                 | The conversation's agent ID.                                                    |
+| `navigation`              | As in `PluginScreenProps`. Older apps pass none.                                |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
 Footer items do not receive the plugin client as a prop. To play audio, pass `client.playAudio` from the contribution closure to the component. You can also play audio from a command or action handler that has access to the client.
@@ -3356,7 +3358,8 @@ when OMP records no intent. OMP 19 and later do not record it for Paseo agents u
 OMP's `tools.intentTracing` setting or set `PI_INTENT_TRACING`. Paseo's built-in timeline does not
 display it.
 
-Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, and `layout`. Paseo validates
+Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, `layout`, and `navigation`. Older apps pass no `navigation`, so hide
+the actions that need it when it is absent. Paseo validates
 `item.data` with the registered schema before rendering. Keep transformers synchronous and
 deterministic. Paseo memoizes results by source-item reference and derives replacement identity from
 the source row, so updates to one streaming item do not remount its renderer. Render `<StreamedText text={item.data.text} phase={item.data.phase} />` from
@@ -3525,7 +3528,8 @@ Call `client.openSettings(id)` or a Command Center callback's `openSettings(id)`
 of your own screens. Each installation has its own values and route, even when several hosts
 install the same plugin.
 
-The component receives `PluginSurfaceProps`. Paseo owns the header, back navigation, safe areas,
+The component receives `PluginSurfaceProps`. Older apps pass no `navigation` to settings screens, so
+hide the actions that need it when it is absent. Paseo owns the header, back navigation, safe areas,
 scrolling, and the centered settings column. Compact windows push a full-screen detail; wide
 windows keep the settings sidebar. Render content inside that frame using React Native components.
 A disabled or removed plugin leaves an unavailable screen with working Back navigation.
@@ -4834,10 +4838,11 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 | ------------------------- | ------------------------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                        |
 | `workspaceId`, `agentId`  | The tab's workspace and agent IDs.                                                                |
+| `navigation`              | As in `PluginScreenProps`. Opening a target closes the pill's popover. Older apps pass none.      |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
 | `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to `>=0.20.0`: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
+`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `navigation`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to `>=0.20.0`: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). Opening a screen, agent, workspace, or browser closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
@@ -5030,7 +5035,9 @@ Choosing an action closes the menu; opening another page keeps it open.
 Render a React Native icon or indicator within the supplied size. Paseo bounds the icon slot and
 owns all pointer interaction. The icon component can use plugin hooks.
 
-`PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
+`PluginButtonContentProps` contains `theme`, `host`, `layout`, `navigation`, the target context,
+and `close()`. Opening a target through `navigation` closes the popover. Older apps pass no
+`navigation`, so hide the actions that need it when it is absent.
 Paseo owns anchoring, bounds (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on desktop; 80% max
 sheet height with bottom safe-area clearance on compact layouts), and sheet presentation, and hands
 your component a raw bounded canvas with no host scroll wrapper or outer padding. Supply your own

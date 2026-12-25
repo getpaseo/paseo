@@ -165,7 +165,10 @@ async function createListedPlugin(root: string, commitMessage: string) {
         icon: "changelog",
       },
     ],
-    funding: [{ platform: "github", url: "https://github.com/sponsors/acme" }],
+    funding: [
+      { platform: "github", url: "https://github.com/sponsors/acme" },
+      { platform: "kofi", url: "https://ko-fi.com/acme" },
+    ],
     scorecardSummary: {
       health: { grade: "excellent" },
       review: { status: "passed", score: 4, noteCount: 0 },
@@ -255,19 +258,6 @@ function createRelatedFixtures(date: string, ownListings: readonly ListingSpec[]
       publishedAt: date,
       installs,
     };
-    if (id === "acme/pr-radar") {
-      entry.funding = [
-        { platform: "github", url: "https://github.com/sponsors/acme" },
-        { platform: "kofi", url: "https://ko-fi.com/acme" },
-        { platform: "buymeacoffee", url: "https://buymeacoffee.com/acme" },
-        { platform: "opencollective", url: "https://opencollective.com/acme" },
-        { platform: "patreon", url: "https://patreon.com/acme" },
-        { platform: "polar", url: "https://polar.sh/acme" },
-        { platform: "liberapay", url: "https://liberapay.com/acme" },
-        { platform: "paypal", url: "https://paypal.me/acme" },
-        { url: "https://ifdian.net/a/acme" },
-      ];
-    }
     return entry;
   });
 }

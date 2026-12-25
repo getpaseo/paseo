@@ -64,7 +64,7 @@ export interface PluginHostNavigationActions {
   }) => void;
 }
 
-interface PluginNavigableHostProps extends PluginHostProps {
+export interface PluginSurfaceProps extends PluginHostProps {
   /** Client-owned navigation. Undefined on older hosts; hide dependent affordances when absent. */
   readonly navigation?: PluginHostNavigationActions & {
     /** This client supports the focusHost option on agent/workspace navigation. */
@@ -91,15 +91,13 @@ export interface PluginScreenLocation {
   params: PluginScreenParams;
 }
 
-export interface PluginSurfaceProps extends PluginNavigableHostProps {}
-
 export interface PluginScreenProps extends PluginSurfaceProps {
   /** The params the screen was opened with; `{}` when none. */
   params: PluginScreenParams;
   openScreen(input: PluginOpenScreenInput): void;
 }
 
-export interface PluginPopoverProps extends PluginHostProps {
+export interface PluginPopoverProps extends PluginSurfaceProps {
   close(): void;
   openScreen(input: PluginOpenScreenInput): void;
 }
@@ -113,7 +111,7 @@ export interface PluginComposerPillPopoverProps extends PluginPopoverProps {
   agentId: string;
 }
 
-export interface PluginComposerPillItemProps extends PluginHostProps {
+export interface PluginComposerPillItemProps extends PluginSurfaceProps {
   workspaceId: string;
   agentId: string;
   openScreen(input: PluginOpenScreenInput): void;
@@ -142,7 +140,7 @@ export interface PluginComposerPillItemContribution<Text extends PluginText = st
 /** Paseo composer pills a plugin item can offer to replace. */
 export type PluginReplaceablePill = "subagents";
 
-export interface PluginSidebarItemProps extends PluginHostProps {
+export interface PluginSidebarItemProps extends PluginSurfaceProps {
   /** This plugin's screen open on this item's host, with its params, else null. */
   currentScreen: PluginScreenLocation | null;
   openScreen(input: PluginOpenScreenInput): void;
@@ -273,7 +271,7 @@ export interface PluginTab {
  * - **`tab`**: handle for panel-owned persisted UI state (`tab.state` / `tab.setState`), dirty
  *   status (`tab.setModified`), and layout tab ID (`tab.id`).
  */
-export interface PluginPanelProps<Params> extends PluginNavigableHostProps {
+export interface PluginPanelProps<Params> extends PluginSurfaceProps {
   workspaceId: string;
   /** Caller-sent, read-only inputs and retargeting hints for what this tab should show. */
   readonly params: Readonly<Params>;
@@ -543,7 +541,7 @@ export interface PluginSidebarContribution<Text extends PluginText = string> {
 }
 
 /** A per-agent surface at the bottom of the scrolling chat, before Paseo's turn status. */
-export interface PluginChatFooterItemProps extends PluginHostProps {
+export interface PluginChatFooterItemProps extends PluginSurfaceProps {
   agentId: string;
   openScreen(input: PluginOpenScreenInput): void;
 }
@@ -568,7 +566,7 @@ export type PluginTimelineTransformerContribution<
     }
   : never;
 
-export interface PluginTimelineItemProps<Data = unknown> extends PluginHostProps {
+export interface PluginTimelineItemProps<Data = unknown> extends PluginSurfaceProps {
   agentId: string;
   item: {
     type: "plugin";

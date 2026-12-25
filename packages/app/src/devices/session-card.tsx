@@ -7,8 +7,9 @@ import { formatSessionTitle, formatTransportLabel } from "./device-display";
 import { StatusDot } from "./status-dot";
 
 const ONLINE_DOT = <StatusDot tone="online" />;
+const OFFLINE_DOT = <StatusDot tone="offline" />;
 
-/** The connected devices a confirmation names: who each one is and how it is connected. */
+/** The other connections a confirmation names: who each one is and how it is connected. */
 export function SessionCard({
   sessions,
   testID,
@@ -25,7 +26,7 @@ export function SessionCard({
   );
 }
 
-/** Stands in for the cards while a confirmation cannot name the connected devices. */
+/** Stands in for the card while a confirmation cannot name the connected devices. */
 export function SessionsPending({
   status,
   testID,
@@ -38,26 +39,25 @@ export function SessionsPending({
     <Text style={styles.pending} testID={testID}>
       {t(
         status === "loading"
-          ? "devices.accessImpact.clientsLoading"
-          : "devices.accessImpact.clientsUnavailable",
+          ? "devices.accessControl.clientsLoading"
+          : "devices.accessControl.clientsUnavailable",
       )}
     </Text>
   );
 }
 
-function SessionRow({ session }: { session: DaemonSessionSummary }) {
+/**
+ * One connection. `hint` replaces how it is connected. The host keeps a session for a while after its
+ * socket closes, and the row does not guess why it closed: a command that finished never returns.
+ */
+export function SessionRow({ session, hint }: { session: DaemonSessionSummary; hint?: string }) {
   const { t } = useTranslation();
-  const title = formatSessionTitle(session, t);
-  const thisDevice = t("devices.connected.thisDevice");
-  const hint =
-    session.isCurrentSession && title !== thisDevice
-      ? thisDevice
-      : formatTransportLabel(session.transport, null, t);
+  const isOpen = session.socketCount > 0;
   return (
     <SettingsRow
-      label={title}
-      hint={hint}
-      leading={ONLINE_DOT}
+      label={formatSessionTitle(session, t)}
+      hint={hint ?? formatTransportLabel(session.transport, null, t)}
+      leading={isOpen ? ONLINE_DOT : OFFLINE_DOT}
       testID={`connected-session-${session.sessionId}`}
     />
   );

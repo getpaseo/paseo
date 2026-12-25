@@ -75,21 +75,31 @@ function coupled(
 }
 
 describe("setting the host password", () => {
-  test("lists only the other devices that connected without signing in", () => {
+  test("lists every other connection made without signing in, command line and MCP included", () => {
     const clients = connected(
       session("here", { isCurrentSession: true }),
       session("phone"),
+      session("cli", { clientType: "cli" }),
+      session("mcp", { clientType: "mcp" }),
+      // Came in with a password this host no longer has.
+      session("stale", { authMethod: "password" }),
       session("signed-in", { authMethod: "device_key", credentialId: "cred" }),
       session("desktop", { authMethod: "local_credential" }),
       session("hub", { authMethod: "hub" }),
+      session("plugin", { authMethod: "plugin" }),
     );
     expect(describePasswordChange("set", independent({}, { clients }))).toMatchObject({
       sentence: "set",
       accountName: null,
       warning: null,
-      impact: { clientsStatus: "ready", disconnects: [session("phone")] },
+      impact: { clientsStatus: "ready" },
       signInAfter: null,
     });
+    expect(
+      describePasswordChange("set", independent({}, { clients })).impact?.disconnects.map(
+        (item) => item.sessionId,
+      ),
+    ).toEqual(["phone", "cli", "mcp", "stale"]);
   });
 
   test("says so while the connected devices are not known", () => {
