@@ -117,21 +117,26 @@ export function groupPluginSidebarItems(
  * The host a group's row uses: the current route's host, else the remembered one, else the first.
  * A legacy row remembers its own host; other items share the host last used with the plugin's
  * screens.
+ *
+ * `preferRemembered` (the sidebar's header rows) puts the remembered choice first. A plugin
+ * screen that aggregates several hosts, and opens agents on them, would otherwise have its row
+ * follow the route onto whichever host was last opened, and show only that host's items. The
+ * footer keeps the route first: its icon must match the context it sits in.
  */
 export function selectPluginSidebarTarget<Group extends PluginSidebarGroup>(
   group: Group,
   currentHostId: string | null,
   preferredHosts = getPluginContributionHosts(),
+  preferRemembered = false,
 ): Group["targets"][number] {
   const rememberedHostId = preferredHosts.get(
     group.kind === "legacy" ? group.key : pluginScreensHostKey(group.pluginId),
   );
   const targets: Group["targets"] = group.targets;
-  return (
-    targets.find((target) => target.plugin.serverId === currentHostId) ??
-    targets.find((target) => target.plugin.serverId === rememberedHostId) ??
-    targets[0]
-  );
+  const byRoute = () => targets.find((target) => target.plugin.serverId === currentHostId);
+  const byRemembered = () => targets.find((target) => target.plugin.serverId === rememberedHostId);
+  const [first, second] = preferRemembered ? [byRemembered, byRoute] : [byRoute, byRemembered];
+  return first() ?? second() ?? targets[0];
 }
 
 /** Footer placement and rendering must use the same installation for this arrangement. */

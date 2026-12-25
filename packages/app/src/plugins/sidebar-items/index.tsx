@@ -110,7 +110,11 @@ function PluginSidebarItemHost({
 }: PluginSidebarItemHostProps & { theme: PluginTheme }) {
   const routeHostId = useRouteHostId();
   const target =
-    group.kind === "footer" ? group.target : selectPluginSidebarTarget(group, routeHostId);
+    group.kind === "footer"
+      ? group.target
+      : // A header row keeps the host picked on its plugin's screen over the route's: a screen
+        // that aggregates hosts opens agents on them, and its row must not follow the route there.
+        selectPluginSidebarTarget(group, routeHostId, undefined, true);
   return (
     <PluginSidebarItemTargetHost
       key={`${target.plugin.serverId}:${target.item.id}`}

@@ -107,6 +107,35 @@ describe("selectPluginSidebarTarget", () => {
     expect(selectPluginSidebarTarget(group!, "host-b").plugin.serverId).toBe("host-b");
   });
 
+  it("with preferRemembered, keeps the host picked on the plugin's screen over the route's", () => {
+    const [group] = groupPluginSidebarItems(
+      [
+        installed("host-a", "main", [], "prefer-remembered"),
+        installed("host-b", "main", [], "prefer-remembered"),
+      ],
+      "footer",
+    );
+    rememberPluginContributionHost(pluginScreensHostKey("prefer-remembered"), "host-a");
+    // The route is on host-b (an agent there was just opened from the screen): the row stays on
+    // the host the screen was last shown on.
+    expect(selectPluginSidebarTarget(group!, "host-b", undefined, true).plugin.serverId).toBe(
+      "host-a",
+    );
+    // Nothing remembered: the route's host, as before.
+    expect(selectPluginSidebarTarget(group!, "host-b", new Map(), true).plugin.serverId).toBe(
+      "host-b",
+    );
+    // A remembered host that no longer contributes falls through to the route.
+    expect(
+      selectPluginSidebarTarget(
+        group!,
+        "host-b",
+        new Map([["prefer-remembered/screens", "host-gone"]]),
+        true,
+      ).plugin.serverId,
+    ).toBe("host-b");
+  });
+
   it("scopes footer presentation and rendering to the route host before the remembered host", () => {
     const rowHost = installed("row-host", "main", [], "mixed-footer");
     const iconHost = installed("icon-host", "main", [], "mixed-footer");
