@@ -109,6 +109,40 @@ describe("OMP ask RPC UI", () => {
     ]);
   });
 
+  test("maps a radio-only html ask's select to the parsed question card", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    // OMP 18.18.3 sends the ask form as `{ html }`; there is no `questions` array.
+    omp.emit({
+      type: "tool_execution_start",
+      toolCallId: "ask-1",
+      toolName: "ask",
+      args: {
+        html: '<form><fieldset><legend>Which color?</legend><label><input type="radio" name="color" value="Red" checked> Red</label><label><input type="radio" name="color" value="Blue"> Blue</label></fieldset></form>',
+      },
+    });
+    select(omp, "select-1", "Which color?", ["Red", "Blue"]);
+
+    expect(omp.pendingPermissions()[0]).toMatchObject({
+      kind: "question",
+      input: {
+        questions: [
+          {
+            question: "Which color?",
+            multiSelect: false,
+            allowOther: false,
+            options: [{ label: "Red" }, { label: "Blue" }],
+          },
+        ],
+      },
+    });
+    await omp.respondToPermission("select-1", {
+      behavior: "allow",
+      updatedInput: { answers: { Response: "Blue" } },
+    });
+    expect(omp.extensionUiResponses()).toEqual([{ id: "select-1", response: { value: "Blue" } }]);
+  });
+
   test("passes a single-select Other answer through OMP's editor", async () => {
     const omp = new OmpHarness();
     await omp.start();
@@ -307,6 +341,32 @@ describe("OMP ask RPC UI", () => {
         status: "failed",
       }),
     );
+  });
+  test("maps a select without the other row to the ask question with descriptions", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    // The field-by-field fallback for `{ html }` asks emits one select per
+    // form field; radio-only fields have no "Other (type your own)" row.
+    startAsk(omp, false);
+    select(omp, "select-1", "Which colors?", ["Red", "Blue"]);
+
+    expect(omp.pendingPermissions()).toHaveLength(1);
+    expect(omp.pendingPermissions()[0]).toMatchObject({
+      kind: "question",
+      input: {
+        questions: [
+          {
+            question: "Which colors?",
+            multiSelect: false,
+            allowOther: false,
+            options: [
+              { label: "Red", description: "Warm" },
+              { label: "Blue", description: "Cool" },
+            ],
+          },
+        ],
+      },
+    });
   });
 });
 
