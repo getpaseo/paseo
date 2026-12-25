@@ -1,14 +1,133 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Command } from "commander";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createCli, createCliForArgv } from "./cli.js";
+
+/**
+ * Parses a command line through the lazy manifest, as the binary does, and stops
+ * before the command's action so nothing connects to a daemon.
+ */
+async function parseCommandLine(argv: string[]) {
+  const cli = await createCliForArgv(argv);
+  const silence = (command: Command) => {
+    command.exitOverride().configureOutput({ writeOut: () => {}, writeErr: () => {} });
+    command.commands.forEach(silence);
+  };
+  silence(cli);
+
+  const reachedAction = new Error("reached action");
+  let parsed: { command: string; args: unknown[]; options: object } | undefined;
+  cli.hook("preAction", (_program, action) => {
+    const names: string[] = [];
+    for (let command = action; command.parent; command = command.parent) {
+      names.unshift(command.name());
+    }
+    parsed = {
+      command: names.join(" "),
+      args: action.processedArgs,
+      options: action.optsWithGlobals(),
+    };
+    throw reachedAction;
+  });
+
+  await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toBe(reachedAction);
+  return parsed;
+}
 
 describe("canonical CLI surface", () => {
   beforeAll(async () => {
     // Warm lazy command imports once so per-test timeouts measure parsing, not first-time Vite transform.
     await createCli();
   }, 30_000);
+
+  it.each([
+    {
+      line: "-q run --no-wait --title t --name n --provider codex/gpt-5.4 --model gpt-5.4 --mode bypass --cwd /tmp --output-schema schema.json --new-workspace local prompt",
+      command: "run",
+      args: ["prompt"],
+      options: {
+        quiet: true,
+        wait: false,
+        title: "t",
+        name: "n",
+        provider: "codex/gpt-5.4",
+        model: "gpt-5.4",
+        mode: "bypass",
+        cwd: "/tmp",
+        outputSchema: "schema.json",
+        newWorkspace: "local",
+      },
+    },
+    { line: "run -d prompt", command: "run", args: ["prompt"], options: { background: true } },
+    {
+      line: "-q send --no-wait --host localhost:1 --prompt hello abc123",
+      command: "send",
+      args: ["abc123", undefined],
+      options: { quiet: true, wait: false, host: "localhost:1", prompt: "hello" },
+    },
+    {
+      line: "send abc123 --prompt-file prompt.txt",
+      command: "send",
+      args: ["abc123", undefined],
+      options: { promptFile: "prompt.txt" },
+    },
+    { line: "permit ls --json", command: "permit ls", args: [], options: { json: true } },
+    {
+      line: "permit allow abc123 req456 --all --input {}",
+      command: "permit allow",
+      args: ["abc123", "req456"],
+      options: { all: true, input: "{}" },
+    },
+    {
+      line: "permit deny abc123 req456 --all --message no --interrupt",
+      command: "permit deny",
+      args: ["abc123", "req456"],
+      options: { all: true, message: "no", interrupt: true },
+    },
+    {
+      line: "--format yaml inspect abc123 --host localhost:1",
+      command: "inspect",
+      args: ["abc123"],
+      options: { format: "yaml", host: "localhost:1" },
+    },
+    {
+      line: "agent mode abc123 plan --list --host localhost:1",
+      command: "agent mode",
+      args: ["abc123", "plan"],
+      options: { list: true, host: "localhost:1" },
+    },
+    {
+      line: "agent update abc123 --name renamed --label a=1,b=2 --label c=3 --thinking high",
+      command: "agent update",
+      args: ["abc123"],
+      options: { name: "renamed", label: ["a=1,b=2", "c=3"], thinking: "high" },
+    },
+    {
+      line: "logs abc123 -f --tail 50",
+      command: "logs",
+      args: ["abc123"],
+      options: { follow: true, tail: "50" },
+    },
+    { line: "ls -ag", command: "ls", args: [], options: { all: true, global: true } },
+    {
+      line: "wait abc123 --timeout 30",
+      command: "wait",
+      args: ["abc123"],
+      options: { timeout: "30" },
+    },
+    { line: "stop --all", command: "stop", args: [undefined], options: { all: true } },
+    { line: "delete --all", command: "delete", args: [undefined], options: { all: true } },
+    {
+      line: "agent archive abc123 --force",
+      command: "agent archive",
+      args: ["abc123"],
+      options: { force: true },
+    },
+  ])("parses `paseo $line`", async ({ line, command, args, options }) => {
+    expect(await parseCommandLine(line.split(" "))).toMatchObject({ command, args, options });
+  });
 
   it("produces identical root help whether commands are lazy stubs or hydrated", async () => {
     const lazyHelp = (await createCliForArgv(["--help"])).helpInformation();
