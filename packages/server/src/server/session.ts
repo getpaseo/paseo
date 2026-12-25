@@ -219,6 +219,7 @@ import {
   cancelAgentRunCommand,
   closeAgentCommand,
   detachAgentCommand,
+  setAgentParentCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import {
@@ -1048,6 +1049,7 @@ export class Session {
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
   private readonly projectIconStore: ProjectIconStore;
+  private readonly serverId: string | undefined;
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
@@ -1228,7 +1230,7 @@ export class Session {
     this.clientId = clientId;
     this.pluginId = options.pluginId;
     this.authorization = new SessionAuthorization(permissions, options.scope);
-    this.scopeResolver = this.createScopeResolver();
+    this.scopeResolver = this.createScopeResolver(serverId);
     this.accessService = options.accessService;
     this.getAccessCallerContext = options.getAccessCallerContext;
     this.getAuditOrigin = options.getAuditOrigin;
@@ -1256,6 +1258,7 @@ export class Session {
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
     this.paseoHome = paseoHome;
+    this.serverId = serverId;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
     this.ownsAgentQueue = !options.agentQueue;
@@ -3393,9 +3396,10 @@ export class Session {
     return this.authorization.getScope();
   }
 
-  private createScopeResolver(): SessionScopeResolver {
+  private createScopeResolver(localServerId?: string): SessionScopeResolver {
     return createSessionScopeResolver({
       authorization: this.authorization,
+      localServerId,
       listProjects: async () =>
         (await this.projectRegistry.list()).map((project) => ({
           id: project.projectId,
@@ -4260,6 +4264,13 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.parent.set.request":
+        return this.handleSetAgentParentRequest(
+          msg.agentId,
+          msg.parentAgentId,
+          msg.parentServerId,
+          msg.requestId,
+        );
       default:
         return undefined;
     }
@@ -5110,6 +5121,82 @@ export class Session {
       this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to detach agent");
       this.emit({
         type: "agent.detach.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: message,
+        },
+      });
+    }
+  }
+
+  private async handleSetAgentParentRequest(
+    agentId: string,
+    parentAgentId: string,
+    parentServerId: string | undefined,
+    requestId: string,
+  ): Promise<void> {
+    this.sessionLogger.info(
+      { agentId, parentAgentId, parentServerId, requestId },
+      "Setting agent parent",
+    );
+
+    try {
+      const result = await setAgentParentCommand(
+        { agentManager: this.agentManager },
+        {
+          agentId,
+          parentAgentId,
+          ...(parentServerId !== undefined ? { parentServerId } : {}),
+          ...(this.serverId !== undefined ? { localServerId: this.serverId } : {}),
+        },
+      );
+      const affectedWorkspaceIds = new Set<string>();
+
+      if (result.record.workspaceId) {
+        affectedWorkspaceIds.add(result.record.workspaceId);
+      }
+
+      if (result.previousParentAgentId) {
+        const previousRootWorkspaceId = await this.resolveDelegationRootWorkspaceId(
+          result.previousParentAgentId,
+        );
+        if (previousRootWorkspaceId) {
+          affectedWorkspaceIds.add(previousRootWorkspaceId);
+        }
+      }
+
+      const isLocalParent =
+        !result.parentServerId || !this.serverId || result.parentServerId === this.serverId;
+      if (isLocalParent) {
+        const nextRootWorkspaceId = await this.resolveDelegationRootWorkspaceId(
+          result.parentAgentId,
+        );
+        if (nextRootWorkspaceId) {
+          affectedWorkspaceIds.add(nextRootWorkspaceId);
+        }
+      }
+
+      await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+
+      this.emit({
+        type: "agent.parent.set.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: true,
+          error: null,
+        },
+      });
+    } catch (error) {
+      const message = getErrorMessageOr(error, "Failed to set agent parent");
+      this.sessionLogger.error(
+        { err: error, agentId, parentAgentId, parentServerId, requestId },
+        "Failed to set agent parent",
+      );
+      this.emit({
+        type: "agent.parent.set.response",
         payload: {
           requestId,
           agentId,

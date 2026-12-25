@@ -26,6 +26,20 @@ export interface LifecycleAgentManager {
     live: boolean;
     previousParentAgentId: string | null;
   }>;
+  setAgentParent(
+    agentId: string,
+    input: {
+      parentAgentId: string;
+      parentServerId?: string;
+      localServerId?: string;
+    },
+  ): Promise<{
+    record: StoredAgentRecord;
+    live: boolean;
+    previousParentAgentId: string | null;
+    parentAgentId: string;
+    parentServerId: string | null;
+  }>;
   notifyAgentState(agentId: string): void;
   updateAgentMetadata(
     agentId: string,
@@ -175,6 +189,36 @@ export async function detachAgentCommand(
   const result = await dependencies.agentManager.detachAgent(agentId);
   return {
     agentId,
+    ...result,
+  };
+}
+export interface SetAgentParentInput {
+  agentId: string;
+  parentAgentId: string;
+  parentServerId?: string;
+  localServerId?: string;
+}
+
+export interface SetAgentParentResult {
+  agentId: string;
+  record: StoredAgentRecord;
+  live: boolean;
+  previousParentAgentId: string | null;
+  parentAgentId: string;
+  parentServerId: string | null;
+}
+
+export async function setAgentParentCommand(
+  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
+  input: SetAgentParentInput,
+): Promise<SetAgentParentResult> {
+  const result = await dependencies.agentManager.setAgentParent(input.agentId, {
+    parentAgentId: input.parentAgentId,
+    ...(input.parentServerId !== undefined ? { parentServerId: input.parentServerId } : {}),
+    ...(input.localServerId !== undefined ? { localServerId: input.localServerId } : {}),
+  });
+  return {
+    agentId: input.agentId,
     ...result,
   };
 }

@@ -14,6 +14,7 @@ import { addReloadOptions, runReloadCommand } from "./reload.js";
 import { addImportOptions, runImportCommand } from "./import.js";
 import { runUpdateCommand } from "./update.js";
 import { runDetachCommand } from "./detach.js";
+import { runSetParentCommand } from "./set-parent.js";
 import { addOpenOptions, runOpenCommand } from "./open.js";
 import { withOutput } from "../../output/index.js";
 import {
@@ -93,6 +94,15 @@ export function createAgentCommand(): Command {
       .description("Make a subagent independent without stopping or moving it")
       .argument("<id>", "Agent ID, prefix, or name"),
   ).action(withOutput(runDetachCommand));
+
+  addJsonAndDaemonHostOptions(
+    agent
+      .command("set-parent")
+      .description("Attach or reparent an agent under a parent agent without stopping or moving it")
+      .argument("<id>", "Agent ID, prefix, or name")
+      .argument("<parent-id>", "Parent agent ID, prefix, or name")
+      .option("--parent-server <serverId>", "Server ID when the parent lives on another host"),
+  ).action(withOutput(runSetParentCommand));
 
   addJsonAndDaemonHostOptions(
     agent

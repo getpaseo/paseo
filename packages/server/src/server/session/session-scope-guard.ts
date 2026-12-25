@@ -34,6 +34,7 @@ export function toScheduleScopeTarget(
 /** Narrow lookup surface supplied by `Session` so all scope checks share one ownership rule. */
 export interface SessionScopeResolver {
   readonly authorization: SessionAuthorization;
+  readonly localServerId?: string;
   refresh(): Promise<void>;
   getWorkspace(workspaceId: string): WorkspaceScopeTarget | undefined;
   getAgent(agentId: string): Promise<ScopedLocationTarget | undefined>;
@@ -59,6 +60,7 @@ export interface SessionScopeResolver {
 
 export interface SessionScopeResolverDeps {
   readonly authorization: SessionAuthorization;
+  readonly localServerId?: string;
   listProjects(): Promise<readonly ProjectScopeTarget[]>;
   /** The workspaces that can grant access: the active ones and the ones the scope names. */
   listWorkspaces(): Promise<readonly WorkspaceScopeTarget[]>;
@@ -229,6 +231,7 @@ export function createSessionScopeResolver(deps: SessionScopeResolverDeps): Sess
     target.type === "agent" ? allowsAgentIdSync(target.agentId) : allowsRawPath(target.cwd);
   return {
     authorization: deps.authorization,
+    localServerId: deps.localServerId,
     refresh,
     getWorkspace,
     getAgent: deps.getAgent,
@@ -466,6 +469,20 @@ export const INBOUND_SCOPE_CHECKERS: {
   abort_request: "unrestricted",
   "agent.config.apply.request": loc,
   "agent.detach.request": loc,
+  "agent.parent.set.request": (msg, ctx) => {
+    const trimmedParentServerId = msg.parentServerId?.trim();
+    const isLocalParent =
+      !trimmedParentServerId ||
+      (ctx.localServerId !== undefined && trimmedParentServerId === ctx.localServerId);
+    return checkTypedLocation(
+      {
+        agentId: msg.agentId,
+        ...(msg.parentAgentId && isLocalParent ? { parentAgentId: msg.parentAgentId } : {}),
+      },
+      ctx,
+      true,
+    );
+  },
   "agent.fork_context.request": loc,
   "agent.provider_subagents.list.request": loc,
   "agent.provider_subagents.archive.request": loc,
@@ -867,6 +884,7 @@ const OUTBOUND_FILTERS: {
   "agent.create.response": "unrestricted",
   "agent.create.update": (msg, ctx) => (allowsCreationSnapshot(msg.payload, ctx) ? msg : null),
   "agent.detach.response": "unrestricted",
+  "agent.parent.set.response": "unrestricted",
   "agent.fork_context.response": "unrestricted",
   "agent.metadata.update.response": "unrestricted",
   "agent.provider.switch.response": "unrestricted",
