@@ -962,6 +962,15 @@ test("header and composer buttons share actions, menus, content, and observation
   });
 });
 
+test("a plugin button opens one menu after returning from a plugin screen", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  await withButtonShowcase(page, info, async (buttons) => {
+    await buttons.openOnceAfterReturningFromPluginScreen();
+  });
+});
+
 test("button author example shows actions, menus, toggles, and live workspace details", async ({
   page,
 }) => {

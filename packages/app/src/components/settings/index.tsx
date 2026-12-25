@@ -35,7 +35,7 @@ export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
 export { SettingsCollapsibleRow } from "./collapsible-row";
 export { SettingsDetailRow } from "./detail-row";
-export type { SettingsRowHintStatus } from "./row-header";
+export { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsRowMenu } from "./row-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";

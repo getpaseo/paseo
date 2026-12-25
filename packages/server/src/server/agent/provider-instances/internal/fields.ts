@@ -29,7 +29,7 @@ export function visibleSecrets(
   );
 }
 
-/** The visible required secret fields that have no value. */
+/** The labels of the visible required secret fields that have no value. */
 export function missingRequiredSecrets(
   fields: readonly ProviderConfigField[],
   settings: Readonly<Record<string, JsonValue>>,
@@ -39,7 +39,17 @@ export function missingRequiredSecrets(
     fields,
     settings,
     (key) => storedSecret(secrets, key) !== undefined,
-  ).map((field) => field.key);
+  ).map((field) => field.label);
+}
+
+/** What the user reads when a launch is refused. Every surface shows this text as it is. */
+export function missingSecretsMessage(
+  providerLabel: string,
+  fieldLabels: readonly string[],
+): string {
+  const missing = new Intl.ListFormat("en").format(fieldLabels);
+  const pronoun = fieldLabels.length === 1 ? "it" : "them";
+  return `${providerLabel} is missing its ${missing}. Add ${pronoun} in the provider's settings.`;
 }
 
 /** What hooks see for an instance: the settings the schema accepts and the secrets of visible fields. */

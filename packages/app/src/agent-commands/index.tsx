@@ -11,7 +11,7 @@ import {
   ChatPromptLanguageProvider,
   useCompiledPromptLanguage,
   usePromptLanguage,
-  useShareDraftPromptLanguage,
+  useShareDraftPrompt,
   type PromptCatalog,
 } from "./prompt-language";
 import {
@@ -28,7 +28,7 @@ export type {
 } from "./use-query";
 export { fetchAgentCommands } from "./use-query";
 export { availableCommandsOf, type AvailableCommand } from "./available-commands";
-export { usePromptLanguage } from "./prompt-language";
+export { useHandOffDraftPrompt, usePromptLanguage } from "./prompt-language";
 
 type CommandQuery = ReturnType<typeof useAgentCommandsQuery>;
 const QueryContext = createContext<CommandQuery | null>(null);
@@ -79,13 +79,13 @@ export function useComposerPluginCommands(input: {
 /**
  * The language for a composer's editor. In a live chat that is the chat's own, so the editor and the
  * sent messages read names alike. A draft, or a composer outside a chat, reads its own `catalog`,
- * and a draft shares the result with the chat around it.
+ * and a draft shares what it reads with the chat around it.
  */
 export function useCatalogPromptLanguage(catalog: PromptCatalog | null): PromptLanguage {
   const isLiveChat = useLiveAgentCommands() !== null;
   const chatLanguage = usePromptLanguage();
   const ownLanguage = useCompiledPromptLanguage(isLiveChat ? null : catalog);
-  useShareDraftPromptLanguage(catalog?.isDraftContext ? ownLanguage : null);
+  useShareDraftPrompt(ownLanguage, catalog?.isDraftContext ? catalog.commands : null);
   return isLiveChat ? chatLanguage : ownLanguage;
 }
 export function useAgentCommandHints() {
@@ -153,7 +153,13 @@ export function AgentCommandsProvider({
     <QueryContext.Provider value={enabled ? query : null}>
       <PluginCommandsContext.Provider value={enabled ? pluginCommands : null}>
         <HintsContext.Provider value={enabled ? hints : null}>
-          <ChatPromptLanguageProvider catalog={liveCatalog}>{children}</ChatPromptLanguageProvider>
+          <ChatPromptLanguageProvider
+            agentId={agentId}
+            catalog={liveCatalog}
+            awaitsCommands={enabled && (query.isLoading || query.isError)}
+          >
+            {children}
+          </ChatPromptLanguageProvider>
         </HintsContext.Provider>
       </PluginCommandsContext.Provider>
     </QueryContext.Provider>

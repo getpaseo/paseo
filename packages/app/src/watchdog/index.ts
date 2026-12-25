@@ -1,13 +1,7 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
 import Constants from "expo-constants";
 import { resolveAppVersion } from "@/utils/app-version";
-import { createRecorder } from "./internal/recorder";
-
-interface NativeRecorder {
-  startRecorder(metadata: Record<string, string>): number;
-  record(name: string, fields: Record<string, string>): void;
-  heartbeat(): void;
-}
+import { createRecorder, type NativeRecorder } from "./internal/recorder";
 
 const native =
   Constants.expoConfig?.extra?.watchdogBuild === true
@@ -15,22 +9,19 @@ const native =
     : null;
 export const watchdog = native
   ? createRecorder(
-      (name, fields) => native.record(name, fields),
+      native,
+      {
+        version: resolveAppVersion() ?? "unknown",
+        revision: String(Constants.expoConfig?.extra?.diagnosticRevision ?? "unknown"),
+        builtAt: String(Constants.expoConfig?.extra?.diagnosticBuildTime ?? "unknown"),
+        // The native recorder exists on Android only, so this is the renderer it runs beside.
+        reactProfiling: Constants.expoConfig?.extra?.androidReactProfiling === true,
+      },
       () => performance.now(),
     )
   : null;
 export type SwitchDiagnostics = NonNullable<typeof watchdog>["workspaceSwitch"];
-let started = false;
 
 export function startWatchdog(): void {
-  if (!native || !watchdog || started) return;
-  started = true;
-  const heartbeatMs = native.startRecorder({
-    version: resolveAppVersion() ?? "unknown",
-    build: String(Constants.expoConfig?.extra?.diagnosticRevision ?? "unknown"),
-    builtAt: String(Constants.expoConfig?.extra?.diagnosticBuildTime ?? "unknown"),
-    reactProfiling: "true",
-  });
-  setInterval(() => native.heartbeat(), heartbeatMs);
-  setInterval(() => watchdog.flushRenders(), 1000);
+  watchdog?.start();
 }

@@ -10,8 +10,11 @@ export {
   type PromptCommands,
   type PromptCompletion,
   type PromptLanguage,
-} from "./internal/prompt-text";
+} from "./internal/grammar";
 export { PromptEditor } from "./prompt/prompt-editor";
+export { PromptText } from "./internal/prompt-text";
+export { promptMatchRanges } from "./internal/prompt-match-ranges";
+export { selectedPromptPills } from "./internal/selected-prompt-pills";
 export type {
   PromptEditorAppearance,
   PromptEditorHandle,
@@ -23,4 +26,5 @@ export type {
   PromptReplaceOptions,
   PromptSelection,
   PromptSnapshot,
+  PromptTextProps,
 } from "./prompt/types";

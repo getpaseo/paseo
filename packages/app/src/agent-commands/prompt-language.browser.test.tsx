@@ -1,5 +1,5 @@
 import React, { type ReactNode } from "react";
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { userEvent } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -23,6 +23,7 @@ import {
   AgentCommandsProvider,
   useAutocompleteCommands,
   useComposerPluginCommands,
+  useHandOffDraftPrompt,
   usePromptLanguage,
   type AgentCommandsClient,
   type DraftCommandTarget,
@@ -280,6 +281,13 @@ function Listing() {
   return null;
 }
 
+/** What a draft's composer section calls once its first prompt created an agent. */
+let handOffDraft: (agentId: string) => void = noop;
+function DraftCreation() {
+  handOffDraft = useHandOffDraftPrompt();
+  return null;
+}
+
 /** The language a composer gives its editor. */
 function ComposerPrompt({
   agentId = "agent-1",
@@ -315,7 +323,7 @@ function element(name: string): HTMLElement {
 /** Each pill of a prompt as its kind and label. */
 function pills(name: string): string[] {
   return Array.from(
-    element(name).querySelectorAll<HTMLElement>('[data-testid="composer-token-pill"]'),
+    element(name).querySelectorAll<HTMLElement>('[data-testid="prompt-token-pill"]'),
     (pill) => `${pill.dataset.tokenKind}:${pill.textContent}`,
   );
 }
@@ -577,31 +585,53 @@ describe("the chat's prompt language", () => {
     expect(languagesOf("agent-2", "composer")).not.toContain(previous);
   });
 
-  it("shows a draft's language to its pending row, and drops it when the agent takes over", async () => {
-    const scene = await createScene();
-    scene.host.answer("draft", [skill("deploy")]);
-    const draftChat = (
+  /** A tab that is a draft while `draft` is set, and the chat of `agentId` once it is not. */
+  function tab(scene: Scene, agentId: string, draft?: { composer: boolean }) {
+    return (
       <App scene={scene}>
-        <Chat agentId="tab-1" enabled={false}>
+        <Chat agentId={agentId} enabled={!draft}>
           <Row text={`/clear ${SENT}`} />
-          <ComposerPrompt agentId="tab-1" draft={DRAFT} />
+          <DraftCreation />
+          {draft?.composer ? <ComposerPrompt agentId={agentId} draft={DRAFT} /> : null}
         </Chat>
       </App>
     );
-    const view = render(draftChat);
+  }
+
+  it("lends a draft's commands to the agent it created until that agent lists its own", async () => {
+    const scene = await createScene();
+    scene.host.answer("draft", [skill("deploy")]);
+    const view = render(tab(scene, "tab-1", { composer: true }));
     // A draft has no agent for Paseo's own commands to run on.
     await expectPills("row", ["skill:/deploy", "file:a.ts"]);
     expect(languageOf("row")).toBe(languageOf("composer"));
 
-    view.rerender(
-      <App scene={scene}>
-        <Chat agentId="agent-2">
-          <Row text={`/clear ${SENT}`} />
-        </Chat>
-      </App>,
-    );
-    await expectPills("row", ["command:/clear", "file:a.ts"]);
+    act(() => handOffDraft("agent-2"));
+    // The composer can leave before the tab shows the agent.
+    view.rerender(tab(scene, "tab-1", { composer: false }));
+    view.rerender(tab(scene, "agent-2"));
     await expect.poll(() => scene.host.requests).toEqual(["draft", "agent-2"]);
+    await expectPills("row", ["command:/clear", "skill:/deploy", "file:a.ts"]);
+
+    scene.host.answer("agent-2", []);
+    await expectPills("row", ["command:/clear", "file:a.ts"]);
+  });
+
+  it("lends a draft's commands to no agent the draft did not create", async () => {
+    const scene = await createScene();
+    scene.host.answer("draft", [skill("deploy")]);
+    const view = render(tab(scene, "tab-1", { composer: true }));
+    await expectPills("row", ["skill:/deploy", "file:a.ts"]);
+
+    // Showing an agent is not enough: the draft has to name it as the one it created.
+    view.rerender(tab(scene, "agent-2"));
+    await expectPills("row", ["command:/clear", "file:a.ts"]);
+
+    view.rerender(tab(scene, "tab-1", { composer: true }));
+    await expectPills("row", ["skill:/deploy", "file:a.ts"]);
+    act(() => handOffDraft("agent-3"));
+    view.rerender(tab(scene, "agent-4"));
+    await expectPills("row", ["command:/clear", "file:a.ts"]);
   });
 
   it("reads files only for a draft that cannot list commands yet", async () => {

@@ -5,7 +5,7 @@ import { EditorState, type Selection, TextSelection, type Transaction } from "@t
 import type { EditorView } from "@tiptap/pm/view";
 import { StarterKit } from "@tiptap/starter-kit";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
-import { readPromptTokens, type PromptToken } from "../internal/prompt-text";
+import { readPromptTokens, type PromptToken } from "../internal/grammar";
 import { findTextChange, normalizeLineBreaks, normalizeSelection } from "../prompt/text-change";
 import type {
   PromptEditorHandle,

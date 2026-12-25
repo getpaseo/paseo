@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { test } from "../support/fixtures";
+import { expectAccessControlLockedByPassword } from "../support/helpers/access-control";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   cancelHostConfirmation,
@@ -64,6 +65,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
       await expectSignedInAs(page, "Owner");
+      await expectAccessControlLockedByPassword(page);
       demoLink = await createInviteLinkFor(page, "demo");
       reviewerLink = await createInviteLinkFor(page, "reviewer");
       await expectHostPageAccount(page, daemon, { name: "Owner", role: "Owner" });

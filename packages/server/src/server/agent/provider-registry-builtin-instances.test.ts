@@ -86,12 +86,12 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
   test("a missing required secret fails closed before any call reaches the client", async () => {
     const client = instanceClient();
 
-    await expect(client.resolveUsageLaunch?.()).rejects.toThrow(/apiKey/);
+    await expect(client.resolveUsageLaunch?.()).rejects.toThrow(/API key/);
     await expect(client.checkAvailability?.()).resolves.toMatchObject({ status: "error" });
     await expect(client.createSession({ provider: instanceId, cwd: home })).rejects.toThrow(
-      /apiKey/,
+      `${base} (Work) is missing its API key. Add it in the provider's settings.`,
     );
-    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(/apiKey/);
+    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(/API key/);
   });
 
   test("what the base provider configures stays under the instance's own settings", async () => {

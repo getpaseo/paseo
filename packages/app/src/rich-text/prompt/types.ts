@@ -1,5 +1,6 @@
 import type { Ref } from "react";
-import type { PromptLanguage } from "../internal/prompt-text";
+import type { TextProps } from "react-native";
+import type { PromptLanguage } from "../internal/grammar";
 
 /** UTF-16 offsets into the prompt string. */
 export interface PromptSelection {
@@ -139,3 +140,14 @@ export interface PromptEditorProps {
    */
   prompt?: PromptLanguage;
 }
+
+/** A sent prompt, shown read-only. */
+export type PromptTextProps = Pick<TextProps, "style" | "testID"> & {
+  /** The prompt exactly as sent. */
+  source: string;
+  /**
+   * What the text means: the files, commands and skills shown as pills. The end of `source`
+   * completes a command name. Native platforms show `source` as written.
+   */
+  prompt: PromptLanguage;
+};
