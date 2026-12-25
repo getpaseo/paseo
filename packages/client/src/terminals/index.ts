@@ -1,11 +1,39 @@
+import type { SubscribeTerminalRequest } from "@getpaseo/protocol/messages";
 import type { DaemonClientCore } from "../daemon-client-core.js";
+import { requireHostFeature } from "../host-features/index.js";
+import type { PaseoRequestOptions } from "../request-options/index.js";
+import type { TerminalReplayEvent } from "../terminal-stream-router.js";
 
 export interface PaseoTerminal {
   id: string;
   workspaceId: string;
   cwd: string;
   name: string;
+  /** Set by `rename()` or reported by the shell. */
+  title?: string;
 }
+
+export type PaseoTerminalStreamEvent =
+  | { readonly type: "output"; readonly data: Uint8Array }
+  /** The screen so far, sent again after a reconnect. `begin` means start over. */
+  | { readonly type: "replay"; readonly replay: TerminalReplayEvent }
+  /** The stream ended. With `error` the host stopped streaming; the process may still run. */
+  | { readonly type: "exit"; readonly error?: string }
+  /** The subscription could not be established. */
+  | { readonly type: "error"; readonly error: string };
+
+export interface PaseoTerminalSubscribeOptions {
+  /** How much of the existing screen to replay. Defaults to `{ mode: "full-snapshot" }`. */
+  restore?: SubscribeTerminalRequest["restore"];
+  signal?: AbortSignal;
+  requestId?: string;
+}
+
+/** Calling it releases the stream; `ready` resolves once the host is sending. */
+export type PaseoTerminalSubscription = (() => void) & {
+  readonly ready: Promise<void>;
+  release(): Promise<void>;
+};
 
 function parseTerminal(value: unknown): PaseoTerminal {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -25,6 +53,7 @@ function parseTerminal(value: unknown): PaseoTerminal {
     workspaceId: record.workspaceId,
     cwd: record.cwd,
     name: record.name,
+    ...(typeof record.title === "string" ? { title: record.title } : {}),
   };
 }
 
@@ -71,6 +100,15 @@ export interface PaseoTerminalHandle {
   sendKeys(keys: readonly string[]): number;
   capture(options?: PaseoTerminalCaptureOptions): Promise<PaseoTerminalCaptureResult>;
   kill(requestId?: string): Promise<void>;
+  rename(title: string, options?: PaseoRequestOptions): Promise<void>;
+  /**
+   * Streams the screen and live bytes until released, exited, or the owning API is disposed.
+   * Await `ready` before writing input whose output you need to see.
+   */
+  subscribe(
+    listener: (event: PaseoTerminalStreamEvent) => void,
+    options?: PaseoTerminalSubscribeOptions,
+  ): PaseoTerminalSubscription;
 }
 
 export interface PaseoTerminalActions {
@@ -93,19 +131,25 @@ type TerminalClient = Pick<
   | "sendTerminalInput"
   | "captureTerminal"
   | "killTerminal"
+  | "renameTerminal"
+  | "observeTerminal"
 >;
 
 /** @package */
 export function createTerminalActions(
   daemonClient: TerminalClient,
   resolveWorkspaceDirectory: (workspaceId: string) => Promise<string>,
+  // Without an owning API, closing the daemon client releases the streams.
+  own: <T extends { release(): Promise<void> }>(create: () => T) => T = (create) => create(),
 ): PaseoTerminalActions {
   function client(): TerminalClient {
     daemonClient.ensureConnected();
     // COMPAT(workspaceTerminals): added in v0.7.3, remove gate after 2027-09-05.
-    if (daemonClient.hostFeatures()?.workspaceTerminals !== true) {
-      throw new Error("Update the host to use workspace terminals through the SDK.");
-    }
+    requireHostFeature(
+      daemonClient,
+      "workspaceTerminals",
+      "Update the host to use workspace terminals through the SDK.",
+    );
     return daemonClient;
   }
 
@@ -145,6 +189,17 @@ export function createTerminalActions(
         if (!result.success) throw new Error(`Failed to kill terminal ${id}`);
         current = null;
       },
+      rename: async (title, options) => {
+        const result = await client().renameTerminal({
+          terminalId: id,
+          title,
+          requestId: options?.requestId,
+        });
+        if (!result.success) throw new Error(result.error ?? `Failed to rename terminal ${id}`);
+        // The host stores the title trimmed.
+        if (current) current = { ...current, title: title.trim() };
+      },
+      subscribe: (listener, options) => subscribe(client(), own, id, listener, options),
     };
   };
 
@@ -165,6 +220,45 @@ export function createTerminalActions(
     list,
     ref,
   };
+}
+
+function subscribe(
+  client: TerminalClient,
+  own: <T extends { release(): Promise<void> }>(create: () => T) => T,
+  terminalId: string,
+  listener: (event: PaseoTerminalStreamEvent) => void,
+  options?: PaseoTerminalSubscribeOptions,
+): PaseoTerminalSubscription {
+  const observation = own(() =>
+    client.observeTerminal(
+      terminalId,
+      (event) => {
+        if (event.type === "output") listener({ type: "output", data: event.data });
+        else listener({ type: "replay", replay: event.replay });
+      },
+      options,
+    ),
+  );
+  const release = () => observation.release();
+  const stop = () => {
+    void release().catch((error) => console.error("Terminal subscription cleanup failed", error));
+  };
+  observation.subscribe({
+    snapshot: () => {},
+    update: (message) => {
+      if (message.type !== "terminal_stream_exit") return;
+      const { error } = message.payload;
+      listener(error === undefined ? { type: "exit" } : { type: "exit", error });
+    },
+    error: (error) => {
+      stop();
+      listener({ type: "error", error: error instanceof Error ? error.message : String(error) });
+    },
+  });
+  const ready = observation.ready.then(() => undefined);
+  // Callers that only listen still get the `error` event.
+  void ready.catch(() => {});
+  return Object.assign(stop, { ready, release });
 }
 
 function resolveKeyToken(key: string): string {

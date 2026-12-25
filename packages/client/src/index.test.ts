@@ -8,13 +8,19 @@ import {
   HostFeatureUnsupportedError,
 } from "./index.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import {
+  encodeTerminalStreamFrame,
+  TerminalStreamOpcode,
+} from "@getpaseo/protocol/terminal-stream-protocol";
 import { DaemonClient } from "./daemon-client.js";
 import type {
   PaseoAgent,
   PaseoAgentHandle,
   PaseoClient,
   PaseoClientConfig,
+  PaseoTerminalStreamEvent,
   PaseoWorkspace,
+  PaseoWorkspaceLabelUpdate,
 } from "./index.js";
 
 type FakeWebSocketHandler = (...args: unknown[]) => void;
@@ -3190,6 +3196,25 @@ const gatedSdkCalls: Record<string, (client: PaseoClient) => unknown> = {
   "terminal.capture": (c) => c.terminals.ref("t").capture(),
   "terminal.kill": (c) => c.terminals.ref("t").kill(),
   "providers.listUsage": (c) => c.providers.listUsage(),
+  "workspace.clearAttention": (c) => c.workspaces.ref("w").clearAttention(),
+  "workspace.markUnread": (c) => c.workspaces.ref("w").markUnread(),
+  "workspace.inspectRecovery": (c) => c.workspaces.ref("w").inspectRecovery(),
+  "workspace.restore": (c) => c.workspaces.ref("w").restore(),
+  "workspaces.listArchived": (c) => c.workspaces.listArchived(),
+  "workspaces.listArchived before": (c) =>
+    c.workspaces.listArchived({
+      before: { archivedAt: "2026-05-16T00:00:00.000Z", workspaceId: "w" },
+    }),
+  "workspaces.labels.list": (c) => c.workspaces.labels.list(),
+  "workspaces.labels.update": (c) => c.workspaces.labels.update({ name: "x", newName: "y" }),
+  "workspaces.labels.inspectDelete": (c) => c.workspaces.labels.inspectDelete("x"),
+  "workspaces.labels.delete": (c) => c.workspaces.labels.delete("x"),
+  "workspaces.labels.subscribe": (c) => c.workspaces.labels.subscribe(() => {}),
+  "workspace.scripts.list": (c) => c.workspaces.ref("w").scripts.list(),
+  "workspace.scripts.start": (c) => c.workspaces.ref("w").scripts.start("web"),
+  "workspace.scripts.stop": (c) => c.workspaces.ref("w").scripts.stop("web"),
+  "terminal.rename": (c) => c.terminals.ref("t").rename("build"),
+  "terminal.subscribe": (c) => c.terminals.ref("t").subscribe(() => {}),
 };
 
 const lostClients: Record<string, () => Promise<PaseoClient>> = {
@@ -3484,3 +3509,538 @@ test("provider subagent methods name the host feature an older daemon lacks", as
   await partial.close();
   await client.close();
 });
+
+const EMPTY_LABEL_SYNC = { mode: "snapshot", generation: "g", headSeq: 0, removals: [] };
+
+const WORKSPACE_FEATURES = {
+  ownedSubscriptions: true,
+  workspaceLabels: true,
+  workspaceMarkUnread: true,
+  workspaceRecovery: true,
+  workspaceArchiveList: true,
+  archiveHeads: true,
+  workspaceScriptManagement: true,
+  workspaceTerminals: true,
+};
+
+const olderHostCalls: Array<[string, string, (client: PaseoClient) => unknown]> = [
+  ["workspace.setLabel", "workspaceLabels", gatedSdkCalls["workspace.setLabel"]!],
+  ["workspace.markUnread", "workspaceMarkUnread", gatedSdkCalls["workspace.markUnread"]!],
+  ["workspace.inspectRecovery", "workspaceRecovery", gatedSdkCalls["workspace.inspectRecovery"]!],
+  ["workspace.restore", "workspaceRecovery", gatedSdkCalls["workspace.restore"]!],
+  ["workspaces.listArchived", "workspaceArchiveList", gatedSdkCalls["workspaces.listArchived"]!],
+  ["workspaces.labels.list", "workspaceLabels", gatedSdkCalls["workspaces.labels.list"]!],
+  ["workspaces.labels.update", "workspaceLabels", gatedSdkCalls["workspaces.labels.update"]!],
+  [
+    "workspaces.labels.inspectDelete",
+    "workspaceLabels",
+    gatedSdkCalls["workspaces.labels.inspectDelete"]!,
+  ],
+  ["workspaces.labels.delete", "workspaceLabels", gatedSdkCalls["workspaces.labels.delete"]!],
+  ["workspaces.labels.subscribe", "workspaceLabels", gatedSdkCalls["workspaces.labels.subscribe"]!],
+  ["workspace.scripts.list", "workspaceScriptManagement", gatedSdkCalls["workspace.scripts.list"]!],
+  [
+    "workspace.scripts.start",
+    "workspaceScriptManagement",
+    gatedSdkCalls["workspace.scripts.start"]!,
+  ],
+  ["workspace.scripts.stop", "workspaceScriptManagement", gatedSdkCalls["workspace.scripts.stop"]!],
+  ["terminal.rename", "workspaceTerminals", gatedSdkCalls["terminal.rename"]!],
+  ["terminal.subscribe", "workspaceTerminals", gatedSdkCalls["terminal.subscribe"]!],
+];
+
+test.each(olderHostCalls)(
+  "%s names the %s feature an older host lacks and sends nothing",
+  async (_name, feature, call) => {
+    const { client, ws } = await connectClient({ ownedSubscriptions: true });
+    const sentBefore = ws.sent.length;
+
+    const failure = await (async () => call(client))().catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(HostFeatureUnsupportedError);
+    expect(failure).toMatchObject({ feature });
+    expect(ws.sent).toHaveLength(sentBefore);
+    await client.close();
+  },
+);
+
+test("paging archived workspaces needs a host that honours the cursor", async () => {
+  const { client, ws } = await connectClient({ workspaceArchiveList: true });
+  const sentBefore = ws.sent.length;
+
+  await expect(
+    client.workspaces.listArchived({
+      before: { archivedAt: "2026-05-16T00:00:00.000Z", workspaceId: "w" },
+    }),
+  ).rejects.toMatchObject({ name: "HostFeatureUnsupportedError", feature: "archiveHeads" });
+  expect(ws.sent).toHaveLength(sentBefore);
+  await client.close();
+});
+
+test("workspace handle clears attention and marks itself unread", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const workspace = client.workspaces.ref("workspace_sdk");
+
+  const cleared = workspace.clearAttention({ requestId: "clear-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.clear_attention.request",
+    workspaceId: "workspace_sdk",
+    requestId: "clear-1",
+  });
+  answer(ws, "workspace.clear_attention.response", {
+    workspaceId: "workspace_sdk",
+    clearedAgentIds: [],
+    results: [],
+    success: true,
+    error: null,
+  });
+  await expect(cleared).resolves.toBeUndefined();
+
+  const unread = workspace.markUnread({ requestId: "unread-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.mark_unread.request",
+    workspaceId: "workspace_sdk",
+    requestId: "unread-1",
+  });
+  answer(ws, "workspace.mark_unread.response", {
+    workspaceId: "workspace_sdk",
+    markedAgentId: null,
+    success: false,
+    error: "Nothing to mark",
+  });
+  await expect(unread).rejects.toThrow("Nothing to mark");
+  await client.close();
+});
+
+test.each([
+  { name: "a new label takes the requested color", color: "amber", sent: "amber", catalog: [] },
+  { name: "a new label defaults to violet", color: undefined, sent: "violet", catalog: [] },
+  {
+    name: "an existing label keeps its catalog color",
+    color: "amber",
+    sent: "teal",
+    catalog: [{ name: "Needs approval", color: "teal" }],
+  },
+] as const)("workspace.setLabel: $name", async ({ color, sent, catalog }) => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+
+  const labelled = client.workspaces
+    .ref("workspace_sdk")
+    .setLabel("Needs approval", { assigned: true, ...(color ? { color } : {}) });
+  answer(ws, "workspace.label.list.response", {
+    labels: catalog,
+    sync: EMPTY_LABEL_SYNC,
+  });
+  await expect.poll(() => lastSent(ws).type).toBe("workspace.label.assignment.set.request");
+  expect(lastSent(ws)).toMatchObject({ label: { name: "Needs approval", color: sent } });
+  answer(ws, "workspace.label.assignment.set.response", {
+    label: { name: "Needs approval", color: sent },
+    workspaceLabels: ["Needs approval"],
+  });
+
+  await expect(labelled).resolves.toStrictEqual({ labels: ["Needs approval"] });
+  await client.close();
+});
+
+test("workspace handle inspects recovery and restores an archived workspace", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const workspace = client.workspaces.ref(
+    createWorkspace({ archivingAt: "2026-05-16T00:00:00.000Z" }),
+  );
+  const state = {
+    kind: "recoverable",
+    workspaceId: workspace.id,
+    workspaceName: "sdk",
+    action: "Restore worktree",
+    branch: "main",
+  };
+
+  const inspected = workspace.inspectRecovery({ requestId: "inspect-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.recovery.inspect.request",
+    workspaceId: workspace.id,
+    requestId: "inspect-1",
+  });
+  answer(ws, "workspace.recovery.inspect.response", { state });
+  await expect(inspected).resolves.toStrictEqual(state);
+
+  const rejected = workspace.restore();
+  answer(ws, "workspace.recovery.restore.response", {
+    workspaceId: workspace.id,
+    accepted: false,
+    error: "Branch is gone",
+  });
+  await expect(rejected).rejects.toThrow("Branch is gone");
+  expect(workspace.current()?.archivingAt).toBe("2026-05-16T00:00:00.000Z");
+
+  const restored = workspace.restore({ requestId: "restore-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.recovery.restore.request",
+    workspaceId: workspace.id,
+    requestId: "restore-1",
+  });
+  answer(ws, "workspace.recovery.restore.response", {
+    workspaceId: workspace.id,
+    accepted: true,
+    error: null,
+  });
+  await expect(restored).resolves.toBeUndefined();
+  expect(workspace.current()?.archivingAt).toBeNull();
+  await client.close();
+});
+
+test("workspaces.listArchived returns a page without the wire envelope", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const archived = {
+    workspaceId: "workspace_old",
+    projectId: "project_sdk",
+    projectName: "SDK",
+    name: "old",
+    branch: null,
+    archivedAt: "2026-05-16T00:00:00.000Z",
+    agents: [{ id: "agent_old", title: "Refactor", provider: "claude" }],
+  };
+
+  const first = client.workspaces.listArchived();
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.archive.list.request",
+    limit: 50,
+    requestId: expect.any(String),
+  });
+  answer(ws, "workspace.archive.list.response", { workspaces: [archived], hasMore: true });
+  await expect(first).resolves.toStrictEqual({ workspaces: [archived], hasMore: true });
+
+  const before = { archivedAt: archived.archivedAt, workspaceId: archived.workspaceId };
+  const next = client.workspaces.listArchived({
+    limit: 5,
+    query: "old",
+    includeBackground: true,
+    before,
+    requestId: "page-2",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.archive.list.request",
+    limit: 5,
+    query: "old",
+    includeBackground: true,
+    before,
+    requestId: "page-2",
+  });
+  answer(ws, "workspace.archive.list.response", { workspaces: [], hasMore: false });
+  await expect(next).resolves.toStrictEqual({ workspaces: [], hasMore: false });
+  await client.close();
+});
+
+test("the workspace label catalog is read and changed without sync metadata", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const { labels } = client.workspaces;
+  const label = { name: "Review", color: "sky" } as const;
+
+  const listed = labels.list({ requestId: "list-1" });
+  expect(lastSent(ws)).toEqual({ type: "workspace.label.list.request", requestId: "list-1" });
+  answer(ws, "workspace.label.list.response", {
+    labels: [label],
+    sync: { ...EMPTY_LABEL_SYNC, headSeq: 3 },
+  });
+  await expect(listed).resolves.toStrictEqual({ labels: [label] });
+
+  const updated = labels.update({ name: "Review", newName: "Reviewed", color: "teal" });
+  expect(lastSent(ws)).toMatchObject({
+    type: "workspace.label.update.request",
+    name: "Review",
+    newName: "Reviewed",
+    color: "teal",
+  });
+  const renamed = { name: "Reviewed", color: "teal" };
+  answer(ws, "workspace.label.update.response", { label: renamed, affectedWorkspaceCount: 2 });
+  await expect(updated).resolves.toStrictEqual({ label: renamed, affectedWorkspaceCount: 2 });
+
+  const inspected = labels.inspectDelete("Reviewed", { requestId: "inspect-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.label.delete.inspect.request",
+    name: "Reviewed",
+    requestId: "inspect-1",
+  });
+  answer(ws, "workspace.label.delete.inspect.response", { affectedWorkspaceCount: 2 });
+  await expect(inspected).resolves.toStrictEqual({ affectedWorkspaceCount: 2 });
+
+  const deleted = labels.delete("Reviewed", { requestId: "delete-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.label.delete.request",
+    name: "Reviewed",
+    requestId: "delete-1",
+  });
+  answer(ws, "workspace.label.delete.response", { affectedWorkspaceCount: 2 });
+  await expect(deleted).resolves.toStrictEqual({ affectedWorkspaceCount: 2 });
+  await client.close();
+});
+
+test.each(["unsubscribe", "dispose"])(
+  "a workspace label subscription delivers typed changes until %s",
+  async (ending) => {
+    const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+    const updates: PaseoWorkspaceLabelUpdate[] = [];
+    const unsubscribe = client.workspaces.labels.subscribe((update) => updates.push(update));
+    expect(lastSent(ws)).toMatchObject({ type: "workspace.label.list.request", subscribe: {} });
+    answer(ws, "workspace.label.list.response", {
+      subscriptionId: "labels-1",
+      labels: [],
+      sync: EMPTY_LABEL_SYNC,
+    });
+    const change = (payload: object) =>
+      ws.message(
+        sessionMessage({
+          type: "workspace.label.update",
+          payload: { subscriptionId: "labels-1", generation: "g", ...payload },
+        }),
+      );
+    const label = { name: "Review", color: "sky" };
+
+    change({ kind: "upsert", label, previousName: "Look", seq: 1 });
+    change({ kind: "upsert", label, seq: 2 });
+    change({ kind: "remove", name: "Review", seq: 3 });
+
+    expect(updates).toStrictEqual([
+      { type: "upsert", label, previousName: "Look" },
+      { type: "upsert", label },
+      { type: "remove", name: "Review" },
+    ]);
+
+    if (ending === "unsubscribe") unsubscribe();
+    else await client.dispose();
+
+    await expect
+      .poll(() => lastSent(ws))
+      .toMatchObject({ type: "subscription.release.request", subscriptionId: "labels-1" });
+    change({ kind: "remove", name: "Review", seq: 4 });
+    expect(updates).toHaveLength(3);
+    await client.close();
+  },
+);
+
+const WEB_SCRIPT = {
+  scriptName: "web",
+  type: "service" as const,
+  hostname: "web.localhost",
+  port: 3000,
+  proxyUrl: null,
+  lifecycle: "running" as const,
+  health: "healthy" as const,
+  exitCode: null,
+  terminalId: "terminal_web",
+};
+
+test("workspace scripts are listed, started and stopped", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const { scripts } = client.workspaces.ref("workspace_sdk");
+
+  const listed = scripts.list({ requestId: "list-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "workspace.script.list.request",
+    workspaceId: "workspace_sdk",
+    requestId: "list-1",
+  });
+  answer(ws, "workspace.script.list.response", {
+    workspaceId: "workspace_sdk",
+    scripts: [WEB_SCRIPT],
+    error: null,
+  });
+  await expect(listed).resolves.toStrictEqual([WEB_SCRIPT]);
+
+  for (const operation of ["start", "stop"] as const) {
+    const changed = scripts[operation]("web", { requestId: `${operation}-1` });
+    expect(lastSent(ws)).toEqual({
+      type: `workspace.script.${operation}.request`,
+      workspaceId: "workspace_sdk",
+      scriptName: "web",
+      requestId: `${operation}-1`,
+    });
+    answer(ws, `workspace.script.${operation}.response`, {
+      workspaceId: "workspace_sdk",
+      scriptName: "web",
+      script: WEB_SCRIPT,
+      error: null,
+    });
+    await expect(changed).resolves.toStrictEqual(WEB_SCRIPT);
+
+    const refused = scripts[operation]("web");
+    answer(ws, `workspace.script.${operation}.response`, {
+      workspaceId: "workspace_sdk",
+      scriptName: "web",
+      script: null,
+      error: `Cannot ${operation} web`,
+    });
+    await expect(refused).rejects.toThrow(`Cannot ${operation} web`);
+  }
+
+  const failed = scripts.list();
+  answer(ws, "workspace.script.list.response", {
+    workspaceId: "workspace_sdk",
+    scripts: [],
+    error: "Workspace not found",
+  });
+  await expect(failed).rejects.toThrow("Workspace not found");
+  await client.close();
+});
+
+const TERMINAL = {
+  id: "terminal_sdk",
+  workspaceId: "workspace_sdk",
+  cwd: "/repo/sdk",
+  name: "shell",
+};
+
+test("terminal handle renames and remembers the title", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const terminal = client.terminals.ref(TERMINAL);
+
+  const renamed = terminal.rename("  build  ", { requestId: "rename-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "terminal.rename.request",
+    terminalId: "terminal_sdk",
+    title: "  build  ",
+    requestId: "rename-1",
+  });
+  answer(ws, "terminal.rename.response", { success: true, error: null });
+  await expect(renamed).resolves.toBeUndefined();
+  expect(terminal.current()).toStrictEqual({ ...TERMINAL, title: "build" });
+
+  const refused = terminal.rename("");
+  answer(ws, "terminal.rename.response", { success: false, error: "Title is required" });
+  await expect(refused).rejects.toThrow("Title is required");
+  expect(terminal.current()?.title).toBe("build");
+
+  const refreshed = terminal.refresh();
+  answer(ws, "list_terminals_response", { terminals: [{ ...TERMINAL, title: "logs" }] });
+  await expect(refreshed).resolves.toStrictEqual({ ...TERMINAL, title: "logs" });
+  await client.close();
+});
+
+/** Accepts the pending terminal subscription on the given wire slot. */
+function answerTerminalSubscription(ws: FakeWebSocket, subscriptionId: string, slot = 7): void {
+  answer(ws, "subscribe_terminal_response", {
+    terminalId: "terminal_sdk",
+    subscriptionId,
+    slot,
+    error: null,
+  });
+}
+
+function sendTerminalFrame(
+  ws: FakeWebSocket,
+  opcode: TerminalStreamOpcode,
+  payload: string,
+  slot = 7,
+): void {
+  ws.onmessage?.({ data: encodeTerminalStreamFrame({ opcode, slot, payload }) });
+}
+
+test("terminal handle streams replay, output and exit without the wire slot", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const events: PaseoTerminalStreamEvent[] = [];
+  const subscription = client.terminals
+    .ref("terminal_sdk")
+    .subscribe((event) => events.push(event), { requestId: "stream-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "subscribe_terminal_request",
+    terminalId: "terminal_sdk",
+    restore: { mode: "full-snapshot" },
+    requestId: "stream-1",
+  });
+  answerTerminalSubscription(ws, "stream-a");
+  await expect(subscription.ready).resolves.toBeUndefined();
+  const bytes = (text: string) => new TextEncoder().encode(text);
+
+  sendTerminalFrame(
+    ws,
+    TerminalStreamOpcode.ReplayBegin,
+    JSON.stringify({ rows: 24, cols: 80, retainedHistoryLines: 0 }),
+  );
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayData, "history");
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayEnd, "");
+  sendTerminalFrame(ws, TerminalStreamOpcode.Output, "live");
+  ws.message(
+    sessionMessage({
+      type: "terminal_stream_exit",
+      payload: { terminalId: "terminal_sdk", subscriptionId: "stream-a" },
+    }),
+  );
+
+  expect(events).toStrictEqual([
+    { type: "replay", replay: { type: "begin", rows: 24, cols: 80, retainedHistoryLines: 0 } },
+    { type: "replay", replay: { type: "data", data: bytes("history") } },
+    { type: "replay", replay: { type: "end" } },
+    { type: "output", data: bytes("live") },
+    { type: "exit" },
+  ]);
+  await expect.poll(() => lastSent(ws).type).toBe("subscription.release.request");
+  sendTerminalFrame(ws, TerminalStreamOpcode.Output, "late");
+  expect(events).toHaveLength(5);
+  await client.close();
+});
+
+test("a terminal stream the host gives up on reports why on exit", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const events: PaseoTerminalStreamEvent[] = [];
+  client.terminals.ref("terminal_sdk").subscribe((event) => events.push(event));
+  answerTerminalSubscription(ws, "stream-a");
+
+  ws.message(
+    sessionMessage({
+      type: "terminal_stream_exit",
+      payload: { terminalId: "terminal_sdk", subscriptionId: "stream-a", error: "Too slow" },
+    }),
+  );
+
+  expect(events).toStrictEqual([{ type: "exit", error: "Too slow" }]);
+  await client.close();
+});
+
+test("a refused terminal subscription rejects ready and delivers an error event", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const events: PaseoTerminalStreamEvent[] = [];
+  const subscription = client.terminals
+    .ref("terminal_sdk")
+    .subscribe((event) => events.push(event));
+
+  answer(ws, "subscribe_terminal_response", {
+    terminalId: "terminal_sdk",
+    error: "Terminal not found",
+  });
+
+  await expect(subscription.ready).rejects.toThrow("Terminal not found");
+  expect(events).toStrictEqual([
+    { type: "error", error: expect.stringContaining("Terminal not found") },
+  ]);
+  await client.close();
+});
+
+test.each(["unsubscribe", "release", "signal", "dispose"])(
+  "a terminal subscription gives its slot back on %s",
+  async (ending) => {
+    const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+    const events: PaseoTerminalStreamEvent[] = [];
+    const controller = new AbortController();
+    const subscription = client.terminals
+      .ref("terminal_sdk")
+      .subscribe((event) => events.push(event), {
+        signal: controller.signal,
+        restore: { mode: "live" },
+      });
+    expect(lastSent(ws)).toMatchObject({ restore: { mode: "live" } });
+    answerTerminalSubscription(ws, "stream-a");
+    await subscription.ready;
+
+    if (ending === "unsubscribe") subscription();
+    else if (ending === "release") await subscription.release();
+    else if (ending === "signal") controller.abort();
+    else await client.dispose();
+
+    await expect
+      .poll(() => lastSent(ws))
+      .toMatchObject({ type: "subscription.release.request", subscriptionId: "stream-a" });
+    sendTerminalFrame(ws, TerminalStreamOpcode.Output, "late");
+    expect(events).toEqual([]);
+    await client.close();
+  },
+);

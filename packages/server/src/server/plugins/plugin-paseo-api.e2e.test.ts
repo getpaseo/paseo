@@ -872,3 +872,146 @@ test("keeps reload and enable responsive while compiling a real plugin", async (
     .parse(JSON.parse(stdout));
   for (const result of results) expect(result.blockingMs).toBeLessThan(20);
 });
+
+test("a server plugin manages scripts, labels, attention, terminals and recovery of a workspace", async () => {
+  const source = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+const run = defineRpc({
+  name: "run",
+  input: z.object({ workspaceId: z.string(), agentId: z.string() }),
+  output: z.json(),
+});
+
+async function until(read) {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const value = await read();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("Timed out in plugin");
+}
+
+export default function contribute(server) {
+  server.handle(run, async ({ workspaceId, agentId }, { paseo }) => {
+    const workspace = paseo.workspaces.ref(workspaceId);
+    const agent = paseo.agents.ref(agentId);
+
+    const summarize = (script) => [script.scriptName, script.lifecycle];
+    const listed = (await workspace.scripts.list()).map(summarize);
+    const started = summarize(await workspace.scripts.start("greet"));
+    const stopped = summarize(await workspace.scripts.stop("greet"));
+
+    const updates = [];
+    const unsubscribe = paseo.workspaces.labels.subscribe((update) => updates.push(update));
+    await workspace.setLabel("Urgent", { assigned: true, color: "sky" });
+    await workspace.setLabel("urgent", { assigned: true, color: "red" });
+    const catalog = (await paseo.workspaces.labels.list()).labels;
+    const renamed = await paseo.workspaces.labels.update({
+      name: "Urgent",
+      newName: "Later",
+      color: "amber",
+    });
+    const inspected = await paseo.workspaces.labels.inspectDelete("Later");
+    const deleted = await paseo.workspaces.labels.delete("Later");
+    await until(() => updates.some((update) => update.type === "remove"));
+    unsubscribe();
+
+    await workspace.markUnread();
+    const unread = (await agent.refresh()).agent.requiresAttention;
+    await workspace.clearAttention();
+    const cleared = (await agent.refresh()).agent.requiresAttention;
+
+    const terminal = await workspace.terminals.create({
+      name: "Echo",
+      command: process.execPath,
+      args: ["-e", "process.stdin.on('data', (data) => process.stdout.write('echo:' + data))"],
+    });
+    await terminal.rename("Renamed");
+    const title = (await terminal.refresh()).title;
+    const events = [];
+    const output = () =>
+      events
+        .filter((event) => event.type === "output")
+        .map((event) => Buffer.from(event.data).toString("utf8"))
+        .join("");
+    const subscription = terminal.subscribe((event) => events.push(event));
+    await subscription.ready;
+    terminal.write("ping\\r");
+    await until(() => output().includes("echo:ping"));
+    await terminal.kill();
+    const exit = await until(() => events.find((event) => event.type === "exit"));
+    await subscription.release();
+
+    await workspace.archive();
+    const archived = (await paseo.workspaces.listArchived({ workspaceId })).workspaces.map(
+      (entry) => entry.workspaceId,
+    );
+    const recovery = await workspace.inspectRecovery();
+    await workspace.restore();
+    const afterRestore = await workspace.inspectRecovery();
+
+    return {
+      scripts: { listed, started, stopped },
+      labels: { catalog, renamed, inspected, deleted, updates },
+      attention: { unread, cleared },
+      terminal: { title, exit },
+      recovery: { archived, recovery, afterRestore },
+    };
+  });
+  return () => {};
+}`;
+
+  const directory = await createTempDir("workspace-sdk-directory-");
+  await writeFile(
+    path.join(directory, "paseo.json"),
+    JSON.stringify({
+      scripts: { greet: { command: `node -e "setInterval(() => {}, 1000)"` } },
+    }),
+  );
+  const { client, close } = await installServerPlugin({ id: "workspace-sdk", source });
+  try {
+    const created = await client.createWorkspace({
+      source: { kind: "directory", path: directory },
+    });
+    const workspaceId = created.workspace!.id;
+    const agent = await client.createAgent({ workspaceId, provider: "codex", cwd: directory });
+
+    await expect(
+      client.invokePluginRpc("workspace-sdk", "run", { workspaceId, agentId: agent.id }),
+    ).resolves.toEqual({
+      scripts: {
+        listed: [["greet", "stopped"]],
+        started: ["greet", "running"],
+        stopped: ["greet", "stopped"],
+      },
+      labels: {
+        catalog: [{ name: "Urgent", color: "sky" }],
+        renamed: { label: { name: "Later", color: "amber" }, affectedWorkspaceCount: 1 },
+        inspected: { affectedWorkspaceCount: 1 },
+        deleted: { affectedWorkspaceCount: 1 },
+        updates: [
+          { type: "upsert", label: { name: "Urgent", color: "sky" } },
+          { type: "upsert", label: { name: "Later", color: "amber" }, previousName: "Urgent" },
+          { type: "remove", name: "Later" },
+        ],
+      },
+      attention: { unread: true, cleared: false },
+      terminal: { title: "Renamed", exit: { type: "exit" } },
+      recovery: {
+        archived: [workspaceId],
+        recovery: expect.objectContaining({ kind: "recoverable", action: "unarchive" }),
+        afterRestore: expect.objectContaining({
+          kind: "unavailable",
+          reason: "workspace_not_archived",
+        }),
+      },
+    });
+    expect((await client.fetchWorkspaces()).entries.map((entry) => entry.id)).toContain(
+      workspaceId,
+    );
+  } finally {
+    await close();
+  }
+}, 60_000);

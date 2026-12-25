@@ -171,6 +171,8 @@ See [Providers and events](/docs/sdk/providers-and-events#follow-provider-catalo
 | `ref(workspaceOrId)`               | `PaseoWorkspaceHandle`        | Creates a local handle.                                                                                                  |
 | `archive(workspaceOrId, options?)` | `PaseoWorkspaceArchiveResult` | Archives without first creating a handle. See [Workspace archive](#workspace-archive).                                   |
 | `subscribe(handler)`               | Unsubscribe function          | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.                           |
+| `listArchived(options?)`           | `{ workspaces, hasMore }`     | Lists archived workspaces, latest first. See [Archived workspaces](#archived-workspaces).                                |
+| `labels`                           | `PaseoWorkspaceLabelActions`  | The host's label catalog. See [Workspace labels](#workspace-labels).                                                     |
 
 `create({ source, agent, background })` creates a workspace and its initial agent together. `agent` accepts agent creation options except `worktree`, `git`, `onEvent`, `idempotencyKey`, and `requestId`. Set `background` on the workspace options; `agent.background` is rejected. See the [combined creation example](/docs/sdk/agents-and-workspaces#run-work-in-a-background-workspace).
 
@@ -191,10 +193,15 @@ Workspace handles expose:
 | `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | Sets a custom title; pass `null` to restore the derived workspace name.                                |
 | `setMetadata(patch)`                     | `Promise<void>`                         | Replaces top-level plugin metadata keys; `null` removes a key. Requires host feature `entityMetadata`. |
 | `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | Pins or unpins the workspace in the sidebar.                                                           |
-| `setLabel(name, { assigned })`           | `Promise<{ labels: string[] }>`         | Assigns or removes a label on the workspace and returns the resulting label list.                      |
+| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | Assigns or removes a label. `color` applies only to a label new to the catalog.                        |
 | `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | Updates the base branch reference used for diffs and change requests.                                  |
 | `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | Archives this workspace. See [Workspace archive](#workspace-archive).                                  |
 | `subscribe(handler)`                     | Unsubscribe function                    | Local listener filtering workspace-directory updates to this ID.                                       |
+| `clearAttention(options?)`               | `Promise<void>`                         | Clears the workspace's attention state.                                                                |
+| `markUnread(options?)`                   | `Promise<void>`                         | Marks the latest read agent unread. Rejects when there is none.                                        |
+| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | Scripts and services from `paseo.json`. See [Workspace scripts](#workspace-scripts).                   |
+| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | Says whether an archived workspace can be restored.                                                    |
+| `restore(options?)`                      | `Promise<void>`                         | Restores an archived workspace.                                                                        |
 
 ### Workspace archive {#workspace-archive}
 
@@ -203,6 +210,28 @@ Workspace handles expose:
 `PaseoArchiveWarning` is `{ message, code?, params?, plugin? }`. `plugin` is `{ id, name }` when a plugin reported the warning.
 
 The positional `archive(workspaceOrId, requestId)` and `handle.archive(requestId)` forms are deprecated. Pass `{ requestId }` instead.
+
+### Archived workspaces {#archived-workspaces}
+
+`listArchived` takes `{ limit?, query?, workspaceId?, includeBackground?, before?, signal?, requestId? }`. `limit` defaults to 50 and is at most 200. For the next page, pass the last row's `{ archivedAt, workspaceId }` as `before`.
+
+`inspectRecovery()` returns `{ kind: "recoverable", action, ... }` or `{ kind: "unavailable", reason, message }`. `restore()` rejects with that message when the workspace is unavailable.
+
+### Workspace labels {#workspace-labels}
+
+| Method                                           | Result                                       | Behavior                                                            |
+| ------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------- |
+| `list(options?)`                                 | `Promise<{ labels }>`                        | Each label is `{ name, color }`.                                    |
+| `update({ name, newName?, color?, requestId? })` | `Promise<{ label, affectedWorkspaceCount }>` | Renames or recolors a label everywhere.                             |
+| `inspectDelete(name, options?)`                  | `Promise<{ affectedWorkspaceCount }>`        | Counts the workspaces a delete would change.                        |
+| `delete(name, options?)`                         | `Promise<{ affectedWorkspaceCount }>`        | Removes the label from the catalog and every workspace.             |
+| `subscribe(listener)`                            | Unsubscribe function                         | Delivers changes, not the current catalog. Read that with `list()`. |
+
+A change is `{ type: "upsert", label, previousName? }` or `{ type: "remove", name }`. Changes made while the client is disconnected are not replayed; call `list()` after reconnecting.
+
+### Workspace scripts {#workspace-scripts}
+
+`scripts.list(options?)` returns every script. `scripts.start(name, options?)` and `scripts.stop(name, options?)` return the changed `PaseoWorkspaceScript`. All three reject with the host's error.
 
 ## `client.terminals` {#clientterminals}
 
@@ -225,24 +254,46 @@ Creation options:
 | `size`            | Optional initial viewport: `{ rows, cols }`.                                                                             |
 | `requestId`       | Optional request correlation ID.                                                                                         |
 
-List options are `workspaceId`, `cwd`, and `requestId`. `workspaceId` selects ownership, including terminals started outside the workspace directory. When it is present, `cwd` does not restrict the results. Without an ID, `cwd` filters by workspace root directory. Each entry contains `id`, `workspaceId`, `cwd`, and `name`; `cwd` is the terminal's actual starting directory.
+List options are `workspaceId`, `cwd`, and `requestId`. `workspaceId` selects ownership, including terminals started outside the workspace directory. When it is present, `cwd` does not restrict the results. Without an ID, `cwd` filters by workspace root directory. Each entry contains `id`, `workspaceId`, `cwd`, `name`, and a `title` once one is set; `cwd` is the terminal's actual starting directory.
 
 Terminal handles expose:
 
-| Method              | Result                                | Behavior                                                                                         |
-| ------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `current()`         | `PaseoTerminal \| null`               | Last snapshot from creation, `ref(snapshot)`, or refresh. A handle made from an ID starts empty. |
-| `refresh(options?)` | `Promise<PaseoTerminal \| null>`      | Fetches the terminal snapshot, or `null` when it no longer exists. Accepts `requestId`.          |
-| `write(data)`       | `number`                              | Sends literal text without interpreting key names. Returns the input's UTF-16 length.            |
-| `sendKeys(keys)`    | `number`                              | Expands key tokens and sends the combined input. Returns its UTF-16 length.                      |
-| `capture(options?)` | `Promise<PaseoTerminalCaptureResult>` | Returns `{ terminalId, lines, totalLines, requestId }`.                                          |
-| `kill(requestId?)`  | `Promise<void>`                       | Waits for terminal teardown. Killing an already-removed terminal succeeds.                       |
+| Method                          | Result                                | Behavior                                                                                         |
+| ------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `current()`                     | `PaseoTerminal \| null`               | Last snapshot from creation, `ref(snapshot)`, or refresh. A handle made from an ID starts empty. |
+| `refresh(options?)`             | `Promise<PaseoTerminal \| null>`      | Fetches the terminal snapshot, or `null` when it no longer exists. Accepts `requestId`.          |
+| `write(data)`                   | `number`                              | Sends literal text without interpreting key names. Returns the input's UTF-16 length.            |
+| `sendKeys(keys)`                | `number`                              | Expands key tokens and sends the combined input. Returns its UTF-16 length.                      |
+| `capture(options?)`             | `Promise<PaseoTerminalCaptureResult>` | Returns `{ terminalId, lines, totalLines, requestId }`.                                          |
+| `kill(requestId?)`              | `Promise<void>`                       | Waits for terminal teardown. Killing an already-removed terminal succeeds.                       |
+| `rename(title, options?)`       | `Promise<void>`                       | Sets the terminal title.                                                                         |
+| `subscribe(listener, options?)` | `PaseoTerminalSubscription`           | Streams the screen and live output. See [Terminal streaming](#terminal-streaming).               |
 
 `sendKeys()` recognizes `Enter`, `Tab`, `Escape`, `Space`, `BSpace`, `C-c`, `C-d`, `C-z`, `C-l`, `C-a`, and `C-e`. Other strings pass through literally. Input methods send without waiting for command execution or acknowledging that the terminal consumed the input.
 
 Capture accepts optional `start`, `end`, `stripAnsi`, and `requestId`. Line bounds are zero-based and inclusive across scrollback and the viewport. Negative bounds count from the end; omitted bounds capture all lines. `stripAnsi` defaults to `true`. A missing terminal returns empty lines.
 
 Use `workspace.terminals.create(options?)` and `workspace.terminals.list(options?)` to supply the workspace ID from a handle. Creation accepts the same options except `workspaceId`; listing accepts only `requestId`. Plugins get these methods through `usePaseo()` and the handler's `paseo` context.
+
+### Terminal streaming {#terminal-streaming}
+
+```ts
+const stream = terminal.subscribe((event) => {
+  if (event.type === "output") process.stdout.write(event.data);
+});
+await stream.ready;
+terminal.write("ls\n");
+await stream.release();
+```
+
+| Event                        | Meaning                                                                                   |
+| ---------------------------- | ----------------------------------------------------------------------------------------- |
+| `{ type: "output", data }`   | Live bytes.                                                                               |
+| `{ type: "replay", replay }` | The existing screen, sent again after a reconnect. `begin` means start over.              |
+| `{ type: "exit", error? }`   | The stream ended. With `error`, the host stopped streaming and the process may still run. |
+| `{ type: "error", error }`   | The subscription could not be established. `ready` rejects too.                           |
+
+Options are `{ restore?, signal?, requestId? }`. `restore` defaults to `{ mode: "full-snapshot" }`. Calling the returned value, `release()`, `signal`, or `paseo.dispose()` ends the stream.
 
 ## `client.providers` {#clientproviders}
 

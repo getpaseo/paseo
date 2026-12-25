@@ -3222,8 +3222,11 @@ export class DaemonClientCore {
     });
   }
 
-  async clearWorkspaceAttention(workspaceId: string | string[]): Promise<void> {
-    const requestId = this.createRequestId();
+  async clearWorkspaceAttention(
+    workspaceId: string | string[],
+    customRequestId?: string,
+  ): Promise<void> {
+    const requestId = this.createRequestId(customRequestId);
     const message = this.codec.parseInbound({
       type: "workspace.clear_attention.request",
       workspaceId,
@@ -9001,8 +9004,19 @@ export class DaemonClientCore {
       options?.signal?.removeEventListener("abort", abort);
       return observation.release();
     };
+    const handle: OwnedSubscription<SubscribeTerminalPayload> = {
+      get subscriptionId() {
+        return observation.subscriptionId;
+      },
+      ready: observation.ready,
+      subscribe: observation.subscribe,
+      release,
+    };
+    // Exit and abort release through the handle, so an owner that wraps `release` hears of both.
     const abort = () => {
-      void release().catch((error) => this.logger.error({ err: error }, "Terminal release failed"));
+      void handle
+        .release()
+        .catch((error) => this.logger.error({ err: error }, "Terminal release failed"));
     };
     options?.signal?.addEventListener("abort", abort, { once: true });
     observation.subscribe({
@@ -9029,14 +9043,7 @@ export class DaemonClientCore {
         detach();
       },
     });
-    return {
-      get subscriptionId() {
-        return observation.subscriptionId;
-      },
-      ready: observation.ready,
-      subscribe: observation.subscribe,
-      release,
-    };
+    return handle;
   }
 
   async subscribeTerminal(

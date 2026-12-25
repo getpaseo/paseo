@@ -2583,3 +2583,60 @@ describe("plugin code block renderer SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("workspace recovery, labels, scripts and terminal stream SDK boundary", () => {
+  it("types them for client and server plugins without wire fields", () => {
+    expect(
+      typeErrors(`
+      import type { PaseoApi, PaseoArchivedWorkspace, PaseoTerminalStreamEvent, PaseoTerminalSubscription, PaseoWorkspaceLabel, PaseoWorkspaceLabelUpdate, PaseoWorkspaceRecoveryState, PaseoWorkspaceScript } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      async function manage(paseo: PaseoApi) {
+        const workspace = paseo.workspaces.ref("wks");
+        await workspace.clearAttention();
+        await workspace.markUnread({ requestId: "unread" });
+        const recovery: PaseoWorkspaceRecoveryState = await workspace.inspectRecovery();
+        if (recovery.kind === "recoverable") await workspace.restore();
+        const scripts: PaseoWorkspaceScript[] = await workspace.scripts.list();
+        const started: PaseoWorkspaceScript = await workspace.scripts.start("web");
+        const stopped: PaseoWorkspaceScript = await workspace.scripts.stop("web");
+        const page = await paseo.workspaces.listArchived({ limit: 10 });
+        const archived: PaseoArchivedWorkspace[] = page.workspaces;
+
+        const labels: PaseoWorkspaceLabel[] = (await paseo.workspaces.labels.list()).labels;
+        await workspace.setLabel("Needs approval", { assigned: true, color: "amber" });
+        // @ts-expect-error colors come from the label palette
+        await workspace.setLabel("Needs approval", { assigned: true, color: "chartreuse" });
+        const unsubscribe: () => void = paseo.workspaces.labels.subscribe((update: PaseoWorkspaceLabelUpdate) => {
+          if (update.type === "remove") update.name;
+          else update.label.color;
+          // @ts-expect-error the wire discriminant is not part of the SDK
+          update.kind;
+        });
+        const { affectedWorkspaceCount } = await paseo.workspaces.labels.inspectDelete("Needs approval");
+        if (affectedWorkspaceCount === 0) await paseo.workspaces.labels.delete("Needs approval");
+
+        const terminal = paseo.terminals.ref("term");
+        await terminal.rename("build");
+        const title: string | undefined = terminal.current()?.title;
+        const stream: PaseoTerminalSubscription = terminal.subscribe((event: PaseoTerminalStreamEvent) => {
+          if (event.type === "output") event.data.byteLength;
+          if (event.type === "replay") event.replay.type;
+          if (event.type === "exit") event.error?.length;
+          if (event.type === "error") event.error.length;
+          // @ts-expect-error the wire slot stays inside the client
+          event.slot;
+        }, { restore: { mode: "live" } });
+        await stream.ready;
+        await stream.release();
+        stream();
+        unsubscribe();
+        void scripts; void started; void stopped; void archived; void labels; void title;
+      }
+      function Panel() {
+        void manage(usePaseo());
+        return null;
+      }
+    `),
+    ).toEqual([]);
+  });
+});

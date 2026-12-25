@@ -169,6 +169,8 @@ toolPolicy: {
 | `ref(workspaceOrId)`               | `PaseoWorkspaceHandle`        | 创建一个本地句柄。                                                                                        |
 | `archive(workspaceOrId, options?)` | `PaseoWorkspaceArchiveResult` | 无需先创建句柄即可归档。见[工作区归档](#workspace-archive)。                                              |
 | `subscribe(handler)`               | 取消订阅函数                  | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。                              |
+| `listArchived(options?)`           | `{ workspaces, hasMore }`     | 列出已归档的工作区，最新归档在前。见[已归档的工作区](#archived-workspaces)。                              |
+| `labels`                           | `PaseoWorkspaceLabelActions`  | 主机的标签目录。见[工作区标签](#workspace-labels)。                                                       |
 
 `create({ source, agent, background })` 会同时创建一个工作区及其初始 Agent。`agent` 接受除 `worktree`、`git`、`onEvent`、`idempotencyKey` 和 `requestId` 之外的 Agent 创建选项。请在工作区选项上设置 `background`；`agent.background` 会被拒绝。见[一次性创建的示例](/docs/sdk/agents-and-workspaces#run-work-in-a-background-workspace)。
 
@@ -189,10 +191,15 @@ toolPolicy: {
 | `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | 设置自定义标题；传入 `null` 恢复推导出的工作区名称。                   |
 | `setMetadata(patch)`                     | `Promise<void>`                         | 替换顶层插件元数据键；`null` 移除该键。需要主机支持 `entityMetadata`。 |
 | `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | 在侧边栏中置顶或取消置顶该工作区。                                     |
-| `setLabel(name, { assigned })`           | `Promise<{ labels: string[] }>`         | 为工作区分配或移除标签，并返回更新后的标签列表。                       |
+| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | 分配或移除标签。`color` 只对目录中的新标签生效。                       |
 | `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | 更新用于 diff 和变更请求的基础分支引用。                               |
 | `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | 归档该工作区。见[工作区归档](#workspace-archive)。                     |
 | `subscribe(handler)`                     | 取消订阅函数                            | 将工作区目录更新过滤到此 ID 的本地监听器。                             |
+| `clearAttention(options?)`               | `Promise<void>`                         | 清除工作区的待关注状态。                                               |
+| `markUnread(options?)`                   | `Promise<void>`                         | 把最近一个已读 Agent 标为未读。没有可标记的 Agent 时拒绝。             |
+| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | `paseo.json` 中的脚本和服务。见[工作区脚本](#workspace-scripts)。      |
+| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | 说明已归档的工作区能否恢复。                                           |
+| `restore(options?)`                      | `Promise<void>`                         | 恢复已归档的工作区。                                                   |
 
 ### 工作区归档 {#workspace-archive}
 
@@ -201,6 +208,28 @@ toolPolicy: {
 `PaseoArchiveWarning` 为 `{ message, code?, params?, plugin? }`。警告由插件报告时，`plugin` 为 `{ id, name }`。
 
 位置参数形式 `archive(workspaceOrId, requestId)` 和 `handle.archive(requestId)` 已弃用，请改为传入 `{ requestId }`。
+
+### 已归档的工作区 {#archived-workspaces}
+
+`listArchived` 接受 `{ limit?, query?, workspaceId?, includeBackground?, before?, signal?, requestId? }`。`limit` 默认为 50，最大 200。获取下一页时，把最后一行的 `{ archivedAt, workspaceId }` 作为 `before` 传入。
+
+`inspectRecovery()` 返回 `{ kind: "recoverable", action, ... }` 或 `{ kind: "unavailable", reason, message }`。工作区无法恢复时，`restore()` 会以该 message 拒绝。
+
+### 工作区标签 {#workspace-labels}
+
+| 方法                                             | 结果                                         | 行为                                       |
+| ------------------------------------------------ | -------------------------------------------- | ------------------------------------------ |
+| `list(options?)`                                 | `Promise<{ labels }>`                        | 每个标签是 `{ name, color }`。             |
+| `update({ name, newName?, color?, requestId? })` | `Promise<{ label, affectedWorkspaceCount }>` | 在所有地方重命名标签或更改其颜色。         |
+| `inspectDelete(name, options?)`                  | `Promise<{ affectedWorkspaceCount }>`        | 统计删除操作会改动的工作区数量。           |
+| `delete(name, options?)`                         | `Promise<{ affectedWorkspaceCount }>`        | 从目录和所有工作区中移除该标签。           |
+| `subscribe(listener)`                            | 取消订阅函数                                 | 推送变更，不含当前目录。用 `list()` 读取。 |
+
+一条变更是 `{ type: "upsert", label, previousName? }` 或 `{ type: "remove", name }`。客户端断开期间的变更不会补发；重新连接后调用 `list()`。
+
+### 工作区脚本 {#workspace-scripts}
+
+`scripts.list(options?)` 返回所有脚本。`scripts.start(name, options?)` 和 `scripts.stop(name, options?)` 返回发生变化的 `PaseoWorkspaceScript`。三者都以主机返回的错误拒绝。
 
 ## `client.terminals` {#clientterminals}
 
@@ -223,24 +252,46 @@ toolPolicy: {
 | `size`            | 可选的初始视口：`{ rows, cols }`。                               |
 | `requestId`       | 可选的请求关联 ID。                                              |
 
-列表选项有 `workspaceId`、`cwd` 和 `requestId`。`workspaceId` 按所有权筛选，包括在工作区目录之外启动的终端。提供它时，`cwd` 不会限制结果。没有 ID 时，`cwd` 按工作区根目录过滤。每个条目包含 `id`、`workspaceId`、`cwd` 和 `name`；`cwd` 是终端实际的起始目录。
+列表选项有 `workspaceId`、`cwd` 和 `requestId`。`workspaceId` 按所有权筛选，包括在工作区目录之外启动的终端。提供它时，`cwd` 不会限制结果。没有 ID 时，`cwd` 按工作区根目录过滤。每个条目包含 `id`、`workspaceId`、`cwd`、`name`，设置标题后还有 `title`；`cwd` 是终端实际的起始目录。
 
 终端句柄提供：
 
-| 方法                | 结果                                  | 行为                                                                   |
-| ------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
-| `current()`         | `PaseoTerminal \| null`               | 来自创建、`ref(snapshot)` 或刷新的最近快照。由 ID 创建的句柄起初为空。 |
-| `refresh(options?)` | `Promise<PaseoTerminal \| null>`      | 获取终端快照；终端已不存在时返回 `null`。接受 `requestId`。            |
-| `write(data)`       | `number`                              | 发送字面文本，不解释按键名称。返回输入的 UTF-16 长度。                 |
-| `sendKeys(keys)`    | `number`                              | 展开按键标记并发送组合后的输入。返回其 UTF-16 长度。                   |
-| `capture(options?)` | `Promise<PaseoTerminalCaptureResult>` | 返回 `{ terminalId, lines, totalLines, requestId }`。                  |
-| `kill(requestId?)`  | `Promise<void>`                       | 等待终端销毁完成。结束一个已被移除的终端也会成功。                     |
+| 方法                            | 结果                                  | 行为                                                                   |
+| ------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
+| `current()`                     | `PaseoTerminal \| null`               | 来自创建、`ref(snapshot)` 或刷新的最近快照。由 ID 创建的句柄起初为空。 |
+| `refresh(options?)`             | `Promise<PaseoTerminal \| null>`      | 获取终端快照；终端已不存在时返回 `null`。接受 `requestId`。            |
+| `write(data)`                   | `number`                              | 发送字面文本，不解释按键名称。返回输入的 UTF-16 长度。                 |
+| `sendKeys(keys)`                | `number`                              | 展开按键标记并发送组合后的输入。返回其 UTF-16 长度。                   |
+| `capture(options?)`             | `Promise<PaseoTerminalCaptureResult>` | 返回 `{ terminalId, lines, totalLines, requestId }`。                  |
+| `kill(requestId?)`              | `Promise<void>`                       | 等待终端销毁完成。结束一个已被移除的终端也会成功。                     |
+| `rename(title, options?)`       | `Promise<void>`                       | 设置终端标题。                                                         |
+| `subscribe(listener, options?)` | `PaseoTerminalSubscription`           | 流式传输屏幕和实时输出。见[终端流](#terminal-streaming)。              |
 
 `sendKeys()` 识别 `Enter`、`Tab`、`Escape`、`Space`、`BSpace`、`C-c`、`C-d`、`C-z`、`C-l`、`C-a` 和 `C-e`。其他字符串按字面传递。输入方法发送后不会等待命令执行，也不会确认终端已消费输入。
 
 capture 接受可选的 `start`、`end`、`stripAnsi` 和 `requestId`。行范围从零开始、包含两端，跨越回滚缓冲区和视口。负数范围从末尾开始计数；省略范围时捕获所有行。`stripAnsi` 默认为 `true`。终端不存在时返回空行。
 
 使用 `workspace.terminals.create(options?)` 和 `workspace.terminals.list(options?)` 可以从句柄提供工作区 ID。创建接受除 `workspaceId` 之外的相同选项；列表只接受 `requestId`。插件通过 `usePaseo()` 和处理函数的 `paseo` context 获得这些方法。
+
+### 终端流 {#terminal-streaming}
+
+```ts
+const stream = terminal.subscribe((event) => {
+  if (event.type === "output") process.stdout.write(event.data);
+});
+await stream.ready;
+terminal.write("ls\n");
+await stream.release();
+```
+
+| 事件                         | 含义                                                        |
+| ---------------------------- | ----------------------------------------------------------- |
+| `{ type: "output", data }`   | 实时字节。                                                  |
+| `{ type: "replay", replay }` | 现有屏幕内容，重新连接后会再次发送。`begin` 表示从头开始。  |
+| `{ type: "exit", error? }`   | 流已结束。带 `error` 时是主机停止了传输，进程可能仍在运行。 |
+| `{ type: "error", error }`   | 订阅未能建立。`ready` 同时拒绝。                            |
+
+选项为 `{ restore?, signal?, requestId? }`。`restore` 默认为 `{ mode: "full-snapshot" }`。调用返回值、`release()`、`signal` 或 `paseo.dispose()` 都会结束流。
 
 ## `client.providers` {#clientproviders}
 
