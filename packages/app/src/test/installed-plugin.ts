@@ -3,9 +3,11 @@ import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient } from "@tanstack/react-query";
 import type { InstalledPlugin } from "@/plugins/types";
+import { emptyPluginContributions } from "@/plugins/empty-contributions";
 
 export function createInstalledPlugin(serverId: string): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "dashboard",
     serverId,
     clientBundle: "",
@@ -27,27 +29,6 @@ export function createInstalledPlugin(serverId: string): InstalledPlugin {
       }),
     queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
     cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 

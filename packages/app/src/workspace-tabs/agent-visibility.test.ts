@@ -11,61 +11,9 @@ import {
   shouldPruneWorkspaceAgentTab,
   workspaceAgentVisibilityEqual,
 } from "@/workspace-tabs/agent-visibility";
+import { makeWorkspaceTabAgent as makeAgent } from "@/workspace-tabs/testing";
 import { countFieldReads } from "@/test/count-field-reads";
 import { IterationCountingMap } from "@/test/iteration-counting-map";
-
-function makeAgent(input: {
-  id: string;
-  cwd: string;
-  workspaceId?: string;
-  parentAgentId?: string | null;
-  archivedAt?: Date | null;
-  createdAt?: Date;
-  lastActivityAt?: Date;
-  background?: boolean;
-}): Agent {
-  const createdAt = input.createdAt ?? new Date("2026-03-04T00:00:00.000Z");
-  const lastActivityAt = input.lastActivityAt ?? createdAt;
-  return {
-    serverId: "srv",
-    id: input.id,
-    provider: "codex",
-    status: "idle",
-    turn: { phase: "idle", cancellationRequestId: null },
-    createdAt,
-    updatedAt: createdAt,
-    lastUserMessageAt: null,
-    lastActivityAt,
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    runtimeInfo: {
-      provider: "codex",
-      sessionId: null,
-    },
-    title: null,
-    cwd: input.cwd,
-    workspaceId: input.workspaceId,
-    model: null,
-    thinkingOptionId: null,
-    parentAgentId: input.parentAgentId ?? null,
-    labels: {},
-    requiresAttention: false,
-    attentionReason: null,
-    attentionTimestamp: null,
-    archivedAt: input.archivedAt ?? null,
-    background: input.background ?? false,
-  };
-}
 
 const WORKSPACE_ID = "ws-1";
 

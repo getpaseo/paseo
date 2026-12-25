@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { readMissingSecret, readSettingValues } from "./instance-settings";
 import { hostWith } from "./settings-host";
 
@@ -60,10 +61,35 @@ describe("createProviderSettingsWriter", () => {
   it("sends a secret to the secret store and nothing to config", async () => {
     const host = hostWith({});
 
-    await host.writer().saveSecret("apiKey", "sk-test");
+    const write = host.writer().saveSecret("apiKey", "sk-test");
+    await expect.poll(() => host.snapshots.length).toBe(1);
+    host.snapshots[0]?.("after");
+    await write;
 
     expect(host.secrets).toEqual([["claude-work", { apiKey: "sk-test" }]]);
     expect(host.sent).toEqual([]);
+  });
+});
+
+describe("a secret write", () => {
+  // The host pushes only a hash, which reaches the app after its body has been downloaded, so
+  // nothing is in flight when the write is answered. The write has to ask.
+  it("resolves once the app holds a snapshot asked for after the host's answer", async () => {
+    const host = hostWith({});
+    let written = false;
+
+    const write = host
+      .writer()
+      .saveSecret("apiKey", "sk-test")
+      .then(() => (written = true));
+    await expect.poll(() => host.snapshots.length).toBe(1);
+    expect(written).toBe(false);
+    host.snapshots[0]?.("after the write");
+    await write;
+
+    expect(host.queryClient.getQueryData(providersSnapshotQueryKey("host"))).toMatchObject({
+      generatedAt: "after the write",
+    });
   });
 });
 

@@ -1,5 +1,5 @@
 import type { StyleProp, ViewStyle } from "react-native";
-import { ICON_SIZE, ICON_STROKE_WIDTH, type Theme } from "@/styles/theme";
+import { ICON_SIZE, ICON_STROKE_WIDTH, SPACING, type Theme } from "@/styles/theme";
 import { FLOATING_CAPSULE_PITCH } from "./floating-control";
 import {
   bySizing,
@@ -58,6 +58,12 @@ const CONTROL_SIZES = {
 /** Pointer-sized header controls run tighter than `sm` so they fit the 36pt header. */
 const POINTER_HEADER_CONTROL_HEIGHT = 26;
 const SEGMENTED_INSET = 2;
+
+/**
+ * What a title row puts between a name and what follows it. Every title row takes it from here,
+ * because `TitleEditButton`'s touch target reaches back across it and stops at the name.
+ */
+export const TITLE_GAP = SPACING[2];
 const CONTROL_FOCUS_RING_WIDTH = 2;
 const CONTROL_FOCUS_RING_OFFSET = 1;
 /**
@@ -349,6 +355,7 @@ function createAlertGeometry(theme: Theme) {
       lead: { gap: input.iconGap },
       iconSlot: { width: iconSize },
       indent: { marginLeft: iconSize + input.iconGap },
+      message: { gap: input.textGap },
       text: { fontSize: input.fontSize },
     };
   }

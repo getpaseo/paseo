@@ -1,5 +1,6 @@
 import {
   MutableDaemonConfigSchema,
+  type GetProvidersSnapshotResponseMessage,
   type MutableDaemonConfig,
   type MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
@@ -10,7 +11,7 @@ import { createProviderSettingsWriter } from "./instance-settings";
 
 type Stored = Record<string, unknown>;
 
-/** A host that answers each config patch only when told to. */
+/** A host that answers each config patch and snapshot request only when told to. */
 export function hostWith(stored: Stored) {
   const queryClient = new QueryClient();
   const key = daemonConfigQueryKey("host");
@@ -23,7 +24,15 @@ export function hostWith(stored: Stored) {
   const sent: unknown[] = [];
   const answers: ((error?: string) => void)[] = [];
   const secrets: unknown[] = [];
+  /** One entry per snapshot the app asked for; calling it answers that request. */
+  const snapshots: ((generatedAt: string) => void)[] = [];
   const client = {
+    getProvidersSnapshot: () =>
+      new Promise<GetProvidersSnapshotResponseMessage["payload"]>((resolve) => {
+        snapshots.push((generatedAt) =>
+          resolve({ requestId: "snapshot", entries: [], generatedAt }),
+        );
+      }),
     patchDaemonConfig: (patch: MutableDaemonConfigPatch) =>
       new Promise<{ requestId: string; config: MutableDaemonConfig }>((resolve, reject) => {
         const next = patch.providers?.["claude-work"]?.instanceSettings;
@@ -49,5 +58,5 @@ export function hostWith(stored: Stored) {
       client,
       unavailableMessage: "Host disconnected",
     });
-  return { config, queryClient, key, sent, answers, secrets, writer };
+  return { config, queryClient, key, sent, answers, secrets, snapshots, writer };
 }

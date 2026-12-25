@@ -28,6 +28,9 @@ export const pluginSettings = {
       promptTitle: "السماح للإضافة بالعمل في هذا التطبيق؟",
       promptDescription:
         "تشغّل هذه الإضافة تعليمات برمجية غير معزولة داخل Paseo ويمكنها الوصول إلى المضيفين المتصلين. اسمح فقط بالإضافات التي تثق بها.",
+      changedPromptTitle: "السماح بتعليمات الإضافة المتغيّرة في هذا التطبيق؟",
+      changedPromptDescription:
+        "تعليمات التطبيق التي يرسلها هذا المضيف لهذه الإضافة تختلف عمّا سمحت به. يحدث هذا عند تحديث الإضافة، وأحيانًا عند تحديث Paseo على المضيف.",
       pluginLabel: "الإضافة",
       hostLabel: "المضيف",
       queueProgress: "{{step}} من {{total}}",
@@ -54,7 +57,8 @@ export const pluginSettings = {
     installing: "جارٍ التثبيت…",
     status: { running: "قيد التشغيل", disabled: "معطّلة", failed: "فشلت", required: "مطلوبة" },
     required: {
-      label: "مطلوبة",
+      mark: "تحديد كمطلوبة",
+      unmark: "إلغاء تحديدها كمطلوبة",
       description: "إيقاف الخادم إذا فشلت هذه الإضافة",
       saving: "جارٍ الحفظ…",
     },
@@ -110,6 +114,9 @@ export const pluginSettings = {
       promptTitle: "¿Permitir este plugin en la app?",
       promptDescription:
         "Este plugin ejecuta código sin aislamiento en Paseo y puede acceder a tus hosts conectados. Permite solo plugins de confianza.",
+      changedPromptTitle: "¿Permitir el código modificado del plugin en la app?",
+      changedPromptDescription:
+        "El código de la app que este host envía para este plugin es distinto del que permitiste. Esto ocurre cuando se actualiza el plugin y, a veces, cuando se actualiza Paseo en el host.",
       pluginLabel: "Plugin",
       hostLabel: "Host",
       queueProgress: "{{step}} de {{total}}",
@@ -142,7 +149,8 @@ export const pluginSettings = {
       required: "obligatorio",
     },
     required: {
-      label: "Obligatorio",
+      mark: "Marcar como obligatorio",
+      unmark: "Quitar obligatorio",
       description: "Detiene el daemon si falla este plugin",
       saving: "Guardando…",
     },
@@ -207,6 +215,9 @@ export const pluginSettings = {
       promptTitle: "Autoriser ce plugin dans l’app ?",
       promptDescription:
         "Ce plugin exécute du code sans isolation dans Paseo et peut atteindre vos hôtes connectés. N’autorisez que les plugins fiables.",
+      changedPromptTitle: "Autoriser le code modifié du plugin dans l’app ?",
+      changedPromptDescription:
+        "Le code d’application que cet hôte envoie pour ce plugin diffère de celui que vous avez autorisé. Cela arrive quand le plugin est mis à jour, et parfois quand Paseo est mis à jour sur l’hôte.",
       pluginLabel: "Plugin",
       hostLabel: "Hôte",
       queueProgress: "{{step}} sur {{total}}",
@@ -234,7 +245,8 @@ export const pluginSettings = {
     installing: "Installation…",
     status: { running: "actif", disabled: "désactivé", failed: "échec", required: "requis" },
     required: {
-      label: "Requis",
+      mark: "Marquer comme requis",
+      unmark: "Ne plus marquer comme requis",
       description: "Arrête le daemon si ce plugin échoue",
       saving: "Enregistrement…",
     },
@@ -290,6 +302,9 @@ export const pluginSettings = {
       promptTitle: "このアプリでプラグインを許可しますか？",
       promptDescription:
         "このプラグインは Paseo 内で分離されずにコードを実行し、接続中のホストにアクセスできます。信頼できるプラグインのみ許可してください。",
+      changedPromptTitle: "このアプリで、変更されたプラグインコードを許可しますか？",
+      changedPromptDescription:
+        "このホストがこのプラグイン用に送るアプリコードは、許可したものと異なります。これはプラグインが更新されたときに起こり、ホストの Paseo が更新されたときに起こることもあります。",
       pluginLabel: "プラグイン",
       hostLabel: "ホスト",
       queueProgress: "{{step}} / {{total}}",
@@ -317,7 +332,8 @@ export const pluginSettings = {
     installing: "インストール中…",
     status: { running: "実行中", disabled: "無効", failed: "失敗", required: "必須" },
     required: {
-      label: "必須",
+      mark: "必須に設定",
+      unmark: "必須設定を解除",
       description: "このプラグインが失敗するとデーモンを停止",
       saving: "保存中…",
     },
@@ -373,6 +389,9 @@ export const pluginSettings = {
       promptTitle: "이 앱에서 플러그인 실행을 허용할까요?",
       promptDescription:
         "이 플러그인은 Paseo 내에서 격리 없이 코드를 실행하며 연결된 호스트에 접근할 수 있습니다. 신뢰하는 플러그인만 허용하세요.",
+      changedPromptTitle: "이 앱에서 변경된 플러그인 코드를 허용할까요?",
+      changedPromptDescription:
+        "이 호스트가 이 플러그인에 대해 보내는 앱 코드가 허용했던 코드와 다릅니다. 플러그인이 업데이트되면 발생하며, 호스트의 Paseo가 업데이트될 때 발생하기도 합니다.",
       pluginLabel: "플러그인",
       hostLabel: "호스트",
       queueProgress: "{{step}} / {{total}}",
@@ -399,7 +418,8 @@ export const pluginSettings = {
     installing: "설치 중…",
     status: { running: "실행 중", disabled: "비활성화", failed: "실패", required: "필수" },
     required: {
-      label: "필수",
+      mark: "필수로 설정",
+      unmark: "필수 설정 해제",
       description: "이 플러그인이 실패하면 데몬 중지",
       saving: "저장 중…",
     },
@@ -455,6 +475,9 @@ export const pluginSettings = {
       promptTitle: "Permitir plugin neste app?",
       promptDescription:
         "Este plugin executa código sem isolamento no Paseo e pode acessar seus hosts conectados. Permita apenas plugins confiáveis.",
+      changedPromptTitle: "Permitir o código alterado do plugin neste app?",
+      changedPromptDescription:
+        "O código de app que este host envia para este plugin é diferente do que você permitiu. Isso acontece quando o plugin é atualizado e, às vezes, quando o Paseo é atualizado no host.",
       pluginLabel: "Plugin",
       hostLabel: "Host",
       queueProgress: "{{step}} de {{total}}",
@@ -486,7 +509,8 @@ export const pluginSettings = {
       required: "obrigatório",
     },
     required: {
-      label: "Obrigatório",
+      mark: "Marcar como obrigatório",
+      unmark: "Desmarcar como obrigatório",
       description: "Para o daemon se este plugin falhar",
       saving: "Salvando…",
     },
@@ -542,6 +566,9 @@ export const pluginSettings = {
       promptTitle: "Разрешить плагин в этом приложении?",
       promptDescription:
         "Этот плагин выполняет код в Paseo без изоляции и может обращаться к подключённым хостам. Разрешайте только доверенные плагины.",
+      changedPromptTitle: "Разрешить изменённый код плагина в этом приложении?",
+      changedPromptDescription:
+        "Код приложения, который этот хост присылает для этого плагина, отличается от разрешённого вами. Так бывает при обновлении плагина, а иногда и при обновлении Paseo на хосте.",
       pluginLabel: "Плагин",
       hostLabel: "Хост",
       queueProgress: "{{step}} из {{total}}",
@@ -574,7 +601,8 @@ export const pluginSettings = {
       required: "обязательный",
     },
     required: {
-      label: "Обязательный",
+      mark: "Сделать обязательным",
+      unmark: "Снять обязательность",
       description: "Остановить демон при сбое этого плагина",
       saving: "Сохранение…",
     },
@@ -638,6 +666,9 @@ export const pluginSettings = {
       promptTitle: "允许在此应用中运行此插件？",
       promptDescription:
         "此插件会在 Paseo 中以无隔离方式运行代码，并可访问你已连接的主机。仅允许你信任的插件。",
+      changedPromptTitle: "允许在此应用中运行已更改的插件代码？",
+      changedPromptDescription:
+        "此主机为该插件发送的应用代码与你之前允许的不同。插件更新时会出现这种情况，主机上的 Paseo 更新时有时也会出现。",
       pluginLabel: "插件",
       hostLabel: "主机",
       queueProgress: "{{step}} / {{total}}",
@@ -663,7 +694,8 @@ export const pluginSettings = {
     installing: "正在安装…",
     status: { running: "运行中", disabled: "已禁用", failed: "失败", required: "必需" },
     required: {
-      label: "必需",
+      mark: "设为必需",
+      unmark: "取消必需",
       description: "此插件失败时停止守护进程",
       saving: "正在保存…",
     },

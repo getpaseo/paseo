@@ -18,6 +18,7 @@ import { seedSessionHosts } from "@/test/seed-session";
 import { runPluginClientBundle, type PluginClientRuntime } from "../evaluate";
 import { PluginInstallationProvider } from "../installation-provider";
 import type { InstalledPlugin } from "../types";
+import { emptyPluginContributions } from "../empty-contributions";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -51,6 +52,7 @@ function setHostRuntimeSnapshot(
 
 function makePlugin(serverId: string): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "project-icon-test",
     serverId,
     clientBundle: "",
@@ -70,27 +72,6 @@ function makePlugin(serverId: string): InstalledPlugin {
     },
     queryClient: new QueryClient(),
     cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 

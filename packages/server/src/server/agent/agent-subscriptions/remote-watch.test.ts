@@ -376,3 +376,16 @@ test("a saved token from an older host moves to the turn id once, without a noti
   remote.finish("t2");
   await expectReplies(watch, ["t2"]);
 });
+
+test("resuming an older host's child does not announce the same finish twice", async () => {
+  const remote = createRemoteHost({ legacy: true });
+  const watch = await watchRemote(remote);
+  remote.start("t1");
+  remote.finish("t1");
+  await expectReplies(watch, ["t1"]);
+  remote.update({ status: "initializing" });
+  remote.update({ status: "idle" });
+  remote.start("t2");
+  remote.finish("t2");
+  await expectReplies(watch, ["t1", "t2"]);
+});

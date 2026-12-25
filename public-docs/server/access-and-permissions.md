@@ -14,7 +14,7 @@ Access policy, accounts, device credentials, and pending invitations are stored 
 
 ## Daemon password
 
-Set a shared password as a way to sign in as the owner. The app sends it once to give the device its own key, and does not save it. Revoking that device signs it out even though the password is unchanged. On a host running a version without access control, the app saves the password. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
+Set a shared password as a way to sign in as the owner. The app saves it and sends it on each connection, and the device also gets its own key. A device that has the current password can sign in again after you revoke it, so to keep it out, change the password too. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
 
 ```bash
 paseo daemon set-password
@@ -30,7 +30,7 @@ paseo daemon set-password --remove
 
 Removing the password disconnects every client that signs in with the password alone, such as an out-of-date app. Access control stays on, so those clients cannot sign in again until you set a password. To keep a phone or another computer connected, update its app and reconnect before you remove the password. That gives the device its own key.
 
-The daemon refuses a removal sent by a client that signs in with the password alone.
+A client that signs in with the password alone and has no device key cannot remove the password: the daemon refuses. One that has a device key gets its own saved sign-in as it removes the password, and stays connected. If that key is already signed in to another account, the daemon refuses too.
 
 In foreground deployments (`paseo daemon run` or Docker), you can also set `PASEO_PASSWORD` in the environment. When `PASEO_PASSWORD` controls the password, `paseo daemon set-password` refuses edits until you update or unset the environment variable and restart.
 

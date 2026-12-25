@@ -25,8 +25,8 @@ export type PluginOperation =
   | { kind: "install" | "update"; status: "failed"; error: string };
 
 /**
- * What is happening to one plugin across hosts. `progress` counts the hosts since the plugin was
- * last idle, so work started on another host midway joins the same count.
+ * What is happening to one plugin across hosts. `progress` counts the hosts of one kind of change,
+ * so the same change started on another host midway joins the count and a different one does not.
  */
 export interface PluginRun {
   hosts: ReadonlyMap<string, PluginOperation>;
@@ -88,16 +88,6 @@ export function usePluginRun({ listingId, pluginId }: PluginRunSubjects): Plugin
   }, [change, install]);
 }
 
-/** The part of a run that is on one host. */
-export function runOnHost(run: PluginRun, serverId: string): PluginRun {
-  const operation = run.hosts.get(serverId);
-  if (!operation) return IDLE_PLUGIN_RUN;
-  return {
-    hosts: new Map([[serverId, operation]]),
-    progress: operation.status === "running" ? { kind: operation.kind, done: 0, total: 1 } : null,
-  };
-}
-
 /** The installs or updates that failed and have not been tried again. */
 export function failuresIn(run: PluginRun, kind: "install" | "update") {
   return [...run.hosts].flatMap(([serverId, operation]) =>
@@ -116,18 +106,37 @@ export function dismissFailedOperation(serverId: string, subject: string) {
   setRun(subject, { ...run, hosts });
 }
 
+/** Which change `progress` counts when several run at once: the ones that take a while come first. */
+const PROGRESS_ORDER: readonly PluginOperationKind[] = [
+  "install",
+  "update",
+  "remove",
+  "enable",
+  "disable",
+  "reload",
+  "require",
+  "unrequire",
+];
+
+function countProgress(
+  hosts: PluginRun["hosts"],
+  previous: PluginRun["progress"],
+  finished?: PluginOperationKind,
+): PluginRun["progress"] {
+  const running = [...hosts.values()].filter(({ status }) => status === "running");
+  const kind = PROGRESS_ORDER.find((candidate) => running.some((item) => item.kind === candidate));
+  if (!kind) return null;
+  let done = previous?.kind === kind ? previous.done : 0;
+  if (finished === kind) done += 1;
+  return { kind, done, total: done + running.filter((item) => item.kind === kind).length };
+}
+
 /** False when something is already running for the plugin on that host. */
 function start(serverId: string, subject: string, kind: PluginOperationKind): boolean {
   const run = getPluginRun(subject);
   if (run.hosts.get(serverId)?.status === "running") return false;
-  setRun(subject, {
-    hosts: new Map(run.hosts).set(serverId, { kind, status: "running" }),
-    progress: {
-      kind,
-      done: run.progress?.done ?? 0,
-      total: (run.progress?.total ?? 0) + 1,
-    },
-  });
+  const hosts = new Map(run.hosts).set(serverId, { kind, status: "running" });
+  setRun(subject, { hosts, progress: countProgress(hosts, run.progress) });
   return true;
 }
 
@@ -136,11 +145,8 @@ function finish(serverId: string, subject: string, failure?: PluginOperation) {
   const hosts = new Map(run.hosts);
   if (failure) hosts.set(serverId, failure);
   else hosts.delete(serverId);
-  const progress = run.progress && { ...run.progress, done: run.progress.done + 1 };
-  setRun(subject, {
-    hosts,
-    progress: progress && progress.done < progress.total ? progress : null,
-  });
+  const finished = run.hosts.get(serverId)?.kind;
+  setRun(subject, { hosts, progress: countProgress(hosts, run.progress, finished) });
 }
 
 /** How one plugin's change ended on one host. A host that failed never stops the others. */
@@ -195,68 +201,50 @@ export interface InstallHost {
   enablePlugins: boolean;
 }
 
-/** Installs on every host at once, and one plugin after another on each. */
-export async function installPlugins(
+/** Installs a plugin that has a row on every host at once. */
+export async function installPlugin(
   access: PluginHostAccess,
-  { plugins, hosts }: { plugins: readonly PluginInstall[]; hosts: readonly InstallHost[] },
+  { plugin, hosts }: { plugin: PluginInstall; hosts: readonly InstallHost[] },
 ): Promise<HostOutcome[]> {
-  const outcomes = await Promise.all(
-    hosts.map((host) => {
-      const queued = plugins.filter(({ subject }) => start(host.serverId, subject, "install"));
-      return installInOrder(access, host, queued, (outcome) =>
-        finish(
-          host.serverId,
-          outcome.subject,
-          outcome.status === "failed"
-            ? { kind: "install", status: "failed", error: outcome.error }
-            : undefined,
-        ),
-      );
+  const { subject } = plugin;
+  const started = hosts.filter(({ serverId }) => start(serverId, subject, "install"));
+  return Promise.all(
+    started.map(async (host) => {
+      const outcome = await installOnHost(access, host, plugin);
+      if (outcome.status === "done") finish(host.serverId, subject);
+      else
+        finish(host.serverId, subject, { kind: "install", status: "failed", error: outcome.error });
+      return outcome;
     }),
   );
-  return outcomes.flat();
 }
 
 /** Installs a source on every host at once. No row shows it, so its caller keeps track of it. */
-export async function installSource(
+export function installSource(
   access: PluginHostAccess,
   { source, hosts }: { source: string; hosts: readonly InstallHost[] },
 ): Promise<HostOutcome[]> {
-  const outcomes = await Promise.all(
-    hosts.map((host) => installInOrder(access, host, [{ source, subject: source }])),
-  );
-  return outcomes.flat();
+  return Promise.all(hosts.map((host) => installOnHost(access, host, { source, subject: source })));
 }
 
-async function installInOrder(
+async function installOnHost(
   access: PluginHostAccess,
   { serverId, enablePlugins }: InstallHost,
-  plugins: readonly PluginInstall[],
-  onOutcome?: (outcome: HostOutcome) => void,
-): Promise<HostOutcome[]> {
-  const outcomes: HostOutcome[] = [];
-  let mustEnable = enablePlugins;
-  function settle(outcome: HostOutcome) {
-    outcomes.push(outcome);
-    onOutcome?.(outcome);
-  }
-  for (const { source, subject } of plugins) {
-    try {
-      const client = requireClient(access, serverId);
-      if (mustEnable) {
-        const patch = { pluginsEnabled: true };
-        await patchDaemonConfig({ client, queryClient: access.queryClient, serverId, patch });
-        mustEnable = false;
-      }
-      const plugin = await client.installPluginSource({ source });
-      // Write the result before saying it is done, so the row goes straight to Installed.
-      writePlugin(access, serverId, plugin);
-      settle({ serverId, subject, status: "done", plugin });
-    } catch (cause) {
-      settle({ serverId, subject, status: "failed", error: pluginErrorText(cause) });
+  { source, subject }: PluginInstall,
+): Promise<HostOutcome> {
+  try {
+    const client = requireClient(access, serverId);
+    if (enablePlugins) {
+      const patch = { pluginsEnabled: true };
+      await patchDaemonConfig({ client, queryClient: access.queryClient, serverId, patch });
     }
+    const plugin = await client.installPluginSource({ source });
+    // Write the result before saying it is done, so the row goes straight to Installed.
+    writePlugin(access, serverId, plugin);
+    return { serverId, subject, status: "done", plugin };
+  } catch (cause) {
+    return { serverId, subject, status: "failed", error: pluginErrorText(cause) };
   }
-  return outcomes;
 }
 
 export interface HostUpdates {

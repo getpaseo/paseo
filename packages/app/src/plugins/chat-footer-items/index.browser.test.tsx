@@ -23,6 +23,7 @@ import { agent as agentFixture, workspace as workspaceFixture } from "../client-
 import { pluginRegistry } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "./index";
+import { emptyPluginContributions } from "../empty-contributions";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -65,6 +66,7 @@ function makePlugin(
   overrides: Partial<InstalledPlugin> = {},
 ): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -84,27 +86,8 @@ function makePlugin(
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: [{ id: "details", title: "Details", Component: () => null }],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
     chatFooterItems,
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
     ...overrides,
   };
 }

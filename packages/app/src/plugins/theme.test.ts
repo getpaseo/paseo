@@ -8,6 +8,7 @@ import { collectPluginThemes, rememberPluginThemeHost, resolveContributedTheme }
 import { buildPluginTheme, parsePluginThemeContribution } from "./themes/palette";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const MOCHA: PluginThemeContribution = {
   id: "mocha",
@@ -48,6 +49,7 @@ const LATTE: PluginThemeContribution = {
 
 function installed(serverId: string, themes: PluginThemeContribution[]): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "catppuccin",
     cleanup: () => undefined,
     serverId,
@@ -61,27 +63,7 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     subscribe: () => {
       throw new Error("Subscriptions are not used here");
     },
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
     themes,
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
   };
 }
 

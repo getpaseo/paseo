@@ -2234,19 +2234,30 @@ export const ko: TranslationResources = {
       createFailed: "초대를 만들 수 없습니다",
       noLink: "초대를 만드는 동안 호스트 주소가 변경되었습니다. 다시 시도하세요.",
     },
+    signIn: {
+      notRequired: "로그인 필요 없음",
+      notRequiredHint: "이 호스트에 접근할 수 있는 누구나 연결할 수 있습니다",
+      notRequiredOnDirect: "직접 연결은 로그인 필요 없음",
+      notRequiredOnDirectHint: "릴레이 연결에는 초대가 필요합니다",
+      inviteRequired: "초대 필요",
+      inviteRequiredHint: "초대한 사람만 연결할 수 있습니다",
+      passwordOrInviteRequired: "호스트 비밀번호 또는 초대 필요",
+      passwordOrInviteRequiredHint: "둘 중 하나가 있으면 누구나 연결할 수 있습니다",
+      afterChange: "변경 후",
+    },
     access: {
-      title: "액세스 제어",
-      passwordLabel: "비밀번호",
-      passwordNotSetSummary: "설정되지 않음",
+      title: "액세스",
+      passwordLabel: "호스트 비밀번호",
+      passwordOff: "꺼짐",
       passwordNotSetHint: "페어링 링크를 가진 누구나 연결할 수 있습니다",
-      passwordSetSummary: "설정됨",
+      passwordOn: "켜짐",
       passwordSetHint: "원격 연결에 필요",
-      passwordEnvSummary: "환경 변수로 설정됨",
-      passwordEnvHint: "이 호스트의 PASEO_PASSWORD로 제어됩니다",
+      passwordEnvHint: "PASEO_PASSWORD로 설정됨",
       yourAccountTitle: "내 계정",
       sharedTitle: "공유 액세스",
-      enableLabel: "액세스 제어 켜기",
-      enableHint: "초대받은 계정만 연결할 수 있습니다",
+      enableLabel: "액세스 제어",
+      enableHint: "기기가 연결하려면 로그인해야 합니다",
+      enableWithPasswordHint: "이 호스트에 다른 사람을 초대할 수 있습니다",
       enableLockedHint: "이 호스트에 비밀번호가 있는 동안에는 항상 켜져 있습니다",
       relayUpgradeLabel: "이전 릴레이 링크는 아직 초대 없이 연결됩니다.",
       relayUpgradeAction: "릴레이 연결에 초대 요구",
@@ -2298,29 +2309,38 @@ export const ko: TranslationResources = {
       clientsUnavailable: "연결된 기기를 확인할 수 없습니다. 일부 연결이 끊어질 수 있습니다.",
     },
     password: {
-      setTitle: "비밀번호 설정",
-      changeTitle: "비밀번호 변경",
-      removeTitle: "비밀번호 제거",
+      setTitle: "호스트 비밀번호 설정",
+      changeTitle: "호스트 비밀번호 변경",
+      removeTitle: "호스트 비밀번호 제거",
       setAction: "비밀번호 설정",
       setting: "설정 중...",
-      saveAction: "비밀번호 저장",
-      saving: "저장 중...",
+      changeAction: "비밀번호 변경",
+      changing: "변경 중...",
       removeAction: "비밀번호 제거",
       removing: "제거 중...",
       show: "비밀번호 표시",
       hide: "비밀번호 숨기기",
-      setInfo:
-        "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
-      setInfoAccessControl:
-        "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
-      changeInfo:
-        "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
-      changeInfoAccessControl:
-        "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      intro: {
+        set: "이 비밀번호가 있으면 누구나 모든 권한을 갖습니다. 나는 로그인 상태를 유지합니다.",
+        setHoldsAccessControl:
+          "이 비밀번호가 있으면 누구나 모든 권한을 갖습니다. 비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 나는 로그인 상태를 유지합니다.",
+        change:
+          "현재 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        changeKeepsSignedInDevices:
+          "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+        removeSignsIn: "이 기기는 {{name}}(으)로 로그인합니다.",
+        removeSignsOut:
+          "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        removeSignsOutAndIn:
+          "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+        removeKeepsAccessControl:
+          "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
+        removeKeepsAccessControlAndSignsIn:
+          "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+      },
       removeWarning:
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
-      removeWarningKeepsAccessControl:
-        "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
+      disconnected: "로그인할 때까지 연결 끊김",
       fields: {
         current: "현재 비밀번호",
         new: "새 비밀번호",
@@ -2329,7 +2349,7 @@ export const ko: TranslationResources = {
       },
       errors: {
         currentRequired: "현재 비밀번호를 입력하세요.",
-        currentIncorrect: "현재 비밀번호가 올바르지 않습니다.",
+        currentIncorrect: "호스트 비밀번호가 올바르지 않습니다.",
         tooShort: "8자 이상 입력하세요.",
         tooLong: "비밀번호는 72바이트 이하여야 합니다.",
         mismatch: "비밀번호가 일치하지 않습니다.",
@@ -2339,12 +2359,10 @@ export const ko: TranslationResources = {
         setDisconnectedOne: "비밀번호가 설정되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
         setDisconnectedOther:
           "비밀번호가 설정되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
-        updated: "비밀번호가 업데이트되었습니다.",
-        updatedDisconnectedOne:
-          "비밀번호가 업데이트되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
-        updatedDisconnectedOther:
-          "비밀번호가 업데이트되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
-        removed: "비밀번호가 제거되었습니다.",
+        changed: "비밀번호가 변경되었습니다.",
+        changedSignedOutOne: "비밀번호가 변경되었습니다. 다른 1건이 로그아웃되었습니다.",
+        changedSignedOutOther: "비밀번호가 변경되었습니다. 다른 {{count}}건이 로그아웃되었습니다.",
+        removed: "호스트 비밀번호가 제거됨",
       },
     },
     connected: {
@@ -3492,7 +3510,7 @@ export const ko: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "순수 검정",
-          auto: "시스템",
+          system: "시스템",
         },
       },
       detailLevel: {
@@ -4064,11 +4082,11 @@ export const ko: TranslationResources = {
         saveField: "{{label}} 저장",
         clear: "지우기",
         clearField: "{{label}} 지우기",
-        secretSaved: "저장됨",
         notSet: "설정 안 됨",
         settings: "설정",
         name: "이름",
-        description: "설명",
+        description: "에이전트용 설명",
+        renameProvider: "제공자 이름 바꾸기",
         optional: "선택 사항",
         namePlaceholder: "예: {{baseLabel}} (업무용)",
         defaultMode: "기본값",
@@ -4101,6 +4119,8 @@ export const ko: TranslationResources = {
         menu: "{{name}} 작업",
         checkAgain: "다시 확인",
         removing: "제거 중...",
+        rename: "이름 바꾸기",
+        renameNamed: "{{name}} 이름 바꾸기",
       },
       remove: {
         confirmTitle: "{{name}}를 제거하시겠습니까?",

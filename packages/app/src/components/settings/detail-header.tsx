@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PageTitle, type PageTitleParent } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
+import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 
 /**
@@ -74,11 +75,13 @@ export function SettingsDetailHeader({
   return (
     <View style={styles.header}>
       <View style={styles.titleRow}>
-        {icon}
-        <Text style={styles.title} numberOfLines={1} testID={titleTestID}>
-          {title}
-        </Text>
-        {trailing}
+        {icon ? <View testID="title-icon">{icon}</View> : null}
+        <View style={styles.name}>
+          <Text style={styles.title} numberOfLines={1} testID={titleTestID}>
+            {title}
+          </Text>
+          {trailing}
+        </View>
         {actions ? <View style={styles.actions}>{actions}</View> : null}
       </View>
       {status}
@@ -101,6 +104,14 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
+  },
+  // The control after the name is the name's, so it sits as close as on a wide page.
+  name: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: TITLE_GAP,
+    flexShrink: 1,
+    minWidth: 0,
   },
   actions: {
     marginLeft: "auto",

@@ -134,7 +134,6 @@ import {
   usePluginExecutionApprovalBypass,
   usePluginExecutionBypassDisableUnsaved,
 } from "@/plugins/execution-approval";
-import { choosePluginHost } from "@/plugins/gallery";
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
@@ -1627,10 +1626,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
         return;
       }
       if (section === "plugins") {
-        guardNavigation(() => {
-          choosePluginHost(activeHostServerId);
-          navigateRoute(buildPluginsRoute());
-        });
+        guardNavigation(() => navigateRoute(buildPluginsRoute()));
         return;
       }
       const target = buildSettingsHostSectionRoute(activeHostServerId, section);

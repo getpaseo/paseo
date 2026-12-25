@@ -13,9 +13,9 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useToast } from "@/contexts/toast-api-context";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import { FormTextInput } from "@/components/ui/form-field";
-import { toErrorMessage } from "@/utils/error-messages";
 import { openTextDraft, resetTextDraft, typeText, followHostValue } from "./text-draft";
 import type { ProviderSettingsWriter } from "./instance-settings";
+import { useValueWrite } from "./use-value-write";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 
 type DirectoryMode = "default" | DirectoryFieldValue["mode"];
@@ -28,7 +28,7 @@ export function DirectorySetting({
   managedPath,
 }: {
   field: Extract<ProviderConfigField, { type: "directory" }>;
-  /** What the host's config last accepted. */
+  /** The host's value, or a pick on its way there. */
   value: unknown;
   writer: ProviderSettingsWriter;
   previewCustom: (key: string, path: string | undefined) => void;
@@ -39,7 +39,7 @@ export function DirectorySetting({
   const savedMode = saved?.mode ?? (value === undefined ? "default" : null);
   const savedPath = saved?.mode === "custom" ? saved.path : "";
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { error, write, dismissError } = useValueWrite(field.key, writer);
   const [customOpen, setCustomOpen] = useState(false);
   const [draft, setDraft] = useState(() => openTextDraft(savedPath));
   const mounted = useRef(false);
@@ -64,51 +64,30 @@ export function DirectorySetting({
     previewCustom(field.key, customOpen ? trimmed : undefined);
   }, [field.key, customOpen, trimmed, previewCustom]);
   const canSave = !saving && trimmed !== "" && (savedMode !== "custom" || trimmed !== savedPath);
-  const save = useCallback(
-    async (next: DirectoryFieldValue | undefined) => {
-      if (saving) return;
-      setSaving(true);
-      setError(null);
-      try {
-        await writer.saveValue(field.key, next);
-        if (!mounted.current) return;
-        setCustomOpen(false);
-        setDraft((current) => resetTextDraft(current, next?.mode === "custom" ? next.path : ""));
-      } catch (failure) {
-        if (mounted.current) setError(toErrorMessage(failure));
-      } finally {
-        if (mounted.current) setSaving(false);
-      }
-    },
-    [saving, field.key, writer],
-  );
   const pick = useCallback(
     (next: DirectoryMode) => {
-      if (saving) return;
-      setError(null);
+      dismissError();
       if (next === "custom") {
         setCustomOpen(true);
-      } else if (next === savedMode) {
-        setCustomOpen(false);
-        setDraft(openTextDraft(savedPath));
-      } else {
-        void save(next === "managed" ? { mode: "managed" } : undefined);
+        return;
       }
+      setCustomOpen(false);
+      setDraft((current) => resetTextDraft(current, savedPath));
+      // A custom path on its way to the host is not in `savedMode` yet, and this pick replaces it.
+      if (next === savedMode && !writer.isSaving(field.key)) return;
+      // The control already shows the pick, so nothing waits here for the host.
+      void write(next === "managed" ? { mode: "managed" } : undefined);
     },
-    [saving, savedMode, savedPath, save],
+    [dismissError, field.key, savedMode, savedPath, write, writer],
   );
   const control = (
     <SegmentedControl<DirectoryMode>
       fill
       variant="track"
       options={[
-        {
-          disabled: saving,
-          value: "default",
-          label: t("settings.providers.instance.defaultMode"),
-        },
-        { disabled: saving, value: "managed", label: t("settings.providers.instance.managedMode") },
-        { disabled: saving, value: "custom", label: t("settings.providers.instance.customMode") },
+        { value: "default", label: t("settings.providers.instance.defaultMode") },
+        { value: "managed", label: t("settings.providers.instance.managedMode") },
+        { value: "custom", label: t("settings.providers.instance.customMode") },
       ]}
       value={mode}
       onValueChange={pick}
@@ -126,9 +105,17 @@ export function DirectorySetting({
     },
     [savedMode, savedPath],
   );
-  const savePath = useCallback(() => {
-    if (canSave) void save({ mode: "custom", path: trimmed });
-  }, [canSave, save, trimmed]);
+  /** A typed path is written on Save, and stays in its input if the host refuses it. */
+  const savePath = useCallback(async () => {
+    if (!canSave) return;
+    setSaving(true);
+    const stored = await write({ mode: "custom", path: trimmed });
+    if (!mounted.current) return;
+    setSaving(false);
+    if (!stored) return;
+    setCustomOpen(false);
+    setDraft((current) => resetTextDraft(current, trimmed));
+  }, [canSave, trimmed, write]);
   return (
     <SettingsRow label={field.label} hint={hint} error={error} controlLayout="stacked">
       {control}

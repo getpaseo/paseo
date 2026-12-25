@@ -9,6 +9,7 @@ function read(input: Partial<Parameters<typeof readProviderMenuItems>[0]> = {}) 
     configured: {},
     duplicates: true,
     removable: false,
+    renamable: false,
     ...input,
   });
 }
@@ -17,6 +18,7 @@ const checkAgain = { kind: "checkAgain" };
 const diagnostic = { kind: "diagnostic" };
 const docs = { kind: "docs", url: docsUrl };
 const remove = { kind: "remove" };
+const rename = { kind: "rename" };
 const copyOf = (baseId: string) => ({ kind: "duplicate", baseId });
 
 describe("provider menu items", () => {
@@ -24,14 +26,15 @@ describe("provider menu items", () => {
     expect(read()).toEqual([checkAgain, copyOf("claude"), diagnostic, docs]);
   });
 
-  it("offers a duplicate another copy of its original, and Remove", () => {
+  it("offers a duplicate another copy of its original, Rename, and Remove", () => {
     expect(
       read({
         entry: { provider: "claude-work", extends: "claude", docsUrl },
         configured: { "claude-work": { extends: "claude" } },
         removable: true,
+        renamable: true,
       }),
-    ).toEqual([checkAgain, copyOf("claude"), diagnostic, docs, remove]);
+    ).toEqual([checkAgain, copyOf("claude"), rename, diagnostic, docs, remove]);
   });
 
   it("offers a registry provider no copy and no docs", () => {
@@ -42,6 +45,15 @@ describe("provider menu items", () => {
         removable: true,
       }),
     ).toEqual([checkAgain, diagnostic, remove]);
+  });
+
+  it("offers Rename before a copy can be offered", () => {
+    expect(read({ configured: null, renamable: true })).toEqual([
+      checkAgain,
+      rename,
+      diagnostic,
+      docs,
+    ]);
   });
 
   it("offers no copy before the config has loaded or on a host that cannot duplicate", () => {

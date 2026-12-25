@@ -1257,7 +1257,7 @@ describe("AccessService", () => {
     await harness.passwordStore.setPassword({
       password: null,
       isLocalCredential: true,
-      canSignInWithoutPassword: () => true,
+      ensureSignInWithoutPassword: () => true,
     });
     expect(harness.service.getPolicy()).toMatchObject({
       mode: "protected",
@@ -1265,6 +1265,56 @@ describe("AccessService", () => {
     });
     harness.service.setPolicy(LOCAL_OWNER, { mode: "open" });
     expect(harness.service.getPolicy().mode).toBe("open");
+  });
+
+  test.each([
+    ["a device key", true],
+    ["no device key", false],
+  ])(
+    "removing the password signs nobody in where no invite is mandatory: %s",
+    async (_, hasKey) => {
+      const harness = await createHarness();
+      // Setting it on the store alone leaves access control off and the relay open.
+      await harness.passwordStore.setPassword({
+        password: "secret-pass",
+        isLocalCredential: false,
+      });
+      const provenDevice = {
+        alg: "ed25519" as const,
+        publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+        label: "Phone",
+        clientType: "mobile",
+      };
+
+      const removal = harness.service.prepareForPasswordRemoval({
+        accountId: "owner",
+        transport: "relay",
+        ...(hasKey ? { provenDevice } : {}),
+      });
+
+      expect(removal).toEqual({ kind: "no_sign_in_needed" });
+    },
+  );
+
+  test("removing the password signs the device in where only the relay requires an invite", async () => {
+    const harness = await createHarness();
+    harness.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    await harness.passwordStore.setPassword({ password: "secret-pass", isLocalCredential: false });
+    const provenDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Phone",
+      clientType: "mobile",
+    };
+
+    // The route in use needs no invite; the relay still does.
+    const removal = harness.service.prepareForPasswordRemoval({
+      accountId: "owner",
+      transport: "direct",
+      provenDevice,
+    });
+
+    expect(removal).toMatchObject({ kind: "signed_in", stored: true });
   });
 
   test("setting a password turns access control on and enrolls the caller's device", async () => {
@@ -1288,7 +1338,7 @@ describe("AccessService", () => {
     await harness.passwordStore.setPassword({
       password: null,
       isLocalCredential: true,
-      canSignInWithoutPassword: () => true,
+      ensureSignInWithoutPassword: () => true,
     });
     const reconnect = await harness.service.resolveHello({
       hello: {
