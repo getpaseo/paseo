@@ -3488,9 +3488,11 @@ export class VoiceAssistantWebSocketServer {
     if (connection.lifecycle !== "reconnectable") {
       return;
     }
-    if (this.externalSessionsByKey.get(connection.sessionKey) === connection) {
-      this.externalSessionsByKey.delete(connection.sessionKey);
+    // A session that has ended is no longer listed, and must not come back.
+    if (this.externalSessionsByKey.get(connection.sessionKey) !== connection) {
+      return;
     }
+    this.externalSessionsByKey.delete(connection.sessionKey);
     connection.sessionKey = sessionConnectionKey(
       connection.principalId,
       connection.clientId,
