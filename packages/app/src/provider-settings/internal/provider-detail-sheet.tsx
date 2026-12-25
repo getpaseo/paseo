@@ -3,7 +3,11 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
-import { ProviderHeaderActions, ProviderHeaderStatus } from "./provider-header";
+import {
+  ProviderHeaderActions,
+  ProviderHeaderRename,
+  ProviderHeaderStatus,
+} from "./provider-header";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
 
 /** A provider's detail as a sheet, for surfaces with no Settings route to push. */
@@ -29,6 +33,9 @@ export function ProviderDetailSheet({
   const header = useMemo<SheetHeader>(
     () => ({
       title: label,
+      titleAccessory: entry ? (
+        <ProviderHeaderRename serverId={serverId} detail={detail} entry={entry} />
+      ) : undefined,
       leading: <ProviderGlyph serverId={serverId} provider={provider} />,
       subtitle: entry ? (
         <ProviderHeaderStatus serverId={serverId} detail={detail} entry={entry} />

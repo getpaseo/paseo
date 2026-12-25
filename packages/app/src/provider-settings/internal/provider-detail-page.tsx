@@ -7,7 +7,11 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ProviderDetail, useProviderDetail } from "./provider-detail";
 import { ProviderGlyph } from "./provider-glyph";
-import { ProviderHeaderActions, ProviderHeaderStatus } from "./provider-header";
+import {
+  ProviderHeaderActions,
+  ProviderHeaderRename,
+  ProviderHeaderStatus,
+} from "./provider-header";
 
 /**
  * A provider's detail as a Settings page, shaped like a project's. On wide layouts the page is
@@ -50,6 +54,13 @@ function AccountPage({ serverId, provider, onBack, onOpenProvider }: ProviderDet
     [isCompact, provider, serverId],
   );
   const entry = detail.presence.kind === "found" ? detail.presence.entry : null;
+  const rename = useMemo(
+    () =>
+      entry ? (
+        <ProviderHeaderRename serverId={serverId} detail={detail} entry={entry} />
+      ) : undefined,
+    [detail, entry, serverId],
+  );
   const status = useMemo(
     () =>
       entry ? (
@@ -77,6 +88,7 @@ function AccountPage({ serverId, provider, onBack, onOpenProvider }: ProviderDet
         icon={icon}
         title={detail.label}
         titleTestID="provider-detail-title"
+        trailing={rename}
         status={status}
         actions={actions}
       />

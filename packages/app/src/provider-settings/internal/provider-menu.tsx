@@ -1,5 +1,6 @@
 import Copy from "lucide-react-native/icons/copy";
 import ExternalLink from "lucide-react-native/icons/external-link";
+import Pencil from "lucide-react-native/icons/pencil";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Stethoscope from "lucide-react-native/icons/stethoscope";
 import Trash2 from "lucide-react-native/icons/trash";
@@ -27,6 +28,7 @@ export function useProviderMenu({
   entry,
   removable,
   refresh,
+  onRename,
   onRemove,
   onDuplicated,
 }: {
@@ -36,6 +38,8 @@ export function useProviderMenu({
   removable: boolean;
   /** What Check again runs, and whether a check is already running. */
   refresh: ProviderRefresh;
+  /** Null for a provider whose name is not the user's to change. */
+  onRename: (() => void) | null;
   /** Asks first. */
   onRemove: () => void;
   onDuplicated: (providerId: string) => void;
@@ -60,6 +64,7 @@ export function useProviderMenu({
     entry,
     configured: config?.providers ?? null,
     duplicates,
+    renamable: onRename !== null,
     removable,
   });
   const items = offered.map((item) => {
@@ -75,6 +80,17 @@ export function useProviderMenu({
             testID="provider-duplicate"
           >
             {t("settings.providers.instance.duplicate")}
+          </DropdownMenuItem>
+        );
+      case "rename":
+        return (
+          <DropdownMenuItem
+            key={item.kind}
+            leading={renameIcon}
+            onSelect={onRename ?? undefined}
+            testID="provider-menu-rename"
+          >
+            {t("settings.providers.actions.rename")}
           </DropdownMenuItem>
         );
       case "diagnostic":
@@ -131,6 +147,7 @@ export function useProviderMenu({
 
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedCopy = withUnistyles(Copy);
+const ThemedPencil = withUnistyles(Pencil);
 const ThemedStethoscope = withUnistyles(Stethoscope);
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedTrash2 = withUnistyles(Trash2);
@@ -139,6 +156,7 @@ const destructiveIconColorMapping = (theme: Theme) => ({ color: theme.colors.des
 
 const checkIcon = <ThemedRotateCw size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const duplicateIcon = <ThemedCopy size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
+const renameIcon = <ThemedPencil size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const diagnosticIcon = <ThemedStethoscope size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const docsIcon = <ThemedExternalLink size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const removeIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveIconColorMapping} />;

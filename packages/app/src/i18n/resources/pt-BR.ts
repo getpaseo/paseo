@@ -4043,7 +4043,8 @@ export const ptBR: TranslationResources = {
         notSet: "Não definido",
         settings: "Configurações",
         name: "Nome",
-        description: "Descrição",
+        description: "Descrição para agentes",
+        renameProvider: "Renomear provedor",
         optional: "Opcional",
         namePlaceholder: "ex.: {{baseLabel}} (Trabalho)",
         defaultMode: "Padrão",
@@ -4077,6 +4078,8 @@ export const ptBR: TranslationResources = {
         menu: "{{name}} actions",
         checkAgain: "Verificar novamente",
         removing: "Removing...",
+        rename: "Renomear",
+        renameNamed: "Renomear {{name}}",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

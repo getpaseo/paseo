@@ -4068,7 +4068,8 @@ export const ko: TranslationResources = {
         notSet: "설정 안 됨",
         settings: "설정",
         name: "이름",
-        description: "설명",
+        description: "에이전트용 설명",
+        renameProvider: "제공자 이름 바꾸기",
         optional: "선택 사항",
         namePlaceholder: "예: {{baseLabel}} (업무용)",
         defaultMode: "기본값",
@@ -4101,6 +4102,8 @@ export const ko: TranslationResources = {
         menu: "{{name}} 작업",
         checkAgain: "다시 확인",
         removing: "제거 중...",
+        rename: "이름 바꾸기",
+        renameNamed: "{{name}} 이름 바꾸기",
       },
       remove: {
         confirmTitle: "{{name}}를 제거하시겠습니까?",
