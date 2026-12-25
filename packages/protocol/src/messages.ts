@@ -947,6 +947,18 @@ export const UploadedImageSchema = z.object({
   path: z.string(),
 });
 
+export const WorkspaceFileReferenceSchema = z.object({
+  path: z.string().min(1),
+  selection: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("whole_file") }),
+    z.object({
+      kind: z.literal("line_range"),
+      startLine: z.number().int().positive(),
+      endLine: z.number().int().positive(),
+    }),
+  ]),
+});
+
 export const UserMessageAuthorSchema = z.object({
   accountId: z.string(),
   label: z.string(),
@@ -962,6 +974,9 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
     images: z.array(UploadedImageSchema).optional(),
+    // COMPAT(workspaceFileTimelineMetadata): optional so older hosts and clients can omit or
+    // ignore this display-only metadata while text-only timeline rows remain wire-compatible.
+    workspaceFiles: z.array(WorkspaceFileReferenceSchema).optional(),
     author: UserMessageAuthorSchema.optional(),
   }),
   z.object({

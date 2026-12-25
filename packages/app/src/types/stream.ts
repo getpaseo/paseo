@@ -8,10 +8,12 @@ import type {
   ToolCallDetail,
   UploadedImage,
   UserMessageAuthor,
+  WorkspaceFileReference,
   McpToolIdentity,
 } from "@getpaseo/protocol/agent-types";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import type { AgentAttachment, AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import { workspaceFileAttachmentToAgentAttachment } from "@/attachments/workspace-file";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
 import { stampCompletedTurnMetrics } from "@/timeline/turn-metrics";
@@ -155,6 +157,14 @@ export function toDaemonUploadedImageAttachments(
   }));
 }
 
+export function workspaceFileReferencesToAgentAttachments(
+  references: readonly WorkspaceFileReference[] | undefined,
+): AgentAttachment[] {
+  return (references ?? []).map((reference) =>
+    workspaceFileAttachmentToAgentAttachment({ kind: "workspace_file", ...reference }),
+  );
+}
+
 /** Who wrote a prompt as the screen names them: its stamp, or the account's profile as it is now. */
 export interface ResolvedAuthor {
   accountId: string;
@@ -175,6 +185,7 @@ export interface UserMessageItem {
   timestamp: Date;
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
+  workspaceFiles?: WorkspaceFileReference[];
   /** The account that sent the prompt, as the host stamped it. Absent without accounts. */
   author?: UserMessageAuthor;
 }
@@ -189,6 +200,7 @@ export interface UserMessageInput {
   timestamp: Date;
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
+  workspaceFiles?: WorkspaceFileReference[];
   author?: UserMessageAuthor;
 }
 
@@ -209,6 +221,9 @@ export function createUserMessage(input: UserMessageInput): UserMessageItem {
     ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
     ...(input.attachments && input.attachments.length > 0
       ? { attachments: input.attachments }
+      : {}),
+    ...(input.workspaceFiles && input.workspaceFiles.length > 0
+      ? { workspaceFiles: input.workspaceFiles }
       : {}),
     ...(input.author ? { author: input.author } : {}),
   };
@@ -330,6 +345,7 @@ function areUserMessagesEqual(existing: UserMessageItem, merged: UserMessageItem
     existing.timestamp === merged.timestamp &&
     existing.images === merged.images &&
     existing.attachments === merged.attachments &&
+    existing.workspaceFiles === merged.workspaceFiles &&
     existing.author === merged.author
   );
 }
@@ -2368,8 +2384,11 @@ function buildCanonicalUserMessage(params: {
   const { tail, head, item, turnId, timestamp, timelineCursor } = params;
   const normalized = normalizeChunk(item.text);
   const images = toDaemonUploadedImageAttachments(item.images);
-  const hasContent = normalized.hasContent || Boolean(images?.length);
-  const fallbackKey = normalized.chunk.trim() || images?.[0]?.id || "image";
+  const workspaceFiles = item.workspaceFiles ?? [];
+  const attachments = workspaceFileReferencesToAgentAttachments(workspaceFiles);
+  const hasContent = normalized.hasContent || Boolean(images?.length) || attachments.length > 0;
+  const fallbackKey =
+    normalized.chunk.trim() || images?.[0]?.id || workspaceFiles[0]?.path || "image";
   const canonical = createUserMessage({
     id:
       item.clientMessageId ||
@@ -2381,6 +2400,8 @@ function buildCanonicalUserMessage(params: {
     timelineCursor,
     text: normalized.chunk,
     images,
+    attachments,
+    workspaceFiles,
     author: item.author,
     timestamp,
   });

@@ -460,6 +460,11 @@ export interface UploadedImage {
   path: string;
 }
 
+export interface WorkspaceFileReference {
+  path: string;
+  selection: { kind: "whole_file" } | { kind: "line_range"; startLine: number; endLine: number };
+}
+
 export type UserMessageAuthor = z.infer<typeof UserMessageAuthorSchema>;
 
 export type AgentTimelineItem =
@@ -469,6 +474,8 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      /** Safe display metadata for workspace files attached to the prompt. */
+      workspaceFiles?: WorkspaceFileReference[];
       author?: UserMessageAuthor;
     }
   | { type: "assistant_message"; text: string; messageId?: string }

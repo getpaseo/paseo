@@ -12,6 +12,7 @@ import {
   ForgeWebSchema,
   ProviderOptionsSchema,
   UserMessageAuthorSchema,
+  WorkspaceFileReferenceSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
 import { AccessAccountSummarySchema, type AccessAccountSummary } from "@getpaseo/protocol/access";
@@ -27,12 +28,14 @@ import {
 } from "@/stores/session-store";
 import {
   isUnreconciledLocalUserMessage,
+  workspaceFileReferencesToAgentAttachments,
   type AgentToolCallData,
   type StreamItem,
   type TimelinePosition,
 } from "@/types/stream";
 import type { UnsettledTurn } from "@/timeline/turn-liveness";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { getSentWorkspaceFileSubtitle } from "@/attachments/workspace-file";
 import { clearLegacyReplicaCache } from "./legacy-cleanup";
 import { createHostMutationTracker } from "./host-mutation-tracker";
 import { replicaPayloadBytes } from "./payload-bytes";
@@ -146,6 +149,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     clientMessageId: z.string().optional(),
     messageId: z.string().optional(),
     text: z.string(),
+    workspaceFiles: z.array(WorkspaceFileReferenceSchema).optional(),
     author: UserMessageAuthorSchema.optional(),
   }),
   z.strictObject({
@@ -562,15 +566,17 @@ function serializeProviderSwitchItem(
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
-    case "user_message":
+    case "user_message": {
       return {
         ...base,
         kind: item.kind,
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
+        ...(item.workspaceFiles ? { workspaceFiles: item.workspaceFiles } : {}),
         ...(item.author ? { author: item.author } : {}),
       };
+    }
     case "assistant_message":
       return {
         ...base,
@@ -694,7 +700,7 @@ function deserializeBuiltinTimelineItem(
     timestamp: new Date(item.timestamp),
   };
   switch (item.kind) {
-    case "user_message":
+    case "user_message": {
       return {
         ...base,
         id: storedUserMessageRowId(item),
@@ -702,8 +708,13 @@ function deserializeBuiltinTimelineItem(
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
+        ...(item.workspaceFiles ? { workspaceFiles: item.workspaceFiles } : {}),
+        ...(item.workspaceFiles
+          ? { attachments: workspaceFileReferencesToAgentAttachments(item.workspaceFiles) }
+          : {}),
         ...(item.author ? { author: item.author } : {}),
       };
+    }
     case "assistant_message":
       return {
         ...base,
@@ -947,8 +958,20 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
 
 function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   switch (item.kind) {
-    case "user_message":
-      return (item.images?.length ?? 0) === 0 && (item.attachments?.length ?? 0) === 0;
+    case "user_message": {
+      const hasOnlyWorkspaceFileAttachments =
+        (item.attachments?.length ?? 0) > 0 &&
+        item.attachments?.every(
+          (attachment) =>
+            attachment.type === "text" && getSentWorkspaceFileSubtitle(attachment) !== null,
+        );
+      return (
+        (item.images?.length ?? 0) === 0 &&
+        ((item.attachments?.length ?? 0) === 0 ||
+          (hasOnlyWorkspaceFileAttachments === true &&
+            (item.workspaceFiles?.length ?? 0) === (item.attachments?.length ?? 0)))
+      );
+    }
     case "tool_call":
       return item.payload.source === "agent";
     default:

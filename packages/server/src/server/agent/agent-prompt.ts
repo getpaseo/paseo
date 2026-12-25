@@ -9,7 +9,11 @@ import type { DaemonCaller } from "../authorization/index.js";
 import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
-import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
+import type {
+  UploadedImage,
+  UserMessageAuthor,
+  WorkspaceFileReference,
+} from "@getpaseo/protocol/agent-types";
 import type {
   ActiveTurnBehavior,
   AgentAttachment,
@@ -64,6 +68,8 @@ export interface StartAgentRunOptions {
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  /** Safe workspace-file display metadata, keyed by client message id. */
+  workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
   caller?: DaemonCaller;
   /** Ask the provider to deny permissions blocking this steer. */
@@ -75,7 +81,11 @@ export interface StartAgentRunOptions {
 /** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
 type TimelineMetadataOptions = Pick<
   StartAgentRunOptions,
-  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId" | "caller"
+  | "uploadedImages"
+  | "uploadedImagesByMessageId"
+  | "authorsByMessageId"
+  | "caller"
+  | "workspaceFilesByMessageId"
 >;
 
 function toSubmissionOptions(
@@ -84,6 +94,7 @@ function toSubmissionOptions(
     uploadedImages,
     uploadedImagesByMessageId,
     authorsByMessageId,
+    workspaceFilesByMessageId,
     caller,
   }: TimelineMetadataOptions,
 ): AgentPromptSubmissionOptions | undefined {
@@ -92,7 +103,10 @@ function toSubmissionOptions(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
   const hasAuthors = Boolean(authorsByMessageId && authorsByMessageId.size > 0);
-  if (!hasImages && !hasPerMessageImages && !hasAuthors && !caller) {
+  const hasWorkspaceFiles = Boolean(
+    workspaceFilesByMessageId && workspaceFilesByMessageId.size > 0,
+  );
+  if (!hasImages && !hasPerMessageImages && !hasAuthors && !hasWorkspaceFiles && !caller) {
     return runOptions;
   }
   return {
@@ -100,6 +114,7 @@ function toSubmissionOptions(
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
     ...(hasAuthors ? { authorsByMessageId } : {}),
+    ...(hasWorkspaceFiles ? { workspaceFilesByMessageId } : {}),
     ...(caller ? { caller } : {}),
   };
 }
@@ -418,6 +433,7 @@ export interface SendPromptToAgentParams {
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
   authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
+  workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   /** Initiating caller context for lifecycle hooks; never forwarded to providers. */
   caller?: DaemonCaller;
   source?: AgentPromptSource;
@@ -607,6 +623,9 @@ export async function sendPromptToAgent(
         ...send,
         prompt: joined.prompt,
         uploadedImages: joined.uploadedImages,
+        ...(joined.workspaceFilesByMessageId && joined.workspaceFilesByMessageId.size > 0
+          ? { workspaceFilesByMessageId: joined.workspaceFilesByMessageId }
+          : {}),
         ...(joined.authorsByMessageId.size > 0
           ? { authorsByMessageId: joined.authorsByMessageId }
           : {}),
@@ -681,6 +700,7 @@ export async function sendPreparedPromptToAgent(
     runOptions: params.runOptions,
     uploadedImages: params.uploadedImages,
     uploadedImagesByMessageId: params.uploadedImagesByMessageId,
+    workspaceFilesByMessageId: params.workspaceFilesByMessageId,
     authorsByMessageId: params.authorsByMessageId,
     caller: params.caller,
   });

@@ -16,7 +16,12 @@ import {
   type DaemonCaller,
 } from "../../authorization/index.js";
 import { randomUUID } from "node:crypto";
-import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
+import type {
+  UploadedImage,
+  UserMessageAuthor,
+  WorkspaceFileReference,
+} from "@getpaseo/protocol/agent-types";
+import { workspaceFileReferencesFromAgentAttachments } from "@getpaseo/protocol/workspace-file-reference";
 import type {
   AgentAttachment,
   QueuedProviderSwitch,
@@ -213,6 +218,7 @@ interface DispatchRequest {
   uploadedImagesByMessageId: ReadonlyMap<string, readonly UploadedImage[]>;
   /** The account behind each person's message in the batch, so every row keeps its own author. */
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+  workspaceFilesByMessageId: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   /** Resolved live caller for the batch (single sender or system with intersected permissions). */
   caller: DaemonCaller;
   activeTurnBehavior: "steer" | "interrupt";
@@ -259,6 +265,7 @@ interface JoinedPrompt {
   uploadedImages: readonly UploadedImage[];
   /** Holds the prompt's author under its message id; empty without an author. */
   authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+  workspaceFilesByMessageId?: ReadonlyMap<string, readonly WorkspaceFileReference[]>;
   messageId?: string;
   sessionMode?: string;
   unarchive: boolean;
@@ -482,6 +489,15 @@ const authorsByMessageIdOf = (batch: Ready[]): ReadonlyMap<string, UserMessageAu
       const author = message.source ? undefined : toUserMessageAuthor(message.author);
       return author ? [[message.id, author] as const] : [];
     }),
+  );
+const workspaceFilesByMessageIdOf = (
+  batch: Ready[],
+): ReadonlyMap<string, readonly WorkspaceFileReference[]> =>
+  new Map(
+    batch.map(({ message, resolved }) => [
+      message.id,
+      workspaceFileReferencesFromAgentAttachments(resolved.attachments) ?? [],
+    ]),
   );
 const messagesOf = (batch: Ready[]): Admitted[] => batch.map(({ message }) => message);
 const idsOf = (messages: Admitted[]): string[] => messages.map((message) => message.id);
@@ -755,6 +771,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
       authorsByMessageId: authorsByMessageIdOf(batch),
+      workspaceFilesByMessageId: workspaceFilesByMessageIdOf(batch),
       caller: resolveBatchCaller(messages.map((message) => message.author)),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: resolvedBehavior,
@@ -1555,6 +1572,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       prompt: own.prompt,
       uploadedImages: direct.uploadedImages ?? [],
       authorsByMessageId: own.authorsByMessageId,
+      workspaceFilesByMessageId: new Map(
+        direct.attachments
+          ? [
+              [
+                own.messageId ?? direct.messageId ?? "",
+                workspaceFileReferencesFromAgentAttachments(direct.attachments) ?? [],
+              ] as const,
+            ]
+          : [],
+      ),
       messageId: own.messageId,
       sessionMode: direct.sessionMode,
       unarchive: direct.unarchive !== false,
