@@ -5,7 +5,7 @@
  * Four capabilities leave this module — managing the list in settings, reading
  * it, pinning it to the model picker, and drawing a profile's glyph. Everything
  * else (the form model, the catalog and feature probes, the materialization
- * rules, the icon registry, the row and modal chrome) is internal; import from
+ * rules, the icon registry, the row, page and modal chrome) is internal; import from
  * `@/agent-profiles`, never a path inside it.
  *
  * `useAgentProfilePicker` deliberately hands the picker — and the Command Center,
@@ -28,3 +28,4 @@ export {
 } from "./internal/use-agent-profile-picker";
 export { AgentProfileGlyph } from "./internal/agent-profile-glyph";
 export { AgentProfilesPage } from "./settings/agent-profiles-section";
+export { AgentProfilePage, type AgentProfilePageProps } from "./settings/agent-profile-page";

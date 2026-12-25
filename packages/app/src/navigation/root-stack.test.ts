@@ -20,6 +20,7 @@ const DETAIL_SCREENS = new Set([
   "settings/hosts/[serverId]/projects/index",
   "settings/hosts/[serverId]/projects/[projectId]",
   "settings/hosts/[serverId]/providers/[providerId]",
+  "settings/hosts/[serverId]/agent-profiles/[profileId]",
   "plugins/hosts/[serverId]/[pluginId]/index",
   "plugins/hosts/[serverId]/[pluginId]/[screenId]",
   "plugins/directory/[owner]/[slug]",

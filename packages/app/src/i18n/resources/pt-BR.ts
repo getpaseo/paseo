@@ -3904,6 +3904,8 @@ export const ptBR: TranslationResources = {
           "Salve configurações de agente para escolher rapidamente e para outros agentes usarem ao delegar trabalho",
         unavailable: "Conecte-se a este host para gerenciar perfis de agente",
         unsupported: "Este host executa um daemon que ainda não é compatível com perfis de agente",
+        notFound: "Este perfil não existe mais",
+        backToProfiles: "Voltar aos perfis de agente",
         emptyState:
           "Nenhum perfil ainda. Adicione um para iniciar agentes a partir de um provedor e modelo salvos.",
         addProfileTitle: "Adicionar perfil de agente",
@@ -3948,8 +3950,6 @@ export const ptBR: TranslationResources = {
         moveToTop: "Mover para o topo",
         profileActions: "Ações para {{name}}",
         reorderProfile: "Reordenar {{name}}",
-        previousProfile: "Perfil anterior",
-        nextProfile: "Próximo perfil",
         chooseModelPlaceholder: "Selecionar um modelo",
         searchModelsPlaceholder: "Buscar modelos",
         chooseModelSubtitle: "Selecionar um modelo",

@@ -614,6 +614,18 @@ export function buildProviderSettingsRoute(serverId: string, providerId: string)
   return `/settings/hosts/${encodeSegment(serverId)}/providers/${encodeSegment(providerId)}` as const;
 }
 
+/** Stands where a profile id would in the route of the page for an unsaved profile. */
+export const NEW_AGENT_PROFILE_ROUTE_ID = "new";
+
+/** A null `profileId` is the page for a new profile. */
+export function buildAgentProfileSettingsRoute(serverId: string, profileId: string | null) {
+  if (!serverId.trim() || profileId?.trim() === "") {
+    throw new Error("buildAgentProfileSettingsRoute requires a serverId and a profileId or null");
+  }
+  const segment = encodeSegment(profileId ?? NEW_AGENT_PROFILE_ROUTE_ID);
+  return `/settings/hosts/${encodeSegment(serverId)}/agent-profiles/${segment}` as const;
+}
+
 export function normalizeProjectSettingsRouteId(value: string | string[] | undefined): string {
   const id = Array.isArray(value) ? value[0] : value;
   return typeof id === "string" ? id : "";

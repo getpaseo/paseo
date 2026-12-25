@@ -3976,6 +3976,8 @@ export const ru: TranslationResources = {
           "Сохраняйте настройки агентов, чтобы быстро выбирать их и позволять агентам использовать их при делегировании задач",
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями агентов",
         unsupported: "На этом хосте запущен демон, который пока не поддерживает профили агентов",
+        notFound: "Этого профиля больше не существует",
+        backToProfiles: "Назад к профилям агентов",
         emptyState:
           "Пока нет профилей. Добавьте один, чтобы запускать агентов с сохранённым провайдером и моделью.",
         addProfileTitle: "Добавить профиль агента",
@@ -4020,8 +4022,6 @@ export const ru: TranslationResources = {
         moveToTop: "В начало списка",
         profileActions: "Действия для {{name}}",
         reorderProfile: "Изменить порядок {{name}}",
-        previousProfile: "Предыдущий профиль",
-        nextProfile: "Следующий профиль",
         chooseModelPlaceholder: "Выберите модель",
         searchModelsPlaceholder: "Поиск моделей",
         chooseModelSubtitle: "Выберите модель",

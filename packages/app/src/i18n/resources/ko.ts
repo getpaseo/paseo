@@ -3928,6 +3928,8 @@ export const ko: TranslationResources = {
           "빠르게 선택할 수 있고 에이전트가 작업을 위임할 때도 사용할 수 있는 에이전트 설정을 저장합니다",
         unavailable: "에이전트 프로필을 관리하려면 이 호스트에 연결하세요",
         unsupported: "이 호스트에서 실행 중인 데몬은 아직 에이전트 프로필을 지원하지 않습니다",
+        notFound: "이 프로필은 더 이상 존재하지 않습니다",
+        backToProfiles: "에이전트 프로필로 돌아가기",
         emptyState:
           "아직 프로필이 없습니다. 저장된 프로바이더와 모델로 에이전트를 시작하려면 하나 추가하세요.",
         addProfileTitle: "에이전트 프로필 추가",
@@ -3972,8 +3974,6 @@ export const ko: TranslationResources = {
         moveToTop: "맨 위로 이동",
         profileActions: "{{name}} 작업",
         reorderProfile: "{{name}} 순서 변경",
-        previousProfile: "이전 프로필",
-        nextProfile: "다음 프로필",
         chooseModelPlaceholder: "모델 선택",
         searchModelsPlaceholder: "모델 검색",
         chooseModelSubtitle: "모델 선택",

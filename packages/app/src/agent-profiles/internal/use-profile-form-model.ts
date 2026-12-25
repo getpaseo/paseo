@@ -7,14 +7,13 @@ import {
   type AgentProfileFormModel,
   type AgentProfileFormSnapshot,
   type AgentProfileFormState,
-  type AgentProfileSeed,
   type AgentProfileValue,
 } from "./profile-form-model";
 import { useAgentProfileFormCatalog, useAgentProfileFormControls } from "./use-profile-form-inputs";
 
 /**
- * One model per mount. The sheet or drawer host keys its session on mode + profile id,
- * so create and edit never share an instance and reopening always starts from the record.
+ * One model per mount. The profile page and the edit sheet are keyed by profile, so two profiles
+ * never share an instance and reopening always starts from the record.
  */
 export function useAgentProfileFormModel(
   snapshot: AgentProfileFormSnapshot,
@@ -41,22 +40,17 @@ export interface AgentProfileFormSession {
   save: () => Promise<boolean>;
 }
 
-/**
- * Shared form session used by both the desktop inspector drawer and the modal sheet.
- * Lifting this above drawer/modal framing lets responsive switches preserve unsaved edits.
- */
+/** The form session behind the profile page and the edit sheet. */
 export function useAgentProfileFormSession({
   serverId,
   mode,
   profile,
-  seed,
   onSave,
   onSaved,
 }: {
   serverId: string;
   mode: "create" | "edit";
   profile?: AgentProfile;
-  seed?: AgentProfileSeed;
   onSave: (value: AgentProfileValue) => Promise<void>;
   onSaved: () => void;
 }): AgentProfileFormSession {
@@ -65,10 +59,9 @@ export function useAgentProfileFormSession({
     () => ({
       mode,
       ...(profile ? { profile } : {}),
-      ...(seed ? { seed } : {}),
       ...(entries ? { entries } : {}),
     }),
-    [entries, mode, profile, seed],
+    [entries, mode, profile],
   );
   const model = useAgentProfileFormModel(snapshot);
   const state = useAgentProfileFormState(model);
@@ -92,8 +85,8 @@ export function useAgentProfileFormSession({
     model.setSubmitting(true);
     try {
       await onSave(value);
-      // Only notify completion while this session is still active; switching profiles
-      // mid-save unmounts this session and must not close the next editor's draft.
+      // Only notify completion while this session is still active; leaving mid-save unmounts it,
+      // and a finished save must not move the user from wherever they went.
       if (mountedRef.current) {
         onSaved();
       }

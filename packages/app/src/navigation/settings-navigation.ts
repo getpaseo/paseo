@@ -1,6 +1,7 @@
 import { router, type Href } from "expo-router";
 import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
+  buildAgentProfileSettingsRoute,
   buildClientHostSettingsRoute,
   buildNewWorkspaceRoute,
   buildProjectSettingsRoute,
@@ -9,6 +10,7 @@ import {
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
   buildSettingsSectionRoute,
+  NEW_AGENT_PROFILE_ROUTE_ID,
   type HostSectionSlug,
   type SettingsSectionSlug,
 } from "@/utils/host-routes";
@@ -68,7 +70,9 @@ export type SettingsView =
   /** Plugins has its own screen outside Settings. */
   | { kind: "host"; serverId: string; section: Exclude<HostSectionSlug, "plugins"> }
   | { kind: "project"; serverId: string; projectId: string }
-  | { kind: "provider"; serverId: string; providerId: string };
+  | { kind: "provider"; serverId: string; providerId: string }
+  /** A null `profileId` is the page for a new profile. */
+  | { kind: "agentProfile"; serverId: string; profileId: string | null };
 
 export function openHostOverview(serverId: string): void {
   router.push(buildSettingsHostSectionRoute(serverId, "daemon"));
@@ -115,6 +119,19 @@ export function openProviderSettings(
   openSettingsItem(buildProviderSettingsRoute(serverId, providerId), { providerId }, options);
 }
 
+/** A null `profileId` opens the page for a new profile. */
+export function openAgentProfileSettings(
+  serverId: string,
+  profileId: string | null,
+  options: SettingsItemOptions = {},
+): void {
+  openSettingsItem(
+    buildAgentProfileSettingsRoute(serverId, profileId),
+    { profileId: profileId ?? NEW_AGENT_PROFILE_ROUTE_ID },
+    options,
+  );
+}
+
 /** Leaves a settings page about a removed host for the list of hosts. */
 export function leaveRemovedHostSettings({ isCompact }: { isCompact: boolean }): void {
   const target = buildSettingsSectionRoute("hosts");
@@ -153,6 +170,8 @@ function resolveSettingsParentRoute(view: Exclude<SettingsView, { kind: "root" }
       return buildProjectsSettingsRoute(view.serverId);
     case "provider":
       return buildSettingsHostSectionRoute(view.serverId, "providers");
+    case "agentProfile":
+      return buildSettingsHostSectionRoute(view.serverId, "agent-profiles");
     default:
       return buildSettingsRoute();
   }
