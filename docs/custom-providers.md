@@ -324,7 +324,7 @@ Each entry that extends a provider is a **provider instance**, with its own row,
 
 Open a host's **Providers** page, choose **Add provider**, then **Duplicate one of your providers**, or choose **Duplicate** on a provider's page. Pick the provider and name it. The host has to support provider instances; on an older one you cannot duplicate.
 
-A new provider never takes an ID the host already holds: a copy is numbered instead, and adding a registry provider that is already there opens it unchanged. The app asks the host at each creation and writes nothing if the host cannot answer. Two devices creating at the same moment can still collide.
+A new provider never takes an ID the host already holds: a copy or a [custom command](#adding-a-generic-acp-provider) is numbered instead, and adding a registry provider that is already there opens it unchanged. The app asks the host at each creation and writes nothing if the host cannot answer. Two devices creating at the same moment can still collide.
 
 The instance's page has:
 
@@ -542,7 +542,17 @@ Paseo also ships an in-app ACP provider catalog for common agents, including Cod
 
 ### Adding a generic ACP provider
 
-Set `extends: "acp"` and provide a `command`:
+In Settings, choose **Add provider**, then **Custom command**, and give it a name and a launch command. To change the command afterwards, edit it in `config.json`, or **Remove** the provider and add it again. Removing it deletes its whole entry, including any environment variables and custom models.
+
+The host runs the command without a shell, so `$VAR`, pipes and globs reach the agent as typed. The app refuses a program that starts with `~` or reads as `NAME=value`, because neither would launch. Set environment variables in `config.json`.
+
+The command field splits words like this:
+
+- Spaces separate words. Single quotes keep everything between them as written.
+- Double quotes keep spaces. In front of a double quote, the closing one included, backslashes pair up: `\"` is a quote and `"C:\dir\\"` is `C:\dir\`. Elsewhere between them they stay, so `"\\server\share"` is unchanged.
+- Outside quotes, a backslash keeps a following space or quote. Any other backslash stays.
+
+In `config.json`, set `extends: "acp"` and provide a `command`:
 
 ```json
 {

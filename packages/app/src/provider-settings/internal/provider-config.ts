@@ -22,12 +22,18 @@ import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { createCustomCommandId, newCustomCommandConfig } from "./custom-command";
+import type { AddCustomCommand } from "./custom-command-form-model";
 import type { AddInstance } from "./instance-form-model";
 import { createInstanceId, newInstanceConfig, readRemovalMessage } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
 import { useRemoveFromHost } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
+
+type NumberedProviderConfig =
+  | ReturnType<typeof newInstanceConfig>
+  | ReturnType<typeof newCustomCommandConfig>;
 
 interface Toggle {
   providerId: string;
@@ -53,6 +59,8 @@ export interface ProviderConfigActions {
   addFromCatalog: (entry: AcpProviderCatalogItem) => Promise<string | null>;
   /** Adds another instance of a registered provider under an ID no provider holds. */
   addInstance: AddInstance;
+  /** Adds a provider that launches a typed command, under an ID no provider holds. */
+  addCustomCommand: AddCustomCommand;
 }
 
 /**
@@ -202,14 +210,33 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     [add, patchConfig, readHeld, serverId],
   );
 
-  const addInstance = useCallback<AddInstance>(
-    (instance) =>
+  // A provider the user names takes the first ID of its kind that the host does not hold.
+  const addNumbered = useCallback(
+    (createId: (held: ReadonlySet<string>) => string, entry: NumberedProviderConfig) =>
       add(null, async () => {
-        const providerId = createInstanceId(instance.baseId, instance.name, await readHeld());
-        await patchConfig({ providers: { [providerId]: newInstanceConfig(instance) } });
+        const providerId = createId(await readHeld());
+        await patchConfig({ providers: { [providerId]: entry } });
         return providerId;
       }),
     [add, patchConfig, readHeld],
+  );
+
+  const addInstance = useCallback<AddInstance>(
+    (instance) =>
+      addNumbered(
+        (held) => createInstanceId(instance.baseId, instance.name, held),
+        newInstanceConfig(instance),
+      ),
+    [addNumbered],
+  );
+
+  const addCustomCommand = useCallback<AddCustomCommand>(
+    (provider) =>
+      addNumbered(
+        (held) => createCustomCommandId(provider.name, held),
+        newCustomCommandConfig(provider),
+      ),
+    [addNumbered],
   );
 
   return {
@@ -221,6 +248,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     addingProviderId: adding?.catalogId ?? null,
     addFromCatalog,
     addInstance,
+    addCustomCommand,
   };
 }
 

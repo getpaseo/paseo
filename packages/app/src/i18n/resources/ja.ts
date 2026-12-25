@@ -4038,6 +4038,18 @@ export const ja: TranslationResources = {
         registry: "レジストリから",
         duplicate: "自分のプロバイダーを複製",
         duplicateHint: "同じ CLI に別の名前と設定を付けます。たとえば 2 つ目のアカウント用です。",
+        customCommand: "カスタムコマンド",
+        customCommandHint: "ACP に対応するエージェント",
+      },
+      customCommand: {
+        namePlaceholder: "マイエージェント",
+        commandHint: "ACP に対応するエージェントを起動します",
+        problems: {
+          unclosedQuote: "引用符を閉じてください",
+          emptyArgument: "空の引用符を削除してください",
+          homePath: "フルパスを使ってください。~ は展開されません",
+          assignment: "NAME=value ではなくプログラムから始めてください",
+        },
       },
       list: {
         updatingTo: "{{version}} に更新中...",

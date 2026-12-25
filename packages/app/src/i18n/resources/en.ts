@@ -4169,6 +4169,18 @@ export const en = {
         registry: "From the registry",
         duplicate: "Duplicate one of your providers",
         duplicateHint: "The same CLI with its own name and settings, for example a second account.",
+        customCommand: "Custom command",
+        customCommandHint: "Any agent that speaks ACP",
+      },
+      customCommand: {
+        namePlaceholder: "My agent",
+        commandHint: "Starts an agent that speaks ACP",
+        problems: {
+          unclosedQuote: "Close the quote",
+          emptyArgument: "Remove the empty quotes",
+          homePath: "Use the full path. ~ is not expanded",
+          assignment: "Start with the program, not NAME=value",
+        },
       },
       list: {
         updatingTo: "Updating to {{version}}...",

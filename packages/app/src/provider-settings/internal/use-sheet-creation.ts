@@ -1,5 +1,6 @@
 import { useCallback, useRef } from "react";
 import type { AcpProviderCatalogItem } from "@/hooks/use-acp-provider-catalog";
+import type { AddCustomCommand } from "./custom-command-form-model";
 import type { AddInstance } from "./instance-form-model";
 import { useProviderConfigActions } from "./provider-config";
 
@@ -10,6 +11,7 @@ export interface SheetCreation {
   addingProviderId: string | null;
   addFromCatalog: (entry: AcpProviderCatalogItem) => Promise<string | null>;
   addInstance: AddInstance;
+  addCustomCommand: AddCustomCommand;
   /** The user moved on: a creation still in flight adds its provider and opens nothing. */
   leave: () => void;
   /** Leaves and closes the sheet. */
@@ -30,7 +32,7 @@ export function useSheetCreation({
   onClose: () => void;
   onCreated: (providerId: string) => void;
 }): SheetCreation {
-  const { creating, addingProviderId, addFromCatalog, addInstance } =
+  const { creating, addingProviderId, addFromCatalog, addInstance, addCustomCommand } =
     useProviderConfigActions(serverId);
   const visit = useRef(0);
   const leave = useCallback(() => {
@@ -57,11 +59,16 @@ export function useSheetCreation({
     (instance) => openWhenCreated(addInstance(instance)),
     [addInstance, openWhenCreated],
   );
+  const createCommandAndOpen = useCallback<AddCustomCommand>(
+    (provider) => openWhenCreated(addCustomCommand(provider)),
+    [addCustomCommand, openWhenCreated],
+  );
   return {
     creating,
     addingProviderId,
     addFromCatalog: addAndOpen,
     addInstance: createAndOpen,
+    addCustomCommand: createCommandAndOpen,
     leave,
     close,
   };
