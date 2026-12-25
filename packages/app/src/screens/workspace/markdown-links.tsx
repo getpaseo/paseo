@@ -75,9 +75,14 @@ export function useWorkspaceMarkdownPathOpener({
 }) {
   const { serverId, workspaceId } = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
-  const openFile = useStableEvent((location: WorkspaceFileLocation) => {
-    commands.files.openPreferred({ location, parentTabId: activeTabId });
-  });
+  const openFile = useStableEvent(
+    (location: WorkspaceFileLocation, disposition: OpenFileDisposition) => {
+      commands.files.openFromPane({
+        request: { location, disposition },
+        parentTabId: activeTabId,
+      });
+    },
+  );
   const opener = useWorkspacePathOpener({ serverId, workspaceId, openFile });
   const openPath = useStableEvent((target: InlinePathTarget, disposition: OpenFileDisposition) => {
     if (isFocused) void opener.open(target, disposition);

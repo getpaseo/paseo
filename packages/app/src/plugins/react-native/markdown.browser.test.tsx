@@ -1,4 +1,4 @@
-import React, { useCallback, type ReactElement, type ReactNode } from "react";
+import React, { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { createInstalledPlugin, disposeInstalledPlugin } from "@/test/installed-plugin";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,6 +22,12 @@ import { i18n } from "@/i18n/i18next";
 import { saveAppSettings } from "@/hooks/use-settings";
 import { DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES } from "@/hooks/use-settings/storage";
 import { TestNavigationRouter } from "@/navigation/route-location/testing";
+import {
+  useWorkspaceMarkdownPathOpener,
+  WorkspaceMarkdownLinks,
+} from "@/screens/workspace/markdown-links";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
@@ -564,6 +570,43 @@ function AmbientWorkspace({
   );
 }
 
+/** The workspace screen's own Markdown link wiring, on its real screen model. */
+function WorkspaceOnScreen({
+  serverId,
+  workspaceId,
+  children,
+}: {
+  serverId: string;
+  workspaceId: string;
+  children: ReactNode;
+}) {
+  const { workspace, model } = useMemo(() => {
+    const ref = workspaceRef(serverId, workspaceId);
+    const screenModel = createTestWorkspaceScreenModel(ref);
+    screenModel.bindScreen({
+      directory: `/repo/${workspaceId}`,
+      branchName: null,
+      providers: undefined,
+      openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
+    });
+    return { workspace: ref, model: screenModel };
+  }, [serverId, workspaceId]);
+  return (
+    <WorkspaceProvider workspace={workspace}>
+      <WorkspaceScreenModelProvider model={model}>
+        <ScreenMarkdownLinks>{children}</ScreenMarkdownLinks>
+      </WorkspaceScreenModelProvider>
+    </WorkspaceProvider>
+  );
+}
+
+function ScreenMarkdownLinks({ children }: { children: ReactNode }) {
+  const paths = useWorkspaceMarkdownPathOpener({ isFocused: true, activeTabId: null });
+  return (
+    <WorkspaceMarkdownLinks onOpenWorkspaceFile={paths.openPath}>{children}</WorkspaceMarkdownLinks>
+  );
+}
+
 const sourceLink = () => page.getByRole("link", { name: "source", exact: true });
 const SOURCE_MARKDOWN = "[source](src/index.ts:42)";
 const SOURCE_TAB = { kind: "file", path: "src/index.ts", lineStart: 42 };
@@ -882,6 +925,30 @@ describe("plugin Markdown workspace", () => {
     await vi.waitFor(() => expect(sourcePane(serverId, "ws-a")).toBeDefined());
     expect(sourcePane(serverId, "ws-a")).not.toBe(DEFAULT_PANE_ID);
     await vi.waitFor(() => expect(shownWorkspaces).toEqual([{ serverId, workspaceId: "ws-a" }]));
+  });
+
+  it("opens a file to the side from the workspace on screen even when clicks do not", async () => {
+    const serverId = "srv_ws_screen_side";
+    seedSessionHosts([serverId]);
+    await connectHost(serverId, ["ws-a"]);
+
+    renderInApp(
+      <ToastApiProvider api={SILENT_TOAST}>
+        <ActionRegistryProvider actions={actions} scopes={actionScopes}>
+          <WorkspaceOnScreen serverId={serverId} workspaceId="ws-a">
+            <PluginInstallationProvider plugin={makePlugin(serverId)}>
+              <Markdown workspace="ws-a">{SOURCE_MARKDOWN}</Markdown>
+            </PluginInstallationProvider>
+          </WorkspaceOnScreen>
+        </ActionRegistryProvider>
+      </ToastApiProvider>,
+    );
+
+    await sourceLink().click({ button: "right" });
+    await page.getByTestId("markdown-link-menu-open-to-side").click();
+
+    await vi.waitFor(() => expect(sourcePane(serverId, "ws-a")).toBeDefined());
+    expect(sourcePane(serverId, "ws-a")).not.toBe(DEFAULT_PANE_ID);
   });
 
   it("opens a clicked file in the side pane when the user prefers chat files there", async () => {
