@@ -83,11 +83,11 @@ describe("setting the host password", () => {
       session("desktop", { authMethod: "local_credential" }),
       session("hub", { authMethod: "hub" }),
     );
-    expect(describePasswordChange("set", independent({}, { clients }))).toEqual({
+    expect(describePasswordChange("set", independent({}, { clients }))).toMatchObject({
       sentence: "set",
       accountName: null,
       warning: null,
-      disconnects: { status: "ready", sessions: [session("phone")] },
+      impact: { clientsStatus: "ready", disconnects: [session("phone")] },
       signInAfter: null,
     });
   });
@@ -95,8 +95,14 @@ describe("setting the host password", () => {
   test("says so while the connected devices are not known", () => {
     const loading = independent({}, { clients: { status: "loading" } });
     const failed = independent({}, { clients: { status: "error", message: "gone" } });
-    expect(describePasswordChange("set", loading).disconnects).toEqual({ status: "loading" });
-    expect(describePasswordChange("set", failed).disconnects).toEqual({ status: "unknown" });
+    expect(describePasswordChange("set", loading).impact).toMatchObject({
+      clientsStatus: "loading",
+      disconnects: [],
+    });
+    expect(describePasswordChange("set", failed).impact).toMatchObject({
+      clientsStatus: "error",
+      disconnects: [],
+    });
   });
 
   test("a host without accounts gets the same sentence", () => {
@@ -117,7 +123,7 @@ describe("setting the host password", () => {
 
 describe("changing the host password", () => {
   test("everyone using it is signed out, except where devices keep a saved sign-in", () => {
-    const signsOut = { sentence: "change", warning: null, disconnects: null, signInAfter: null };
+    const signsOut = { sentence: "change", warning: null, impact: null, signInAfter: null };
     expect(describePasswordChange("change", STABLE)).toMatchObject(signsOut);
     expect(describePasswordChange("change", independent())).toMatchObject(signsOut);
     expect(describePasswordChange("change", coupled({ policy: ACCESS_CONTROL_ON }))).toMatchObject({
@@ -132,7 +138,7 @@ describe("removing the host password", () => {
       sentence: null,
       accountName: null,
       warning: "opens_host",
-      disconnects: null,
+      impact: null,
       signInAfter: null,
     });
   });
@@ -142,7 +148,7 @@ describe("removing the host password", () => {
       sentence: null,
       accountName: null,
       warning: null,
-      disconnects: null,
+      impact: null,
       signInAfter: "not_required",
     });
   });
@@ -194,6 +200,13 @@ describe("removing the host password", () => {
         { clients: connected(session("here", { isCurrentSession: true, authMethod: "plugin" })) },
       ),
     ],
+    [
+      "was let in some way this app does not know",
+      independent(
+        {},
+        { clients: connected(session("here", { isCurrentSession: true, authMethod: "passkey" })) },
+      ),
+    ],
     ["may already be signed in", independent({ currentCredentialId: undefined })],
     ["is not in the list of connected devices", independent({}, { clients: connected() })],
     ["has no list of connected devices", independent({}, { clients: { status: "loading" } })],
@@ -211,7 +224,7 @@ describe("removing the host password", () => {
       sentence: null,
       accountName: null,
       warning: null,
-      disconnects: null,
+      impact: null,
       signInAfter: null,
     });
   });

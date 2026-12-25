@@ -6,7 +6,8 @@ import {
   signInRulesOf,
   type SignInStatus,
 } from "@getpaseo/protocol/sign-in-status";
-import { connectedWithoutSignIn, type LiveClients } from "./live-clients";
+import { buildAccessImpact, enablingClosesRelay, type AccessImpact } from "./access/access-impact";
+import type { LiveClients } from "./live-clients";
 
 export type PasswordChange = "set" | "change" | "remove";
 
@@ -40,19 +41,14 @@ export type PasswordChangeSentence =
   | "remove_keeps_access_control"
   | "remove_keeps_access_control_and_signs_in";
 
-export type DisconnectedDevices =
-  | { status: "ready"; sessions: readonly DaemonSessionSummary[] }
-  | { status: "loading" }
-  | { status: "unknown" };
-
 /** What a password change does on this host, as the sheet says it before the change is made. */
 export interface PasswordChangeEffects {
   sentence: PasswordChangeSentence | null;
   /** Who this device signs in as, for the sentences that say it does. */
   accountName: string | null;
   warning: "relay_stays_invite_only" | "opens_host" | null;
-  /** Devices that lose their connection when a password is set. */
-  disconnects: DisconnectedDevices | null;
+  /** Who setting a password cuts off. */
+  impact: AccessImpact | null;
   /** What a new device needs once the password is gone. */
   signInAfter: SignInStatus | null;
 }
@@ -61,7 +57,7 @@ const NO_EFFECTS: PasswordChangeEffects = {
   sentence: null,
   accountName: null,
   warning: null,
-  disconnects: null,
+  impact: null,
   signInAfter: null,
 };
 
@@ -83,19 +79,14 @@ export function describePasswordChange(
 
 function describeSet({ accounts, clients }: PasswordHost): PasswordChangeEffects {
   const turnsAccessControlOn = accounts !== null && !accounts.independentHostPassword;
-  const closesRelay = turnsAccessControlOn && accounts.policy?.relayRequiresAuth === false;
+  const closesRelay =
+    turnsAccessControlOn && accounts.policy !== null && enablingClosesRelay(accounts.policy);
   return {
     ...NO_EFFECTS,
     sentence: turnsAccessControlOn ? "set_holds_access_control" : "set",
     warning: closesRelay ? "relay_stays_invite_only" : null,
-    disconnects: disconnectedBySet(clients),
+    impact: buildAccessImpact(clients),
   };
-}
-
-function disconnectedBySet(clients: LiveClients): DisconnectedDevices {
-  if (clients.status === "loading") return { status: "loading" };
-  if (clients.status !== "ready") return { status: "unknown" };
-  return { status: "ready", sessions: clients.sessions.filter(connectedWithoutSignIn) };
 }
 
 // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25. An older host
@@ -148,9 +139,12 @@ function removalSignsInAs(
   return current && restsOnPassword(current) ? accountLabel : null;
 }
 
-/** The host lets these stay without a saved sign-in when the password goes. */
-const NOT_LET_IN_BY_PASSWORD = new Set(["local_credential", "hub", "plugin"]);
+/**
+ * How a session got in when it has only the password to rest on. `unprotected` came in before there
+ * was one. Any other way in is not claimed to sign this device in.
+ */
+const RESTS_ON_PASSWORD = new Set(["password", "header_bearer", "unprotected"]);
 
 function restsOnPassword({ authMethod }: DaemonSessionSummary): boolean {
-  return typeof authMethod === "string" && !NOT_LET_IN_BY_PASSWORD.has(authMethod);
+  return typeof authMethod === "string" && RESTS_ON_PASSWORD.has(authMethod);
 }

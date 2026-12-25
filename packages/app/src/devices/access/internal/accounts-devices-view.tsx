@@ -1,7 +1,6 @@
 import { useCallback, useState } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
-import type { AccessPolicy } from "@getpaseo/protocol/access";
 import { EditAccountSheet } from "@/accounts";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import {
@@ -95,11 +94,10 @@ type Confirming = "enable" | "relayInvites";
 /** The controls that change who may connect, and what confirms each change. */
 function useAccessControl(input: {
   serverId: string;
-  policy: Pick<AccessPolicy, "relayRequiresAuth"> | null;
   model: DevicesScreenModel | null;
   actions: AccessActions;
 }) {
-  const { serverId, policy, model, actions } = input;
+  const { serverId, model, actions } = input;
   const hostName = useHostName(serverId);
   const [confirming, setConfirming] = useState<Confirming | null>(null);
   const close = useCallback(() => setConfirming(null), []);
@@ -140,7 +138,7 @@ function useAccessControl(input: {
           visible={confirming === "enable"}
           hostName={hostName}
           impact={openModel.enableImpact}
-          warning={policy?.relayRequiresAuth === false ? RELAY_LATCH_WARNING : undefined}
+          warning={openModel.enableClosesRelay ? RELAY_LATCH_WARNING : undefined}
           onConfirm={actions.enableAccessControl}
           onClose={close}
         />
@@ -178,7 +176,6 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
   const { editProfile, editProfileSheet } = useEditProfile(serverId, model);
   const accessControl = useAccessControl({
     serverId,
-    policy: access.state.status === "ready" ? access.state.policy : null,
     model,
     actions,
   });

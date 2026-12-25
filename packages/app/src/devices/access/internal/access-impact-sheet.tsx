@@ -10,10 +10,10 @@ import {
 import { SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { SessionCard } from "@/devices/session-card";
+import type { AccessImpact } from "@/devices/access/access-impact";
+import { SessionCard, SessionsPending } from "@/devices/session-card";
 import type { SheetOutcome } from "./change-lock";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
-import type { AccessImpact } from "./model";
 
 const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
 const SNAP_POINTS: string[] = ["72%", "92%"];
@@ -139,13 +139,7 @@ function AccessImpactSheetOpen({
           />
         </>
       ) : (
-        <Text style={styles.intro} testID={`${copy.testID}-clients-pending`}>
-          {t(
-            impact.clientsStatus === "loading"
-              ? "devices.accessImpact.clientsLoading"
-              : "devices.accessImpact.clientsUnavailable",
-          )}
-        </Text>
+        <SessionsPending status={impact.clientsStatus} testID={`${copy.testID}-clients-pending`} />
       )}
       {error ? (
         <Alert size="sm" variant="error" description={error} testID={`${copy.testID}-error`} />

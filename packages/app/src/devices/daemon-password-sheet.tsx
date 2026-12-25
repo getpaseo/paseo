@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -25,16 +32,17 @@ import {
   type DaemonPasswordFormModel,
   type DaemonPasswordFormState,
 } from "./daemon-password-form-model";
+import type { AccessImpact } from "./access/access-impact";
 import type {
-  DisconnectedDevices,
   PasswordChange,
   PasswordChangeEffects,
   PasswordChangeSentence,
   PasswordHost,
 } from "./host-password-effects";
 import type { LiveClients } from "./live-clients";
-import { SessionCard } from "./session-card";
+import { SessionCard, SessionsPending } from "./session-card";
 import { useHostName } from "./use-host-name";
+import { useLiveClients } from "./use-live-clients";
 import { usePasswordHost } from "./use-password-host";
 
 const SNAP_POINTS: string[] = ["72%", "92%"];
@@ -132,7 +140,7 @@ function resolvePrimaryButtonLabel(
 /** What the change does on this host, above the fields. */
 function PasswordEffects({ effects }: { effects: PasswordChangeEffects }) {
   const { t } = useTranslation();
-  const { sentence, accountName, warning, disconnects, signInAfter } = effects;
+  const { sentence, accountName, warning, impact, signInAfter } = effects;
   return (
     <>
       {sentence ? (
@@ -149,7 +157,7 @@ function PasswordEffects({ effects }: { effects: PasswordChangeEffects }) {
         />
       ) : null}
       {warning === "relay_stays_invite_only" ? <RelayLatchWarning /> : null}
-      {disconnects ? <DisconnectedDevicesField devices={disconnects} /> : null}
+      {impact ? <DisconnectedDevicesField impact={impact} /> : null}
       {signInAfter ? (
         <Field label={t("devices.signIn.afterChange")} testID="daemon-password-after-change">
           <SignInStatusAlert status={signInAfter} />
@@ -159,23 +167,17 @@ function PasswordEffects({ effects }: { effects: PasswordChangeEffects }) {
   );
 }
 
-function DisconnectedDevicesField({ devices }: { devices: DisconnectedDevices }) {
+function DisconnectedDevicesField({ impact }: { impact: AccessImpact }) {
   const { t } = useTranslation();
-  if (devices.status !== "ready") {
+  if (impact.clientsStatus !== "ready") {
     return (
-      <Text style={styles.intro} testID="daemon-password-disconnects-pending">
-        {t(
-          devices.status === "loading"
-            ? "devices.accessImpact.clientsLoading"
-            : "devices.accessImpact.clientsUnavailable",
-        )}
-      </Text>
+      <SessionsPending status={impact.clientsStatus} testID="daemon-password-disconnects-pending" />
     );
   }
-  if (devices.sessions.length === 0) return null;
+  if (impact.disconnects.length === 0) return null;
   return (
     <Field label={t("devices.password.disconnected")}>
-      <SessionCard sessions={devices.sessions} testID="daemon-password-disconnects" />
+      <SessionCard sessions={impact.disconnects} testID="daemon-password-disconnects" />
     </Field>
   );
 }
@@ -240,25 +242,64 @@ interface OpenPasswordForm {
   state: DaemonPasswordFormState;
 }
 
-/** One form for as long as the surface is open. What the app learns about the host reaches it. */
-function useDaemonPasswordForm(mode: DaemonPasswordMode, host: PasswordHost): OpenPasswordForm {
-  const [model] = useState(() => openDaemonPasswordForm({ mode, host }));
+/** What the app learns about the host reaches the form for as long as it is open. */
+function useOpenPasswordForm(model: DaemonPasswordFormModel, host: PasswordHost): OpenPasswordForm {
   useEffect(() => model.applyHost(host), [host, model]);
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   return { model, state };
 }
 
-export interface SetDaemonPasswordFormProps {
-  serverId: string;
-  host: PasswordHost;
-  /** The password was set, or the user turned back. */
-  onDone: () => void;
+export interface SetPasswordStep {
+  /** Starts the step with an empty form. */
+  begin: () => void;
+  /** False while the host has yet to answer, when leaving would lose its answer. */
+  dismissible: boolean;
+  header: SheetHeader;
+  content: ReactNode;
 }
 
-/** Setting a password as one step of another sheet. */
-export function SetDaemonPasswordForm({ serverId, host, onDone }: SetDaemonPasswordFormProps) {
-  const form = useDaemonPasswordForm("set", host);
-  return <DaemonPasswordForm serverId={serverId} form={form} onClose={onDone} />;
+/** Setting a password as one step of another sheet, which shows it between `begin` and `onDone`. */
+export function useSetPasswordStep({
+  serverId,
+  sheetVisible,
+  onDone,
+}: {
+  serverId: string;
+  sheetVisible: boolean;
+  /** The password was set, or the user turned back. */
+  onDone: () => void;
+}): SetPasswordStep {
+  const { t } = useTranslation();
+  // Read from the moment the sheet opens, so the step has it all on its first frame.
+  const host = usePasswordHost(serverId, useLiveClients(serverId, sheetVisible), sheetVisible);
+  const [model, setModel] = useState(() => openDaemonPasswordForm({ mode: "set", host }));
+  const form = useOpenPasswordForm(model, host);
+  const { submitting } = form.state;
+
+  const begin = useCallback(() => setModel(openDaemonPasswordForm({ mode: "set", host })), [host]);
+  // A form that succeeded stays submitted, which would hold the sheet on the step it goes back to.
+  const finish = useCallback(() => {
+    begin();
+    onDone();
+  }, [begin, onDone]);
+  const header = useMemo<SheetHeader>(
+    () => ({
+      title: t("devices.password.setTitle"),
+      back: {
+        onPress: () => {
+          if (!submitting) finish();
+        },
+        label: t("common.actions.back"),
+      },
+    }),
+    [finish, submitting, t],
+  );
+  return {
+    begin,
+    dismissible: !submitting,
+    header,
+    content: <DaemonPasswordForm serverId={serverId} form={form} onClose={finish} />,
+  };
 }
 
 interface DaemonPasswordFormProps {
@@ -493,8 +534,10 @@ function DaemonPasswordSheetOpen({
 }: Omit<DaemonPasswordSheetProps, "visible">) {
   const { t } = useTranslation();
   const hostName = useHostName(serverId);
-  const form = useDaemonPasswordForm(mode, usePasswordHost(serverId, clients));
-  const { model, state } = form;
+  const host = usePasswordHost(serverId, clients);
+  const [model] = useState(() => openDaemonPasswordForm({ mode, host }));
+  const form = useOpenPasswordForm(model, host);
+  const { state } = form;
 
   const header = useMemo<SheetHeader>(() => {
     const subtitle = <SheetHeaderSubtitle text={hostName} />;

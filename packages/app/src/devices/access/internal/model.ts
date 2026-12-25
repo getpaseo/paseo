@@ -8,10 +8,11 @@ import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
 import {
-  connectedWithoutSignIn,
-  partitionSessions,
-  type LiveClients,
-} from "@/devices/live-clients";
+  buildAccessImpact,
+  enablingClosesRelay,
+  type AccessImpact,
+} from "@/devices/access/access-impact";
+import { partitionSessions, type LiveClients } from "@/devices/live-clients";
 import {
   describeSignIn,
   findOpenRoutes,
@@ -110,14 +111,6 @@ export interface InvitationView {
   canRevoke: boolean;
 }
 
-/** Who keeps their connection and who is cut off when the host starts asking for an invite. */
-export interface AccessImpact {
-  /** Until `ready`, nobody is promised to stay connected. */
-  clientsStatus: "loading" | "ready" | "error";
-  staysConnected: DaemonSessionSummary[];
-  disconnects: DaemonSessionSummary[];
-}
-
 export interface AccessControlSetting {
   on: boolean;
   /**
@@ -149,6 +142,8 @@ export type DevicesScreenModel =
       /** Pending invites to anyone but you. */
       sharedInvitations: InvitationView[];
       enableImpact: AccessImpact;
+      /** Turning access control on closes the relay for good to a device that brings nothing. */
+      enableClosesRelay: boolean;
       /** Set while the relay lets in a device that brings nothing. */
       relayUpgradeImpact: AccessImpact | null;
       /** Set once a card lists a device. Null while none does, and every client is listed. */
@@ -220,6 +215,7 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
       sharedAccounts,
       sharedInvitations: invitations.shared,
       enableImpact: impact,
+      enableClosesRelay: enablingClosesRelay(policy),
       relayUpgradeImpact: findOpenRoutes(signInRulesOf(policy, input.passwordConfigured)).relay
         ? overRelay(impact)
         : null,
@@ -422,25 +418,6 @@ function buildOtherConnections(
   return partitionSessions(context.clients.sessions).clients.filter(
     (session) => session.credentialId == null || !onCards.has(session.credentialId),
   );
-}
-
-/**
- * Mirrors what the host does when access control turns on: it closes every session admitted without
- * credentials, except the one that asked. Sessions admitted by a password, a device key, a local
- * credential or the hub keep their connection. Every live session counts, host links included.
- */
-export function buildAccessImpact(clients: LiveClients): AccessImpact {
-  const impact: AccessImpact = {
-    clientsStatus:
-      clients.status === "ready" || clients.status === "loading" ? clients.status : "error",
-    staysConnected: [],
-    disconnects: [],
-  };
-  if (clients.status !== "ready") return impact;
-  for (const session of clients.sessions) {
-    (connectedWithoutSignIn(session) ? impact.disconnects : impact.staysConnected).push(session);
-  }
-  return impact;
 }
 
 /** Requiring invites over the relay leaves every other way in as it is. */

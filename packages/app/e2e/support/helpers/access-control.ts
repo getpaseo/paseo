@@ -91,6 +91,13 @@ export async function submitNewHostPassword(page: Page, password: string): Promi
   await submitHostPasswordSheet(page);
 }
 
+/** The password was submitted and its form is still open, waiting for the host. */
+export async function expectSettingHostPassword(page: Page): Promise<void> {
+  const submit = page.getByRole("button", { name: "Setting...", exact: true });
+  await expect(submit).toBeVisible();
+  await expect(submit).toBeDisabled();
+}
+
 export async function submitHostPasswordChange(
   page: Page,
   { current, next }: { current: string; next: string },

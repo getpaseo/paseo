@@ -1,4 +1,6 @@
+import { Text } from "react-native";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { formatSessionTitle, formatTransportLabel } from "./device-display";
@@ -23,6 +25,26 @@ export function SessionCard({
   );
 }
 
+/** Stands in for the cards while a confirmation cannot name the connected devices. */
+export function SessionsPending({
+  status,
+  testID,
+}: {
+  status: "loading" | "error";
+  testID: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Text style={styles.pending} testID={testID}>
+      {t(
+        status === "loading"
+          ? "devices.accessImpact.clientsLoading"
+          : "devices.accessImpact.clientsUnavailable",
+      )}
+    </Text>
+  );
+}
+
 function SessionRow({ session }: { session: DaemonSessionSummary }) {
   const { t } = useTranslation();
   const title = formatSessionTitle(session, t);
@@ -40,3 +62,10 @@ function SessionRow({ session }: { session: DaemonSessionSummary }) {
     />
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  pending: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+}));

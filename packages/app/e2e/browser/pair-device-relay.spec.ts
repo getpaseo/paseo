@@ -7,6 +7,7 @@ import {
   selectSettingsHost,
 } from "../support/helpers/settings";
 import { test } from "../support/fixtures";
+import { closeRelayPairing, openRelayPairingFromSetup } from "../support/helpers/onboarding";
 import { startTailscaleTestDaemon } from "../support/helpers/tailscale-daemon";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
@@ -42,6 +43,9 @@ import {
   enableRelayInPairOrInvite,
   expectRelayOffInPairOrInvite,
   openDevicesPage,
+  openPasswordStepOfPairing,
+  goBackInSheet,
+  expectPairingSaysPasswordProtected,
   openPairOrInviteSheet,
   preparePairingHost,
 } from "../support/helpers/pair-device";
@@ -57,6 +61,7 @@ import {
   expectDisconnectedByPassword,
   expectHostPassword,
   expectHostPasswordSheetClosed,
+  expectSettingHostPassword,
   expectNoEnableConfirmation,
   expectNoRelayInvitesOffer,
   expectNoRelayLatchWarning,
@@ -257,10 +262,18 @@ test("sets, changes and removes the password of a host without accounts", async 
 
     await openHostPasswordSheet(page);
     await expectPasswordSheetSays(page, "Everyone using the current password is signed out.");
+    await submitHostPasswordChange(page, {
+      current: "correct-horse-battery",
+      next: "battery-staple",
+    });
+    await expectHostPasswordSheetClosed(page);
+    await expectToast(page, "Password changed.");
+
+    await openHostPasswordSheet(page);
     await startRemovingHostPassword(page);
     await expectRemovalOpensHost(page);
     await expectNoSignInAfterRemoval(page);
-    await confirmHostPasswordRemoval(page, "correct-horse-battery");
+    await confirmHostPasswordRemoval(page, "battery-staple");
     await expectHostPasswordSheetClosed(page);
     await expectHostPassword(page, "Off");
   } finally {
@@ -359,6 +372,35 @@ test("the host password sheet keeps saying what was submitted until the host ans
     passwordChange.release();
     await expectHostPasswordSheetClosed(page);
     await expectHostPassword(page, "On");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("a pairing sheet stays on its password step until the host answers", async ({ page }) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-password-step", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await openSetupMobileStep(page, daemon);
+    const passwordChange = gate.routeClientRequests(
+      (request) => (request.type === "daemon.auth.password.set.request" ? "hold" : null),
+      "The password change is held",
+    );
+    const pairing = await openRelayPairingFromSetup(page);
+    await openPasswordStepOfPairing(pairing);
+    await submitNewHostPassword(page, "correct-horse-battery");
+    await passwordChange.waitForHeldRequest();
+
+    await goBackInSheet(pairing);
+    await page.keyboard.press("Escape");
+    await expectSettingHostPassword(page);
+
+    passwordChange.release();
+    await expectPairingSaysPasswordProtected(pairing);
+    await expectToast(page, "Password set.");
+    await closeRelayPairing(pairing);
   } finally {
     await daemon.close();
   }

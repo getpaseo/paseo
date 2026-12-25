@@ -9,9 +9,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { canManageAccess } from "./can-manage-access";
 import { PairDeviceSection } from "./pair-device-section";
-import { SetDaemonPasswordForm } from "./daemon-password-sheet";
-import { useLiveClients } from "./use-live-clients";
-import { usePasswordHost } from "./use-password-host";
+import { useSetPasswordStep } from "./daemon-password-sheet";
 import { WaysToConnect } from "./ways-to-connect";
 
 const SNAP_POINTS: string[] = ["80%", "92%"];
@@ -62,8 +60,6 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");
-  // Read from the moment the sheet opens, so the password step has it all on its first frame.
-  const passwordHost = usePasswordHost(serverId, useLiveClients(serverId, visible), visible);
 
   const handleOpen = useCallback(() => {
     setStep("ways");
@@ -77,18 +73,16 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   }, []);
   const handleOpenRelay = useCallback(() => setStep("relay"), []);
   const handleBackToWays = useCallback(() => setStep("ways"), []);
-  const handleOpenPassword = useCallback(() => setStep("password"), []);
-  const handleBackToRelay = useCallback(() => setStep("relay"), []);
+  const password = useSetPasswordStep({ serverId, sheetVisible: visible, onDone: handleOpenRelay });
+  const { begin: beginPassword, header: passwordHeader } = password;
+  const handleOpenPassword = useCallback(() => {
+    beginPassword();
+    setStep("password");
+  }, [beginPassword]);
 
   const header = useMemo<SheetHeader>(() => {
     if (step === "password") {
-      return {
-        title: t("devices.password.setTitle"),
-        back: {
-          onPress: handleBackToRelay,
-          label: t("common.actions.back"),
-        },
-      };
+      return passwordHeader;
     }
     if (step === "relay") {
       return {
@@ -102,7 +96,7 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
     return {
       title: t("settings.host.pairDevices.rowTitle"),
     };
-  }, [handleBackToRelay, handleBackToWays, step, t]);
+  }, [handleBackToWays, passwordHeader, step, t]);
 
   let sheetTestID = "devices-pair-sheet";
   if (step === "relay") sheetTestID = "devices-relay-pairing";
@@ -110,14 +104,7 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
 
   let sheetContent: React.ReactNode;
   if (step === "password") {
-    sheetContent = (
-      <SetDaemonPasswordForm
-        key={`${serverId}:pair-password`}
-        serverId={serverId}
-        host={passwordHost}
-        onDone={handleBackToRelay}
-      />
-    );
+    sheetContent = password.content;
   } else if (step === "relay") {
     sheetContent = (
       <PairDeviceSection
@@ -145,6 +132,7 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
         visible={visible}
         onClose={handleClose}
         onDismiss={handleDismiss}
+        dismissible={password.dismissible}
         snapPoints={SNAP_POINTS}
         desktopMaxWidth={480}
         desktopHeight={560}

@@ -167,9 +167,11 @@ describe("daemon password form model", () => {
     form.setNewPassword("new-secret-123");
     form.setConfirmPassword("new-secret-123");
     expect(form.beginSubmit().valid).toBe(true);
-    const submitted = form.getState();
     form.applyHost(relayClosed);
-    expect(form.getState()).toBe(submitted);
+    expect(form.getState()).toMatchObject({
+      submitting: true,
+      effects: { warning: "relay_stays_invite_only" },
+    });
 
     form.finishSubmitError({ message: "Network timeout" });
     expect(form.getState()).toMatchObject({ submitting: false, effects: { warning: null } });
