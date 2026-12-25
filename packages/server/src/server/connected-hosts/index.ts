@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { Logger } from "pino";
 import {
+  createFileDeviceKeyStore,
   createHostClient,
   createHostChannelTransport,
   createHostTransportFactory,
@@ -29,6 +30,7 @@ import {
   type HelloClientPlatform,
   type WSHelloMessage,
 } from "@getpaseo/protocol/messages";
+import { serializeRelayConnectionUri } from "@getpaseo/protocol/daemon-endpoints";
 import { webSocketProxyAgent } from "../network/index.js";
 
 function resolveNodeHostOs(platform: NodeJS.Platform): {
@@ -50,8 +52,66 @@ export class HostError extends Error {
     super(message);
   }
 }
-const SavedSchema = HostSummarySchema.extend({ connection: z.string() });
+const SavedSchema = HostSummarySchema.extend({
+  connection: z.string(),
+  deviceKeyId: z.string().uuid().optional(),
+});
 type Saved = z.infer<typeof SavedSchema>;
+
+// Only the endpoint survives enrollment. An app link wraps the token inside the
+// encoded offer, so deleting a query parameter from the outer URL isn't enough.
+function registrationTarget(input: string, options?: { migrating: boolean }) {
+  const target = parseHostTarget(input);
+  const { invite, password, description } = target;
+  let connection = input;
+  if (invite) {
+    if (!options?.migrating && (password || !invite.trim())) {
+      throw new HostError("invalid_connection", "Use a single invitation without a password.");
+    }
+    if (target.kind === "socket" && target.offer) {
+      const { invite: _invite, ...offer } = target.offer;
+      offer.relay.useTls ??= new URL(target.url).protocol === "wss:";
+      connection = serializeRelayConnectionUri({ offer, password });
+    } else {
+      const uri = new URL(input);
+      uri.searchParams.delete("invite");
+      connection = uri.toString();
+    }
+  }
+  // A legacy mixed URI authenticated with the password. Preserve that behavior on upgrade.
+  return {
+    connection,
+    invite: !password && invite?.trim() ? invite : undefined,
+    password,
+    description,
+  };
+}
+
+function updatedRegistration(previous: Saved, patch: HostUpdate) {
+  const row: Saved = {
+    ...previous,
+    ...(patch.label !== undefined ? { label: patch.label } : {}),
+    ...(patch.metadata !== undefined ? { metadata: patch.metadata } : {}),
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+  };
+  const target = patch.connection === undefined ? undefined : registrationTarget(patch.connection);
+  if (target) {
+    row.connection = target.connection;
+    row.targetDescription = target.description;
+    if (patch.replaceIdentity || target.password) row.deviceKeyId = undefined;
+    if (target.invite) row.deviceKeyId ??= randomUUID();
+  }
+  if (patch.replaceIdentity) row.serverId = null;
+  const restart =
+    patch.connection !== undefined || patch.enabled !== undefined || patch.replaceIdentity;
+  if (restart) {
+    row.status = row.enabled ? "connecting" : "disabled";
+    row.error = null;
+    row.nextRetryAt = null;
+  }
+  return { row, restart, target };
+}
+
 export interface HostActor {
   sourceId: string;
   manageSources: boolean;
@@ -81,6 +141,8 @@ export class ConnectedHosts {
   private rows: Saved[] = [];
   private readonly live = new Map<string, Live>();
   private readonly routes = new Set<Route>();
+  // Pending secrets survive transport retries and never enter hosts.json or discovery.
+  private readonly invitations = new Map<string, string>();
   private readonly listeners = new Set<() => void>();
   private queue: Promise<unknown> = Promise.resolve();
   private readonly ready: Promise<void>;
@@ -105,6 +167,20 @@ export class ConnectedHosts {
         throw new Error("Cannot read saved connected hosts", { cause: error });
     }
     if (this.closed) return;
+    // Older versions could save an invitation verbatim without redeeming it.
+    let migrated = false;
+    for (const row of this.rows) {
+      const target = registrationTarget(row.connection, { migrating: true });
+      if (target.connection !== row.connection) {
+        row.connection = target.connection;
+        migrated = true;
+      }
+      if (target.invite) {
+        row.deviceKeyId ??= randomUUID();
+        this.invitations.set(row.registrationId, target.invite);
+      }
+    }
+    if (migrated) await this.persist(this.rows);
     for (const row of this.rows) {
       row.status = row.enabled ? "connecting" : "disabled";
       row.nextRetryAt = null;
@@ -145,7 +221,7 @@ export class ConnectedHosts {
     return result;
   }
   private summary(row: Saved): HostSummary {
-    const { connection: _secret, ...summary } = row;
+    const { connection: _secret, deviceKeyId: _key, ...summary } = row;
     const live = this.live.get(row.registrationId);
     const enriched =
       live?.accepted && row.status === "online"
@@ -161,14 +237,15 @@ export class ConnectedHosts {
   add(input: HostAdd, actor: HostActor): Promise<HostSummary> {
     return this.mutate(async () => {
       input = HostAddSchema.parse(input);
-      const target = parseHostTarget(input.connection);
+      const target = registrationTarget(input.connection);
       const source = { id: actor.sourceId, key: input.sourceKey ?? randomUUID() };
       const existing = this.rows.find(
         (row) => row.source.id === source.id && row.source.key === source.key,
       );
       if (existing) {
         if (
-          existing.connection === input.connection &&
+          existing.connection === target.connection &&
+          (!target.invite || existing.deviceKeyId !== undefined) &&
           existing.label === (input.label ?? null) &&
           JSON.stringify(Object.entries(existing.metadata).sort()) ===
             JSON.stringify(Object.entries(input.metadata ?? {}).sort())
@@ -184,7 +261,8 @@ export class ConnectedHosts {
       const row: Saved = {
         registrationId: `hst_${randomUUID()}`,
         serverId: null,
-        connection: input.connection,
+        connection: target.connection,
+        ...(target.invite ? { deviceKeyId: randomUUID() } : {}),
         label: input.label ?? null,
         metadata: input.metadata ?? {},
         source,
@@ -197,6 +275,7 @@ export class ConnectedHosts {
       };
       await this.persist([...this.rows, row]);
       this.rows.push(row);
+      if (target.invite) this.invitations.set(row.registrationId, target.invite);
       this.start(row);
       this.changed();
       return this.summary(row);
@@ -220,30 +299,19 @@ export class ConnectedHosts {
           "invalid_connection",
           "Identity replacement requires a replacement connection",
         );
-      const row: Saved = {
-        ...previous,
-        ...(patch.label !== undefined ? { label: patch.label } : {}),
-        ...(patch.metadata !== undefined ? { metadata: patch.metadata } : {}),
-        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-      };
-      if (patch.connection !== undefined) {
-        row.connection = patch.connection;
-        row.targetDescription = parseHostTarget(patch.connection).description;
-      }
-      if (patch.replaceIdentity) row.serverId = null;
-      const restart =
-        patch.connection !== undefined || patch.enabled !== undefined || patch.replaceIdentity;
-      if (restart) {
-        row.status = row.enabled ? "connecting" : "disabled";
-        row.error = null;
-        row.nextRetryAt = null;
-      }
+      const { row, restart, target } = updatedRegistration(previous, patch);
+      const oldKey = previous.deviceKeyId;
       const rows = this.rows.map((entry) => (entry === previous ? row : entry));
       await this.persist(rows);
       if (restart) this.stop(id, row.enabled ? "host_offline" : "host_disabled");
+      if (target) {
+        if (target.invite) this.invitations.set(id, target.invite);
+        else this.invitations.delete(id);
+      }
       Object.assign(previous, row);
       this.rows = rows.map((entry) => (entry === row ? previous : entry));
       if (restart) this.start(previous);
+      if (oldKey && oldKey !== row.deviceKeyId) await this.discardKey(oldKey);
       this.changed();
       return this.summary(previous);
     });
@@ -259,9 +327,21 @@ export class ConnectedHosts {
       const rows = this.rows.filter((entry) => entry !== row);
       await this.persist(rows);
       this.stop(id, "host_unknown");
+      this.invitations.delete(id);
       this.rows = rows;
+      if (row.deviceKeyId) await this.discardKey(row.deviceKeyId);
       this.changed();
     });
+  }
+  private keyFile(keyId: string): string {
+    return join(this.home, "host-keys", keyId + ".json");
+  }
+  private async discardKey(keyId: string): Promise<void> {
+    try {
+      await rm(this.keyFile(keyId), { force: true });
+    } catch (err) {
+      this.logger?.warn({ err }, "Could not remove obsolete connected host key");
+    }
   }
   private require(id: string): Saved {
     const row = this.rows.find((entry) => entry.registrationId === id);
@@ -274,6 +354,24 @@ export class ConnectedHosts {
     for (const route of this.routes)
       if (route.registrationId === id)
         route.close(code, "Host access was disabled, replaced or removed");
+  }
+  private deviceAuth(row: Saved, keyId: string, stopped: () => boolean) {
+    const store = createFileDeviceKeyStore({ filePath: this.keyFile(keyId) });
+    return {
+      deviceKeyStore: {
+        // Serialize key creation with removal so an in-flight hello cannot recreate a deleted key.
+        getOrCreateKeypair: () =>
+          this.mutate(async () => {
+            if (stopped()) throw new HostError("host_offline", "Host was stopped");
+            return store.getOrCreateKeypair();
+          }),
+      },
+      serverId: row.serverId ?? undefined,
+      invite: this.invitations.get(row.registrationId),
+      onInviteConsumed: () => {
+        if (!stopped()) this.invitations.delete(row.registrationId);
+      },
+    };
   }
   private start(
     row: Saved,
@@ -301,6 +399,7 @@ export class ConnectedHosts {
         ...(hostOsName ? { osName: hostOsName } : {}),
       },
       hostLink: true,
+      ...(row.deviceKeyId ? this.deviceAuth(row, row.deviceKeyId, () => stopped) : {}),
     });
     const live: Live = {
       client,
@@ -318,6 +417,12 @@ export class ConnectedHosts {
       try {
         const info = client.getLastServerInfoMessage();
         if (!info) throw new HostError("host_offline", "No daemon identity received");
+        if (row.deviceKeyId && !info.currentAccount) {
+          throw new HostError(
+            "authentication_failed",
+            "Update the destination daemon to use device authentication.",
+          );
+        }
         if (row.serverId && info.serverId !== row.serverId)
           throw new HostError(
             "server_id_mismatch",

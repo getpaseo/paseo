@@ -226,7 +226,7 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
   const host = target.ownerEndpoint ?? target.listen;
   const parsedTarget = target.ownerEndpoint ? null : parseHostTarget(host);
   const password = parsedTarget ? resolveDaemonPasswordFromTarget(parsedTarget) : undefined;
-  const invite = parsedTarget?.kind === "socket" ? parsedTarget.invite : undefined;
+  const invite = parsedTarget?.invite;
   let legacyLocalCredential: string | undefined;
   if (!target.ownerEndpoint && !password) {
     legacyLocalCredential =

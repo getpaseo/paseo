@@ -43,9 +43,7 @@ export function createLeanHostClient(
     protocolCodec: clientConfig.protocolCodec ?? leanProtocolCodec,
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
-    ...(target.kind === "socket" && target.invite && clientConfig.invite === undefined
-      ? { invite: target.invite }
-      : {}),
+    ...(target.invite && clientConfig.invite === undefined ? { invite: target.invite } : {}),
     ...(target.kind === "socket" && target.offer
       ? {
           serverId: clientConfig.serverId ?? target.offer.serverId,

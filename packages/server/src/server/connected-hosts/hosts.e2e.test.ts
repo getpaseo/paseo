@@ -10,7 +10,11 @@ import { buildCli } from "../../../../cli/scripts/build.mjs";
 import { afterAll, afterEach, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createPaseoApi } from "@getpaseo/client";
-import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
+import {
+  createHostClient,
+  createHostChannelTransport,
+  parseHostTarget,
+} from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
 import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
@@ -145,6 +149,7 @@ test("SDK saves unreachable hosts, rejects syntax and preserves source identity 
     code: "invalid_connection",
   });
   for (const connection of [
+    "tcp://127.0.0.1:1?password=example-secret&invite=another-secret",
     "alice:example-secret@localhost:6767",
     "not-a-scheme://localhost:6767",
     "localhost/path:6767",
@@ -1715,6 +1720,25 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
       nextRetryAt: null,
     });
     expect(await attempts()).toBeGreaterThan(attemptsDuringFailure);
+
+    const owner = createHostClient(b.ownerEndpoint!, { clientId: crypto.randomUUID() });
+    cleanup.push(() => owner.close());
+    await owner.connect();
+    await owner.setAccessPolicy({ mode: "protected" });
+    const { token } = await owner.createAccessInvitation({
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+    await paseo.hosts.update(host.registrationId, {
+      connection: `ssh://${userInfo().username}@127.0.0.1:${address.port}?daemonPort=${b.port}&invite=${token}`,
+    });
+    await online(paseo);
+    const registry = await readFile(join(a.paseoHome, "hosts.json"), "utf8");
+    expect(registry).not.toContain(token);
+    expect(registry).not.toContain("ssh-password");
+    await paseo.hosts.update(host.registrationId, { enabled: false });
+    await paseo.hosts.update(host.registrationId, { enabled: true });
+    await online(paseo);
   },
   60000,
 );
@@ -3458,3 +3482,103 @@ test(
     expect(parentPrompts.join("\n")).toContain(`Server: ${serverId}`);
   },
 );
+
+test("a saved host redeems an invitation once, reconnects after restart and can be re-paired after revocation", async () => {
+  const b = await daemon();
+  const owner = createHostClient(b.ownerEndpoint!, { clientId: crypto.randomUUID() });
+  cleanup.push(() => owner.close());
+  await owner.connect();
+  await owner.setAccessPolicy({ mode: "protected" });
+  const invite = () =>
+    owner.createAccessInvitation({ targetKind: "existing_account", targetAccountId: "owner" });
+  const { token } = await invite();
+  const root = await createTempDir("paseo-host-key-");
+  const a = await daemon({ paseoHomeRoot: root, cleanup: false });
+  const { paseo } = await api(a);
+  const connection = `tcp://127.0.0.1:${b.port}`;
+  const input = { connection: connection + "?invite=" + token, sourceKey: "builder" };
+  const saved = await paseo.hosts.add(input);
+  expect(JSON.stringify(saved)).not.toContain(token);
+  const file = join(a.paseoHome, "hosts.json");
+  expect(await readFile(file, "utf8")).not.toContain(token);
+  const serverId = b.daemon.getServerId();
+  expect((await online(paseo)).hosts[0]!.serverId).toBe(serverId);
+  expect((await paseo.hosts.add(input)).registrationId).toBe(saved.registrationId);
+  const credentials = async () =>
+    (await owner.listAccessAccounts()).accounts.find((account) => account.id === "owner")!
+      .credentials!;
+  const [credential] = await credentials();
+  expect(credential!.id).toMatch(/^cred_/);
+  const keys = join(a.paseoHome, "host-keys");
+  const files = await readdir(keys);
+  expect(files).toHaveLength(1);
+  if (process.platform !== "win32")
+    expect((await stat(join(keys, files[0]!))).mode & 0o777).toBe(0o600);
+  await a.close();
+  const restarted = await daemon({ paseoHomeRoot: root });
+  const next = (await api(restarted)).paseo;
+  await online(next);
+  const remote = await next.hosts.client(serverId);
+  expect((await remote.workspaces.list()).entries).toEqual([]);
+  await remote.dispose();
+  expect((await credentials()).map((c) => c.id)).toEqual([credential!.id]);
+  await owner.revokeAccessCredential(credential!.id);
+  await expect
+    .poll(async () => (await next.hosts.list()).hosts[0]?.error?.code, { timeout: 15000 })
+    .toBe("authentication_failed");
+  const replacement = await invite();
+  await next.hosts.update(saved.registrationId, {
+    connection: connection + "?invite=" + replacement.token,
+  });
+  await online(next);
+  expect(await readFile(file, "utf8")).not.toContain(replacement.token);
+  expect((await credentials())[0]!.id).not.toBe(credential!.id);
+  await next.hosts.remove(saved.registrationId);
+  expect(await readdir(join(a.paseoHome, "host-keys"))).toEqual([]);
+});
+
+test("saved relay invitations retain the route and security pins but never persist the wrapped secret", async () => {
+  const a = await daemon();
+  const { paseo } = await api(a);
+  const offer = {
+    v: 3,
+    serverId: "srv_test",
+    daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+    relay: { endpoint: "127.0.0.1:1", useTls: true, routeId: "rt-" + "a".repeat(52) },
+    minimumSecurityMode: "protected",
+  };
+  const invite = "one-time-token";
+  const uri = `relay://127.0.0.1:1/srv_test?key=${encodeURIComponent(offer.daemonPublicKeyB64)}&route=${offer.relay.routeId}&ssl=true&security=protected&invite=${invite}`;
+  const encoded = Buffer.from(JSON.stringify({ ...offer, invite })).toString("base64url");
+  for (const connection of [
+    uri,
+    `https://app.paseo.sh/#connect=${encodeURIComponent(uri)}`,
+    `https://app.paseo.sh/#offer=${encoded}`,
+  ]) {
+    const saved = await paseo.hosts.add({ connection });
+    const file = await readFile(join(a.paseoHome, "hosts.json"), "utf8");
+    expect(file).not.toContain(invite);
+    expect(file).not.toContain(encoded);
+    const target = parseHostTarget(JSON.parse(file)[0].connection);
+    expect(target.kind === "socket" && target.offer).toEqual(offer);
+    await paseo.hosts.remove(saved.registrationId);
+  }
+});
+
+test("upgrading a disabled password host strips a legacy invitation without enrolling it", async () => {
+  const { ConnectedHosts } = await import("./index.js");
+  const home = await createTempDir("hosts-legacy-");
+  const options = { home, self: { serverId: "self", label: "self" } };
+  const actor = { sourceId: "owner", manageSources: true };
+  const first = new ConnectedHosts(options);
+  const connection = "tcp://127.0.0.1:1?password=existing";
+  const row = await first.add({ connection }, actor);
+  const saved = await first.update(row.registrationId, { enabled: false }, actor);
+  await first.close();
+  const file = join(home, "hosts.json");
+  await writeFile(file, JSON.stringify([{ ...saved, connection: connection + "&invite=old" }]));
+  const second = new ConnectedHosts(options);
+  cleanup.push(() => second.close());
+  expect((await second.list()).hosts).toEqual([saved]);
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual([{ ...saved, connection }]);
+});

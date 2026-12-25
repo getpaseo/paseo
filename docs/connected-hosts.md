@@ -6,9 +6,13 @@ Connect A to B through `paseo --host A host` or `paseo.hosts`. Consumers select 
 
 ## Ownership and authority
 
-Credentials live in A's `hosts.json`, written atomically with mode `0600` on POSIX systems. Discovery returns a safe
-target description. Replacement inputs never come back through a read API. Keep this file private
-when collecting diagnostics or backing up daemon state.
+A stores endpoints and any explicit passwords in `hosts.json`, written atomically with mode `0600` on POSIX.
+An invitation in a direct, SSH or relay URI (including a wrapped app link) selects device authentication.
+A keeps the pending invitation in memory for connection retries and stores one device key per registration
+in `host-keys/`. Restarting A before enrollment requires another connection update with an invitation.
+Changing the transport keeps the key. Removing the registration, replacing the destination identity or
+switching to an explicit password discards it. Revoke the device on B to invalidate any copies.
+Discovery returns a safe target description. Keep the registry and key directory private.
 
 The authenticated producer owns its source key. Repeating an unchanged add returns the saved entry,
 including a user's disabled state. Changed input requires an explicit update. Display labels and
