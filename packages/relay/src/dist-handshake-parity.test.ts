@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -10,7 +10,7 @@ const RELAY_PACKAGE_ROOT = path.resolve(THIS_DIR, "..");
 
 function readBuiltEncryptedChannel(): string {
   if (!existsSync(DIST_ENCRYPTED_CHANNEL_PATH)) {
-    execFileSync("npm", ["run", "build"], {
+    execSync("npm run build", {
       cwd: RELAY_PACKAGE_ROOT,
       stdio: "inherit",
     });
