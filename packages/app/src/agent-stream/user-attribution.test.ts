@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
+import type { AccessAccountSummary } from "@getpaseo/protocol/access";
 import { createUserMessage, type UserMessageItem } from "@/types/stream";
 import {
   createThreadAttribution,
-  type AttributionAccount,
   type UserAttribution,
   type UserAttributionInput,
 } from "./user-attribution";
@@ -35,7 +35,7 @@ function attribute(input: UserAttributionInput) {
 }
 
 function account(id: string, label: string, avatarRevision: string | null = null) {
-  return { id, service: false, label, avatarRevision } satisfies AttributionAccount;
+  return { id, service: false, label, avatarRevision } satisfies AccessAccountSummary;
 }
 
 /** The line each prompt draws, reading the thread top to bottom the way the stream does. */
@@ -71,17 +71,6 @@ describe("a thread on a host with one account", () => {
     expect(lines(attribution, messages).map((line) => line.author)).toEqual([null, null]);
   });
 
-  it("draws no author when the host has no account list at all", () => {
-    const messages = [prompt(MO)];
-    const attribution = attribute({
-      messages,
-      accounts: null,
-      self: null,
-    });
-
-    expect(lines(attribution, messages)[0].author).toBeNull();
-  });
-
   it("draws no author for prompts the host never stamped", () => {
     const messages = [prompt(undefined)];
     const attribution = attribute({
@@ -91,6 +80,26 @@ describe("a thread on a host with one account", () => {
     });
 
     expect(lines(attribution, messages)[0].author).toBeNull();
+  });
+});
+
+describe("a thread on a host whose accounts are not known yet", () => {
+  it("draws no author until the list tells whether this is one person's host", () => {
+    const messages = [prompt(ALEX)];
+    const thread = createThreadAttribution();
+    const author = (accounts: AccessAccountSummary[] | null) =>
+      lines(thread.read({ messages, accounts, self: ALEX }), messages)[0].author?.label ?? null;
+
+    expect(author(null)).toBeNull();
+    expect(author([account("alex", "Alex")])).toBeNull();
+    expect(author([account("owner", "Mo"), account("alex", "Alex")])).toBe("Alex");
+  });
+
+  it("names the authors of a thread that already shows two people", () => {
+    const messages = [prompt(MO), prompt(ALEX)];
+    const attribution = attribute({ messages, accounts: null, self: MO });
+
+    expect(lines(attribution, messages).map((line) => line.author?.label)).toEqual(["Mo", "Alex"]);
   });
 });
 

@@ -64,6 +64,7 @@ function boundaryViolations(entry: string, runtime: "shared" | "server" | "clien
         if (
           specifier !== "zod" &&
           specifier !== "@getpaseo/protocol/agent-types" &&
+          specifier !== "@getpaseo/protocol/provider-config" &&
           specifier !== "@getpaseo/protocol/daemon-permissions" &&
           specifier !== "@getpaseo/protocol/session-scope"
         )
@@ -192,6 +193,30 @@ describe("plugin SDK import boundaries", () => {
         });
         return () => {};
       }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+
+  it("typechecks an async server entry using its host and data directory", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginServerContribution,
+        PluginServerHost,
+      } from "@getpaseo/plugin/server";
+      const contribute: PluginServerContribution = async (server) => {
+        const host: PluginServerHost = server.host;
+        const label: string = host.id + host.label + server.dataDir;
+        // @ts-expect-error the host identity is read-only
+        server.host.id = label;
+        // @ts-expect-error the data directory is read-only
+        server.dataDir = label;
+        return async () => {};
+      };
+      const synchronous: PluginServerContribution = () => () => {};
+      // @ts-expect-error an async entry still resolves to its cleanup
+      const withoutCleanup: PluginServerContribution = async () => {};
+      export { contribute, synchronous, withoutCleanup };
     `),
     ).toEqual([]);
   }, 30_000);
@@ -880,7 +905,8 @@ describe("lifecycle hook SDK types", () => {
         });
         server.addHook("command.run.before", async ({ request }) => {
           const workspace: string | null = request.workspaceId;
-          const purpose: "setup" | "teardown" = request.purpose;
+          const purpose: "setup" | "teardown" | "port" = request.purpose;
+          const runsPortScript: boolean = request.purpose === "port";
           // @ts-expect-error A command's purpose is read-only.
           request.purpose = "setup";
           // @ts-expect-error The configured command is read-only; return a wrap instead.
@@ -2242,13 +2268,16 @@ describe("provider instance SDK boundary", () => {
         ResolvedProviderInstance,
       } from "@getpaseo/plugin/server/provider";
 
-      const settings = z.object({ authMode: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
+      import { DirectoryFieldValueSchema, type DirectoryFieldValue } from "@getpaseo/plugin";
+      const choice: DirectoryFieldValue = DirectoryFieldValueSchema.parse({ mode: "managed" });
+      const settings = z.object({ credentialSource: z.enum(["login", "api_key"]), baseUrl: z.string().optional() });
       type Settings = z.infer<typeof settings>;
 
       const fields: ProviderConfigField[] = [
-        { type: "select", key: "authMode", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
-        { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "authMode", equals: "api_key" } },
-        { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "authMode", equals: ["api_key"] } },
+        { type: "directory", key: "home", label: "Home" },
+        { type: "select", key: "credentialSource", label: "Sign-in", default: "login", options: [{ value: "login", label: "Login" }, { value: "api_key", label: "API key" }] },
+        { type: "text", key: "baseUrl", label: "Base URL", visibleWhen: { key: "credentialSource", equals: "api_key" } },
+        { type: "secret", key: "apiKey", label: "API key", required: true, visibleWhen: { key: "credentialSource", equals: ["api_key"] } },
         { type: "toggle", key: "share", label: "Share", default: false },
         // @ts-expect-error options belong to select fields
         { type: "text", key: "bad", label: "Bad", options: [] },
@@ -2257,7 +2286,7 @@ describe("provider instance SDK boundary", () => {
       const hooks: ProviderInstanceHooks<Settings> = {
         instanceSettings: { fields, schema: settings },
         resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
-          const dir: string | undefined = ctx.instanceDir;
+          const dir: string | undefined = ctx.directories.home?.path;
           const key: string | undefined = ctx.secrets.apiKey;
           // @ts-expect-error a secret may be missing
           const unchecked: string = ctx.secrets.apiKey;
@@ -2268,14 +2297,13 @@ describe("provider instance SDK boundary", () => {
             env: { TOOL_HOME: dir ?? "", TOOL_KEY: key ?? "" },
             unsetEnv: ["TOOL_TOKEN"],
             args: ["--home", dir ?? ""],
-            credentialBindingKey: dir,
           };
         },
         async prepareInstance() {},
         async cleanupInstance(_ctx, resolved: ResolvedProviderInstance) {
           void resolved.env;
         },
-        signInCommand: (ctx) => (ctx.instanceDir ? ["tool", "login"] : undefined),
+        signInCommand: (ctx) => (ctx.directories.home?.path ? ["tool", "login"] : undefined),
       };
 
       export default function contribute(server: PluginServerContext) {

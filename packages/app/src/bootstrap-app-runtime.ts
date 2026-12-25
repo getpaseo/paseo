@@ -2,7 +2,7 @@ import { queryClient } from "./data/query-client";
 import { pluginAudioOutput } from "./plugins/audio-output";
 import { startPluginCatalogSync } from "./plugins/catalog-sync";
 import { pluginExecutionApprovals } from "./plugins/execution-approval";
-import { pluginListQueryKey } from "./plugins/plugin-list";
+import { invalidateHostPlugins } from "./plugins/plugin-list";
 import { pluginRegistry } from "./plugins/registry";
 import { getHostRuntimeStore } from "./runtime/host-runtime";
 import { hydrateLastWorkspaceSelection } from "./stores/navigation-active-workspace-store";
@@ -57,9 +57,7 @@ const defaultRuntime = createAppRuntime({
       audio: pluginAudioOutput,
       registry: pluginRegistry,
       approvals: pluginExecutionApprovals,
-      onCatalogChanged: (serverId) => {
-        void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
-      },
+      onCatalogChanged: (serverId) => invalidateHostPlugins(queryClient, serverId),
     }),
   sweepOrphanedWorkspaceDrafts,
   hydrateLastWorkspaceSelection,

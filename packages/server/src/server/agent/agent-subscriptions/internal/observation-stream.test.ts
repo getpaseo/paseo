@@ -1,4 +1,3 @@
-import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test, vi } from "vitest";
 import { projectTestStoredAgent } from "../../test-utils/agent-projector.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
@@ -6,21 +5,31 @@ import {
   createHostObservationResolver,
   type HostObservation,
   HostObservationError,
+  observeAgent,
+  streamEventFrame,
   type ToolHosts,
 } from "../../host-operations/index.js";
 import type { AgentSubscription } from "../store.js";
 import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
 import { openSubscriptionObservation } from "./observation-stream.js";
-import { createReportTracker } from "./report-tracker.js";
+
+function child(status: "idle" | "running") {
+  const snapshot = projectTestStoredAgent({
+    id: "child",
+    cwd: "/tmp",
+    provider: "codex",
+    labels: {},
+    lastStatus: status,
+    createdAt: "2026-01-01",
+    updatedAt: "2026-01-01",
+  });
+  return observeAgent(snapshot, 0);
+}
 
 class Host implements HostObservation {
   handler?: Parameters<HostObservation["observe"]>[1];
   released = false;
   failure?: (error: unknown) => void;
-  baseline = Promise.withResolvers<WaitForFinishResult>();
-  async wait() {
-    return this.baseline.promise;
-  }
   async observe(
     _id: string,
     handler: Parameters<HostObservation["observe"]>[1],
@@ -29,24 +38,16 @@ class Host implements HostObservation {
   ) {
     this.handler = handler;
     this.failure = onError;
-    return async () => {
-      this.released = true;
+    return {
+      current: child("running"),
+      readTurnReply: async () => null,
+      release: async () => {
+        this.released = true;
+      },
     };
   }
-  emit(status: "idle" | "running", event?: AgentStreamEvent) {
-    this.handler!(
-      projectTestStoredAgent({
-        id: "child",
-        cwd: "/tmp",
-        provider: "codex",
-        labels: {},
-        lastStatus: status,
-        createdAt: "2026-01-01",
-        updatedAt: "2026-01-01",
-      }),
-      event,
-      "Last response",
-    );
+  emit(status: "idle" | "running", event: AgentStreamEvent) {
+    this.handler!(streamEventFrame(event, () => child(status))!);
   }
 }
 
@@ -86,6 +87,7 @@ async function scenario(
     signal: controller.signal,
     holdPermissionNotices,
   });
+  expect((await observation.next()).kind).toBe("activity");
   return { host, observation, controller };
 }
 
@@ -105,11 +107,7 @@ test("permission resolution followed by transient idle waits for resumed work to
     host.emit("running", { type: "turn_started", provider: "codex" });
     expect((await next).kind).toBe("activity");
     host.emit("idle", { type: "turn_completed", provider: "codex" });
-    expect(await observation.next()).toMatchObject({
-      kind: "outcome",
-      status: "idle",
-      lastMessage: "Last response",
-    });
+    expect(await observation.next()).toMatchObject({ kind: "outcome", status: "idle" });
   } finally {
     await observation.close();
   }
@@ -135,70 +133,13 @@ test("second checkpoint and terminal outcome remain buffered while the first cal
   }
 });
 
-test("abort releases continuous observation even with a pending initial wait", async () => {
+test("abort releases the observation while a read is pending", async () => {
   const { host, observation, controller } = await scenario();
   const next = observation.next();
   controller.abort();
   await expect(next).rejects.toThrow();
   await observation.close();
   expect(host.released).toBe(true);
-});
-
-test("late initial permission snapshot cannot resurrect an already resolved request", async () => {
-  const { host, observation } = await scenario();
-  try {
-    const requestEvent = permission("resolved");
-    host.emit("running", requestEvent);
-    await observation.next();
-    host.emit("idle", { type: "permission_resolved", provider: "codex", requestId: "resolved" });
-    const final = projectTestStoredAgent({
-      id: "child",
-      cwd: "/tmp",
-      provider: "codex",
-      labels: {},
-      lastStatus: "running",
-      createdAt: "2026-01-01",
-      updatedAt: "2026-01-01",
-    });
-    if (requestEvent.type !== "permission_requested") throw new Error("Expected permission");
-    final.pendingPermissions = [requestEvent.request];
-    host.baseline.resolve({ status: "permission", final, lastMessage: null, error: null });
-    await host.baseline.promise;
-    await Promise.resolve();
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
-    expect(await observation.next()).toMatchObject({ kind: "outcome", status: "idle" });
-  } finally {
-    await observation.close();
-  }
-});
-
-test("the initial wait that resolves after a turn end does not report that turn again", async () => {
-  const { host, observation } = await scenario();
-  try {
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
-    const ended = await observation.next();
-    expect(ended).toMatchObject({ kind: "outcome", status: "idle" });
-    // The ordinary wait was waiting on the same turn and resolves after it.
-    host.baseline.resolve({
-      status: "idle",
-      final: ended.kind === "outcome" ? ended.final : null,
-      lastMessage: "Last response",
-      error: null,
-    });
-    await host.baseline.promise;
-    await Promise.resolve();
-    let settled = false;
-    const next = observation.next().then((result) => {
-      settled = true;
-      return result;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(settled).toBe(false);
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
-    expect(await next).toMatchObject({ kind: "outcome", status: "idle" });
-  } finally {
-    await observation.close();
-  }
 });
 
 test("lookup failure uses its error channel and never fabricates a missing-child result", async () => {
@@ -264,59 +205,6 @@ test.each([
     expect(error).toMatchObject({ reason });
   },
 );
-
-test("snapshots reportedToCaller on turn completion and resets on subsequent tool work or a new turn", async () => {
-  const host = new Host();
-  const controller = new AbortController();
-  const tracker = createReportTracker({ remote: false });
-  const observation = await openSubscriptionObservation({
-    resolver: { use: async (_server, action) => action(host) },
-    record: makeRecord({ targetServerId: null }),
-    signal: controller.signal,
-    reportTracker: tracker,
-  });
-  const toolEvent = (
-    callId: string,
-    name: string,
-    status: "running" | "completed",
-  ): AgentStreamEvent => ({
-    type: "timeline",
-    provider: "codex",
-    item: {
-      type: "tool_call",
-      callId,
-      name,
-      status,
-      error: null,
-      detail: { type: "unknown", input: null, output: null },
-    },
-  });
-  try {
-    // Parallel Read + send_agent_prompt: Read finishing after markReported does not clear the mark.
-    host.handler!(null, toolEvent("read-1", "Read", "running"));
-    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "running"));
-    tracker.markReported();
-    host.handler!(null, toolEvent("send-1", "paseo_send_agent_prompt", "completed"));
-    host.handler!(null, toolEvent("read-1", "Read", "completed"));
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
-
-    // Even if turn 2 starts before the consumer reads turn 1, turn 1 retains reportedToCaller: true.
-    host.handler!(null, { type: "turn_started", provider: "codex" });
-    expect(await observation.next()).toMatchObject({ kind: "outcome", reportedToCaller: true });
-    expect((await observation.next()).kind).toBe("activity");
-
-    // Turn 2 sends a progress update, then runs Bash before finishing: reportedToCaller becomes false.
-    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "running"));
-    tracker.markReported();
-    host.handler!(null, toolEvent("send-2", "mcp_paseo_send_agent_prompt", "completed"));
-    host.handler!(null, toolEvent("bash-2", "Bash", "running"));
-    host.handler!(null, toolEvent("bash-2", "Bash", "completed"));
-    host.emit("idle", { type: "turn_completed", provider: "codex" });
-    expect(await observation.next()).toMatchObject({ kind: "outcome", reportedToCaller: false });
-  } finally {
-    await observation.close();
-  }
-});
 
 async function settles(promise: Promise<unknown>): Promise<boolean> {
   let done = false;

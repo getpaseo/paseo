@@ -37,6 +37,10 @@ import {
   saveSkillSelection,
 } from "../support/helpers/agent-skills";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import {
+  chooseProviderAction,
+  expectProviderActionEnabled,
+} from "../support/helpers/provider-header";
 import { enableRelayAndExpectOffer } from "../support/helpers/pair-device";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
@@ -92,18 +96,15 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
 
     await test.step("a removed provider can be added back with Remove enabled", async () => {
       const detail = setupSheet(page, "provider-settings-sheet");
-      const remove = detail.getByRole("button", { name: "Remove", exact: true });
-
       await openAddProvider(page);
       await installAcpCatalogProvider(page, "Junie");
       page.once("dialog", (dialog) => void dialog.accept());
-      await remove.click();
+      await chooseProviderAction(page, "Remove");
       await expect(detail).toHaveCount(0);
 
       await openAddProvider(page);
       await installAcpCatalogProvider(page, "Junie");
-      await expect(remove).toHaveText("Remove");
-      await expect(remove).toBeEnabled();
+      await expectProviderActionEnabled(page, "Remove");
       await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
       await expect(detail).toHaveCount(0);
     });

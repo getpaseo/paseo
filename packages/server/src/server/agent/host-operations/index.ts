@@ -1,4 +1,3 @@
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -16,12 +15,15 @@ import {
   DaemonConnectionError,
   type FetchAgentsEntry,
   type FetchWorkspacesEntry,
-  type WaitForFinishResult,
 } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectedHosts } from "../../connected-hosts/index.js";
-import { resolveRequiredProviderModel } from "../mcp-shared.js";
+import {
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
+  resolveRequiredProviderModel,
+} from "../mcp-shared.js";
 import {
   selectCompatAgentMcpList,
   selectCompatWorkspaceMcpList,
@@ -46,6 +48,21 @@ import {
   describeSubscribedUpdates,
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
 } from "../agent-messages/guidance.js";
+import type { AgentFrame, ObservedAgent } from "./internal/agent-frame.js";
+import { remoteObservation } from "./internal/remote-observation.js";
+
+export {
+  type AgentFrame,
+  type ObservedAgent,
+  observeAgent,
+  streamEventFrame,
+} from "./internal/agent-frame.js";
+export {
+  isLegacySettledToken,
+  remoteSettledToken,
+  type SettledAgent,
+} from "./internal/legacy-settlement.js";
+export { isRemoteSnapshotActive } from "./internal/remote-observation.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -91,18 +108,23 @@ export class HostObservationError extends Error {
     this.name = "HostObservationError";
   }
 }
+export interface AgentObservation {
+  /**
+   * The agent when the observation began, or null when it does not exist. Work that is queued but
+   * not started counts as running. Every frame given to the handler is newer.
+   */
+  current: ObservedAgent | null;
+  /** The agent's last message in that turn, or its latest message when no turn is given. */
+  readTurnReply(turnId?: string): Promise<string | null>;
+  release(): Promise<void>;
+}
 export interface HostObservation {
-  wait(agentId: string, signal: AbortSignal): Promise<WaitForFinishResult>;
   observe(
     agentId: string,
-    handler: (
-      snapshot: AgentSnapshotPayload | null,
-      event?: AgentStreamEvent,
-      lastMessage?: string | null,
-    ) => void,
+    handler: (frame: AgentFrame) => void,
     signal: AbortSignal,
     onError: (error: unknown) => void,
-  ): Promise<() => Promise<void>>;
+  ): Promise<AgentObservation>;
 }
 export interface ToolHosts {
   directory(): Promise<HostDirectory>;
@@ -264,13 +286,7 @@ const remoteCreate = z
     subscribe: z.boolean().optional(),
     background: z.boolean().optional(),
     idempotencyKey: z.string().optional(),
-    settings: z
-      .object({
-        modeId: z.string().optional(),
-        thinkingOptionId: z.string().optional(),
-        features: z.record(z.string(), z.unknown()).optional(),
-      })
-      .optional(),
+    settings: CreateAgentSettingsInputSchema.optional(),
   })
   .strict();
 const result = (structuredContent: unknown): PaseoToolResult => ({
@@ -479,6 +495,7 @@ export function createHostResolver(input: {
                 modeId,
                 thinkingOptionId: parsed.settings?.thinkingOptionId,
                 featureValues: parsed.settings?.features,
+                systemPrompt: normalizeSystemPrompt(parsed.settings?.systemPrompt),
               },
               workspaceId: parsed.workspaceId,
               // Older hosts reject any background with a workspaceId, so a visible create omits it.
@@ -539,12 +556,17 @@ export function createHostResolver(input: {
               ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} ${subscriptionGuidance}`
               : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
             const dispatchedGuidance = input.callerAgentId
-              ? `Dispatch acknowledged. ${subscriptionGuidance}`
-              : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
+              ? `${receipt.guidance ?? "Dispatch acknowledged."} ${subscriptionGuidance}`
+              : (receipt.guidance ??
+                "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.");
+            const status =
+              receipt.disposition === "turn_started" || receipt.disposition === "steered"
+                ? "running"
+                : agent.status;
             return result({
               success: true,
               ...receipt,
-              status: agent.status,
+              status,
               subscribed,
               guidance: receipt.deliveryStatus === "queued" ? queuedGuidance : dispatchedGuidance,
             });
@@ -722,179 +744,6 @@ function workspaceSummary(workspace: FetchWorkspacesEntry) {
   };
 }
 
-function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
-  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
-  return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
-}
-
-function shouldForwardRemoteUpsert(
-  prev: AgentSnapshotPayload | null,
-  snapshot: AgentSnapshotPayload,
-): boolean {
-  const parentLabelsChanged =
-    prev !== null &&
-    (prev.labels["paseo.parent-agent-id"] !== snapshot.labels["paseo.parent-agent-id"] ||
-      prev.labels["paseo.parent-server-id"] !== snapshot.labels["paseo.parent-server-id"]);
-  return Boolean(
-    snapshot.archivedAt ||
-    parentLabelsChanged ||
-    snapshot.status === "running" ||
-    snapshot.status === "initializing" ||
-    snapshot.status === "error" ||
-    remoteSnapshotWaitingOn(snapshot) > 0 ||
-    snapshot.pendingPermissions.length > 0,
-  );
-}
-
-function remoteObservation(client: DaemonClient): HostObservation {
-  return {
-    async observe(agentId, handler, signal, onError) {
-      let ready = false;
-      let disconnectError: DaemonConnectionError | null = null;
-      let rejectBootstrap!: (error: DaemonConnectionError) => void;
-      const disconnected = new Promise<never>((_resolve, reject) => {
-        rejectBootstrap = reject;
-      });
-      void disconnected.catch(() => undefined);
-      // Routed clients disable reconnect, so OwnedSubscriptions.disconnected() clears
-      // remote IDs without calling observer.error() or rejecting pending ready promises.
-      const unsubscribeConnectionStatus = client.subscribeConnectionStatus((state) => {
-        if (signal.aborted || disconnectError) return;
-        if (state.status !== "disconnected" && state.status !== "disposed") return;
-        const reason =
-          state.status === "disconnected"
-            ? (state.reason ?? "Remote host observation connection closed")
-            : "Remote host observation client disposed";
-        disconnectError = new DaemonConnectionError(reason, "DAEMON_CONNECTION_LOST");
-        rejectBootstrap(disconnectError);
-        if (ready) onError(disconnectError);
-      });
-      const observation = client.observeTimeline([agentId], { signal });
-      const agentsObservation = client.observeAgents({
-        ...(client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
-        signal,
-      });
-      let lastAgentSnapshot: AgentSnapshotPayload | null = null;
-      const refresh = async (event?: AgentStreamEvent) => {
-        let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
-        let lastMessage: string | null = null;
-        if (
-          snapshot &&
-          !snapshot.archivedAt &&
-          (snapshot.status === "idle" ||
-            snapshot.status === "closed" ||
-            snapshot.status === "error" ||
-            snapshot.pendingPermissions.length > 0)
-        ) {
-          // A new turn may start between the snapshot and the current-response read.
-          // Bound that wait and refresh state instead of attributing the old event to it.
-          const current = await client.waitForFinish(agentId, 100);
-          if (current.status === "timeout") {
-            // Queued delivery can leave a closed/error snapshot visible before the new turn.
-            // A timed-out wait has not established an outcome for that queued work.
-            if (event?.type === "permission_resolved") handler(snapshot, event);
-            return;
-          }
-          if (!current.final && current.error && current.error !== `Agent not found: ${agentId}`)
-            throw new Error(current.error);
-          snapshot = current.final;
-          lastMessage = current.lastMessage;
-        }
-        lastAgentSnapshot = snapshot;
-        handler(snapshot, event, lastMessage);
-      };
-      let updates = Promise.resolve();
-      const unsubscribeAgentUpdates = client.on("agent_update", (message) => {
-        if (message.payload.kind === "remove") {
-          if (message.payload.agentId === agentId) {
-            lastAgentSnapshot = null;
-            updates = updates.then(() => handler(null, undefined, null)).catch(onError);
-          }
-          return;
-        }
-        if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
-          const snapshot = message.payload.agent;
-          const prev = lastAgentSnapshot;
-          lastAgentSnapshot = snapshot;
-          if (shouldForwardRemoteUpsert(prev, snapshot)) {
-            updates = updates.then(() => handler(snapshot, undefined, null)).catch(onError);
-            return;
-          }
-          // When an already-idle remote agent's external waits clear (waitingOn > 0 -> 0) without
-          // a new turn, refresh so the subscriber hears the settled state with lastMessage.
-          if (
-            prev &&
-            prev.status === "idle" &&
-            remoteSnapshotWaitingOn(prev) > 0 &&
-            remoteSnapshotWaitingOn(snapshot) === 0
-          ) {
-            updates = updates.then(() => refresh()).catch(onError);
-          }
-        }
-      });
-      const unsubscribe = observation.subscribe({
-        snapshot: () => {},
-        update: (message) => {
-          if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
-          const event = message.payload.event;
-          if (
-            event.type === "timeline" &&
-            event.item.type === "tool_call" &&
-            !event.item.agentMessage
-          ) {
-            handler(null, event);
-            return;
-          }
-          if (event.type === "turn_started") {
-            updates = updates.then(() => handler(null, event)).catch(onError);
-            return;
-          }
-          if (
-            event.type === "permission_requested" ||
-            event.type === "permission_resolved" ||
-            event.type === "turn_completed" ||
-            event.type === "turn_canceled" ||
-            event.type === "turn_failed"
-          )
-            updates = updates.then(() => refresh(event)).catch(onError);
-        },
-        error: onError,
-      });
-      const release = async () => {
-        unsubscribeConnectionStatus();
-        unsubscribe();
-        unsubscribeAgentUpdates();
-        await Promise.allSettled([observation.release(), agentsObservation.release()]);
-      };
-      try {
-        await Promise.race([
-          Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]),
-          disconnected,
-        ]);
-        if (!disconnectError) await Promise.race([refresh(), disconnected]);
-        if (disconnectError) throw disconnectError;
-        ready = true;
-        return release;
-      } catch (error) {
-        await release();
-        throw error;
-      }
-    },
-    wait: (agentId, signal) => {
-      const close = () => void client.close();
-      signal.addEventListener("abort", close, { once: true });
-      return client
-        .waitForFinish(agentId, 0)
-        .then((outcome) => {
-          if (!outcome.final && outcome.error && outcome.error !== `Agent not found: ${agentId}`)
-            throw new Error(outcome.error);
-          return outcome;
-        })
-        .finally(() => signal.removeEventListener("abort", close));
-    },
-  };
-}
-
 /** Shares routed status observation with daemon services independently of MCP execution. */
 export function createHostObservationResolver(input: {
   serverId: string;
@@ -925,7 +774,6 @@ export function createHostObservationResolver(input: {
           (client) => {
             const remote = remoteObservation(client);
             return action({
-              wait: (agentId, lifetime) => remote.wait(agentId, lifetime).catch(fail),
               observe(agentId, handler, lifetime, onError) {
                 async function report(error: unknown): Promise<void> {
                   try {

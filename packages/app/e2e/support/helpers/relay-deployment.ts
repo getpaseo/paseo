@@ -3,6 +3,7 @@ import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer
 import type { LocalElixirRelay } from "./local-elixir-relay";
 import type { PackagedWebDaemon } from "./packaged-web-daemon";
 import { expectRunningAgentChrome } from "./agent-stream";
+import { blockDeveloperDaemon } from "./developer-daemon";
 import { buildCreateAgentPreferences } from "./daemon-registry";
 
 export interface RelayDeploymentMeasurements {
@@ -39,10 +40,7 @@ export async function connectDaemonWebAppOnlyThroughRelay(
     updatedAt: now,
   };
 
-  await page.route(/:(6767)\b/, (route) => route.abort());
-  await page.routeWebSocket(/:(6767)\b/, async (socket) => {
-    await socket.close({ code: 1008, reason: "Blocked developer daemon during relay E2E" });
-  });
+  await blockDeveloperDaemon(page);
   await page.route("**/*", async (route) => {
     if (route.request().resourceType() !== "document") {
       await route.continue();

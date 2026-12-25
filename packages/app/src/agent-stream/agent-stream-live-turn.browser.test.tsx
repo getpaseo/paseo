@@ -712,7 +712,11 @@ describe("AgentStreamView completed turn collapse with a scrolled reader", () =>
     act(() => {
       const store = useSessionStore.getState();
       store.initializeSession("host-a", null, 0);
-      store.setAgentTimelineHasNewer("host-a", new Map([[agentId, true]]));
+      store.applyDiscardedTimelineResponse("host-a", agentId, {
+        newer: true,
+        synchronized: false,
+        acknowledgedClientMessageIds: [],
+      });
     });
     await nextFrames();
 
@@ -787,6 +791,7 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     });
     let sentMessageId = "";
     const client: ComposerSendClient = {
+      isRelayed: false,
       sendAgentMessage: (_agentId, _text, options) => {
         sentMessageId = options.messageId;
         markDispatched();

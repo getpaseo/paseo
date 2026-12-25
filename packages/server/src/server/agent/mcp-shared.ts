@@ -11,7 +11,27 @@ import { curateAgentActivity } from "./activity-curator.js";
 import { selectItemsByProjectedLimit } from "./timeline-projection.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { serializeAgentSnapshot } from "../messages.js";
+import { parseProviderModel } from "@getpaseo/protocol/provider-model";
 import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
+
+export const CreateAgentSettingsInputSchema = z
+  .object({
+    modeId: z.string().optional().describe("Session mode to configure before the first run."),
+    thinkingOptionId: z.string().optional().describe("Thinking option ID."),
+    features: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
+    systemPrompt: z
+      .string()
+      .optional()
+      .describe("Optional system prompt applied to the new agent."),
+  })
+  .strict();
+
+export function normalizeSystemPrompt(prompt?: string): string | undefined {
+  return prompt?.trim() || undefined;
+}
 
 export const AgentProviderEnum = z.string();
 
@@ -75,22 +95,11 @@ export interface ResolvedProviderModel {
 export function resolveRequiredProviderModel(
   providerValue: string,
 ): Required<ResolvedProviderModel> {
-  const providerInput = providerValue.trim();
-  const slashIndex = providerInput.indexOf("/");
-  if (slashIndex <= 0 || slashIndex === providerInput.length - 1) {
+  const parsed = parseProviderModel(providerValue);
+  if (!parsed?.model) {
     throw new Error("provider must use the <provider>/<model> format");
   }
-
-  const provider = providerInput.slice(0, slashIndex).trim();
-  const model = providerInput.slice(slashIndex + 1).trim();
-  if (!provider || !model) {
-    throw new Error("provider must use the <provider>/<model> format");
-  }
-
-  return {
-    provider: provider,
-    model,
-  };
+  return { provider: parsed.provider, model: parsed.model };
 }
 
 export interface AgentWaitWithTimeoutResult extends WaitForAgentResult {

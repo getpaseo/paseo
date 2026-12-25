@@ -53,14 +53,15 @@ const RouteLocationContext = createContext<RouteLocationStore>(EMPTY_ROUTE_LOCAT
 
 export interface AppChromeRouteSlice {
   readonly routeServerId: string | null;
-  readonly isNewOrSchedules: boolean;
+  /** A screen for every host, such as New workspace, Schedules or Plugins. */
+  readonly isAppWide: boolean;
   readonly isSettings: boolean;
 }
 
 function areAppChromeRouteSlicesEqual(a: AppChromeRouteSlice, b: AppChromeRouteSlice): boolean {
   return (
     a.routeServerId === b.routeServerId &&
-    a.isNewOrSchedules === b.isNewOrSchedules &&
+    a.isAppWide === b.isAppWide &&
     a.isSettings === b.isSettings
   );
 }
@@ -68,7 +69,7 @@ function areAppChromeRouteSlicesEqual(a: AppChromeRouteSlice, b: AppChromeRouteS
 function selectAppChromeRouteSlice(location: RouteLocation): AppChromeRouteSlice {
   return {
     routeServerId: location.routeServerId,
-    isNewOrSchedules: location.isNewWorkspaceRoute || location.isSchedulesRoute,
+    isAppWide: location.isNewWorkspaceRoute || location.isSchedulesRoute || location.isPluginsRoute,
     isSettings: location.isSettingsRoute,
   };
 }
@@ -83,6 +84,14 @@ function selectIsSettingsRoute(location: RouteLocation): boolean {
 
 function selectIsSettingsRootRoute(location: RouteLocation): boolean {
   return location.isSettingsRoot;
+}
+
+function selectIsSchedulesRoute(location: RouteLocation): boolean {
+  return location.isSchedulesRoute;
+}
+
+function selectIsPluginsRoute(location: RouteLocation): boolean {
+  return location.isPluginsRoute;
 }
 
 function selectRouteServerId(location: RouteLocation): string | null {
@@ -178,6 +187,10 @@ export function RouteLocationProvider({
   );
 }
 
+export function useRouteLocationStore(): RouteLocationStore {
+  return useContext(RouteLocationContext);
+}
+
 export function useRouteLocationSelector<T>(
   selector: (location: RouteLocation) => T,
   isEqual?: (a: T, b: T) => boolean,
@@ -231,6 +244,15 @@ export function useIsSettingsRoute(): boolean {
 
 export function useIsSettingsRootRoute(): boolean {
   return useRouteLocationSelector(selectIsSettingsRootRoute);
+}
+
+export function useIsSchedulesRoute(): boolean {
+  return useRouteLocationSelector(selectIsSchedulesRoute);
+}
+
+/** The Plugins screen or any plugin's page. */
+export function useIsPluginsRoute(): boolean {
+  return useRouteLocationSelector(selectIsPluginsRoute);
 }
 
 export function useRouteHostId(): string | null {

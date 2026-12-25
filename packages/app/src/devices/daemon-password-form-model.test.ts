@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  changeDaemonPassword,
   DAEMON_PASSWORD_MAX_BYTES,
   DAEMON_PASSWORD_MIN_CHARS,
   openDaemonPasswordForm,
@@ -7,25 +8,6 @@ import {
 } from "./daemon-password-form-model";
 
 describe("daemon password form model", () => {
-  test("disabling access control removes the password and cannot become a password change", () => {
-    const form = openDaemonPasswordForm({
-      mode: "disableAccessControl",
-      isLocalCredential: false,
-    });
-
-    form.backToChangeStep();
-    expect(form.getState().step).toBe("disableAccessControl");
-
-    expect(form.beginSubmit()).toEqual({ valid: false });
-    expect(form.getState().fieldErrors.currentPassword).toBe("current_password_required");
-
-    form.setCurrentPassword("secret-pass");
-    expect(form.beginSubmit()).toEqual({
-      valid: true,
-      payload: { password: null, currentPassword: "secret-pass" },
-    });
-  });
-
   test("set mode validates min 8 chars, max 72 UTF-8 bytes, and confirmation match", () => {
     const form = openDaemonPasswordForm({
       mode: "set",
@@ -196,5 +178,55 @@ describe("daemon password form model", () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  /** What the sheet's submit saves on this device, over a relay connection. */
+  async function savedByChange(input: { daemonAccounts: boolean; password: string | null }) {
+    const saved: string[] = [];
+    await changeDaemonPassword({
+      client: {
+        setDaemonPassword: async () => ({
+          requestId: "req_password",
+          passwordConfigured: input.password !== null,
+          disconnectedSessionCount: 0,
+        }),
+        getLastServerInfoMessage: () => ({
+          status: "server_info",
+          serverId: "srv_password",
+          hostname: "test",
+          version: "0.9.0",
+          features: input.daemonAccounts ? { daemonAccounts: true } : {},
+        }),
+      },
+      payload: { password: input.password },
+      connections: [
+        {
+          id: "relay:relay.paseo.sh:443",
+          type: "relay",
+          relayEndpoint: "relay.paseo.sh:443",
+          daemonPublicKeyB64: "pk",
+        },
+      ],
+      saveHostPassword: async (password) => {
+        saved.push(password);
+      },
+    });
+    return saved;
+  }
+
+  test.each([
+    ["changing", "new-password"],
+    ["removing", null],
+  ])(
+    "%s the password of a host with accounts drops any copy saved on this device",
+    async (_name, password) => {
+      expect(await savedByChange({ daemonAccounts: true, password })).toEqual([""]);
+    },
+  );
+
+  test("changing the password of a host from before accounts saves the new one", async () => {
+    expect(await savedByChange({ daemonAccounts: false, password: "new-password" })).toEqual([
+      "new-password",
+    ]);
   });
 });

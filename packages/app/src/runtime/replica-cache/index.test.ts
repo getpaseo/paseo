@@ -25,6 +25,10 @@ import type {
 import { createDeferred as deferred } from "@/test-utils/deferred";
 
 const SERVER_ID = "cached-host";
+const ACCOUNTS = [
+  { id: "owner", service: false, label: "Mo", avatarRevision: null },
+  { id: "ci", service: true, label: "CI", avatarRevision: "custom:ci-1" },
+];
 
 class MemoryStorage implements ReplicaRowStore {
   readonly rows = new Map<string, ReplicaRow>();
@@ -342,18 +346,44 @@ async function expectLegacyWorkspaceRefresh({
 }
 
 describe("ReplicaCache", () => {
-  it("persists the complete newest turn beyond the cache item target", async () => {
+  function turnItems(turnId: string, fromSeq: number, count: number): StreamItem[] {
+    return Array.from({ length: count }, (_, index) => ({
+      ...timelineItem(`${turnId}-${index}`),
+      id: `${turnId}-${index}`,
+      turnId,
+      timelineCursor: { epoch: "epoch-1", seq: fromSeq + index, anchorSeq: fromSeq + index },
+    }));
+  }
+
+  it.each([52, 60])(
+    "keeps the coverage of a whole-turn tail of %i items, above the item target",
+    async (count) => {
+      const storage = new MemoryStorage();
+      const writer = createCache(storage);
+      const items = [...turnItems("first", 100, 20), ...turnItems("second", 120, count - 20)];
+      const range = { epoch: "epoch-1", startSeq: 100, endSeq: 99 + count };
+      writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items, range, hasOlder: true });
+      await writer.flush();
+      const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+      expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
+      expect(restored?.range).toEqual(range);
+      expect(restored?.hasOlder).toBe(true);
+    },
+  );
+
+  it("drops coverage when it stores only the newest turns of a longer history", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
-    const items = Array.from({ length: 60 }, (_, index) => ({
-      ...timelineItem(`item-${index}`),
-      id: `item-${index}`,
-      turnId: "long-run",
-    }));
-    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items });
+    const newest = turnItems("second", 120, 55);
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      ...timeline(),
+      items: [...turnItems("first", 100, 20), ...newest],
+      range: { epoch: "epoch-1", startSeq: 100, endSeq: 174 },
+      hasOlder: false,
+    });
     await writer.flush();
     const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
-    expect(restored?.items.map((item) => item.id)).toEqual(items.map((item) => item.id));
+    expect(restored?.items.map((item) => item.id)).toEqual(newest.map((item) => item.id));
     expect(restored?.range).toBeNull();
   });
 
@@ -569,6 +599,37 @@ describe("ReplicaCache", () => {
     expect(await reader.readTimeline(SERVER_ID, "agent-1")).toEqual(
       timeline("Latest visible reply"),
     );
+  });
+
+  it("keeps accounts across directory baseline replacement, whether saved or still pending", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitAccounts(SERVER_ID, ACCOUNTS);
+    writer.replaceDirectoryBaseline(SERVER_ID, directory());
+    await writer.flush();
+    writer.replaceDirectoryBaseline(SERVER_ID, directory());
+    await writer.flush();
+
+    expect(await createCache(storage).readAccounts(SERVER_ID)).toEqual(ACCOUNTS);
+  });
+
+  it("loads a cache saved without accounts, and one whose accounts are unreadable", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    commitDirectory(writer, SERVER_ID, directory());
+    await writer.flush();
+
+    const reader = createCache(storage);
+    expect(await reader.readAccounts(SERVER_ID)).toBeUndefined();
+    expect((await reader.readDirectory(SERVER_ID)).agents.has("agent-1")).toBe(true);
+
+    const key = `${SERVER_ID}:accounts:singleton`;
+    const unreadable = { serverId: SERVER_ID, kind: "accounts", id: "singleton" } as const;
+    storage.rows.set(key, { ...unreadable, payload: '{"accounts":[{"id":1}]}' });
+    const nextLaunch = createCache(storage);
+    expect(await nextLaunch.readAccounts(SERVER_ID)).toBeUndefined();
+    expect(storage.rows.has(key)).toBe(false);
+    expect((await nextLaunch.readDirectory(SERVER_ID)).checkpoint).toEqual(directory().checkpoint);
   });
 
   it("preserves clearing a timeline across directory baseline replacement", async () => {

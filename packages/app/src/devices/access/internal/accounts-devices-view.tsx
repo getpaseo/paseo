@@ -10,10 +10,8 @@ import {
   LegacyDevicesView,
   type DevicesData,
 } from "@/devices/connected-devices-view";
-import { DaemonPasswordSheet } from "@/devices/daemon-password-sheet";
 import { canManageDaemon } from "@/devices/can-manage-access";
 import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
-import type { DaemonPasswordOperation } from "@/devices/daemon-password-form-model";
 import { TailscaleSection } from "@/devices/ways-to-connect";
 import { useHosts } from "@/runtime/host-runtime";
 import {
@@ -45,6 +43,7 @@ function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
         : null,
     clients: data.clients,
     deviceKey,
+    currentCredentialId: data.serverInfo?.currentCredentialId,
     nowMs,
   });
 }
@@ -83,7 +82,7 @@ function useEditProfile(serverId: string, model: DevicesScreenModel | null) {
 type OwnerModel = Extract<DevicesScreenModel, { mode: "owner_open" | "owner_protected" }>;
 
 /** The surface that confirms the change the owner asked for. */
-type Confirming = "enable" | "relayInvites" | "disable";
+type Confirming = "enable" | "relayInvites";
 
 /** The rows that change who may connect, and what confirms each change. */
 function useAccessControl(input: {
@@ -99,31 +98,19 @@ function useAccessControl(input: {
   const close = useCallback(() => setConfirming(null), []);
   const requestEnable = useCallback(() => setConfirming("enable"), []);
   const requestRelayInvites = useCallback(() => setConfirming("relayInvites"), []);
-  const passwordConfigured = serverInfo?.passwordConfigured === true;
   const relayRequiresAuth = model?.mode === "owner_protected" && model.relayRequiresAuth;
   const { disableAccessControl } = actions;
   const requestDisable = useCallback(() => {
-    // Disabling takes the password with it, which may need the current one.
-    if (passwordConfigured) setConfirming("disable");
-    else void disableAccessControl({ relayRequiresAuth });
-  }, [disableAccessControl, passwordConfigured, relayRequiresAuth]);
+    void disableAccessControl({ relayRequiresAuth });
+  }, [disableAccessControl, relayRequiresAuth]);
 
-  const { disableAccessControlRemovingPassword } = actions;
-  const disableWithPassword = useMemo<DaemonPasswordOperation>(
-    () => ({
-      mode: "disableAccessControl",
-      disableAccessControl: disableAccessControlRemovingPassword,
-    }),
-    [disableAccessControlRemovingPassword],
-  );
   const relayLatchWarning = useMemo(() => <RelayLatchWarning serverId={serverId} />, [serverId]);
 
   const rows = (owner: OwnerModel) => [
     <AccessControlSwitchRow
       key="access-control"
       enabled={owner.mode === "owner_protected"}
-      managedByEnv={serverInfo?.passwordManagedByEnv === true}
-      passwordConfigured={passwordConfigured}
+      passwordConfigured={serverInfo?.passwordConfigured === true}
       onRequestEnable={requestEnable}
       onRequestDisable={requestDisable}
     />,
@@ -157,12 +144,6 @@ function useAccessControl(input: {
           onClose={close}
         />
       ) : null}
-      <DaemonPasswordSheet
-        serverId={serverId}
-        visible={confirming === "disable"}
-        operation={disableWithPassword}
-        onClose={close}
-      />
     </>
   );
   return { rows, sheets };
@@ -234,7 +215,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
       <SharedAccessSection
         serverId={serverId}
         accounts={model.sharedAccounts}
-        invitations={model.pendingInvitations}
+        invitations={model.sharedInvitations}
         nowMs={nowMs}
         actions={actions}
         onAddDeviceForAccount={setInviteFor}

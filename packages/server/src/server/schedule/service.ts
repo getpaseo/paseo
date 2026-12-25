@@ -8,7 +8,11 @@ import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
 import { ensureAgentLoaded, type AgentLoaderManager } from "../agent/agent-loading.js";
-import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
+import {
+  startAgentRun,
+  takeOverOnceAccepted,
+  type AgentRunController,
+} from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
 import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -273,7 +277,11 @@ type ScheduleAgentManager = Pick<
   AgentLoaderManager &
   Pick<
     AgentManager,
-    "runAgent" | "waitForAgentEvent" | "setDaemonBackgroundWork" | "removeDaemonBackgroundWork"
+    | "runAgent"
+    | "waitForAgentEvent"
+    | "setDaemonBackgroundWork"
+    | "removeDaemonBackgroundWork"
+    | "supersedePendingResume"
   >;
 
 interface ScheduleWorkspaceCreateInput {
@@ -1072,10 +1080,15 @@ export class ScheduleService {
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
-      await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
+      const result = await startAgentRun(this.agentManager, agent.id, wrappedPrompt, this.logger, {
         replaceRunning: true,
         activeTurnBehavior: "steer",
         caller,
+      });
+      void takeOverOnceAccepted({
+        prompt: wrappedPrompt,
+        result,
+        takeOver: () => this.agentManager.supersedePendingResume(agent.id),
       });
       const waitResult = await this.agentManager.waitForAgentEvent(agent.id, {
         waitForActive: true,

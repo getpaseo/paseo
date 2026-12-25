@@ -6,16 +6,16 @@ import { expect, test } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
 import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { OpenCodeBridge } from "./bridge.js";
 import { ScheduleService } from "../../../schedule/service.js";
 import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { createWorkspaceScriptsService } from "../../../session/workspace-scripts/workspace-scripts-service.js";
-import { FileBackedWorkspaceRegistry } from "../../../workspace-registry.js";
 import { WorkspaceScriptRuntimeStore } from "../../../workspace-script-runtime-store.js";
 import { createTerminalManager } from "../../../../terminal/terminal-manager.js";
 import { createTestAgentMessages } from "../../../test-utils/agent-messages.js";
+import { createTestWorkspaceRegistry } from "../../../test-utils/workspace-registry.js";
 
 test("bridge preserves tool failure messages and classifies invalid requests as client errors", async () => {
   const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-7045-"));
@@ -41,10 +41,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
     scriptRuntimeStore: new WorkspaceScriptRuntimeStore(),
     terminalManager: createTerminalManager(),
     projectConfigStore: createTestProjectConfigStore(),
-    workspaceRegistry: new FileBackedWorkspaceRegistry(
-      path.join(paseoHome, "workspaces.json"),
-      logger,
-    ),
+    workspaceRegistry: createTestWorkspaceRegistry({ paseoHome, logger }),
     workspaceRuntimeStore: {
       get: () => {
         throw new Error("Unexpected git lookup");

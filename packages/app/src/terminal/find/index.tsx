@@ -1,7 +1,6 @@
 import {
   forwardRef,
   useCallback,
-  useEffect,
   useImperativeHandle,
   useRef,
   useState,
@@ -10,12 +9,12 @@ import {
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { PaneFind, findShortcutPlatform, isFindShortcut, type PaneFindHandle } from "@/pane-find";
-import { isWeb } from "@/constants/platform";
-import { hasActiveOverlay } from "@/keyboard";
-import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
-import type { TerminalEmulatorHandle } from "@/components/terminal-emulator-contract";
-import type { TerminalFindResult } from "../runtime/terminal-emulator-runtime";
+import { PaneFind, type PaneFindHandle } from "@/pane-find";
+import type {
+  TerminalEmulatorHandle,
+  TerminalFindResult,
+} from "@/components/terminal-emulator-contract";
+import { useTerminalFindShortcut } from "./terminal-find-shortcut";
 
 export interface TerminalPaneFindHandle {
   open(): void;
@@ -42,10 +41,11 @@ export const TerminalFind = forwardRef<
     placement: "top",
   });
   const show = useCallback(() => {
-    if (!active || !terminal.current?.find) return;
+    if (!active || !terminal.current?.find) return false;
     if (!open && query) terminal.current.find.search(query);
     setOpen(true);
     widget.current?.focus();
+    return true;
   }, [active, open, query, terminal]);
   useImperativeHandle(
     ref,
@@ -59,19 +59,7 @@ export const TerminalFind = forwardRef<
     }),
     [show],
   );
-  useEffect(() => {
-    if (!isWeb || !active) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || hasActiveOverlay() || isImeComposingKeyboardEvent(event))
-        return;
-      if (isFindShortcut(event, findShortcutPlatform()) && terminal.current?.find) {
-        event.preventDefault();
-        show();
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [active, show, terminal]);
+  useTerminalFindShortcut({ active, onShortcut: show });
   const search = useCallback(
     (text: string) => {
       setQuery(text);

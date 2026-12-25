@@ -10,6 +10,7 @@ import {
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
   resolvePromptResetKey,
+  shouldResetPromptInput,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -627,21 +628,36 @@ describe("stopRealtimeVoice", () => {
 
 describe("composer surface text", () => {
   it("measures a new nonempty replacement before it reaches the editing handle", () => {
-    const replacement = { kind: "replace" as const, key: "draft:2", text: "First\nSecond\nThird" };
+    const replacement = {
+      kind: "replace" as const,
+      key: "draft:2",
+      documentKey: "draft",
+      text: "First\nSecond\nThird",
+    };
     expect(resolveComposerSurfaceText("Short draft", replacement, "draft:1")).toBe(
       replacement.text,
     );
   });
 
   it("keeps live typing once the replacement is applied", () => {
-    const replacement = { kind: "replace" as const, key: "draft:2", text: "First\nSecond\nThird" };
+    const replacement = {
+      kind: "replace" as const,
+      key: "draft:2",
+      documentKey: "draft",
+      text: "First\nSecond\nThird",
+    };
     expect(resolveComposerSurfaceText("Edited live draft", replacement, "draft:2")).toBe(
       "Edited live draft",
     );
   });
 
   it("keeps the live buffer when the initial publication is already applied", () => {
-    const replacement = { kind: "initial" as const, key: "draft:0", text: "Stale publication" };
+    const replacement = {
+      kind: "initial" as const,
+      key: "draft:0",
+      documentKey: "draft",
+      text: "Stale publication",
+    };
     expect(resolveComposerSurfaceText("Live edited draft", replacement, "draft:0")).toBe(
       "Live edited draft",
     );
@@ -650,12 +666,22 @@ describe("composer surface text", () => {
 
 describe("prompt reset key", () => {
   it("reloads the editor, dropping its undo history, when a draft loads", () => {
-    const hydrated = { kind: "hydrated" as const, key: "agent:1", text: "Saved draft" };
+    const hydrated = {
+      kind: "hydrated" as const,
+      key: "agent:1",
+      documentKey: "agent",
+      text: "Saved draft",
+    };
     expect(resolvePromptResetKey("agent:0", hydrated)).toBe("agent:1");
   });
 
   it("keeps undo history when the composer rewrites the text being edited", () => {
-    const replaced = { kind: "replace" as const, key: "agent:2", text: "Rewritten" };
+    const replaced = {
+      kind: "replace" as const,
+      key: "agent:2",
+      documentKey: "agent",
+      text: "Rewritten",
+    };
     expect(resolvePromptResetKey("agent:1", replaced)).toBe("agent:1");
   });
 });
@@ -737,5 +763,21 @@ describe("resolveShouldSubmitOnEnter", () => {
         isElectron: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("resetting the prompt input", () => {
+  const empty = { kind: "hydrated", text: "", key: "a:1", documentKey: "a" } as const;
+
+  it("keeps the freshly mounted empty native input when hydration confirms it", () => {
+    expect(shouldResetPromptInput("", empty, true)).toBe(false);
+    expect(shouldResetPromptInput("", empty, false)).toBe(true);
+  });
+
+  it("resets prior sizing when hydration clears text or the user explicitly clears", () => {
+    expect(shouldResetPromptInput("two\nlines", empty, true)).toBe(true);
+    expect(shouldResetPromptInput("", { ...empty, kind: "replace" }, true)).toBe(true);
+    expect(shouldResetPromptInput("old", { ...empty, kind: "initial" }, true)).toBe(false);
+    expect(shouldResetPromptInput("old", { ...empty, text: "loaded" }, true)).toBe(false);
   });
 });

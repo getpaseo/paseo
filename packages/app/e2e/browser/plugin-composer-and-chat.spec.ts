@@ -962,6 +962,15 @@ test("header and composer buttons share actions, menus, content, and observation
   });
 });
 
+test("a plugin button opens one menu after returning from a plugin screen", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  await withButtonShowcase(page, info, async (buttons) => {
+    await buttons.openOnceAfterReturningFromPluginScreen();
+  });
+});
+
 test("button author example shows actions, menus, toggles, and live workspace details", async ({
   page,
 }) => {
@@ -1256,9 +1265,16 @@ test("a plugin screen embeds an agent chat with none, full, and disabled compose
           await expect(exampleEmbed(page).getByTestId("message-input-attach-button")).toBeVisible();
           await expect(exampleEmbed(page).getByTestId("context-window-meter")).toBeVisible();
           const selector = exampleEmbed(page).getByTestId("combined-model-selector");
-          await expect(selector).toContainText("Loading...");
+          await expect(selector).toContainText("e2e-fast-stream");
+          await expect(selector).not.toContainText("Loading...");
+          await selector.click();
+          const picker = page.getByTestId("combobox-desktop-container");
+          await expect(picker).toContainText("Loading");
           allowSnapshots();
           await client.refreshProvidersSnapshot({ cwd: agent.cwd, providers: ["mock"] });
+          await expect(picker.getByTestId("model-row-mock-ten-second-stream")).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(picker).toHaveCount(0);
           await expect(selector).toContainText("e2e-fast-stream");
         });
 

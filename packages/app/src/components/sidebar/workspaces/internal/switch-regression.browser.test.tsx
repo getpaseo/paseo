@@ -54,7 +54,7 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
-import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
+import { PENDING_VIEWED_TIMELINE } from "@/test/viewed-timeline";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { workspaceRef } from "@/workspace/ref";
@@ -731,23 +731,6 @@ function mountAgentPanelSwitch(target: ComponentProps<typeof AgentPanelContent>[
   };
 }
 
-/** A timeline owner whose host has not caught the opened chat up yet. */
-const UNCAUGHT_UP_TIMELINE: ViewedTimelineOwner = {
-  getAgentTimelineStatus: () => "pending",
-  getAgentTimelineError: () => null,
-  subscribe: () => () => {},
-  replaceVisibleAgentIds: () => {},
-  replaceOpenTabAgentIds: () => {},
-  retryVisibleAgentTimeline: () => {},
-  setActive: () => {},
-  setConnected: () => {},
-  recoverGap: () => {},
-  dispose: () => {},
-  applyTimelineResponse: () => "discarded",
-  applyStreamEvent: () => {},
-  flushStreamAgent: () => {},
-};
-
 function withCachedDirectoryUnread(state: ReturnType<typeof useSessionStore.getState>) {
   const session = { ...state.sessions[SERVER_A]!, hasRestoredCachedDirectory: false };
   return { sessions: { ...state.sessions, [SERVER_A]: session } };
@@ -808,7 +791,7 @@ describe("switch cover over a real agent panel", () => {
           ],
         ]),
       );
-      store.setViewedTimelineSync(SERVER_A, UNCAUGHT_UP_TIMELINE);
+      store.setViewedTimelineSync(SERVER_A, PENDING_VIEWED_TIMELINE);
     });
     const panel = mountAgentPanelSwitch({ kind: "agent", agentId: agent.id });
     // Toasts render in the overlay root, outside the panel's container.

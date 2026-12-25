@@ -98,7 +98,7 @@ Apply changes from `config.json` without restarting the daemon or dropping agent
 paseo daemon reload
 ```
 
-The daemon applies live changes for runtime-safe settings such as `daemon.auth.password`, `daemon.tools`, and `agents.metadataGeneration`. Active connections stay open for most live changes; setting or replacing `daemon.auth.password` disconnects other remote sessions, while removing the password leaves existing sessions connected. The configuration reference lists all [reloadable vs restart-required settings](/docs/reference/configuration#reloadable-settings).
+The daemon applies live changes for runtime-safe settings such as `daemon.auth.password`, `daemon.tools`, and `agents.metadataGeneration`. Active connections stay open for most live changes; setting, replacing, or removing `daemon.auth.password` disconnects other remote sessions, except devices that hold their own device key. The configuration reference lists all [reloadable vs restart-required settings](/docs/reference/configuration#reloadable-settings).
 
 If a changed key requires a restart (such as `daemon.listen`) or is locked by a launch environment override from `paseo daemon run`, the command reports the affected paths and prints the restart command.
 
