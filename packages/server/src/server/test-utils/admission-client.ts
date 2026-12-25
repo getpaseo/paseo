@@ -39,6 +39,8 @@ export interface Credentials {
   /** A sign-in plugin's own credential, in place of a password. */
   pluginAuth?: Record<string, unknown>;
   key?: DeviceKey;
+  /** Declares `keeps_host_password`, as apps and the SDK do from #14807 on. */
+  keepsHostPassword?: boolean;
   invite?: string;
   /** Where a test holds the signed challenge, to change the host while the device is signing in. */
   beforeProof?: () => Promise<void>;
@@ -101,7 +103,7 @@ export async function connectClient(
 ): Promise<Connection> {
   connectionCounter += 1;
   const { password, upgradePassword = password, pluginAuth, key, invite } = credentials;
-  const { beforeProof = async () => {} } = credentials;
+  const { keepsHostPassword, beforeProof = async () => {} } = credentials;
   let rejection: string | null = null;
   let closedAs: string | null = null;
   let serverInfo: Record<string, unknown> | null = null;
@@ -172,6 +174,7 @@ export async function connectClient(
       [CLIENT_CAPS.helloRejection]: true,
       [CLIENT_CAPS.evolvableHelloRejection]: true,
       ...(key ? { [CLIENT_CAPS.deviceAuth]: true } : {}),
+      ...(keepsHostPassword ? { [CLIENT_CAPS.keepsHostPassword]: true } : {}),
     },
   });
   await answered;
