@@ -497,6 +497,7 @@ export const es: TranslationResources = {
       insertAndSend: "Insertar transcripción y enviar",
       failed: "Fallo en el dictado:{{error}}",
       failedRetry: "El dictado falló. Toca reintentar.",
+      saveFailed: "No se pudo guardar este dictado en este dispositivo: {{error}}",
       empty: {
         noAudio: "No se grabó audio. ¿Otra app está usando el micrófono?",
         noTranscript: "No se devolvió ninguna transcripción. Toca reintentar.",
@@ -3251,6 +3252,19 @@ export const es: TranslationResources = {
         title: "Dictado",
         enabled: "Dictado",
         enabledHint: "Habla en el cuadro de mensaje en lugar de escribir",
+      },
+      recordings: {
+        title: "Dictados recientes",
+        info: "Los últimos 20 dictados se guardan en este dispositivo, así que uno fallido o vacío se puede transcribir de nuevo sin volver a hablar.",
+        empty: "Aún no hay dictados.",
+        loadError: "No se pudieron cargar los dictados recientes",
+        pending: "Aún sin transcribir",
+        retry: "Reintentar",
+        copy: "Copiar transcripción",
+        delete: "Eliminar",
+        deleteTitle: "¿Eliminar esta grabación?",
+        deleteMessage: "Su audio se borra de este dispositivo.",
+        audioMissing: "El audio de esta grabación ya no está en este dispositivo.",
       },
       voiceMode: {
         title: "Modo de voz",

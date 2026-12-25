@@ -499,6 +499,7 @@ export const ar: TranslationResources = {
       insertAndSend: "أدخل النسخ وأرسل",
       failed: "فشل الإملاء:{{error}}",
       failedRetry: "فشل الإملاء. اضغط على إعادة المحاولة.",
+      saveFailed: "تعذّر حفظ هذا الإملاء على هذا الجهاز: {{error}}",
       empty: {
         noAudio: "لم يُسجَّل أي صوت. هل يستخدم تطبيق آخر الميكروفون؟",
         noTranscript: "لم يتم إرجاع نص. اضغط على إعادة المحاولة.",
@@ -3251,6 +3252,19 @@ export const ar: TranslationResources = {
         title: "الإملاء",
         enabled: "الإملاء",
         enabledHint: "تحدّث في مربع الرسالة بدلًا من الكتابة",
+      },
+      recordings: {
+        title: "الإملاءات الأخيرة",
+        info: "تُحفظ آخر 20 عملية إملاء على هذا الجهاز، فيمكن إعادة تفريغ الإملاء الفاشل أو الفارغ دون تكراره.",
+        empty: "لا توجد إملاءات بعد.",
+        loadError: "تعذّر تحميل الإملاءات الأخيرة",
+        pending: "لم يُفرَّغ بعد",
+        retry: "إعادة المحاولة",
+        copy: "نسخ النص",
+        delete: "حذف",
+        deleteTitle: "حذف هذا التسجيل؟",
+        deleteMessage: "سيُحذف صوته من هذا الجهاز.",
+        audioMissing: "لم يعد صوت هذا التسجيل موجودًا على هذا الجهاز.",
       },
       voiceMode: {
         title: "وضع الصوت",
