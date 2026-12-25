@@ -114,24 +114,77 @@ describe("canonical CLI surface", () => {
       args: ["abc123"],
       options: { follow: true, tail: "50" },
     },
-    { line: "ls -ag", command: "ls", args: [], options: { all: true, global: true } },
     {
-      line: "wait abc123 --timeout 30",
+      line: "-q ls -ag --json",
+      command: "ls",
+      args: [],
+      options: { quiet: true, all: true, global: true, json: true },
+    },
+    {
+      line: "-q wait abc123 --timeout 30 --host localhost:1 --json",
       command: "wait",
       args: ["abc123"],
-      options: { timeout: "30" },
+      options: { quiet: true, timeout: "30", host: "localhost:1", json: true },
+    },
+    {
+      line: "--format yaml wait abc123",
+      command: "wait",
+      args: ["abc123"],
+      options: { format: "yaml" },
     },
     { line: "stop --all", command: "stop", args: [undefined], options: { all: true } },
-    { line: "delete --all", command: "delete", args: [undefined], options: { all: true } },
+    { line: "stop --cwd /tmp", command: "stop", args: [undefined], options: { cwd: "/tmp" } },
     {
-      line: "agent archive abc123 --force",
+      line: "-q stop abc123 --host localhost:1",
+      command: "stop",
+      args: ["abc123"],
+      options: { quiet: true, host: "localhost:1" },
+    },
+    { line: "delete --all", command: "delete", args: [undefined], options: { all: true } },
+    { line: "delete --cwd /tmp", command: "delete", args: [undefined], options: { cwd: "/tmp" } },
+    {
+      line: "-q delete abc123 --host localhost:1",
+      command: "delete",
+      args: ["abc123"],
+      options: { quiet: true, host: "localhost:1" },
+    },
+    {
+      line: "-q agent archive abc123 --force --host localhost:1",
       command: "agent archive",
       args: ["abc123"],
-      options: { force: true },
+      options: { quiet: true, force: true, host: "localhost:1" },
+    },
+    {
+      line: "-q worktree ls --host localhost:1 --json",
+      command: "worktree ls",
+      args: [],
+      options: { quiet: true, host: "localhost:1", json: true },
+    },
+    {
+      line: "worktree archive test-worktree --host localhost:1",
+      command: "worktree archive",
+      args: ["test-worktree"],
+      options: { host: "localhost:1" },
     },
   ])("parses `paseo $line`", async ({ line, command, args, options }) => {
     expect(await parseCommandLine(line.split(" "))).toMatchObject({ command, args, options });
   });
+
+  it.each(["wait", "agent archive", "worktree archive"])(
+    "rejects `paseo %s` without its required argument",
+    async (line) => {
+      const argv = line.split(" ");
+      const cli = await createCliForArgv(argv);
+      throwInsteadOfExiting(cli);
+      cli.hook("preAction", () => {
+        throw new Error("unexpected action dispatch");
+      });
+
+      await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toMatchObject({
+        code: "commander.missingArgument",
+      });
+    },
+  );
 
   it("produces identical root help whether commands are lazy stubs or hydrated", async () => {
     const lazyHelp = (await createCliForArgv(["--help"])).helpInformation();
