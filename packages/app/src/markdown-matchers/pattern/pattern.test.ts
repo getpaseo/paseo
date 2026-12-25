@@ -411,6 +411,11 @@ describe("compileMarkdownMatcherPattern", () => {
         /a[a-z]*!/,
         '"[a-z]*" can repeat across text where the pattern could start again, which is slow on long text; start the pattern with \\b or (?<![a-z]), or with a character that "[a-z]*" cannot match',
       ],
+      // Both a repeat that restarts and one the rest overlaps: the guard is reported first.
+      [
+        /\b[a-z][a-z0-9-]*-\d+\b/,
+        '"[a-z0-9-]*" can repeat across text where the pattern could start again, which is slow on long text; start the pattern with (?<![a-z0-9-]), or with a character that "[a-z0-9-]*" cannot match',
+      ],
       [
         /\b\w+\d+x/,
         '"\\w+" can also match the text that follows it, and that text has no length limit, which is slow on long text; make the part after "\\w+" start with a character that "\\w+" cannot match',
@@ -462,6 +467,7 @@ describe("compileMarkdownMatcherPattern", () => {
       "x(?:(?=a)|(?=[ab])){16}(?=b)",
       `${"(?:a?)?".repeat(17)}z`,
       `x${"(?:(?=a))?".repeat(17)}(?=b)`,
+      `(?:ba{1,9}a|${"(?:a?)?".repeat(17)}z)y`,
     ])("counts the ways through parts that can consume nothing in %s", (source) => {
       expect(problemWith(written(source))).toMatch(/can read the same text in \d+ ways/);
     });

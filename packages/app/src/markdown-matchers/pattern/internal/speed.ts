@@ -22,8 +22,6 @@ import { type Chars, type Group, type Item, PatternProblem, type Sequence } from
  */
 export const MAX_WORK = 8;
 export const MAX_ALTERNATIVES = 32;
-/** The walk over start positions follows each way through parts that consume nothing. */
-const MAX_WALKED_WAYS = 1024;
 
 /** Throws a PatternProblem unless every engine matches `alternatives` in time linear in the text. */
 export function requireFastMatching(alternatives: readonly Sequence[]): void {
@@ -45,7 +43,9 @@ function requireFastAlternative(alternative: Sequence): void {
     );
   }
   const { ways, endless } = restOfPattern(alternative, END_OF_PATTERN);
-  if (ways > MAX_WALKED_WAYS) {
+  // The walk over start positions follows each way through parts that consume nothing, so it
+  // only runs on a pattern within the limit. A count above the limit is a lower bound.
+  if (ways > MAX_WORK) {
     throw tooManyWays(ways);
   }
   const windows = startWindows(alternative);
