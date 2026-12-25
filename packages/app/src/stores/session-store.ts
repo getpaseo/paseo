@@ -434,6 +434,7 @@ export interface AgentFileExplorerState {
 export interface DaemonServerInfo {
   serverId: string;
   hostname: string | null;
+  homeDirectory?: string;
   version: string | null;
   machineKind?: string | null;
   desktopManaged?: boolean;
@@ -453,6 +454,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
   return {
     serverId: serverInfo.serverId,
     hostname: serverInfo.hostname ?? null,
+    ...(serverInfo.homeDirectory !== undefined ? { homeDirectory: serverInfo.homeDirectory } : {}),
     version: serverInfo.version ?? null,
     ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
     ...(serverInfo.desktopManaged !== undefined
@@ -1143,6 +1145,7 @@ function areServerInfoAuthFieldsEqual(
 function isSessionServerInfoUnchanged(input: {
   currentServerInfo: SessionState["serverInfo"] | undefined;
   nextHostname: string | null;
+  nextHomeDirectory: string | undefined;
   nextVersion: string | null;
   nextMachineKind: string | null;
   nextDesktopManaged: boolean | undefined;
@@ -1166,6 +1169,7 @@ function isSessionServerInfoUnchanged(input: {
   return (
     currentServerInfo.serverId === input.nextServerId &&
     prevHostname === input.nextHostname &&
+    currentServerInfo.homeDirectory === input.nextHomeDirectory &&
     prevVersion === input.nextVersion &&
     prevMachineKind === input.nextMachineKind &&
     currentServerInfo.desktopManaged === input.nextDesktopManaged &&
@@ -1318,6 +1322,7 @@ export const useSessionStore = create<SessionStore>()(
           }
 
           const nextHostname = info.hostname?.trim() || null;
+          const nextHomeDirectory = info.homeDirectory;
           const nextVersion = info.version?.trim() || null;
           const nextMachineKind = info.machineKind?.trim() || null;
           const nextDesktopManaged = info.desktopManaged;
@@ -1334,6 +1339,7 @@ export const useSessionStore = create<SessionStore>()(
             isSessionServerInfoUnchanged({
               currentServerInfo: session.serverInfo,
               nextHostname,
+              nextHomeDirectory,
               nextVersion,
               nextMachineKind,
               nextDesktopManaged,
@@ -1361,6 +1367,7 @@ export const useSessionStore = create<SessionStore>()(
                 serverInfo: {
                   ...converted,
                   hostname: nextHostname,
+                  ...(nextHomeDirectory !== undefined ? { homeDirectory: nextHomeDirectory } : {}),
                   version: nextVersion,
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
                 },

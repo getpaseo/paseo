@@ -5,9 +5,9 @@ import HardDrive from "lucide-react-native/icons/hard-drive";
 import { buildProjectPickerOptions } from "@/components/project-picker-options";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { FieldTrigger } from "@/screens/new-workspace/form/field-trigger";
+import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { shortenPath } from "@/utils/shorten-path";
-import { buildSuggestedParentDirectories } from "./options";
+import { buildSuggestedParentDirectories, formatProjectPath } from "./options";
 import { useDirectorySearch } from "./searches";
 
 const ThemedHardDrive = withUnistyles(HardDrive);
@@ -39,6 +39,9 @@ export function LocationField({
   const anchorRef = useRef<View>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const homeDirectory = useSessionStore(
+    (state) => state.sessions[hostId ?? ""]?.serverInfo?.homeDirectory,
+  );
   const search = useDirectorySearch({ hostId, query, enabled: open && query.trim().length > 0 });
 
   // The same builder as the Existing tab: a typed path first, then matching suggestions and
@@ -59,12 +62,12 @@ export function LocationField({
       pickerOptions.map(
         (option): ComboboxOption => ({
           id: option.path,
-          label: shortenPath(option.path),
+          label: formatProjectPath(option.path, homeDirectory),
           description: option.kind === "path" ? "Use this folder" : undefined,
           kind: "directory",
         }),
       ),
-    [pickerOptions],
+    [homeDirectory, pickerOptions],
   );
   // Like the Existing tab: while a new search runs, only a typed path is picked for Enter.
   const awaitingOptions = search.pending && pickerOptions[0]?.kind !== "path";
@@ -83,7 +86,7 @@ export function LocationField({
         label="Location"
         accessibilityLabel="Project location"
         icon={locationIcon}
-        value={shortenPath(destination)}
+        value={formatProjectPath(destination, homeDirectory)}
         onPress={handleOpen}
         disabled={disabled}
         testID={testID}

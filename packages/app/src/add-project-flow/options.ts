@@ -5,6 +5,20 @@ import {
 } from "@getpaseo/protocol/git-remote";
 import type { GithubRepositoryChoice } from "./model";
 
+/** Format a path using the same home directory the selected host uses to expand ~. */
+export function formatProjectPath(path: string, homeDirectory: string | undefined): string {
+  if (!path || !homeDirectory) return path;
+
+  const windowsHome = /^[a-z]:[\\/]|^\\\\/iu.test(homeDirectory);
+  const home = (windowsHome ? homeDirectory.replace(/\\/g, "/") : homeDirectory).replace(
+    /\/+$/,
+    "",
+  );
+  const candidate = windowsHome ? path.replace(/\\/g, "/") : path;
+  if (candidate === home) return "~";
+  return candidate.startsWith(home + "/") ? "~" + candidate.slice(home.length) : path;
+}
+
 export function pathBaseName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
   const parts = trimmed.split(/[\\/]/);

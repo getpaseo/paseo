@@ -4691,6 +4691,7 @@ export const ServerInfoStatusPayloadSchema = z
     protocolVersion: z.number().int().optional(),
     serverId: z.string().trim().min(1),
     hostname: ServerInfoHostnameSchema.optional(),
+    homeDirectory: z.string().optional(),
     version: ServerInfoVersionSchema.optional(),
     // Best-effort machine kind detected by the daemon (e.g. "laptop", "mini", "cloud").
     // Loose string so unknown future kinds stay parseable across versions.

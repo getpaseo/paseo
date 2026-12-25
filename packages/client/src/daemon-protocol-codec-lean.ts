@@ -137,13 +137,13 @@ function parseServerInfo(payload: unknown): ServerInfoStatusPayload | null {
     return null;
   }
   if (payload.sourceId !== undefined && typeof payload.sourceId !== "string") return null;
+  if (payload.homeDirectory !== undefined && typeof payload.homeDirectory !== "string") return null;
   if (payload.desktopManaged !== undefined && typeof payload.desktopManaged !== "boolean") {
     return null;
   }
   if (payload.features !== undefined && !isRecord(payload.features)) return null;
 
-  const capabilities =
-    payload.capabilities === undefined ? undefined : parseServerCapabilities(payload.capabilities);
+  const capabilities = parseServerCapabilities(payload.capabilities);
 
   return {
     ...payload,

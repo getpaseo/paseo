@@ -19,6 +19,7 @@ import {
   buildManualGithubRepositoryChoices,
   checkoutName,
   defaultProjectLocation,
+  formatProjectPath,
   joinDirectoryPath,
   parentDirectory,
   validateNewFolderName,
@@ -41,6 +42,22 @@ const REMOTE_OFFLINE: AddProjectHost = { ...REMOTE, online: false };
 const KEY = { key: "", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false };
 
 describe("Add Project flow", () => {
+  it("formats a project label relative to the selected host's actual home", () => {
+    const path = "/home/acme/alice/code/agent";
+    expect(formatProjectPath(path, "/home/acme/alice")).toBe("~/code/agent");
+    expect(formatProjectPath(path, "/home/acme")).toBe("~/alice/code/agent");
+    expect(formatProjectPath(path, "/home/acme/ali")).toBe(path);
+    expect(formatProjectPath(path, undefined)).toBe(path);
+    expect(formatProjectPath("/home/acme/alice", "/home/acme/alice/")).toBe("~");
+    expect(formatProjectPath("~/code/agent", "/home/acme/alice")).toBe("~/code/agent");
+  });
+
+  it("formats Windows project paths with a home-relative slash path", () => {
+    const home = "C:\\Users\\acme\\alice";
+    expect(formatProjectPath(home + "\\code\\agent", home)).toBe("~/code/agent");
+    expect(formatProjectPath(home + "-backup\\code", home)).toBe(home + "-backup\\code");
+  });
+
   it("opens on the Existing tab of the preferred host", () => {
     const state = openAddProjectFlow({ hosts: [HOST, REMOTE], preferredHostId: "host-2" });
 
