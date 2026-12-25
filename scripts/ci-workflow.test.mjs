@@ -43,11 +43,13 @@ function loadWorkflowYaml(relativeWorkflowPath) {
   );
 }
 
+// `optional` marks the jobs behind no check the `main` ruleset requires. ci.yml's
+// `required` job summarizes all the others.
 const gatedCiJobs = new Map([
   ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk", "nix_hash"] }],
-  ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
+  ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk", optional: true }],
   ["typecheck", { name: "typecheck", contract: "quality" }],
-  ["website-tests", { name: "website-tests", contract: "website" }],
+  ["website-tests", { name: "website-tests", contract: "website", optional: true }],
   ["server-tests-ubuntu", { name: "server-tests (ubuntu-latest)", contracts: ["server", "hub"] }],
   ["server-tests-windows", { name: "server-tests (windows-latest)", contracts: ["server", "hub"] }],
   [
@@ -56,12 +58,12 @@ const gatedCiJobs = new Map([
   ],
   [
     "server-tests-macos",
-    { name: "server-tests (macos-latest, file observation)", contract: "server" },
+    { name: "server-tests (macos-latest, file observation)", contract: "server", optional: true },
   ],
   ["desktop-tests-ubuntu", { name: "desktop-tests (ubuntu-latest)", contract: "desktop" }],
   ["desktop-tests-windows", { name: "desktop-tests (windows-latest)", contract: "desktop" }],
   ["app-tests", { name: "app-tests", contract: "app" }],
-  ["web-bundle", { name: "web-bundle", contract: "browser" }],
+  ["web-bundle", { name: "web-bundle", contract: "browser", optional: true }],
   ["playwright-1", { name: "playwright (shard 1/8)", contract: "browser" }],
   ["playwright-2", { name: "playwright (shard 2/8)", contract: "browser" }],
   ["playwright-3", { name: "playwright (shard 3/8)", contract: "browser" }],
@@ -156,6 +158,47 @@ test("gated checks are statically named jobs with real job-level gating", () => 
   }
 });
 
+test("the required job covers the jobs behind every required check", () => {
+  const { jobs } = loadWorkflowYaml(".github/workflows/ci.yml");
+  const requiredJobs = [...gatedCiJobs.keys()].filter((jobId) => !gatedCiJobs.get(jobId).optional);
+
+  assert.deepEqual(jobs.required.needs.toSorted(), requiredJobs.toSorted());
+  assert.deepEqual(
+    Object.keys(jobs).toSorted(),
+    [...gatedCiJobs.keys(), "changes", "required"].toSorted(),
+    "every new job declares whether it is optional",
+  );
+  assert.equal(jobs.required.if, "${{ always() }}");
+
+  // A failed upstream job makes success() false. A required job that skips then
+  // would pass `required` without running.
+  for (const jobId of requiredJobs) {
+    const condition = /^\$\{\{ (.*!cancelled\(\).*) \}\}$/.exec(jobs[jobId].if);
+    assert.ok(condition, `${jobId} needs !cancelled() to override the default success() check`);
+    const runs = runInNewContext(condition[1], {
+      needs: { changes: { outputs: {} } },
+      cancelled: () => false,
+      success: () => false,
+    });
+    assert.equal(runs, true, `${jobId} must run after a failed upstream job`);
+  }
+});
+
+test("the required job passes only when every need succeeded or was skipped", () => {
+  const [step] = loadWorkflowYaml(".github/workflows/ci.yml").jobs.required.steps;
+  assert.equal(step.env.NEEDS, "${{ toJSON(needs) }}");
+  const passes = (...results) => {
+    const needs = Object.fromEntries(results.map((result, index) => [`job-${index}`, { result }]));
+    const env = { ...process.env, NEEDS: JSON.stringify(needs) };
+    return spawnSync("bash", ["-e", "-c", step.run], { env }).status === 0;
+  };
+
+  assert.equal(passes("success", "skipped"), true);
+  assert.equal(passes("skipped", "skipped"), true);
+  assert.equal(passes("success", "failure"), false);
+  assert.equal(passes("cancelled", "success"), false);
+});
+
 test("CI injects OpenRouter as its only provider inference secret", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const providerSecrets = new Set(
@@ -189,7 +232,9 @@ test("superseded CI and packaging runs cancel everywhere except main", () => {
     assert.equal(cancels("refs/heads/release/1.0"), true, workflowPath.pathname);
   }
   for (const workflowPath of [ciWorkflowPath, dockerWorkflowPath, nixWorkflowPath]) {
-    const source = readFileSync(workflowPath, "utf8");
+    let source = readFileSync(workflowPath, "utf8");
+    // ci.yml's `required` job must outlive cancellation to report it as a failure.
+    if (workflowPath === ciWorkflowPath) source = source.replace("    if: ${{ always() }}\n", "");
     assert.doesNotMatch(
       source,
       /\$\{\{\s*always\(\)/,
@@ -674,7 +719,6 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 24);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(
@@ -706,8 +750,9 @@ test("eight Playwright shards share three-worker coverage", () => {
   assert.ok(weights.every((weight) => weight > 0));
   assert.match(shared, /npm run test:e2e --workspace=@getpaseo\/app -- --shard=/);
 
-  // No fan-in result job: a gate needs its own runner and under contention it
-  // queued 8m08s behind the last shard. Required checks name the shards directly.
+  // No Playwright-only result job. The ruleset names the shards directly; `required`
+  // covers them but is not required. A fan-in job needs its own runner, and under
+  // contention one queued 8m08s behind the last shard.
   assert.equal(jobs.has("playwright"), false);
 });
 

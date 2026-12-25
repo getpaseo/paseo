@@ -872,3 +872,40 @@ jobs:
       PASEO_CLI_TEST_SHARD: "3"
       PASEO_CLI_TEST_SHARD_TOTAL: "3"
     steps: *cli_test_steps
+
+  # One stable check name for the jobs behind the checks `main` requires, so a shard
+  # count can change without a ruleset edit. A skipped job passes, as a required
+  # check does, so every job in `needs` must keep `!cancelled()` in its `if`: a
+  # failed upstream job would otherwise skip it. always() here makes a cancelled
+  # run report failure instead of skipping this job.
+  required:
+    name: required
+    needs:
+      - quality
+      - typecheck
+      - app-tests
+      - server-tests-ubuntu
+      - server-tests-windows
+      - server-integration-windows
+      - desktop-tests-ubuntu
+      - desktop-tests-windows
+      - cli-tests-1
+      - cli-tests-2
+      - cli-tests-3
+      - playwright-1
+      - playwright-2
+      - playwright-3
+      - playwright-4
+      - playwright-5
+      - playwright-6
+      - playwright-7
+      - playwright-8
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null
