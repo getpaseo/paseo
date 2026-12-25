@@ -14,6 +14,8 @@ export interface ProviderRowProps {
   enabled: boolean;
   /** The Enabled switch is being saved. */
   toggling: boolean;
+  /** This provider's page is open beside the list. */
+  selected?: boolean;
   onOpen: (provider: string) => void;
   onToggle: (provider: string, enabled: boolean) => void;
 }
@@ -29,6 +31,7 @@ export function ProviderRow({
   summary,
   enabled,
   toggling,
+  selected,
   onOpen,
   onToggle,
 }: ProviderRowProps) {
@@ -61,6 +64,7 @@ export function ProviderRow({
       control={toggle}
       accessibilityLabel={t("settings.providers.providerDetails", { name: label })}
       onPress={handleOpen}
+      selected={selected}
       testID={`provider-row-${provider}`}
     />
   );

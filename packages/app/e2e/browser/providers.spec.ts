@@ -88,6 +88,7 @@ import {
 } from "../support/helpers/provider-update-failure";
 import { stripServerFeature } from "../support/helpers/server-features";
 import { getServerId } from "../support/helpers/server-id";
+import { PAGES_WINDOW } from "../support/helpers/settings-list-and-item";
 import { expectPencilTouchTarget, pressTextBelowPencil } from "../support/helpers/title-pencil";
 import {
   expectProviderPageLoaded,
@@ -1018,6 +1019,8 @@ async function gotoShortNamedProviderPage(page: Page): Promise<void> {
 }
 
 longNameTest("keeps the icons' size beside a long name", async ({ page }) => {
+  // The breadcrumb shows where the provider page replaces its list.
+  await page.setViewportSize(PAGES_WINDOW);
   await gotoAppShell(page);
   await gotoShortNamedProviderPage(page);
   const icon = await readProviderIconSize(page);

@@ -35,6 +35,12 @@ export const SETTINGS_DESKTOP_DETAIL_MIN_WIDTH = 400;
 export const SETTINGS_DESKTOP_SPLIT_MIN_WIDTH =
   SETTINGS_DESKTOP_SIDEBAR_WIDTH + SETTINGS_DESKTOP_DETAIL_MIN_WIDTH;
 
+// A Settings list stays beside its open item only while the item's page keeps this much room.
+export const SETTINGS_LIST_COLUMN_WIDTH = 320;
+export const SETTINGS_ITEM_COLUMN_MIN_WIDTH = 640;
+export const SETTINGS_LIST_AND_ITEM_MIN_WIDTH =
+  SETTINGS_DESKTOP_SIDEBAR_WIDTH + SETTINGS_LIST_COLUMN_WIDTH + SETTINGS_ITEM_COLUMN_MIN_WIDTH;
+
 // Desktop app constants for macOS traffic light buttons
 // These buttons (close/minimize/maximize) overlay the top-left corner
 export const DESKTOP_TRAFFIC_LIGHT_WIDTH = 78;
