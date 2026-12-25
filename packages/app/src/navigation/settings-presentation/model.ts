@@ -7,6 +7,9 @@ interface SettingsRouteEntry {
   pathname: string;
 }
 
+/** Where a list is scrolled to, or the item whose row it has yet to be scrolled to. */
+type ScrollPlacement = { offset: number } | { awaitingRowOf: string };
+
 interface SettingsSelectionState {
   selectedServerId: string | null;
   sidebarWorkspace: ActiveWorkspaceSelection | null;
@@ -25,10 +28,8 @@ export function createSettingsPresentation() {
   }));
   const enteredRoutes = new Map<string, string>();
   let inSettings = false;
-  const scrollOffsets = new Map<string, number>();
+  const scrollPlacements = new Map<string, ScrollPlacement>();
   const scrollOwners = new Map<string, object>();
-  /** The item each list not scrolled yet was opened beside. */
-  const openedBeside = new Map<string, string>();
   let awaitingContentPresentation = false;
 
   function beginSidebarVisit(workspace: ActiveWorkspaceSelection | null) {
@@ -57,6 +58,11 @@ export function createSettingsPresentation() {
     return selectSettingsSidebarWorkspace(store.getState());
   }
 
+  function placedOffset(key: string): number | null {
+    const placement = scrollPlacements.get(key);
+    return placement && "offset" in placement ? placement.offset : null;
+  }
+
   /**
    * Takes over where one scrolling part of Settings, named by `key`, is scrolled to.
    *
@@ -67,28 +73,26 @@ export function createSettingsPresentation() {
   function attachScroll(key: string, openItem: string | null = null) {
     const owner = {};
     scrollOwners.set(key, owner);
-    if (!scrollOffsets.has(key)) {
-      if (openItem !== null && (openedBeside.get(key) ?? openItem) === openItem) {
-        openedBeside.set(key, openItem);
-      } else {
-        scrollOffsets.set(key, 0);
-      }
+    const placement = scrollPlacements.get(key);
+    if (!placement || "awaitingRowOf" in placement) {
+      const awaitsRow = openItem !== null && (!placement || placement.awaitingRowOf === openItem);
+      scrollPlacements.set(key, awaitsRow ? { awaitingRowOf: openItem } : { offset: 0 });
     }
     return {
       get isPlaced() {
-        return scrollOffsets.has(key);
+        return placedOffset(key) !== null;
       },
       get offset() {
-        return scrollOffsets.get(key) ?? 0;
+        return placedOffset(key) ?? 0;
       },
       /** The scroll view says where it is. Its resting top, while it lays out, places nothing. */
       scrolled(offset: number) {
         if (scrollOwners.get(key) !== owner) return;
-        if (scrollOffsets.has(key) || offset > 0) scrollOffsets.set(key, offset);
+        if (placedOffset(key) !== null || offset > 0) scrollPlacements.set(key, { offset });
       },
       /** The marked row is brought on screen, which may leave the list at its top. */
       reveal(offset: number) {
-        if (scrollOwners.get(key) === owner) scrollOffsets.set(key, offset);
+        if (scrollOwners.get(key) === owner) scrollPlacements.set(key, { offset });
       },
       detach() {
         if (scrollOwners.get(key) === owner) scrollOwners.delete(key);
@@ -99,9 +103,8 @@ export function createSettingsPresentation() {
   function enterRoute(entry: SettingsRouteEntry | null, workspaceServerId: string | null) {
     if (!entry || !isSettingsPathname(entry.pathname)) {
       clearSidebarVisit();
-      scrollOffsets.clear();
+      scrollPlacements.clear();
       scrollOwners.clear();
-      openedBeside.clear();
       inSettings = false;
       enteredRoutes.clear();
       return;

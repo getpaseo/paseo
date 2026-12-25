@@ -257,6 +257,14 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
 ];
 
+/** The host section a view is in. An open item's page is in its list's section. */
+function hostSectionOf(view: SettingsView): HostSectionSlug | null {
+  if (view.kind === "host") return view.section;
+  if (view.kind === "project") return "projects";
+  if (view.kind === "provider") return "providers";
+  return null;
+}
+
 function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>): ReactNode {
   switch (view.section) {
     case "providers":
@@ -1235,10 +1243,7 @@ function SettingsSidebar({
   } else if (view.kind === "clientHost") {
     selectedSectionId = "hosts";
   }
-  let selectedHostSection: HostSectionSlug | null = null;
-  if (view.kind === "host") selectedHostSection = view.section;
-  if (view.kind === "project") selectedHostSection = "projects";
-  if (view.kind === "provider") selectedHostSection = "providers";
+  const selectedHostSection = hostSectionOf(view);
 
   const sidebarBody = (
     <>
@@ -1533,18 +1538,10 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
       }
       const applySelection = () => {
         selectSettingsHost(serverId);
-        if (view.kind === "project" || view.kind === "provider") {
-          // The detail belongs to the old host; open the same list on the new one.
-          navigateRoute(
-            buildSettingsHostSectionRoute(
-              serverId,
-              view.kind === "project" ? "projects" : "providers",
-            ),
-          );
-          return;
-        }
-        if (view.kind === "host") {
-          navigateRoute(buildSettingsHostSectionRoute(serverId, view.section));
+        // An open item belongs to the old host, so the new one opens at its list.
+        const section = hostSectionOf(view);
+        if (section) {
+          navigateRoute(buildSettingsHostSectionRoute(serverId, section));
         }
       };
       confirmLeave(applySelection);
@@ -1575,19 +1572,13 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
         confirmLeave(handleAddHost);
         return;
       }
-      // The section of the open item closes it back to the list it came from.
-      const isSectionOfOpenItem =
-        (section === "providers" && view.kind === "provider") ||
-        (section === "projects" && view.kind === "project");
-      if (isSectionOfOpenItem && view.serverId === activeHostServerId) {
-        handleBackFromDetail();
-        return;
-      }
-      if (
-        view.kind === "host" &&
-        view.serverId === activeHostServerId &&
-        view.section === section
-      ) {
+      const isShowingSection =
+        hostSectionOf(view) === section &&
+        "serverId" in view &&
+        view.serverId === activeHostServerId;
+      if (isShowingSection) {
+        // Pressing the section of an open item closes it back to the list it came from.
+        if (view.kind !== "host") handleBackFromDetail();
         return;
       }
       if (section === "plugins") {

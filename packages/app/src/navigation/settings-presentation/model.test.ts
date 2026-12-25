@@ -161,6 +161,15 @@ describe("Settings sidebar presentation", () => {
     expect(list.isPlaced).toBe(false);
   });
 
+  it("keeps where the user scrolled before the marked row arrived", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects/far" }, "host");
+    settings.attachScroll("projects:host", "far").scrolled(90);
+    const list = settings.attachScroll("projects:host", "far");
+    expect(list.isPlaced).toBe(true);
+    expect(list.offset).toBe(90);
+  });
+
   it("places a list whose marked row already shows at its top", () => {
     const settings = createSettingsPresentation();
     settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects/near" }, "host");
