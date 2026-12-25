@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import { isWeb } from "@/constants/platform";
 import { useSelectOnOpen } from "@/hooks/use-select-on-open";
 
 export interface AdaptiveRenameModalProps {
@@ -37,7 +36,7 @@ export function AdaptiveRenameModal({
   const [draft, setDraft] = useState(initialValue);
   const [error, setError] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
-  const attachInput = useSelectOnOpen(visible, initialValue);
+  const selectOnOpen = useSelectOnOpen(visible, initialValue);
 
   useEffect(() => {
     if (!visible) return;
@@ -106,8 +105,7 @@ export function AdaptiveRenameModal({
     >
       <View style={styles.body}>
         <FormTextInput
-          ref={attachInput}
-          autoFocus={isWeb}
+          {...selectOnOpen}
           initialValue={initialValue}
           onChangeText={handleChange}
           placeholder={placeholder}

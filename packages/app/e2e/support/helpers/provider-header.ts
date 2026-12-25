@@ -85,24 +85,21 @@ export async function expectTypingReplacesName(page: Page): Promise<void> {
   await expect(nameField(page)).toHaveValue("Typed over");
 }
 
-/** On a wide page the breadcrumb's chevron, drawn before the icon, is as wide as it is tall. */
-export async function expectBreadcrumbChevronUndistorted(page: Page): Promise<void> {
-  const chevron = page
-    .getByTestId("provider-detail-title")
-    .locator("xpath=preceding::*[local-name()='svg'][2]");
-  await expect(chevron).toBeVisible();
-  const box = (await chevron.boundingBox())!;
-  expect(box.width).toBeCloseTo(box.height, 0);
+async function readHeaderGlyphSize(page: Page, part: "title-icon" | "title-chevron") {
+  const glyph = page.getByTestId("provider-detail-page").getByTestId(part).locator("svg");
+  await expect(glyph).toBeVisible();
+  const { width, height } = (await glyph.boundingBox())!;
+  return { width, height };
 }
 
-/** A provider's icon, the last drawing before its name on its page, is as wide as it is tall. */
-export async function expectProviderIconUndistorted(page: Page): Promise<void> {
-  const icon = page
-    .getByTestId("provider-detail-title")
-    .locator("xpath=preceding::*[local-name()='svg'][1]");
-  await expect(icon).toBeVisible();
-  const box = (await icon.boundingBox())!;
-  expect(box.width).toBeCloseTo(box.height, 0);
+/** The drawn size of the provider's icon before its name. */
+export function readProviderIconSize(page: Page) {
+  return readHeaderGlyphSize(page, "title-icon");
+}
+
+/** The drawn size of the breadcrumb's chevron, which only a wide page has. */
+export function readBreadcrumbChevronSize(page: Page) {
+  return readHeaderGlyphSize(page, "title-chevron");
 }
 
 export async function expectRenameFields(

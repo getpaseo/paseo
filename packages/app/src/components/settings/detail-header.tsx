@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PageTitle, type PageTitleParent } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
+import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
 
 /**
@@ -74,7 +75,7 @@ export function SettingsDetailHeader({
   return (
     <View style={styles.header}>
       <View style={styles.titleRow}>
-        {icon ? <View>{icon}</View> : null}
+        {icon ? <View testID="title-icon">{icon}</View> : null}
         <View style={styles.name}>
           <Text style={styles.title} numberOfLines={1} testID={titleTestID}>
             {title}
@@ -108,7 +109,7 @@ const styles = StyleSheet.create((theme) => ({
   name: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: TITLE_GAP,
     flexShrink: 1,
     minWidth: 0,
   },

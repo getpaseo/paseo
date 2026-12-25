@@ -52,8 +52,6 @@ import {
   cancelRename,
   chooseProviderAction,
   expectProviderActions,
-  expectBreadcrumbChevronUndistorted,
-  expectProviderIconUndistorted,
   expectProviderStatus,
   expectRenameFields,
   expectTypingReplacesName,
@@ -61,6 +59,8 @@ import {
   openProviderError,
   openRenameByMenu,
   openRenameByPencil,
+  readBreadcrumbChevronSize,
+  readProviderIconSize,
   renamePencil,
   saveRename,
 } from "../support/helpers/provider-header";
@@ -90,6 +90,7 @@ import { stripServerFeature } from "../support/helpers/server-features";
 import { getServerId } from "../support/helpers/server-id";
 import { expectPencilTouchTarget, pressTextBelowPencil } from "../support/helpers/title-pencil";
 import {
+  expectProviderPageLoaded,
   expectInstallOpensGuide,
   expectProviderInstalledInSettings,
   expectProviderNotOnHost,
@@ -102,6 +103,7 @@ import {
   openSettingsHostSection,
   gotoProviderPage,
 } from "../support/helpers/settings";
+import { testWithProvider } from "../support/helpers/temporary-provider";
 
 const CUSTOM_PROVIDER = {
   id: "junie",
@@ -706,50 +708,27 @@ const NOISY_PROVIDER = { id: "noisy-acp", name: "Noisy ACP" } as const;
 const NOISY_SCRIPT =
   'for (let i = 1; i <= 60; i++) console.error("frame " + i); console.error("the last line"); process.exit(1);';
 
-/** A provider that always fails with a long error, added for one test and removed after it. */
-const noisyProviderTest = test.extend<{ noisyProvider: typeof NOISY_PROVIDER }>({
-  noisyProvider: async ({ page: _page }, provide) => {
-    const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
-      clientIdPrefix: "provider-noisy-e2e",
-    });
-    try {
-      await client.patchDaemonConfig({
-        providers: {
-          [NOISY_PROVIDER.id]: {
-            extends: "acp",
-            label: NOISY_PROVIDER.name,
-            command: [process.execPath, "-e", NOISY_SCRIPT],
-          },
-        },
-      });
-      await provide(NOISY_PROVIDER);
-    } finally {
-      await client
-        .patchDaemonConfig({ removeProviders: [NOISY_PROVIDER.id] })
-        .catch(() => undefined);
-      await client.close().catch(() => undefined);
-    }
-  },
+/** A test whose host has a provider that always fails with a long error. */
+const noisyProviderTest = testWithProvider(NOISY_PROVIDER, {
+  extends: "acp",
+  command: [process.execPath, "-e", NOISY_SCRIPT],
 });
 
-noisyProviderTest(
-  "reads a long provider error to its end on a short phone",
-  async ({ page, noisyProvider }) => {
-    await gotoAppShell(page);
-    await openSettings(page);
-    await openSettingsHost(page, getServerId());
-    await openSettingsHostSection(page, getServerId(), "providers");
-    await openProviderDetail(page, noisyProvider.name);
-    await page.setViewportSize({ width: 375, height: 568 });
-    await expectProviderStatus(page, `${noisyProvider.name} isn't available`);
+noisyProviderTest("reads a long provider error to its end on a short phone", async ({ page }) => {
+  await gotoAppShell(page);
+  await openSettings(page);
+  await openSettingsHost(page, getServerId());
+  await openSettingsHostSection(page, getServerId(), "providers");
+  await openProviderDetail(page, NOISY_PROVIDER.name);
+  await page.setViewportSize({ width: 375, height: 568 });
+  await expectProviderStatus(page, `${NOISY_PROVIDER.name} isn't available`);
 
-    await openProviderError(page);
-    await page.getByTestId("provider-error").getByText("frame 1", { exact: true }).hover();
-    await page.mouse.wheel(0, 10_000);
+  await openProviderError(page);
+  await page.getByTestId("provider-error").getByText("frame 1", { exact: true }).hover();
+  await page.mouse.wheel(0, 10_000);
 
-    await expect(page.getByText("the last line", { exact: true })).toBeInViewport({ ratio: 1 });
-  },
-);
+  await expect(page.getByText("the last line", { exact: true })).toBeInViewport({ ratio: 1 });
+});
 
 // The status line lets a press beside its text through to the pencil above it. The text takes its own.
 for (const input of [
@@ -763,10 +742,10 @@ for (const input of [
       isMobile: input.touch,
     });
 
-    noisyProviderTest("opens the error sheet", async ({ page, noisyProvider }) => {
+    noisyProviderTest("opens the error sheet", async ({ page }) => {
       await gotoAppShell(page);
-      await gotoProviderPage(page, getServerId(), noisyProvider.id);
-      await expectProviderStatus(page, `${noisyProvider.name} isn't available`);
+      await gotoProviderPage(page, getServerId(), NOISY_PROVIDER.id);
+      await expectProviderStatus(page, `${NOISY_PROVIDER.name} isn't available`);
 
       const status = page.getByTestId("provider-status").getByText("isn't available");
       await (input.touch ? status.tap() : status.click());
@@ -999,30 +978,9 @@ test.describe("provider settings overlay stack", () => {
 // A duplicate, so it has a pencil, whose command exits before it answers.
 const BROKEN_DUPLICATE = { id: "codex-broken", name: "Codex Work" } as const;
 
-/** A failing duplicate, added for one test and removed after it. */
-const brokenDuplicateTest = test.extend<{ brokenDuplicate: typeof BROKEN_DUPLICATE }>({
-  brokenDuplicate: async ({ page: _page }, provide) => {
-    const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
-      clientIdPrefix: "provider-broken-duplicate-e2e",
-    });
-    try {
-      await client.patchDaemonConfig({
-        providers: {
-          [BROKEN_DUPLICATE.id]: {
-            extends: "codex",
-            label: BROKEN_DUPLICATE.name,
-            command: [process.execPath, "-e", NOISY_SCRIPT],
-          },
-        },
-      });
-      await provide(BROKEN_DUPLICATE);
-    } finally {
-      await client
-        .patchDaemonConfig({ removeProviders: [BROKEN_DUPLICATE.id] })
-        .catch(() => undefined);
-      await client.close().catch(() => undefined);
-    }
-  },
+const brokenDuplicateTest = testWithProvider(BROKEN_DUPLICATE, {
+  extends: "codex",
+  command: [process.execPath, "-e", NOISY_SCRIPT],
 });
 
 brokenDuplicateTest.describe(
@@ -1030,21 +988,18 @@ brokenDuplicateTest.describe(
   () => {
     brokenDuplicateTest.use({ viewport: MOBILE_VIEWPORT, hasTouch: true, isMobile: true });
 
-    brokenDuplicateTest(
-      "leaves a press on the error under it to the error",
-      async ({ page, brokenDuplicate }) => {
-        await gotoAppShell(page);
-        await gotoProviderPage(page, getServerId(), brokenDuplicate.id);
-        await expectProviderStatus(page, `${brokenDuplicate.name} isn't available`);
+    brokenDuplicateTest("leaves a press on the error under it to the error", async ({ page }) => {
+      await gotoAppShell(page);
+      await gotoProviderPage(page, getServerId(), BROKEN_DUPLICATE.id);
+      await expectProviderStatus(page, `${BROKEN_DUPLICATE.name} isn't available`);
 
-        await pressTextBelowPencil(
-          renamePencil(page, brokenDuplicate.name),
-          page.getByTestId("provider-status"),
-        );
+      await pressTextBelowPencil(
+        renamePencil(page, BROKEN_DUPLICATE.name),
+        page.getByTestId("provider-status"),
+      );
 
-        await expect(page.getByTestId("provider-error-sheet")).toBeVisible();
-      },
-    );
+      await expect(page.getByTestId("provider-error-sheet")).toBeVisible();
+    });
   },
 );
 
@@ -1053,52 +1008,45 @@ const LONG_DUPLICATE = {
   name: "Claude Work for the platform and infrastructure team, EU region, on-call rotation B",
 } as const;
 
-/** A duplicate whose name is far wider than any header, added for one test and removed after it. */
-const longNameTest = test.extend<{ longNamed: typeof LONG_DUPLICATE }>({
-  longNamed: async ({ page: _page }, provide) => {
-    const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
-      clientIdPrefix: "provider-long-name-e2e",
-    });
-    try {
-      await client.patchDaemonConfig({
-        providers: { [LONG_DUPLICATE.id]: { extends: "claude", label: LONG_DUPLICATE.name } },
-      });
-      await provide(LONG_DUPLICATE);
-    } finally {
-      await client
-        .patchDaemonConfig({ removeProviders: [LONG_DUPLICATE.id] })
-        .catch(() => undefined);
-      await client.close().catch(() => undefined);
-    }
-  },
-});
+/** A test whose host has a duplicate with a name far wider than any header. */
+const longNameTest = testWithProvider(LONG_DUPLICATE, { extends: "claude" });
 
-longNameTest("truncates a long name and keeps the icons' size", async ({ page, longNamed }) => {
+/** The built-in provider's page, whose short name leaves every glyph in its header room. */
+async function gotoShortNamedProviderPage(page: Page): Promise<void> {
+  await gotoProviderPage(page, getServerId(), "claude");
+  await expectProviderPageLoaded(page, "Claude");
+}
+
+longNameTest("keeps the icons' size beside a long name", async ({ page }) => {
   await gotoAppShell(page);
-  await gotoProviderPage(page, getServerId(), longNamed.id);
-  await expect(renamePencil(page, longNamed.name)).toBeVisible();
+  await gotoShortNamedProviderPage(page);
+  const icon = await readProviderIconSize(page);
+  const chevron = await readBreadcrumbChevronSize(page);
 
-  await expectProviderIconUndistorted(page);
-  await expectBreadcrumbChevronUndistorted(page);
+  await gotoProviderPage(page, getServerId(), LONG_DUPLICATE.id);
+  await expect(renamePencil(page, LONG_DUPLICATE.name)).toBeVisible();
+
+  expect(await readProviderIconSize(page)).toEqual(icon);
+  expect(await readBreadcrumbChevronSize(page)).toEqual(chevron);
 });
 
 longNameTest.describe("a long name, by touch at 390", () => {
   longNameTest.use({ viewport: MOBILE_VIEWPORT, hasTouch: true, isMobile: true });
 
-  longNameTest(
-    "keeps the icon's size and the pencil's whole target",
-    async ({ page, longNamed }) => {
-      await gotoAppShell(page);
-      await gotoProviderPage(page, getServerId(), longNamed.id);
-      await expect(renamePencil(page, longNamed.name)).toBeVisible();
+  longNameTest("keeps the icon's size and the pencil's whole target", async ({ page }) => {
+    await gotoAppShell(page);
+    await gotoShortNamedProviderPage(page);
+    const icon = await readProviderIconSize(page);
 
-      await expectProviderIconUndistorted(page);
-      await expectPencilTouchTarget(
-        renamePencil(page, longNamed.name),
-        page.getByTestId("provider-detail-title"),
-      );
-    },
-  );
+    await gotoProviderPage(page, getServerId(), LONG_DUPLICATE.id);
+    await expect(renamePencil(page, LONG_DUPLICATE.name)).toBeVisible();
+
+    expect(await readProviderIconSize(page)).toEqual(icon);
+    await expectPencilTouchTarget(
+      renamePencil(page, LONG_DUPLICATE.name),
+      page.getByTestId("provider-detail-title"),
+    );
+  });
 });
 
 // A duplicate, renamed from the sheet the model picker opens over itself.

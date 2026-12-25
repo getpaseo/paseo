@@ -3,8 +3,8 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
 
 /**
- * A rename field opens focused with its whole value selected, ready to type over. Attach the
- * returned ref to the field and give it `autoFocus={isWeb}`.
+ * A rename field opens focused with its whole value selected, ready to type over. Spread the
+ * returned props onto the field.
  */
 export function useSelectOnOpen(visible: boolean, initialValue: string) {
   const inputRef = useRef<EditingTextInputHandle>(null);
@@ -38,5 +38,5 @@ export function useSelectOnOpen(visible: boolean, initialValue: string) {
     return () => clearTimeout(timeout);
   }, [visible, initialValue]);
 
-  return attach;
+  return { ref: attach, autoFocus: isWeb };
 }
