@@ -15,7 +15,12 @@ import { describe, expect, test } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "./messages.js";
-import { createWorkspaceRootResolver, WorkspaceDirectory } from "./workspace-directory.js";
+import {
+  createWorkspaceRootResolver,
+  matchesWorkspaceFilterFields,
+  prepareWorkspaceFilter,
+  WorkspaceDirectory,
+} from "./workspace-directory.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import type { ProviderSubagentWorkspaceActivity } from "./workspace-directory.js";
@@ -2074,6 +2079,293 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(page2.entries.map((e) => e.id)).toEqual(["wks_running"]);
     expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
     expect(builtIds).toEqual(["wks_running"]);
+  });
+
+  test("prepareWorkspaceFilter matches matchesWorkspaceFilterFields across query, cwd, project, and background filters", () => {
+    const home = homedir();
+    const rows = [
+      {
+        id: "wks_word",
+        projectId: "prj_alpha",
+        cwd: join(home, "dev", "paseo", "relay"),
+        background: false,
+        fields: ["relay-worker", "feat/relay", "alpha", "wks_word"],
+      },
+      {
+        id: "wks_inside",
+        projectId: "prj_alpha",
+        cwd: join(home, "dev", "paseo", "sub", "unrelayed"),
+        background: false,
+        fields: ["unrelayed-job", "feat/unrelayed", "alpha", "wks_inside"],
+      },
+      {
+        id: "wks_scattered",
+        projectId: "prj_alpha",
+        cwd: join(home, "dev", "paseo"),
+        background: false,
+        fields: ["r-e-l-a-y-x", "alpha", "wks_scattered"],
+      },
+      {
+        id: "wks_bg_exact",
+        projectId: "prj_alpha",
+        cwd: join(home, "dev", "paseo", "bg"),
+        background: true,
+        fields: ["background-task", "wks_bg_exact"],
+      },
+      {
+        id: "wks_sibling_cwd",
+        projectId: "prj_alpha",
+        cwd: join(home, "dev", "paseo-other", "relay"),
+        background: false,
+        fields: ["relay", "wks_sibling_cwd"],
+      },
+      {
+        id: "wks_other_project",
+        projectId: "prj_beta",
+        cwd: join(home, "dev", "paseo", "relay"),
+        background: false,
+        fields: ["relay", "wks_other_project"],
+      },
+    ];
+
+    const filters = [
+      undefined,
+      { query: "relay" },
+      { query: "  relay  ", cwd: "~/dev/paseo" },
+      { query: "wks_bg_exact" },
+      { query: "relay", projectId: "prj_alpha", cwd: "~/dev/paseo" },
+      { includeBackground: true, cwd: "~/dev/paseo" },
+      { projectId: "prj_beta" },
+      { cwd: "   " },
+    ];
+
+    for (const filter of filters) {
+      const prepared = prepareWorkspaceFilter(filter);
+      for (const row of rows) {
+        const baseline = matchesWorkspaceFilterFields({
+          id: row.id,
+          projectId: row.projectId,
+          cwd: row.cwd,
+          background: row.background,
+          searchFields: () => row.fields,
+          filter,
+        });
+        const optimized = matchesWorkspaceFilterFields({
+          id: row.id,
+          projectId: row.projectId,
+          cwd: row.cwd,
+          background: row.background,
+          searchFields: () => row.fields,
+          filter,
+          preparedFilter: prepared,
+        });
+        expect(optimized).toEqual(baseline);
+      }
+    }
+  });
+
+  test("queryFromLoadedRecords cursor paging preserves exact order, totalCount, hasMore, and tie-breaking across ties and query classes", async () => {
+    const timestamps = [
+      "2026-06-01T10:00:00.000Z",
+      "2026-06-02T10:00:00.000Z",
+      "2026-06-03T10:00:00.000Z",
+      "2026-06-04T10:00:00.000Z",
+    ];
+    const names = ["relay-core", "unrelayed-task", "r1e2l3a4y5", "unrelated-other"];
+    const workspaces: PersistedWorkspaceRecord[] = [];
+    const lastUserMessageTimes = new Map<string, string>();
+    for (let i = 0; i < 48; i++) {
+      const id = `wks_${String((i * 17) % 48).padStart(2, "0")}_${i % 2 === 0 ? "a" : "B"}`;
+      const ts = timestamps[i % timestamps.length]!;
+      workspaces.push(
+        createPersistedWorkspaceRecord({
+          workspaceId: id,
+          projectId: prjAlpha.projectId,
+          cwd: i % 5 === 0 ? "/repo/alpha-other/wt" : `/repo/alpha/wt-${i}`,
+          kind: "worktree",
+          displayName: names[i % names.length]!,
+          background: i % 11 === 0,
+          createdAt: ts,
+          updatedAt: ts,
+        }),
+      );
+      if (i % 3 === 0) {
+        lastUserMessageTimes.set(id, timestamps[(i + 1) % timestamps.length]!);
+      }
+    }
+
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha],
+      workspaces,
+      lastUserMessageTimes,
+    });
+
+    const cases = [
+      { filter: undefined, limits: [1, 5, 13, 48, 60] },
+      { filter: { query: "relay" }, limits: [1, 4, 10, 50] },
+      { filter: { query: "relay", cwd: "/repo/alpha" }, limits: [1, 3, 7, 40] },
+      { filter: { cwd: "/repo/alpha", includeBackground: true }, limits: [1, 6, 40] },
+    ];
+
+    for (const { filter, limits } of cases) {
+      const fullResult = await directory.queryWorkspaces({
+        query: filter?.query,
+        cwd: filter?.cwd,
+        includeBackground: filter?.includeBackground,
+      });
+      const expectedIds = fullResult.workspaces.map((w) => w.id);
+      expect(fullResult.totalCount).toBe(expectedIds.length);
+      expect(fullResult.hasMore).toBe(false);
+
+      // Verify limit = 0 edge case
+      const zeroPage = await directory.listFetchEntries({
+        type: "fetch_workspaces_request",
+        requestId: "req-zero",
+        filter,
+        page: { limit: 0 },
+      });
+      expect(zeroPage.entries).toEqual([]);
+      expect(zeroPage.pageInfo.totalCount).toBe(expectedIds.length);
+      expect(zeroPage.pageInfo.hasMore).toBe(expectedIds.length > 0);
+      expect(zeroPage.pageInfo.nextCursor).toBeNull();
+
+      for (const limit of limits) {
+        const collectedIds: string[] = [];
+        let cursor: string | undefined;
+        let offset = 0;
+        while (true) {
+          const page = await directory.listFetchEntries({
+            type: "fetch_workspaces_request",
+            requestId: `req-limit-${limit}-${offset}`,
+            filter,
+            page: { limit, cursor },
+          });
+          const expectedSlice = expectedIds.slice(offset, offset + limit);
+          const expectedHasMore = offset + expectedSlice.length < expectedIds.length;
+          expect(page.entries.map((e) => e.id)).toEqual(expectedSlice);
+          expect(page.pageInfo.totalCount).toBe(expectedIds.length);
+          expect(page.pageInfo.hasMore).toBe(expectedHasMore);
+          expect(page.pageInfo.nextCursor !== null).toBe(expectedHasMore);
+          collectedIds.push(...page.entries.map((e) => e.id));
+          offset += expectedSlice.length;
+          if (!page.pageInfo.hasMore) break;
+          cursor = page.pageInfo.nextCursor!;
+        }
+        expect(collectedIds).toEqual(expectedIds);
+      }
+    }
+  });
+
+  test("listSortedRecordsPage cursor paging preserves exact order across single and multi-key sorts with ties", async () => {
+    const prjSortedBeta: PersistedProjectRecord = {
+      projectId: "prj_beta",
+      rootPath: "/repo/beta",
+      kind: "git",
+      displayName: "Beta",
+      customName: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: null,
+    };
+    const timestamps = [
+      "2026-06-01T10:00:00.000Z",
+      "2026-06-02T10:00:00.000Z",
+      "2026-06-03T10:00:00.000Z",
+    ];
+    const displayNames = ["alpha", "Beta", "alpha", "gamma", "delta"];
+    const workspaces: PersistedWorkspaceRecord[] = [];
+    const agents: AgentSnapshotPayload[] = [];
+    for (let i = 0; i < 36; i++) {
+      const id = `wks_s_${String((i * 13) % 36).padStart(2, "0")}`;
+      const project = i % 2 === 0 ? prjAlpha : prjSortedBeta;
+      const ts = timestamps[i % timestamps.length]!;
+      workspaces.push(
+        createPersistedWorkspaceRecord({
+          workspaceId: id,
+          projectId: project.projectId,
+          cwd: `${project.rootPath}/wt-${i}`,
+          kind: "worktree",
+          displayName: displayNames[i % displayNames.length]!,
+          createdAt: ts,
+          updatedAt: ts,
+        }),
+      );
+      if (i % 4 === 0) {
+        agents.push({
+          id: `ag_${id}`,
+          provider: "codex",
+          cwd: `${project.rootPath}/wt-${i}`,
+          workspaceId: id,
+          status: i % 8 === 0 ? "running" : "idle",
+          requiresAttention: i % 8 !== 0,
+          attentionReason: i % 8 !== 0 ? "permission" : null,
+          createdAt: NOW,
+          updatedAt: NOW,
+        } as AgentSnapshotPayload);
+      }
+    }
+
+    const directory = makeQueryWorkspaceHarness({
+      projects: [prjAlpha, prjSortedBeta],
+      workspaces,
+      agents,
+    });
+
+    const sorts: Array<
+      Array<{
+        key: "status_priority" | "activity_at" | "name" | "project_id";
+        direction: "asc" | "desc";
+      }>
+    > = [
+      [{ key: "activity_at", direction: "desc" }],
+      [{ key: "name", direction: "asc" }],
+      [{ key: "project_id", direction: "desc" }],
+      [
+        { key: "status_priority", direction: "asc" },
+        { key: "activity_at", direction: "desc" },
+      ],
+      [
+        { key: "project_id", direction: "asc" },
+        { key: "name", direction: "asc" },
+      ],
+    ];
+
+    for (const sort of sorts) {
+      const fullPage = await directory.listFetchEntries({
+        type: "fetch_workspaces_request",
+        requestId: "req-sorted-full",
+        sort,
+        page: { limit: 100 },
+      });
+      const expectedIds = fullPage.entries.map((e) => e.id);
+      expect(expectedIds).toHaveLength(workspaces.length);
+      expect(fullPage.pageInfo.hasMore).toBe(false);
+
+      for (const limit of [1, 5, 11, 36]) {
+        const collected: string[] = [];
+        let cursor: string | undefined;
+        let offset = 0;
+        while (true) {
+          const page = await directory.listFetchEntries({
+            type: "fetch_workspaces_request",
+            requestId: `req-sorted-${limit}-${offset}`,
+            sort,
+            page: { limit, cursor },
+          });
+          const expectedSlice = expectedIds.slice(offset, offset + limit);
+          const expectedHasMore = offset + expectedSlice.length < expectedIds.length;
+          expect(page.entries.map((e) => e.id)).toEqual(expectedSlice);
+          expect(page.pageInfo.totalCount).toBe(expectedIds.length);
+          expect(page.pageInfo.hasMore).toBe(expectedHasMore);
+          expect(page.pageInfo.nextCursor !== null).toBe(expectedHasMore);
+          collected.push(...page.entries.map((e) => e.id));
+          offset += expectedSlice.length;
+          if (!page.pageInfo.hasMore) break;
+          cursor = page.pageInfo.nextCursor!;
+        }
+        expect(collected).toEqual(expectedIds);
+      }
+    }
   });
 });
 
