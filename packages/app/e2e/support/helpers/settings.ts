@@ -645,9 +645,41 @@ export async function expectHostProvidersCard(page: Page, serverId: string): Pro
   await expect(page.getByTestId("host-page-providers-card")).toBeVisible();
 }
 
-export async function openAddProvider(page: Page): Promise<void> {
+/** Where Add provider is pressed: the page's header, or the row under the list. Setup has only the row. */
+export type AddProviderEntry = "header" | "list";
+
+export type ProviderKind = "From the registry" | "Duplicate one of your providers";
+
+const ADD_PROVIDER_ENTRY_TEST_ID: Record<AddProviderEntry, string> = {
+  header: "provider-list-add",
+  list: "provider-list-add-row",
+};
+
+/** Presses Add provider, which first asks what to add. */
+export async function openAddProvider(page: Page, entry: AddProviderEntry): Promise<void> {
   // The list screen stays mounted under an open provider, so only one of the two is on screen.
-  await page.getByTestId("provider-list-add").filter({ visible: true }).click();
+  await page.getByTestId(ADD_PROVIDER_ENTRY_TEST_ID[entry]).filter({ visible: true }).click();
+  await expect(page.getByRole("button", { name: "From the registry", exact: true })).toBeVisible();
+}
+
+export async function chooseProviderKind(page: Page, kind: ProviderKind): Promise<void> {
+  await page.getByRole("button", { name: kind, exact: true }).click();
+}
+
+/** Back from a kind's own step to the question of what to add. */
+export async function backToProviderKinds(page: Page): Promise<void> {
+  await page.getByTestId("add-provider-sheet").getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("button", { name: "From the registry", exact: true })).toBeVisible();
+}
+
+export async function closeAddProvider(page: Page): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("add-provider-sheet")).toHaveCount(0);
+}
+
+export async function openProviderRegistry(page: Page, entry: AddProviderEntry): Promise<void> {
+  await openAddProvider(page, entry);
+  await chooseProviderKind(page, "From the registry");
   await expect(page.getByRole("textbox", { name: "Search providers" })).toBeVisible();
 }
 

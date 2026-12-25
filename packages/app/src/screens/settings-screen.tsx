@@ -142,7 +142,7 @@ import {
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import { ProviderDetailPage } from "@/provider-settings";
+import { AddProviderHeaderAction, ProviderDetailPage } from "@/provider-settings";
 import {
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
@@ -1440,7 +1440,7 @@ function SettingsDetailPane({
   onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
   /** A section with item pages lays itself out; `content` covers every other page. */
-  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "item"> | null;
+  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "listActions" | "item"> | null;
 }) {
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
   const pageTitle =
@@ -1812,12 +1812,18 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     return null;
   })();
 
-  const listAndItem = ((): Pick<SettingsListAndItemProps, "listKey" | "list" | "item"> | null => {
+  const listAndItem = ((): Pick<
+    SettingsListAndItemProps,
+    "listKey" | "list" | "listActions" | "item"
+  > | null => {
     const isProviderList = view.kind === "host" && view.section === "providers";
     if (!isProviderList && view.kind !== "provider") return null;
     const openProviderId = view.kind === "provider" ? view.providerId : null;
     return {
       listKey: `providers:${view.serverId}`,
+      listActions: (
+        <AddProviderHeaderAction serverId={view.serverId} onOpenProvider={handleOpenProvider} />
+      ),
       list: (
         <HostProvidersPage
           serverId={view.serverId}

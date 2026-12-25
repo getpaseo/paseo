@@ -1,19 +1,15 @@
-import Plus from "lucide-react-native/icons/plus";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useProviderInstallation } from "@/components/provider-installation";
-import { SettingsAddRow, SettingsCard, SettingsSection } from "@/components/settings";
-import { Button } from "@/components/ui/button";
+import { SettingsAddRow, SettingsCard } from "@/components/settings";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
+import { settingsStyles } from "@/styles/settings";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
-import { AddProviderSheet } from "./add-provider-sheet";
-import { InstanceSheet } from "./instance-sheet";
+import { useAddProvider } from "./add-provider-action";
 import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { ProviderNotice } from "./provider-notice";
@@ -39,44 +35,13 @@ export function ProviderList({
   sheetFrame,
 }: ProviderListProps) {
   const { t } = useTranslation();
-  const isConnected = useHostRuntimeIsConnected(serverId) && serverId.length > 0;
+  const addProvider = useAddProvider({ serverId, onOpenProvider, sheetFrame });
   const { entries, isLoading } = useProvidersSnapshot(serverId);
   const { setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
   const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
-  const instances = useHostFeature(serverId, "providerInstances");
-  const [duplicating, setDuplicating] = useState(false);
-  const openDuplicate = useCallback(() => setDuplicating(true), []);
-  const closeDuplicate = useCallback(() => setDuplicating(false), []);
-  const [adding, setAdding] = useState(false);
-  const openAdd = useCallback(() => setAdding(true), []);
-  const closeAdd = useCallback(() => setAdding(false), []);
-  const handleAdded = useCallback(
-    (providerId: string) => {
-      setAdding(false);
-      setDuplicating(false);
-      onOpenProvider(providerId);
-    },
-    [onOpenProvider],
-  );
-
-  const addButton = useMemo(
-    () =>
-      isConnected ? (
-        <Button
-          variant="ghost"
-          leftIcon={Plus}
-          onPress={openAdd}
-          accessibilityLabel={t("settings.providers.addProvider")}
-          testID="provider-list-add"
-        >
-          {t("settings.providers.list.add")}
-        </Button>
-      ) : null,
-    [isConnected, openAdd, t],
-  );
 
   let body: React.ReactNode;
-  if (!isConnected) {
+  if (!addProvider.available) {
     body = <ProviderNotice message={t("settings.providers.unavailable")} />;
   } else if (isLoading) {
     body = <ProviderRowsSkeleton />;
@@ -101,47 +66,19 @@ export function ProviderList({
         })}
         <SettingsAddRow
           label={t("settings.providers.addProvider")}
-          onPress={openAdd}
+          onPress={addProvider.open}
           testID="provider-list-add-row"
         />
-        {instances ? (
-          <SettingsAddRow
-            label={t("settings.providers.instance.duplicateProvider")}
-            onPress={openDuplicate}
-            testID="provider-list-duplicate-row"
-          />
-        ) : null}
       </SettingsCard>
     );
   }
 
   return (
     <>
-      <SettingsSection
-        title={t("settings.providers.title")}
-        trailing={addButton}
-        testID="host-page-providers-card"
-      >
+      <View style={settingsStyles.section} testID="host-page-providers-card">
         {body}
-      </SettingsSection>
-      {isConnected ? (
-        <AddProviderSheet
-          serverId={serverId}
-          visible={adding}
-          onClose={closeAdd}
-          onAdded={handleAdded}
-          frame={sheetFrame}
-        />
-      ) : null}
-      {isConnected && instances ? (
-        <InstanceSheet
-          serverId={serverId}
-          visible={duplicating}
-          onClose={closeDuplicate}
-          onCreated={handleAdded}
-          frame={sheetFrame}
-        />
-      ) : null}
+      </View>
+      {addProvider.sheet}
     </>
   );
 }

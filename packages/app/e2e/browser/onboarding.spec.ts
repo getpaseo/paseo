@@ -37,6 +37,7 @@ import {
   saveSkillSelection,
 } from "../support/helpers/agent-skills";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { openDuplicateProvider } from "../support/helpers/provider-instances";
 import {
   chooseProviderAction,
   expectProviderActionEnabled,
@@ -45,7 +46,9 @@ import { enableRelayAndExpectOffer } from "../support/helpers/pair-device";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
   installAcpCatalogProvider,
+  closeAddProvider,
   openAddProvider,
+  openProviderRegistry,
   openSettingsHostSection,
 } from "../support/helpers/settings";
 import { createTempDirectory, createTempGitRepo } from "../support/helpers/workspace";
@@ -86,25 +89,41 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
       await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
       await expect(detail).toHaveCount(0);
 
-      await setupModal(page).getByTestId("provider-list-add").click();
+      await openAddProvider(page, "list");
       const add = setupSheet(page, "add-provider-sheet");
       await expectSheetCoversSetupCard(page, add);
-      await page.keyboard.press("Escape");
-      await expect(add).toHaveCount(0);
+      await closeAddProvider(page);
       await expectSetupStep(page, "Your providers");
     });
 
     await test.step("a removed provider can be added back with Remove enabled", async () => {
       const detail = setupSheet(page, "provider-settings-sheet");
-      await openAddProvider(page);
+      await openProviderRegistry(page, "list");
       await installAcpCatalogProvider(page, "Junie");
       page.once("dialog", (dialog) => void dialog.accept());
       await chooseProviderAction(page, "Remove");
       await expect(detail).toHaveCount(0);
 
-      await openAddProvider(page);
+      await openProviderRegistry(page, "list");
       await installAcpCatalogProvider(page, "Junie");
       await expectProviderActionEnabled(page, "Remove");
+      await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
+      await expect(detail).toHaveCount(0);
+    });
+
+    await test.step("a provider is duplicated from setup", async () => {
+      const detail = setupSheet(page, "provider-settings-sheet");
+      await openDuplicateProvider(page, "list");
+      await expectSheetCoversSetupCard(page, setupSheet(page, "add-provider-sheet"));
+      const name = page.getByTestId("duplicate-provider-form").getByRole("textbox", {
+        name: "Name",
+        exact: true,
+      });
+      await name.fill("Second");
+      await name.press("Enter");
+      await expect(detail.getByText("Second", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
       await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
       await expect(detail).toHaveCount(0);
     });

@@ -4141,8 +4141,13 @@ export const fr: TranslationResources = {
     providers: {
       title: "Fournisseurs",
       addProvider: "Ajouter un fournisseur",
+      addKind: {
+        registry: "Depuis le registre",
+        duplicate: "Dupliquer l’un de vos fournisseurs",
+        duplicateHint:
+          "La même CLI avec son propre nom et ses réglages, par exemple pour un second compte.",
+      },
       list: {
-        add: "Fournisseur",
         updatingTo: "Mise à jour vers {{version}}…",
       },
       detail: {

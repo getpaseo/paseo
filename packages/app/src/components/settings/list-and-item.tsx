@@ -29,6 +29,8 @@ export interface SettingsListAndItemProps {
   listKey: string;
   title: string;
   list: ReactNode;
+  /** Header controls for the list, which stay with it beside an open item. */
+  listActions?: ReactNode;
   /** The open item, or null while the list is alone. `page` draws its own heading. */
   item: { key: string; page: ReactNode } | null;
   /** Leaves this screen from the header of a compact window. */
@@ -45,6 +47,7 @@ export function SettingsListAndItem({
   listKey,
   title,
   list,
+  listActions,
   item,
   onBack,
 }: SettingsListAndItemProps) {
@@ -72,6 +75,7 @@ export function SettingsListAndItem({
             <PageLayout
               title={title}
               onBack={headerBack}
+              actions={listActions}
               scroll={scroll}
               testID={listTestID}
               titleTestID={isCompact ? undefined : "settings-detail-header-title"}
