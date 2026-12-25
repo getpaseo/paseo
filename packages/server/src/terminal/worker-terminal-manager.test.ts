@@ -3182,8 +3182,9 @@ it("reaps a stranded worker on startup and launches a fresh worker without leaki
     await expectEcho(session, "fresh:", "ok");
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(stranded.pid);
+    // The new worker can get the stranded one's pid, so the record id tells them apart.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toBe(strandedRecordId);
   } finally {
     if (stranded.exitCode === null && stranded.signalCode === null) {
       stranded.kill("SIGKILL");
@@ -3325,8 +3326,9 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
     await expectEcho(session, "replaced:", "ok");
 
     const records = await workerRecords(paseoHome);
-    expect(records.map((record) => record.pid)).not.toContain(worker.pid);
+    // The new worker can get the stranded one's pid, so the record id tells them apart.
     expect(records).toHaveLength(1);
+    expect(records[0]!.recordId).not.toMatch(/^registered-/);
   });
 }, 90000);
 
