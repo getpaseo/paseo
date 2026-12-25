@@ -9,6 +9,11 @@ import {
   type Locator,
 } from "./fixtures";
 import registry from "./registry.fixture.json" with { type: "json" };
+import { standInForThirdParties } from "./third-party";
+
+test.beforeEach(async ({ context, baseURL }) => {
+  await standInForThirdParties(context, baseURL!);
+});
 
 async function openPlugins(page: Page) {
   await page.goto("/plugins");
@@ -400,7 +405,7 @@ async function holdScripts(page: Page): Promise<() => Promise<void>> {
   const held = new Promise<void>((resolve) => (release = resolve));
   await page.route(/\.js($|\?)/, async (route) => {
     await held;
-    await route.continue();
+    await route.fallback();
   });
   return async () => {
     release();
@@ -561,6 +566,18 @@ test.describe("registry fixture layout", () => {
       "src",
       localizedShot,
     );
+  });
+
+  // The browser gets a stand-in for card thumbnails, so ask the server itself. A video is refused
+  // before the server downloads anything.
+  test("serves card thumbnail URLs from the thumbnail route", async ({ request }) => {
+    const plugin = registry.plugins.find((entry) => entry.id === "omercnet/dracula")!;
+    const video = plugin.media[1];
+    const response = await request.get(
+      `/plugins/thumb/592/${encodeURIComponent(video)}?plugin=${encodeURIComponent(plugin.id)}`,
+    );
+    expect(response.status()).toBe(404);
+    expect(await response.text()).toBe("Screenshot not found");
   });
 
   test("shows images and videos as gallery tiles in registry order and opens each in the viewer", async ({
