@@ -5,7 +5,6 @@ import {
   buildClientHostSettingsRoute,
   buildNewWorkspaceRoute,
   buildProjectSettingsRoute,
-  buildProjectsSettingsRoute,
   buildProviderSettingsRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
@@ -73,6 +72,27 @@ export type SettingsView =
   | { kind: "provider"; serverId: string; providerId: string }
   /** A null `profileId` is the page for a new profile. */
   | { kind: "agentProfile"; serverId: string; profileId: string | null };
+
+/** The list each kind of item page came from. */
+const ITEM_LIST_SECTIONS = {
+  project: "projects",
+  provider: "providers",
+  agentProfile: "agent-profiles",
+} as const;
+
+/** The host section a view is in. An open item's page is in its list's section. */
+export function hostSectionOf(view: SettingsView): HostSectionSlug | null {
+  switch (view.kind) {
+    case "host":
+      return view.section;
+    case "project":
+    case "provider":
+    case "agentProfile":
+      return ITEM_LIST_SECTIONS[view.kind];
+    default:
+      return null;
+  }
+}
 
 export function openHostOverview(serverId: string): void {
   router.push(buildSettingsHostSectionRoute(serverId, "daemon"));
@@ -167,11 +187,9 @@ function resolveSettingsParentRoute(view: Exclude<SettingsView, { kind: "root" }
     case "clientHost":
       return buildSettingsSectionRoute("hosts");
     case "project":
-      return buildProjectsSettingsRoute(view.serverId);
     case "provider":
-      return buildSettingsHostSectionRoute(view.serverId, "providers");
     case "agentProfile":
-      return buildSettingsHostSectionRoute(view.serverId, "agent-profiles");
+      return buildSettingsHostSectionRoute(view.serverId, ITEM_LIST_SECTIONS[view.kind]);
     default:
       return buildSettingsRoute();
   }

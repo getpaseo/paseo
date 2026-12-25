@@ -167,6 +167,7 @@ import {
   useSettingsScrollPosition,
 } from "@/navigation/settings-presentation";
 import {
+  hostSectionOf,
   leaveRemovedHostSettings,
   openAgentProfileSettings,
   openProjectSettings,
@@ -258,15 +259,6 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "mcp-server", labelKey: "mcpServer.title", icon: Cable },
   { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
 ];
-
-/** The host section a view is in. An open item's page is in its list's section. */
-function hostSectionOf(view: SettingsView): HostSectionSlug | null {
-  if (view.kind === "host") return view.section;
-  if (view.kind === "project") return "projects";
-  if (view.kind === "provider") return "providers";
-  if (view.kind === "agentProfile") return "agent-profiles";
-  return null;
-}
 
 function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>): ReactNode {
   switch (view.section) {

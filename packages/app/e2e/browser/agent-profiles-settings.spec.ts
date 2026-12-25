@@ -33,12 +33,14 @@ import {
   fillAgentProfileNotes,
   gotoAgentProfilePage,
   leaveAgentProfilePage,
+  mountedAgentProfileRows,
   moveAgentProfileUp,
   openAgentProfileEditor,
   openAgentProfileSettings,
   openCompactAgentProfileSettings,
   openCreateAgentProfileEditor,
   recordDiscardQuestions,
+  refuseDiscardQuestions,
   removeAgentProfile,
   removeOpenAgentProfile,
   saveOpenAgentProfile,
@@ -47,6 +49,7 @@ import {
   switchSettingsSectionWithConfirm,
   toggleAgentProfileCustomize,
   fillAgentProfileForm,
+  writeHostAgentProfiles,
 } from "../support/helpers/agent-profiles";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
@@ -192,6 +195,7 @@ test.describe("Agent profiles settings", () => {
     const seed = await seedAgentProfiles([legacy, review]);
 
     try {
+      const gate = await getOrInstallDaemonWebSocketGate(page);
       await openAgentProfileSettings(page);
 
       await test.step("a row opens the profile's page", async () => {
@@ -222,7 +226,7 @@ test.describe("Agent profiles settings", () => {
         await expectNewAgentProfilePage(page);
         await page.reload();
         await expectNewAgentProfilePage(page);
-        const asked = recordDiscardQuestions(page);
+        const asked = refuseDiscardQuestions(page);
         await fillAgentProfileForm(page, {
           name: "UI work",
           provider: MOCK_PROVIDER_LABEL,
@@ -235,7 +239,7 @@ test.describe("Agent profiles settings", () => {
       });
 
       await test.step("saving an edit returns to the list and asks nothing", async () => {
-        const asked = recordDiscardQuestions(page);
+        const asked = refuseDiscardQuestions(page);
         await editAgentProfile(page, "Deep review", { name: "Deeper review" });
         await expectAgentProfileList(page);
         await expectAgentProfileOrder(page, ["One minute stream", "Deeper review", "UI work"]);
@@ -248,6 +252,37 @@ test.describe("Agent profiles settings", () => {
         await removeOpenAgentProfile(page, "UI work");
         await expectAgentProfileList(page);
         await expect(agentProfileRow(page, "UI work")).toHaveCount(0);
+      });
+
+      await test.step("a save that lands behind Schedules leaves Schedules open", async () => {
+        await openAgentProfileEditor(page, "Deeper review");
+        await fillAgentProfileName(page, "Saved late");
+        gate.holdNextClientRequest("set_daemon_config_request");
+        await page.getByTestId("agent-profile-save-button").click();
+        await gate.waitForHeldClientRequest();
+        await runCommandCenterItem(page, "Schedules");
+        await expect(page).toHaveURL(/\/schedules/, { timeout: 30_000 });
+        gate.releaseHeldClientRequest();
+        await expect(mountedAgentProfileRows(page, "Saved late")).not.toHaveCount(0);
+        await expect(page).toHaveURL(/\/schedules/);
+        await page.goBack();
+        await expectAgentProfileList(page);
+      });
+
+      await test.step("saving a profile that was removed elsewhere keeps the draft", async () => {
+        await openAgentProfileEditor(page, "Saved late");
+        await fillAgentProfileName(page, "Draft of a removed profile");
+        await expect(mountedAgentProfileRows(page, "Saved late")).not.toHaveCount(0);
+        await writeHostAgentProfiles([legacy]);
+        await expect(mountedAgentProfileRows(page, "Saved late")).toHaveCount(0);
+        await page.getByTestId("agent-profile-save-button").click();
+        await expect(page.getByTestId("agent-profile-submit-error")).toHaveText(
+          "This profile no longer exists",
+        );
+        await expectAgentProfileNameDraft(page, "Draft of a removed profile");
+        const leave = () => agentProfileBackControl(page).click();
+        await answerDiscardQuestion(page, "accept", leave);
+        await expectAgentProfileList(page);
       });
 
       await test.step("the URL of a profile that is gone says so and leads to the list", async () => {
@@ -429,11 +464,13 @@ test.describe("Agent profiles settings", () => {
       // The Command Center opens a screen over Settings, so nothing is lost and nothing asks.
       await test.step("Command Center to Schedules and browser Back keeps the draft", async () => {
         await fillAgentProfileName(page, "Unsaved edit");
+        const unexpected = refuseDiscardQuestions(page);
         await runCommandCenterItem(page, "Schedules");
         await expect(page).toHaveURL(/\/schedules/, { timeout: 30_000 });
         await page.goBack();
         await expectAgentProfilePage(page, { id: profile.id, name: "Unsaved edit" });
         await expectAgentProfileNameDraft(page, "Unsaved edit");
+        expect(unexpected()).toEqual([]);
       });
 
       await test.step("back to the workspace", async () => {

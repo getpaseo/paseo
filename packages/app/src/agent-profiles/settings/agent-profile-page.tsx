@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { useNavigation } from "expo-router/react-navigation";
 import Copy from "lucide-react-native/icons/copy";
 import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -130,20 +131,42 @@ function ProfileForm({
   const actions = useAgentProfileActions(mutateProfiles);
   const { confirmAction, leaveWithoutAsking } = useSettingsLeave();
   const isShown = useCommittedKeyGuard(serverId);
+  const navigation = useNavigation();
   const profile = opened.mode === "edit" ? opened.profile : undefined;
+
+  // A write can land after another screen opened over this page. Leaving then would close that
+  // screen instead, so the page leaves when the user is back on it.
+  const leaveWhenInFront = useCallback(
+    (leave: () => void) => {
+      if (navigation.isFocused()) {
+        leaveWithoutAsking(leave);
+        return;
+      }
+      const unsubscribe = navigation.addListener("focus", () => {
+        unsubscribe();
+        if (isShown()) leaveWithoutAsking(leave);
+      });
+    },
+    [isShown, leaveWithoutAsking, navigation],
+  );
 
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
-      // The edited profile is replaced, not merged: `value` omits cleared fields.
-      await mutateProfiles((current) =>
-        profile
-          ? current.map((entry) => (entry.id === profile.id ? { id: entry.id, ...value } : entry))
-          : [...current, { id: generateAgentProfileId(), ...value }],
-      );
+      await mutateProfiles((current) => {
+        if (!profile) return [...current, { id: generateAgentProfileId(), ...value }];
+        // Removed by another client while this page was open: keep the draft and say so.
+        if (!current.some((entry) => entry.id === profile.id)) {
+          throw new Error(t("settings.host.agentProfiles.notFound"));
+        }
+        // Replaced, not merged: `value` omits cleared fields.
+        return current.map((entry) =>
+          entry.id === profile.id ? { id: entry.id, ...value } : entry,
+        );
+      });
     },
-    [mutateProfiles, profile],
+    [mutateProfiles, profile, t],
   );
-  const handleSaved = useCallback(() => leaveWithoutAsking(onBack), [leaveWithoutAsking, onBack]);
+  const handleSaved = useCallback(() => leaveWhenInFront(onBack), [leaveWhenInFront, onBack]);
 
   const { model, state, isDirty, save } = useAgentProfileFormSession({
     serverId,
@@ -169,22 +192,32 @@ function ProfileForm({
     const revision = model.getState().draftRevision;
     const duplicate = async () => {
       const copyId = await actions.duplicate(profile.id);
-      // Open the copy only while this page is up and holds the draft the user agreed to drop.
+      // Open the copy only while this page is in front and holds the draft the user agreed to drop.
       const draft = model.getState();
-      if (!copyId || !isShown() || (draft.isDirty && draft.draftRevision !== revision)) return;
+      if (!copyId || !isShown() || !navigation.isFocused()) return;
+      if (draft.isDirty && draft.draftRevision !== revision) return;
       leaveWithoutAsking(() => onOpenProfile(copyId));
     };
     confirmAction(() => void duplicate());
-  }, [actions, confirmAction, isShown, leaveWithoutAsking, model, onOpenProfile, profile]);
+  }, [
+    actions,
+    confirmAction,
+    isShown,
+    leaveWithoutAsking,
+    model,
+    navigation,
+    onOpenProfile,
+    profile,
+  ]);
 
   const handleRemove = useCallback(() => {
     if (!profile) return;
     const remove = async () => {
       const removed = await actions.remove(profile);
-      if (removed && isShown()) leaveWithoutAsking(onBack);
+      if (removed && isShown()) leaveWhenInFront(onBack);
     };
     void remove();
-  }, [actions, isShown, leaveWithoutAsking, onBack, profile]);
+  }, [actions, isShown, leaveWhenInFront, onBack, profile]);
 
   const handleAppearanceChange = useCallback(
     (value: { icon: string; color: string }) => model.setAppearance(value),

@@ -46,6 +46,16 @@ export async function seedAgentProfiles(profiles: AgentProfile[]): Promise<HostS
   };
 }
 
+/** Another client writes the host's list while this app is open. */
+export async function writeHostAgentProfiles(profiles: AgentProfile[]): Promise<void> {
+  const client = await connectAgentProfilesClient();
+  try {
+    await client.patchDaemonConfig({ agentProfiles: profiles });
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
 export async function stageLegacyFavoritesForHostMigration(
   page: Page,
   favorites: Array<{ provider: string; modelId: string }>,
@@ -174,6 +184,13 @@ export function agentProfileRow(page: Page, name: string): Locator {
     .locator('[data-testid^="agent-profile-row-"]')
     .filter({ has: page.getByText(name, { exact: true }) })
     .filter({ visible: true });
+}
+
+/** Rows of a profile anywhere in the document, the list's under an open page included. */
+export function mountedAgentProfileRows(page: Page, name: string): Locator {
+  return page
+    .locator('[data-testid^="agent-profile-row-"]')
+    .filter({ has: page.getByText(name, { exact: true }) });
 }
 
 export async function expectAgentProfile(
@@ -549,6 +566,13 @@ export async function switchSettingsSectionWithConfirm(
   );
 }
 
+export async function browserBackWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => page.goBack());
+}
+
 export async function browserHistoryJumpWithConfirm(
   page: Page,
   delta: number,
@@ -569,6 +593,20 @@ export function recordDiscardQuestions(page: Page): () => string[] {
   page.on("dialog", record);
   return () => {
     page.off("dialog", record);
+    return questions;
+  };
+}
+
+/** For steps that must not ask: a question is dismissed, so the step goes on and reports it. */
+export function refuseDiscardQuestions(page: Page): () => string[] {
+  const questions: string[] = [];
+  const refuse = (dialog: Dialog) => {
+    questions.push(dialog.message());
+    void dialog.dismiss();
+  };
+  page.on("dialog", refuse);
+  return () => {
+    page.off("dialog", refuse);
     return questions;
   };
 }
