@@ -23,7 +23,14 @@ interface Request<Result> {
   fail: (message: string) => void;
 }
 
-type UpdateObservation = ReturnType<DaemonClient["observeProviderUpdates"]>;
+/** The part of the client an installation is read through. */
+type HostClient = Pick<
+  DaemonClient,
+  "inspectProviderInstallation" | "checkProviderUpdates" | "observeProviderUpdates"
+>;
+type Inspection = Awaited<ReturnType<HostClient["inspectProviderInstallation"]>>;
+type UpdateCheck = Awaited<ReturnType<HostClient["checkProviderUpdates"]>>;
+type UpdateObservation = ReturnType<HostClient["observeProviderUpdates"]>;
 type UpdateListener = Parameters<UpdateObservation["subscribe"]>[0];
 
 /** A host that answers each inspection and update check only when told to. */
@@ -40,17 +47,17 @@ function installationHost() {
       });
     }
   };
-  const client = {
-    inspectProviderInstallation: (provider: string) =>
-      new Promise((resolve) => {
+  const client: HostClient = {
+    inspectProviderInstallation: (provider) =>
+      new Promise<Inspection>((resolve) => {
         const answered = { requestId: "inspect", provider };
         inspections.push({
           answer: (installation) => resolve({ ...answered, installation, error: null }),
           fail: (error) => resolve({ ...answered, installation: null, error }),
         });
       }),
-    checkProviderUpdates: (provider: string) =>
-      new Promise((resolve) => {
+    checkProviderUpdates: (provider) =>
+      new Promise<UpdateCheck>((resolve) => {
         const answered = { requestId: "updates", provider };
         updateChecks.push({
           answer: (updateCheck) => resolve({ ...answered, updateCheck, error: null }),
@@ -58,13 +65,15 @@ function installationHost() {
         });
       }),
     observeProviderUpdates: () => ({
-      subscribe: (observer: UpdateListener) => {
+      subscriptionId: null,
+      ready: new Promise<never>(() => {}),
+      subscribe: (observer) => {
         observers.add(observer);
         return () => observers.delete(observer);
       },
       release: async () => {},
     }),
-  } as unknown as DaemonClient;
+  };
   return { client, inspections, updateChecks, reportUpdate };
 }
 
@@ -99,7 +108,7 @@ function saved(
 const keyMissing = saved({}, { keyStored: false });
 
 /** The part of the runtime store the hook reads: each host's client. */
-function storeFor(hosts: Record<string, { client: DaemonClient }>): HostRuntimeStore {
+function storeFor(hosts: Record<string, { client: HostClient }>): HostRuntimeStore {
   return {
     subscribe: () => () => {},
     getSnapshot: (serverId: string) => ({ client: hosts[serverId]?.client ?? null }),
@@ -159,12 +168,14 @@ function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[]
   );
   const rerender = renderInHost(tree("host", "claude-work"));
 
-  /** Writes the key. The host's push reaches the page before the writer's own read returns. */
+  /** Writes the key. The host's push reaches the page before the host answers the write. */
   const writeKey = async (value: string | null) => {
     const entries = [saved({}, { keyStored: value !== null })];
+    const answerWrite = settings.holdSecretReplies();
     const written = settings.writer().saveSecret("apiKey", value);
-    await expect.poll(() => settings.snapshots.length).toBeGreaterThan(0);
     publish(entries);
+    answerWrite();
+    await expect.poll(() => settings.snapshots.length).toBeGreaterThan(0);
     settings.snapshots.shift()?.("after the write", entries);
     await written;
   };
@@ -216,6 +227,15 @@ describe("a provider's installation", () => {
     await expect.poll(() => asked(page)).toEqual([2, 2]);
     expect(page.read()).toEqual(showing("1.0.0", "2.0.0"));
     expect(page.rendered).not.toContain("loading");
+    await answer(page, 2, "1.1.0", "2.1.0");
+  });
+
+  it("is inspected and checked for updates again when refreshed", async () => {
+    const page = openPage();
+    await answer(page, 1, "1.0.0", "2.0.0");
+
+    page.refresh();
+
     await answer(page, 2, "1.1.0", "2.1.0");
   });
 

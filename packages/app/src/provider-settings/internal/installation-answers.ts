@@ -32,7 +32,7 @@ function waitsForSecret({ entry }: InstallationSubject): boolean {
   return readMissingSecret(entry?.instanceSettings) !== null;
 }
 
-export function asksAboutInstallation(subject: InstallationSubject): boolean {
+function asksAboutInstallation(subject: InstallationSubject): boolean {
   if (!subject.supported || subject.client === null) return false;
   return subject.entry !== null && !waitsForSecret(subject);
 }

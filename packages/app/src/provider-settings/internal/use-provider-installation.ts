@@ -13,7 +13,6 @@ import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import {
-  asksAboutInstallation,
   installationQuery,
   readInstallation,
   readUpdates,
@@ -58,9 +57,11 @@ export function useProviderInstallation(input: {
     disconnectedMessage: t("workspace.terminal.hostDisconnected"),
   };
 
-  const installationQueryResult = useFetchQuery(installationQuery(subject));
+  const inspection = installationQuery(subject);
+  const installationQueryResult = useFetchQuery(inspection);
   const state = readInstallation(queryClient, subject, installationQueryResult);
-  const updatesQueryResult = useFetchQuery(updateCheckQuery(subject, state));
+  const updateCheck = updateCheckQuery(subject, state);
+  const updatesQueryResult = useFetchQuery(updateCheck);
   const updates = readUpdates(queryClient, subject, state, updatesQueryResult);
 
   // A refresh runs through the queries so its answer or its failure is what the screen shows.
@@ -151,13 +152,11 @@ export function useProviderInstallation(input: {
 
   const { mutate: mutateInstallation } = refreshInstallation;
   const { mutate: mutateUpdates } = refreshUpdates;
-  const asks = asksAboutInstallation(subject);
-  const installed = updates.status !== "hidden";
   const refresh = useCallback(() => {
-    if (!asks) return;
+    if (!inspection.enabled) return;
     mutateInstallation();
-    if (installed) mutateUpdates();
-  }, [asks, installed, mutateInstallation, mutateUpdates]);
+    if (updateCheck.enabled) mutateUpdates();
+  }, [inspection.enabled, updateCheck.enabled, mutateInstallation, mutateUpdates]);
 
   const refreshing = refreshInstallation.isPending || refreshUpdates.isPending;
   return { state, updates, action, refresh, refreshing };
