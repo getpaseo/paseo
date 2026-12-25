@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { UnistylesRuntime } from "react-native-unistyles";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -123,6 +123,7 @@ async function setHostProfiles(serverIds: readonly string[]): Promise<void> {
 interface ProbeSnapshot {
   selectedServerId: string | null;
   selectedSwatch: string | null;
+  selectedOptionId: string | null;
   systemSelected: boolean;
   theme: string;
 }
@@ -141,6 +142,7 @@ function Probe() {
   latestProbe = {
     selectedServerId: selected?.serverId ?? null,
     selectedSwatch: selected?.swatch ?? null,
+    selectedOptionId: options.find((option) => option.selected)?.id ?? null,
     systemSelected: systemOption?.selected ?? false,
     theme: settings.theme,
   };
@@ -149,7 +151,9 @@ function Probe() {
     swatch: selected?.swatch ?? null,
   });
   selectBuiltInFn = (id: string) => {
-    options.find((option) => option.id === id)?.select();
+    const option = options.find((candidate) => candidate.id === id);
+    if (!option) throw new Error(`No "${id}" theme in the picker`);
+    option.select();
   };
   resetSettingsFn = resetSettings;
   return null;
@@ -395,11 +399,15 @@ describe("AppearanceProvider System dark side", () => {
   const surface = (name: "light" | "dark" | (typeof THEME_TO_UNISTYLES)["dark"]) =>
     UnistylesRuntime.getTheme(name).colors.surface0;
 
-  async function select(id: string): Promise<void> {
-    await act(async () => {
-      selectBuiltInFn?.(id);
+  /** Picks a tile and waits until that tile is selected and `saved` is what storage holds. */
+  async function select(id: string, saved: string): Promise<void> {
+    if (!selectBuiltInFn) throw new Error("The theme picker is not mounted");
+    const pick = selectBuiltInFn;
+    await act(async () => pick(id));
+    await vi.waitFor(async () => {
+      expect(latestProbe).toMatchObject({ theme: saved, selectedOptionId: id });
+      expect((await readStoredAppSettings())?.theme).toBe(saved);
     });
-    await flushEffects();
   }
 
   it("is pure black on a new install", async () => {
@@ -419,18 +427,20 @@ describe("AppearanceProvider System dark side", () => {
     expect(UnistylesRuntime.hasAdaptiveThemes).toBe(true);
     expect(surface("dark")).toBe(TEAL);
 
-    await select("system");
-    expect((await readStoredAppSettings())?.theme).toBe("auto");
+    await select("system", "auto");
+    expect(surface("dark")).toBe(TEAL);
 
-    await select("light");
-    await select("system");
-    expect((await readStoredAppSettings())?.theme).toBe("system");
+    await select("light", "light");
+    expect(UnistylesRuntime.hasAdaptiveThemes).toBe(false);
+
+    await select("system", "system");
+    expect(UnistylesRuntime.hasAdaptiveThemes).toBe(true);
     expect(surface("dark")).toBe(PURE_BLACK);
   });
 
   it("leaves the Dark theme teal", async () => {
     await mountProvider();
-    await select("dark");
+    await select("dark", "dark");
 
     expect(UnistylesRuntime.hasAdaptiveThemes).toBe(false);
     expect(UnistylesRuntime.themeName).toBe(THEME_TO_UNISTYLES.dark);
