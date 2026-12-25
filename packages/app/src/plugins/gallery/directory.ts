@@ -38,6 +38,16 @@ export function mergeDirectories(
 }
 
 /**
+ * The directories to merge: those before the first that is still loading. A later one's copy of a
+ * listing could still be replaced, and `directoryReader` does not know its host yet either.
+ */
+export function knownIndexes(directories: readonly HostDirectory[]): PluginListingIndex[] {
+  const loading = directories.findIndex(({ pending }) => pending);
+  const known = loading === -1 ? directories : directories.slice(0, loading);
+  return known.flatMap(({ index }) => index ?? []);
+}
+
+/**
  * The directory to read a listing from: the one whose copy the merged directory shows. Undefined while
  * an earlier host may still turn out to list it, so the answer never changes.
  */

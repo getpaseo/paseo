@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PluginListing, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
-import { directoryReader, mergeDirectories } from "./directory";
+import { directoryReader, knownIndexes, mergeDirectories, type HostDirectory } from "./directory";
 
 function listing(id: string, name = id): PluginListing {
   return {
@@ -90,6 +90,20 @@ describe("directoryReader", () => {
   it("waits for an earlier host instead of changing its answer later", () => {
     const directories = [{ serverId: "laptop", pending: true }, answered("desk", team)];
     expect(directoryReader(directories, "acme/timer")).toBeUndefined();
+  });
+
+  it("shows no listing before its reader is known", () => {
+    const shownFrom = (desk: HostDirectory) => {
+      const directories = [answered("laptop", directory("own", [])), desk, answered("box", main)];
+      const shown = mergeDirectories(knownIndexes(directories))!.plugins;
+      return shown.map(({ id, name }) => [name, directoryReader(directories, id)?.serverId]);
+    };
+    expect(shownFrom({ serverId: "desk", pending: true })).toEqual([]);
+    expect(shownFrom(answered("desk", team))).toEqual([
+      ["Team timer", "desk"],
+      ["team/deploy", "desk"],
+      ["acme/notes", "box"],
+    ]);
   });
 
   it("asks the first host about a listing no directory has", () => {

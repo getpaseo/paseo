@@ -18,7 +18,7 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { directoryReader, mergeDirectories } from "./directory";
+import { directoryReader, knownIndexes, mergeDirectories } from "./directory";
 import type { ListingAnswer } from "./install-target";
 import { directoryHosts, type PluginHost } from "./plugin-hosts";
 import { buildPluginListingRoute } from "./routes";
@@ -90,9 +90,6 @@ function pluginListingQueryInput({
   };
 }
 
-const selectIndexes = (queries: readonly { data?: PluginListingIndex }[]) =>
-  queries.flatMap(({ data }) => data ?? []);
-
 /** These hosts' directories as one. Where two list the same plugin, the first host's stands for it. */
 export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
   const queryClient = useQueryClient();
@@ -103,14 +100,14 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
       pluginDirectoryQueryInput({ client: clientOf(serverId), serverId, enabled: true }),
     ),
   );
-  const indexes = useShallow(selectIndexes)(queries);
-  const index = useMemo(() => mergeDirectories(indexes), [indexes]);
   const directories = readers.map(({ serverId }, position) => {
     const { data, isPending } = queries[position]!;
     return { serverId, pending: isPending, index: data };
   });
+  const indexes = useShallow(knownIndexes)(directories);
+  const index = useMemo(() => mergeDirectories(indexes), [indexes]);
   return {
-    /** The plugins of the hosts that answered so far. */
+    /** The plugins whose reader is known so far. */
     index,
     pending: queries.some((query) => query.isPending),
     /** The host's directory to read a listing from. Undefined while that is not known. */
