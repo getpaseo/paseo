@@ -2,15 +2,24 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProviderInstallationUpdate } from "@getpaseo/protocol/messages";
-import { useFetchQuery } from "@/data/query";
-import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import type {
   ProviderInstallationState,
   ProviderUpdateAction,
   ProviderUpdatesState,
-} from "./provider-installation-section";
-import { applyProviderUpdateProgress } from "./provider-update-progress";
+} from "@/components/provider-installation-section";
+import { applyProviderUpdateProgress } from "@/components/provider-update-progress";
+import { askProviderInstallationAgain } from "@/data/provider-installation";
+import { useFetchQuery } from "@/data/query";
+import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import {
+  installationQuery,
+  readInstallation,
+  readUpdates,
+  updateCheckQuery,
+  type InstallationSubject,
+} from "./installation-answers";
+import type { ProviderEntry } from "./provider-config";
 
 export interface ProviderInstallationRead {
   state: ProviderInstallationState;
@@ -31,75 +40,50 @@ export interface ProviderInstallationRead {
 export function useProviderInstallation(input: {
   serverId: string;
   provider: string;
-  visible: boolean;
+  /** The provider in the host's snapshot, or null until it arrives. */
+  entry: ProviderEntry | null;
 }): ProviderInstallationRead {
-  const { serverId, provider, visible } = input;
+  const { serverId, provider, entry } = input;
   const supported = useHostFeature(serverId, "providerInstallation");
   const client = useHostRuntimeClient(serverId);
   const queryClient = useQueryClient();
   const { t } = useTranslation();
-  const enabled = supported && visible && Boolean(client);
-  const installationKey = ["provider-installation", serverId, provider] as const;
-  const updatesKey = ["provider-updates", serverId, provider] as const;
+  const subject: InstallationSubject = {
+    serverId,
+    provider,
+    entry,
+    supported,
+    client,
+    disconnectedMessage: t("workspace.terminal.hostDisconnected"),
+  };
 
-  const inspect = useCallback(
-    async (refresh: boolean) => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      const result = await client.inspectProviderInstallation(provider, { refresh });
-      if (result.error) throw new Error(result.error);
-      return result.installation;
-    },
-    [client, provider, t],
-  );
-  const checkForUpdates = useCallback(
-    async (refresh: boolean) => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      const result = await client.checkProviderUpdates(provider, { refresh });
-      if (result.error) throw new Error(result.error);
-      return result.updateCheck;
-    },
-    [client, provider, t],
-  );
-
-  // The host caches both answers, so reading on every open is cheap.
-  const installationQuery = useFetchQuery({
-    queryKey: installationKey,
-    queryFn: () => inspect(false),
-    enabled,
-    dataShape: "value",
-    staleTimeMs: 0,
-  });
-  const installed = installationQuery.data?.inspection?.status === "installed";
-  const updatesQuery = useFetchQuery({
-    queryKey: updatesKey,
-    queryFn: () => checkForUpdates(false),
-    enabled: enabled && installed,
-    dataShape: "value",
-    staleTimeMs: 0,
-  });
+  const inspection = installationQuery(subject);
+  const installationQueryResult = useFetchQuery(inspection);
+  const state = readInstallation(queryClient, subject, installationQueryResult);
+  const updateCheck = updateCheckQuery(subject, state);
+  const updatesQueryResult = useFetchQuery(updateCheck);
+  const updates = readUpdates(queryClient, subject, state, updatesQueryResult);
 
   // A refresh runs through the queries so its answer or its failure is what the screen shows.
   // `staleTime: 0` overrides the app default so the request always goes out.
   const refreshInstallation = useMutation({
-    mutationFn: () =>
-      queryClient.fetchQuery({
-        queryKey: installationKey,
-        queryFn: () => inspect(true),
-        staleTime: 0,
-      }),
+    mutationFn: () => {
+      const { queryKey, queryFn } = installationQuery(subject, { refresh: true });
+      return queryClient.fetchQuery({ queryKey, queryFn, staleTime: 0 });
+    },
   });
   const refreshUpdates = useMutation({
-    mutationFn: () =>
-      queryClient.fetchQuery({
-        queryKey: updatesKey,
-        queryFn: () => checkForUpdates(true),
-        staleTime: 0,
-      }),
+    mutationFn: () => {
+      const { queryKey, queryFn } = updateCheckQuery(subject, state, { refresh: true });
+      return queryClient.fetchQuery({ queryKey, queryFn, staleTime: 0 });
+    },
   });
+  // An update already running is followed even while the provider waits for a secret.
+  const observes = supported && entry !== null && Boolean(client);
   // The host owns the update; this view follows it while open and catches up on reopen.
   const [currentUpdate, setCurrentUpdate] = useState<ProviderInstallationUpdate | null>(null);
   useEffect(() => {
-    if (!enabled || !client) return;
+    if (!observes || !client) return;
     const subscription = client.observeProviderUpdates(provider);
     // The update this view saw running. Its success arrives as live progress, or as the snapshot
     // a reconnect delivers when the progress was missed; either way the host dropped its cached
@@ -114,10 +98,7 @@ export function useProviderInstallation(input: {
       if (operation.id !== runningId) return;
       runningId = null;
       if (operation.status !== "succeeded") return;
-      void queryClient.invalidateQueries({
-        queryKey: ["provider-installation", serverId, provider],
-      });
-      void queryClient.invalidateQueries({ queryKey: ["provider-updates", serverId, provider] });
+      askProviderInstallationAgain(queryClient, serverId, provider);
     };
     const detach = subscription.subscribe({
       snapshot: (response) => {
@@ -142,7 +123,7 @@ export function useProviderInstallation(input: {
         .release()
         .catch((failure) => console.warn("Failed to release provider update observation", failure));
     };
-  }, [client, enabled, provider, queryClient, serverId]);
+  }, [client, observes, provider, queryClient, serverId]);
   const startUpdate = useMutation({
     mutationFn: async () => {
       if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -172,23 +153,10 @@ export function useProviderInstallation(input: {
   const { mutate: mutateInstallation } = refreshInstallation;
   const { mutate: mutateUpdates } = refreshUpdates;
   const refresh = useCallback(() => {
-    if (!supported || !client) return;
+    if (!inspection.enabled) return;
     mutateInstallation();
-    if (installed) mutateUpdates();
-  }, [client, installed, mutateInstallation, mutateUpdates, supported]);
-
-  let state: ProviderInstallationState;
-  if (!supported) state = { status: "unsupported" };
-  else if (installationQuery.isPending) state = { status: "loading" };
-  else if (installationQuery.isError)
-    state = { status: "error", message: installationQuery.error.message };
-  else state = { status: "ready", installation: installationQuery.data ?? null };
-
-  let updates: ProviderUpdatesState;
-  if (!supported || !installed) updates = { status: "hidden" };
-  else if (updatesQuery.isPending) updates = { status: "loading" };
-  else if (updatesQuery.isError) updates = { status: "error", message: updatesQuery.error.message };
-  else updates = { status: "ready", updateCheck: updatesQuery.data ?? null };
+    if (updateCheck.enabled) mutateUpdates();
+  }, [inspection.enabled, updateCheck.enabled, mutateInstallation, mutateUpdates]);
 
   const refreshing = refreshInstallation.isPending || refreshUpdates.isPending;
   return { state, updates, action, refresh, refreshing };

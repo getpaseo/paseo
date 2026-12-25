@@ -1,8 +1,8 @@
-import type { ProviderInstallationRead } from "@/components/provider-installation";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { readBlocker, type Blocker } from "./blocker";
 import { readMissingSecret } from "./instance-settings";
 import type { ProviderEntry } from "./provider-config";
+import type { ProviderInstallationRead } from "./use-provider-installation";
 
 /** What a provider's list row says under its name. */
 export type RowSummary =

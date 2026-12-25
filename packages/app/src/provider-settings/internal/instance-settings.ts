@@ -9,7 +9,12 @@ import {
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
-import { replaceProvidersSnapshotFetch } from "@/data/providers-snapshot";
+import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
+import { askProviderInstallationAgain } from "@/data/provider-installation";
+import {
+  providersSnapshotQueryKey,
+  replaceProvidersSnapshotFetch,
+} from "@/data/providers-snapshot";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
@@ -119,6 +124,13 @@ export function createProviderSettingsWriter({
   // writes for one host and provider one at a time, across every form that makes them, so each
   // reads what the one before it stored.
   const scope = { id: `provider-settings:${serverId}:${providerId}` };
+  const isStored = (key: string) => {
+    const snapshot = queryClient.getQueryData<GetProvidersSnapshotResponseMessage["payload"]>(
+      providersSnapshotQueryKey(serverId),
+    );
+    const entry = snapshot?.entries.find((candidate) => candidate.provider === providerId);
+    return entry?.instanceSettings?.secretStatus[key] === true;
+  };
   return {
     saveValue(key, value) {
       const write = new MutationObserver<void, Error, SettingWrite>(queryClient, {
@@ -153,6 +165,8 @@ export function createProviderSettingsWriter({
     },
     async saveSecret(key, value) {
       if (!client) throw new Error(unavailableMessage);
+      // Read before the write, because the host's push can arrive ahead of its answer.
+      const replaced = value !== null && isStored(key);
       const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
       if (error) throw new Error(error);
       // The answer does not update the snapshot, which is the only record of whether a secret is
@@ -161,6 +175,8 @@ export function createProviderSettingsWriter({
       await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
         () => {},
       );
+      // A replaced secret publishes the same settings as before, so nothing else would ask again.
+      if (replaced) askProviderInstallationAgain(queryClient, serverId, providerId);
     },
   };
 }

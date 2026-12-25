@@ -2,7 +2,6 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useProviderInstallation } from "@/components/provider-installation";
 import { SettingsAddRow, SettingsCard } from "@/components/settings";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -17,6 +16,7 @@ import { ProviderNotice } from "./provider-notice";
 import { ProviderRow } from "./provider-row";
 import { readRowSummary } from "./row-summary";
 import type { ProviderSheetFrame } from "./sheet-frame";
+import { useProviderInstallation } from "./use-provider-installation";
 
 export interface ProviderListProps {
   serverId: string;
@@ -65,7 +65,8 @@ export function ProviderList({
           if (!entry) return null;
           return (
             <ListedProvider
-              key={definition.id}
+              // The host is part of the key, so nothing read on one host shows on another.
+              key={`${serverId}:${definition.id}`}
               serverId={serverId}
               entry={entry}
               label={definition.label}
@@ -121,11 +122,7 @@ function ListedProvider({
   onOpen: (provider: string) => void;
   onToggle: (provider: string, enabled: boolean) => void;
 }) {
-  const installation = useProviderInstallation({
-    serverId,
-    provider: entry.provider,
-    visible: true,
-  });
+  const installation = useProviderInstallation({ serverId, provider: entry.provider, entry });
   const icon = useMemo(
     () => <ProviderGlyph serverId={serverId} provider={entry.provider} />,
     [entry.provider, serverId],

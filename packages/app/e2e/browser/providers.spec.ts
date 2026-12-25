@@ -573,7 +573,10 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await expect(page.getByTestId("provider-sign-in-command")).toHaveCount(0);
     });
 
+    const installation = page.getByTestId("provider-installation");
+
     await test.step("saves a Base URL and a name without losing the key typed beside them", async () => {
+      await expect(installation).toBeVisible();
       await chooseProviderSetting(page, {
         field: "Credential source",
         current: "CLI login",
@@ -583,7 +586,8 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       // The key is setup left to do, said once and by its field's name.
       await expectProviderStatus(page, "Needs API key");
       await expect(page.getByText(/is missing its API key/)).toHaveCount(0);
-      await expect(page.getByText("Couldn't check this installation")).toHaveCount(0);
+      // The host refuses to inspect until the key is set, so there is nothing to show.
+      await expect(installation).toHaveCount(0);
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);
       await saveProviderText(page, { field: "Base URL", value: "https://api.z.ai/api/anthropic" });
@@ -638,6 +642,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
 
       await expect(page.getByRole("button", { name: "Clear API key", exact: true })).toBeEnabled();
       await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("");
+      await expect(installation).toBeVisible();
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
         .toMatchObject({
