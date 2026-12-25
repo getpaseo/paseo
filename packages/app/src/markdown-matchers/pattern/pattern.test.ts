@@ -13,6 +13,14 @@ function translate(pattern: RegExp): string {
   return result.pattern.source;
 }
 
+function compiled(pattern: RegExp): MarkdownMatcherPattern {
+  const result = compileMarkdownMatcherPattern(pattern);
+  if (!result.ok) {
+    throw new Error(`${pattern} was rejected: ${result.problem}`);
+  }
+  return result.pattern;
+}
+
 function problemWith(pattern: RegExp): string | null {
   const result = compileMarkdownMatcherPattern(pattern);
   return result.ok ? null : result.problem;
@@ -41,6 +49,12 @@ function originalSpans(pattern: RegExp, text: string): string[] {
 
 function translatedSpans(pattern: RegExp, text: string): string[] {
   return spans(new RegExp(translate(pattern), "g"), text);
+}
+
+/** Matches the pattern finds in `text` and then does not own. */
+function disownedMatches(pattern: MarkdownMatcherPattern, text: string): string[] {
+  const found = [...text.matchAll(new RegExp(pattern.source, "g"))].map((match) => match[0]);
+  return found.filter((match) => !pattern.matchesText(match));
 }
 
 const REAL_WORLD_PATTERNS: readonly (readonly [RegExp, string])[] = [
@@ -240,6 +254,8 @@ describe("compileMarkdownMatcherPattern", () => {
             text,
             spans: originalSpans(pattern, text),
           });
+          const disowned = disownedMatches(result.pattern, text);
+          expect({ pattern, text, disowned }).toEqual({ pattern, text, disowned: [] });
         }
       }
       expect(compared).toBeGreaterThan(1000);
@@ -502,6 +518,57 @@ describe("compileMarkdownMatcherPattern", () => {
         'the pattern has 33 alternatives separated by "|"; the limit is 32',
       );
     });
+  });
+});
+
+describe("matching a match on its own", () => {
+  it.each([
+    [/\bé\d+/, "^(?:é[0-9]+)$"],
+    [/\b[A-Z]{2,5}-\d+\b/, "^(?:[A-Z]{2,5}-[0-9]+)$"],
+    [/(?<=\w)#\d+/, "^(?:#[0-9]+)$"],
+    [/404/, "^(?:404)$"],
+    [/\bENG-\d+\b|(?<![\w.])#\d+(?!\w)/, "^(?:ENG-[0-9]+|#[0-9]+)$"],
+  ])("drops what %s reads outside its match", (pattern, expected) => {
+    expect(compiled(pattern).wholeTextSource).toBe(expected);
+  });
+
+  it.each([
+    { pattern: /\bé\d+/, owns: ["é42"], rejects: ["xé42", "é42x", "é"] },
+    {
+      pattern: /\b[A-Z]{2,5}-\d+\b/,
+      owns: ["ENG-412"],
+      rejects: ["foo ENG-412", "ENG-412 bar", "ENG-412x", "ENG-", "eng-412"],
+    },
+    { pattern: /(?<=\w)#\d+/, owns: ["#12"], rejects: ["a#12", "#12a", "#"] },
+    { pattern: /\beng-\d+\b/i, owns: ["eng-7", "Eng-7"], rejects: ["xeng-7", "eng-7x"] },
+    { pattern: /(?<=\w)#\d+|\bINC-\d+\b/, owns: ["#1", "INC-2"], rejects: ["#1INC-2"] },
+    // A lookbehind inside a group, or after an optional part, still reads outside some matches.
+    { pattern: /(?:(?<=\w)#|!)\d+/, owns: ["#1", "!1"], rejects: ["a#1"] },
+    { pattern: /x?(?<=\w)#\d+/, owns: ["#12", "x#12"], rejects: ["y#12"] },
+    { pattern: /#\d+(?=\w)x?/, owns: ["#12", "#12x"], rejects: ["#12y"] },
+    // \B after the last character asks for a letter that the match does not hold.
+    { pattern: /@[a-z]+\B/, owns: ["@ab"], rejects: ["@ab1"] },
+    // \b after a part that may or may not end in a letter.
+    { pattern: /#[A-Z-]+\b/, owns: ["#AB", "#AB-"], rejects: ["#ab"] },
+  ])("$pattern owns only what it can match", ({ pattern, owns, rejects }) => {
+    const matcher = compiled(pattern);
+    expect(owns.filter((text) => !matcher.matchesText(text))).toEqual([]);
+    expect(rejects.filter((text) => matcher.matchesText(text))).toEqual([]);
+  });
+
+  it.each([
+    { pattern: /#(?=[A-Z])\w+/, owns: "#Ab", rejects: "#ab" },
+    { pattern: /#\w+(?<![0-9])/, owns: "#1a", rejects: "#a1" },
+    { pattern: /@[a-z](?!x)[a-z]/, owns: "@ay", rejects: "@ax" },
+    { pattern: /#[a-z-]\b[a-z-]/, owns: "#a-", rejects: "#ab" },
+  ])("$pattern keeps the checks on its own characters", ({ pattern, owns, rejects }) => {
+    const matcher = compiled(pattern);
+    expect(matcher.matchesText(owns)).toBe(true);
+    expect(matcher.matchesText(rejects)).toBe(false);
+  });
+
+  it.each(REAL_WORLD_PATTERNS)("owns everything %s finds", (pattern) => {
+    expect(disownedMatches(compiled(pattern), SAMPLE_TEXT)).toEqual([]);
   });
 });
 
