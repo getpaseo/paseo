@@ -3491,9 +3491,11 @@ export class VoiceAssistantWebSocketServer {
     if (connection.lifecycle !== "reconnectable") {
       return;
     }
-    if (this.externalSessionsByKey.get(connection.sessionKey) === connection) {
-      this.externalSessionsByKey.delete(connection.sessionKey);
+    // A session that has ended is no longer listed, and must not come back.
+    if (this.externalSessionsByKey.get(connection.sessionKey) !== connection) {
+      return;
     }
+    this.externalSessionsByKey.delete(connection.sessionKey);
     connection.sessionKey = sessionConnectionKey(
       connection.principalId,
       connection.clientId,
@@ -3970,6 +3972,8 @@ export class VoiceAssistantWebSocketServer {
       // has to be signed in first.
       ensureSignInWithoutPassword: () => {
         if (restsOnMoreThanPassword(connection)) return true;
+        // Ended while its current password was being checked: there is nobody left to sign in.
+        if (!this.snapshotSessionConnections().includes(connection)) return false;
         const removal = this.accessService?.prepareForPasswordRemoval(
           this.accessCallerOf(connection),
         );

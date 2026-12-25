@@ -1296,6 +1296,27 @@ describe("AccessService", () => {
     },
   );
 
+  test("removing the password signs the device in where only the relay requires an invite", async () => {
+    const harness = await createHarness();
+    harness.service.setPolicy(LOCAL_OWNER, { relayRequiresAuth: true });
+    await harness.passwordStore.setPassword({ password: "secret-pass", isLocalCredential: false });
+    const provenDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Phone",
+      clientType: "mobile",
+    };
+
+    // The route in use needs no invite; the relay still does.
+    const removal = harness.service.prepareForPasswordRemoval({
+      accountId: "owner",
+      transport: "direct",
+      provenDevice,
+    });
+
+    expect(removal).toMatchObject({ kind: "signed_in", stored: true });
+  });
+
   test("setting a password turns access control on and enrolls the caller's device", async () => {
     const harness = await createHarness();
     const device = {

@@ -16,6 +16,7 @@ import {
   signedIn,
   type RunningHost,
 } from "./test-utils/admission-host.js";
+import type { DaemonClient } from "./test-utils/daemon-client.js";
 
 /**
  * What a change to the password or access control does to sessions that are already connected.
@@ -33,6 +34,15 @@ const REMOVAL_REFUSED =
   "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.";
 
 const hosts = createAdmissionHosts();
+
+/** Every saved sign-in the host holds for a device key, removed ones included. */
+async function savedSignInsOf(operator: DaemonClient, key: DeviceKey): Promise<string[]> {
+  const { accounts } = await operator.listAccessAccounts();
+  return accounts
+    .flatMap((account) => account.credentials ?? [])
+    .filter((credential) => credential.publicKeyB64 === key.publicKeyB64)
+    .map((credential) => credential.id);
+}
 
 afterEach(() => hosts.stopAll());
 afterAll(() => hosts.dispose());
@@ -340,6 +350,21 @@ describe("removing the password", () => {
     });
   });
 
+  test("ties a session to the sign-in its device saved since it connected, and stores nothing new", async () => {
+    const host = await hosts.start("off", "config.json");
+    const operator = await host.operator();
+    const key = createDeviceKey();
+    const caller = await host.connect("direct", passwordAlone(key));
+    const saved = signedIn(await host.connect("direct", { password: PASSWORD, key }));
+
+    expect(await remove(caller)).toMatchObject({ ...REMOVED, ...NOTHING_NEW });
+    expect(await savedSignInsOf(operator, key)).toEqual([saved.credentialId]);
+
+    await operator.revokeAccessCredential(saved.credentialId);
+
+    expect(await caller.status()).toBe("closed 4401 Credential revoked");
+  });
+
   test("never signs in the local route", async () => {
     const host = await hosts.start("off", "config.json");
     const key = createDeviceKey();
@@ -377,11 +402,9 @@ describe("removing the password", () => {
     const caller = await host.connect("direct", passwordAlone(key));
 
     async function removeSavedSignIn(): Promise<void> {
-      const { accounts } = await operator.listAccessAccounts();
-      const saved = accounts
-        .flatMap((account) => account.credentials ?? [])
-        .filter((credential) => credential.publicKeyB64 === key.publicKeyB64);
-      for (const credential of saved) await operator.revokeAccessCredential(credential.id);
+      for (const id of await savedSignInsOf(operator, key)) {
+        await operator.revokeAccessCredential(id);
+      }
     }
 
     return { caller, removeSavedSignIn };
