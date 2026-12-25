@@ -224,6 +224,8 @@ interface RenderProviderImageOutputOptions {
   messageId?: string | null;
 }
 
+const TOOL_IMAGE_PREFIX = "tool-image:";
+
 export function createProviderImageMessageId(
   toolCallId: string | null | undefined,
   imageIndex = 0,
@@ -232,7 +234,17 @@ export function createProviderImageMessageId(
   if (!normalized) {
     return undefined;
   }
-  return `tool-image:${normalized}:${imageIndex}`;
+  return `${TOOL_IMAGE_PREFIX}${normalized}:${imageIndex}`;
+}
+
+// A later assistant chunk can be projected into the same row as the screenshot.
+export function textAfterProviderImage(
+  item: Extract<AgentTimelineItem, { type: "assistant_message" }>,
+): string | null {
+  if (!item.messageId?.startsWith(TOOL_IMAGE_PREFIX)) return null;
+  const text = item.text.trimStart();
+  const image = PROVIDER_IMAGE_MARKDOWN.exec(text);
+  return image ? text.slice(image[0].length).trimStart() : null;
 }
 
 function nonEmptyString(value: string | null | undefined): string | null {

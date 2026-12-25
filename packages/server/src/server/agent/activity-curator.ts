@@ -6,6 +6,8 @@ import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-p
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { projectTimelineRows, selectItemsByProjectedLimit } from "./timeline-projection.js";
+import { textAfterProviderImage } from "./providers/provider-image-output.js";
+import { requestImageLimit, SYSTEM_ERROR_PREFIX } from "./turn-failure.js";
 
 const DEFAULT_MAX_ITEMS = 0;
 const MAX_TOOL_INPUT_CHARS = 400;
@@ -367,6 +369,34 @@ function fitForkContextEntries(entries: ActivityEntry[], budget: number): string
   return FORK_HISTORY_OMITTED + selected.toReversed().join("\n");
 }
 
+// Walk back from the selected checkpoint. An image rejection affects only the history
+// it saw, so later screenshots and forks from before the failure keep their references.
+function forkHistory(items: AgentTimelineItem[]): AgentTimelineItem[] {
+  const history: AgentTimelineItem[] = [];
+  let recovering = false;
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (item.type === "assistant_message") {
+      const remainder = textAfterProviderImage(item);
+      const text = remainder ?? item.text;
+      if (
+        (!item.messageId || remainder !== null) &&
+        text.startsWith(SYSTEM_ERROR_PREFIX) &&
+        requestImageLimit(text)
+      ) {
+        recovering = true;
+        continue;
+      }
+      if (recovering && remainder !== null) {
+        if (remainder) history.push({ ...item, text: remainder });
+        continue;
+      }
+    }
+    history.push(item);
+  }
+  return history.toReversed();
+}
+
 export function buildAgentForkContextAttachment(input: {
   rows: readonly AgentTimelineRow[];
   cursorBoundary?: ForkCursorBoundary | null;
@@ -384,7 +414,7 @@ export function buildAgentForkContextAttachment(input: {
     cursorBoundary: input.cursorBoundary,
     boundaryMessageId: input.boundaryMessageId,
   });
-  const entries = curateProjectedActivityEntries(selected.items, {
+  const entries = curateProjectedActivityEntries(forkHistory(selected.items), {
     maxItems: 0,
     labelAssistantMessages: true,
     includeKinds: FORK_CONTEXT_KINDS,

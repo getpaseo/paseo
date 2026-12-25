@@ -157,6 +157,7 @@ import {
   AgentStreamCoalescer,
 } from "./agent-stream-coalescer.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
+import { SYSTEM_ERROR_PREFIX } from "./turn-failure.js";
 import {
   AgentRunState,
   type ForegroundPromptStart,
@@ -1229,7 +1230,6 @@ type SessionEventQueueItem =
 
 const MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH = 256;
 
-const SYSTEM_ERROR_PREFIX = "[System Error]";
 const HISTORY_SAVE_ERROR_PREFIX = "Conversation history could not be saved";
 
 function normalizePersistenceForConfig(

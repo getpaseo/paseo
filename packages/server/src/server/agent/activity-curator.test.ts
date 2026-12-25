@@ -4,6 +4,7 @@ import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { AgentTimeline } from "./timeline/index.js";
+import { createProviderImageMessageId } from "./providers/provider-image-output.js";
 
 function toolCallItem(params: {
   callId: string;
@@ -629,6 +630,73 @@ second line'`,
     expect(result.boundaryMessageId).toBeNull();
     expect(result.attachment.text).toContain("[System Error] provider failed");
     expect(result.attachment.text).not.toContain("This belongs to a later turn.");
+  });
+
+  it("recovers text at an image-limit failure without replaying screenshot paths or retries", async () => {
+    const error =
+      "[System Error] 400 Bad Request: Exceeded maximum number of images (50) allowed in the request.";
+    const screenshot = `![Image](/tmp/paseo-attachments/${"a".repeat(64)}.png)`;
+    const { epoch, rows } = await storeTimeline([
+      { type: "user_message", text: "Check ![reference](./reference.png)" },
+      toolCallItem({ callId: "capture", name: "screenshot" }),
+      {
+        type: "assistant_message",
+        messageId: createProviderImageMessageId("capture"),
+        text: `\n\n${screenshot}\n\n`,
+      },
+      { type: "assistant_message", text: "The dialog is open." },
+      { type: "assistant_message", messageId: "observation", text: "The status light is green." },
+      { type: "assistant_message", text: "[System Error] Unrelated error" },
+      { type: "compaction", status: "completed" },
+      { type: "assistant_message", text: error },
+      { type: "user_message", text: "Continue" },
+      { type: "assistant_message", text: error },
+      { type: "assistant_message", messageId: "later", text: "After the checkpoint" },
+    ]);
+
+    const fork = buildAgentForkContextAttachment({
+      cursorBoundary: { timelineEpoch: epoch, cursor: { epoch, seq: 10 } },
+      rows,
+    });
+    expect(fork.boundaryCursor).toEqual({ epoch, seq: 10 });
+    expect(fork.attachment.text).toContain("[User] Check ![reference](./reference.png)");
+    expect(fork.attachment.text).toContain("[Assistant] The dialog is open.");
+    expect(fork.attachment.text).toContain("[Assistant] The status light is green.");
+    expect(fork.attachment.text).toContain("[System Error] Unrelated error");
+    expect(fork.attachment.text).toContain("[User] Continue");
+    expect(fork.attachment.text).not.toContain("paseo-attachments");
+    expect(fork.attachment.text).not.toContain(error);
+    expect(fork.attachment.text).not.toContain("After the checkpoint");
+    const earlier = buildAgentForkContextAttachment({ rows, boundaryMessageId: "observation" });
+    expect(earlier.attachment.text).toContain(screenshot);
+  });
+
+  it("keeps later screenshots and quoted errors when a failure was merged into an image row", () => {
+    const error = "[System Error] Exceeded maximum number of images (20) allowed in the request.";
+    const before = `![Before](file:///tmp/paseo-attachments/${"1".repeat(64)}.png)`;
+    const after = `![After](file:///tmp/paseo-attachments/${"2".repeat(64)}.png)`;
+    const { attachment } = buildAgentForkContextAttachment({
+      rows: [
+        row(1, { type: "user_message", text: "Check the dialog" }),
+        row(2, {
+          type: "assistant_message",
+          messageId: createProviderImageMessageId("old"),
+          text: `\n\n${before}\n\n`,
+        }),
+        row(3, { type: "assistant_message", text: error }),
+        row(4, { type: "user_message", text: "Take another screenshot" }),
+        row(5, {
+          type: "assistant_message",
+          messageId: createProviderImageMessageId("new"),
+          text: after,
+        }),
+        row(6, { type: "assistant_message", messageId: "quoted", text: error }),
+        row(7, { type: "user_message", text: error }),
+      ],
+    });
+    expect(attachment.text).not.toContain(before);
+    expect(attachment.text).toContain(after);
+    expect(attachment.text).toContain(`[Assistant] ${error}\n[User] ${error}`);
   });
 
   it("forks at trailing reasoning without an assistant message", () => {

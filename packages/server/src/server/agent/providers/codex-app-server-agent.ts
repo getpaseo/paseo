@@ -143,6 +143,7 @@ import {
 } from "./provider-image-output.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
 import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
+import { requestImageLimit } from "../turn-failure.js";
 import {
   formatProviderDiagnostic,
   formatProviderDiagnosticError,
@@ -7284,12 +7285,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       return false;
     }
     const consumedPendingCompaction = this.consumePendingRootCompaction(item.id);
-    const hasDifferentPendingCompaction =
-      this.pendingRootCompactionItemIds.size > 0 || this.pendingAnonymousRootCompactions > 0;
     const isLateCompletionForOlderItem =
       item.id !== undefined &&
       consumedPendingCompaction === undefined &&
-      hasDifferentPendingCompaction;
+      this.hasPendingRootCompaction();
     if (isLateCompletionForOlderItem) {
       return true;
     }
@@ -7728,6 +7727,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emitSubAgentActivityUpdate(subAgentCallId, status);
       return;
     }
+    // Closing a loading row at turn end doesn't mean Codex compacted the history.
+    const unconfirmedCompaction = this.hasPendingRootCompaction();
     this.completePendingRootCompactions();
     // What a turn that was not interrupted leaves running, it left on purpose; no later
     // interrupt may end it.
@@ -7736,12 +7737,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
+      const limit = requestImageLimit(error);
+      const diagnostic = limit
+        ? (unconfirmedCompaction ? "Codex did not confirm compaction. " : "") +
+          `The limit of ${limit} images applies to the whole request, including tool screenshots in history. ` +
+          `Retrying /compact can hit the same limit. Use “Fork chat from here” to continue with text history or send fewer new images.`
+        : undefined;
       this.settleStreamRetry({ status: "failed", error });
       this.emitEvent({
         type: "turn_failed",
         provider: CODEX_PROVIDER,
         error,
         ...(parsed.errorCode ? { code: parsed.errorCode } : {}),
+        ...(diagnostic ? { diagnostic } : {}),
       });
     } else if (parsed.status === "interrupted") {
       this.finishInterruptedTurn();
@@ -7964,6 +7972,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       return "manual";
     }
     return undefined;
+  }
+
+  private hasPendingRootCompaction(): boolean {
+    return this.pendingRootCompactionItemIds.size > 0 || this.pendingAnonymousRootCompactions > 0;
   }
 
   private trackPendingRootCompaction(itemId?: string): void {
