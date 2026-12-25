@@ -1,4 +1,4 @@
-import type { MarkdownPhase } from "./types";
+import type { CodeFencePhase } from "../registry";
 
 export type DiagramColorScheme = "light" | "dark";
 
@@ -14,7 +14,7 @@ export interface RenderedDiagram extends DiagramDimensions {
 
 export interface MermaidRenderInput {
   source: string;
-  phase: MarkdownPhase;
+  phase: CodeFencePhase;
   colorScheme: DiagramColorScheme;
   rejected: boolean;
   cached: RenderedDiagram | null;
@@ -29,7 +29,7 @@ export interface MermaidRenderRequest {
 export interface MermaidRenderModel {
   revision: number;
   source: string;
-  phase: MarkdownPhase;
+  phase: CodeFencePhase;
   colorScheme: DiagramColorScheme;
   status: "pending" | "rendered" | "failed" | "rejected";
   visible: RenderedDiagram | null;

@@ -9,6 +9,7 @@ import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
+import { CodeFenceRegistryContext, createCodeFenceRegistry, type CodeFenceRegistry } from "./fence";
 import { MarkdownRenderer } from "./renderer";
 import { WEB_RENDERERS } from "./renderers.web";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
@@ -145,10 +146,22 @@ const TEST_FORGE_WEB = { host: "github.com", referenceRepository: "paseo-app/pas
 
 function renderMarkdownWithProviders(
   text: string,
-  options: { workspaceRoot?: string; forgeShorthand?: boolean; streaming?: boolean } = {},
+  options: {
+    workspaceRoot?: string;
+    forgeShorthand?: boolean;
+    streaming?: boolean;
+    codeFences?: CodeFenceRegistry;
+  } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let content: ReactNode = <MarkdownRenderer text={text} streaming={options.streaming} />;
+  if (options.codeFences) {
+    content = (
+      <CodeFenceRegistryContext.Provider value={options.codeFences}>
+        {content}
+      </CodeFenceRegistryContext.Provider>
+    );
+  }
   if (options.workspaceRoot) {
     content = (
       <AssistantFileLinkResolverProvider workspaceRoot={options.workspaceRoot}>
@@ -487,5 +500,76 @@ describe("web Markdown strikethrough", () => {
     expect(struck).toHaveLength(1);
     expect(struck[0]?.textContent).toBe("deleted");
     expect(container.querySelector("code")?.textContent).toBe("~foo~");
+  });
+});
+
+describe("web Markdown code fence renderers", () => {
+  beforeEach(async () => {
+    await preloadMarkdownParser();
+  });
+
+  /** Renders `csv` fences as their phase and code, and declines a fence that says "skip". */
+  function csvRenderers() {
+    const registry = createCodeFenceRegistry();
+    registry.register({
+      languages: ["csv"],
+      priority: "builtin",
+      render: ({ code, phase }) =>
+        code === "skip" ? null : (
+          <output data-phase={phase} data-code={code}>
+            custom
+          </output>
+        ),
+    });
+    return registry;
+  }
+
+  function renderedFences(text: string, options: { streaming?: boolean } = {}) {
+    renderMarkdownWithProviders(text, { ...options, codeFences: csvRenderers() });
+    return Array.from(container.querySelectorAll("output"), (output) => ({
+      phase: output.getAttribute("data-phase"),
+      code: output.getAttribute("data-code"),
+    }));
+  }
+
+  const CLOSED = "```CSV\na,b\n```";
+
+  it("renders a registered fence with its code and leaves declined and unknown ones as code", () => {
+    const fences = renderedFences(
+      `${CLOSED}\n\n\`\`\`csv\nskip\n\`\`\`\n\n\`\`\`ts\nconst n = 1;\n\`\`\``,
+    );
+
+    expect(fences).toEqual([{ phase: "complete", code: "a,b" }]);
+    expect(container.textContent).toContain("skip");
+    expect(container.textContent).toContain("const n = 1;");
+  });
+
+  it("marks only the unclosed fence at the end of a streaming reply as streaming", () => {
+    const fences = renderedFences(`${CLOSED}\n\n\`\`\`csv\na,b\n`, { streaming: true });
+
+    expect(fences).toEqual([
+      { phase: "complete", code: "a,b" },
+      { phase: "streaming", code: "a,b" },
+    ]);
+  });
+
+  it("completes a fence when its closing fence arrives and when the reply ends", () => {
+    expect(renderedFences(`Intro.\n\n${CLOSED}`, { streaming: true })).toEqual([
+      { phase: "complete", code: "a,b" },
+    ]);
+    expect(renderedFences("```csv\na,b")).toEqual([{ phase: "complete", code: "a,b" }]);
+  });
+
+  it("keeps a fence in a sealed part of a long streaming reply complete", () => {
+    const filler = `${"word ".repeat(500)}\n\n`;
+    const fences = renderedFences(`${CLOSED}\n\n${filler}${filler}\`\`\`csv\nc,d\n`, {
+      streaming: true,
+    });
+
+    expect(container.querySelectorAll(".enrm-text").length).toBeGreaterThan(1);
+    expect(fences).toEqual([
+      { phase: "complete", code: "a,b" },
+      { phase: "streaming", code: "c,d" },
+    ]);
   });
 });

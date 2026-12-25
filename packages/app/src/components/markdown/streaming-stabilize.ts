@@ -568,6 +568,11 @@ function resolveFenceState(
   };
 }
 
+/** Whether the source stops inside a code fence that has not closed. */
+export function endsInOpenFence(source: string): boolean {
+  return resolveFenceState(source, null).openFence !== null;
+}
+
 function splitTableCells(row: string): { cells: string[]; endsWithUnescapedPipe: boolean } {
   const trimmed = row.trim();
   const cells: string[] = [];
