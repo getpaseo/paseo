@@ -97,6 +97,14 @@ describe("React Native's source", () => {
     );
   });
 
+  // A view with no props must have no reason for an Android view. These are the only two reasons whose
+  // neutral value is not empty, zero, false or an enum's default.
+  it("gives a plain view without props no reason to have an Android view", () => {
+    const defaults = read("ReactCommon/react/renderer/components/view/BaseViewProps.h");
+    expect(defaults).toContain("bool collapsable{true};");
+    expect(defaults).toContain("Float opacity{1.0};");
+  });
+
   it("takes an Android view away from plain views only", () => {
     expect(filesWith(/\bunset\(\s*ShadowNodeTraits::(Trait::)?FormsView\s*\)/g)).toEqual([
       "ReactCommon/react/renderer/components/view/ViewShadowNode.cpp",

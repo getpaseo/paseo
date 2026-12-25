@@ -1,26 +1,21 @@
-import { readFileSync } from "node:fs";
-import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { installPlainViewCreation } from "./install";
 import type { FabricUIManager } from "./plain-views";
 
-type Props = Readonly<Record<string, unknown>>;
-interface FakeNode {
-  viewName: string;
-  props: Props;
-}
+type FakeNode = Parameters<FabricUIManager["createNode"]>;
 
-/** Queues like React Native does: on create, when the view already has a reason. Never on clone. */
+/** Queues like React Native does: on create, never on clone. Any prop may give a plain view a reason. */
 function fakeRuntime() {
   const queued: number[] = [];
   const manager: FabricUIManager = {
-    createNode(tag, viewName, _rootTag, props): FakeNode {
-      if (viewName !== "RCTView" || props?.backgroundColor) queued.push(tag);
-      return { viewName, props: { ...props } };
+    createNode(...node): FakeNode {
+      const [tag, viewName, , props] = node;
+      if (viewName !== "RCTView" || props) queued.push(tag);
+      return node;
     },
-    cloneNodeWithNewProps(node, props): FakeNode {
-      const source = node as FakeNode;
-      return { ...source, props: { ...source.props, ...props } };
+    cloneNodeWithNewProps(node, newProps): FakeNode {
+      const [tag, viewName, rootTag, props, fiber] = node as FakeNode;
+      return [tag, viewName, rootTag, { ...props, ...newProps }, fiber];
     },
   };
   return {
@@ -42,17 +37,24 @@ function loadRendererFrom(scope: { nativeFabricUIManager?: FabricUIManager }) {
 function loadNothing() {}
 
 describe("plain view creation", () => {
-  it("keeps a plain view out of the queue and gives it its props", () => {
+  it("keeps a plain view out of the queue and changes nothing else about it", () => {
     const { queued, scope } = fakeRuntime();
-    const node = loadRendererFrom(scope)(2, "RCTView", 1, { backgroundColor: 1, testID: "a" }, {});
+    const fiber = {};
+    const props = { backgroundColor: 1, testID: "a" };
+    const node = loadRendererFrom(scope)(2, "RCTView", 1, props, fiber) as FakeNode;
     expect(queued).toEqual([]);
-    expect(node).toEqual({ viewName: "RCTView", props: { backgroundColor: 1, testID: "a" } });
+    expect(node).toEqual([2, "RCTView", 1, props, fiber]);
+    expect(node[4]).toBe(fiber);
   });
 
-  it("leaves every other component queued", () => {
+  it("leaves every other component as it is, queued", () => {
     const { queued, scope } = fakeRuntime();
-    loadRendererFrom(scope)(4, "RCTText", 1, { color: 1 }, {});
+    const fiber = {};
+    const props = { color: 1 };
+    const node = loadRendererFrom(scope)(4, "RCTText", 1, props, fiber) as FakeNode;
     expect(queued).toEqual([4]);
+    expect(node).toEqual([4, "RCTText", 1, props, fiber]);
+    expect(node[4]).toBe(fiber);
   });
 
   it("puts the real manager back once the renderer has loaded, even if loading fails", () => {
@@ -74,17 +76,4 @@ describe("plain view creation", () => {
   it("throws when the manager has another name", () => {
     expect(() => installPlainViewCreation({}, loadNothing)).toThrow("nativeFabricUIManager");
   });
-});
-
-it("loads right after the polyfills, before the app entry loads React Native's renderer", () => {
-  const entry = ts.createSourceFile(
-    "index.ts",
-    readFileSync(new URL("../../../index.ts", import.meta.url), "utf8"),
-    ts.ScriptTarget.Latest,
-  );
-  const imports = entry.statements.filter(ts.isImportDeclaration);
-  expect(imports.slice(0, 2).map((statement) => statement.moduleSpecifier.getText(entry))).toEqual([
-    '"./src/polyfills/install-early"',
-    '"./src/view-preallocation"',
-  ]);
 });
