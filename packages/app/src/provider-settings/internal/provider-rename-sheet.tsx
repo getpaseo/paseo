@@ -1,15 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSelectOnOpen } from "@/hooks/use-select-on-open";
 import { toErrorMessage } from "@/utils/error-messages";
+import { FormFooter } from "./form-footer";
 import type { ProviderEntry } from "./provider-config";
+import { FormPerOpening } from "./sheet-opening";
 
 interface ProviderRenameSheetProps {
   serverId: string;
@@ -32,19 +31,19 @@ export function ProviderRenameSheet({
   onClose,
 }: ProviderRenameSheetProps) {
   const { config } = useDaemonConfig(serverId);
-  // The fields start from what the host holds. Each opening is a new form, so a dismissed edit
-  // never comes back, and a closed one stays mounted to fade out.
-  if (opening === 0 || !config) return null;
+  // The fields start from what the host holds.
+  if (!config) return null;
   return (
-    <RenameForm
-      key={opening}
-      serverId={serverId}
-      providerId={entry.provider}
-      savedName={entry.label ?? entry.provider}
-      savedDescription={config.providers?.[entry.provider]?.description ?? ""}
-      visible={visible}
-      onClose={onClose}
-    />
+    <FormPerOpening opening={opening}>
+      <RenameForm
+        serverId={serverId}
+        providerId={entry.provider}
+        savedName={entry.label ?? entry.provider}
+        savedDescription={config.providers?.[entry.provider]?.description ?? ""}
+        visible={visible}
+        onClose={onClose}
+      />
+    </FormPerOpening>
   );
 }
 
@@ -107,27 +106,16 @@ function RenameForm({
   );
   const footer = useMemo(
     () => (
-      <View style={styles.footer}>
-        <Button
-          style={styles.footerButton}
-          variant="secondary"
-          onPress={close}
-          disabled={saving}
-          testID="provider-rename-cancel"
-        >
-          {t("common.actions.cancel")}
-        </Button>
-        <Button
-          style={styles.footerButton}
-          variant="default"
-          onPress={submit}
-          disabled={!canSave}
-          loading={saving}
-          testID="provider-rename-save"
-        >
-          {t("common.actions.save")}
-        </Button>
-      </View>
+      <FormFooter
+        submitLabel={t("common.actions.save")}
+        onCancel={close}
+        onSubmit={submit}
+        canSubmit={canSave}
+        submitting={saving}
+        cancelDisabled={saving}
+        cancelTestID="provider-rename-cancel"
+        submitTestID="provider-rename-save"
+      />
     ),
     [canSave, close, saving, submit, t],
   );
@@ -169,14 +157,3 @@ function RenameForm({
     </AdaptiveModalSheet>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  footer: {
-    flex: 1,
-    flexDirection: "row",
-    gap: theme.spacing[3],
-  },
-  footerButton: {
-    flex: 1,
-  },
-}));

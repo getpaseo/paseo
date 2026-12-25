@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
@@ -28,6 +28,7 @@ import { ProviderNotice } from "./provider-notice";
 import type { ProviderRefresh } from "./provider-refresh";
 import { useProviderRemoval } from "./provider-removal";
 import { ProviderSettingsForm } from "./provider-settings-form";
+import { useSheetOpening } from "./sheet-opening";
 import { SignInCommand } from "./sign-in-command";
 import {
   useProviderInstallation,
@@ -79,15 +80,8 @@ export function useProviderDetail({
   const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
   const listed = Boolean(entries?.some((entry) => entry.provider === provider));
   const removing = useProviderRemoval({ serverId, providerId: provider, listed });
-  const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
-  const startRenaming = useCallback(
-    () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
-    [],
-  );
-  const stopRenaming = useCallback(
-    () => setRenameSheet(({ opening }) => ({ visible: false, opening })),
-    [],
-  );
+  const { sheet: renameSheet, open: openRenameSheet, close: stopRenaming } = useSheetOpening(null);
+  const startRenaming = useCallback(() => openRenameSheet(null), [openRenameSheet]);
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;

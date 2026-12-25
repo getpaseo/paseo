@@ -745,19 +745,21 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await editVariable(page, "REGION", zone);
       await expectNoVariable(page, "REGION");
       await removeVariable(page, proxy.name);
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toHaveProperty("env", { ZONE: "us" });
       await addVariable(page, proxy);
 
       await page.reload();
 
       await expectVariable(page, zone);
       await expectVariable(page, proxy);
-      await expect
-        .poll(() => readConfiguredProvider(INSTANCE_ID))
-        .toMatchObject({
-          label: "Client account",
-          env: { ZONE: "us", HTTPS_PROXY: proxy.value },
-          instanceSettings: { credentialSource: "api_key" },
-        });
+      const configured = await readConfiguredProvider(INSTANCE_ID);
+      expect(configured).toHaveProperty("env", { ZONE: "us", HTTPS_PROXY: proxy.value });
+      expect(configured).toMatchObject({
+        label: "Client account",
+        instanceSettings: { credentialSource: "api_key" },
+      });
     });
 
     await test.step("shows the new name on the list's row and keeps both fields", async () => {

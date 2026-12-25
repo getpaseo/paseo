@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -18,7 +18,8 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { createEnvironmentWriter, type EnvironmentVariables } from "./environment";
-import { VariableSheet, type VariableSheetState } from "./variable-sheet";
+import { useSheetOpening } from "./sheet-opening";
+import { VariableSheet } from "./variable-sheet";
 
 /** The variables an agent on this provider starts with, by name and value. */
 export function EnvironmentVariableRows({
@@ -32,18 +33,8 @@ export function EnvironmentVariableRows({
 }) {
   const { t } = useTranslation();
   const write = useEnvironmentWriter(serverId, provider);
-  const [sheet, setSheet] = useState<VariableSheetState>({
-    visible: false,
-    opening: 0,
-    from: null,
-  });
-  const open = useCallback(
-    (from: string | null) =>
-      setSheet(({ opening }) => ({ visible: true, opening: opening + 1, from })),
-    [],
-  );
+  const { sheet, open, close } = useSheetOpening<string | null>(null);
   const add = useCallback(() => open(null), [open]);
-  const close = useCallback(() => setSheet((shown) => ({ ...shown, visible: false })), []);
 
   return (
     <View>

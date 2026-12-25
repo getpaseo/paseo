@@ -1,35 +1,14 @@
-import {
-  MutableDaemonConfigSchema,
-  type MutableDaemonConfig,
-  type MutableDaemonConfigPatch,
-} from "@getpaseo/protocol/messages";
-import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { installationQueryKey } from "@/data/provider-installation";
-import { createEnvironmentWriter, isVariableNameTaken } from "./environment";
+import { createEnvironmentWriter, openVariableDraft, readVariableDraft } from "./environment";
+import { configHost } from "./settings-host";
 
-/** A host that answers each config patch only when told to. */
-function hostWith(env: Record<string, string> | undefined) {
-  const queryClient = new QueryClient();
-  const config = (stored: Record<string, string> | undefined) =>
-    MutableDaemonConfigSchema.parse({
-      mcp: { injectIntoAgents: false },
-      providers: stored ? { claude: { env: stored } } : {},
-    });
-  const key = daemonConfigQueryKey("host");
-  queryClient.setQueryData(key, config(env));
-  /** The variable map of each patch, in the order sent. */
-  const sent: Record<string, string>[] = [];
-  const answers: (() => void)[] = [];
-  const client = {
-    patchDaemonConfig: (patch: MutableDaemonConfigPatch) =>
-      new Promise<{ requestId: string; config: MutableDaemonConfig }>((resolve) => {
-        const next = patch.providers?.claude?.env ?? {};
-        sent.push(next);
-        answers.push(() => resolve({ requestId: "patch", config: config(next) }));
-      }),
-  };
+/** A writer for the built-in Claude provider of a host that holds `env`. */
+function environmentHost(env: Record<string, string> | undefined) {
+  const { queryClient, key, sent, answers, client } = configHost(
+    env ? { claude: { env } } : {},
+    (patch) => patch.providers?.claude?.env ?? {},
+  );
   const write = createEnvironmentWriter({
     serverId: "host",
     providerId: "claude",
@@ -51,7 +30,7 @@ function hostWith(env: Record<string, string> | undefined) {
 
 describe("createEnvironmentWriter", () => {
   it("adds the first variable to a provider with no config entry", async () => {
-    const host = hostWith(undefined);
+    const host = environmentHost(undefined);
 
     await expect(host.apply({ from: null, to: { name: "A", value: "1" } })).resolves.toEqual({
       A: "1",
@@ -59,7 +38,7 @@ describe("createEnvironmentWriter", () => {
   });
 
   it("sends the whole map with the new variable last", async () => {
-    const host = hostWith({ A: "1" });
+    const host = environmentHost({ A: "1" });
 
     const sent = await host.apply({ from: null, to: { name: "B", value: "" } });
 
@@ -70,7 +49,7 @@ describe("createEnvironmentWriter", () => {
   });
 
   it("renames a variable where it stands", async () => {
-    const host = hostWith({ A: "1", B: "2", C: "3" });
+    const host = environmentHost({ A: "1", B: "2", C: "3" });
 
     const sent = await host.apply({ from: "B", to: { name: "RENAMED", value: "two" } });
 
@@ -82,13 +61,13 @@ describe("createEnvironmentWriter", () => {
   });
 
   it("sends an empty map when the last variable is removed", async () => {
-    const host = hostWith({ A: "1" });
+    const host = environmentHost({ A: "1" });
 
     await expect(host.apply({ from: "A", to: null })).resolves.toStrictEqual({});
   });
 
   it("does not bring back a variable removed by a write still on its way", async () => {
-    const host = hostWith({ A: "1", B: "2" });
+    const host = environmentHost({ A: "1", B: "2" });
 
     const removal = host.write({ from: "A", to: null });
     const addition = host.write({ from: null, to: { name: "C", value: "3" } });
@@ -103,7 +82,7 @@ describe("createEnvironmentWriter", () => {
   });
 
   it("writes nothing while the host's config has not loaded", async () => {
-    const host = hostWith({ A: "1" });
+    const host = environmentHost({ A: "1" });
     host.queryClient.removeQueries({ queryKey: host.key });
 
     await expect(host.write({ from: "A", to: null })).rejects.toThrow("Host disconnected");
@@ -112,7 +91,7 @@ describe("createEnvironmentWriter", () => {
   });
 
   it("asks for the installation again, which a variable such as PATH can change", async () => {
-    const host = hostWith({});
+    const host = environmentHost({});
     const installation = installationQueryKey("host", "claude");
     host.queryClient.setQueryData(installation, { installation: null });
 
@@ -122,12 +101,63 @@ describe("createEnvironmentWriter", () => {
   });
 });
 
-it.each([
-  { when: "a new variable repeats a name", name: "A", from: null, taken: true },
-  { when: "a variable is renamed onto another", name: "A", from: "B", taken: true },
-  { when: "a variable keeps its own name", name: "A", from: "A", taken: false },
-  { when: "the name differs by case", name: "a", from: null, taken: false },
-  { when: "the name is one every object has", name: "toString", from: null, taken: false },
-])("says whether the name is taken when $when", ({ name, from, taken }) => {
-  expect(isVariableNameTaken({ A: "1", B: "2" }, name, from)).toBe(taken);
+/** Edits `B` of `{ A: "1", B: "2" }`, or adds a variable, and reads what Save would do. */
+function typed(
+  from: "B" | null,
+  draft: { name: string; value: string },
+  variables: Record<string, string> = { A: "1", B: "2" },
+) {
+  const opened = openVariableDraft({ A: "1", B: "2" }, from);
+  return readVariableDraft({ variables, from, opened, draft, submitted: false });
+}
+
+describe("readVariableDraft", () => {
+  it.each([
+    { when: "a new variable repeats a name", from: null, name: "A" },
+    { when: "spaces are all that tell it from a name", from: null, name: " A " },
+    { when: "a variable is renamed onto another", from: "B" as const, name: "A" },
+  ])("refuses a name that is taken when $when", ({ from, name }) => {
+    expect(typed(from, { name, value: "3" })).toEqual({ change: null, nameTaken: true });
+  });
+
+  it.each([
+    { when: "the name differs by case", name: "a" },
+    { when: "the name is one every object has", name: "toString" },
+  ])("adds the variable when $when", ({ name }) => {
+    expect(typed(null, { name, value: "" }).change).toEqual({
+      from: null,
+      to: { name, value: "" },
+    });
+  });
+
+  it("has nothing to write without a name, or before an edit changes anything", () => {
+    expect(typed(null, { name: "  ", value: "3" }).change).toBeNull();
+    expect(typed("B", { name: "B", value: "2" }).change).toBeNull();
+  });
+
+  it("trims a name the user typed and leaves the value alone", () => {
+    expect(typed("B", { name: " C ", value: " 3 " }).change).toEqual({
+      from: "B",
+      to: { name: "C", value: " 3 " },
+    });
+  });
+
+  it("renames without bringing back a value another client has since changed", () => {
+    expect(typed("B", { name: "C", value: "2" }, { A: "1", B: "new" }).change).toEqual({
+      from: "B",
+      to: { name: "C", value: "new" },
+    });
+  });
+
+  it("does not call the name it has just written taken", () => {
+    const read = readVariableDraft({
+      variables: { C: "3" },
+      from: null,
+      opened: { name: "", value: "" },
+      draft: { name: "C", value: "3" },
+      submitted: true,
+    });
+
+    expect(read.nameTaken).toBe(false);
+  });
 });
