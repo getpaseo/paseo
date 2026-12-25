@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +16,7 @@ import { DraggableList } from "@/components/draggable-list";
 import type { DraggableRenderItemInfo } from "@/components/draggable-list.types";
 import { PageLayout } from "@/components/page-layout";
 import { SettingsAddRow } from "@/components/settings";
+import { useSettingsLeave, useSettingsUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { Button } from "@/components/ui/button";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { SearchField } from "@/components/ui/search-field";
@@ -250,32 +250,24 @@ function duplicateAgentProfileById(
   return { next, copyId: copy.id };
 }
 
-interface DiscardApprovalTicket {
-  token: number;
-  revision: number;
-}
-
 function useAgentProfileRosterActions({
   profiles,
   mutateProfiles,
-  confirmDiscardIfDirty,
+  editorTokenRef,
   editTarget,
   applyDelayedEditTarget,
   closeIfEditingProfile,
 }: {
   profiles: AgentProfile[] | null | undefined;
   mutateProfiles: (updater: AgentProfileListUpdater) => Promise<AgentProfile[] | null>;
-  confirmDiscardIfDirty: () => Promise<DiscardApprovalTicket | null>;
+  editorTokenRef: MutableRefObject<number>;
   editTarget: EditTarget | null;
-  applyDelayedEditTarget: (
-    expectedToken: number,
-    next: EditTarget | null,
-    options?: { approvedRevision?: number },
-  ) => void;
+  applyDelayedEditTarget: (expectedToken: number, next: EditTarget | null) => void;
   closeIfEditingProfile: (profileId: string) => void;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
+  const { confirmLeave, hasUnsavedChanges } = useSettingsLeave();
 
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
@@ -370,10 +362,7 @@ function useAgentProfileRosterActions({
     (id: string) => {
       const formatCopyName = (name: string) => t("settings.host.agentProfiles.copyName", { name });
       const duplicate = async () => {
-        const ticket = await confirmDiscardIfDirty();
-        if (!ticket) {
-          return;
-        }
+        const askedOn = editorTokenRef.current;
         let copyId: string | null = null;
         const saved = await persistMutation((current) => {
           const result = duplicateAgentProfileById(current, id, formatCopyName);
@@ -383,18 +372,15 @@ function useAgentProfileRosterActions({
           copyId = result.copyId;
           return result.next;
         });
-        if (saved && copyId) {
-          // Only open the copy if no newer editor session or draft edit happened since confirmation.
-          applyDelayedEditTarget(
-            ticket.token,
-            { mode: "edit", profileId: copyId },
-            { approvedRevision: ticket.revision },
-          );
+        // The copy opens only over what the user left for it: not over another editor, or edits
+        // they have made, while it was being written.
+        if (saved && copyId && !hasUnsavedChanges()) {
+          applyDelayedEditTarget(askedOn, { mode: "edit", profileId: copyId });
         }
       };
-      void duplicate();
+      confirmLeave(() => void duplicate());
     },
-    [applyDelayedEditTarget, confirmDiscardIfDirty, persistMutation, t],
+    [applyDelayedEditTarget, confirmLeave, editorTokenRef, hasUnsavedChanges, persistMutation, t],
   );
 
   const handleRemove = useCallback(
@@ -505,12 +491,6 @@ function RosterBody({
   );
 }
 
-interface ActiveProfileFormHandle {
-  sessionToken: number;
-  isDirty: () => boolean;
-  draftRevision: () => number;
-}
-
 /**
  * Owns the active form session above drawer/modal framing so resizing across breakpoints
  * never remounts the form or discards unsaved edits.
@@ -524,8 +504,6 @@ function AgentProfileEditorHost({
   dockDrawer,
   canStepPrev,
   canStepNext,
-  activeFormRef,
-  onDirtyChange,
   onStepPrev,
   onStepNext,
   onClose,
@@ -542,8 +520,6 @@ function AgentProfileEditorHost({
   dockDrawer: boolean;
   canStepPrev: boolean;
   canStepNext: boolean;
-  activeFormRef: MutableRefObject<ActiveProfileFormHandle | null>;
-  onDirtyChange: () => void;
   onStepPrev: () => void;
   onStepNext: () => void;
   onClose: () => void;
@@ -552,6 +528,7 @@ function AgentProfileEditorHost({
   onDuplicate: (profileId: string) => void;
   onRemove: (profileId: string) => void;
 }): ReactElement {
+  const { t } = useTranslation();
   const handleSaved = useCallback(() => onSaved(sessionToken), [onSaved, sessionToken]);
   const session = useAgentProfileFormSession({
     serverId,
@@ -561,23 +538,13 @@ function AgentProfileEditorHost({
     onSaved: handleSaved,
   });
 
-  useEffect(() => {
-    const handle: ActiveProfileFormHandle = {
-      sessionToken,
-      isDirty: () => session.model.getState().isDirty,
-      draftRevision: () => session.model.getState().draftRevision,
-    };
-    activeFormRef.current = handle;
-    onDirtyChange();
-    const unsubscribe = session.model.subscribe(onDirtyChange);
-    return () => {
-      unsubscribe();
-      if (activeFormRef.current === handle) {
-        activeFormRef.current = null;
-        onDirtyChange();
-      }
-    };
-  }, [activeFormRef, onDirtyChange, session.model, sessionToken]);
+  useSettingsUnsavedChanges({
+    hasUnsavedChanges: () => session.model.getState().isDirty,
+    discard: () => session.model.discardEdits(),
+    title: t("settings.host.agentProfiles.discardTitle"),
+    message: t("settings.host.agentProfiles.discardMessage"),
+    confirmLabel: t("settings.host.agentProfiles.discardConfirm"),
+  });
 
   if (canUseDrawer) {
     return (
@@ -613,12 +580,6 @@ function AgentProfileEditorHost({
   );
 }
 
-export interface AgentProfilesBeforeLeaveGuard {
-  isDirty: () => boolean;
-  confirmDiscard: () => Promise<boolean>;
-  subscribeDirty: (listener: () => void) => () => void;
-}
-
 /**
  * Dedicated Host → Agent profiles page: wide 3-column roster paired with a right
  * inspector drawer on desktop (overlay on medium panes, docked side-by-side on wide panes)
@@ -627,17 +588,16 @@ export interface AgentProfilesBeforeLeaveGuard {
 export function AgentProfilesPage({
   serverId,
   onBack,
-  onRegisterBeforeLeave,
 }: {
   serverId: string;
   onBack?: () => void;
-  onRegisterBeforeLeave?: (guard: AgentProfilesBeforeLeaveGuard | null) => void;
 }): ReactElement {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { profiles, isSupported, mutateProfiles } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
+  const { confirmLeave } = useSettingsLeave();
   const [editorState, setEditorState] = useState<{ target: EditTarget | null; token: number }>({
     target: null,
     token: 0,
@@ -646,64 +606,21 @@ export function AgentProfilesPage({
   const editorTokenRef = useRef(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [paneWidth, setPaneWidth] = useState(0);
-  const activeFormRef = useRef<ActiveProfileFormHandle | null>(null);
-  const dirtyListenersRef = useRef(new Set<() => void>());
 
-  const notifyDirtyListeners = useCallback(() => {
-    for (const listener of dirtyListenersRef.current) {
-      listener();
-    }
+  const commitEditTarget = useCallback((next: EditTarget | null) => {
+    const nextToken = editorTokenRef.current + 1;
+    editorTokenRef.current = nextToken;
+    setEditorState({ target: next, token: nextToken });
   }, []);
 
-  const subscribeDirty = useCallback((listener: () => void) => {
-    dirtyListenersRef.current.add(listener);
-    return () => {
-      dirtyListenersRef.current.delete(listener);
-    };
-  }, []);
-
-  const getActiveForm = useCallback((): ActiveProfileFormHandle | null => {
-    const form = activeFormRef.current;
-    if (!form || form.sessionToken !== editorTokenRef.current) {
-      return null;
-    }
-    return form;
-  }, []);
-
-  const isDraftDirty = useCallback(
-    (): boolean => Boolean(getActiveForm()?.isDirty()),
-    [getActiveForm],
-  );
-
-  const commitEditTarget = useCallback(
-    (next: EditTarget | null) => {
-      const nextToken = editorTokenRef.current + 1;
-      editorTokenRef.current = nextToken;
-      setEditorState({ target: next, token: nextToken });
-      notifyDirtyListeners();
-    },
-    [notifyDirtyListeners],
-  );
-
+  /** For work that finishes later: does nothing once another editor has opened. */
   const applyDelayedEditTarget = useCallback(
-    (
-      expectedToken: number,
-      next: EditTarget | null,
-      options?: { approvedRevision?: number },
-    ): boolean => {
-      if (editorTokenRef.current !== expectedToken) {
-        return false;
+    (expectedToken: number, next: EditTarget | null) => {
+      if (editorTokenRef.current === expectedToken) {
+        commitEditTarget(next);
       }
-      if (options?.approvedRevision !== undefined) {
-        const form = getActiveForm();
-        if (form?.isDirty() && form.draftRevision() !== options.approvedRevision) {
-          return false;
-        }
-      }
-      commitEditTarget(next);
-      return true;
     },
-    [commitEditTarget, getActiveForm],
+    [commitEditTarget],
   );
 
   const closeIfEditingProfile = useCallback((profileId: string) => {
@@ -741,65 +658,9 @@ export function AgentProfilesPage({
     return profiles.findIndex((entry) => entry.id === activeProfile.id);
   }, [activeProfile, profiles]);
 
-  const confirmDiscardIfDirty = useCallback(async (): Promise<DiscardApprovalTicket | null> => {
-    const token = editorTokenRef.current;
-    const form = getActiveForm();
-    const revisionAtPrompt = form?.draftRevision() ?? 0;
-    if (!form?.isDirty()) {
-      return { token, revision: revisionAtPrompt };
-    }
-    const confirmed = await confirmDialog({
-      title: t("settings.host.agentProfiles.discardTitle"),
-      message: t("settings.host.agentProfiles.discardMessage"),
-      confirmLabel: t("settings.host.agentProfiles.discardConfirm"),
-      cancelLabel: t("common.actions.cancel"),
-      destructive: true,
-    });
-    if (!confirmed) {
-      return null;
-    }
-    if (editorTokenRef.current !== token || getActiveForm()?.draftRevision() !== revisionAtPrompt) {
-      return null;
-    }
-    return { token, revision: revisionAtPrompt };
-  }, [getActiveForm, t]);
-
-  const confirmLeaveDiscard = useCallback(async (): Promise<boolean> => {
-    const ticket = await confirmDiscardIfDirty();
-    if (!ticket) {
-      return false;
-    }
-    // Discard the active editor synchronously via the session token so follow-up
-    // navigation listeners (such as React Navigation `beforeRemove`) see a clean page.
-    return applyDelayedEditTarget(ticket.token, null, { approvedRevision: ticket.revision });
-  }, [applyDelayedEditTarget, confirmDiscardIfDirty]);
-
-  useEffect(() => {
-    onRegisterBeforeLeave?.({
-      isDirty: isDraftDirty,
-      confirmDiscard: confirmLeaveDiscard,
-      subscribeDirty,
-    });
-    return () => {
-      onRegisterBeforeLeave?.(null);
-    };
-  }, [confirmLeaveDiscard, isDraftDirty, onRegisterBeforeLeave, subscribeDirty]);
-
   const transitionTarget = useCallback(
-    (next: EditTarget | null) => {
-      if (!isDraftDirty()) {
-        commitEditTarget(next);
-        return;
-      }
-      const confirmAndTransition = async () => {
-        const ticket = await confirmDiscardIfDirty();
-        if (ticket) {
-          applyDelayedEditTarget(ticket.token, next, { approvedRevision: ticket.revision });
-        }
-      };
-      void confirmAndTransition();
-    },
-    [applyDelayedEditTarget, commitEditTarget, confirmDiscardIfDirty, isDraftDirty],
+    (next: EditTarget | null) => confirmLeave(() => commitEditTarget(next)),
+    [commitEditTarget, confirmLeave],
   );
 
   const handleAddOpen = useCallback(() => transitionTarget({ mode: "create" }), [transitionTarget]);
@@ -850,7 +711,7 @@ export function AgentProfilesPage({
   } = useAgentProfileRosterActions({
     profiles,
     mutateProfiles,
-    confirmDiscardIfDirty,
+    editorTokenRef,
     editTarget,
     applyDelayedEditTarget,
     closeIfEditingProfile,
@@ -999,8 +860,6 @@ export function AgentProfilesPage({
           dockDrawer={dockDrawer}
           canStepPrev={activeIndex > 0}
           canStepNext={canStepNext}
-          activeFormRef={activeFormRef}
-          onDirtyChange={notifyDirtyListeners}
           onStepPrev={handleStepPrev}
           onStepNext={handleStepNext}
           onClose={handleEditClose}

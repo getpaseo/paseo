@@ -138,8 +138,6 @@ export interface AgentProfileFormState {
 
   disclosure: AgentProfileFormDisclosure;
   isDirty: boolean;
-  /** Monotonic counter incremented on every user edit that changes the draft. */
-  draftRevision: number;
   isSubmitting: boolean;
   submitError: string | null;
   canSubmit: boolean;
@@ -175,6 +173,8 @@ export interface AgentProfileFormModel {
   setOption: (key: string, value: unknown) => void;
   setSubmitting: (value: boolean) => void;
   setSubmitError: (value: string | null) => void;
+  /** Goes back to what the form opened with. */
+  discardEdits: () => void;
 }
 
 function resolveModels(
@@ -565,7 +565,6 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
       showControlsField: false,
     },
     isDirty: false,
-    draftRevision: 0,
     isSubmitting: false,
     submitError: null,
     canSubmit: false,
@@ -681,10 +680,9 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
   let listeners = new Set<() => void>();
   let closed = false;
   let hasUserEdited = false;
-  let draftRevision = 0;
   let baselineFingerprint = "";
-  let autoSuggestedName: string | null =
-    snapshot.mode === "create" ? (snapshot.seed?.name ?? null) : null;
+  const initialSuggestedName = snapshot.mode === "create" ? (snapshot.seed?.name ?? null) : null;
+  let autoSuggestedName: string | null = initialSuggestedName;
 
   function derive(incoming: AgentProfileFormState): AgentProfileFormState {
     const models = resolveModels(entries, incoming.provider);
@@ -767,7 +765,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     const submitValue = canSubmit ? buildSubmitValue(resolved) : null;
     const isDirty =
       baselineFingerprint.length > 0 && formDraftFingerprint(resolved) !== baselineFingerprint;
-    return { ...resolved, isDirty, draftRevision, submitValue };
+    return { ...resolved, isDirty, submitValue };
   }
 
   let state: AgentProfileFormState = derive(buildInitialState(snapshot));
@@ -780,15 +778,10 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     if (closed) {
       return;
     }
-    const previousFingerprint = formDraftFingerprint(state);
     if (options?.userEdit) {
       hasUserEdited = true;
     }
     let nextState = derive(mutate(state));
-    if (options?.userEdit && formDraftFingerprint(nextState) !== previousFingerprint) {
-      draftRevision += 1;
-      nextState = { ...nextState, draftRevision };
-    }
     // Catalog hydration fills in missing provider defaults (e.g., default mode on a
     // migrated favorite); refresh the clean baseline until the user makes an edit.
     if (!hasUserEdited) {
@@ -801,6 +794,17 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     for (const listener of listeners) {
       listener();
     }
+  }
+
+  /** What the daemon answered about one provider's controls means nothing under another. */
+  function forgetProviderControls(): void {
+    drawnKeys = new Set();
+    answeredKeys = new Set();
+    resolvedProvider = null;
+    resolvedScopeKey = null;
+    resolvedControlsKey = null;
+    resolvedControls = [];
+    resolvedOptions = {};
   }
 
   return {
@@ -870,13 +874,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
           // Everything below the provider is provider-scoped: a model id, mode id,
           // thinking id or feature id from the old provider means nothing here.
           // Clearing them is enough — `derive` seeds the new provider's defaults.
-          drawnKeys = new Set();
-          answeredKeys = new Set();
-          resolvedProvider = null;
-          resolvedScopeKey = null;
-          resolvedControlsKey = null;
-          resolvedControls = [];
-          resolvedOptions = {};
+          forgetProviderControls();
           return {
             ...current,
             provider: providerId,
@@ -911,13 +909,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
             autoSuggestedName = suggested;
           }
           if (providerChanged) {
-            drawnKeys = new Set();
-            answeredKeys = new Set();
-            resolvedProvider = null;
-            resolvedScopeKey = null;
-            resolvedControlsKey = null;
-            resolvedControls = [];
-            resolvedOptions = {};
+            forgetProviderControls();
             return {
               ...current,
               name: nextName,
@@ -985,6 +977,13 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         { userEdit: true },
       ),
     setSubmitting: (value) => publish((current) => ({ ...current, isSubmitting: value })),
+    discardEdits: () => {
+      const initial = buildInitialState(snapshot);
+      if (initial.provider !== state.provider) forgetProviderControls();
+      autoSuggestedName = initialSuggestedName;
+      hasUserEdited = false;
+      publish(() => initial);
+    },
     setSubmitError: (value) => publish((current) => ({ ...current, submitError: value })),
   };
 }

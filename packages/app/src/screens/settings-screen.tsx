@@ -1,4 +1,3 @@
-import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
@@ -12,8 +11,8 @@ import {
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
-import { useNavigation, useRouter } from "expo-router";
-import { useFocusEffect, usePreventRemove } from "expo-router/react-navigation";
+import { useRouter } from "expo-router";
+import { useFocusEffect } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -59,6 +58,10 @@ import {
   useIsSettingsSplit,
   type SettingsListAndItemProps,
 } from "@/components/settings/list-and-item";
+import {
+  SettingsLeaveGuardProvider,
+  useSettingsLeaveGuard,
+} from "@/components/settings/unsaved-changes";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -142,7 +145,7 @@ import {
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import { AddProviderHeaderAction, ProviderDetailPage, useAddProvider } from "@/provider-settings";
+import { ProviderDetailPage, useAddProvider, useAddProviderAction } from "@/provider-settings";
 import {
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
@@ -1344,91 +1347,12 @@ function SettingsSidebar({
   );
 }
 
-interface SettingsBeforeLeaveGuard {
-  isDirty: () => boolean;
-  confirmDiscard: () => Promise<boolean>;
-  subscribeDirty?: (listener: () => void) => () => void;
-}
-
-/**
- * Lets an active Settings editor (such as Agent profiles) veto both in-app
- * section switches and route-boundary exits (browser Back, native swipe-back,
- * hardware Back) with a single discard confirmation.
- *
- * Uses `usePreventRemove` so native stacks set `preventNativeDismiss` before
- * iOS can interactively dismiss the screen on a back swipe.
- */
-function useSettingsBeforeLeaveGuard() {
-  const navigation = useNavigation();
-  const beforeLeaveRef = useRef<SettingsBeforeLeaveGuard | null>(null);
-  const dirtyUnsubRef = useRef<(() => void) | null>(null);
-  const [preventRemove, setPreventRemove] = useState(false);
-
-  const registerBeforeLeave = useCallback((guard: SettingsBeforeLeaveGuard | null) => {
-    dirtyUnsubRef.current?.();
-    dirtyUnsubRef.current = null;
-    beforeLeaveRef.current = guard;
-    const syncDirty = () => {
-      setPreventRemove(Boolean(beforeLeaveRef.current?.isDirty()));
-    };
-    syncDirty();
-    if (guard?.subscribeDirty) {
-      dirtyUnsubRef.current = guard.subscribeDirty(syncDirty);
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      dirtyUnsubRef.current?.();
-      dirtyUnsubRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    return registerRouteLeaveGuard({
-      isDirty: () => Boolean(beforeLeaveRef.current?.isDirty()),
-      confirmDiscard: async () => (await beforeLeaveRef.current?.confirmDiscard()) ?? true,
-    });
-  }, []);
-
-  usePreventRemove(preventRemove, ({ data }) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigation.dispatch(data.action);
-      return;
-    }
-    const confirmAndLeave = async () => {
-      if (await guard.confirmDiscard()) {
-        navigation.dispatch(data.action);
-      }
-    };
-    void confirmAndLeave();
-  });
-
-  const guardNavigation = useCallback((navigate: () => void) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigate();
-      return;
-    }
-    const run = async () => {
-      if (await guard.confirmDiscard()) {
-        navigate();
-      }
-    };
-    void run();
-  }, []);
-
-  return { registerBeforeLeave, guardNavigation };
-}
-
 function SettingsDetailPane({
   view,
   isCompactLayout,
   detailTitle,
   detailActions,
   onBack,
-  onRegisterBeforeLeave,
   content,
   listAndItem,
 }: {
@@ -1437,10 +1361,9 @@ function SettingsDetailPane({
   detailTitle: string | undefined;
   detailActions: React.ReactNode;
   onBack: () => void;
-  onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
   /** A section with item pages lays itself out; `content` covers every other page. */
-  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "listActions" | "item"> | null;
+  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "action" | "item"> | null;
 }) {
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
   const pageTitle =
@@ -1454,7 +1377,6 @@ function SettingsDetailPane({
       <HostAgentProfilesPage
         serverId={view.serverId}
         onBack={isCompactLayout ? onBack : undefined}
-        onRegisterBeforeLeave={onRegisterBeforeLeave}
       />
     );
   } else if (listAndItem) {
@@ -1578,7 +1500,8 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
 
   const handleAddHost = useAddHost({ onAdded: handleHostAdded });
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
-  const { registerBeforeLeave, guardNavigation } = useSettingsBeforeLeaveGuard();
+  const leaveGuard = useSettingsLeaveGuard();
+  const guardNavigation = leaveGuard.confirmLeave;
 
   const navigateRoute = useCallback(
     (target: Parameters<typeof router.push>[0]) => {
@@ -1685,6 +1608,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
   }, [isCompactLayout]);
 
   const addProvider = useAddProvider();
+  const addProviderAction = useAddProviderAction(activeHostServerId ?? "", addProvider);
   const handleOpenProvider = useCallback(
     (providerId: string) => {
       if (view.kind !== "provider" && view.kind !== "host") return;
@@ -1815,14 +1739,14 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
 
   const listAndItem = ((): Pick<
     SettingsListAndItemProps,
-    "listKey" | "list" | "listActions" | "item"
+    "listKey" | "list" | "action" | "item"
   > | null => {
     const isProviderList = view.kind === "host" && view.section === "providers";
     if (!isProviderList && view.kind !== "provider") return null;
     const openProviderId = view.kind === "provider" ? view.providerId : null;
     return {
       listKey: `providers:${view.serverId}`,
-      listActions: <AddProviderHeaderAction serverId={view.serverId} addProvider={addProvider} />,
+      action: addProviderAction,
       list: (
         <HostProvidersPage
           serverId={view.serverId}
@@ -1900,16 +1824,17 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
             />
           </WindowChromeRegion>
         )}
-        <SettingsDetailPane
-          view={view}
-          isCompactLayout={isCompactLayout}
-          detailTitle={detailTitle}
-          detailActions={detailActions}
-          onBack={handleBackFromDetail}
-          onRegisterBeforeLeave={registerBeforeLeave}
-          content={content}
-          listAndItem={listAndItem}
-        />
+        <SettingsLeaveGuardProvider value={leaveGuard}>
+          <SettingsDetailPane
+            view={view}
+            isCompactLayout={isCompactLayout}
+            detailTitle={detailTitle}
+            detailActions={detailActions}
+            onBack={handleBackFromDetail}
+            content={content}
+            listAndItem={listAndItem}
+          />
+        </SettingsLeaveGuardProvider>
       </View>
     </View>
   );

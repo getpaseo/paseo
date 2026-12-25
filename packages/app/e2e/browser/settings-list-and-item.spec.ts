@@ -6,6 +6,7 @@ import {
   gotoProviderPage,
   leaveProviderDetail,
   closeAddProvider,
+  openAddProvider,
   openProviderDetail,
   openProviderRegistry,
 } from "../support/helpers/settings";
@@ -13,10 +14,12 @@ import {
   PAGES_WINDOW,
   SPLIT_WINDOW,
   expectProviderBesideList,
+  expectNoQuestions,
   expectProviderPageAlone,
   expectProvidersListAlone,
   openProviders,
   providerRows,
+  providersTitleAction,
   selectSettingsSection,
 } from "../support/helpers/settings-list-and-item";
 import { buildProviderSettingsRoute } from "@/utils/host-routes";
@@ -58,6 +61,25 @@ test.describe("a provider opened from the Providers list", () => {
 
     await page.goBack();
     await expect(page).not.toHaveURL(/\/providers(\/|$)/);
+  });
+
+  test("shows Add provider as its icon while the list is a column", async ({ page }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+    const addProvider = providersTitleAction(page);
+    await expect(addProvider).toHaveText("Add provider");
+
+    await openProviderDetail(page, CLAUDE.name);
+    await expectProviderBesideList(page, CLAUDE);
+    await expect(addProvider).toHaveText("");
+    await expect(addProvider).toHaveAccessibleName("Add provider");
+    await addProvider.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Add provider");
+    await openAddProvider(page, "header");
+    await closeAddProvider(page);
+
+    await leaveProviderDetail(page);
+    await expect(addProvider).toHaveText("Add provider");
   });
 
   test("reloads on its own URL beside the list", async ({ page }) => {
@@ -179,4 +201,15 @@ test.describe("a provider opened from the Providers list", () => {
     await leaveProviderDetail(page);
     await expectProvidersListAlone(page);
   });
+});
+
+test("the provider page does not ask before typed input is left", async ({ page }) => {
+  await page.setViewportSize(SPLIT_WINDOW);
+  await openProviders(page);
+  await openProviderDetail(page, CLAUDE.name);
+  const noQuestions = expectNoQuestions(page);
+  await page.getByRole("textbox", { name: "Base URL", exact: true }).fill(HALF_TYPED);
+  await leaveProviderDetail(page);
+  await expectProvidersListAlone(page);
+  noQuestions();
 });

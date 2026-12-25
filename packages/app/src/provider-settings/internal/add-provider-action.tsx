@@ -2,7 +2,7 @@ import Plus from "lucide-react-native/icons/plus";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import { Button } from "@/components/ui/button";
+import type { SettingsListAction } from "@/components/settings/list-and-item";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE } from "@/styles/theme";
@@ -30,25 +30,18 @@ export function useCanAddProvider(serverId: string): boolean {
   return useHostRuntimeIsConnected(serverId) && serverId.length > 0;
 }
 
-/** Add provider as a page header action. */
-export function AddProviderHeaderAction({
-  serverId,
-  addProvider,
-}: {
-  serverId: string;
-  addProvider: AddProvider;
-}) {
+/** Add provider as the action of the Settings providers list. */
+export function useAddProviderAction(
+  serverId: string,
+  addProvider: AddProvider,
+): SettingsListAction | undefined {
   const { t } = useTranslation();
   const canAdd = useCanAddProvider(serverId);
-  if (!canAdd) return null;
-  return (
-    <Button
-      variant="secondary"
-      leftIcon={plusIcon}
-      onPress={addProvider.open}
-      testID="provider-list-add"
-    >
-      {t("settings.providers.addProvider")}
-    </Button>
+  const { open } = addProvider;
+  const label = t("settings.providers.addProvider");
+  return useMemo(
+    () =>
+      canAdd ? { label, icon: plusIcon, onPress: open, testID: "provider-list-add" } : undefined,
+    [canAdd, label, open],
   );
 }

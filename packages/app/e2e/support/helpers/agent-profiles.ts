@@ -423,9 +423,11 @@ export async function saveOpenAgentProfile(page: Page): Promise<void> {
   await saveAgentProfile(page);
 }
 
-export async function duplicateOpenAgentProfileWithConfirm(
+/** Does something that would lose the open draft, and answers the question it raises. */
+async function answerDiscardQuestion(
   page: Page,
   decision: "accept" | "dismiss",
+  act: () => Promise<void>,
 ): Promise<void> {
   const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
     const message = dialog.message();
@@ -436,9 +438,35 @@ export async function duplicateOpenAgentProfileWithConfirm(
     }
     return message;
   });
-  await page.getByTestId("agent-profile-drawer-more").click();
-  await page.getByTestId("agent-profile-drawer-duplicate").click();
+  await act();
   expect(await dialogMessage).toMatch(/discard|unsaved/i);
+}
+
+export async function duplicateOpenAgentProfileWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, async () => {
+    await page.getByTestId("agent-profile-drawer-more").click();
+    await page.getByTestId("agent-profile-drawer-duplicate").click();
+  });
+}
+
+export async function selectAnotherAgentProfileWithConfirm(
+  page: Page,
+  name: string,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => agentProfileRow(page, name).click());
+}
+
+export async function closeAgentProfileDrawerWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () =>
+    page.getByTestId("agent-profile-drawer-close").click(),
+  );
 }
 
 export async function openEditProfileFromModelRow(

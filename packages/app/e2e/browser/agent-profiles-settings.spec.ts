@@ -2,6 +2,7 @@ import { expect, test } from "../support/fixtures";
 import {
   browserBackWithConfirm,
   browserHistoryJumpWithConfirm,
+  closeAgentProfileDrawerWithConfirm,
   createAgentProfile,
   createAgentProfileFromEmptyState,
   duplicateOpenAgentProfileWithConfirm,
@@ -24,6 +25,7 @@ import {
   removeAgentProfile,
   saveOpenAgentProfile,
   seedAgentProfiles,
+  selectAnotherAgentProfileWithConfirm,
   stageLegacyFavoritesForHostMigration,
   switchSettingsSectionWithConfirm,
   toggleAgentProfileCustomize,
@@ -279,6 +281,26 @@ test.describe("Agent profiles settings", () => {
         await expect(page).toHaveURL(profilesUrl, { timeout: 15_000 });
         await expect(page.getByTestId("agent-profile-drawer")).toBeVisible();
         await expectAgentProfileNameDraft(page, "Unsaved browser back edit");
+      });
+
+      await test.step("selecting another profile asks before discarding the draft", async () => {
+        await selectAnotherAgentProfileWithConfirm(page, "Deep review", "dismiss");
+        await expectAgentProfileNameDraft(page, "Unsaved browser back edit");
+
+        await selectAnotherAgentProfileWithConfirm(page, "Deep review", "accept");
+        await expectAgentProfileNameDraft(page, "Deep review");
+        await expectAgentProfileOrder(page, ["UI work", "Deep review"]);
+      });
+
+      await test.step("closing the drawer asks before discarding the draft", async () => {
+        await fillAgentProfileName(page, "Unsaved close edit");
+        await closeAgentProfileDrawerWithConfirm(page, "dismiss");
+        await expectAgentProfileNameDraft(page, "Unsaved close edit");
+
+        await closeAgentProfileDrawerWithConfirm(page, "accept");
+        await expect(page.getByTestId("agent-profile-drawer")).toHaveCount(0);
+        await openAgentProfileEditor(page, "UI work");
+        await expectAgentProfileNameDraft(page, "UI work");
       });
 
       await test.step("switching Settings sections asks before discarding an edited draft", async () => {

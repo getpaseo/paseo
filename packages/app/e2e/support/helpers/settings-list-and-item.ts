@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import type { Dialog, Locator, Page } from "@playwright/test";
 import { buildProviderSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { expect } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
@@ -60,4 +60,23 @@ export async function expectProviderPageAlone(
 
 export async function selectSettingsSection(page: Page, section: "providers"): Promise<void> {
   await onScreen(page, `settings-host-section-${section}`).click();
+}
+
+/** Add provider in the list's title. The row under the list is a second way in. */
+export function providersTitleAction(page: Page): Locator {
+  return onScreen(page, "provider-list-add");
+}
+
+/** Fails the test if anything asks a question from here on. */
+export function expectNoQuestions(page: Page): () => void {
+  const asked: string[] = [];
+  const onDialog = (dialog: Dialog) => {
+    asked.push(dialog.message());
+    void dialog.dismiss();
+  };
+  page.on("dialog", onDialog);
+  return () => {
+    page.off("dialog", onDialog);
+    expect(asked).toEqual([]);
+  };
 }

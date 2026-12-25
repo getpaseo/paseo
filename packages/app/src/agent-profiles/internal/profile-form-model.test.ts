@@ -749,16 +749,29 @@ describe("openAgentProfileForm", () => {
     expect(model.getState().thinkingOptionId).toBe("think");
     expect(model.getState().isDirty).toBe(false);
 
-    // User edit marks dirty and advances draftRevision; a subsequent edit advances it again.
-    expect(model.getState().draftRevision).toBe(0);
+    // A user edit marks the form dirty; typing the stored name back makes it clean again.
     model.setName("Renamed");
     expect(model.getState().isDirty).toBe(true);
-    expect(model.getState().draftRevision).toBe(1);
     model.setName("Renamed again");
-    expect(model.getState().draftRevision).toBe(2);
     model.setName("Opus 5");
     expect(model.getState().isDirty).toBe(false);
-    expect(model.getState().draftRevision).toBe(3);
+  });
+});
+
+describe("discarding a draft", () => {
+  it("goes back to the stored profile and counts later edits again", () => {
+    const stored = { id: "p1", name: "Reviewer", provider: "claude" };
+    const model = openAgentProfileForm({ mode: "edit", profile: stored, entries: ENTRIES });
+    model.setName("Reviewer v2");
+    model.setNotes("Reads diffs");
+
+    model.discardEdits();
+
+    expect(model.getState().name).toBe("Reviewer");
+    expect(model.getState().notes).toBe("");
+    expect(model.getState().isDirty).toBe(false);
+    model.setName("Reviewer v3");
+    expect(model.getState().isDirty).toBe(true);
   });
 });
 
