@@ -43,6 +43,17 @@ Run the persistent browser profile fixture with:
 PASEO_CAPTURE_HARNESS_GROUP=browser-profile npm run capture-harness --workspace=@getpaseo/desktop
 ```
 
+Run the localhost permission fixture with:
+
+```bash
+PASEO_CAPTURE_HARNESS_GROUP=browser-permissions npm run capture-harness --workspace=@getpaseo/desktop
+```
+
+This group runs the production permission policy in real webviews. It checks permission
+before making a localhost request, as Okta FastPass does. Approval must report `granted`
+and reach the local HTTP fixture; denial must report `denied` without contacting it.
+Two tabs in the same profile must share one consent decision.
+
 On macOS, test native titlebar dragging after scrolling with:
 
 ```bash
