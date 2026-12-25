@@ -4276,7 +4276,7 @@ function createToolCatalog(
     {
       title: "Respond to permission",
       description:
-        "Approve or deny a pending permission request with an AgentManager-compatible response payload.",
+        'Approve or deny a pending permission request. For `kind: "question"`, answer with `behavior: "allow"` and `updatedInput: { answers: { "<question key>": "<answer>" } }`. Use the key expected by the provider shown in the request. ACP questions use `selectedActionId` for an offered option.',
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         requestId: z.string(),
