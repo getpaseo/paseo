@@ -186,16 +186,18 @@ async function connectHostOwner(daemon: TestPaseoDaemon): Promise<DaemonClient> 
   return owner;
 }
 
-/** Ends every session that is not on the local socket, and reports how many there were. */
+/** Ends every session that is not on the local socket, and reports how many the host ended. */
 async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<number> {
   const owner = await connectHostOwner(daemon);
   const { sessions } = await owner.listConnectedClients({ includeInternal: true });
-  const remote = sessions.filter((session) => session.transport !== "local_ipc");
-  for (const session of remote) {
-    await owner.evictAccessSessions({ sessionId: session.sessionId });
+  let ended = 0;
+  for (const session of sessions) {
+    if (session.transport !== "local_ipc") {
+      ended += (await owner.evictAccessSessions({ sessionId: session.sessionId })).evicted;
+    }
   }
   await owner.close();
-  return remote.length;
+  return ended;
 }
 
 /** The sign-ins the host has saved for devices. */
