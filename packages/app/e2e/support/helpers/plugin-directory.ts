@@ -165,7 +165,10 @@ async function createListedPlugin(root: string, commitMessage: string) {
         icon: "changelog",
       },
     ],
-    funding: [{ platform: "github", url: "https://github.com/sponsors/acme" }],
+    funding: [
+      { platform: "github", url: "https://github.com/sponsors/acme" },
+      { platform: "kofi", url: "https://ko-fi.com/acme" },
+    ],
     scorecardSummary: {
       health: { grade: "excellent" },
       review: { status: "passed", score: 4, noteCount: 0 },

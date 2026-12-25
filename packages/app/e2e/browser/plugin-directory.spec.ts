@@ -41,6 +41,7 @@ test("shows scorecard progressive disclosure, updates, custom links, and related
   // The tab counts every published version, not only the one in the index.
   await expect(page.getByTestId("plugin-page-tab-updates")).toHaveText("Updates · 3");
   await expect(page.getByTestId("funding-button-github")).toContainText("Sponsor on GitHub");
+  await expect(page.getByTestId("funding-button-kofi")).toContainText("Support on Ko-fi");
 
   // Open Scorecard tab and expand a capability row.
   await page.getByTestId("plugin-page-tab-scorecard").click();
