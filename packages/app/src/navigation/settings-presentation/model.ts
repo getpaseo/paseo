@@ -27,6 +27,8 @@ export function createSettingsPresentation() {
   let inSettings = false;
   const scrollOffsets = new Map<string, number>();
   const scrollOwners = new Map<string, object>();
+  /** The item each list not scrolled yet was opened beside. */
+  const openedBeside = new Map<string, string>();
   let awaitingContentPresentation = false;
 
   function beginSidebarVisit(workspace: ActiveWorkspaceSelection | null) {
@@ -55,11 +57,27 @@ export function createSettingsPresentation() {
     return selectSettingsSidebarWorkspace(store.getState());
   }
 
-  /** Takes over where one scrolling part of Settings, named by `key`, is scrolled to. */
-  function attachScroll(key: string) {
+  /**
+   * Takes over where one scrolling part of Settings, named by `key`, is scrolled to.
+   *
+   * A list that first appears beside an open item, named by `openItem`, is unplaced: it waits to be
+   * scrolled to that item's row. Once it has been shown alone, scrolled, or another item has been
+   * opened, the user has seen where it is, and it stays there.
+   */
+  function attachScroll(key: string, openItem: string | null = null) {
     const owner = {};
     scrollOwners.set(key, owner);
+    if (!scrollOffsets.has(key)) {
+      if (openItem !== null && (openedBeside.get(key) ?? openItem) === openItem) {
+        openedBeside.set(key, openItem);
+      } else {
+        scrollOffsets.set(key, 0);
+      }
+    }
     return {
+      get isPlaced() {
+        return scrollOffsets.has(key);
+      },
       get offset() {
         return scrollOffsets.get(key) ?? 0;
       },
@@ -77,6 +95,7 @@ export function createSettingsPresentation() {
       clearSidebarVisit();
       scrollOffsets.clear();
       scrollOwners.clear();
+      openedBeside.clear();
       inSettings = false;
       enteredRoutes.clear();
       return;

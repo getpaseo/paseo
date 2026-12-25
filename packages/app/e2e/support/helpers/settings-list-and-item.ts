@@ -1,15 +1,22 @@
 import type { Locator, Page } from "@playwright/test";
-import { buildProviderSettingsRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
+import {
+  buildProjectSettingsRoute,
+  buildProjectsSettingsRoute,
+  buildProviderSettingsRoute,
+  buildSettingsHostSectionRoute,
+} from "@/utils/host-routes";
 import { expect } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
 import { expectAppRoute } from "./route-assertions";
 import { getServerId } from "./server-id";
 import { openSettingsHostSection } from "./settings";
+import { openProjectContextMenu } from "./sidebar";
 
 /** Wide enough for the list and the open item side by side. */
 export const SPLIT_WINDOW = { width: 1440, height: 900 };
 /** A desktop window too narrow for both, so the item replaces the list. */
 export const PAGES_WINDOW = { width: 1024, height: 900 };
+export const PHONE_WINDOW = { width: 390, height: 844 };
 
 export async function openProviders(page: Page): Promise<void> {
   await gotoAppShell(page);
@@ -27,7 +34,37 @@ export function providerRows(page: Page): Locator {
   return onScreen(page, "provider-list").getByRole("button", { name: / provider details$/ });
 }
 
-function selectedRows(page: Page): Locator {
+/** The whole line of each provider row, its switch included. */
+export function providerRowLines(page: Page): Locator {
+  return onScreen(page, "provider-list").locator('[data-testid^="provider-row-"]');
+}
+
+/** The whole line of each project row. */
+export function projectRowLines(page: Page): Locator {
+  return onScreen(page, "projects-list").locator('[data-testid^="project-row-"]');
+}
+
+/** Every row of a list is as tall as `reference`, so none has taken a second line. */
+export async function expectRowsAsTallAs(rows: Locator, reference: Locator): Promise<void> {
+  await expect(reference).toBeVisible();
+  await expect
+    .poll(async () => {
+      const height = await reference.evaluate((row) => row.getBoundingClientRect().height);
+      return rows.evaluateAll(
+        (lines, expected) =>
+          lines
+            .filter((line) => line.getBoundingClientRect().height !== expected)
+            .map(
+              (line) =>
+                `${line.getAttribute("data-testid")}: ${line.getBoundingClientRect().height} not ${expected}`,
+            ),
+        height,
+      );
+    })
+    .toEqual([]);
+}
+
+export function selectedProviderRows(page: Page): Locator {
   return onScreen(page, "provider-list").locator('[aria-current="true"]');
 }
 
@@ -35,7 +72,7 @@ export async function expectProvidersListAlone(page: Page): Promise<void> {
   await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "providers"));
   await expect(onScreen(page, "provider-list")).toBeVisible();
   await expect(onScreen(page, "provider-detail-page")).toHaveCount(0);
-  await expect(selectedRows(page)).toHaveCount(0);
+  await expect(selectedProviderRows(page)).toHaveCount(0);
 }
 
 export async function expectProviderBesideList(
@@ -45,8 +82,10 @@ export async function expectProviderBesideList(
   await expectAppRoute(page, buildProviderSettingsRoute(getServerId(), provider.id));
   await expect(onScreen(page, "provider-detail-title")).toHaveText(provider.name);
   await expect(onScreen(page, "provider-list")).toBeVisible();
-  await expect(selectedRows(page)).toHaveCount(1);
-  await expect(selectedRows(page)).toHaveAccessibleName(`${provider.name} provider details`);
+  await expect(selectedProviderRows(page)).toHaveCount(1);
+  await expect(selectedProviderRows(page)).toHaveAccessibleName(
+    `${provider.name} provider details`,
+  );
 }
 
 export async function expectProviderPageAlone(
@@ -58,6 +97,71 @@ export async function expectProviderPageAlone(
   await expect(onScreen(page, "provider-list")).toHaveCount(0);
 }
 
-export async function selectSettingsSection(page: Page, section: "providers"): Promise<void> {
+export async function selectSettingsSection(
+  page: Page,
+  section: "providers" | "projects",
+): Promise<void> {
   await onScreen(page, `settings-host-section-${section}`).click();
+}
+
+/** The project rows on screen, in list order. */
+export function projectRows(page: Page): Locator {
+  return onScreen(page, "projects-list").getByRole("button", { name: /^Edit / });
+}
+
+export function selectedProjectRows(page: Page): Locator {
+  return onScreen(page, "projects-list").locator('[aria-current="true"]');
+}
+
+/** The open project page; its name also appears in the list beside it. */
+function projectPage(page: Page): Locator {
+  return page.getByRole("main");
+}
+
+export async function expectProjectsListAlone(page: Page): Promise<void> {
+  await expectAppRoute(page, buildProjectsSettingsRoute(getServerId()));
+  await expect(onScreen(page, "projects-list")).toBeVisible();
+  await expect(projectPage(page)).toHaveCount(0);
+  await expect(selectedProjectRows(page)).toHaveCount(0);
+}
+
+export async function expectProjectBesideList(
+  page: Page,
+  project: { id: string; name: string },
+): Promise<void> {
+  await expectAppRoute(page, buildProjectSettingsRoute(getServerId(), project.id));
+  await expect(projectPage(page).getByText(project.name, { exact: true })).toBeVisible();
+  await expect(onScreen(page, "projects-list")).toBeVisible();
+  await expect(selectedProjectRows(page)).toHaveCount(1);
+  await expect(selectedProjectRows(page)).toHaveAccessibleName(`Edit ${project.name}`);
+}
+
+export async function expectProjectPageAlone(
+  page: Page,
+  project: { id: string; name: string },
+): Promise<void> {
+  await expectAppRoute(page, buildProjectSettingsRoute(getServerId(), project.id));
+  await expect(projectPage(page).getByText(project.name, { exact: true })).toBeVisible();
+  await expect(onScreen(page, "projects-list")).toHaveCount(0);
+}
+
+export async function leaveSettings(page: Page): Promise<void> {
+  await page.getByTestId("settings-back-to-workspace").click();
+  await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+}
+
+export async function openProjectSettingsFromSidebar(
+  page: Page,
+  projectName: string,
+): Promise<void> {
+  const row = page
+    .locator('[data-testid^="sidebar-project-row-"]')
+    .filter({ hasText: projectName });
+  const projectViewKey = (await row.getAttribute("data-testid"))!.replace(
+    "sidebar-project-row-",
+    "",
+  );
+  await row.scrollIntoViewIfNeeded();
+  await openProjectContextMenu(page, projectViewKey);
+  await page.getByRole("menuitem", { name: "Open project settings" }).click();
 }

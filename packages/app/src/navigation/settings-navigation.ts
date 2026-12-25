@@ -78,7 +78,19 @@ export function openClientHostSettings(serverId: string): void {
   router.push(buildClientHostSettingsRoute(serverId));
 }
 
-export function openProjectSettings(serverId: string, projectId: string): void {
+/**
+ * `replacesOpenProject` is for switching projects while the list is beside the page, as for
+ * providers below.
+ */
+export function openProjectSettings(
+  serverId: string,
+  projectId: string,
+  { replacesOpenProject = false }: { replacesOpenProject?: boolean } = {},
+): void {
+  if (replacesOpenProject) {
+    router.setParams({ projectId });
+    return;
+  }
   router.push(buildProjectSettingsRoute(serverId, projectId));
 }
 

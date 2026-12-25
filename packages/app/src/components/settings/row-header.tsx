@@ -14,6 +14,7 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { useRowHeaderMenu, type SettingsRowHeaderMenu } from "./row-header-menu";
 import { SettingsRowTitle } from "./row-label";
+import { SettingsSelectionMark } from "./selection-mark";
 
 const ThemedChevron = withUnistyles(ChevronRight);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -42,7 +43,10 @@ export interface SettingsRowHeaderProps {
   trailing?: ReactNode;
   onPress: () => void;
   disabled?: boolean;
-  /** What the row leads to is open beside the list the row is in. */
+  /**
+   * Given, the row is in a list whose items open beside it, and says whether this one's is open.
+   * Such a row keeps each text line to one, so it is as tall in the narrow column as alone.
+   */
   selected?: boolean;
   /** Turns the chevron down, for a row whose children are revealed in place. */
   expanded?: boolean;
@@ -84,7 +88,7 @@ export function SettingsRowHeader({
   trailing,
   onPress,
   disabled,
-  selected = false,
+  selected,
   expanded = false,
   external = false,
   control,
@@ -105,6 +109,7 @@ export function SettingsRowHeader({
   );
   const hovered = pointerOver && !disabled;
   const rowMenu = useRowHeaderMenu(menu, pointerOver);
+  const listsItems = selected !== undefined;
   const rowStyle = useMemo(
     () => [layout.row, hovered && styles.hovered, selected && styles.selected],
     [hovered, layout, selected],
@@ -114,11 +119,13 @@ export function SettingsRowHeader({
     () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
   );
-  // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
-  // summary. A label alone keeps its one-line width and the summary truncates in what is left.
-  const hinted = Boolean(hint || hintStatus);
+  // A hint can be a sentence, and a one-line label has to be cut somewhere, so those rows give the
+  // room to the label column and cap the summary. A label alone otherwise keeps its one-line width
+  // and the summary truncates in what is left.
+  const labelTakesRoom = Boolean(hint || hintStatus) || listsItems;
+  const textLines = listsItems ? 1 : undefined;
   const showsChevron = !external && !disabled;
-  const contentStyle = hinted ? styles.contentRow : styles.labelContent;
+  const contentStyle = labelTakesRoom ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
     () =>
       control ? (
@@ -179,7 +186,7 @@ export function SettingsRowHeader({
           ) : null}
         </>
       }
-      trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
+      trailingStyle={labelTakesRoom ? styles.hintedTrailingRow : styles.trailingRow}
     >
       {leading ? (
         <View style={styles.leading} {...HIDDEN_FROM_ASSISTIVE_TECH}>
@@ -188,12 +195,16 @@ export function SettingsRowHeader({
       ) : null}
       <View style={styles.labelColumn}>
         <View {...HIDDEN_FROM_ASSISTIVE_TECH}>
-          <SettingsRowTitle label={label} accessory={labelAccessory} />
+          <SettingsRowTitle label={label} accessory={labelAccessory} numberOfLines={textLines} />
         </View>
         {hintStatus ? (
           <RowHintLine hint={hint} status={hintStatus} hintStyle={layout.hint} />
         ) : null}
-        {hint && !hintStatus ? <Text style={layout.hint}>{hint}</Text> : null}
+        {hint && !hintStatus ? (
+          <Text style={layout.hint} numberOfLines={textLines}>
+            {hint}
+          </Text>
+        ) : null}
       </View>
     </PressRow>
   );
@@ -203,14 +214,17 @@ export function SettingsRowHeader({
 const CURRENT_ROW = { "aria-current": "true" } as const;
 
 /** How a row says it is the selected one, to the eye and to assistive tech. */
-function useRowSelection(selected: boolean, accessibilityState: AccessibilityState | undefined) {
+function useRowSelection(
+  selected: boolean | undefined,
+  accessibilityState: AccessibilityState | undefined,
+) {
   return useMemo(
     () =>
       selected
         ? {
             webProps: CURRENT_ROW,
             accessibilityState: { ...accessibilityState, selected },
-            mark: <View style={styles.selectionMark} />,
+            mark: <SettingsSelectionMark />,
           }
         : { webProps: null, accessibilityState, mark: null },
     [accessibilityState, selected],
@@ -433,16 +447,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   selected: {
     backgroundColor: theme.colors.surface2,
-  },
-  // Tells the open row from the one under the pointer, which shares its fill.
-  selectionMark: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    width: theme.borderWidth[2],
-    backgroundColor: theme.colors.accent,
-    pointerEvents: "none",
   },
   pressed: {
     backgroundColor: theme.colors.surface3,

@@ -53,7 +53,7 @@ import {
   SettingsSection,
   SettingsSwitch,
 } from "@/components/settings";
-import { useIsSettingsSplit } from "@/components/settings/list-and-item";
+import { SettingsListAndItem, useIsSettingsSplit } from "@/components/settings/list-and-item";
 import { SettingsLeaveGuard, useSettingsLeave } from "@/components/settings/unsaved-changes";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
@@ -167,6 +167,7 @@ import {
 } from "@/navigation/settings-presentation";
 import {
   leaveRemovedHostSettings,
+  openProjectSettings,
   openProviderSettings,
   returnFromSettings,
   type SettingsView,
@@ -258,6 +259,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
 function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>): ReactNode {
   switch (view.section) {
     case "providers":
+    case "projects":
       // A list with item pages; SettingsScreen builds it with its open item.
       return null;
     case "agent-profiles":
@@ -265,8 +267,6 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return null;
     case "tools":
       return <HostToolsPage serverId={view.serverId} />;
-    case "projects":
-      return <ProjectsScreen serverId={view.serverId} />;
     case "workspaces":
       return <HostWorkspacesPage serverId={view.serverId} />;
     case "voice":
@@ -1219,7 +1219,7 @@ function SettingsSidebar({
     () => [sidebarStyles.label, isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide],
     [isCompact],
   );
-  const sidebarScroll = useSettingsScrollPosition("sidebar", isDesktop);
+  const { scroll: sidebarScroll } = useSettingsScrollPosition("sidebar", isDesktop);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
     [isDesktop],
@@ -1360,10 +1360,7 @@ function SettingsDetailPane({
   listAndItem: React.ReactNode;
 }) {
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
-  const pageTitle =
-    !isCompactLayout && (view.kind === "project" || view.kind === "clientHost")
-      ? undefined
-      : detailTitle;
+  const pageTitle = !isCompactLayout && view.kind === "clientHost" ? undefined : detailTitle;
 
   let page: React.ReactNode;
   if (isStandaloneAgentProfilesView) {
@@ -1378,7 +1375,7 @@ function SettingsDetailPane({
   } else {
     page = (
       <PageLayout
-        // A project page draws its own title on desktop, naming the list it came from.
+        // A client host page draws its own title on desktop, naming the list it came from.
         title={pageTitle}
         onBack={isCompactLayout ? onBack : undefined}
         actions={detailActions}
@@ -1577,12 +1574,11 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
         confirmLeave(handleAddHost);
         return;
       }
-      // The section of the open provider closes it back to the list it came from.
-      if (
-        section === "providers" &&
-        view.kind === "provider" &&
-        view.serverId === activeHostServerId
-      ) {
+      // The section of the open item closes it back to the list it came from.
+      const isSectionOfOpenItem =
+        (section === "providers" && view.kind === "provider") ||
+        (section === "projects" && view.kind === "project");
+      if (isSectionOfOpenItem && view.serverId === activeHostServerId) {
         handleBackFromDetail();
         return;
       }
@@ -1621,6 +1617,15 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
       if (view.kind !== "provider" && view.kind !== "host") return;
       const replacesOpenProvider = view.kind === "provider" && isSplit;
       confirmLeave(() => openProviderSettings(view.serverId, providerId, { replacesOpenProvider }));
+    },
+    [confirmLeave, isSplit, view],
+  );
+
+  const handleOpenProject = useCallback(
+    (projectId: string) => {
+      if (view.kind !== "project" && view.kind !== "host") return;
+      const replacesOpenProject = view.kind === "project" && isSplit;
+      confirmLeave(() => openProjectSettings(view.serverId, projectId, { replacesOpenProject }));
     },
     [confirmLeave, isSplit, view],
   );
@@ -1679,15 +1684,6 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
     if (view.kind === "host") {
       return renderHostSettingsContent(view);
     }
-    if (view.kind === "project") {
-      return (
-        <ProjectSettingsScreen
-          serverId={view.serverId}
-          projectId={view.projectId}
-          onBackToProjects={handleBackFromDetail}
-        />
-      );
-    }
     if (view.kind === "section") {
       const item = SIDEBAR_SECTION_ITEMS.find((candidate) => candidate.id === view.section);
       if (!item || !isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent)) return null;
@@ -1743,38 +1739,71 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   })();
 
   const listAndItem = (() => {
-    const isProviderList = view.kind === "host" && view.section === "providers";
-    if (!isProviderList && view.kind !== "provider") return null;
-    const openProviderId = view.kind === "provider" ? view.providerId : null;
-    const layout = {
-      listKey: `providers:${view.serverId}`,
-      title: detailTitle ?? "",
-      onBack: handleBackFromDetail,
-      list: (
-        <HostProvidersPage
-          serverId={view.serverId}
-          addProvider={addProvider}
-          selectedProviderId={openProviderId}
-          onOpenProvider={handleOpenProvider}
-          onProviderRemoved={handleProviderRemoved}
-        />
-      ),
-      item:
-        openProviderId === null
-          ? null
-          : {
-              key: openProviderId,
-              page: (
-                <ProviderDetailPage
-                  serverId={view.serverId}
-                  provider={openProviderId}
-                  onBack={handleBackFromDetail}
-                  onOpenProvider={handleOpenProvider}
-                />
-              ),
-            },
-    };
-    return <ProvidersListAndItem {...layout} serverId={view.serverId} addProvider={addProvider} />;
+    const hostSection = view.kind === "host" ? view.section : null;
+    if (view.kind === "provider" || (view.kind === "host" && hostSection === "providers")) {
+      const openProviderId = view.kind === "provider" ? view.providerId : null;
+      const layout = {
+        listKey: `providers:${view.serverId}`,
+        title: detailTitle ?? "",
+        onBack: handleBackFromDetail,
+        list: (
+          <HostProvidersPage
+            serverId={view.serverId}
+            addProvider={addProvider}
+            selectedProviderId={openProviderId}
+            onOpenProvider={handleOpenProvider}
+            onProviderRemoved={handleProviderRemoved}
+          />
+        ),
+        item:
+          openProviderId === null
+            ? null
+            : {
+                key: openProviderId,
+                page: (
+                  <ProviderDetailPage
+                    serverId={view.serverId}
+                    provider={openProviderId}
+                    onBack={handleBackFromDetail}
+                    onOpenProvider={handleOpenProvider}
+                  />
+                ),
+              },
+      };
+      return (
+        <ProvidersListAndItem {...layout} serverId={view.serverId} addProvider={addProvider} />
+      );
+    }
+    if (view.kind === "project" || (view.kind === "host" && hostSection === "projects")) {
+      const openProjectId = view.kind === "project" ? view.projectId : null;
+      const layout = {
+        listKey: `projects:${view.serverId}`,
+        title: detailTitle ?? "",
+        onBack: handleBackFromDetail,
+        list: (
+          <ProjectsScreen
+            serverId={view.serverId}
+            selectedProjectId={openProjectId}
+            onOpenProject={handleOpenProject}
+          />
+        ),
+        item:
+          openProjectId === null
+            ? null
+            : {
+                key: openProjectId,
+                page: (
+                  <ProjectSettingsScreen
+                    serverId={view.serverId}
+                    projectId={openProjectId}
+                    onBackToProjects={handleBackFromDetail}
+                  />
+                ),
+              },
+      };
+      return <SettingsListAndItem {...layout} />;
+    }
+    return null;
   })();
 
   if (settingsLoading) {

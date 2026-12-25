@@ -19,7 +19,7 @@ interface SettingsDetailRowProps {
   onPress: () => void;
   /** A row that cannot be opened keeps its summary and drops the chevron. */
   disabled?: boolean;
-  /** The detail is open beside the list the row is in. */
+  /** For a row of a list whose items open beside it; see `SettingsRowHeader`. */
   selected?: boolean;
   /** Opens a page outside the app; an outward arrow replaces the chevron. */
   external?: boolean;

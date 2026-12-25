@@ -14,6 +14,7 @@ import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { useSettingsScrollPosition } from "@/navigation/settings-presentation";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { WindowChromeRegion } from "@/utils/desktop-window";
+import { MarkedRowContext } from "./selection-mark";
 
 const BesideListContext = createContext(false);
 
@@ -52,6 +53,9 @@ export interface SettingsListAndItemProps {
  * shows the list and the item side by side and a narrower one shows the item alone.
  *
  * The item keeps its place in the tree at every width, so a resize keeps what is typed in it.
+ *
+ * A list first shown with an item already open, as after a reload, scrolls to the row marked with
+ * `SettingsSelectionMark`.
  */
 export function SettingsListAndItem({
   listKey,
@@ -66,7 +70,7 @@ export function SettingsListAndItem({
   const showsList = item === null || isSplit;
   // Once shown, the list stays mounted, so a sheet it opened keeps its input across a resize.
   const mountsList = useLatchedBoolean(showsList);
-  const scroll = useSettingsScrollPosition(listKey, showsList);
+  const { scroll, markRow } = useSettingsScrollPosition(listKey, showsList, item?.key ?? null);
   const listStyle = useMemo(
     () => [item ? styles.listColumn : styles.fill, !showsList && styles.hidden],
     [item, showsList],
@@ -87,16 +91,18 @@ export function SettingsListAndItem({
         <View style={listStyle}>
           {/* Beside an item, the list reaches neither top corner of the window. */}
           <WindowChromeRegion corners={item ? "none" : "both"}>
-            <PageLayout
-              title={title}
-              onBack={headerBack}
-              actions={titleActions}
-              scroll={scroll}
-              testID={listTestID}
-              titleTestID={isCompact ? undefined : "settings-detail-header-title"}
-            >
-              {list}
-            </PageLayout>
+            <MarkedRowContext.Provider value={markRow}>
+              <PageLayout
+                title={title}
+                onBack={headerBack}
+                actions={titleActions}
+                scroll={scroll}
+                testID={listTestID}
+                titleTestID={isCompact ? undefined : "settings-detail-header-title"}
+              >
+                {list}
+              </PageLayout>
+            </MarkedRowContext.Provider>
           </WindowChromeRegion>
         </View>
       ) : null}

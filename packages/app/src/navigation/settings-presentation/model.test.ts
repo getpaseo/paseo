@@ -140,6 +140,38 @@ describe("Settings sidebar presentation", () => {
     previousVisit.remember(246);
     expect(settings.attachScroll("sidebar").offset).toBe(0);
   });
+
+  it("leaves a list opened beside an item unplaced until that item's row is scrolled to", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects/far" }, "host");
+    const list = settings.attachScroll("projects:host", "far");
+    expect(list.isPlaced).toBe(false);
+    // The list is attached again before its rows arrive.
+    expect(settings.attachScroll("projects:host", "far").isPlaced).toBe(false);
+    const shown = settings.attachScroll("projects:host", "far");
+    shown.remember(320);
+    expect(settings.attachScroll("projects:host", "far").offset).toBe(320);
+  });
+
+  it("keeps a list the user has seen where it is", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects" }, "host");
+    expect(settings.attachScroll("projects:host").isPlaced).toBe(true);
+    expect(settings.attachScroll("projects:host", "far").isPlaced).toBe(true);
+
+    settings.attachScroll("providers:host", "missing");
+    // Another item opened by hand, so the list stays put.
+    expect(settings.attachScroll("providers:host", "codex").isPlaced).toBe(true);
+  });
+
+  it("opens a list beside an item afresh on the next visit to Settings", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
+    settings.attachScroll("projects:host");
+    settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
+    settings.enterRoute({ key: "app", pathname: "/settings/hosts/host/projects/far" }, "host");
+    expect(settings.attachScroll("projects:host", "far").isPlaced).toBe(false);
+  });
 });
 
 describe("Settings sidebar visit", () => {
