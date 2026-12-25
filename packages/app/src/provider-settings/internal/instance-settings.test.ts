@@ -1,5 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { QueryObserver } from "@tanstack/react-query";
+import { describe, expect, it } from "vitest";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { readMissingSecret, readSettingValues } from "./instance-settings";
 import { hostWith } from "./settings-host";
@@ -62,7 +61,10 @@ describe("createProviderSettingsWriter", () => {
   it("sends a secret to the secret store and nothing to config", async () => {
     const host = hostWith({});
 
-    await host.writer().saveSecret("apiKey", "sk-test");
+    const write = host.writer().saveSecret("apiKey", "sk-test");
+    await expect.poll(() => host.snapshots.length).toBe(1);
+    host.snapshots[0]?.("after");
+    await write;
 
     expect(host.secrets).toEqual([["claude-work", { apiKey: "sk-test" }]]);
     expect(host.sent).toEqual([]);
@@ -70,42 +72,24 @@ describe("createProviderSettingsWriter", () => {
 });
 
 describe("a secret write", () => {
-  it("resolves once watchers have the snapshot the host pushed ahead of its answer", async () => {
-    vi.useFakeTimers();
-    onTestFinished(() => void vi.useRealTimers());
+  // The host pushes only a hash, which reaches the app after its body has been downloaded, so
+  // nothing is in flight when the write is answered. The write has to ask.
+  it("resolves once the app holds a snapshot asked for after the host's answer", async () => {
     const host = hostWith({});
-    const queryKey = providersSnapshotQueryKey("host");
-    host.queryClient.setQueryData(queryKey, "before");
-    let shown: unknown = "before";
-    const screen = new QueryObserver(host.queryClient, {
-      queryKey,
-      queryFn: async () => "unasked",
-      staleTime: Infinity,
-    });
-    const unmount = screen.subscribe((result) => (shown = result.data));
-    // The host pushed the snapshot first; the app is still applying it when the answer arrives.
-    let land = (_snapshot: string) => {};
-    void host.queryClient.fetchQuery({
-      queryKey,
-      queryFn: () => new Promise<string>((resolve) => (land = resolve)),
-      staleTime: 0,
-    });
-    let shownWhenWritten: unknown;
+    let written = false;
+
     const write = host
       .writer()
       .saveSecret("apiKey", "sk-test")
-      .then(() => (shownWhenWritten = shown));
-    // The host has answered and every timer has run: only the snapshot is outstanding.
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(host.secrets).toHaveLength(1);
-    expect(shownWhenWritten).toBeUndefined();
-
-    land("after");
-    await vi.advanceTimersByTimeAsync(1000);
+      .then(() => (written = true));
+    await expect.poll(() => host.snapshots.length).toBe(1);
+    expect(written).toBe(false);
+    host.snapshots[0]?.("after the write");
     await write;
 
-    expect(shownWhenWritten).toBe("after");
-    unmount();
+    expect(host.queryClient.getQueryData(providersSnapshotQueryKey("host"))).toMatchObject({
+      generatedAt: "after the write",
+    });
   });
 });
 

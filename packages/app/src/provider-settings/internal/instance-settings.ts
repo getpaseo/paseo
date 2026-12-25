@@ -9,7 +9,7 @@ import {
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
-import { providersSnapshotQueryRoot } from "@/data/providers-snapshot";
+import { replaceProvidersSnapshotFetch } from "@/data/providers-snapshot";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
@@ -100,7 +100,10 @@ export interface ProviderSettingsWriterDeps {
   providerId: string;
   /** Holds the host's config as last answered. */
   queryClient: QueryClient;
-  client: Pick<DaemonClient, "patchDaemonConfig" | "setProviderInstanceSecrets"> | null;
+  client: Pick<
+    DaemonClient,
+    "patchDaemonConfig" | "setProviderInstanceSecrets" | "getProvidersSnapshot"
+  > | null;
   /** Said when there is no host to write to, or its config has not loaded. */
   unavailableMessage: string;
 }
@@ -152,11 +155,11 @@ export function createProviderSettingsWriter({
       if (!client) throw new Error(unavailableMessage);
       const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
       if (error) throw new Error(error);
-      // The host pushes the snapshot that shows the change ahead of this answer. Resolving once it
-      // has landed leaves the snapshot the only record of whether a secret is stored.
-      await queryClient.refetchQueries(
-        { queryKey: providersSnapshotQueryRoot(serverId), fetchStatus: "fetching" },
-        { cancelRefetch: false },
+      // The answer does not update the snapshot, which is the only record of whether a secret is
+      // stored. Resolve once it has been read again, so the field never reads "Not set" meanwhile.
+      // The secret is saved either way: a failed read is repaired by the host's next push.
+      await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd: null }).catch(
+        () => {},
       );
     },
   };
