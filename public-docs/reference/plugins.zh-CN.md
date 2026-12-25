@@ -2672,6 +2672,7 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 | ------------------------- | ----------------------------------------------------------------------- |
 | `theme`、`host`、`layout` | 同 `PluginScreenProps`。                                                |
 | `agentId`                 | 当前对话的 Agent ID。                                                   |
+| `workspaceId`             | 该 Agent 的工作区。此处没有工作区时以及旧版应用上为 `undefined`。       |
 | `navigation`              | 同 `PluginScreenProps`。旧版应用不传入。                                |
 | `openScreen(input)`       | 打开此插件的某个界面：`{ screenId, params? }`。未知界面 ID 会抛出错误。 |
 
@@ -2782,7 +2783,7 @@ export default function contribute(client: PluginClientContext) {
 
 `user_message` 条目在 `images` 中列出它的图片，不包含其他附件。在发送图片的客户端上，重新加载历史记录之前，图片的 `path` 为 `""`；未知的 `fileName` 或 `size` 为 `""` 或 `0`。没有图片的提示词不带 `images`，因此请用 `item.images?.length` 判断；打开图片之前先检查 `path`。
 
-渲染器接收 `agentId`、`item`、`timestamp`、`theme`、`host`、`layout` 和 `navigation`。旧版应用不会传入 `navigation`，缺少它时请隐藏依赖它的操作。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
+渲染器接收 `agentId`、`workspaceId`、`item`、`timestamp`、`theme`、`host`、`layout`、`navigation` 和 `openScreen`。`workspaceId` 是该 Agent 的工作区，此处没有工作区时为 `undefined`。`openScreen({ screenId, params? })` 打开此插件的某个界面；未知的界面 ID 会抛出错误。旧版应用不会传入 `workspaceId`、`navigation` 或 `openScreen`，缺少它们时请隐藏依赖它们的操作。Paseo 在渲染之前用注册的 schema 校验 `item.data`。请让转换器保持同步且确定。Paseo 按来源条目的引用缓存结果，并从来源行推导替换项的标识，因此对某个流式条目的更新不会重新挂载它的渲染器。要让纯文本像 Paseo 的助手行那样逐步显示，请渲染 `@getpaseo/plugin/client/ui` 中的 `<StreamedText text={item.data.text} phase={item.data.phase} />`。它接受 React Native `Text` 的属性（包括 `style`），默认使用助手消息的字体排版和前景色。完成后会立即显示全文；流式输出期间由宿主控制显示节奏。需要 Paseo 0.13 或更高版本。
 
 当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
 
@@ -2925,6 +2926,8 @@ render(input) {
 插件 UI 运行在桌面、浏览器、iOS 和 Android 上，适用于每一个 Paseo 主题。`theme` 是由当前宿主主题映射而来的带类型 `PluginTheme`。颜色和间距必须来自这些属性。写死的颜色和没有样式的 `Text` 会在宿主主题变化时出问题。
 
 当 `theme` 或 `layout.compact` 变化时，请重新创建样式。`theme.fontSize` 提供 `PluginFontSizes` 令牌（`sm`、`base`、`lg`、`xl`、`"2xl"`、`"3xl"`、`"4xl"`、`content` 与 `code`），会随 设置 > 外观 中的界面、内容与代码字号设置响应式缩放。由于在较旧的 Paseo 应用中 `theme.fontSize` 为可选字段，请提供数值回退（例如 `theme.fontSize?.base ?? 14`）。
+
+`theme.appearance` 表示当前主题是 `"light"` 还是 `"dark"`，[贡献的主题](#contribute-a-theme)同样适用。用它选择颜色令牌无法表达的内容，例如浅色或深色图片。旧版应用不会传入它。
 
 | 键                              | 必须用于           | 用于                            |
 | ------------------------------- | ------------------ | ------------------------------- |
@@ -3285,27 +3288,30 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 
 Agent 快照字段：
 
-| 字段                | 类型                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO 时间戳                                                     |
-| `updatedAt`         | ISO 时间戳                                                     |
-| `lastActivityAt`    | ISO 时间戳                                                     |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| 字段                 | 类型                                                           |
+| -------------------- | -------------------------------------------------------------- |
+| `id`                 | `string`                                                       |
+| `workspaceId`        | `string`                                                       |
+| `provider`           | `string`                                                       |
+| `status`             | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`     | `{ count: number }`                                            |
+| `background`         | `boolean`                                                      |
+| `createdAt`          | ISO 时间戳                                                     |
+| `updatedAt`          | ISO 时间戳                                                     |
+| `lastActivityAt`     | ISO 时间戳                                                     |
+| `title`              | `string \| null`                                               |
+| `cwd`                | `string`                                                       |
+| `model`              | `string \| null`                                               |
+| `currentModeId`      | `string \| null`                                               |
+| `thinkingOptionId`   | `string \| null`                                               |
+| `requiresAttention`  | `boolean`                                                      |
+| `attentionReason`    | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`      | `string \| null`                                               |
+| `labels`             | `Record<string, string>`                                       |
+| `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
+| `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
+| `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
+| `pendingPermissions` | `readonly AgentPermissionRequest[]`，每一层都只读              |
 
 `backgroundWork.count` 是 Agent 在回合结束后仍在运行的 shell 和监视器数量，没有时为 `0`。Agent 可能处于 `idle` 且 `attentionReason: "finished"`，同时这些工作仍在运行，因此请按插件的需要组合这些字段：
 
@@ -3320,6 +3326,8 @@ if (busy === null) return null; // Agent 不可用。
 要列出或停止这些工作本身，使用 [`paseo.agents.ref(id).backgroundWork`](/docs/reference/sdk#agent-handle)。
 
 [后台 Agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent) 的 `background` 为 `true`，它是不出现在标签页、列表和提醒中的辅助 Agent，在创建时确定。后台工作区中的 Agent 除非本身以后台 Agent 创建，否则 `background` 为 `false`；要判断工作区，读取工作区自己的 `background`。`backgroundWork` 和 `background` 需要 Paseo 0.16.0 或更高版本。
+
+`lastUsage` 是 Provider 最近一次报告的令牌、费用和上下文窗口数值。Provider 报告之前为 `null`，其中每个数值都是可选的。`sessionMetrics` 是 Provider 自己的 `{ label, value, tone? }` 行，已按显示格式处理好。`pendingPermissions` 是等待回应的请求，用 [`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle) 回应。没有内容时两个列表都为空。待处理的请求是冻结的，排序或回传其中的列表前请先复制，例如 `updatedPermissions: [...request.suggestions]`。接收单个请求的辅助函数可将参数类型写为 `PluginAgentSnapshot["pendingPermissions"][number]`，它同样接受 `AgentPermissionRequest`。这三个字段需要高于 0.22.4 的 Paseo 应用；旧版应用不会提供它们，请设置 [`requirements.app`](#requirements)，或用 `?.` 读取。`AgentUsage`、`AgentMetric`、`AgentMetricTone`、`AgentPermissionRequest` 和 `AgentPermissionResponse` 从 `@getpaseo/plugin` 导入。
 
 标签页的焦点、拆分、关闭、持久化、查询状态、API/RPC Provider 以及渲染错误边界都由 Paseo 负责。如果恢复的标签页所对应的插件、面板、上下文、工作区或 Agent 不可用，该标签页会保持打开并显示“不可用”消息，而不会让工作区崩溃。
 

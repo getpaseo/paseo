@@ -778,8 +778,10 @@ Every entry under `agents.providers` accepts these fields:
 | `additionalModels` | `ProviderProfileModel[]`  | No                | Static model additions (merged with runtime discovery or `models`) |
 | `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
 | `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
-| `order`            | `number`                  | No                | Sort order in the provider list                                    |
+| `order`            | `number`                  | No                | Position in every provider list, lowest first. See below           |
 | `instanceSettings` | `Record<string, JSON>`    | No                | Values for the settings the provider declares. No secrets.         |
+
+Providers with an `order` are listed first. The rest follow as built-ins, plugin providers, then your entries as written, except that a [provider instance](#multiple-instances-of-one-provider) is listed right after the provider it extends. Listing order does not change which provider writes [titles and commit messages](../public-docs/configuration.md#model-selection) in Automatic mode.
 
 ### Model definition
 

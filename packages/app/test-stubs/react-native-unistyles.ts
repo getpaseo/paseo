@@ -235,7 +235,10 @@ export const UnistylesRuntime = {
   },
   hasAdaptiveThemes: false,
   setTheme: (name: string) => {
+    // As in Unistyles: selecting another theme repaints mounted components.
+    if (name === activeThemeName) return;
     activeThemeName = name;
+    paint(runtimeThemes[name] ?? testTheme);
   },
   setAdaptiveThemes: (enabled: boolean) => {
     UnistylesRuntime.hasAdaptiveThemes = enabled;

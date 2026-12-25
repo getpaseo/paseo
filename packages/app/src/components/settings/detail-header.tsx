@@ -1,11 +1,13 @@
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
-import type { ReactNode } from "react";
+import X from "lucide-react-native/icons/x";
+import { useMemo, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { PageTitle, type PageTitleParent } from "@/components/page-layout";
 import { Button } from "@/components/ui/button";
 import { TITLE_GAP } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useIsBesideSettingsList } from "./list-and-item";
 
 /**
  * "Back to …" above a settings detail page on wide layouts, where the page has no header of its
@@ -37,8 +39,9 @@ export function SettingsBackLink({
 /**
  * The top of a settings detail page: the icon and name of the thing the page is about, with an
  * optional control after the name, controls at the trailing edge and a status line below. On wide
- * layouts it is the page's title and names the parent page first, which goes back to it. On compact
- * layouts the back header already names the parent.
+ * layouts it is the page's title and names the parent page first, which goes back to it; beside the
+ * parent's list it drops the name and closes from the trailing edge instead. On compact layouts the
+ * back header already names the parent.
  */
 export function SettingsDetailHeader({
   parent,
@@ -59,14 +62,36 @@ export function SettingsDetailHeader({
   titleTestID?: string;
 }) {
   const isCompact = useIsCompactFormFactor();
+  const isBesideList = useIsBesideSettingsList();
+  // The wrapper stays at every width: an action's open sheet is state inside it, which a remount
+  // would drop.
+  const wideActions = useMemo(
+    () =>
+      actions || isBesideList ? (
+        <View style={styles.wideActions}>
+          {actions}
+          {isBesideList ? (
+            <Button
+              testID={parent.testID}
+              accessibilityLabel={parent.accessibilityLabel}
+              onPress={parent.onPress}
+              variant="ghost"
+              size="sm"
+              leftIcon={X}
+            />
+          ) : null}
+        </View>
+      ) : undefined,
+    [actions, isBesideList, parent],
+  );
   if (!isCompact)
     return (
       <PageTitle
-        parent={parent}
+        parent={isBesideList ? undefined : parent}
         icon={icon}
         title={title}
         adornment={trailing}
-        actions={actions}
+        actions={wideActions}
         status={status}
         titleTestID={titleTestID}
       />
@@ -90,6 +115,11 @@ export function SettingsDetailHeader({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  wideActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   backLink: {
     alignSelf: "flex-start",
     paddingHorizontal: 0,

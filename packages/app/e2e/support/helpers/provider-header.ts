@@ -97,7 +97,7 @@ export function readProviderIconSize(page: Page) {
   return readHeaderGlyphSize(page, "title-icon");
 }
 
-/** The drawn size of the breadcrumb's chevron, which only a wide page has. */
+/** The drawn size of the breadcrumb's chevron, on a wide window whose page replaced its list. */
 export function readBreadcrumbChevronSize(page: Page) {
   return readHeaderGlyphSize(page, "title-chevron");
 }

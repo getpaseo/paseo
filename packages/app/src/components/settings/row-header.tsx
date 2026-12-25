@@ -40,6 +40,8 @@ export interface SettingsRowHeaderProps {
   trailing?: ReactNode;
   onPress: () => void;
   disabled?: boolean;
+  /** What the row leads to is open beside the list the row is in. */
+  selected?: boolean;
   /** Turns the chevron down, for a row whose children are revealed in place. */
   expanded?: boolean;
   /** The row leaves the app, such as to a docs page: the summary and an outward arrow are drawn as an external link in place of the chevron. */
@@ -78,6 +80,7 @@ export function SettingsRowHeader({
   trailing,
   onPress,
   disabled,
+  selected = false,
   expanded = false,
   external = false,
   control,
@@ -91,7 +94,11 @@ export function SettingsRowHeader({
   const handlePointerEnter = useCallback(() => setPointerOver(true), []);
   const handlePointerLeave = useCallback(() => setPointerOver(false), []);
   const hovered = pointerOver && !disabled;
-  const rowStyle = useMemo(() => [layout.row, hovered && styles.hovered], [hovered, layout]);
+  const rowStyle = useMemo(
+    () => [layout.row, hovered && styles.hovered, selected && styles.selected],
+    [hovered, layout, selected],
+  );
+  const selection = useRowSelection(selected, accessibilityState);
   const chevronStyle = useMemo(
     () => [styles.chevron, expanded && styles.chevronExpanded],
     [expanded],
@@ -113,13 +120,15 @@ export function SettingsRowHeader({
   return (
     <PressRow
       {...webAccessibilityProps}
+      {...selection.webProps}
+      decoration={selection.mark}
       style={rowStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       testID={testID}
       accessibilityRole={external ? "link" : "button"}
       accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
-      accessibilityState={accessibilityState}
+      accessibilityState={selection.accessibilityState}
       disabled={disabled}
       onPress={onPress}
       pressTargetStyle={styles.pressTarget}
@@ -168,6 +177,24 @@ export function SettingsRowHeader({
         {hint && !hintStatus ? <Text style={layout.hint}>{hint}</Text> : null}
       </View>
     </PressRow>
+  );
+}
+
+// React Native Web does not derive this from `accessibilityState.selected` on a button.
+const CURRENT_ROW = { "aria-current": "true" } as const;
+
+/** How a row says it is the selected one, to the eye and to assistive tech. */
+function useRowSelection(selected: boolean, accessibilityState: AccessibilityState | undefined) {
+  return useMemo(
+    () =>
+      selected
+        ? {
+            webProps: CURRENT_ROW,
+            accessibilityState: { ...accessibilityState, selected },
+            mark: <View style={styles.selectionMark} />,
+          }
+        : { webProps: null, accessibilityState, mark: null },
+    [accessibilityState, selected],
   );
 }
 
@@ -384,6 +411,19 @@ const styles = StyleSheet.create((theme) => ({
   },
   hovered: {
     backgroundColor: theme.colors.surface2,
+  },
+  selected: {
+    backgroundColor: theme.colors.surface2,
+  },
+  // Tells the open row from the one under the pointer, which shares its fill.
+  selectionMark: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: theme.borderWidth[2],
+    backgroundColor: theme.colors.accent,
+    pointerEvents: "none",
   },
   pressed: {
     backgroundColor: theme.colors.surface3,

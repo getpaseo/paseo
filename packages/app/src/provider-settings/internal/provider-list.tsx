@@ -25,12 +25,19 @@ export interface ProviderListProps {
   serverId: string;
   /** Opens a provider's detail wherever the host shows it: a Settings page or a sheet. */
   onOpenProvider: (providerId: string) => void;
+  /** The provider whose page is open beside the list. */
+  selectedProviderId?: string | null;
   /** Where the sheets the list opens sit. Defaults to a sheet over the current screen. */
   sheetFrame?: ProviderSheetFrame;
 }
 
 /** The host's providers, each saying how it is, and the way to add one. */
-export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderListProps) {
+export function ProviderList({
+  serverId,
+  onOpenProvider,
+  selectedProviderId,
+  sheetFrame,
+}: ProviderListProps) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId) && serverId.length > 0;
   const { entries, isLoading } = useProvidersSnapshot(serverId);
@@ -86,6 +93,7 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
               entry={entry}
               label={definition.label}
               toggling={togglingProviderId === definition.id}
+              selected={selectedProviderId === definition.id}
               onOpen={onOpenProvider}
               onToggle={setEnabled}
             />
@@ -144,6 +152,7 @@ function ListedProvider({
   entry,
   label,
   toggling,
+  selected,
   onOpen,
   onToggle,
 }: {
@@ -151,6 +160,7 @@ function ListedProvider({
   entry: ProviderEntry;
   label: string;
   toggling: boolean;
+  selected: boolean;
   onOpen: (provider: string) => void;
   onToggle: (provider: string, enabled: boolean) => void;
 }) {
@@ -171,6 +181,7 @@ function ListedProvider({
       summary={readRowSummary(entry, installation)}
       enabled={entry.enabled}
       toggling={toggling}
+      selected={selected}
       onOpen={onOpen}
       onToggle={onToggle}
     />

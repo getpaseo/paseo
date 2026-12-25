@@ -535,6 +535,8 @@ export interface PluginSidebarContribution<Text extends PluginText = string> {
 
 /** A per-agent surface at the bottom of the scrolling chat, before Paseo's turn status. */
 export interface PluginChatFooterItemProps extends PluginSurfaceProps {
+  /** The agent's workspace. Undefined when the agent has none here, and on older apps. */
+  readonly workspaceId?: string;
   agentId: string;
   openScreen(input: PluginOpenScreenInput): void;
 }
@@ -588,7 +590,11 @@ export type PluginTimelineTransformerContribution<
   : never;
 
 export interface PluginTimelineItemProps<Data = unknown> extends PluginSurfaceProps {
+  /** The agent's workspace. Undefined when the agent has none here, and on older apps. */
+  readonly workspaceId?: string;
   agentId: string;
+  /** Opens one of this plugin's screens. Undefined on older apps. */
+  readonly openScreen?: (input: PluginOpenScreenInput) => void;
   item: {
     type: "plugin";
     kind: string;

@@ -56,6 +56,7 @@ import {
   expectBothConsecutiveTools,
   expectOldestPluginReplacementReadable,
   expectWholeCompletedCard,
+  followTimelineCardOutOfItsWorkspace,
   interactWithStreamingCard,
   readOldestPluginReplacement,
   reconnectPluginChat,
@@ -1524,6 +1525,12 @@ test("assistant plugin receives streaming messages across viewports, keeps foote
       expect(await forkAttachment.waitForText()).toContain(ASSISTANT_TEXT);
     });
   });
+});
+
+test("plugin timeline card gets its workspace, opens a screen, and opens a linked file there", async ({
+  page,
+}) => {
+  await followTimelineCardOutOfItsWorkspace(page);
 });
 
 test("Overview preserves both consecutive tool plugin cards", async ({ page }, info) => {
