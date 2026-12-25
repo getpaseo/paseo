@@ -3278,6 +3278,7 @@ async function withRegisteredWorker(
   run: (registered: {
     worker: Awaited<ReturnType<typeof spawnStrandableWorker>>;
     recordPath: string;
+    recordId: string;
   }) => Promise<void>,
 ): Promise<void> {
   const { paseoHome, protocolVersion } = options;
@@ -3298,7 +3299,7 @@ async function withRegisteredWorker(
       secret: "registered-worker-secret",
       terminals: [],
     });
-    await run({ worker, recordPath });
+    await run({ worker, recordPath, recordId });
   } finally {
     worker.kill();
     await waitForProcessExit(
@@ -3311,7 +3312,7 @@ async function withRegisteredWorker(
 it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
   const paseoHome = createTemporaryHome();
   const protocolVersion = TERMINAL_WORKER_PROTOCOL_VERSION;
-  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ worker }) => {
+  await withRegisteredWorker({ paseoHome, protocolVersion }, async ({ worker, recordId }) => {
     manager = await startRealWorkerManager({ paseoHome });
     worker.strand();
     await waitForProcessExit({ kind: "child-process", child: worker.child }, { timeoutMs: 40_000 });
@@ -3328,7 +3329,7 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
     const records = await workerRecords(paseoHome);
     // The new worker can get the stranded one's pid, so the record id tells them apart.
     expect(records).toHaveLength(1);
-    expect(records[0]!.recordId).not.toMatch(/^registered-/);
+    expect(records[0]!.recordId).not.toBe(recordId);
   });
 }, 90000);
 
