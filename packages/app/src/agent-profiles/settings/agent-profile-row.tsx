@@ -89,6 +89,7 @@ export interface AgentProfileRowProps {
   entries: readonly ProviderSnapshotEntry[] | undefined;
   isFirst: boolean;
   isLast: boolean;
+  selected?: boolean;
   dragging?: boolean;
   /** Stacked layout when narrow or on compact form factors. */
   compactLayout?: boolean;
@@ -307,6 +308,7 @@ export function AgentProfileRow({
   entries,
   isFirst,
   isLast,
+  selected = false,
   dragging = false,
   compactLayout = false,
   reorderable = true,
@@ -372,10 +374,11 @@ export function AgentProfileRow({
     () => [
       styles.row,
       !isFirst && settingsStyles.rowBorder,
-      (isHovered || menuProps.open) && styles.rowHovered,
+      selected && styles.rowSelected,
+      (isHovered || menuProps.open) && !selected && styles.rowHovered,
       dragging && styles.rowDragging,
     ],
-    [dragging, isFirst, isHovered, menuProps.open],
+    [dragging, isFirst, isHovered, menuProps.open, selected],
   );
 
   const gripStyle = useMemo(
@@ -391,7 +394,7 @@ export function AgentProfileRow({
     [showRowAffordances],
   );
 
-  const chevronColor = isHovered ? foregroundIconColorMapping : mutedIconColorMapping;
+  const chevronColor = isHovered || selected ? foregroundIconColorMapping : mutedIconColorMapping;
   const trailingChevron = useMemo(
     () =>
       isStacked ? null : (
@@ -453,6 +456,7 @@ export function AgentProfileRow({
       trailing={trailingChevron}
       trailingStyle={styles.chevron}
     >
+      {selected ? <View style={styles.selectedIndicator} /> : null}
       <AgentProfileRowContent
         serverId={serverId}
         profile={profile}
@@ -483,6 +487,20 @@ const styles = StyleSheet.create((theme) => ({
   },
   rowHovered: {
     backgroundColor: theme.colors.surface2,
+  },
+  rowSelected: {
+    backgroundColor: theme.colors.surface3,
+  },
+  // In the content, which spans the row inside its padding: the bar reaches back to the row's
+  // edge and ends a little inside its top and bottom.
+  selectedIndicator: {
+    position: "absolute",
+    left: -theme.spacing[4],
+    top: theme.spacing[2] - theme.spacing[3],
+    bottom: theme.spacing[2] - theme.spacing[3],
+    width: theme.borderWidth[2],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
   },
   rowPressed: {
     backgroundColor: theme.colors.surface3,

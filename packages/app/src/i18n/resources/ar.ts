@@ -3958,6 +3958,8 @@ export const ar: TranslationResources = {
         moveToTop: "نقل إلى الأعلى",
         profileActions: "إجراءات {{name}}",
         reorderProfile: "إعادة ترتيب {{name}}",
+        previousProfile: "الملف السابق",
+        nextProfile: "الملف التالي",
         chooseModelPlaceholder: "اختر نموذجًا",
         searchModelsPlaceholder: "ابحث عن النماذج",
         chooseModelSubtitle: "اختر نموذجًا",

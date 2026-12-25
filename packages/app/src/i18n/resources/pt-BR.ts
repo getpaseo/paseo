@@ -3950,6 +3950,8 @@ export const ptBR: TranslationResources = {
         moveToTop: "Mover para o topo",
         profileActions: "Ações para {{name}}",
         reorderProfile: "Reordenar {{name}}",
+        previousProfile: "Perfil anterior",
+        nextProfile: "Próximo perfil",
         chooseModelPlaceholder: "Selecionar um modelo",
         searchModelsPlaceholder: "Buscar modelos",
         chooseModelSubtitle: "Selecionar um modelo",

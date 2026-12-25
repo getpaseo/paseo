@@ -4022,6 +4022,8 @@ export const ru: TranslationResources = {
         moveToTop: "В начало списка",
         profileActions: "Действия для {{name}}",
         reorderProfile: "Изменить порядок {{name}}",
+        previousProfile: "Предыдущий профиль",
+        nextProfile: "Следующий профиль",
         chooseModelPlaceholder: "Выберите модель",
         searchModelsPlaceholder: "Поиск моделей",
         chooseModelSubtitle: "Выберите модель",

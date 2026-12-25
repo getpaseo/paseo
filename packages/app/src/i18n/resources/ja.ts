@@ -3933,6 +3933,8 @@ export const ja: TranslationResources = {
         moveToTop: "一番上に移動",
         profileActions: "{{name}} の操作",
         reorderProfile: "{{name}} を並べ替え",
+        previousProfile: "前のプロファイル",
+        nextProfile: "次のプロファイル",
         chooseModelPlaceholder: "モデルを選択",
         searchModelsPlaceholder: "モデルを検索",
         chooseModelSubtitle: "モデルを選択",

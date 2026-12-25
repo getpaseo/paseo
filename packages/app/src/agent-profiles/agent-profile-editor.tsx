@@ -73,14 +73,20 @@ export interface AgentProfileEditorControls {
   quickCreateFromModel: (seed: AgentProfileSeed) => Promise<AgentProfile | null>;
   /** Undo an instant creation without a confirmation prompt. */
   undoCreate: (profileId: string) => Promise<void>;
+  /** Open the create form pre-filled with provider, model, and suggested name. */
+  openCreateFromModel: (seed: AgentProfileSeed) => void;
   /** Open the edit form for one profile. */
   openEdit: (profileId: string) => void;
   /** Render once where a sheet can portal; it self-hides until opened. */
   element: ReactElement | null;
 }
 
+type EditorRequest =
+  | { mode: "create"; seed?: AgentProfileSeed }
+  | { mode: "edit"; profile: AgentProfile };
+
 /**
- * The model chooser's way to save and edit profiles. Owns the write path so call sites
+ * The model chooser's create/edit surface. Owns the write path so call sites
  * never see `saveProfiles` or construct profile records themselves.
  *
  * The sheet and the saved toast belong to the composer target that opened them. The target key
@@ -94,7 +100,7 @@ export function useAgentProfileEditor(
   const toast = useToast();
   const { profiles, mutateProfiles } = useAgentProfiles(serverId);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
-  const [editing, setEditing] = useKeyedState<AgentProfile | null>(composerTargetKey, null);
+  const [request, setRequest] = useKeyedState<EditorRequest | null>(composerTargetKey, null);
   const isTargetShown = useCommittedKeyGuard(composerTargetKey);
   const dismissSavedToastRef = useRef<(() => void) | null>(null);
 
@@ -139,7 +145,7 @@ export function useAgentProfileEditor(
             name: created.name,
             onEdit: () => {
               clearToast();
-              setEditing(created);
+              setRequest({ mode: "edit", profile: created });
             },
             onUndo: () => {
               clearToast();
@@ -159,7 +165,14 @@ export function useAgentProfileEditor(
         return null;
       }
     },
-    [entries, isTargetShown, mutateProfiles, setEditing, toast, undoCreate],
+    [entries, isTargetShown, mutateProfiles, setRequest, toast, undoCreate],
+  );
+
+  const openCreateFromModel = useCallback(
+    (seed: AgentProfileSeed) => {
+      setRequest({ mode: "create", seed });
+    },
+    [setRequest],
   );
 
   const openEdit = useCallback(
@@ -168,28 +181,28 @@ export function useAgentProfileEditor(
       if (!profile) {
         return;
       }
-      setEditing(profile);
+      setRequest({ mode: "edit", profile });
     },
-    [profiles, setEditing],
+    [profiles, setRequest],
   );
 
-  const close = useCallback(() => setEditing(null), [setEditing]);
+  const close = useCallback(() => setRequest(null), [setRequest]);
 
   const handleSave = useCallback(
     async (value: AgentProfileValue) => {
-      const saved = editing;
-      if (!saved) {
-        return;
-      }
+      const savedRequest = request;
+      const editing = savedRequest?.mode === "edit" ? savedRequest.profile : undefined;
       const written = await mutateProfiles((current) =>
-        current.map((entry) => (entry.id === saved.id ? { id: entry.id, ...value } : entry)),
+        editing
+          ? current.map((entry) => (entry.id === editing.id ? { id: entry.id, ...value } : entry))
+          : [...current, { id: generateAgentProfileId(), ...value }],
       );
       if (!written) {
         return;
       }
-      setEditing((current) => (current === saved ? null : current));
+      setRequest((current) => (current === savedRequest ? null : current));
     },
-    [editing, mutateProfiles, setEditing],
+    [mutateProfiles, request, setRequest],
   );
 
   const handleRemove = useCallback(
@@ -214,7 +227,9 @@ export function useAgentProfileEditor(
             removeAgentProfileById(current, profileId),
           );
           if (updated) {
-            setEditing((current) => (current?.id === profileId ? null : current));
+            setRequest((current) =>
+              current?.mode === "edit" && current.profile.id === profileId ? null : current,
+            );
           }
         } catch (error) {
           const detail = toErrorMessage(error);
@@ -227,25 +242,28 @@ export function useAgentProfileEditor(
       };
       void confirmAndRemove();
     },
-    [mutateProfiles, profiles, setEditing, t, toast],
+    [mutateProfiles, profiles, setRequest, t, toast],
   );
 
   const element = useMemo(
     () => (
       <AgentProfileEditModal
         serverId={serverId ?? ""}
-        profile={editing}
+        visible={request !== null}
+        mode={request?.mode ?? "create"}
+        {...(request?.mode === "edit" && request.profile ? { profile: request.profile } : {})}
+        {...(request?.mode === "create" && request.seed ? { seed: request.seed } : {})}
         onClose={close}
         onSave={handleSave}
         onRemove={handleRemove}
       />
     ),
-    [close, editing, handleRemove, handleSave, serverId],
+    [close, handleRemove, handleSave, request, serverId],
   );
 
   return useMemo(
-    () => ({ quickCreateFromModel, undoCreate, openEdit, element }),
-    [element, openEdit, quickCreateFromModel, undoCreate],
+    () => ({ quickCreateFromModel, undoCreate, openCreateFromModel, openEdit, element }),
+    [element, openCreateFromModel, openEdit, quickCreateFromModel, undoCreate],
   );
 }
 

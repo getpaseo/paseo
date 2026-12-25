@@ -5,40 +5,54 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import type { AgentProfileValue } from "../internal/profile-form-model";
-import { useAgentProfileFormSession } from "../internal/use-profile-form-model";
+import type { AgentProfileSeed, AgentProfileValue } from "../internal/profile-form-model";
+import {
+  useAgentProfileFormSession,
+  type AgentProfileFormSession,
+} from "../internal/use-profile-form-model";
 import { AgentProfileFormFields } from "./agent-profile-form-fields";
 
 export interface AgentProfileEditModalProps {
   serverId: string;
-  /** The profile to edit, or null while the sheet is closed. */
-  profile: AgentProfile | null;
+  visible: boolean;
+  mode: "create" | "edit";
+  profile?: AgentProfile;
+  seed?: AgentProfileSeed;
+  /** Optional pre-owned session so resizing between drawer and modal preserves unsaved edits. */
+  session?: AgentProfileFormSession;
+  /** Starts create mode with Mode, Thinking, Notes & Options collapsed behind a summary row. */
+  collapsibleDefaults?: boolean;
   onClose: () => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
-  onRemove: (profileId: string) => void;
+  onRemove?: (profileId: string) => void;
 }
 
-type OpenEditModalProps = AgentProfileEditModalProps & { profile: AgentProfile };
-
-function isOpen(props: AgentProfileEditModalProps): props is OpenEditModalProps {
-  return props.profile !== null;
+function openKey(props: AgentProfileEditModalProps): string {
+  if (props.mode === "edit") {
+    return `edit:${props.profile?.id ?? ""}`;
+  }
+  return `create:${props.seed?.provider ?? ""}:${props.seed?.modelId ?? ""}`;
 }
 
 /**
- * Edits one profile in a sheet, from the composer's model picker. The body is keyed on the profile
- * id, so every open constructs a form model seeded from that record.
+ * Create and edit never share a mounted instance: the body is keyed on mode plus
+ * profile id (unless the caller lifts `session`), so every open constructs a form
+ * model seeded from that record.
+ *
+ * Used for editing from the composer model picker and on compact/narrow screens
+ * where Settings cannot host a slide-over drawer.
  */
 export function AgentProfileEditModal(props: AgentProfileEditModalProps): ReactElement | null {
-  const [renderedProps, setRenderedProps] = useState<OpenEditModalProps | null>(() =>
-    isOpen(props) ? props : null,
+  const [renderedProps, setRenderedProps] = useState<AgentProfileEditModalProps | null>(() =>
+    props.visible ? props : null,
   );
-  const [sheetVisible, setSheetVisible] = useState(isOpen(props));
+  const [sheetVisible, setSheetVisible] = useState(props.visible);
   const livePropsRef = useRef(props);
   const closeRequestedRef = useRef(false);
   livePropsRef.current = props;
 
   useEffect(() => {
-    if (isOpen(props)) {
+    if (props.visible) {
       if (closeRequestedRef.current) {
         return;
       }
@@ -61,7 +75,7 @@ export function AgentProfileEditModal(props: AgentProfileEditModalProps): ReactE
     closeRequestedRef.current = false;
     setRenderedProps(null);
     setSheetVisible(false);
-    if (isOpen(dismissedProps)) {
+    if (dismissedProps.visible) {
       dismissedProps.onClose();
     }
   }, []);
@@ -70,11 +84,23 @@ export function AgentProfileEditModal(props: AgentProfileEditModalProps): ReactE
     return null;
   }
 
-  const activeProps = isOpen(props) ? props : renderedProps;
+  const activeProps = props.visible ? props : renderedProps;
+
+  if (activeProps.session) {
+    return (
+      <AgentProfileEditModalContent
+        {...activeProps}
+        session={activeProps.session}
+        visible={sheetVisible}
+        onClose={requestClose}
+        onDismiss={handleDismiss}
+      />
+    );
+  }
 
   return (
-    <OpenAgentProfileEditModal
-      key={activeProps.profile.id}
+    <StandaloneAgentProfileEditModal
+      key={openKey(activeProps)}
       {...activeProps}
       visible={sheetVisible}
       onClose={requestClose}
@@ -83,27 +109,45 @@ export function AgentProfileEditModal(props: AgentProfileEditModalProps): ReactE
   );
 }
 
-function OpenAgentProfileEditModal({
+function StandaloneAgentProfileEditModal(
+  props: AgentProfileEditModalProps & { onDismiss: () => void },
+): ReactElement {
+  const session = useAgentProfileFormSession({
+    serverId: props.serverId,
+    mode: props.mode,
+    profile: props.profile,
+    seed: props.seed,
+    onSave: props.onSave,
+    onSaved: props.onClose,
+  });
+  return <AgentProfileEditModalContent {...props} session={session} />;
+}
+
+function AgentProfileEditModalContent({
   serverId,
   visible,
+  mode,
   profile,
-  onSave,
+  session,
+  collapsibleDefaults,
   onClose,
   onDismiss,
   onRemove,
-}: OpenEditModalProps & { visible: boolean; onDismiss: () => void }): ReactElement {
+}: AgentProfileEditModalProps & {
+  session: AgentProfileFormSession;
+  onDismiss: () => void;
+}): ReactElement {
   const { t } = useTranslation();
-  const { model, state, save } = useAgentProfileFormSession({
-    serverId,
-    mode: "edit",
-    profile,
-    onSave,
-    onSaved: onClose,
-  });
+  const { model, state, save } = session;
 
   const sheetHeader = useMemo<SheetHeader>(
-    () => ({ title: t("settings.host.agentProfiles.editProfileTitle") }),
-    [t],
+    () => ({
+      title:
+        mode === "edit"
+          ? t("settings.host.agentProfiles.editProfileTitle")
+          : t("settings.host.agentProfiles.addProfileTitle"),
+    }),
+    [mode, t],
   );
 
   const handleSavePress = useCallback(() => {
@@ -117,20 +161,27 @@ function OpenAgentProfileEditModal({
     onClose();
   }, [onClose, state.isSubmitting]);
 
-  const handleRemove = useCallback(() => onRemove(profile.id), [onRemove, profile.id]);
+  const handleRemove = useCallback(() => {
+    if (!profile || !onRemove) {
+      return;
+    }
+    onRemove(profile.id);
+  }, [onRemove, profile]);
 
   const footer = useMemo(
     () => (
       <View style={styles.footer}>
         <View style={styles.footerStart}>
-          <Button
-            variant="outline"
-            onPress={handleRemove}
-            disabled={state.isSubmitting}
-            testID="agent-profile-modal-remove-button"
-          >
-            {t("settings.host.agentProfiles.remove")}
-          </Button>
+          {mode === "edit" && profile && onRemove ? (
+            <Button
+              variant="outline"
+              onPress={handleRemove}
+              disabled={state.isSubmitting}
+              testID="agent-profile-modal-remove-button"
+            >
+              {t("settings.host.agentProfiles.remove")}
+            </Button>
+          ) : null}
         </View>
         <View style={styles.footerEnd}>
           <Button
@@ -153,7 +204,17 @@ function OpenAgentProfileEditModal({
         </View>
       </View>
     ),
-    [handleCancel, handleRemove, handleSavePress, state.canSubmit, state.isSubmitting, t],
+    [
+      handleCancel,
+      handleRemove,
+      handleSavePress,
+      mode,
+      onRemove,
+      profile,
+      state.canSubmit,
+      state.isSubmitting,
+      t,
+    ],
   );
 
   return (
@@ -166,7 +227,12 @@ function OpenAgentProfileEditModal({
       desktopMaxWidth={500}
       testID="agent-profile-edit-modal"
     >
-      <AgentProfileFormFields serverId={serverId} model={model} state={state} />
+      <AgentProfileFormFields
+        serverId={serverId}
+        model={model}
+        state={state}
+        collapsibleDefaults={collapsibleDefaults ?? mode === "create"}
+      />
     </AdaptiveModalSheet>
   );
 }

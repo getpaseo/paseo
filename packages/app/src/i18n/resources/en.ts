@@ -4065,6 +4065,8 @@ export const en = {
         moveToTop: "Move to top",
         profileActions: "Actions for {{name}}",
         reorderProfile: "Reorder {{name}}",
+        previousProfile: "Previous profile",
+        nextProfile: "Next profile",
         chooseModelPlaceholder: "Select a model",
         searchModelsPlaceholder: "Search models",
         chooseModelSubtitle: "Select a model",
