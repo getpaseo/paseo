@@ -1,7 +1,11 @@
 import type { ExplorerDirectory, ExplorerEntry } from "@/stores/session-store";
 import type { SortOption } from "@/stores/panel-store/state";
 import { DIRECTORY_LISTING_INVALIDATED, type DirectoryListingResult } from "./directory-listings";
-import { filterVisibleExplorerEntries, isHiddenExplorerPath } from "./visibility";
+import {
+  filterVisibleExplorerEntries,
+  isHiddenExplorerEntry,
+  isHiddenExplorerPath,
+} from "./visibility";
 import { parentExplorerPath } from "@/utils/explorer-paths";
 
 export const MAX_AUTO_EXPANDED_DIRECTORY_DEPTH = 5;
@@ -110,7 +114,7 @@ export async function restoreExpandedDirectories({
         const isPersistedExpandedDirectory =
           entry.kind === "directory" &&
           persistedExpandedPaths.has(entry.path) &&
-          (showHiddenFiles || !entry.name.startsWith("."));
+          (showHiddenFiles || !isHiddenExplorerEntry(entry));
         if (!isPersistedExpandedDirectory || restoredPathSet.has(entry.path)) continue;
         pathsToRequest.push(entry.path);
         restoredPathSet.add(entry.path);

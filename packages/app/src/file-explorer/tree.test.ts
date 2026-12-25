@@ -170,6 +170,28 @@ describe("file explorer tree", () => {
     expect(expandedPaths).toEqual([".", ...paths.slice(0, 5)]);
   });
 
+  it("loads the last saved folder without reading the next entry", async () => {
+    const entries = [makeDirectoryEntry("src", "src")];
+    Object.defineProperty(entries, 1, {
+      get() {
+        throw new Error("Read past the last saved folder");
+      },
+    });
+    const requested: string[] = [];
+    const restored = await restoreExpandedDirectories({
+      rootDirectory: { path: ".", entries },
+      persistedExpandedPaths: new Set([".", "src"]),
+      showHiddenFiles: false,
+      requestDirectoryListing: async (path) => {
+        requested.push(path);
+        return { path, entries: [] };
+      },
+    });
+
+    expect(requested).toEqual(["src"]);
+    expect(restored).toEqual([".", "src"]);
+  });
+
   it("does not inspect the root listing if only the root is expanded", async () => {
     const rootDirectory = {
       path: ".",
