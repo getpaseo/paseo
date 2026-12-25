@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { initializeEnvironmentProxy } from "./network/index.js";
+import { initializeDaemonProxy } from "./network/index.js";
 import { createPaseoDaemon, formatListenTarget } from "./bootstrap.js";
 import { loadConfig } from "./config.js";
 import { resolvePaseoHome } from "./paseo-home.js";
@@ -145,7 +145,8 @@ async function main() {
   // First, so nothing spawns or copies process.env while Paseo's size is still in it.
   await startThreadpoolAndDropDefaultSize();
   const { paseoHome, logger, config } = bootstrapFromEnvironment();
-  for (const variable of initializeEnvironmentProxy()) {
+  const ignored = await initializeDaemonProxy({ desktopManaged: config.desktopManaged });
+  for (const variable of ignored) {
     writeWorkerLifecycleLog(paseoHome, "Ignoring invalid or unsupported HTTP proxy variable", {
       variable,
     });
