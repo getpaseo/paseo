@@ -1943,6 +1943,36 @@ describe("plugin chat surface workspace SDK boundary", () => {
   });
 });
 
+describe("plugin Markdown workspace SDK boundary", () => {
+  it("names a Markdown workspace by ID or reference, never by directory", () => {
+    expect(
+      typeErrors(`
+      import { useWorkspace, type AgentRef, type WorkspaceRef } from "@getpaseo/plugin/client";
+      import { Markdown, type MarkdownProps } from "@getpaseo/plugin/client/ui";
+
+      export function Notes({ workspace, agent }: { workspace: WorkspaceRef; agent: AgentRef }) {
+        const props: MarkdownProps = { children: "#12", workspace };
+        const directory = useWorkspace(workspace, item => item.directory);
+        return (
+          <>
+            <Markdown {...props} />
+            <Markdown>inherited</Markdown>
+            <Markdown workspace="workspace-1">by ID</Markdown>
+            <Markdown workspace={workspace}>by reference</Markdown>
+            {/* @ts-expect-error another entity's reference names no workspace */}
+            <Markdown workspace={agent}>agent</Markdown>
+            {/* @ts-expect-error a bare host and ID pair is not a reference */}
+            <Markdown workspace={{ hostId: "host", id: "workspace-1" }}>pair</Markdown>
+            {/* @ts-expect-error Paseo resolves the directory itself */}
+            <Markdown workspaceRoot={directory}>root</Markdown>
+          </>
+        );
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin host navigation SDK boundary", () => {
   it("gives every host-scoped surface the same optional navigation", () => {
     expect(

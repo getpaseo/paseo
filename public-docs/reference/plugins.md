@@ -2877,11 +2877,35 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` is the only prop and must be a string. Updating it renders the new content
-immediately; an empty string renders nothing. The host supplies theme, text selection,
-code blocks, tables, diagrams, and link handling. Workspace file links and images use
-workspace context when the containing surface supplies it. The host's
+| Prop        | Type                     | Meaning                                                                  |
+| ----------- | ------------------------ | ------------------------------------------------------------------------ |
+| `children`  | `string`                 | The Markdown. Updating it renders the new content; `""` renders nothing. |
+| `workspace` | `WorkspaceRef \| string` | Optional. The workspace the content belongs to.                          |
+
+The host supplies theme, text selection, code blocks, tables, diagrams, and link handling. The host's
 [Markdown matchers](#markdown-matchers) apply to it.
+
+Relative file links and images, and forge references such as `#12`, resolve against a
+workspace. Inside one, such as in a workspace panel, `Markdown` uses it. Pass `workspace`
+on a screen, settings screen, or sidebar item, or to use a different workspace. A string is
+a workspace ID on your plugin's host. A `WorkspaceRef` can point to another host.
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+With `workspace`, a file link opens the file in that workspace and closes the popover,
+modal, or compact sidebar that the Markdown is in. A workspace that the host does not have
+resolves nothing. `workspace` requires a Paseo app newer than 0.22.4. Older apps ignore it,
+so set [`requirements.app`](#requirements) if your plugin depends on those links.
 
 The component adds no page padding or scroll container. Use a surrounding layout or
 scroll view when needed. Fetching content and showing loading or error states belong
@@ -4712,6 +4736,13 @@ the match takes the surrounding text color, plus only what you set.
 | `"agent"`     | An agent's chat                                     | `workspace`, `agent`, `workspaceLayout` |
 | `"workspace"` | A workspace view, such as a file preview            | `workspace`, `workspaceLayout`          |
 | `"global"`    | A plugin screen or sidebar view outside a workspace | Nothing                                 |
+
+[`<Markdown workspace>`](#markdown) takes its place from the workspace it names, wherever it is
+drawn: the context is `"workspace"` for that workspace, or `"agent"` when the surrounding agent
+belongs to it. A `WorkspaceRef` on another host uses that host's matchers.
+
+`openScreen` and `openSettings` first close the popover, modal, sheet or compact sidebar that the
+match is in.
 
 Check `context` before you read `workspace` or `agent`. To open a URL, call
 [`openExternalUrl`](#external-links-and-workspace-browsers) directly in `onPress`. If `onPress`

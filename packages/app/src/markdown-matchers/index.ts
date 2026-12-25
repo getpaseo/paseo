@@ -16,7 +16,7 @@ export function findOwningMatcher<Matcher extends HostMarkdownMatcher>(
 /** What `MarkdownRenderer` takes for a host's matchers. Keep the result: it holds the patterns. */
 export function createMarkdownMatchers<Matcher extends HostMarkdownMatcher>(
   matchers: readonly Matcher[],
-  press: (matcher: Matcher, matchedText: string) => void | Promise<void>,
+  press: (matcher: Matcher, matchedText: string, leave: () => void) => void | Promise<void>,
 ): MarkdownMatchers {
   const ordered = inPrecedenceOrder(matchers);
   const hasStyle = ordered.some((matcher) => matcher.style !== undefined);
@@ -25,7 +25,7 @@ export function createMarkdownMatchers<Matcher extends HostMarkdownMatcher>(
     patterns: ordered.map((matcher) => matcher.pattern),
     pressFor(matchedText) {
       const owner = firstFitting(ordered, matchedText);
-      return owner && (() => press(owner, matchedText));
+      return owner && ((leave) => press(owner, matchedText, leave));
     },
   };
 }

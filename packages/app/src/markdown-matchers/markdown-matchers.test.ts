@@ -101,7 +101,7 @@ describe("createMarkdownMatchers", () => {
       pressed.push([owner.pluginId, text]);
     });
 
-    matchers.pressFor("INC-7")?.();
+    matchers.pressFor("INC-7")?.(() => {});
 
     expect(pressed).toEqual([["acme", "INC-7"]]);
     expect(matchers.pressFor("nothing")).toBeNull();

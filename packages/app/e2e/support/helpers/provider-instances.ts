@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
+import { chooseProviderKind, openAddProvider, type AddProviderEntry } from "./settings";
 
 /** A provider entry as the daemon wrote it to config.json. */
 export async function readConfiguredProvider(providerId: string): Promise<unknown> {
@@ -17,26 +18,34 @@ export async function readHomeFile(name: string): Promise<string> {
   });
 }
 
-export async function openDuplicateSheet(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Duplicate a provider", exact: true }).click();
+/** Add provider, then the duplicate kind. */
+export async function openDuplicateProvider(page: Page, entry: AddProviderEntry): Promise<void> {
+  await openAddProvider(page, entry);
+  await chooseProviderKind(page, "Duplicate one of your providers");
+  await expect(page.getByTestId("duplicate-provider-form")).toBeVisible();
 }
 
 /** Picks the provider to copy, which the Name example then follows. */
 export async function chooseProviderToCopy(page: Page, base: string): Promise<void> {
-  const sheet = page.getByTestId("provider-instance-sheet");
-  await sheet.getByRole("button", { name: /^Provider \(/ }).click();
+  const form = page.getByTestId("duplicate-provider-form");
+  await form.getByRole("button", { name: /^Provider \(/ }).click();
   await page.getByTestId("combobox-desktop-container").getByText(base, { exact: true }).click();
-  await expect(sheet.getByRole("textbox", { name: "Name", exact: true })).toHaveAttribute(
+  await expect(form.getByRole("textbox", { name: "Name", exact: true })).toHaveAttribute(
     "placeholder",
     `e.g. ${base} (Work)`,
   );
 }
 
-export async function createDuplicate(page: Page, input: { name: string }): Promise<void> {
-  const sheet = page.getByTestId("provider-instance-sheet");
-  const name = sheet.getByRole("textbox", { name: "Name", exact: true });
+/** Names the copy and sends the form, wherever the new provider opens afterwards. */
+export async function submitDuplicate(page: Page, input: { name: string }): Promise<void> {
+  const form = page.getByTestId("duplicate-provider-form");
+  const name = form.getByRole("textbox", { name: "Name", exact: true });
   await name.fill(input.name);
   await name.press("Enter");
+}
+
+export async function createDuplicate(page: Page, input: { name: string }): Promise<void> {
+  await submitDuplicate(page, input);
   await expect(page.getByTestId("provider-detail-title")).toHaveText(input.name, {
     timeout: 30_000,
   });

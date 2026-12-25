@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { withUnistyles } from "react-native-unistyles";
 import { CodeFenceRegistryContext } from "@/components/markdown/fence";
@@ -7,30 +7,37 @@ import { usePluginCodeBlockRegistry } from "../code-block-renderers/registry";
 import { pluginThemeMapping } from "../item-host";
 import { PluginMarkdownMatchers } from "../markdown-matchers";
 
-/** The host of the Markdown surface around, or `undefined` outside one. */
-const SurfaceServerIdContext = createContext<string | undefined>(undefined);
-
-interface PluginMarkdownSurfaceProps {
+interface SurfacePlace {
   serverId: string;
   /** Set for Markdown shown in a workspace. */
   workspaceId?: string;
   /** Set, with `workspaceId`, for Markdown that belongs to an agent. */
   agentId?: string;
-  children: ReactNode;
 }
+
+/** Where the Markdown surface around is, or `null` outside one. */
+const SurfacePlaceContext = createContext<SurfacePlace | null>(null);
+
+type PluginMarkdownSurfaceProps = SurfacePlace & { children: ReactNode };
 
 function Surface({
   theme,
   children,
-  ...place
+  serverId,
+  workspaceId,
+  agentId,
 }: PluginMarkdownSurfaceProps & { theme: PluginHostProps["theme"] }) {
+  const place = useMemo(
+    () => ({ serverId, workspaceId, agentId }),
+    [serverId, workspaceId, agentId],
+  );
   const registry = usePluginCodeBlockRegistry({ ...place, theme });
   return (
-    <SurfaceServerIdContext.Provider value={place.serverId}>
+    <SurfacePlaceContext.Provider value={place}>
       <CodeFenceRegistryContext.Provider value={registry}>
         <PluginMarkdownMatchers {...place}>{children}</PluginMarkdownMatchers>
       </CodeFenceRegistryContext.Provider>
-    </SurfaceServerIdContext.Provider>
+    </SurfacePlaceContext.Provider>
   );
 }
 
@@ -52,25 +59,47 @@ export function PluginMarkdownFallbackSurface({
   serverId: string;
   children: ReactNode;
 }) {
-  if (useContext(SurfaceServerIdContext) === serverId) return children;
+  if (useContext(SurfacePlaceContext)?.serverId === serverId) return children;
   return <PluginMarkdownSurface serverId={serverId}>{children}</PluginMarkdownSurface>;
+}
+
+/**
+ * Matches the Markdown below as part of a named workspace, whatever is around it. An agent around it
+ * comes along only on the same host; one of another workspace is dropped when pressed.
+ */
+export function PluginMarkdownWorkspaceMatchers({
+  serverId,
+  workspaceId,
+  children,
+}: {
+  serverId: string;
+  workspaceId: string;
+  children: ReactNode;
+}) {
+  const around = useContext(SurfacePlaceContext);
+  const agentId = around?.serverId === serverId ? around.agentId : undefined;
+  return (
+    <PluginMarkdownMatchers serverId={serverId} workspaceId={workspaceId} agentId={agentId}>
+      {children}
+    </PluginMarkdownMatchers>
+  );
 }
 
 /** Rebuilds the surrounding surface across React Native portals. */
 export function usePluginMarkdownSurfaceBridge() {
-  const serverId = useContext(SurfaceServerIdContext);
+  const place = useContext(SurfacePlaceContext);
   const registry = useContext(CodeFenceRegistryContext);
   const matchers = useContext(HostMarkdownMatchersContext);
   return useCallback(
     (children: ReactNode) => (
-      <SurfaceServerIdContext.Provider value={serverId}>
+      <SurfacePlaceContext.Provider value={place}>
         <CodeFenceRegistryContext.Provider value={registry}>
           <HostMarkdownMatchersContext.Provider value={matchers}>
             {children}
           </HostMarkdownMatchersContext.Provider>
         </CodeFenceRegistryContext.Provider>
-      </SurfaceServerIdContext.Provider>
+      </SurfacePlaceContext.Provider>
     ),
-    [serverId, registry, matchers],
+    [place, registry, matchers],
   );
 }

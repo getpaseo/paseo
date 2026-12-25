@@ -197,6 +197,7 @@ Read and change data through the API that owns it:
 - To wake or message an agent without interrupting an active turn, call `paseo.agents.ref(agentId).send(message, { activeTurnBehavior: "queue" })`. Without `activeTurnBehavior`, non-agent callers such as plugins default to `"interrupt"`. Older hosts without non-agent queue support reject `{ activeTurnBehavior: "queue" }` even when the agent is idle.
 - Use a plugin RPC only for work that Paseo does not do: vendor APIs, credentials, local files, and shell commands.
 - To show an agent's conversation inside plugin UI, render `<AgentChat agentId={id} />` from `/client/ui`. Do not redraw the timeline from fetched timeline items. Pass `composer={{ controls: "none" }}` for a plain message box or `composer={false}` for no composer. Check `typeof AgentChat === "function"` and fall back to `navigation.openAgent` in older apps. See Reference > Agent chat.
+- Render Markdown with `<Markdown>` from `/client/ui`. Outside a workspace (screens, settings, sidebar items), pass `workspace={id}` or a `WorkspaceRef` so relative file links, images, and `#12` resolve. Older apps ignore `workspace`, so set `requirements.app` when the plugin depends on those links. See Reference > Markdown.
 - Use TanStack Query for request state, caching, and mutations.
 
 ### Add a workspace panel

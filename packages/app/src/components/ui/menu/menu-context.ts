@@ -60,14 +60,6 @@ export function useMenuContext(componentName: string): MenuContextValue {
   return ctx;
 }
 
-/** Closes the menu or popover the caller is shown in, if any. */
-export function useCloseEnclosingMenu(): () => void {
-  const menu = useContext(MenuContext);
-  return useCallback(() => {
-    if (menu?.open) menu.setOpen(false);
-  }, [menu]);
-}
-
 /**
  * How many submenu pages sit above the component reading it. A trigger on the root page is
  * depth 0. Each open submenu re-provides this one higher, which is what lets a submenu trigger

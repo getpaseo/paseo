@@ -2376,10 +2376,34 @@ import { Markdown } from "@getpaseo/plugin/client/ui";
 <Markdown>{"## Review\n\nThe checks **passed**."}</Markdown>;
 ```
 
-`children` 是唯一的属性，必须为字符串。更新它会立即渲染新内容；空字符串不渲染任何内容。
+| 属性        | 类型                     | 含义                                                     |
+| ----------- | ------------------------ | -------------------------------------------------------- |
+| `children`  | `string`                 | Markdown 内容。更新它会渲染新内容；`""` 不渲染任何内容。 |
+| `workspace` | `WorkspaceRef \| string` | 可选。内容所属的工作区。                                 |
+
 宿主提供主题、文本选择、代码块、表格、图表和链接处理。
 当所在界面提供工作区上下文时，工作区文件链接和图片会使用该上下文。主机的
 [Markdown 匹配器](#markdown-matchers)也作用于它。
+
+相对文件链接、相对图片以及 `#12` 这类代码托管引用需要依据某个工作区解析。在工作区内部（例如工作区面板中），
+`Markdown` 使用当前工作区。在插件屏幕、设置屏幕或侧边栏项目中，或者需要使用另一个工作区时，请传入
+`workspace`。字符串表示插件所在宿主上的工作区 ID；`WorkspaceRef` 可以指向另一个宿主。
+
+```tsx
+import { Markdown } from "@getpaseo/plugin/client/ui";
+
+export function Summary({ workspaceId }: { workspaceId: string }) {
+  return (
+    <Markdown workspace={workspaceId}>
+      {"Fixes #12 in [the parser](src/parser.ts:42).\n\n![Timings](docs/timings.png)"}
+    </Markdown>
+  );
+}
+```
+
+传入 `workspace` 后，点击文件链接会在该工作区中打开文件，并关闭 Markdown 所在的弹出框、弹窗或紧凑布局下的
+侧边栏。宿主上不存在的工作区不会解析任何内容。`workspace` 需要高于 0.22.4 的 Paseo 应用；旧版应用会忽略它，
+如果插件依赖这些链接，请设置 [`requirements.app`](#requirements)。
 
 组件不添加页面内边距或滚动容器。需要时请在外层使用布局或滚动视图。
 内容获取以及加载和错误状态由插件负责。
@@ -3945,6 +3969,12 @@ client.addMarkdownMatcher({
 | `"agent"`     | Agent 的聊天                     | `workspace`、`agent`、`workspaceLayout` |
 | `"workspace"` | 工作区视图，例如文件预览         | `workspace`、`workspaceLayout`          |
 | `"global"`    | 工作区之外的插件屏幕或侧边栏视图 | 无                                      |
+
+[`<Markdown workspace>`](#markdown) 无论绘制在哪里，位置都取自它指定的工作区：上下文是该工作区的
+`"workspace"`；当周围的 Agent 属于该工作区时是 `"agent"`。指向另一个宿主的 `WorkspaceRef` 使用那个
+宿主的匹配器。
+
+`openScreen` 和 `openSettings` 会先关闭匹配所在的弹出框、弹窗、面板或紧凑布局下的侧边栏。
 
 读取 `workspace` 或 `agent` 之前先检查 `context`。要打开 URL，请在 `onPress` 中直接调用
 [`openExternalUrl`](#external-links-and-workspace-browsers)。如果 `onPress` 抛出异常或返回被拒绝的

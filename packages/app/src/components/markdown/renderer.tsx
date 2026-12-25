@@ -24,6 +24,7 @@ import {
   type AssistantFileLinkSource,
 } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useLeavePluginOverlay } from "@/plugins/overlay-leave";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
@@ -69,13 +70,16 @@ export interface MarkdownMatchers {
   /** Recognized in this order. Pass a stable array. */
   readonly patterns: readonly MarkdownMatcherPattern[];
   /** What pressing `matchedText` does, or null when none of the matchers owns it. */
-  pressFor(matchedText: string): (() => void | Promise<void>) | null;
+  pressFor(matchedText: string): MarkdownMatcherPress | null;
   /**
    * Replaces the static `linkVariants`, whose entry would match any text first. Absent when every
    * match looks like a link.
    */
   linkVariants?(options: MarkdownLinkVariantOptions): MarkdownLinkVariants;
 }
+
+/** `leave` closes the plugin overlay the pressed link is in, for a press that goes elsewhere. */
+export type MarkdownMatcherPress = (leave: () => void) => void | Promise<void>;
 
 export type MarkdownLinkVariants = NonNullable<MarkdownStyle["linkVariants"]>;
 
@@ -278,7 +282,7 @@ type ReadMarkdownLink =
   | { kind: "web"; url: string }
   | { kind: "command"; command: string }
   | { kind: "source"; source: AssistantFileLinkSource }
-  | { kind: "matcher"; press: () => void }
+  | { kind: "matcher"; press: MarkdownMatcherPress }
   | { kind: "inert" };
 
 function linkModeOf({ kind }: ReadMarkdownLink): LinkMode {
@@ -379,6 +383,8 @@ const MarkdownPart = memo(function MarkdownPart({
   const { t } = useTranslation();
   const toast = useOptionalToast();
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
+  // Read where the link is drawn: an overlay can open inside the surface that owns the matchers.
+  const leaveOverlay = useLeavePluginOverlay();
   // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`. A match
   // is rendered text, so it is compared with the source's escapes and references decoded.
   const arriving = useMemo(
@@ -434,7 +440,7 @@ const MarkdownPart = memo(function MarkdownPart({
       actions.open(link.source, "preferred");
     } else if (link.kind === "matcher") {
       // Pressed synchronously, so the matcher can still open a browser tab.
-      void (async () => link.press())().catch((error) => {
+      void (async () => link.press(leaveOverlay))().catch((error) => {
         console.warn("[MarkdownRenderer] Markdown matcher press failed", error);
         toast?.error(error instanceof Error ? error.message : String(error));
       });

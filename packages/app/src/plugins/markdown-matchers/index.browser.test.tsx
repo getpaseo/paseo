@@ -11,11 +11,11 @@ import { userEvent } from "vitest/browser";
 import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
 import type { PluginMarkdownMatcherPressContext } from "@getpaseo/plugin/client";
 import { AgentStreamView } from "@/agent-stream/view";
+import * as adaptiveModalSheet from "@/components/adaptive-modal-sheet";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { HostMarkdownMatchersContext } from "@/components/markdown/host-matchers";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
-import { MenuRoot, MenuSurface } from "@/components/ui/menu";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
@@ -37,7 +37,9 @@ import { pluginExecutionApprovals } from "../execution-approval";
 import { PluginInstallationProvider } from "../installation-provider";
 import { PluginMarkdownSurface } from "../markdown-surface";
 import { PluginNavigateProvider, type PluginNavigationRoute } from "../navigation";
+import { PluginPopoverContent } from "../popover";
 import { Markdown } from "../react-native/markdown";
+import { Modal } from "../react-native/modal";
 import { pluginRegistry } from "../registry";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -213,18 +215,27 @@ const SHEET_TAB: SheetTab = {
 };
 const SHEET_WORKSPACE = workspaceRef("host-a", workspace.id);
 const SHEET_PANE_HOST = { isWorkspaceFocused: true };
-/** What happened, in order: the sheet or popover closing, and the routes navigated to. */
+/** What happened, in order: the sheet or overlay closing, and the routes navigated to. */
 let steps: unknown[] = [];
 const navigate = (route: PluginNavigationRoute) => steps.push(route);
 const closeSheet = () => steps.push("close sheet");
-const onPopoverOpenChange = (open: boolean) => steps.push(open ? "open popover" : "close popover");
+const closePopover = () => steps.push("close popover");
+const onModalOpenChange = (open: boolean) => steps.push(open ? "open modal" : "close modal");
 
-/** A popover draws in a portal, outside the test's container. */
-function popoverLink(label: string): HTMLAnchorElement {
+const OTHER_WORKSPACE = { ...workspace, id: "workspace-other", name: "other" };
+const REMOTE_WORKSPACE = {
+  kind: "workspace",
+  key: `host-b:${OTHER_WORKSPACE.id}`,
+  hostId: "host-b",
+  id: OTHER_WORKSPACE.id,
+} as const;
+
+/** A modal draws in a portal, outside the test's container. */
+function portalLink(label: string): HTMLAnchorElement {
   const found = Array.from(document.querySelectorAll("a")).find(
     (anchor) => anchor.textContent === label,
   );
-  if (!found) throw new Error(`Expected the popover's link reading ${label}`);
+  if (!found) throw new Error(`Expected an overlay's link reading ${label}`);
   return found;
 }
 
@@ -361,29 +372,114 @@ describe("plugin Markdown matcher press context", () => {
     ]);
   });
 
+  // Header buttons and composer pills draw their popover inside the surface.
   it("closes the popover it was pressed in before it opens a screen over it", async () => {
     render(
-      <PortalProvider>
-        <CoreRegistriesProvider>
-          <PluginNavigateProvider navigate={navigate}>
-            <MenuRoot open onOpenChange={onPopoverOpenChange}>
-              <MenuSurface testID="popover">
-                <PluginMarkdownSurface serverId="host-a">
-                  <MarkdownRenderer text="Popover ENG-5" serverId="host-a" />
-                </PluginMarkdownSurface>
-              </MenuSurface>
-            </MenuRoot>
-          </PluginNavigateProvider>
-          <FloatingPanelPortalHost />
-        </CoreRegistriesProvider>
-      </PortalProvider>,
+      <CoreRegistriesProvider>
+        <PluginNavigateProvider navigate={navigate}>
+          <PluginMarkdownSurface serverId="host-a">
+            <PluginPopoverContent leave={closePopover}>
+              <MarkdownRenderer text="Popover ENG-5" serverId="host-a" />
+            </PluginPopoverContent>
+          </PluginMarkdownSurface>
+        </PluginNavigateProvider>
+      </CoreRegistriesProvider>,
     );
 
-    const match = await vi.waitFor(() => popoverLink("ENG-5"));
-    await act(async () => match.click());
+    await press("ENG-5");
+    expect(steps).toEqual([]);
     act(() => presses[0].openScreen({ screenId: "incident" }));
 
     expect(steps).toEqual(["close popover", "/h/host-a/plugin/tracker/surface/incident"]);
+  });
+
+  it("closes the modal it was pressed in before it opens a screen over it", async () => {
+    // Modal.Content loads its sheet with a Metro `require`, which Vite does not provide.
+    vi.stubGlobal("require", () => adaptiveModalSheet);
+    const tracker = pluginRegistry.getSnapshot()[0];
+    render(
+      <CoreRegistriesProvider>
+        <PluginNavigateProvider navigate={navigate}>
+          <PluginMarkdownSurface serverId="host-a">
+            <PluginInstallationProvider plugin={tracker}>
+              <Modal title="Summary" open onOpenChange={onModalOpenChange}>
+                <Modal.Content>
+                  <Markdown>Modal ENG-6</Markdown>
+                </Modal.Content>
+              </Modal>
+            </PluginInstallationProvider>
+          </PluginMarkdownSurface>
+        </PluginNavigateProvider>
+      </CoreRegistriesProvider>,
+    );
+
+    const match = await vi.waitFor(() => portalLink("ENG-6"));
+    await act(async () => match.click());
+    act(() => presses[0].openScreen({ screenId: "incident" }));
+
+    expect(steps).toEqual(["close modal", "/h/host-a/plugin/tracker/surface/incident"]);
+  });
+
+  it("is the named workspace for Markdown that names one, with the agent only when it is there", async () => {
+    useSessionStore.getState().setWorkspaces(
+      "host-a",
+      new Map([
+        [workspace.id, workspace],
+        [OTHER_WORKSPACE.id, OTHER_WORKSPACE],
+      ]),
+    );
+    const tracker = pluginRegistry.getSnapshot()[0];
+    render(
+      <PluginMarkdownSurface serverId="host-a" workspaceId={workspace.id} agentId={agent.id}>
+        <PluginInstallationProvider plugin={tracker}>
+          <Markdown workspace={workspace.id}>Own ENG-7</Markdown>
+          <Markdown workspace={OTHER_WORKSPACE.id}>Elsewhere ENG-8</Markdown>
+          <Markdown>Around ENG-9</Markdown>
+        </PluginInstallationProvider>
+      </PluginMarkdownSurface>,
+    );
+
+    await press("ENG-7");
+    await press("ENG-8");
+    await press("ENG-9");
+
+    const inAgent = { context: "agent", workspaceId: workspace.id, agentId: agent.id };
+    expect(places()).toEqual([
+      { text: "ENG-7", ...inAgent },
+      {
+        text: "ENG-8",
+        context: "workspace",
+        workspaceId: OTHER_WORKSPACE.id,
+        agentId: undefined,
+      },
+      { text: "ENG-9", ...inAgent },
+    ]);
+  });
+
+  it("takes the matchers and context of the named workspace's host", async () => {
+    install("host-b", ["elsewhere"]);
+    useSessionStore.getState().initializeSession("host-b", null);
+    useSessionStore
+      .getState()
+      .setWorkspaces("host-b", new Map([[OTHER_WORKSPACE.id, OTHER_WORKSPACE]]));
+    const tracker = pluginRegistry.getSnapshot().find((plugin) => plugin.serverId === "host-a");
+    if (!tracker) throw new Error("Expected the tracker on host-a");
+    render(
+      <PluginInstallationProvider plugin={tracker}>
+        <Markdown workspace={REMOTE_WORKSPACE}>Remote ENG-10</Markdown>
+      </PluginInstallationProvider>,
+    );
+
+    await press("ENG-10");
+
+    expect(places()).toEqual([
+      {
+        text: "ENG-10",
+        context: "workspace",
+        workspaceId: OTHER_WORKSPACE.id,
+        agentId: undefined,
+      },
+    ]);
   });
 
   it("is global for a plugin's own Markdown outside a workspace", async () => {

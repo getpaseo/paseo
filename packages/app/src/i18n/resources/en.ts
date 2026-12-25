@@ -4158,8 +4158,12 @@ export const en = {
     providers: {
       title: "Providers",
       addProvider: "Add provider",
+      addKind: {
+        registry: "From the registry",
+        duplicate: "Duplicate one of your providers",
+        duplicateHint: "The same CLI with its own name and settings, for example a second account.",
+      },
       list: {
-        add: "Provider",
         updatingTo: "Updating to {{version}}...",
       },
       detail: {
