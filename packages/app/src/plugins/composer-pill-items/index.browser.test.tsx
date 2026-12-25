@@ -29,9 +29,11 @@ import { useSessionStore } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { connectedPluginHosts } from "../client-state/connected-hosts";
 import { workspace as workspaceFixture } from "../client-state/fixtures";
+import { Markdown } from "../react-native/markdown";
 import { pluginRegistry } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { ComposerPill, PluginComposerPillItems } from "./index";
+import { emptyPluginContributions } from "../empty-contributions";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -76,6 +78,7 @@ function makePlugin(
   overrides: Partial<InstalledPlugin> = {},
 ): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     lifetime: new AbortController(),
     locale: "en",
     i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
@@ -95,27 +98,8 @@ function makePlugin(
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: [{ id: "details", title: "Details", Component: () => null }],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
     composerPillItems,
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
     ...overrides,
   };
 }
@@ -393,11 +377,16 @@ describe("PluginComposerPillItems & ComposerPill", () => {
     await expect.poll(() => document.querySelector('[data-testid="popover-title"]')).toBeNull();
   });
 
-  it("hands the pill's workspaceId and agentId to its popover without a wrapper component", async () => {
+  it("hands the pill's workspaceId and agentId to its popover and the code blocks in it", async () => {
     vi.spyOn(connectedPluginHosts, "getSnapshot").mockReturnValue(["host-a"]);
 
     function ScopedBody({ workspaceId, agentId }: PluginComposerPillPopoverProps) {
-      return <Text testID="scoped-popover">{`${workspaceId}:${agentId}`}</Text>;
+      return (
+        <>
+          <Text testID="scoped-popover">{`${workspaceId}:${agentId}`}</Text>
+          <Markdown>{"```chart\na,b\n```"}</Markdown>
+        </>
+      );
     }
 
     const plugin = makePlugin([
@@ -410,6 +399,11 @@ describe("PluginComposerPillItems & ComposerPill", () => {
         },
       },
     ]);
+    plugin.codeBlockRenderers.push({
+      id: "chart",
+      languages: ["chart"],
+      render: (input) => <Text testID="chart">{input.context}</Text>,
+    });
     setInstalledPlugins([plugin]);
     const { toast } = makeToast();
 
@@ -425,6 +419,9 @@ describe("PluginComposerPillItems & ComposerPill", () => {
     await expect
       .poll(() => document.querySelector('[data-testid="scoped-popover"]')?.textContent)
       .toBe("ws-1:agent-1");
+    await expect
+      .poll(() => document.querySelector('[data-testid="chart"]')?.textContent)
+      .toBe("agent");
   });
 
   it("ignores presses when disabled and reports synchronous throws in toast", () => {
