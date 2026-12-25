@@ -66,6 +66,7 @@ import {
   expectNoRelayInvitesOffer,
   expectNoRelayLatchWarning,
   expectNoSignInAfterRemoval,
+  expectPasswordSheetOpensOnWhatItDoes,
   expectPasswordSheetSays,
   expectRelayLatchWarning,
   expectRemovalOpensHost,
@@ -243,6 +244,33 @@ test("requires relay invites once, and a password locks access control on until 
     await expectAccessControl(page, "on");
   } finally {
     await phone.close();
+    await daemon.close();
+  }
+});
+
+test("setting a password opens on what it does, above a list of devices taller than a phone", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-password-phone", {
+    mutableRelay: { enabled: true },
+  });
+  const others = ["Ana", "Ben", "Cleo", "Dev"].map((name) =>
+    createHostClient(`127.0.0.1:${daemon.port}`, {
+      clientId: `cid_e2e_password_${name}`,
+      clientType: "mobile",
+      clientInfo: { name, platform: "ios" },
+      reconnect: { enabled: false },
+    }),
+  );
+  try {
+    await Promise.all(others.map((other) => other.connect()));
+    await preparePairingHost(page, daemon);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHostPasswordSheet(page);
+    await expectDisconnectedByPassword(page, ["Ana", "Ben", "Cleo", "Dev"]);
+    await expectPasswordSheetOpensOnWhatItDoes(page);
+  } finally {
+    await Promise.all(others.map((other) => other.close()));
     await daemon.close();
   }
 });

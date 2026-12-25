@@ -73,6 +73,11 @@ export async function expectPasswordSheetSays(page: Page, sentence: string): Pro
   await expect(page.getByTestId("daemon-password-info")).toContainText(sentence);
 }
 
+/** The sentences are on screen without scrolling. */
+export async function expectPasswordSheetOpensOnWhatItDoes(page: Page): Promise<void> {
+  await expect(page.getByTestId("daemon-password-info")).toBeInViewport({ ratio: 1 });
+}
+
 export async function expectDisconnectedByPassword(page: Page, devices: string[]): Promise<void> {
   const card = page.getByTestId("daemon-password-disconnects");
   await expect(card.getByTestId(/^connected-session-/)).toHaveCount(devices.length);

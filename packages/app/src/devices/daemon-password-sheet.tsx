@@ -21,6 +21,7 @@ import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useHostMutations, useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -392,6 +393,7 @@ function DaemonPasswordForm({
     })();
   }, [executeMutation, model, state.removalConfirmedIn, state.submitting, t]);
 
+  const isCompact = useIsCompactFormFactor();
   const removing = state.step === "remove";
   const primaryLabel = resolvePrimaryButtonLabel(state.step, state.submitting, t);
 
@@ -427,7 +429,8 @@ function DaemonPasswordForm({
             onToggleShow={model.toggleShowNewPassword}
             error={translateFieldError(state.fieldErrors.newPassword, t)}
             disabled={state.submitting}
-            autoFocus={!state.needsCurrentPassword}
+            // Setting has a warning and a list of devices to read first, and focus would scroll past them.
+            autoFocus={state.step === "change" && !state.needsCurrentPassword}
             testID="daemon-password-new-input"
           />
           <PasswordInputField
@@ -462,7 +465,7 @@ function DaemonPasswordForm({
       <View style={styles.actions}>
         <Button
           variant="secondary"
-          style={styles.cancelAction}
+          style={styles.action}
           onPress={state.step === "remove" ? model.backToChangeStep : onClose}
           disabled={state.submitting}
           testID="daemon-password-cancel-button"
@@ -471,7 +474,7 @@ function DaemonPasswordForm({
         </Button>
         <Button
           variant={removing ? "destructive" : "default"}
-          style={styles.submitAction}
+          style={isCompact ? styles.submitActionCompact : styles.action}
           loading={state.submitting}
           disabled={state.submitting}
           onPress={handleSubmit}
@@ -587,13 +590,13 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     marginTop: theme.spacing[1],
   },
-  cancelAction: {
+  action: {
     flex: 1,
   },
   // On a phone, half the row is too narrow for the label. The split is fixed, not sized to the
   // label, so the buttons hold still when the label changes on submit.
-  submitAction: {
-    flex: { xs: 1.6, md: 1 },
+  submitActionCompact: {
+    flex: 1.6,
   },
   removeSection: {
     gap: theme.spacing[3],
