@@ -11,10 +11,10 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { usePluginActivity, useWhere } from "./host-copy";
 import { PluginHostMenu } from "./host-menu";
+import { OfflineHosts } from "./host-states";
 import { installedPluginChoice, type InstallTarget } from "./install-target";
 import {
   installedVersion,
@@ -270,7 +270,7 @@ function InstalledEverywhereRow({
   );
 }
 
-/** A plugin the shown host lacks. It opens the listing, where the host filter still applies. */
+/** A plugin the shown host lacks. It opens the listing. */
 function OtherHostRow({
   onInstall,
   ...props
@@ -333,23 +333,6 @@ function SectionAction({
     >
       {label}
     </Button>
-  );
-}
-
-/** Which hosts are missing from the list, since it only covers the ones that are connected. */
-function OfflineHosts({ hosts }: { hosts: readonly PluginHost[] }) {
-  const { t } = useTranslation();
-  const [first] = hosts;
-  if (!first) return null;
-  return (
-    <View style={styles.offline} testID="plugin-hosts-offline">
-      {hosts.length === 1 ? <HostStatusIcon serverId={first.serverId} /> : null}
-      <Text style={styles.offlineText} numberOfLines={1}>
-        {hosts.length === 1
-          ? t("settings.plugins.gallery.hosts.isOffline", { host: first.label })
-          : t("settings.plugins.gallery.hosts.manyOffline", { count: hosts.length })}
-      </Text>
-    </View>
   );
 }
 
@@ -447,11 +430,7 @@ export function InstalledTab({
       ) : undefined,
     [installAll, missing.length, t],
   );
-  const offline = useMemo(
-    () =>
-      host ? undefined : <OfflineHosts hosts={hosts.filter((item) => item.state === "offline")} />,
-    [host, hosts],
-  );
+  const offline = useMemo(() => (host ? undefined : <OfflineHosts hosts={hosts} />), [host, hosts]);
 
   function rowProps(entry: PluginAcrossHosts) {
     return { gallery, entry, listing: listingOf(entry), onPrepareOpen };
@@ -520,6 +499,4 @@ const styles = StyleSheet.create((theme) => ({
   emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // Only the label shows, so the padding and border around it hang past the card's edge.
   sectionAction: { marginRight: -(theme.spacing[3] + 1) },
-  offline: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
-  offlineText: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));

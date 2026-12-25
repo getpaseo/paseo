@@ -142,12 +142,14 @@ export function directoryHost(
   return ready.find((host) => host.installs.listings) ?? ready[0];
 }
 
-/** One host's plugin, by its ID or the listing it came from. Known while the host reconnects. */
-export function findCopy(
-  host: PluginHost,
-  matches: (plugin: PluginListItem) => boolean,
-): HostCopy | undefined {
-  const copy = host.copies.find(({ plugin }) => matches(plugin));
+/** The hosts to read directories through. Reading one takes the right to manage the host. */
+export function directoryHosts(hosts: readonly PluginHost[]): PluginHost[] {
+  return manageableHosts(readyHosts(hosts)).filter((host) => host.installs.listings);
+}
+
+/** One host's copy of a plugin. Known while the host reconnects. */
+function findCopy(host: PluginHost, pluginId: string): HostCopy | undefined {
+  const copy = host.copies.find(({ plugin }) => plugin.id === pluginId);
   return copy && { ...copy, host };
 }
 
@@ -161,6 +163,20 @@ function sortName(entry: PluginAcrossHosts): string {
   return entry.plugin.name ?? entry.id;
 }
 
+function acrossHosts(copies: readonly HostCopy[]): PluginAcrossHosts {
+  const listed = copies.find((copy) => installedListingId(copy.plugin));
+  const installable = listed ?? copies.find((copy) => pluginSource(copy.plugin));
+  const { plugin } = copies[0]!;
+  return {
+    id: plugin.id,
+    plugin,
+    listingId: listed && installedListingId(listed.plugin),
+    source: installable && pluginSource(installable.plugin),
+    copies,
+    outdated: copies.filter((copy) => copy.update),
+  };
+}
+
 /** Every plugin on the ready hosts once, by name. */
 export function pluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHosts[] {
   const copiesById = new Map<string, HostCopy[]>();
@@ -171,19 +187,8 @@ export function pluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHo
       copiesById.set(copy.plugin.id, copies);
     }
   }
-  return [...copiesById]
-    .map(([id, copies]) => {
-      const listed = copies.find((copy) => installedListingId(copy.plugin));
-      const installable = listed ?? copies.find((copy) => pluginSource(copy.plugin));
-      return {
-        id,
-        plugin: copies[0]!.plugin,
-        listingId: listed && installedListingId(listed.plugin),
-        source: installable && pluginSource(installable.plugin),
-        copies,
-        outdated: copies.filter((copy) => copy.update),
-      };
-    })
+  return [...copiesById.values()]
+    .map(acrossHosts)
     .sort((left, right) => sortName(left).localeCompare(sortName(right)));
 }
 
@@ -192,6 +197,28 @@ export function pluginsByListing(plugins: readonly PluginAcrossHosts[]) {
   return new Map(
     plugins.flatMap((entry) => (entry.listingId ? [[entry.listingId, entry] as const] : [])),
   );
+}
+
+/** Which plugin a page is for: one installed on a host, or one listed in the directory. */
+export type PluginSubject =
+  | { kind: "installed"; serverId: string; pluginId: string }
+  | { kind: "listing"; listingId: string };
+
+/**
+ * The plugin a page is for, on every ready host that has it. A link names one host, which can be
+ * offline or have lost the plugin since: then the other hosts' copies answer, and without any, the
+ * copy last seen on that host. Undefined when it is installed nowhere.
+ */
+export function findPlugin(
+  hosts: readonly PluginHost[],
+  subject: PluginSubject,
+): PluginAcrossHosts | undefined {
+  const plugins = pluginsAcrossHosts(hosts);
+  if (subject.kind === "listing") return pluginsByListing(plugins).get(subject.listingId);
+  const { pluginId, serverId } = subject;
+  const host = hosts.find((item) => item.serverId === serverId);
+  const lastSeen = host && findCopy(host, pluginId);
+  return plugins.find((entry) => entry.id === pluginId) ?? (lastSeen && acrossHosts([lastSeen]));
 }
 
 /** What can be installed: a directory listing, or a source from another host's copy. */
@@ -292,14 +319,22 @@ export type PluginHostRow =
   | { kind: "notInstallable"; reason: InstallObstacle }
   | { kind: "offline" };
 
+/** A connected host's row. */
+export type OnlineHostRow = Exclude<PluginHostRow, { kind: "offline" }>;
+
+/** A plugin to show on every host, installed on some of them or on none yet. */
+export interface PluginOnHosts extends InstallablePlugin {
+  copies: readonly HostCopy[];
+}
+
 export function pluginHostRow(
   host: PluginHost,
-  entry: PluginAcrossHosts,
+  entry: PluginOnHosts,
   operation: PluginOperation | undefined,
 ): PluginHostRow {
   if (operation?.status === "running") return { kind: "changing", change: operation.kind };
   const copy = entry.copies.find((item) => item.host.serverId === host.serverId);
-  if (copy) return { kind: "installed", copy, state: copyState(copy) };
+  if (copy?.host.state === "ready") return { kind: "installed", copy, state: copyState(copy) };
   const state = installEligibility(host, entry);
   if (state === "available") return { kind: "installable", retry: operation?.status === "failed" };
   if (state === "offline") return { kind: "offline" };

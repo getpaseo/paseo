@@ -25,18 +25,26 @@ export interface PluginGallery {
 }
 
 /**
- * Shows the host given, or the one last chosen in the filter. Null until that choice is known, so
- * the screen never opens on another host first.
+ * Shows the host last chosen in the filter. Null until that choice is known, so the screen never
+ * opens on another host first.
  */
-export function usePluginGallery(serverId?: string): PluginGallery | null {
-  const remembered = useChosenPluginHost();
-  const chosen = serverId ?? remembered;
+export function usePluginGallery(): PluginGallery | null {
+  const chosen = useChosenPluginHost();
+  const gallery = useGalleryOn(chosen ?? null);
+  return chosen === undefined ? null : gallery;
+}
+
+/** Shows every host, whatever the filter is on. */
+export function useEveryHostGallery(): PluginGallery {
+  return useGalleryOn(null);
+}
+
+function useGalleryOn(chosen: string | null): PluginGallery {
   const hosts = usePluginHosts();
-  const scope = useMemo(() => resolvePluginScope(hosts, chosen ?? null), [chosen, hosts]);
+  const scope = useMemo(() => resolvePluginScope(hosts, chosen), [chosen, hosts]);
   const shown = useMemo(() => (scope.kind === "host" ? [scope.host] : hosts), [hosts, scope]);
   const commands = usePluginCommands(hosts, shown);
   return useMemo(() => {
-    if (chosen === undefined) return null;
     const plugins = pluginsAcrossHosts(hosts);
     return {
       hosts,
@@ -46,5 +54,5 @@ export function usePluginGallery(serverId?: string): PluginGallery | null {
       byListing: pluginsByListing(plugins),
       commands,
     };
-  }, [chosen, commands, hosts, scope, shown]);
+  }, [commands, hosts, scope, shown]);
 }

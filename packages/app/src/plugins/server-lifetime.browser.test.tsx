@@ -344,7 +344,12 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
                   agentId="agent-1"
                   item={TIMELINE_ITEM}
                 />
-                <PluginSettingsContent serverId={SERVER_ID} pluginId={PLUGIN_ID} screenId="prefs" />
+                <PluginSettingsContent
+                  serverId={SERVER_ID}
+                  pluginId={PLUGIN_ID}
+                  screenId="prefs"
+                  onSelectScreen={noop}
+                />
               </SafeAreaInsetsContext.Provider>
             </ToastProvider>
           </CoreRegistriesProvider>,

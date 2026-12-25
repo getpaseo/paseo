@@ -27,9 +27,11 @@ import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { SeparateSettingsCards, useIsNestedCard } from "./nested-cards";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
+export { NestedSettingsCards, SettingsCardHeader } from "./nested-cards";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
@@ -79,16 +81,18 @@ interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, 
 }
 
 export function SettingsCard({ children, testID }: { children: ReactNode; testID?: string }) {
+  const nested = useIsNestedCard();
+  const rows = Children.toArray(children).map((child, index) => (
+    <View
+      key={isValidElement(child) ? child.key : index}
+      style={index ? settingsStyles.rowBorder : undefined}
+    >
+      {child}
+    </View>
+  ));
   return (
-    <View style={settingsStyles.card} testID={testID}>
-      {Children.toArray(children).map((child, index) => (
-        <View
-          key={isValidElement(child) ? child.key : index}
-          style={index ? settingsStyles.rowBorder : undefined}
-        >
-          {child}
-        </View>
-      ))}
+    <View style={nested ? styles.nestedCard : settingsStyles.card} testID={testID}>
+      {nested ? <SeparateSettingsCards>{rows}</SeparateSettingsCards> : rows}
     </View>
   );
 }
@@ -109,7 +113,12 @@ export function SettingsRow({
   const layout = useSettingsRowLayout();
   const hasLinks = links !== undefined && links.length > 0;
   const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
-  const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
+  // A plugin may put a row beside its cards.
+  const looseInCard = useIsNestedCard();
+  const rowStyle = useMemo(
+    () => [layout.row, styles.adaptiveRow, looseInCard && styles.fullBleed],
+    [layout, looseInCard],
+  );
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
     [hasSubtext],
@@ -322,6 +331,9 @@ export function SettingsAction({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // In a card inside another, rows reach the edges of the one around them, past its inset.
+  fullBleed: { marginHorizontal: -theme.spacing[4] },
+  nestedCard: { marginHorizontal: -theme.spacing[4], marginBottom: -theme.spacing[2] },
   switchWithMenu: {
     flexDirection: "row",
     alignItems: "center",

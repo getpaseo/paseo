@@ -9,12 +9,20 @@ import {
   installSheet,
   openHostsMenu,
   openListingInstall,
+  openPluginLink,
   openPluginsWithHosts,
   selectHostAction,
   selectPluginsHost,
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
-import { expectToast, selectInstalledTab } from "../support/helpers/plugin-gallery";
+import {
+  backToPlugins,
+  expectToast,
+  openPluginPage,
+  pluginPageHost,
+  selectInstalledTab,
+  selectPluginPageHostAction,
+} from "../support/helpers/plugin-gallery";
 
 // Each install clones a repository on a real daemon, and these flows run several of them.
 test.describe.configure({ timeout: 120_000 });
@@ -71,6 +79,32 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     });
     await selectHostAction(page, workstation.serverId, "Uninstall");
     await expectPluginHosts(page, "1 of 2 hosts");
+  });
+
+  await test.step("the plugin's page has a row for each host with its own controls", async () => {
+    await openPluginPage(page, "Directory example", "directory-example");
+    await expect(page.getByTestId("plugin-page-hosts")).toContainText("build-box is offline");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Not installed");
+    await pluginPageHost(page, workstation.serverId)
+      .getByRole("button", { name: "Install workstation" })
+      .click();
+    await confirmInstall(page, "on workstation");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Enabled", {
+      timeout: 60_000,
+    });
+    await selectPluginPageHostAction(page, laptop.serverId, "Disable");
+    await expect(pluginPageHost(page, laptop.serverId)).toContainText("Disabled");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Enabled");
+  });
+
+  await test.step("a link to the plugin on one host shows it on every host", async () => {
+    await openPluginLink(page, workstation.serverId);
+    await expect(pluginPageHost(page, laptop.serverId)).toContainText("Disabled");
+    page.once("dialog", (dialog) => dialog.accept());
+    await selectPluginPageHostAction(page, workstation.serverId, "Uninstall");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Not installed");
+    await expect(pluginPageHost(page, laptop.serverId)).toContainText("Disabled");
+    await backToPlugins(page, "directory-example");
   });
 
   await test.step("on a phone a host opens its actions in the same sheet, with a way back", async () => {

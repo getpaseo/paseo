@@ -14,7 +14,6 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { formatInstallCount, listingAuthor, listingText } from "./listing";
 import { PluginTile } from "./plugin-row";
-import { usePrefetchPluginListing } from "./queries";
 import { buildPluginListingRoute } from "./routes";
 
 function toneDotStyle(tone: PluginMeterTone) {
@@ -92,16 +91,14 @@ function RelatedPluginCard({
 }
 
 export function RelatedPluginsSection({
-  serverId,
   plugins,
+  onPrepareOpen,
 }: {
-  /** The host the directory is read through. */
-  serverId: string;
   plugins: readonly PluginListing[];
+  onPrepareOpen(listingId: string): void;
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
-  const prefetchListing = usePrefetchPluginListing(serverId);
   if (plugins.length === 0) return null;
 
   return (
@@ -113,7 +110,7 @@ export function RelatedPluginsSection({
               key={listing.id}
               listing={listing}
               wide={!compact}
-              onPrepareOpen={prefetchListing}
+              onPrepareOpen={onPrepareOpen}
             />
           ))}
         </View>

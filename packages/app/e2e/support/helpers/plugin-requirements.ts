@@ -16,7 +16,7 @@ import {
   expectPluginHealthy,
   openHostPlugins,
   openPluginPage,
-  selectPluginPageAction,
+  selectPluginPageHostAction,
 } from "./plugin-gallery";
 
 const PLUGIN_ID = "requirements-example";
@@ -116,11 +116,11 @@ export async function expectAppMismatch(page: Page) {
 
 export async function correctRequirementAndReload(
   page: Page,
-  directory: string,
+  { directory, serverId }: RequirementHost,
   options?: { approvePrompt?: boolean },
 ) {
   await writeRequirements(directory, pluginRequirements.paseo);
-  await reloadRequirementsPlugin(page);
+  await reloadRequirementsPlugin(page, serverId);
   if (options?.approvePrompt) {
     await approveClientPluginsInUi(page, [PLUGIN_ID]);
   }
@@ -129,16 +129,16 @@ export async function correctRequirementAndReload(
   await expect(page.getByText(/Your app is/)).toHaveCount(0);
 }
 
-export async function rejectDaemonMismatch(page: Page, directory: string) {
+export async function rejectDaemonMismatch(page: Page, { directory, serverId }: RequirementHost) {
   await writeRequirements(directory, ">=100.0.0");
-  await reloadRequirementsPlugin(page);
+  await reloadRequirementsPlugin(page, serverId);
   await backToPlugins(page, PLUGIN_ID);
   await expectPluginFailed(page, PLUGIN_ID);
   await expect(page.getByText(/Your daemon is 99.0.0/).first()).toBeVisible();
 }
 
-/** Reload lives on the plugin's page. */
-async function reloadRequirementsPlugin(page: Page) {
+/** Reload is on the host's row of the plugin's page. */
+async function reloadRequirementsPlugin(page: Page, serverId: string) {
   await openPluginPage(page, PLUGIN_ID);
-  await selectPluginPageAction(page, PLUGIN_ID, "Reload");
+  await selectPluginPageHostAction(page, serverId, "Reload");
 }

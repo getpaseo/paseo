@@ -1,7 +1,7 @@
 import Download from "lucide-react-native/icons/download";
 import MoreHorizontal from "lucide-react-native/icons/ellipsis";
 import Power from "lucide-react-native/icons/power";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -32,7 +32,8 @@ import {
   type InstallObstacle,
   type PluginAcrossHosts,
   type PluginHost,
-  type PluginHostRow as HostRowState,
+  type OnlineHostRow,
+  type PluginOnHosts,
 } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
@@ -43,9 +44,8 @@ const ThemedMore = withUnistyles(MoreHorizontal);
 const ThemedSpinner = withUnistyles(LoadingSpinner);
 const updateIcon = <ThemedDownload size={14} uniProps={mutedIconColorMapping} />;
 const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
-const spinner = <ThemedSpinner size={14} uniProps={mutedIconColorMapping} />;
-
-type InstalledState = Extract<HostRowState, { kind: "installed" }>["state"];
+/** Ends the row of a host that is being changed. */
+export const hostRowSpinner = <ThemedSpinner size={14} uniProps={mutedIconColorMapping} />;
 
 const OBSTACLE_LABELS = {
   failed: "settings.plugins.states.errorTitle",
@@ -54,25 +54,44 @@ const OBSTACLE_LABELS = {
   permission: "settings.plugins.gallery.hosts.cannotInstall.permission",
 } as const satisfies Record<InstallObstacle, string>;
 
-const INSTALLED_TONES: Partial<Record<InstalledState, "attention" | "danger">> = {
-  failed: "danger",
-  blocked: "attention",
-  outdated: "attention",
-};
+type RowStatus = Pick<ComponentProps<typeof PluginHostRow>, "detail" | "status" | "tone">;
 
-function useInstalledStatus(copy: HostCopy, state: InstalledState): string {
+/** How a plugin stands on a connected host, in the words of its row. */
+export function useHostRowStatus(row: OnlineHostRow, entry: PluginOnHosts): RowStatus {
   const { t } = useTranslation();
+  const changeLabel = useChangeLabel();
+  if (row.kind === "changing") return { status: changeLabel(row.change) };
+  if (row.kind === "installable")
+    return { status: t("settings.plugins.gallery.hosts.notInstalled") };
+  if (row.kind === "notInstallable")
+    return {
+      status: t(OBSTACLE_LABELS[row.reason], {
+        host: entry.copies.map((copy) => copy.host.label).join(", "),
+      }),
+    };
+  const { copy, state } = row;
+  const detail = installedVersion(copy.plugin) ?? t("settings.plugins.gallery.hosts.local");
   switch (state) {
     case "failed":
-      return t("settings.plugins.gallery.hosts.failed");
+      return { detail, status: t("settings.plugins.gallery.hosts.failed"), tone: "danger" };
     case "blocked":
-      return t("settings.plugins.clientExecution.blockedBadge");
+      return {
+        detail,
+        status: t("settings.plugins.clientExecution.blockedBadge"),
+        tone: "attention",
+      };
     case "disabled":
-      return t("settings.plugins.gallery.hosts.disabled");
+      return { detail, status: t("settings.plugins.gallery.hosts.disabled") };
     case "outdated":
-      return t("settings.plugins.gallery.hosts.updateTo", { version: updateVersion(copy.update) });
+      return {
+        detail,
+        status: t("settings.plugins.gallery.hosts.updateTo", {
+          version: updateVersion(copy.update),
+        }),
+        tone: "attention",
+      };
     case "enabled":
-      return t("settings.plugins.gallery.hosts.enabled");
+      return { detail, status: t("settings.plugins.gallery.hosts.enabled") };
   }
 }
 
@@ -86,7 +105,7 @@ function StaticHostRow({ serverId, children }: { serverId: string; children: Rea
 }
 
 /** A host that has the plugin. The whole row opens its actions; the dots say so. */
-function InstalledHostRow({ copy, state }: { copy: HostCopy; state: InstalledState }) {
+function InstalledHostRow({ copy, status }: { copy: HostCopy; status: RowStatus }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
@@ -94,19 +113,10 @@ function InstalledHostRow({ copy, state }: { copy: HostCopy; state: InstalledSta
   const { serverId, label } = host;
   const { anchorRef, anchorProps, isOpen, open } = useDropdownMenuSubTrigger({ id: serverId });
   const actions = useInstalledActions(serverId, plugin, host.canManage);
-  const status = useInstalledStatus(copy, state);
-  const tone = INSTALLED_TONES[state];
-  const detail = installedVersion(plugin) ?? t("settings.plugins.gallery.hosts.local");
   if (actions.length === 0)
     return (
       <StaticHostRow serverId={serverId}>
-        <PluginHostRow
-          serverId={serverId}
-          label={label}
-          detail={detail}
-          status={status}
-          tone={tone}
-        />
+        <PluginHostRow serverId={serverId} label={label} {...status} />
       </StaticHostRow>
     );
   return (
@@ -115,18 +125,11 @@ function InstalledHostRow({ copy, state }: { copy: HostCopy; state: InstalledSta
         active={isOpen}
         closeOnSelect={false}
         onSelect={open}
-        accessibilityLabel={`${t("settings.plugins.gallery.hosts.actions", { host: label })}: ${detail} · ${status}`}
+        accessibilityLabel={`${t("settings.plugins.gallery.hosts.actions", { host: label })}: ${status.detail} · ${status.status}`}
         testID={`plugin-host-${serverId}`}
       >
         <View style={styles.pressableRow}>
-          <PluginHostRow
-            serverId={serverId}
-            label={label}
-            detail={detail}
-            status={status}
-            tone={tone}
-            highlighted={isOpen}
-          >
+          <PluginHostRow serverId={serverId} label={label} {...status} highlighted={isOpen}>
             <View style={styles.more}>
               <ThemedMore
                 size={glyphSize}
@@ -144,10 +147,12 @@ function InstalledHostRow({ copy, state }: { copy: HostCopy; state: InstalledSta
 function InstallableHostRow({
   host,
   retry,
+  status,
   onInstall,
 }: {
   host: PluginHost;
   retry: boolean;
+  status: RowStatus;
   onInstall(hosts: readonly PluginHost[]): void;
 }) {
   const { t } = useTranslation();
@@ -162,11 +167,7 @@ function InstallableHostRow({
       testID={`plugin-host-${host.serverId}`}
     >
       <View style={styles.pressableRow}>
-        <PluginHostRow
-          serverId={host.serverId}
-          label={host.label}
-          status={t("settings.plugins.gallery.hosts.notInstalled")}
-        >
+        <PluginHostRow serverId={host.serverId} label={host.label} {...status}>
           <View style={styles.button}>
             <Text style={styles.buttonText}>{action}</Text>
           </View>
@@ -176,48 +177,45 @@ function InstallableHostRow({
   );
 }
 
-function OnlineHostRow({
+function HostRow({
   host,
   row,
   entry,
   onInstall,
 }: {
   host: PluginHost;
-  row: Exclude<HostRowState, { kind: "offline" }>;
+  row: OnlineHostRow;
   entry: PluginAcrossHosts;
   onInstall(hosts: readonly PluginHost[]): void;
 }) {
-  const { t } = useTranslation();
-  const changeLabel = useChangeLabel();
-  if (row.kind === "installed") return <InstalledHostRow copy={row.copy} state={row.state} />;
+  const status = useHostRowStatus(row, entry);
+  if (row.kind === "installed") return <InstalledHostRow copy={row.copy} status={status} />;
   if (row.kind === "installable")
-    return <InstallableHostRow host={host} retry={row.retry} onInstall={onInstall} />;
-  const changing = row.kind === "changing";
-  const status = changing
-    ? changeLabel(row.change)
-    : t(OBSTACLE_LABELS[row.reason], {
-        host: entry.copies.map((copy) => copy.host.label).join(", "),
-      });
+    return (
+      <InstallableHostRow host={host} retry={row.retry} status={status} onInstall={onInstall} />
+    );
   return (
     <StaticHostRow serverId={host.serverId}>
-      <PluginHostRow serverId={host.serverId} label={host.label} status={status}>
-        {changing ? spinner : null}
+      <PluginHostRow serverId={host.serverId} label={host.label} {...status}>
+        {row.kind === "changing" ? hostRowSpinner : null}
       </PluginHostRow>
     </StaticHostRow>
   );
 }
 
 /** Everything that can be done to the plugin on one host. */
-function HostActions({
+export function HostActions({
   copy,
   operation,
   commands,
   onOpenLogs,
+  onRemoved,
 }: {
   copy: HostCopy;
   operation: PluginOperation | undefined;
   commands: PluginCommands;
   onOpenLogs(copy: HostCopy): void;
+  onRemoved?(): void;
 }) {
   const { t } = useTranslation();
   const { host, plugin } = copy;
@@ -234,7 +232,9 @@ function HostActions({
     [change, plugin.enabled],
   );
   const openLogs = useCallback(() => onOpenLogs(copy), [copy, onOpenLogs]);
-  const remove = useCallback(() => void commands.remove([copy]), [commands, copy]);
+  const remove = useCallback(async () => {
+    if (await commands.remove([copy])) onRemoved?.();
+  }, [commands, copy, onRemoved]);
   return (
     <>
       {copy.update ? (
@@ -325,7 +325,7 @@ export function PluginHostMenu({
         <DropdownTrigger
           accessibilityRole="button"
           accessibilityLabel={`${t("settings.plugins.gallery.hosts.menu", { name })}: ${label}`}
-          leading={progress ? spinner : undefined}
+          leading={progress ? hostRowSpinner : undefined}
           testID={`plugin-hosts-${entry.id}`}
         >
           {label}
@@ -340,7 +340,7 @@ export function PluginHostMenu({
         >
           {rows.map(({ host, row }) =>
             row.kind === "offline" ? null : (
-              <OnlineHostRow
+              <HostRow
                 key={host.serverId}
                 host={host}
                 row={row}

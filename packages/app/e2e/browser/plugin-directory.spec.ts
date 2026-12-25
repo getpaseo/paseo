@@ -22,10 +22,10 @@ test("installs a listed plugin from Browse and uninstalls it from either of its 
   await installListingFromRow(page);
   await expectStillBrowsing(page);
   await openListingPage(page);
-  await uninstallFromPage(page);
-  await installFromPage(page);
+  await uninstallFromPage(page, directoryHost.serverId);
+  await installFromPage(page, directoryHost.serverId);
   await openFromInstalledTab(page);
-  await uninstallFromPage(page);
+  await uninstallFromPage(page, directoryHost.serverId);
 });
 
 test("shows scorecard progressive disclosure, updates, custom links, and related plugins", async ({
