@@ -30,11 +30,13 @@ export function readShownInstallation(input: {
   installation: ProviderInstallationState;
   /** The catalog's install guide for this provider, or null. */
   installGuide: string | null;
-  /** A required secret is not set, so the host cannot start the provider to check it. */
+  /** A required secret is not set. */
   secretMissing?: boolean;
 }): ProviderInstallationState {
   const { entry, installation, installGuide, secretMissing = false } = input;
-  // The check's failure would repeat the missing secret and offer to install what is installed.
+  // COMPAT(providerInstallationWithoutSecrets): added in v0.22.5, remove after 2027-06-25.
+  // Older hosts fail the check while a required secret is missing. The failure would repeat the
+  // missing secret and offer to install what is installed.
   if (secretMissing && checkFailed(installation)) return { status: "unsupported" };
   if (!installGuide) return installation;
   if (installation.status !== "ready" && installation.status !== "unsupported") return installation;

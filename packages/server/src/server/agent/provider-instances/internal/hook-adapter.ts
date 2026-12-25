@@ -10,6 +10,9 @@ export class ProviderInstanceConfigurationError extends Error {
   }
 }
 
+/** A required secret has no value: nothing else is wrong with the configuration. */
+export class MissingSecretsError extends ProviderInstanceConfigurationError {}
+
 /** What the port hands an adapter before any hook runs: saved settings and every stored secret. */
 export interface InstanceHookInput {
   settings: Record<string, JsonValue>;

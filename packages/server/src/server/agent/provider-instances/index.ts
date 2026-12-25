@@ -15,6 +15,7 @@ import type {
   ProviderOverride,
 } from "@getpaseo/protocol/provider-config";
 import {
+  MissingSecretsError,
   ProviderInstanceConfigurationError,
   type InstanceHookAdapter,
   type InstanceHookView,
@@ -245,7 +246,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   function assertLaunchable(view: InstanceHookView): void {
     const missing = missingRequiredSecrets(fields, view.settings, view.secrets);
     if (missing.length > 0) {
-      throw new ProviderInstanceConfigurationError(missingSecretsMessage(label(), missing));
+      throw new MissingSecretsError(missingSecretsMessage(label(), missing));
     }
   }
 

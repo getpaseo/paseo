@@ -6,6 +6,7 @@ import {
 } from "../../agent-sdk-types.js";
 import type { ProviderCommand, ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import type { ProviderInstancePort, ProviderInstanceRuntime } from "../index.js";
+import { MissingSecretsError } from "./hook-adapter.js";
 
 /**
  * Add the instance's launch contribution to the settings the provider inherits. The environment is
@@ -99,7 +100,8 @@ export interface InstanceRuntimeClientOptions {
 
 /**
  * A client that waits for the instance to resolve before it launches anything. A failed resolution
- * (a missing secret, invalid settings) fails every launching call and starts no process.
+ * (a missing secret, invalid settings) fails every launching call and starts no process. Only the
+ * installation still answers without a secret, from the launch the user configured.
  */
 export function createInstanceRuntimeClient(options: InstanceRuntimeClientOptions): AgentClient {
   const { port, createClient } = options;
@@ -127,11 +129,28 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
   }
 
   /**
-   * Run `run` on the client for the current runtime. A launch still resolving when the wrapper is
-   * retired builds its client afterwards, so that client is released once `run` is done with it.
+   * A credential doesn't change which program is installed, so while one is missing the client
+   * without the instance's contribution answers for the installation.
    */
-  async function withClient<T>(run: (client: AgentClient) => Promise<T>): Promise<T> {
-    const client = await resolvedClient();
+  async function installationClient(): Promise<AgentClient> {
+    try {
+      return await resolvedClient();
+    } catch (error) {
+      if (error instanceof MissingSecretsError) return staticClient;
+      throw error;
+    }
+  }
+
+  /**
+   * Run `run` on the client `resolve` answers with, by default the one for the current runtime. A
+   * launch still resolving when the wrapper is retired builds its client afterwards, so that client
+   * is released once `run` is done with it.
+   */
+  async function withClient<T>(
+    run: (client: AgentClient) => Promise<T>,
+    resolve: () => Promise<AgentClient> = resolvedClient,
+  ): Promise<T> {
+    const client = await resolve();
     try {
       return await run(client);
     } finally {
@@ -157,7 +176,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     }
   }
 
-  /** Run the same callback on the client the resolved runtime built. */
+  /** Run the same callback on the client that answers for the installation. */
   function onInstallation<K extends "inspect" | "checkForUpdates" | "update", Result>(
     name: K,
     run: (callback: NonNullable<AgentClientInstallation[K]>) => Promise<Result>,
@@ -171,12 +190,13 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
         );
       }
       return run(callback.bind(owner) as NonNullable<AgentClientInstallation[K]>);
-    });
+    }, installationClient);
   }
 
   /**
    * The links answer without launching, but inspecting and updating run the provider's own
-   * tooling, so they wait for the resolved runtime like a launch does.
+   * tooling, so they wait for the resolved runtime like a launch does, unless only a secret is
+   * missing.
    */
   function installation(): AgentClientInstallation | undefined {
     const links = staticClient.installation;

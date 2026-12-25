@@ -4,7 +4,11 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { DirectoryFieldValueSchema } from "@getpaseo/plugin/server/provider";
-import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderInstallation,
+  ProviderInstanceHooks,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
 
 import { isPlatform } from "../../test-utils/platform.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
@@ -47,7 +51,10 @@ describe("provider snapshot manager instances", () => {
   function plugin(
     id: string,
     instance: ProviderInstanceHooks,
-    extra: Pick<ProviderRegistration, "getCatalogCacheKey" | "requiresConfiguration"> = {},
+    extra: Pick<
+      ProviderRegistration,
+      "getCatalogCacheKey" | "installation" | "requiresConfiguration"
+    > = {},
   ): ProviderRegistration {
     return {
       id,
@@ -107,6 +114,45 @@ describe("provider snapshot manager instances", () => {
       instanceSettings: { secretStatus: { apiKey: false } },
     });
     expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
+  });
+
+  /** Names the launch it was asked about: the instance's, or the configured one without it. */
+  const installation: ProviderInstallation = {
+    inspect: async ({ launch }) => ({
+      status: "installed",
+      version: launch?.env.INSTANCE_KEY ?? "configured launch",
+    }),
+    checkForUpdates: async () => ({ status: "current" }),
+    update: async () => ({ status: "succeeded", message: "Updated." }),
+  };
+
+  test("an instance missing its required secret still answers for the installed program", async () => {
+    manager.replacePluginProviders([plugin("inst", hooks(), { installation })]);
+    useInstance();
+
+    await expect(manager.installations.inspect("work")).resolves.toMatchObject({
+      inspection: { status: "installed", version: "configured launch" },
+    });
+    await expect(manager.installations.checkForUpdates("work")).resolves.toEqual({
+      status: "current",
+    });
+    manager.installations.update("work");
+    await expect
+      .poll(() => manager.installations.getUpdate("work")?.operation.status, { timeout: 10_000 })
+      .toBe("succeeded");
+  });
+
+  test("saving or clearing a secret drops the installation answer read before it", async () => {
+    manager.replacePluginProviders([plugin("inst", hooks(), { installation })]);
+    useInstance();
+    const inspection = async () => (await manager.installations.inspect("work"))?.inspection;
+    await inspection();
+
+    await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
+    await expect(inspection()).resolves.toMatchObject({ version: "sk-work" });
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(inspection()).resolves.toMatchObject({ version: "configured launch" });
   });
 
   test("usage discovery sees the instance's env, and skips an instance that cannot resolve", async () => {

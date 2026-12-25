@@ -11,6 +11,7 @@ import {
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
 import { replaceProvidersSnapshotFetch } from "@/data/providers-snapshot";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
+import { invalidateProviderInstallations } from "@/data/provider-installation";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
 
@@ -155,6 +156,7 @@ export function createProviderSettingsWriter({
       if (!client) throw new Error(unavailableMessage);
       const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
       if (error) throw new Error(error);
+      invalidateProviderInstallations(queryClient, serverId, [providerId]);
       // The answer does not update the snapshot, which is the only record of whether a secret is
       // stored. Resolve once it has been read again, so the field never reads "Not set" meanwhile.
       // The secret is saved either way: a failed read is repaired by the host's next push.

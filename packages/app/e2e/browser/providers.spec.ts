@@ -76,6 +76,11 @@ import {
   saveProviderText,
 } from "../support/helpers/provider-instances";
 import {
+  expectInstalledVersion,
+  installationSettingsTest,
+  openInstanceInstallation,
+} from "../support/helpers/provider-installation-settings";
+import {
   backToProviderList,
   expectNoUpdateFailure,
   expectRowReadsVersionAndModels,
@@ -1212,6 +1217,47 @@ updateFailureTest(
       await expectRowReportsUpdateFailure(page);
       await refreshFromOtherClient(otherClient);
       await expectRowReadsVersionAndModels(page);
+    });
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Provider installation through a settings change
+// ---------------------------------------------------------------------------
+
+installationSettingsTest(
+  "Installation stays on the page and answers for the settings just saved",
+  async ({ page }) => {
+    await openInstanceInstallation(page);
+    await expectInstalledVersion(page, "1.0.0-cli");
+
+    await test.step("choosing a credential source that needs a key", async () => {
+      await chooseProviderSetting(page, {
+        field: "Credential source",
+        current: "CLI login",
+        next: "API key",
+      });
+      await expect(page.getByText("Needs API key").first()).toBeVisible();
+      await expectInstalledVersion(page, "1.0.0");
+    });
+
+    await test.step("saving the key", async () => {
+      await saveProviderText(page, { field: "API key", value: "fixture-key" });
+      await expectInstalledVersion(page, "1.0.0-api_key");
+    });
+
+    await test.step("clearing the key", async () => {
+      await page.getByRole("button", { name: "Clear API key", exact: true }).click();
+      await expectInstalledVersion(page, "1.0.0");
+    });
+
+    await test.step("going back to the CLI login", async () => {
+      await chooseProviderSetting(page, {
+        field: "Credential source",
+        current: "API key",
+        next: "CLI login",
+      });
+      await expectInstalledVersion(page, "1.0.0-cli");
     });
   },
 );

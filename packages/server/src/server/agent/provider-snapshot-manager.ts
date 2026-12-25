@@ -462,6 +462,9 @@ export class ProviderSnapshotManager {
       this.targetUsageScopes.delete(provider);
       this.usageActivityCache.delete(provider);
       this.usageActivityEpoch.set(provider, (this.usageActivityEpoch.get(provider) ?? 0) + 1);
+      // The client stays, but the launch it answers for carries the old credentials.
+      const client = this.providerClients[provider];
+      if (client) this.installations.forget(client);
     }
     this.clearProviderSnapshots(providers);
   }

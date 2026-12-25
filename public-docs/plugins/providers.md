@@ -651,7 +651,9 @@ export function createProvider(): ProviderRegistration {
 }
 ```
 
-Each callback receives the launch a session would use. When `launch.resolved` is `false`, Paseo did
+Each callback receives the launch a session would use. While an instance is missing a required
+secret, there is no such launch: the callbacks receive the configured one, without what
+`resolveInstance` adds. When `launch.resolved` is `false`, Paseo did
 not find the executable and `command` is the configured name, so report `not_installed` without
 running it. `launch` is absent when the registration declares no `command`. `checkForUpdates` runs
 only after `inspect` reports the CLI installed, and receives the `version` it reported as

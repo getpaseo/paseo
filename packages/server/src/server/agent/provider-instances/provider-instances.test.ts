@@ -2137,21 +2137,30 @@ describe("an instance runtime client", () => {
     expect(client.capabilities.supportsSessionListing).toBe(true);
   });
 
-  test("inspecting the installation waits for the resolved runtime, like a launch", async () => {
-    const { client, port, inspections } = setup();
+  test("inspecting the installation runs on the resolved runtime, or without it while a secret is missing", async () => {
+    const { client, port, inspections, launches } = setup();
     const installation = client.installation;
+    const inspect = () => installation?.inspect?.({ signal: AbortSignal.timeout(1000) });
     expect(installation?.installUrl).toBe("https://example.test/install");
 
-    await expect(installation?.inspect?.({ signal: AbortSignal.timeout(1000) })).rejects.toThrow(
-      /its Key/,
-    );
-    expect(inspections).toEqual([]);
-
+    await expect(inspect()).resolves.toEqual({ status: "installed" });
     await port.setSecrets({ apiKey: "sk-1" });
-    await installation?.inspect?.({ signal: AbortSignal.timeout(1000) });
+    await inspect();
 
-    expect(inspections).toHaveLength(1);
-    expect(inspections[0]?.env).toEqual({ KEY: "sk-1" });
+    expect(inspections.map((runtime) => runtime?.env)).toEqual([undefined, { KEY: "sk-1" }]);
+    expect(launches).toEqual([]);
+  });
+
+  test("an instance that fails to resolve for any other reason does not answer for its installation", async () => {
+    const { client, port, inspections } = setup(async () => {
+      throw new Error("the hook broke");
+    });
+    await port.setSecrets({ apiKey: "sk-1" });
+
+    await expect(
+      client.installation?.inspect?.({ signal: AbortSignal.timeout(1000) }),
+    ).rejects.toThrow("the hook broke");
+    expect(inspections).toEqual([]);
   });
 
   test("a rotated secret replaces the client once, and hands the old one to retire without shutting it down", async () => {

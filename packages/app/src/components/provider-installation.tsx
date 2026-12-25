@@ -2,6 +2,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProviderInstallationUpdate } from "@getpaseo/protocol/messages";
+import {
+  invalidateProviderInstallations,
+  providerInstallationQueryKey,
+  providerUpdatesQueryKey,
+} from "@/data/provider-installation";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -39,8 +44,8 @@ export function useProviderInstallation(input: {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   const enabled = supported && visible && Boolean(client);
-  const installationKey = ["provider-installation", serverId, provider] as const;
-  const updatesKey = ["provider-updates", serverId, provider] as const;
+  const installationKey = providerInstallationQueryKey(serverId, provider);
+  const updatesKey = providerUpdatesQueryKey(serverId, provider);
 
   const inspect = useCallback(
     async (refresh: boolean) => {
@@ -114,10 +119,7 @@ export function useProviderInstallation(input: {
       if (operation.id !== runningId) return;
       runningId = null;
       if (operation.status !== "succeeded") return;
-      void queryClient.invalidateQueries({
-        queryKey: ["provider-installation", serverId, provider],
-      });
-      void queryClient.invalidateQueries({ queryKey: ["provider-updates", serverId, provider] });
+      invalidateProviderInstallations(queryClient, serverId, [provider]);
     };
     const detach = subscription.subscribe({
       snapshot: (response) => {

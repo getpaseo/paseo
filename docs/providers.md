@@ -352,6 +352,12 @@ aborted only when the daemon stops. A failed update stays on the provider until 
 of its installation, which tells every client observing the provider's updates that it is gone; a
 running one is never dropped.
 
+A credential does not change which program is installed, so an instance missing a required secret
+still answers, from the launch the user configured. The cached answers are keyed by the client. A
+config change replaces it; a secret change keeps it, so the host drops them itself. The app asks
+again after its own settings writes. A change made by another client shows when the page is opened
+again.
+
 The update check only informs. Once `inspect` reports the CLI installed, the app offers **Update**
 for a provider that declares `update`, or **Update instructions** for one that declares only
 `updateUrl`, whatever the check answers and whether the provider has one. The check's answer shows
