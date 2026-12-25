@@ -18,6 +18,7 @@ import { KeyboardRoot } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { layoutDelivery } from "@/test/resize";
+import { isShown } from "@/test/visibility";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -447,45 +448,38 @@ function labelledProviders(modelLabel: string): ProviderSelectorProvider[] {
   ];
 }
 
-function isDrawn(testID: string): boolean {
-  let element: HTMLElement | null = requireTestId(testID);
-  while (element) {
-    if (getComputedStyle(element).opacity === "0") return false;
-    element = element.parentElement;
-  }
-  return true;
+function shownText(testID: string): string | null {
+  const element = queryTestId(testID);
+  return element && isShown(element) ? element.textContent : null;
 }
 
-function drawnLabels() {
-  const thinking = queryTestId("combined-model-selector-thinking-label");
+function shownLabels() {
   return {
-    model: isDrawn("combined-model-selector-model-label")
-      ? requireTestId("combined-model-selector-model-label").textContent
-      : null,
-    thinking: thinking?.textContent ?? null,
+    model: shownText("combined-model-selector-model-label"),
+    thinking: shownText("combined-model-selector-thinking-label"),
   };
 }
 
 const settleLayout = () => act(() => layoutDelivery(container!));
 
-// Nothing waits here: what is on screen when the mount returns is what the first frame paints.
-describe("folded model trigger on its first frame", () => {
+// Nothing waits here, so these see what is drawn before any layout event is delivered.
+describe("folded model trigger before layout events", () => {
   it("draws both labels when they fit", async () => {
     mount(<FoldedHarness providers={labelledProviders("Fits")} />);
-    expect(drawnLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
+    expect(shownLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
 
     await settleLayout();
-    expect(drawnLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
+    expect(shownLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
   });
 
   it("draws the model label alone, shortened at a word, when both do not fit", async () => {
     const label = "Reasoning Preview With A Name Much Longer Than The Toolbar Has Room For";
     mount(<FoldedHarness providers={labelledProviders(label)} />);
-    const first = drawnLabels();
+    const first = shownLabels();
     expect(first.thinking).toBeNull();
     expect(first.model).toMatch(/^Reasoning Preview .*\w…$/);
 
     await settleLayout();
-    expect(drawnLabels()).toEqual(first);
+    expect(shownLabels()).toEqual(first);
   });
 });

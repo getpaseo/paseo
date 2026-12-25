@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resizeTo } from "@/test/resize";
+import { isShown } from "@/test/visibility";
 import { TailEllipsisText } from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -40,15 +41,15 @@ function renderLabel(text: string, width: number): void {
 function shownLabel(): { text: string; visible: boolean } {
   const label = host.querySelector<HTMLElement>('[data-testid="label"]');
   if (!label) throw new Error("label did not render");
-  return { text: label.textContent ?? "", visible: getComputedStyle(label).opacity !== "0" };
+  return { text: label.textContent ?? "", visible: isShown(label) };
 }
 
 const WIDE = 400;
 // Wide enough for "Ten second…" in monospace, too narrow for the full labels below.
 const NARROW = 12 * 10;
 
-// Nothing waits here: what is on screen when a render returns is what its first frame paints.
-it("draws a text in full, or shortened at a word, on the first frame", () => {
+// Nothing waits here, so these see what is drawn before any layout event is delivered.
+it("draws a text in full, or shortened at a word, before any layout event", () => {
   renderLabel("Ten second stream", WIDE);
   expect(shownLabel()).toEqual({ text: "Ten second stream", visible: true });
 
@@ -58,7 +59,7 @@ it("draws a text in full, or shortened at a word, on the first frame", () => {
   expect(shownLabel()).toEqual({ text: "Ten second…", visible: true });
 });
 
-it("fits a replacement text on the frame that replaces it", () => {
+it("fits a replacement text before any layout event", () => {
   renderLabel("opus-4-6", WIDE);
   renderLabel("Claude Opus 4.6", WIDE);
   expect(shownLabel()).toEqual({ text: "Claude Opus 4.6", visible: true });

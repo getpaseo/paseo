@@ -1,6 +1,9 @@
 import { nativeViewReasons, type NativeProps } from "./native-view-reasons";
 
-/** The parts of React Native's `nativeFabricUIManager` that give a view its props. */
+/**
+ * The parts of React Native's `nativeFabricUIManager` that give a view its props, as declared in its
+ * `Libraries/ReactNative/FabricUIManager.js`.
+ */
 export interface FabricUIManager {
   createNode(
     tag: number,
@@ -10,8 +13,8 @@ export interface FabricUIManager {
     fiber: object,
   ): object;
   cloneNodeWithNewProps(node: object, changes: NativeProps | null): object;
-  cloneNodeWithNewChildren(node: object, children?: unknown): object;
-  cloneNodeWithNewChildrenAndProps(node: object, ...rest: unknown[]): object;
+  cloneNodeWithNewChildren(node: object): object;
+  cloneNodeWithNewChildrenAndProps(node: object, changes: NativeProps | null): object;
 }
 
 export interface ShortLivedNativeView {
@@ -76,15 +79,9 @@ export function watchNativeViews<Manager extends FabricUIManager>(
     },
     cloneNodeWithNewProps: (node, changes) =>
       follow(node, manager.cloneNodeWithNewProps(node, changes), changes),
-    cloneNodeWithNewChildren: (node, ...rest) =>
-      follow(node, manager.cloneNodeWithNewChildren(node, ...rest), null),
-    // The renderer passes the changes last, after the children when it has them.
-    cloneNodeWithNewChildrenAndProps: (node, ...rest) =>
-      follow(
-        node,
-        manager.cloneNodeWithNewChildrenAndProps(node, ...rest),
-        rest.at(-1) as NativeProps | null,
-      ),
+    cloneNodeWithNewChildren: (node) => follow(node, manager.cloneNodeWithNewChildren(node), null),
+    cloneNodeWithNewChildrenAndProps: (node, changes) =>
+      follow(node, manager.cloneNodeWithNewChildrenAndProps(node, changes), changes),
   };
   return Object.assign(Object.create(manager) as Manager, watched);
 }

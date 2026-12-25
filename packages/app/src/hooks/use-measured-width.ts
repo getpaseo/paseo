@@ -45,15 +45,19 @@ export function readLayoutWidth(view: View | Text | null): number | null {
 function createMeasuredWidth(initialWidth: number | null) {
   const store = createStore<{ width: number | null }>(() => ({ width: initialWidth }));
   const accept = (width: number | null) => {
-    if (width !== null) store.setState({ width });
+    if (width !== null && width !== store.getState().width) store.setState({ width });
   };
+  const subscribe = (listener: (width: number) => void) =>
+    store.subscribe(({ width }) => {
+      if (width !== null) listener(width);
+    });
   const measured: MeasuredWidth = {
     onLayout: (event) => accept(readMeasuredWidth(event)),
     useSelection: function useSelection(select) {
       return useStore(store, (state) => select(state.width));
     },
   };
-  return { measured, accept };
+  return { measured, accept, subscribe };
 }
 
 /**
@@ -63,12 +67,20 @@ function createMeasuredWidth(initialWidth: number | null) {
  * until it is measured is one Android has to create and take away again (docs/android.md).
  *
  * The measured width must not depend on what the readers render, or measuring never settles.
+ *
+ * `onWidthChange` receives every width the readers do, for a consumer outside React such as a
+ * worklet. Keep it stable.
  */
 export function useMeasuredWidth(
   ref: RefObject<View | null>,
-  initialWidth: number | null = null,
+  options: { initialWidth?: number; onWidthChange?: (width: number) => void } = {},
 ): MeasuredWidth {
-  const [{ measured, accept }] = useState(() => createMeasuredWidth(initialWidth));
+  const { initialWidth = null, onWidthChange } = options;
+  const [{ measured, accept, subscribe }] = useState(() => createMeasuredWidth(initialWidth));
+  useLayoutEffect(
+    () => (onWidthChange ? subscribe(onWidthChange) : undefined),
+    [subscribe, onWidthChange],
+  );
   useLayoutEffect(() => accept(readLayoutWidth(ref.current)));
   return measured;
 }

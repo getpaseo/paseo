@@ -3,10 +3,7 @@ import { runInNewContext } from "node:vm";
 import { transformFileSync, type TransformCaller } from "@babel/core";
 import { describe, expect, it } from "vitest";
 import * as panelStore from "@/stores/panel-store";
-import {
-  acceptTreeRailContainerMeasurement,
-  resolveVisibleTreeRailWidth,
-} from "@/components/tree-rail-layout";
+import { resolveVisibleTreeRailWidth } from "@/components/tree-rail-layout";
 
 /**
  * The resize drag calls the clamp on the native UI thread, which gets only the source the
@@ -38,18 +35,12 @@ interface WorkletFunction {
 }
 
 describe("tree rail layout", () => {
-  it("keeps the last usable geometry while a retained panel is hidden", () => {
-    const visibleContainerWidth = 900;
-    const hiddenContainerWidth = acceptTreeRailContainerMeasurement(visibleContainerWidth, 0);
-
-    expect(hiddenContainerWidth).toBe(visibleContainerWidth);
-    expect(resolveVisibleTreeRailWidth(420, hiddenContainerWidth)).toBe(420);
+  it("keeps the requested width while the container has room for it", () => {
+    expect(resolveVisibleTreeRailWidth(420, 900)).toBe(420);
   });
 
-  it("clamps the rail after a usable narrow-container measurement", () => {
-    const containerWidth = acceptTreeRailContainerMeasurement(900, 500);
-
-    expect(resolveVisibleTreeRailWidth(420, containerWidth)).toBe(260);
+  it("clamps the rail in a narrow container", () => {
+    expect(resolveVisibleTreeRailWidth(420, 500)).toBe(260);
   });
 
   it("clamps a drag on the UI thread when the rail keeps the default minimum", () => {
