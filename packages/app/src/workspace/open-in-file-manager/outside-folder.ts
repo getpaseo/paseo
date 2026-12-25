@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { useToast } from "@/contexts/toast-context";
+import { useOptionalToast } from "@/contexts/toast-context";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { openDesktopTarget, useDesktopOpenTargets } from "@/workspace/desktop-open-targets";
 
@@ -11,7 +11,7 @@ import { openDesktopTarget, useDesktopOpenTargets } from "@/workspace/desktop-op
  */
 export function useOpenOutsideWorkspaceFolder(serverId: string): (folderPath: string) => void {
   const { t } = useTranslation();
-  const toast = useToast();
+  const toast = useOptionalToast();
   const isLocalExecution = useIsLocalDaemon(serverId);
   const { targets } = useDesktopOpenTargets({ isLocalExecution });
   const fileManagerTarget = targets.find((target) => target.kind === "file-manager");
@@ -19,7 +19,7 @@ export function useOpenOutsideWorkspaceFolder(serverId: string): (folderPath: st
   return useCallback(
     (folderPath: string) => {
       const showOutsideWorkspace = () =>
-        toast.show(t("common.errors.folderOutsideWorkspace", { path: folderPath }));
+        toast?.show(t("common.errors.folderOutsideWorkspace", { path: folderPath }));
       if (!fileManagerTarget) {
         showOutsideWorkspace();
         return;

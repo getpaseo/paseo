@@ -16,7 +16,7 @@ export interface WorkspaceFileCommands {
   openFromPane(input: {
     request: WorkspaceFileOpenRequest;
     paneId?: string | null;
-    parentTabId: string;
+    parentTabId: string | null;
     focusPaneBeforeOpen?: boolean;
   }): void;
 }
