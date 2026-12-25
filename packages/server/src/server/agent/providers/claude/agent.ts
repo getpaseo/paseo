@@ -628,6 +628,18 @@ function readClaudePromptSnapshot(
   return null;
 }
 
+/** The model Claude Code last reported for a configured model, such as the `sonnet` alias. */
+interface ClaudeResolvedModel {
+  configured: string | null;
+  resolved: string;
+}
+
+function readClaudeResolvedModel(value: unknown): ClaudeResolvedModel | null {
+  if (!isObjectRecord(value) || typeof value.resolved !== "string" || !value.resolved) return null;
+  if (value.configured !== null && typeof value.configured !== "string") return null;
+  return { configured: value.configured, resolved: value.resolved };
+}
+
 export interface ClaudeContentChunk {
   type: string;
   [key: string]: unknown;
@@ -2918,6 +2930,7 @@ class ClaudeAgentSession implements AgentSession {
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
+  private resolvedModel: ClaudeResolvedModel | null = null;
   private readonly resultMeter = new ClaudeResultMeter();
   private compactionMarkerOpen = false;
   private queryRestartNeeded = false;
@@ -2980,6 +2993,8 @@ class ClaudeAgentSession implements AgentSession {
         handle.metadata?.claudePromptSnapshot,
         handle.sessionId,
       );
+      this.resolvedModel = readClaudeResolvedModel(handle.metadata?.claudeResolvedModel);
+      this.lastOptionsModel = this.modelBeforeInit();
     } else {
       this.claudeSessionId = null;
       this.persistence = null;
@@ -3025,6 +3040,17 @@ class ClaudeAgentSession implements AgentSession {
       this.catalog.resolveCapabilities(this.config.model),
       this.independentUltracode,
     );
+  }
+
+  private currentResolvedModel(): ClaudeResolvedModel | null {
+    return this.resolvedModel?.configured === (this.config.model ?? null)
+      ? this.resolvedModel
+      : null;
+  }
+
+  /** The last resolved model stays on show until a new query's init reports its own. */
+  private modelBeforeInit(): string | null {
+    return this.currentResolvedModel()?.resolved ?? this.config.model ?? null;
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -3408,6 +3434,7 @@ class ClaudeAgentSession implements AgentSession {
     );
     this.lastOptionsModel = normalizedModelId;
     this.lastRuntimeModel = null;
+    this.resolvedModel = null;
     this.cachedRuntimeInfo = null;
     // Model change affects persistence metadata, so invalidate cached handle.
     this.persistence = null;
@@ -3698,14 +3725,19 @@ class ClaudeAgentSession implements AgentSession {
     if (!this.claudeSessionId) {
       return null;
     }
-    // A resumed session's config carries the handle's metadata, receipt included. Only the
-    // session's own receipt describes the current conversation.
+    // A resumed session's config carries the handle's metadata, receipt and resolved model
+    // included. Only the session's own values describe the current conversation.
     const {
       providerOptions: _providerOptions,
       pluginAppendSystemPrompt: _pluginAppendSystemPrompt,
       claudePromptSnapshot: _configPromptSnapshot,
+      claudeResolvedModel: _configResolvedModel,
       ...persistedConfig
-    } = this.config as ClaudeAgentConfig & { claudePromptSnapshot?: unknown };
+    } = this.config as ClaudeAgentConfig & {
+      claudePromptSnapshot?: unknown;
+      claudeResolvedModel?: unknown;
+    };
+    const resolvedModel = this.currentResolvedModel();
     const promptSnapshot =
       this.promptSnapshot?.sessionId === this.claudeSessionId ? this.promptSnapshot : null;
     this.persistence = {
@@ -3715,6 +3747,7 @@ class ClaudeAgentSession implements AgentSession {
       metadata: {
         ...persistedConfig,
         ...(promptSnapshot ? { claudePromptSnapshot: { ...promptSnapshot } } : {}),
+        ...(resolvedModel ? { claudeResolvedModel: { ...resolvedModel } } : {}),
       },
     };
     return this.persistence;
@@ -4822,7 +4855,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.config.model) {
       base.model = this.config.model;
     }
-    this.lastOptionsModel = base.model ?? null;
+    this.lastOptionsModel = this.modelBeforeInit();
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
@@ -6403,8 +6436,13 @@ class ClaudeAgentSession implements AgentSession {
       );
       if (normalizedRuntimeModel) {
         this.lastOptionsModel = normalizedRuntimeModel;
-      } else if (!this.lastOptionsModel) {
+        this.resolvedModel = {
+          configured: this.config.model ?? null,
+          resolved: normalizedRuntimeModel,
+        };
+      } else if (this.resolvedModel || !this.lastOptionsModel) {
         this.lastOptionsModel = this.config.model ?? null;
+        this.resolvedModel = null;
       }
       this.lastRuntimeModel = message.model;
       this.cachedRuntimeInfo = null;
