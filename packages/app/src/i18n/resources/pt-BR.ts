@@ -2255,6 +2255,7 @@ export const ptBR: TranslationResources = {
       inviteRequiredHint: "Somente as pessoas que você convidar podem conectar",
       passwordOrInviteRequired: "Senha do host ou convite obrigatório",
       passwordOrInviteRequiredHint: "Qualquer pessoa com um dos dois pode conectar",
+      afterChange: "Depois desta alteração",
     },
     access: {
       title: "Acesso",
@@ -2323,29 +2324,36 @@ export const ptBR: TranslationResources = {
         "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
     },
     password: {
-      setTitle: "Definir senha",
-      changeTitle: "Alterar senha",
-      removeTitle: "Remover senha",
+      setTitle: "Definir senha do host",
+      changeTitle: "Alterar senha do host",
+      removeTitle: "Remover senha do host",
       setAction: "Definir senha",
       setting: "Definindo...",
-      saveAction: "Salvar senha",
-      saving: "Salvando...",
+      changeAction: "Alterar senha",
+      changing: "Alterando...",
       removeAction: "Remover senha",
       removing: "Removendo...",
       show: "Mostrar senha",
       hide: "Ocultar senha",
-      setInfo:
-        "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
-      setInfoAccessControl:
-        "Uma senha mantém o controle de acesso ativado. Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
-      changeInfo:
-        "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
-      changeInfoAccessControl:
-        "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
+      intro: {
+        set: "Qualquer pessoa com esta senha tem controle total. Você continua conectado.",
+        setHoldsAccessControl:
+          "Qualquer pessoa com esta senha tem controle total. Uma senha mantém o controle de acesso ativado. Você continua conectado.",
+        change: "Todos que usam a senha atual são desconectados. Você continua conectado.",
+        changeKeepsSignedInDevices:
+          "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
+        removeSignsIn: "Este dispositivo entra como {{name}}.",
+        removeSignsOut: "Todos que usam a senha são desconectados. Você continua conectado.",
+        removeSignsOutAndIn:
+          "Todos que usam a senha são desconectados. Este dispositivo entra como {{name}}.",
+        removeKeepsAccessControl:
+          "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
+        removeKeepsAccessControlAndSignsIn:
+          "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite. Este dispositivo entra como {{name}}.",
+      },
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
-      removeWarningKeepsAccessControl:
-        "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite.",
+      disconnected: "Desconectados até entrarem",
       fields: {
         current: "Senha atual",
         new: "Nova senha",
@@ -2354,7 +2362,7 @@ export const ptBR: TranslationResources = {
       },
       errors: {
         currentRequired: "Digite a senha atual.",
-        currentIncorrect: "A senha atual está incorreta.",
+        currentIncorrect: "A senha do host está incorreta.",
         tooShort: "Use pelo menos 8 caracteres.",
         tooLong: "A senha deve ter 72 bytes ou menos.",
         mismatch: "As senhas não coincidem.",
@@ -2363,10 +2371,10 @@ export const ptBR: TranslationResources = {
         set: "Senha definida.",
         setDisconnectedOne: "Senha definida. 1 outro dispositivo desconectado.",
         setDisconnectedOther: "Senha definida. {{count}} outros dispositivos desconectados.",
-        updated: "Senha atualizada.",
-        updatedDisconnectedOne: "Senha atualizada. 1 outro dispositivo desconectado.",
-        updatedDisconnectedOther: "Senha atualizada. {{count}} outros dispositivos desconectados.",
-        removed: "Senha removida.",
+        changed: "Senha alterada.",
+        changedSignedOutOne: "Senha alterada. 1 outra sessão desconectada.",
+        changedSignedOutOther: "Senha alterada. {{count}} outras sessões desconectadas.",
+        removed: "Senha do host removida",
       },
     },
     connected: {

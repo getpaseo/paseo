@@ -7,6 +7,14 @@ export type LiveClients =
   | { status: "error"; message: string }
   | { status: "unavailable"; reason: "unsupported" | "forbidden" };
 
+/**
+ * Another session that got in without bringing anything. The host ends it as soon as connecting
+ * needs a sign-in: a host password is set, or access control turns on.
+ */
+export function connectedWithoutSignIn(session: DaemonSessionSummary): boolean {
+  return session.authMethod === "unprotected" && !session.isCurrentSession;
+}
+
 /** Host links are other daemons connected to this one. Every other session is a client. */
 export function partitionSessions(sessions: readonly DaemonSessionSummary[]): {
   hostLinks: DaemonSessionSummary[];

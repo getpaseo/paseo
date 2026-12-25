@@ -2211,6 +2211,7 @@ export const zhCN: TranslationResources = {
       inviteRequiredHint: "只有你邀请的人可以连接",
       passwordOrInviteRequired: "需要主机密码或邀请",
       passwordOrInviteRequiredHint: "拥有其中任意一项的人都可以连接",
+      afterChange: "更改后",
     },
     access: {
       title: "访问",
@@ -2274,25 +2275,33 @@ export const zhCN: TranslationResources = {
       clientsUnavailable: "无法检查已连接的设备。部分连接可能会断开。",
     },
     password: {
-      setTitle: "设置密码",
-      changeTitle: "更改密码",
-      removeTitle: "移除密码",
+      setTitle: "设置主机密码",
+      changeTitle: "更改主机密码",
+      removeTitle: "移除主机密码",
       setAction: "设置密码",
       setting: "正在设置...",
-      saveAction: "保存密码",
-      saving: "正在保存...",
+      changeAction: "更改密码",
+      changing: "正在更改...",
       removeAction: "移除密码",
       removing: "正在移除...",
       show: "显示密码",
       hide: "隐藏密码",
-      setInfo: "其他远程设备会立即断开连接，并需要输入此密码。当前设备保持连接。",
-      setInfoAccessControl:
-        "设置密码后访问控制保持开启。拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要密码或邀请才能连接。当前设备保持连接。",
-      changeInfo: "其他远程设备会立即断开连接，并需要输入新密码。当前设备保持连接。",
-      changeInfoAccessControl:
-        "拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要新密码或邀请才能连接。当前设备保持连接。",
+      intro: {
+        set: "拥有此密码的任何人都有完全控制权。你会保持登录。",
+        setHoldsAccessControl:
+          "拥有此密码的任何人都有完全控制权。设置密码后访问控制保持开启。你会保持登录。",
+        change: "使用当前密码的所有人都会被登出。你会保持登录。",
+        changeKeepsSignedInDevices:
+          "拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要新密码或邀请才能连接。当前设备保持连接。",
+        removeSignsIn: "当前设备将以 {{name}} 的身份登录。",
+        removeSignsOut: "使用此密码的所有人都会被登出。你会保持登录。",
+        removeSignsOutAndIn: "使用此密码的所有人都会被登出。当前设备将以 {{name}} 的身份登录。",
+        removeKeepsAccessControl: "访问控制保持开启。新设备需要邀请。",
+        removeKeepsAccessControlAndSignsIn:
+          "访问控制保持开启。新设备需要邀请。当前设备将以 {{name}} 的身份登录。",
+      },
       removeWarning: "任何拥有配对链接或网络访问权限的人都可以无需密码连接。",
-      removeWarningKeepsAccessControl: "访问控制保持开启。新设备需要邀请。",
+      disconnected: "登录前断开连接",
       fields: {
         current: "当前密码",
         new: "新密码",
@@ -2301,7 +2310,7 @@ export const zhCN: TranslationResources = {
       },
       errors: {
         currentRequired: "请输入当前密码。",
-        currentIncorrect: "当前密码不正确。",
+        currentIncorrect: "主机密码不正确。",
         tooShort: "请至少使用 8 个字符。",
         tooLong: "密码不能超过 72 字节。",
         mismatch: "两次输入的密码不一致。",
@@ -2310,10 +2319,10 @@ export const zhCN: TranslationResources = {
         set: "密码已设置。",
         setDisconnectedOne: "密码已设置。已断开 1 台其他设备。",
         setDisconnectedOther: "密码已设置。已断开 {{count}} 台其他设备。",
-        updated: "密码已更新。",
-        updatedDisconnectedOne: "密码已更新。已断开 1 台其他设备。",
-        updatedDisconnectedOther: "密码已更新。已断开 {{count}} 台其他设备。",
-        removed: "密码已移除。",
+        changed: "密码已更改。",
+        changedSignedOutOne: "密码已更改。已登出 1 个其他会话。",
+        changedSignedOutOther: "密码已更改。已登出 {{count}} 个其他会话。",
+        removed: "主机密码已移除",
       },
     },
     connected: {

@@ -9,7 +9,9 @@ import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { canManageAccess } from "./can-manage-access";
 import { PairDeviceSection } from "./pair-device-section";
-import { DaemonPasswordFormContent } from "./daemon-password-sheet";
+import { SetDaemonPasswordForm } from "./daemon-password-sheet";
+import { useLiveClients } from "./use-live-clients";
+import { usePasswordHost } from "./use-password-host";
 import { WaysToConnect } from "./ways-to-connect";
 
 const SNAP_POINTS: string[] = ["80%", "92%"];
@@ -60,6 +62,8 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");
+  // Read from the moment the sheet opens, so the password step has it all on its first frame.
+  const passwordHost = usePasswordHost(serverId, useLiveClients(serverId, visible), visible);
 
   const handleOpen = useCallback(() => {
     setStep("ways");
@@ -107,12 +111,11 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   let sheetContent: React.ReactNode;
   if (step === "password") {
     sheetContent = (
-      <DaemonPasswordFormContent
+      <SetDaemonPasswordForm
         key={`${serverId}:pair-password`}
         serverId={serverId}
-        mode="set"
-        onCancel={handleBackToRelay}
-        onCompleted={handleBackToRelay}
+        host={passwordHost}
+        onDone={handleBackToRelay}
       />
     );
   } else if (step === "relay") {

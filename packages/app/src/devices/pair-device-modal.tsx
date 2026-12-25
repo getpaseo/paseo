@@ -2,7 +2,9 @@ import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PairDeviceSection } from "@/devices/pair-device-section";
-import { DaemonPasswordFormContent } from "@/devices/daemon-password-sheet";
+import { SetDaemonPasswordForm } from "@/devices/daemon-password-sheet";
+import { useLiveClients } from "@/devices/use-live-clients";
+import { usePasswordHost } from "@/devices/use-password-host";
 
 export interface PairDeviceModalProps {
   serverId: string;
@@ -15,6 +17,8 @@ const SNAP_POINTS: string[] = ["80%", "92%"];
 
 export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDeviceModalProps) {
   const { t } = useTranslation();
+  // Read from the moment the sheet opens, so the password step has it all on its first frame.
+  const passwordHost = usePasswordHost(serverId, useLiveClients(serverId, visible), visible);
   const [step, setStep] = useState<"relay" | "password">("relay");
 
   const handleOpenPassword = useCallback(() => setStep("password"), []);
@@ -46,12 +50,11 @@ export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDevi
       testID={testID}
     >
       {step === "password" ? (
-        <DaemonPasswordFormContent
+        <SetDaemonPasswordForm
           key={`${serverId}:modal-password`}
           serverId={serverId}
-          mode="set"
-          onCancel={handleBackToRelay}
-          onCompleted={handleBackToRelay}
+          host={passwordHost}
+          onDone={handleBackToRelay}
         />
       ) : (
         <PairDeviceSection

@@ -7,7 +7,11 @@ import type {
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
-import { partitionSessions, type LiveClients } from "@/devices/live-clients";
+import {
+  connectedWithoutSignIn,
+  partitionSessions,
+  type LiveClients,
+} from "@/devices/live-clients";
 import {
   describeSignIn,
   findOpenRoutes,
@@ -434,8 +438,7 @@ export function buildAccessImpact(clients: LiveClients): AccessImpact {
   };
   if (clients.status !== "ready") return impact;
   for (const session of clients.sessions) {
-    const disconnects = session.authMethod === "unprotected" && !session.isCurrentSession;
-    (disconnects ? impact.disconnects : impact.staysConnected).push(session);
+    (connectedWithoutSignIn(session) ? impact.disconnects : impact.staysConnected).push(session);
   }
   return impact;
 }
