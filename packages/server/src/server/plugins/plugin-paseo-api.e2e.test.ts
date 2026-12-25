@@ -16,6 +16,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { z } from "zod";
+import { createPaseoClient, type PaseoProviderSubagentEvent } from "@getpaseo/client";
+import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -738,6 +740,122 @@ export default function contribute(server: PluginServerContext) {
     );
   } finally {
     if (projectId) await client.removeProject(projectId);
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
+test("server.paseo, ctx.paseo and the client SDK see the same provider subagent archive", async () => {
+  const pluginDirectory = await createTempDir("paseo-subagents-plugin-");
+  const workspaceDirectory = await createTempDir("paseo-subagents-workspace-");
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "subagents",
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  await writeFile(
+    path.join(pluginDirectory, "index.server.ts"),
+    `import { defineRpc } from "@getpaseo/plugin";
+import { type PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+const input = z.object({ agentId: z.string() });
+const follow = defineRpc({ name: "follow", input, output: z.null() });
+const followed = defineRpc({ name: "followed", input: z.object({}), output: z.array(z.unknown()) });
+const archive = defineRpc({ name: "archive", input, output: z.array(z.unknown()) });
+
+export default function contribute(server: PluginServerContext) {
+  const events: unknown[] = [];
+  server.handle(follow, async ({ agentId }) => {
+    const { providerSubagents } = server.paseo.agents.ref(agentId);
+    await providerSubagents.subscribe((event) => events.push(event)).ready;
+    return null;
+  });
+  server.handle(followed, () => events);
+  server.handle(archive, async ({ agentId }, { paseo }) => {
+    const { providerSubagents } = paseo.agents.ref(agentId);
+    const seen: unknown[] = [];
+    let arrived = () => {};
+    const first = new Promise<void>((resolve) => { arrived = resolve; });
+    await providerSubagents.subscribe((event) => {
+      seen.push(event);
+      arrived();
+    }).ready;
+    await providerSubagents.archive();
+    await first;
+    return seen;
+  });
+  return () => undefined;
+}`,
+  );
+
+  // The fake provider never spawns subagents, so the test reports one through its session.
+  const sessionListeners = new Set<(event: AgentStreamEvent) => void>();
+  const provider = createTestAgentClient("claude");
+  const createSession = provider.createSession.bind(provider);
+  provider.createSession = async (...args) => {
+    const session = await createSession(...args);
+    const subscribe = session.subscribe.bind(session);
+    session.subscribe = (listener) => {
+      sessionListeners.add(listener);
+      return subscribe(listener);
+    };
+    return session;
+  };
+  const daemon = await createTestPaseoDaemon({ agentClients: { claude: provider } });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const client = new DaemonClient({ url });
+  const sdk = createPaseoClient({ url });
+
+  try {
+    await client.connect();
+    await sdk.connect();
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(pluginDirectory);
+    const agent = await client.createAgent({
+      config: { provider: "claude", cwd: workspaceDirectory },
+    });
+    await client.sendMessage(agent.id, "spawn a subagent");
+    await client.waitForFinish(agent.id);
+    for (const listener of sessionListeners) {
+      listener({
+        type: "provider_subagent",
+        provider: "claude",
+        event: {
+          type: "upsert",
+          id: "researcher",
+          status: "completed",
+          timestamp: new Date().toISOString(),
+        },
+      });
+    }
+    const { providerSubagents } = sdk.agents.ref(agent.id);
+    await expect
+      .poll(async () => (await providerSubagents.list()).subagents.map((entry) => entry.id), {
+        timeout: 10_000,
+      })
+      .toEqual(["researcher"]);
+
+    const sdkEvents: PaseoProviderSubagentEvent[] = [];
+    await providerSubagents.subscribe((event) => sdkEvents.push(event)).ready;
+    await client.invokePluginRpc("subagents", "follow", { agentId: agent.id });
+    const callerEvents = await client.invokePluginRpc("subagents", "archive", {
+      agentId: agent.id,
+    });
+
+    const archived = {
+      type: "upsert",
+      subagent: expect.objectContaining({ id: "researcher", archivedAt: expect.any(String) }),
+    };
+    await expect.poll(() => sdkEvents, { timeout: 10_000 }).toEqual([archived]);
+    expect(callerEvents).toEqual(sdkEvents);
+    await expect
+      .poll(() => client.invokePluginRpc("subagents", "followed", {}), { timeout: 10_000 })
+      .toEqual(sdkEvents);
+  } finally {
+    await sdk.close();
     await client.close();
     await daemon.close();
   }

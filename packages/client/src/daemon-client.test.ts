@@ -13081,7 +13081,10 @@ test("listProviderSubagents passes includeArchived and archiveProviderSubagents 
   });
   clients.push(client);
   const connecting = client.connect();
-  mock.triggerOpen({ preserveSent: true, features: { providerSubagentArchive: true } });
+  mock.triggerOpen({
+    preserveSent: true,
+    features: { providerSubagents: true, providerSubagentArchive: true },
+  });
   await connecting;
 
   const sentBeforeList = mock.sent.length;

@@ -4986,6 +4986,20 @@ export class DaemonClientCore {
     parentAgentId: string,
     options: { includeArchived?: boolean; requestId?: string; timeout?: number } = {},
   ): Promise<ProviderSubagentListPayload> {
+    // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
+    if (this.hostFeatures()?.providerSubagents !== true) {
+      throw new HostFeatureUnsupportedError(
+        "providerSubagents",
+        "Update the host to list provider subagents.",
+      );
+    }
+    // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
+    if (options.includeArchived && this.hostFeatures()?.providerSubagentArchive !== true) {
+      throw new HostFeatureUnsupportedError(
+        "providerSubagentArchive",
+        "Update the host to list archived provider subagents.",
+      );
+    }
     const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "agent.provider_subagents.list.request",
@@ -5023,7 +5037,10 @@ export class DaemonClientCore {
   ): Promise<ProviderSubagentsArchivePayload> {
     // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
     if (this.hostFeatures()?.providerSubagentArchive !== true) {
-      throw new Error("Update the host to archive provider subagents.");
+      throw new HostFeatureUnsupportedError(
+        "providerSubagentArchive",
+        "Update the host to archive provider subagents.",
+      );
     }
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"agent.provider_subagents.archive.response">(
@@ -5207,7 +5224,10 @@ export class DaemonClientCore {
   ): Promise<ProviderSubagentTimelinePayload> {
     // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove after 2027-03-14.
     if (this.hostFeatures()?.projectedSubagentTimeline !== true) {
-      throw new Error("Update the host to view subagent conversations.");
+      throw new HostFeatureUnsupportedError(
+        "projectedSubagentTimeline",
+        "Update the host to view subagent conversations.",
+      );
     }
     const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({

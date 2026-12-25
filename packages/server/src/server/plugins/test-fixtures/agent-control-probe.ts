@@ -24,6 +24,9 @@ export async function probeAgentControl(
     update: await outcome(() => agent.update({ labels: { probed: "yes" } })),
     applyConfig: await outcome(() => agent.applyConfig({ model: "test" })),
     clearAttention: await outcome(() => agent.clearAttention()),
+    listSubagents: await outcome(() => agent.providerSubagents.list({ includeArchived: true })),
+    subagentTimeline: await outcome(() => agent.providerSubagents.timeline("missing")),
+    archiveSubagents: await outcome(() => agent.providerSubagents.archive()),
     cancel: await outcome(() => agent.cancel()),
     delete: await outcome(() => agent.delete()),
   };
