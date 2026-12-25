@@ -35,6 +35,11 @@ import {
   statPaseoConfigPath,
 } from "./paseo-config-file.js";
 
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, rename: vi.fn(actual.rename) };
+});
+
 let probeDirectory: string;
 let probePath: string;
 let nextConfigMtimeSeconds = 1_700_000_000;
@@ -422,6 +427,30 @@ describe("paseo config file substrate", () => {
       error: { code: "stale_project_config", currentRevision },
     });
     expect(readFileSync(path, "utf8")).toBe(JSON.stringify({ worktree: { setup: "new" } }));
+  });
+
+  it("keeps an external edit that lands between the revision check and the replace", async () => {
+    const path = join(tempDir, "paseo.json");
+    writeConfigFile(path, JSON.stringify({ worktree: { setup: "old" } }));
+    const expectedRevision = await statPaseoConfigPath(tempDir);
+    const external = JSON.stringify({ worktree: { setup: "external editor change" } });
+    vi.mocked(rename).mockImplementationOnce(async (from, to) => {
+      writeConfigFile(path, external);
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      return actual.rename(from, to);
+    });
+
+    const result = await store.write({
+      repoRoot: tempDir,
+      config: { worktree: { setup: "from paseo" } },
+      expectedRevision,
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: "stale_project_config", currentRevision: await statPaseoConfigPath(tempDir) },
+    });
+    expect(readFileSync(path, "utf8")).toBe(external);
   });
 
   it("round-trips unknown top-level, worktree, and script-entry fields", async () => {
