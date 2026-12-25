@@ -6,38 +6,30 @@ import type { NightlyRelease } from "~/nightly-release";
 import type { VisitorPlatform } from "~/platform";
 import { getVisitorPlatform } from "~/platform";
 import { getLatestRelease } from "~/release";
-import { getStarCount } from "~/stars";
+import { getStarCount } from "~/get-stars";
 import { useLocale } from "~/i18n";
 import { THEME_INIT_SCRIPT, useThemeSync } from "~/theme";
 
 interface StarsContext {
-  stars: string;
+  stars: string | null;
 }
 
-const ReleaseCtx = createContext<ReleaseChannels>({
-  stable: {
-    version: "",
-    linuxAppImageAsset: "",
-    windowsX64Asset: null,
-    windowsArm64Asset: null,
-  },
-  nightly: null,
-});
-const StarsCtx = createContext<StarsContext>({ stars: "" });
+const ReleaseCtx = createContext<ReleaseChannels | null>(null);
+const StarsCtx = createContext<StarsContext>({ stars: null });
 const PlatformCtx = createContext<VisitorPlatform>("mac");
 
 const PLAUSIBLE_INIT_SCRIPT = {
   __html: `window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};plausible.init()`,
 };
 
-/** The latest stable release. Everything on the site points here by default. */
-export function useRelease(): ReleaseInfo {
-  return useContext(ReleaseCtx).stable;
+/** The latest stable release, which the site points at by default. Null while GitHub cannot say. */
+export function useRelease(): ReleaseInfo | null {
+  return useContext(ReleaseCtx)?.stable ?? null;
 }
 
 /** The newest Nightly on each platform, or null before the first one publishes. */
 export function useNightlyRelease(): NightlyRelease | null {
-  return useContext(ReleaseCtx).nightly;
+  return useContext(ReleaseCtx)?.nightly ?? null;
 }
 
 export function useStars(): StarsContext {

@@ -121,7 +121,7 @@ function WebhookResponseBlock() {
   return (
     <MockupStep
       delay={STEP_DELAYS.response}
-      className="rounded-lg border border-brand-green/35 bg-brand-green/[0.08] px-3 py-2 font-mono text-[11.5px] leading-[1.55]"
+      className="rounded-lg border border-emphasis/35 bg-emphasis/[0.08] px-3 py-2 font-mono text-[11.5px] leading-[1.55]"
     >
       <div className="flex items-center gap-2 text-[#6CB17B]">
         <span className="font-semibold">HTTP/2 202 Accepted</span>
@@ -151,7 +151,7 @@ function WebhookRunCard() {
             <p className="text-[11px] text-white/55">{t("hub.demo.webhooks.runMeta")}</p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-brand-green/50 bg-brand-green/20 px-2 py-0.5 text-[10.5px] font-medium text-[#6CB17B]">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-emphasis/50 bg-emphasis/20 px-2 py-0.5 text-[10.5px] font-medium text-[#6CB17B]">
           <span className="h-1.5 w-1.5 rounded-full bg-[#35C264]" />
           {t("hub.demo.webhooks.statusDone")}
         </span>

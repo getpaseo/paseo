@@ -1,18 +1,33 @@
+import { appendFileSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+import { type AcpSessionObserverEvent, runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
-import { resolveAntigravityAppDataDir } from "./subagents.js";
+import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from "./subagents.js";
+import {
+  invokeSubagentRecords,
+  killSubagentRecords,
+  lateNestedChildOfKilledOwner,
+  SAME_POLL_REPLY,
+  writeKilledOwnerHistory,
+  writeTranscript,
+} from "./test/transcript-fixtures.js";
 import { mapToolCall } from "./tool-calls.js";
 
 const directories: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true })));
+  await Promise.all(
+    directories
+      .splice(0)
+      .map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
+      ),
+  );
 });
 
 type ProviderEventPredicate = (event: ProviderEvent) => boolean;
@@ -1697,6 +1712,24 @@ it.each([
     stopReason: "cancelled",
     expected: { state: "canceled" },
   },
+  {
+    scenario: "a standalone framed status error wrapped in newlines",
+    chunks: ["\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+    stopReason: "end_turn",
+    expected: {
+      state: "failed",
+      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
+    },
+  },
+  {
+    scenario: "a trailing framed status error appended after assistant prose",
+    chunks: ["Checking files.", "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+    stopReason: "end_turn",
+    expected: {
+      state: "failed",
+      error: { message: "NOT_FOUND (code 404): Requested entity was not found." },
+    },
+  },
 ])("settles a prompt with $scenario", async ({ chunks, stopReason, expected }) => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
@@ -1943,26 +1976,52 @@ it.each([
   },
 );
 
-async function writeTranscriptLines(
-  appDataDir: string,
-  conversationId: string,
-  lines: readonly Record<string, unknown>[],
-): Promise<string> {
-  const filePath = path.join(
-    appDataDir,
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
-  await mkdir(path.dirname(filePath), { recursive: true });
-  await writeFile(
-    filePath,
-    lines.map((line) => JSON.stringify(line)).join("\n") + (lines.length > 0 ? "\n" : ""),
-    "utf8",
-  );
-  return filePath;
+const writeTranscriptLines = writeTranscript;
+
+const OBSERVER_ROOT_SESSION = "observer-root";
+
+/**
+ * Drives the subagent observer directly and records what it publishes. Whether the daemon
+ * accepts those events is covered by the PluginRuntime tests.
+ */
+function observeSubagents(options: {
+  appDataDir: string;
+  history: "skip" | "replay";
+  onEvent?: (event: AcpSessionObserverEvent) => void;
+}) {
+  const events: AcpSessionObserverEvent[] = [];
+  const observer = createAntigravitySubagentObserver({
+    sessionId: OBSERVER_ROOT_SESSION,
+    nativeSessionId: "agy-root",
+    cwd: "/repo",
+    history: options.history,
+    launch: { command: "agy", args: ["acp", "--app-data-dir", options.appDataDir], env: {} },
+    emit(event) {
+      events.push(event);
+      options.onEvent?.(event);
+    },
+  });
+  if (!observer) throw new Error("expected the Antigravity observer to start");
+  return {
+    events,
+    observer,
+  };
+}
+
+function openedSessionIds(events: readonly AcpSessionObserverEvent[]): string[] {
+  return events.flatMap((event) => (event.type === "session.opened" ? [event.sessionId] : []));
+}
+
+function completedSendMessage(id: string, recipient: string) {
+  return {
+    id,
+    name: "send_message",
+    title: "Send message",
+    status: "completed" as const,
+    input: { Recipient: recipient, Message: "Wake up" },
+    output: null,
+    locations: [],
+  };
 }
 
 describe("subagents", () => {
@@ -2293,7 +2352,7 @@ describe("subagents", () => {
         sessionId: "child-1",
         parentSessionId: "parent",
         toolCallId: "call_inv_1",
-        capabilities: [],
+        capabilities: ["session.subsession"],
         restoration: "parent",
         title: "Code Scout",
         description: "Check hello.txt",
@@ -2304,7 +2363,7 @@ describe("subagents", () => {
         sessionId: "grandchild-2",
         parentSessionId: "child-2",
         toolCallId: "child-2:call:0:0",
-        capabilities: [],
+        capabilities: ["session.subsession"],
         restoration: "parent",
         title: "Deep Helper",
         description: "Nested task",
@@ -4823,6 +4882,7 @@ describe("subagents", () => {
           type: "session.opened",
           sessionId: "nest-a",
           parentSessionId: "nested-baseline-parent",
+          capabilities: expect.arrayContaining(["session.subsession"]),
         }),
       );
       expect(events).toContainEqual(
@@ -5045,6 +5105,20 @@ describe("subagents", () => {
           events.some(toolCallWithStatus("depth-child-8", "depth-child-8:call:0:0", "completed")),
         )
         .toBe(true);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "depth-child-7",
+          capabilities: ["session.subsession"],
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "depth-child-8",
+          capabilities: [],
+        }),
+      );
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "timeline.item",
@@ -5519,6 +5593,20 @@ describe("subagents", () => {
         config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
       });
       await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "retry-parent",
+        prompt: {
+          clientMessageId: "retry-turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      const isRetryTurnCompleted = (event: ProviderEvent) =>
+        event.type === "session.turn" &&
+        event.sessionId === "retry-parent" &&
+        event.state === "completed";
+      await expect.poll(() => events.some(isRetryTurnCompleted)).toBe(true);
       await writeTranscriptLines(appDataDir, "agy-retry-1", [
         {
           step_index: 0,
@@ -5539,16 +5627,6 @@ describe("subagents", () => {
       await writeTranscriptLines(appDataDir, "retry-child", [
         { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Retry child reply" },
       ]);
-
-      await connection.send({
-        type: "session.prompt",
-        sessionId: "retry-parent",
-        prompt: {
-          clientMessageId: "retry-turn-1",
-          delivery: "auto",
-          input: { type: "message", content: [{ type: "text", text: "Go" }] },
-        },
-      });
       await expect
         .poll(() => events.find(sessionOpenedFor("retry-child")))
         .toMatchObject({ toolCallId: "call-ok" });
@@ -5940,6 +6018,112 @@ describe("subagents", () => {
     } finally {
       await connection.close();
     }
+  });
+
+  it("never opens a child beneath an owner that a kill closed earlier in the same poll", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "owner-a", []);
+    await writeTranscript(appDataDir, "sibling-s", []);
+    const harness = observeSubagents({
+      appDataDir,
+      history: "skip",
+      onEvent(event) {
+        // The nested child becomes readable right after the kill closes its owner, before the
+        // poll that started with the owner in its snapshot gets to that owner. The sibling's
+        // record is read after the owner in that same poll, so seeing it proves the owner's
+        // stale read already happened.
+        const late = lateNestedChildOfKilledOwner(appDataDir);
+        if (event.type === "session.closed" && event.sessionId === late.afterClosed) {
+          for (const { transcript, text } of late.appends) appendFileSync(transcript, text);
+        }
+      },
+    });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [...invokeSubagentRecords(0, "owner-a"), ...invokeSubagentRecords(2, "sibling-s")],
+        "append",
+      );
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect.poll(() => openedSessionIds(harness.events)).toEqual(["owner-a", "sibling-s"]);
+
+      await writeTranscript(appDataDir, "agy-root", killSubagentRecords(4, "owner-a"), "append");
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("sibling-s", SAME_POLL_REPLY)))
+        .toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(harness.events.some(sessionClosed("owner-a"))).toBe(true);
+    expect(openedSessionIds(harness.events)).toEqual(["owner-a", "sibling-s"]);
+  });
+
+  it("stops reading an owner's transcript once it kills itself", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscript(appDataDir, "agy-root", []);
+    await writeTranscript(appDataDir, "owner-a", []);
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      await writeTranscript(appDataDir, "agy-root", invokeSubagentRecords(0, "owner-a"), "append");
+      harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
+      await expect.poll(() => harness.events.some(sessionOpenedFor("owner-a"))).toBe(true);
+
+      await writeTranscript(
+        appDataDir,
+        "owner-a",
+        [...killSubagentRecords(0, "owner-a"), ...invokeSubagentRecords(2, "nested-b")],
+        "append",
+      );
+      await expect.poll(() => harness.events.some(sessionClosed("owner-a"))).toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(openedSessionIds(harness.events)).toEqual(["owner-a"]);
+  });
+
+  it("does not wake a historical child whose ancestor was already killed", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeKilledOwnerHistory(appDataDir, "agy-root");
+    const harness = observeSubagents({ appDataDir, history: "skip" });
+    try {
+      await harness.observer.onReady?.();
+      harness.observer.onToolCall?.(completedSendMessage("call-wake-b", "nested-b"));
+      harness.observer.onToolCall?.(completedSendMessage("call-wake-c", "sibling-c"));
+      // Wakes run in order, so the sibling opening proves the nested wake already ran.
+      await expect.poll(() => harness.events.some(sessionOpenedFor("sibling-c"))).toBe(true);
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(openedSessionIds(harness.events)).toEqual(["sibling-c"]);
+  });
+
+  it("keeps replaying transcript records after a planner step with a null tool call", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
+    directories.push(directory);
+    const appDataDir = path.join(directory, "agy-data");
+    const [invoke, created] = invokeSubagentRecords(0, "owner-a");
+    await writeTranscript(appDataDir, "agy-root", [
+      { ...invoke, tool_calls: [null, ...(invoke.tool_calls ?? [])] },
+      created,
+    ]);
+    await writeTranscript(appDataDir, "owner-a", []);
+    const harness = observeSubagents({ appDataDir, history: "replay" });
+    try {
+      await harness.observer.onReady?.();
+    } finally {
+      await harness.observer.onClose?.();
+    }
+    expect(openedSessionIds(harness.events)).toEqual(["owner-a"]);
   });
 
   it("keeps the manage_subagents list output in the native plain_text detail", () => {
@@ -6631,6 +6815,241 @@ it("delivers post-load updates as live rows when initialize reports Antigravity 
           event.item.text.includes("saved history"),
       ),
     ).toBe(false);
+  } finally {
+    await connection.close();
+  }
+});
+
+it("steers one turn twice without cancelling its running tool", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let promptCount = 0;
+    let firstPromptId = null;
+    let cancelCount = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") {
+        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      } else if (method === "session/new") {
+        send({
+          id,
+          result: {
+            sessionId: "agy-steer-test",
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                category: "mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+            ],
+          },
+        });
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "agy-steer-test",
+            update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+          },
+        });
+      } else if (method === "session/set_config_option") {
+        send({ id, result: { configOptions: [] } });
+      } else if (method === "session/cancel") {
+        cancelCount += 1;
+        if (firstPromptId !== null) {
+          send({ id: firstPromptId, result: { stopReason: "cancelled" } });
+          firstPromptId = null;
+        }
+      } else if (method === "session/prompt") {
+        promptCount += 1;
+        if (promptCount === 1) {
+          firstPromptId = id;
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-steer-test",
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "bg-agy-1",
+                name: "run_command",
+                title: "Background job",
+                status: "in_progress",
+                rawInput: { CommandLine: "sleep 1" },
+              },
+            },
+          });
+        } else if (promptCount === 2) {
+          // Concurrent steer joins the active turn: agy ends the pending prompt and answers
+          // the steer while bg-agy-1 keeps running.
+          if (firstPromptId !== null) {
+            send({ id: firstPromptId, result: { stopReason: "end_turn" } });
+            firstPromptId = null;
+          }
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-steer-test",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                messageId: "steer-ack",
+                content: { type: "text", text: "Acknowledged active steer" },
+              },
+            },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+          // agy keeps talking after the steer's reply while the job runs.
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-steer-test",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                messageId: "job-wait",
+                content: { type: "text", text: "Waiting on the job" },
+              },
+            },
+          });
+        } else if (promptCount === 3) {
+          send({ id, result: { stopReason: "end_turn" } });
+          setTimeout(() => {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: "agy-steer-test",
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "bg-agy-1",
+                  status: "completed",
+                },
+              },
+            });
+            send({
+              method: "session/update",
+              params: {
+                sessionId: "agy-steer-test",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Second steer done (cancels=" + cancelCount + ")." },
+                },
+              },
+            });
+            send({
+              method: "session/update",
+              params: {
+                sessionId: "agy-steer-test",
+                update: { sessionUpdate: "usage_update", used: 50, size: 1000 },
+              },
+            });
+          }, 30);
+        } else {
+          send({ id, result: { stopReason: "end_turn" } });
+        }
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.steer"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "s-agy-steer",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events.find((e) => e.type === "session.ready"), { timeout: 3_000 })
+      .toBeDefined();
+
+    // 1. While bg-agy-1 runs and the first prompt is pending, prompt.steer joins the turn.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s-agy-steer",
+      prompt: {
+        clientMessageId: "m1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "first" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (e) =>
+            e.type === "timeline.item" &&
+            e.item.type === "tool_call" &&
+            e.item.callId === "bg-agy-1" &&
+            e.item.status === "running",
+        ),
+      )
+      .toBeDefined();
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s-agy-steer",
+      prompt: {
+        clientMessageId: "m-steer-active",
+        delivery: "steer",
+        input: { type: "message", content: [{ type: "text", text: "steer active" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (e) => e.type === "session.prompt_result" && e.clientMessageId === "m-steer-active",
+        ),
+      )
+      .toMatchObject({ result: { type: "steer", turnId: "acp:m1" } });
+    await expect
+      .poll(() =>
+        events.find(
+          (e) =>
+            e.type === "timeline.item" &&
+            e.item.type === "assistant_message" &&
+            e.item.text === "Waiting on the job",
+        ),
+      )
+      .toBeDefined();
+
+    // 2. After that reply, another steer joins the same turn and bg-agy-1 completes.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s-agy-steer",
+      prompt: {
+        clientMessageId: "m3",
+        delivery: "steer",
+        input: { type: "message", content: [{ type: "text", text: "steer again" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find((e) => e.type === "session.prompt_result" && e.clientMessageId === "m3"),
+      )
+      .toMatchObject({ result: { type: "steer", turnId: "acp:m1" } });
+
+    // 3. The single turn completes with zero cancels.
+    await expect
+      .poll(() => events.find((e) => e.type === "session.turn" && e.state === "completed"), {
+        timeout: 3_000,
+      })
+      .toMatchObject({ turnId: "acp:m1", state: "completed" });
+    expect(
+      events.some(
+        (e) =>
+          e.type === "timeline.item" &&
+          e.item.type === "assistant_message" &&
+          e.item.text.includes("cancels=0"),
+      ),
+    ).toBe(true);
+    expect(events.some((e) => e.type === "session.turn" && e.state === "canceled")).toBe(false);
   } finally {
     await connection.close();
   }

@@ -62,6 +62,42 @@ test("keeps the selected workspace visible when switching themes", async ({ page
   }
 });
 
+test("an existing System user keeps the teal dark side until they leave System", async ({
+  page,
+}, testInfo) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("theme-seeded")) return;
+    sessionStorage.setItem("theme-seeded", "1");
+    localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: "auto" }));
+  });
+  await page.goto("/settings");
+  await openSettingsSection(page, "appearance");
+
+  const shell = page.getByTestId("wide-shell");
+  const themePicker = page.getByRole("radiogroup", { name: "Theme" });
+  const tile = (name: string) => themePicker.getByRole("radio", { name, exact: true });
+
+  await expect(tile("System")).toHaveCount(1);
+  await expect(tile("System")).toBeChecked();
+  await expect(shell).toHaveCSS("background-color", "rgb(24, 27, 26)");
+  await page.screenshot({ path: testInfo.outputPath("existing-user-dark-os.png") });
+
+  await tile("System").click();
+  await page.reload();
+  await expect(tile("System")).toBeChecked();
+  await expect(shell).toHaveCSS("background-color", "rgb(24, 27, 26)");
+
+  await tile("Light").click();
+  await expect(shell).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await tile("System").click();
+  await expect(tile("System")).toBeChecked();
+  await expect(shell).toHaveCSS("background-color", "rgb(0, 0, 0)");
+
+  await tile("Dark").click();
+  await expect(shell).toHaveCSS("background-color", "rgb(24, 27, 26)");
+});
+
 test("applies the interface font size to settings text", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("@paseo:app-settings", JSON.stringify({ uiBaseFontSize: 21 }));

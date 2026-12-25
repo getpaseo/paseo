@@ -24,6 +24,7 @@ import { seedSessionWorkspaces } from "@/test/seed-session";
 import { PluginInstallationProvider } from "./installation-provider";
 import { PluginEnvironmentProvider } from "./popover";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const status = defineRpc({
   name: "deploys.status",
@@ -33,6 +34,7 @@ const status = defineRpc({
 
 function installation(invoked: string[]): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "deploys",
     serverId: "host",
     clientBundle: "",
@@ -55,27 +57,6 @@ function installation(invoked: string[]): InstalledPlugin {
     },
     queryClient: new QueryClient(),
     cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-    chatFooterItems: [],
   };
 }
 

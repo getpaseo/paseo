@@ -3,14 +3,20 @@ import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import CheckCircle2 from "lucide-react-native/icons/circle-check";
 import Info from "lucide-react-native/icons/info";
 import XCircle from "lucide-react-native/icons/circle-x";
+import X from "lucide-react-native/icons/x";
 import { type ReactNode, useMemo } from "react";
-import { Text, View } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { useTranslation } from "react-i18next";
+import { type StyleProp, Text, type TextStyle, View } from "react-native";
+import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import {
   ALERT_ICON_SIZE,
   type AlertSize,
   createControlGeometry,
 } from "@/components/ui/control-geometry";
+import { iconButtonChromeHang, mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { ICON_SIZE } from "@/styles/theme";
 import { hexColorWithAlpha } from "@/utils/color";
 
 export type AlertVariant = "default" | "info" | "success" | "warning" | "error";
@@ -21,9 +27,15 @@ export interface AlertProps {
   description?: ReactNode;
   variant?: AlertVariant;
   size?: AlertSize;
+  /** Leads the whole message instead of its first line: larger, and centred on all of its text. */
+  icon?: LucideIcon;
   children?: ReactNode;
+  /** Shows a close button. The owner of the message clears it. */
+  onDismiss?: () => void;
   testID?: string;
 }
+
+const ThemedX = withUnistyles(X);
 
 const VARIANT_ICON: Record<Exclude<AlertVariant, "default">, LucideIcon> = {
   info: Info,
@@ -37,7 +49,9 @@ export function Alert({
   description,
   variant = "default",
   size = "md",
+  icon: LeadingIcon,
   children,
+  onDismiss,
   testID,
 }: AlertProps) {
   const { theme } = useUnistyles();
@@ -52,37 +66,84 @@ export function Alert({
   const titleStyle = [styles.title, sized.text, accentColor ? { color: accentColor } : null];
   const iconSize = ALERT_ICON_SIZE[size];
 
-  const resolvedIcon = useMemo(() => {
+  const variantIcon = useMemo(() => {
     if (variant === "default") return null;
     const Icon = VARIANT_ICON[variant];
     return <Icon size={iconSize} color={accentColor ?? theme.colors.foreground} />;
   }, [variant, theme, accentColor, iconSize]);
 
-  let descriptionContent: ReactNode = null;
-  if (typeof description === "string" && description !== "") {
-    descriptionContent = <Text style={[styles.description, sized.text]}>{description}</Text>;
-  } else if (description != null && description !== "") {
-    descriptionContent = <View style={styles.descriptionSlot}>{description}</View>;
+  const descriptionContent = renderDescription(description, sized.text);
+  const titleContent = title ? <Text style={titleStyle}>{title}</Text> : null;
+  const actions = children ? <View style={styles.actions}>{children}</View> : null;
+
+  let leadIcon: ReactNode = null;
+  let leadContent: ReactNode;
+  let body: ReactNode = null;
+  if (LeadingIcon) {
+    leadIcon = <LeadingIcon size={ICON_SIZE.lg} color={accentColor ?? theme.colors.foreground} />;
+    leadContent = (
+      <View style={sized.message}>
+        {titleContent}
+        {descriptionContent}
+        {actions}
+      </View>
+    );
+  } else {
+    if (variantIcon) {
+      leadIcon = <View style={[styles.iconSlot, sized.iconSlot]}>{variantIcon}</View>;
+    }
+    leadContent = titleContent ?? descriptionContent;
+    const belowLead = titleContent ? descriptionContent : null;
+    if (belowLead || actions) {
+      body = (
+        <View style={variantIcon ? sized.indent : null}>
+          {belowLead}
+          {actions}
+        </View>
+      );
+    }
   }
-  const leadContent = title ? <Text style={titleStyle}>{title}</Text> : descriptionContent;
-  const belowLead = title ? descriptionContent : null;
-  const hasBody = belowLead !== null || Boolean(children);
 
   return (
     <View style={containerStyle} testID={testID} accessibilityRole="alert">
       <View style={[styles.lead, sized.lead]}>
-        {resolvedIcon ? (
-          <View style={[styles.iconSlot, sized.iconSlot]}>{resolvedIcon}</View>
-        ) : null}
+        {leadIcon}
         {leadContent ? <View style={styles.leadText}>{leadContent}</View> : null}
+        {onDismiss ? (
+          <AlertDismissButton
+            onPress={onDismiss}
+            testID={testID ? `${testID}-dismiss` : undefined}
+          />
+        ) : null}
       </View>
-      {hasBody ? (
-        <View style={resolvedIcon ? sized.indent : null}>
-          {belowLead}
-          {children ? <View style={styles.actions}>{children}</View> : null}
-        </View>
-      ) : null}
+      {body}
     </View>
+  );
+}
+
+function renderDescription(description: ReactNode, textStyle: StyleProp<TextStyle>): ReactNode {
+  if (description == null || description === "") return null;
+  if (typeof description === "string") {
+    return <Text style={[styles.description, textStyle]}>{description}</Text>;
+  }
+  return <View style={styles.descriptionSlot}>{description}</View>;
+}
+
+function AlertDismissButton({ onPress, testID }: { onPress: () => void; testID?: string }) {
+  const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
+  return (
+    <ToolbarButton
+      label={t("common.actions.dismiss")}
+      onPress={onPress}
+      compact={isCompact}
+      round
+      tooltipSide="top"
+      style={styles.dismiss}
+      testID={testID}
+    >
+      <ThemedX size={paneContentToolbarIconSize(isCompact)} uniProps={mutedIconColorMapping} />
+    </ToolbarButton>
   );
 }
 
@@ -94,6 +155,7 @@ function resolveSizeStyles(size: AlertSize) {
       lead: styles.leadXs,
       iconSlot: styles.iconSlotXs,
       indent: styles.indentXs,
+      message: styles.messageXs,
     };
   }
   if (size === "sm") {
@@ -103,6 +165,7 @@ function resolveSizeStyles(size: AlertSize) {
       lead: styles.leadSm,
       iconSlot: styles.iconSlotSm,
       indent: styles.indentSm,
+      message: styles.messageSm,
     };
   }
   if (size === "lg") {
@@ -112,6 +175,7 @@ function resolveSizeStyles(size: AlertSize) {
       lead: styles.leadLg,
       iconSlot: styles.iconSlotLg,
       indent: styles.indentLg,
+      message: styles.messageLg,
     };
   }
   return {
@@ -120,6 +184,7 @@ function resolveSizeStyles(size: AlertSize) {
     lead: styles.leadMd,
     iconSlot: styles.iconSlotMd,
     indent: styles.indentMd,
+    message: styles.messageMd,
   };
 }
 
@@ -154,6 +219,10 @@ const styles = StyleSheet.create((theme) => {
     iconSlot: {
       alignItems: "center",
     },
+    // The glyph sits on the content rail; the hitbox hangs into the padding and adds no height.
+    dismiss: {
+      margin: iconButtonChromeHang("small"),
+    },
     leadText: {
       flex: 1,
       minWidth: 0,
@@ -170,6 +239,10 @@ const styles = StyleSheet.create((theme) => {
     indentSm: alert.sm.indent,
     indentMd: alert.md.indent,
     indentLg: alert.lg.indent,
+    messageXs: alert.xs.message,
+    messageSm: alert.sm.message,
+    messageMd: alert.md.message,
+    messageLg: alert.lg.message,
     textXs: alert.xs.text,
     textSm: alert.sm.text,
     textMd: alert.md.text,

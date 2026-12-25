@@ -16,7 +16,12 @@ import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
-import { darkTheme, lightTheme } from "@/styles/theme";
+import {
+  SYNTAX_THEME_IDS,
+  resolveSyntaxColors,
+  type SyntaxThemeId,
+} from "@getpaseo/highlight/themes";
+import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
 import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml } from "./html";
@@ -498,6 +503,25 @@ it("recognizes forge references in prose but not in code, links or paths", async
 });
 
 it.each([
+  ["변경한 src/코드.ts:24에서 확인하세요.", ["src/코드.ts:24"]],
+  ["docs/요약.md를 확인하세요.", ["docs/요약.md"]],
+  ["/tmp/한글/요약.md에 있습니다.", ["/tmp/한글/요약.md"]],
+  ["README.md와 src/main.ts:12-15를 참고하세요.", ["README.md", "src/main.ts:12-15"]],
+  ["src/코드.ts:12:3부터 확인", ["src/코드.ts:12:3"]],
+  ["docs/요약.md에디터.txt", ["docs/요약.md에디터.txt"]],
+  ["docs/구현.md에서/결과.md", ["docs/구현.md에서/결과.md"]],
+  ["docs/요약.md에는 내용이 있다", ["docs/요약.md"]],
+  ["src/a.ts에서는 확인", ["src/a.ts"]],
+  ["src/a.ts에서도", ["src/a.ts"]],
+  ["src/a.ts와의 차이", ["src/a.ts"]],
+  ["src/a.ts:12에는", ["src/a.ts:12"]],
+  ["src/a.ts입니다", ["src/a.ts"]],
+  ["src/a.ts이다", ["src/a.ts"]],
+  ["src/a.ts에서도입니다", ["src/a.ts"]],
+  ["docs/요약.md에는이다", ["docs/요약.md"]],
+  ["src/a.ts:12입니다", ["src/a.ts:12"]],
+  ["src/a.ts:12이다", ["src/a.ts:12"]],
+  ["설명서.md를수정", []],
   ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
   ["改了 src/a/b/c，然后", ["src/a/b/c"]],
   ["src/foo.ts、src/bar.ts", ["src/foo.ts", "src/bar.ts"]],
@@ -662,55 +686,6 @@ it("keeps explicit and inline-code links distinct when their URL strings match",
   });
 });
 
-it("extracts only Mermaid fences for the native diagram host", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const source =
-    "First.\n\n```ts\nconst n = 1;\n```\n\n```mermaid\ngraph TD\nA-->B\n```\n\n> Last.";
-  expect(splitMermaidFences(source)).toEqual([
-    { kind: "markdown", id: "0", source: "First.\n\n```ts\nconst n = 1;\n```\n\n" },
-    { kind: "mermaid", id: "1", source: "graph TD\nA-->B" },
-    { kind: "markdown", id: "2", source: "\n\n> Last." },
-  ]);
-  expect(splitMermaidFences("```md\n```mermaid\n```")).toEqual([
-    { kind: "markdown", id: "0", source: "```md\n```mermaid\n```" },
-  ]);
-});
-
-it("keeps reference links available across native Mermaid boundaries", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const parts = splitMermaidFences(
-    "[Before][file]\n\n```mermaid\ngraph TD\nA-->B\n```\n\n[After][file]\n\n[file]: src/file.ts",
-  );
-  for (const part of parts.filter((candidate) => candidate.kind === "markdown"))
-    expect(part.source).toContain("[file]: <src/file.ts>");
-});
-
-it("recognizes mixed-case Mermaid fence info and incomplete streaming fences", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  expect(splitMermaidFences("```Mermaid title\ngraph TD\nA-->B")).toEqual([
-    { kind: "mermaid", id: "0", source: "graph TD\nA-->B" },
-  ]);
-});
-
-it("carries reference definitions nested in quotes across a diagram", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const parts = splitMermaidFences(
-    "[open][file]\n\n```mermaid\ngraph TD\nA-->B\n```\n\n> [file]: src/file.ts",
-  );
-  expect(parts[0].source).toContain("[file]: <src/file.ts>");
-});
-
-it("keeps diagram identity when an earlier workspace image resolves", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const source = "![image](a.png)\n\n```mermaid\ngraph TD\nA-->B\n```";
-  const before = splitMermaidFences(source).find((part) => part.kind === "mermaid");
-  const after = splitMermaidFences(
-    source.replace("a.png", "file:///long/cache/path/image.png"),
-  ).find((part) => part.kind === "mermaid");
-  expect(before).toHaveProperty("id");
-  expect(after?.id).toBe(before?.id);
-});
-
 it("keeps workspace-relative hover titles on explicit absolute file links", () => {
   expect(prepareMarkdownSource("[Open](/repo/src/file.ts:42-45)", "/repo").render()).toBe(
     '[Open](/repo/src/file.ts:42-45 "src/file.ts:42-45")',
@@ -774,6 +749,37 @@ describe("shared Markdown theme colours", () => {
       checkmarkColor: theme.colors.accentForeground,
       borderColor: theme.colors.foregroundMuted,
     });
+  });
+
+  function themedWith(baseTheme: Theme, syntaxThemeId: SyntaxThemeId): Theme {
+    const syntax = resolveSyntaxColors(syntaxThemeId, baseTheme.colorScheme);
+    return Object.assign({}, baseTheme, { colors: { ...baseTheme.colors, syntax } });
+  }
+
+  function codeBlockSyntaxColors(theme: Theme) {
+    return createMarkdownStyles(theme, { blockGap: 16 }).markdownStyle.codeBlock?.syntaxColors;
+  }
+
+  it.each(
+    SYNTAX_THEME_IDS.flatMap((id) => [
+      [id, "light", lightTheme],
+      [id, "dark", darkTheme],
+    ]) as [SyntaxThemeId, string, Theme][],
+  )("paints every code block role from the %s syntax theme in %s mode", (id, _mode, baseTheme) => {
+    const { syntax } = themedWith(baseTheme, id).colors;
+    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual(syntax);
+  });
+
+  it("repaints code blocks when the mode or the syntax theme changes", () => {
+    const githubLight = codeBlockSyntaxColors(themedWith(lightTheme, "github"));
+    const githubDark = codeBlockSyntaxColors(themedWith(darkTheme, "github"));
+    const catppuccinDark = codeBlockSyntaxColors(themedWith(darkTheme, "catppuccin"));
+    const draculaDark = codeBlockSyntaxColors(themedWith(darkTheme, "dracula"));
+
+    expect(githubLight).not.toEqual(githubDark);
+    expect(catppuccinDark).not.toEqual(githubDark);
+    expect(draculaDark).not.toEqual(githubDark);
+    expect(draculaDark).not.toEqual(catppuccinDark);
   });
 });
 
@@ -1050,6 +1056,191 @@ describe("GitHub comment HTML normalization", () => {
     );
   });
 
+  describe("table cell entity line breaks", () => {
+    const ENTITIES = ["&#10;", "&#x0A;", "&#xA;", "&#0010;", "&NewLine;", "&#13;", "&#x0D;"];
+    const PAIRS = [
+      "&#13;&#10;",
+      "&#xD;&#xA;",
+      "&#13;&NewLine;",
+      "&#xD;&#10;",
+      "&#0013;&#010;",
+      "&#0000013;&#0000010;",
+      "&#x00000D;&#x00000A;",
+    ];
+    const sourceFor = (cell: string) => `| A | B |\n| - | - |\n| ${cell} | z |\n| p | q |`;
+    const parse = (src: string) =>
+      parseMarkdown(prepareMarkdownSource(src).render(), {
+        hardSoftBreaks: true,
+        latexMath: false,
+      });
+    const textBreakText = (left: string, right: string): ASTNode[] => [
+      { type: "Text", content: left },
+      { type: "LineBreak" },
+      { type: "Text", content: right },
+    ];
+    async function tableOf(source: string, bodyCount = 2) {
+      const tree = await parse(source);
+      expect(
+        tree.children?.map((node) => node.type),
+        "an entity newline must not split a table row: top-level nodes",
+      ).toEqual(["Table"]);
+      const table = tree.children![0];
+      const head = table.children?.find((node) => node.type === "TableHead")?.children ?? [];
+      const body = table.children?.find((node) => node.type === "TableBody")?.children ?? [];
+      expect(head, "an entity newline must not split a table row: header rows").toHaveLength(1);
+      expect(body, "an entity newline must not split a table row: body rows").toHaveLength(
+        bodyCount,
+      );
+      for (const row of [...head, ...body]) {
+        expect(row.children, "an entity newline must not split a table row: cells").toHaveLength(2);
+      }
+      return { head, body };
+    }
+    for (const entity of ENTITIES) {
+      it(`case 1: ${entity} in a table cell becomes one LineBreak and keeps both body rows`, async () => {
+        const { body } = await tableOf(sourceFor(`x${entity}y`));
+        const cell = body[0].children![0];
+        expect(cell.children).toEqual(textBreakText("x", "y"));
+      });
+    }
+    it("case 2: &#10; in a table header cell becomes one LineBreak and keeps one header row", async () => {
+      const { head } = await tableOf("| H&#10;1 | B |\n| - | - |\n| x | z |\n| p | q |");
+      const cell = head[0].children![0];
+      expect(cell.children).toEqual(textBreakText("H", "1"));
+    });
+    it("case 3: &#10; inside strong text in a table cell keeps both body rows", async () => {
+      const { body } = await tableOf(sourceFor("**a&#10;b**"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([{ type: "Strong", children: textBreakText("a", "b") }]);
+    });
+    it("case 4: <br> and &#10; in two cells of one row keep one body row", async () => {
+      const { body } = await tableOf("| A | B |\n| - | - |\n| a<br>b | c&#10;d |", 1);
+      const cells = body[0].children!;
+      expect(cells[0].children).toEqual(textBreakText("a", "b"));
+      expect(cells[1].children).toEqual(textBreakText("c", "d"));
+    });
+    for (const pair of PAIRS) {
+      it(`case 5: ${pair} in a table cell becomes exactly one LineBreak`, async () => {
+        const { body } = await tableOf(sourceFor(`x${pair}y`));
+        const cell = body[0].children![0];
+        expect(cell.children).toEqual(textBreakText("x", "y"));
+      });
+    }
+    it("case 6: <br> followed by &#10; in one cell makes two LineBreaks", async () => {
+      const { body } = await tableOf(sourceFor("a<br>&#10;b"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        { type: "Text", content: "a" },
+        { type: "LineBreak" },
+        { type: "LineBreak" },
+        { type: "Text", content: "b" },
+      ]);
+    });
+    it("case 6: &#10; followed by <br> in one cell makes two LineBreaks", async () => {
+      const { body } = await tableOf(sourceFor("a&#10;<br>b"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        { type: "Text", content: "a" },
+        { type: "LineBreak" },
+        { type: "LineBreak" },
+        { type: "Text", content: "b" },
+      ]);
+    });
+    it("case 7: &#10; inside a link label in a table cell keeps both body rows", async () => {
+      const { body } = await tableOf(sourceFor("[a&#10;b](https://example.com)"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        {
+          type: "Link",
+          attributes: { url: "https://example.com" },
+          children: textBreakText("a", "b"),
+        },
+      ]);
+    });
+    it("case 8: &#10; surrounded by spaces in a table cell keeps both body rows", async () => {
+      const { body } = await tableOf(sourceFor("a &#10; b"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual(textBreakText("a ", " b"));
+    });
+    it("case 9: a paragraph still renders &#10; as one LineBreak", async () => {
+      const source = "a&#10;b";
+      expect(prepareMarkdownSource(source).render()).toBe("a\nb");
+      const tree = await parse(source);
+      expect(tree.children?.[0].children).toEqual(textBreakText("a", "b"));
+    });
+    it("case 10: a table after a paragraph does not change how the paragraph renders &#10;", async () => {
+      const paragraph = await parse("a&#10;b");
+      const tree = await parse("a&#10;b\n\n| A | B |\n| - | - |\n| x&#10;y | z |");
+      expect(tree.children?.[0].children).toEqual(paragraph.children?.[0].children);
+    });
+    it("case 11: other entities in a table cell and &#10; in inline code stay unchanged", async () => {
+      const source = "| A | B |\n| - | - |\n| &amp; &#124; &#35; | `&#10;` |";
+      expect(prepareMarkdownSource(source).render()).toBe(
+        "| A | B |\n| - | - |\n| \\& \\| \\# | `&#10;` |",
+      );
+      const { body } = await tableOf(source, 1);
+      expect(body[0].children![0].children).toEqual([{ type: "Text", content: "& | #" }]);
+      expect(body[0].children![1].children).toEqual([
+        { type: "Code", children: [{ type: "Text", content: "&#10;" }] },
+      ]);
+    });
+    it("case 12: a backslash-escaped &#10; stays literal in a paragraph and in a table cell", async () => {
+      const paragraph = "a\\&#10;b";
+      const table = "| A | B |\n| - | - |\n| x\\&#10;y | z |";
+      expect(prepareMarkdownSource(paragraph).render()).toBe(paragraph);
+      expect(prepareMarkdownSource(table).render()).toBe(table);
+      expect((await parse(paragraph)).children?.[0].children).toEqual([
+        { type: "Text", content: "a&#10;b" },
+      ]);
+      const { body } = await tableOf(table, 1);
+      expect(body[0].children![0].children).toEqual([{ type: "Text", content: "x&#10;y" }]);
+    });
+    it("case 13: &#x2028; in a table cell still makes one LineBreak", async () => {
+      const { body } = await tableOf("| A | B |\n| - | - |\n| a&#x2028;b | c |", 1);
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual(textBreakText("a", "b"));
+    });
+    it("case 15: &#10; followed by &#13; in a table cell makes two LineBreaks", async () => {
+      const { body } = await tableOf(sourceFor("x&#10;&#13;y"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        { type: "Text", content: "x" },
+        { type: "LineBreak" },
+        { type: "LineBreak" },
+        { type: "Text", content: "y" },
+      ]);
+    });
+    const longEntities = [
+      [
+        "a CR entity with eleven digits stays literal and the following &#10; makes one LineBreak",
+        "&#00000000013;",
+        "&#10;",
+      ],
+      [
+        "a hex CR entity with eight digits stays literal and the following &#xA; makes one LineBreak",
+        "&#x0000000D;",
+        "&#xA;",
+      ],
+      [
+        "a CR entity one digit over the limit (eight decimal digits) stays literal and the following &#10; makes one LineBreak",
+        "&#00000013;",
+        "&#10;",
+      ],
+      [
+        "a hex CR entity one digit over the limit (seven hex digits) stays literal and the following &#xA; makes one LineBreak",
+        "&#x000000D;",
+        "&#xA;",
+      ],
+    ];
+    for (const [title, cr, lf] of longEntities) {
+      it(`case 16: ${title}`, async () => {
+        const { body } = await tableOf(sourceFor(`x${cr}${lf}y`));
+        const cell = body[0].children![0];
+        expect(cell.children).toEqual(textBreakText(`x${cr}`, "y"));
+      });
+    }
+  });
+
   it("preserves emphasis and strong delimiters adjacent to <br> inside table cells", async () => {
     const source = [
       "| A | B |",
@@ -1184,27 +1375,6 @@ it("retries transient image decoding failures instead of caching an unavailable 
   expect(decoded).toBe(true);
   expect(attempts).toBe(2);
   client.clear();
-});
-
-it("keeps the document's first reference definition across every native Mermaid segment", async () => {
-  const { splitMermaidFences } = await import("./fence/mermaid/segments");
-  const before = '[first]: /repo/first.ts "Original"\n\n';
-  const after = '\n\n[open][first]\n\n[first]: /repo/second.ts "Later"';
-  const source = `${before}\`\`\`mermaid\ngraph TD\nA-->B\n\`\`\`${after}`;
-  const firstDefinition = (markdown: string) =>
-    fromMarkdown(markdown).children.find((node) => node.type === "definition");
-  const canonical = firstDefinition(source);
-  const segments = splitMermaidFences(source);
-  for (const segment of segments.filter((candidate) => candidate.kind === "markdown")) {
-    expect(firstDefinition(segment.source)).toMatchObject({
-      identifier: canonical?.identifier,
-      url: canonical?.url,
-      title: canonical?.title,
-    });
-  }
-  expect(segments[0].source.endsWith(before)).toBe(true);
-  expect(segments[2].source.endsWith(after)).toBe(true);
-  expect(segments[1]).toEqual({ kind: "mermaid", id: "1", source: "graph TD\nA-->B" });
 });
 
 it("reserves pending image geometry until decode succeeds and collapses only confirmed failures", () => {

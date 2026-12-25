@@ -6,8 +6,7 @@ import type {
   PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useGlobalSearchParams, usePathname } from "expo-router";
-import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import {
@@ -18,18 +17,19 @@ import {
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
+import { useRouteHostId, useRouteLocationSelector } from "@/navigation/route-location";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
-import { openPluginScreen } from "../navigation";
+import { openPluginScreen, usePluginNavigate } from "../navigation";
 import {
   PluginEnvironmentProvider,
   PluginPopoverContent,
   type PluginEnvironment,
 } from "../popover";
-import { hostIdFromPathname } from "../routes";
 import {
   selectPluginSidebarTarget,
+  type PluginFooterSidebarGroup,
   type PluginSidebarGroup,
   type PluginSidebarTarget,
 } from "../sidebar-groups";
@@ -51,14 +51,14 @@ type PopoverContent = ComponentType<PluginPopoverProps>;
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
-type PluginItemGroup = Extract<PluginSidebarGroup, { kind: "item" }>;
+type PluginItemGroup = Extract<PluginSidebarGroup, { kind: "item" }> | PluginFooterSidebarGroup;
 
 function renderNothing() {
   return null;
 }
 
 interface PluginSidebarItemEntryProps {
-  group: PluginSidebarGroup;
+  group: PluginSidebarGroup | PluginFooterSidebarGroup;
   section: PluginSidebarSection;
   /** Anchors a popover opened by an item that renders no kit component. */
   fallbackAnchorRef: RefObject<View | null>;
@@ -83,6 +83,21 @@ export function PluginSidebarItem({ group, ...props }: PluginSidebarItemEntryPro
   return <ThemedPluginSidebarItem {...props} group={group} uniProps={pluginThemeMapping} />;
 }
 
+function arePluginScreenLocationsEqual(
+  a: PluginScreenLocation | null,
+  b: PluginScreenLocation | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.screenId !== b.screenId) return false;
+  const keysA = Object.keys(a.params);
+  const keysB = Object.keys(b.params);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a.params[key] !== b.params[key]) return false;
+  }
+  return true;
+}
+
 function PluginSidebarItemHost({
   group,
   section,
@@ -91,9 +106,42 @@ function PluginSidebarItemHost({
   presentation = section === "footer" ? "inline" : "row",
   theme,
 }: PluginSidebarItemHostProps & { theme: PluginTheme }) {
-  const pathname = usePathname();
-  const routeParams = useGlobalSearchParams();
-  const { plugin, item } = selectPluginSidebarTarget(group, hostIdFromPathname(pathname));
+  const routeHostId = useRouteHostId();
+  const target =
+    group.kind === "footer" ? group.target : selectPluginSidebarTarget(group, routeHostId);
+  return (
+    <PluginSidebarItemTargetHost
+      key={`${target.plugin.serverId}:${target.item.id}`}
+      target={target}
+      section={section}
+      fallbackAnchorRef={fallbackAnchorRef}
+      onBeforeNavigate={onBeforeNavigate}
+      presentation={presentation}
+      theme={theme}
+    />
+  );
+}
+
+function PluginSidebarItemTargetHost({
+  target,
+  section,
+  fallbackAnchorRef,
+  onBeforeNavigate,
+  presentation,
+  theme,
+}: {
+  target: PluginSidebarTarget;
+  section: PluginSidebarSection;
+  fallbackAnchorRef: RefObject<View | null>;
+  onBeforeNavigate?: () => void;
+  presentation: SidebarItemPresentation;
+  theme: PluginTheme;
+}) {
+  const { plugin, item } = target;
+  const currentScreen = useRouteLocationSelector(
+    (location) => currentPluginScreen(plugin, location.pathname, location.focusedParams),
+    arePluginScreenLocationsEqual,
+  );
   const toast = useToast();
   // The content outlives `open` so the surface can play its exit and native sheet teardown.
   const [popover, setPopover] = useState<PopoverContent | null>(null);
@@ -128,7 +176,7 @@ function PluginSidebarItemHost({
             section={section}
             presentation={presentation}
             theme={theme}
-            currentScreen={currentPluginScreen(plugin, pathname, routeParams)}
+            currentScreen={currentScreen}
             environment={environment}
             popover={popover}
             showPopover={showPopover}
@@ -225,18 +273,20 @@ function SidebarItemContent({
     }),
     [compact, hostLabel, plugin.serverId, theme],
   );
+  const navigate = usePluginNavigate();
   const openScreen = useCallback(
     (screen: PluginOpenScreenInput) => {
       openPluginScreen({
         plugin,
         screen,
+        navigate,
         beforeNavigate() {
           showPopover(null);
           onBeforeNavigate?.();
         },
       });
     },
-    [onBeforeNavigate, plugin, showPopover],
+    [navigate, onBeforeNavigate, plugin, showPopover],
   );
   const openPopover = useCallback(
     (Content: PopoverContent) => {
@@ -246,20 +296,45 @@ function SidebarItemContent({
     [anchorToFallback, fallbackAnchorRef, showPopover],
   );
   const close = useCallback(() => showPopover(null), [showPopover]);
+  const activeFooterIconIdRef = useRef<string | null>(null);
+  const claimFooterIcon = useCallback((instanceId: string) => {
+    if (activeFooterIconIdRef.current !== null && activeFooterIconIdRef.current !== instanceId) {
+      throw new Error("addSidebarFooterIcon may render at most one SidebarFooterIcon");
+    }
+    activeFooterIconIdRef.current = instanceId;
+    return () => {
+      if (activeFooterIconIdRef.current === instanceId) {
+        activeFooterIconIdRef.current = null;
+      }
+    };
+  }, []);
   const frame = useMemo<SidebarItemFrame>(
     () => ({
       section,
+      kind: item.presentation === "icon" ? "icon" : "row",
       presentation,
       title: plugin.i18n.resolve(item.title, plugin.locale),
       testID:
         section === "header"
           ? `plugin-sidebar-${plugin.id}-${item.id}`
           : `plugin-sidebar-${section}-${plugin.id}-${item.id}`,
+      claimFooterIcon,
       anchorTo,
       offerAnchor,
       releaseAnchor,
     }),
-    [anchorTo, item.id, item.title, offerAnchor, plugin, presentation, releaseAnchor, section],
+    [
+      anchorTo,
+      claimFooterIcon,
+      item.id,
+      item.presentation,
+      item.title,
+      offerAnchor,
+      plugin,
+      presentation,
+      releaseAnchor,
+      section,
+    ],
   );
   const itemProps = useMemo<PluginSidebarItemProps>(
     () => ({ ...hostProps, currentScreen, openScreen, openPopover }),

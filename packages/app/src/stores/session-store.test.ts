@@ -6,10 +6,10 @@ import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
   normalizeWorkspaceDescriptor,
   selectAgentLoadingWait,
-  selectAgentOptimisticSteerContext,
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
+  toDaemonServerInfo,
   useSessionStore,
   type Agent,
   type WorkspaceDescriptor,
@@ -995,45 +995,18 @@ describe("updateSessionServerInfo", () => {
     expect(updated?.localCredentialAuth).toBe(true);
   });
 
-  it("selects activeTurnId and supportsActiveTurnSteering for steer sends from agents and agentDetails", () => {
-    const store = useSessionStore.getState();
-    initializeTestSession();
-    const runningTurn = {
-      phase: "open" as const,
-      turnId: "turn-1",
-      startedAt: new Date("2026-04-20T00:00:00.000Z"),
-      cancellationRequestId: null,
-    };
-    const acpAgent: Agent = {
-      ...createTestAgent("acp-agent"),
-      status: "running",
-      turn: runningTurn,
-      capabilities: {
-        ...createTestAgent("acp-agent").capabilities,
-        supportsActiveTurnSteering: false,
-      },
-    };
-    const detailAgent: Agent = {
-      ...createTestAgent("detail-agent"),
-      status: "running",
-      turn: { ...runningTurn, turnId: "turn-detail" },
-      capabilities: {
-        ...createTestAgent("detail-agent").capabilities,
-        supportsActiveTurnSteering: true,
-      },
-    };
-    store.setAgents("test-server", new Map([[acpAgent.id, acpAgent]]));
-    store.setAgentDetails("test-server", new Map([[detailAgent.id, detailAgent]]));
+  it("keeps a session with no credential apart from a host that does not name one", () => {
+    const info = {
+      status: "server_info",
+      serverId: "srv-1",
+      hostname: "devbox",
+      version: "0.22.4",
+    } as const;
 
-    const session = useSessionStore.getState().sessions["test-server"];
-    expect(selectAgentOptimisticSteerContext(session, acpAgent.id, "steer")).toEqual({
-      activeTurnId: "turn-1",
-      supportsActiveTurnSteering: false,
-    });
-    expect(selectAgentOptimisticSteerContext(session, detailAgent.id, "steer")).toEqual({
-      activeTurnId: "turn-detail",
-      supportsActiveTurnSteering: true,
-    });
-    expect(selectAgentOptimisticSteerContext(session, acpAgent.id, "interrupt")).toEqual({});
+    expect(toDaemonServerInfo({ ...info, currentCredentialId: null })).toHaveProperty(
+      "currentCredentialId",
+      null,
+    );
+    expect(toDaemonServerInfo(info)).not.toHaveProperty("currentCredentialId");
   });
 });

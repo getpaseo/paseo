@@ -14,8 +14,10 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { formatInstallCount, listingAuthor, listingText } from "./listing";
 import { PluginTile } from "./plugin-row";
-import { usePrefetchPluginListing } from "./queries";
+import type { useMergedPluginDirectory } from "./queries";
 import { buildPluginListingRoute } from "./routes";
+
+type MergedDirectory = ReturnType<typeof useMergedPluginDirectory>;
 
 function toneDotStyle(tone: PluginMeterTone) {
   if (tone === "warning") return styles.dotWarning;
@@ -24,15 +26,13 @@ function toneDotStyle(tone: PluginMeterTone) {
 }
 
 function RelatedPluginCard({
-  serverId,
   listing,
   wide,
-  onPrepareOpen,
+  directory,
 }: {
-  serverId: string;
   listing: PluginListing;
   wide: boolean;
-  onPrepareOpen(listingId: string): void;
+  directory: MergedDirectory;
 }) {
   const { t, i18n } = useTranslation();
   const text = listingText(listing, i18n.language);
@@ -40,10 +40,11 @@ function RelatedPluginCard({
   const reviewStatus = listing.scorecardSummary?.review?.status;
   const knownStatus = reviewStatus ? pluginKnownReviewStatus(reviewStatus) : undefined;
   const open = useCallback(
-    () => router.push(buildPluginListingRoute(serverId, listing.id)),
-    [listing.id, serverId],
+    () =>
+      router.push(buildPluginListingRoute(listing.id, directory.readerOf(listing.id)?.serverId)),
+    [directory, listing.id],
   );
-  const prepare = useCallback(() => onPrepareOpen(listing.id), [listing.id, onPrepareOpen]);
+  const prepare = useCallback(() => directory.prefetch(listing.id), [directory, listing.id]);
 
   return (
     <PressHighlight
@@ -97,15 +98,15 @@ function RelatedPluginCard({
 }
 
 export function RelatedPluginsSection({
-  serverId,
   plugins,
+  directory,
 }: {
-  serverId: string;
   plugins: readonly PluginListing[];
+  /** Where the page got them, which their own pages read them from too. */
+  directory: MergedDirectory;
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
-  const prefetchListing = usePrefetchPluginListing(serverId);
   if (plugins.length === 0) return null;
 
   return (
@@ -115,10 +116,9 @@ export function RelatedPluginsSection({
           {plugins.map((listing) => (
             <RelatedPluginCard
               key={listing.id}
-              serverId={serverId}
               listing={listing}
               wide={!compact}
-              onPrepareOpen={prefetchListing}
+              directory={directory}
             />
           ))}
         </View>

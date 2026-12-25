@@ -7,18 +7,13 @@ import type { PluginButtonIcon, PluginHostProps } from "@getpaseo/plugin/client"
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
   useCallback,
+  useId,
   useMemo,
   useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
-import {
-  Pressable,
-  Text,
-  View,
-  useWindowDimensions,
-  type GestureResponderEvent,
-} from "react-native";
+import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import AlertCircle from "lucide-react-native/icons/circle-alert";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
@@ -59,6 +54,7 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { buttonMatches, type RegisteredPluginButton } from "./model";
 import { pluginButtonStore } from "./store";
+import { PluginCodeBlockSurface } from "../code-block-renderers";
 import { resolvePluginPlatform } from "../platform";
 
 interface ButtonView {
@@ -121,15 +117,7 @@ function ButtonIcon({ view, icon }: { view: ButtonView; icon: PluginButtonIcon }
 
 /** A composer pill that opens its button's menu or popover above it. */
 function ComposerMenuPill({ ref, onPress, disabled, accessibilityState, ...props }: PillProps) {
-  const trigger = useMenuTrigger({ ref, disabled: Boolean(disabled) });
-  const { onPress: toggle } = trigger;
-  const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
-      onPress?.(event);
-      toggle();
-    },
-    [onPress, toggle],
-  );
+  const trigger = useMenuTrigger({ ref, disabled: Boolean(disabled), onPress });
   const state = useMemo(
     () => ({ ...accessibilityState, expanded: trigger.open }),
     [accessibilityState, trigger.open],
@@ -141,7 +129,7 @@ function ComposerMenuPill({ ref, onPress, disabled, accessibilityState, ...props
       ref={trigger.ref}
       disabled={disabled}
       accessibilityState={state}
-      onPress={handlePress}
+      onPress={trigger.onPress}
     />
   );
 }
@@ -251,9 +239,11 @@ function ButtonSurfaceBody({
 }) {
   return (
     <SurfaceErrorBoundary installation={view.entry.installation} Surface={behavior}>
-      <ButtonEnvironment view={view}>
-        <ButtonBody view={view} behavior={behavior} path={path} />
-      </ButtonEnvironment>
+      <PluginCodeBlockSurface serverId={view.entry.installation.serverId} {...view.entry.context}>
+        <ButtonEnvironment view={view}>
+          <ButtonBody view={view} behavior={behavior} path={path} />
+        </ButtonEnvironment>
+      </PluginCodeBlockSurface>
     </SurfaceErrorBoundary>
   );
 }
@@ -300,14 +290,16 @@ function ButtonControl({ view }: { view: ButtonView }) {
   if (composer) label = button.label ?? button.title;
   else if (props.layout.compact) label = undefined;
   const press = useCallback(() => pressButton(view, []), [view]);
+  const control = useId();
+  const open = entry.openIn === control;
   const setOpen = useCallback(
-    (open: boolean) => pluginButtonStore.setOpen(entry.key, open),
-    [entry.key],
+    (next: boolean) => pluginButtonStore.setOpen(entry.key, control, next),
+    [entry.key, control],
   );
   const headerStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) =>
-      headerButtonStyle(props.layout.compact, { hovered, pressed, open: entry.open }, disabled),
-    [disabled, entry.open, props.layout.compact],
+      headerButtonStyle(props.layout.compact, { hovered, pressed, open }, disabled),
+    [disabled, open, props.layout.compact],
   );
   const accessibilityState = useMemo(
     () => ({ busy: entry.pending, disabled }),
@@ -345,7 +337,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
       accessibilityLabel: button.title,
       accessibilityState,
       disabled,
-      raised: entry.open,
+      raised: open,
       icon: pillIcon,
       label,
       trailing: pillChevron,
@@ -409,8 +401,8 @@ function ButtonControl({ view }: { view: ButtonView }) {
     [view, entry.key, button.behavior],
   );
   return (
-    <MenuRoot compactMode="sheet" open={entry.open} onOpenChange={setOpen}>
-      <Tooltip enabledOnMobile={false}>
+    <MenuRoot compactMode="sheet" open={open} onOpenChange={setOpen}>
+      <Tooltip enabledOnDesktop={!open} enabledOnMobile={false}>
         <TooltipTrigger asChild>{trigger}</TooltipTrigger>
         <TooltipContent>
           <Text style={styles.tooltipLabel}>{button.title}</Text>
@@ -756,7 +748,7 @@ const styles = StyleSheet.create((theme) => ({
   active: { backgroundColor: theme.colors.surface2 },
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
-  composerPill: { maxWidth: 160 },
+  composerPill: { maxWidth: 240 },
   label: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted, flexShrink: 1 },
   icon: {
     width: 16,

@@ -114,6 +114,7 @@ export async function seedManyWorktreeDaemon(input: {
       isPaseoOwnedWorktree: false,
       isPaseoOwnedDirectory: false,
       mainRepoRoot: repoRoot,
+      pinnedAt: nowIso,
       createdAt: nowIso,
       updatedAt: nowIso,
       archivedAt: null,

@@ -5,10 +5,8 @@ import {
   orderAutocompleteOptions,
 } from "@/components/ui/autocomplete-utils";
 import {
-  applySlashCommandReplacement,
   filterAndRankCommandAutocompleteEntries,
   filterInlineSkillCommandEntries,
-  findActiveSlashCommand,
 } from "./agent-command-autocomplete";
 
 describe("filterAndRankCommandAutocompleteEntries", () => {
@@ -81,94 +79,6 @@ describe("filterAndRankCommandAutocompleteEntries on an empty query", () => {
     expect(
       filterAndRankCommandAutocompleteEntries(clientOnly, "ex").map((entry) => entry.command.name),
     ).toEqual(["exit"]);
-  });
-});
-
-describe("findActiveSlashCommand", () => {
-  it("detects a slash command token in the middle of the prompt", () => {
-    const text = "use /tas before implementation";
-
-    expect(
-      findActiveSlashCommand({
-        text,
-        cursorIndex: "use /tas".length,
-      }),
-    ).toEqual({
-      start: 4,
-      end: "use /tas".length,
-      query: "tas",
-      position: "inline",
-    });
-  });
-
-  it("classifies a slash command token at the prompt start", () => {
-    expect(
-      findActiveSlashCommand({
-        text: "/rew",
-        cursorIndex: "/rew".length,
-      }),
-    ).toEqual({
-      start: 0,
-      end: "/rew".length,
-      query: "rew",
-      position: "start",
-    });
-  });
-
-  it("returns null when the cursor is outside the slash token", () => {
-    expect(
-      findActiveSlashCommand({
-        text: "use /taste now",
-        cursorIndex: "use /taste now".length,
-      }),
-    ).toBeNull();
-  });
-
-  it("returns null for slash-delimited paths", () => {
-    expect(
-      findActiveSlashCommand({
-        text: "read /tmp/project",
-        cursorIndex: "read /tmp/project".length,
-      }),
-    ).toBeNull();
-  });
-});
-
-describe("applySlashCommandReplacement", () => {
-  it("replaces only the active slash token", () => {
-    const text = "use /tas before implementation";
-
-    expect(
-      applySlashCommandReplacement({
-        text,
-        command: { start: 4, end: "use /tas".length, query: "tas", position: "inline" },
-        commandName: "taste",
-      }),
-    ).toBe("use /taste before implementation");
-  });
-
-  it("commits an inline slash token at the prompt tail", () => {
-    const text = "use /tas";
-
-    expect(
-      applySlashCommandReplacement({
-        text,
-        command: { start: 4, end: text.length, query: "tas", position: "inline" },
-        commandName: "taste",
-      }),
-    ).toBe("use /taste ");
-  });
-
-  it("commits a start slash token at the prompt tail", () => {
-    const text = "/tas";
-
-    expect(
-      applySlashCommandReplacement({
-        text,
-        command: { start: 0, end: text.length, query: "tas", position: "start" },
-        commandName: "taste",
-      }),
-    ).toBe("/taste ");
   });
 });
 

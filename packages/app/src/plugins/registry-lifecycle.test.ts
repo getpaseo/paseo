@@ -7,6 +7,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PaseoApi } from "@getpaseo/client";
 import { expect, test } from "vitest";
 import { PluginRegistry } from "./registry";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -49,7 +50,7 @@ function registry(
   const plugins = new PluginRegistry({
     localeSource,
     version: "0.8.0",
-    isExecutionApproved: null,
+    admitCode: null,
     createRuntime: (installation) => {
       setupClients.set(installation.id, installation.paseo);
       return {
@@ -89,11 +90,11 @@ function registry(
 
 /** A plugin whose setup opens an observation named after it and never releases it. */
 function catalog(id: string, body = "return function() {};") {
-  return {
+  return catalogFixture({
     id,
     requirements: { paseo: ">=0.8.0" },
     clientBundle: `(function() { return { default: function(plugin) { plugin.paseo.observeEvents(["${id}"]); ${body} } }; })`,
-  };
+  });
 }
 
 test("setup and every surface share the installation's one Paseo client", () => {

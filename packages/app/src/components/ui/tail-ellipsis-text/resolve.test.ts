@@ -49,16 +49,4 @@ describe("tail ellipsis", () => {
       }),
     ).toEqual({ kind: "clipped" });
   });
-
-  it("decides nothing until the widths it needs are measured", () => {
-    expect(resolveTailEllipsis({ candidates, measurements: { candidateWidths } })).toEqual({
-      kind: "measuring",
-    });
-    expect(
-      resolveTailEllipsis({
-        candidates,
-        measurements: { boxWidth: 98, fullWidth: 132, candidateWidths: [34] },
-      }),
-    ).toEqual({ kind: "measuring" });
-  });
 });

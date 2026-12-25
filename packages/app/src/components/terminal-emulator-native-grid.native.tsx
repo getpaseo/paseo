@@ -11,13 +11,17 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import type { ITheme } from "@xterm/xterm";
 import {
   TerminalInputModeTracker,
   terminalInputModeStatesEqual,
   type TerminalInputModeState,
 } from "@getpaseo/protocol/terminal-input-mode";
-import type { TerminalEmulatorHandle, TerminalEmulatorProps } from "./terminal-emulator-contract";
+import type {
+  TerminalClipboardWriter,
+  TerminalEmulatorHandle,
+  TerminalEmulatorProps,
+  TerminalOutputData,
+} from "./terminal-emulator-contract";
 import {
   createNativeHeadlessTerminal,
   type NativeHeadlessTerminal,
@@ -40,7 +44,6 @@ import {
   hitTestTerminalSelectionCell,
   resolveTerminalWordSelection,
   type TerminalBufferCoordinate,
-  type TerminalClipboardWriter,
   type TerminalSelectionModel,
   type TerminalSelectionRange,
   type TerminalSelectionViewport,
@@ -61,7 +64,6 @@ import {
   type NativeTerminalSizeClaimAction,
 } from "../terminal/native-renderer/terminal-input-resize-policy";
 import { encodeTerminalPaste } from "../terminal/runtime/terminal-paste";
-import type { TerminalOutputData } from "../terminal/runtime/terminal-emulator-runtime";
 import {
   createTerminalResizePolicy,
   updateTerminalResizePolicy,
@@ -75,11 +77,6 @@ import {
 
 const MIN_NATIVE_TERMINAL_ROWS = 1;
 const MIN_NATIVE_TERMINAL_COLS = 1;
-const DEFAULT_XTERM_THEME: ITheme = {
-  background: "#0b0b0b",
-  foreground: "#e6e6e6",
-  cursor: "#e6e6e6",
-};
 function initialNativeTerminalSize(): TerminalMeasuredSize {
   return { rows: MIN_NATIVE_TERMINAL_ROWS, cols: MIN_NATIVE_TERMINAL_COLS };
 }
@@ -88,7 +85,7 @@ function NativeTerminalEmulator({
   ref,
   streamKey,
   testId = "terminal-surface",
-  xtermTheme = DEFAULT_XTERM_THEME,
+  terminalTheme,
   scrollbackLines,
   characterWidths,
   fontFamily,
@@ -424,12 +421,13 @@ function NativeTerminalEmulator({
           return;
         }
         claimActiveTerminalSizeForAction("paste");
-        callbacksRef.current.onInput?.(
-          encodeTerminalPaste({
+        callbacksRef.current.onInput?.({
+          source: "terminal",
+          data: encodeTerminalPaste({
             text,
             bracketedPaste: inputModeTrackerRef.current.getState().bracketedPaste ?? false,
           }),
-        );
+        });
       },
       copySelection: async (clipboard: TerminalClipboardWriter): Promise<string> => {
         const terminal = terminalRef.current;
@@ -502,7 +500,7 @@ function NativeTerminalEmulator({
   const handleTerminalInput = useCallback(
     (data: string) => {
       claimActiveTerminalSizeForAction("text");
-      callbacksRef.current.onInput?.(data);
+      callbacksRef.current.onInput?.({ data, source: "terminal" });
     },
     [claimActiveTerminalSizeForAction],
   );
@@ -654,6 +652,16 @@ function NativeTerminalEmulator({
         onLongPress: beginSelectionAtPoint,
         onTap: focusTerminalFromTap,
         onScroll: applyScroll,
+        getWheelTarget: () => {
+          const terminal = terminalRef.current;
+          const screen = terminalScreenRef.current;
+          if (!terminal || !screen) return null;
+          return {
+            scrollMode: screen.scroll.mode,
+            encodeWheel: terminal.getInputModeState().encodeWheel,
+            send: (input) => callbacksRef.current.onInput?.(input),
+          };
+        },
         schedule: (callback, delay) => setTimeout(callback, delay) as unknown as number,
         cancel: (timer) => clearTimeout(timer),
       }),
@@ -688,7 +696,7 @@ function NativeTerminalEmulator({
     [selectionController],
   );
 
-  const backgroundColor = xtermTheme.background ?? "#0b0b0b";
+  const backgroundColor = terminalTheme.background;
   const rootStyle = useMemo<StyleProp<ViewStyle>>(
     () => [styles.root, { backgroundColor }],
     [backgroundColor],
@@ -704,7 +712,7 @@ function NativeTerminalEmulator({
   const terminalGrid = terminalState ? (
     <TerminalGridView
       state={terminalState}
-      xtermTheme={xtermTheme}
+      terminalTheme={terminalTheme}
       fontFamily={fontFamily}
       fontSize={fontSize}
       style={styles.nativeGrid}

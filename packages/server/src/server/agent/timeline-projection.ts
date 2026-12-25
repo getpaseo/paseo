@@ -1,4 +1,9 @@
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  continuesTimelineTurn,
+  findTimelineTurnFooter,
+  continuesMetricTurn,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type {
   AgentMetric,
   AgentProvider,
@@ -188,6 +193,9 @@ function mergeIdentityEntries(existing: WorkingEntry, entry: WorkingEntry): Work
     case "plugin":
       if (existing.item.type !== "plugin") return null;
       return {
+        ...(existing.turnId === entry.turnId && existing.turnMetrics
+          ? { turnMetrics: existing.turnMetrics }
+          : {}),
         ...entry,
         seqStart: existing.seqStart,
         ...mergeIdentityMetadata(existing, entry, "identity"),
@@ -261,6 +269,7 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
       },
       timestamp: entry.timestamp,
       seqEnd: entry.seqEnd,
+      ...(entry.turnMetrics ? { turnMetrics: entry.turnMetrics } : {}),
       sourceSeqRanges: mergeSeqRanges(previous.sourceSeqRanges, entry.sourceSeqRanges),
       collapsed: Array.from(collapsedKinds),
     };
@@ -272,9 +281,8 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
 /**
  * The index of the row in `rows` that `entry` continues, or null when `entry` starts a new
  * row. A chunk continues the assistant message right before it. A chunk that carries a
- * provider message id also continues its message across user rows recorded mid-stream, as
- * a steer is, and across notification/plugin rows that land between chunks. Any other row in
- * between, such as a tool call, keeps the provider's order.
+ * provider message id also continues its message across notification/plugin rows that land
+ * between chunks, but never crosses a user_message or tool_call boundary.
  */
 function assistantContinuationIndex(
   rows: readonly WorkingEntry[],
@@ -283,20 +291,19 @@ function assistantContinuationIndex(
   if (entry.item.type !== "assistant_message") return null;
   let index = rows.length - 1;
   let coveredThrough = rows[index]?.seqEnd ?? Number.NEGATIVE_INFINITY;
-  let skipsNonUserRow = false;
   while (index >= 0 && isAssistantStreamInterruption(rows[index].item)) {
-    if (rows[index].item.type !== "user_message") skipsNonUserRow = true;
     index -= 1;
     coveredThrough = Math.max(coveredThrough, rows[index]?.seqEnd ?? coveredThrough);
   }
   const previous = rows[index];
   if (!previous || !continuesAssistantMessage(previous, entry)) return null;
   const skipsRow = index < rows.length - 1;
-  if (skipsRow && entry.item.messageId === undefined) return null;
   // A notice can interrupt a stream, but only the same provider message can join across it.
   if (
-    skipsNonUserRow &&
-    (previous.item.type !== "assistant_message" || previous.item.messageId !== entry.item.messageId)
+    skipsRow &&
+    (entry.item.messageId === undefined ||
+      previous.item.type !== "assistant_message" ||
+      previous.item.messageId !== entry.item.messageId)
   ) {
     return null;
   }
@@ -304,7 +311,7 @@ function assistantContinuationIndex(
 }
 
 function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
-  return item.type === "user_message" || item.type === "notification" || item.type === "plugin";
+  return item.type === "notification" || item.type === "plugin";
 }
 
 export function mergeAssistantEntries(
@@ -855,22 +862,25 @@ export class TimelineProjection {
    * Returns null when the turn has no such row.
    */
   stampTurnMetrics(metrics: AgentMetric[], turnId?: string): ProjectedTimelineRow | null {
-    const index = this.turnFooterRowIndex(turnId);
+    let last = this.lastRowIndexOfTurn(turnId);
+    if (last === null) return null;
+    const origin = this.rows[last];
+    while (last + 1 < this.rows.length) {
+      const row = this.rows[last + 1];
+      if (!continuesMetricTurn(origin.turnId, row.turnId, isTimelineTurnTrigger(row.item))) break;
+      last++;
+    }
+    const index = findTimelineTurnFooter(this.rowsEndingAt(last));
     if (index === null) return null;
     this.rows[index] = { ...this.rows[index], turnMetrics: metrics };
     return { ...this.rows[index] };
   }
 
-  // Mirrors the app's footer anchor: the turn's last assistant message, else its
-  // last row when that row is a tool call.
-  private turnFooterRowIndex(turnId: string | undefined): number | null {
-    const last = this.lastRowIndexOfTurn(turnId);
-    if (last === null) return null;
-    for (let index = last; index >= 0; index--) {
-      if (index < last && !continuesProjectedTurn(this.rows[index], this.rows[index + 1])) break;
-      if (this.rows[index].item.type === "assistant_message") return index;
+  private *rowsEndingAt(last: number) {
+    for (let position = last; position >= 0; position--) {
+      const { item, turnId } = this.rows[position];
+      yield { position, type: item.type, turnId, isTrigger: isTimelineTurnTrigger(item) };
     }
-    return this.rows[last].item.type === "tool_call" ? last : null;
   }
 
   private lastRowIndexOfTurn(turnId: string | undefined): number | null {

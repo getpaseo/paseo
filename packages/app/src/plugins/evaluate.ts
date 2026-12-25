@@ -55,6 +55,7 @@ import {
   defaultSidebarViewSelectionStore,
   type SidebarViewSelectionStore,
 } from "./sidebar-view/selection";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
@@ -193,29 +194,7 @@ export function runPluginClientBundle(
   onChange: () => void = () => undefined,
 ): EvaluatedPlugin {
   const id = installation.pluginId;
-  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
-    surfaces: [],
-    settingsScreens: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-  };
+  const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = emptyPluginContributions();
   const surfaceIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
   const settingsScreenIds = new Set<string>();
@@ -332,10 +311,15 @@ export function runPluginClientBundle(
     removals.add(remove);
     return remove;
   }
-  function addSidebarItem(
-    section: PluginSidebarSection,
-    contribution: PluginSidebarItemContribution,
-  ): PluginCleanup {
+  function addSidebarItem({
+    section,
+    contribution,
+    presentation,
+  }: {
+    section: PluginSidebarSection;
+    contribution: PluginSidebarItemContribution;
+    presentation?: "icon";
+  }): PluginCleanup {
     const ids = sidebarItemIds[section];
     const normalizedId = requireId(contribution.id, `sidebar ${section} item id`);
     if (ids.has(normalizedId))
@@ -348,7 +332,7 @@ export function runPluginClientBundle(
     ids.add(normalizedId);
     return register(
       collector.sidebarItems[section],
-      { id: normalizedId, title, Component: contribution.Component },
+      { id: normalizedId, title, Component: contribution.Component, presentation },
       () => ids.delete(normalizedId),
     );
   }
@@ -512,10 +496,13 @@ export function runPluginClientBundle(
       );
     },
     addSidebarHeaderItem(contribution: PluginSidebarItemContribution) {
-      return addSidebarItem("header", contribution);
+      return addSidebarItem({ section: "header", contribution });
+    },
+    addSidebarFooterIcon(contribution: PluginSidebarItemContribution) {
+      return addSidebarItem({ section: "footer", contribution, presentation: "icon" });
     },
     addSidebarFooterItem(contribution: PluginSidebarItemContribution) {
-      return addSidebarItem("footer", contribution);
+      return addSidebarItem({ section: "footer", contribution });
     },
     addWorkspaceRowBadgeItem(contribution: PluginWorkspaceRowBadgeItemContribution) {
       const itemId = requireId(contribution.id, "workspace row badge item id");
@@ -1055,6 +1042,7 @@ export function runPluginClientBundle(
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
+    codeBlockRenderers: collector.codeBlockRenderers,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,

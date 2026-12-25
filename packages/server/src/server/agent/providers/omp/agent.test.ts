@@ -14,7 +14,7 @@ import { resolveOmpProviderOptions } from "./provider-config.js";
 import { OmpRuntimeEventSchema, OmpSessionStateSchema } from "./rpc-types.js";
 import { OmpHarness } from "./test-utils/omp-harness.js";
 import { AgentManager } from "../../agent-manager.js";
-import { AgentStorage } from "../../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -535,12 +535,15 @@ describe("OMP agent client and session", () => {
     });
   });
 
-  test("preserves max as the selected thinking option", async () => {
-    const omp = new OmpHarness();
-    await omp.start({ thinkingOptionId: "max" });
+  test.each(["max", "persistent"])(
+    "preserves %s as the selected thinking option",
+    async (level) => {
+      const omp = new OmpHarness();
+      await omp.start({ thinkingOptionId: level });
 
-    expect(omp.launchConfiguration().argv).toEqual(expect.arrayContaining(["--thinking", "max"]));
-  });
+      expect(omp.launchConfiguration().argv).toEqual(expect.arrayContaining(["--thinking", level]));
+    },
+  );
 
   test("launches with auto thinking when auto is selected", async () => {
     const omp = new OmpHarness();
@@ -3259,7 +3262,7 @@ test.each([
       providerHandleId: sessionFile,
       cwd: workdir,
       workspaceId: "ws-omp-import-title",
-      providerOptions: { sessionDir: sessionsDir },
+      assertWorkspaceActive: async () => {},
     });
     onTestFinished(async () => {
       await manager.closeAgent(imported.id);

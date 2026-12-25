@@ -37,14 +37,16 @@ import { SPACING, type Theme } from "@/styles/theme";
 import { CONTROL_HEIGHTS, mapLayout } from "@/components/ui/control-geometry";
 import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useCommittedKeyGuard } from "@/hooks/use-committed-key-guard";
 import { isWeb } from "@/constants/platform";
 import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import CheckCircle2 from "lucide-react-native/icons/circle-check";
 import Info from "lucide-react-native/icons/info";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { getOverlayRoot, OVERLAY_Z } from "@/lib/overlay-root";
 import {
   HEADER_INNER_HEIGHT,
-  HEADER_INNER_HEIGHT_MOBILE,
+  compactHeaderInnerHeight,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
 
@@ -119,8 +121,15 @@ export interface AppShellToastChrome {
   right: number;
 }
 
-const ZERO_APP_SHELL_CHROME: AppShellToastChrome = { topExtra: 0, left: 0, right: 0 };
-const appShellChromeEntries: Array<{ id: symbol; chrome: AppShellToastChrome }> = [];
+const ZERO_APP_SHELL_CHROME: AppShellToastChrome = {
+  topExtra: 0,
+  left: 0,
+  right: 0,
+};
+const appShellChromeEntries: Array<{
+  id: symbol;
+  chrome: AppShellToastChrome;
+}> = [];
 const appShellChromeListeners = new Set<() => void>();
 
 function notifyAppShellChromeListeners() {
@@ -208,7 +217,9 @@ const ThemedWarning = withUnistyles(AlertTriangle);
 const foregroundIcon = (theme: Theme) => ({ color: theme.colors.foreground });
 const infoIcon = (theme: Theme) => ({ color: theme.colors.palette.blue[300] });
 const successIcon = (theme: Theme) => ({ color: theme.colors.primary });
-const warningIcon = (theme: Theme) => ({ color: theme.colors.palette.amber[500] });
+const warningIcon = (theme: Theme) => ({
+  color: theme.colors.palette.amber[500],
+});
 const errorIcon = (theme: Theme) => ({ color: theme.colors.destructive });
 
 function isInPlaceToastUpdate(current: ToastState | null, updateKey: object | undefined): boolean {
@@ -219,7 +230,11 @@ function resolveToastDuration(options?: ToastShowOptions): number | null {
   return options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
 }
 
-export function useToastHost(): {
+/**
+ * @param scopeKey What the toasts are about. When it changes, the visible toast is dropped and
+ * `api` is replaced, so work started for the old scope cannot report into the new one.
+ */
+export function useToastHost(scopeKey = ""): {
   api: ToastApi;
   toast: ToastState | null;
   dismiss: DismissToastById;
@@ -229,6 +244,7 @@ export function useToastHost(): {
   const toastRef = useRef<ToastState | null>(null);
   const idleCallbacksRef = useRef<Array<() => void>>([]);
   const idRef = useRef(0);
+  const isScopeShown = useCommittedKeyGuard(scopeKey);
 
   const flushIdleCallbacks = useCallback(() => {
     if (toastRef.current !== null || idleCallbacksRef.current.length === 0) return;
@@ -268,8 +284,19 @@ export function useToastHost(): {
     [setToast],
   );
 
+  // The cleanup drops the toast of the scope being left.
+  useLayoutEffect(() => {
+    return () => {
+      idleCallbacksRef.current = [];
+      setToast(null, { notifyPreviousDismiss: false });
+    };
+  }, [scopeKey, setToast]);
+
   const show = useCallback(
     (content: ReactNode, options?: ToastShowOptions): DismissToast => {
+      if (!isScopeShown()) {
+        return noopDismiss;
+      }
       const nativeMessage = typeof content === "string" ? content.trim() : null;
       if (!content || nativeMessage === "") {
         return noopDismiss;
@@ -304,7 +331,7 @@ export function useToastHost(): {
       );
       return () => dismiss(id);
     },
-    [dismiss, setToast],
+    [dismiss, isScopeShown, setToast],
   );
 
   const api = useMemo<ToastApi>(
@@ -342,6 +369,7 @@ export function ToastViewport({
 }) {
   const insets = useSafeAreaInsets();
   const isMobile = useIsCompactFormFactor();
+  const { fontScale } = useViewportSnapshot();
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dismissDeadlineRef = useRef<number | null>(null);
   const remainingDurationRef = useRef(0);
@@ -409,7 +437,7 @@ export function ToastViewport({
   const panelClearance = useFloatingHeaderOverlayClearance();
   const appShellChrome = useAppShellToastChrome();
   const activeChrome = placement === "app-shell" ? appShellChrome : ZERO_APP_SHELL_CHROME;
-  const headerHeight = isMobile ? HEADER_INNER_HEIGHT_MOBILE : HEADER_INNER_HEIGHT;
+  const headerHeight = isMobile ? compactHeaderInnerHeight(fontScale) : HEADER_INNER_HEIGHT;
   const headerTopPadding = isMobile ? HEADER_TOP_PADDING_MOBILE : 0;
   const topOffset =
     placement === "app-shell"

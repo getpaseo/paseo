@@ -103,7 +103,7 @@ describe("static WorkflowIR validation", () => {
     ).toThrowError(WorkflowValidationError);
   });
 
-  it("rejects unguarded cycles lacking maxLoops + max_loops_exceeded", () => {
+  it("rejects unguarded cycles lacking maxLoops + onMaxLoopsExceeded", () => {
     expect(() =>
       defineWorkflow({
         id: "unguarded-cycle",
@@ -111,13 +111,17 @@ describe("static WorkflowIR validation", () => {
         initial: "a",
         steps: {
           a: step.agent({ prompt: "a", on: { ok: "b" } }),
-          b: step.agent({ prompt: "b", on: { retry: "a", ok: terminal.done() } }),
+          b: step.agent({
+            prompt: "b",
+            outcomes: ["retry", "ok"],
+            on: { retry: "a", ok: terminal.done() },
+          }),
         },
       }),
     ).toThrowError(/unguarded cycle/i);
   });
 
-  it("rejects cycles with maxLoops set but missing max_loops_exceeded transition", () => {
+  it("rejects cycles with maxLoops set but missing onMaxLoopsExceeded", () => {
     expect(() =>
       defineWorkflow({
         id: "missing-exceeded",
@@ -125,13 +129,17 @@ describe("static WorkflowIR validation", () => {
         initial: "a",
         steps: {
           a: step.agent({ prompt: "a", maxLoops: 3, on: { ok: "b" } }),
-          b: step.agent({ prompt: "b", on: { retry: "a", ok: terminal.done() } }),
+          b: step.agent({
+            prompt: "b",
+            outcomes: ["retry", "ok"],
+            on: { retry: "a", ok: terminal.done() },
+          }),
         },
       }),
     ).toThrowError(/unguarded cycle/i);
   });
 
-  it("accepts cycles guarded by maxLoops + on.max_loops_exceeded", () => {
+  it("accepts cycles guarded by maxLoops + onMaxLoopsExceeded", () => {
     const ir = defineWorkflow({
       id: "guarded-cycle",
       on: { "acme.go": {} },
@@ -140,9 +148,14 @@ describe("static WorkflowIR validation", () => {
         a: step.agent({
           prompt: "a",
           maxLoops: 3,
-          on: { ok: "b", max_loops_exceeded: terminal.failed("loop_limit") },
+          on: { ok: "b" },
+          onMaxLoopsExceeded: terminal.failed("loop_limit"),
         }),
-        b: step.agent({ prompt: "b", on: { retry: "a", ok: terminal.done() } }),
+        b: step.agent({
+          prompt: "b",
+          outcomes: ["retry", "ok"],
+          on: { retry: "a", ok: terminal.done() },
+        }),
       },
     });
     expect(validateWorkflowIR(JSON.parse(JSON.stringify(ir)))).toEqual(ir);

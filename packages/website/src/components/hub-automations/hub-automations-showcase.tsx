@@ -198,7 +198,7 @@ function SourceTabButton({
       onKeyDown={handleKeyDown}
       className={`group flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text lg:min-h-0 lg:items-start lg:justify-start lg:gap-3 lg:px-3.5 lg:py-3 ${
         isSelected
-          ? "border-brand-green/55 bg-brand-green/[0.12] text-foreground"
+          ? "border-emphasis/55 bg-emphasis/[0.12] text-foreground"
           : "border-hairline bg-surface-subtle text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground lg:border-transparent lg:bg-transparent"
       }`}
     >
