@@ -16,7 +16,7 @@ export interface FabricUIManager {
 }
 
 /** The only component React Native gives an Android view in some states and not in others. */
-const PLAIN_VIEW = "RCTView";
+export const PLAIN_VIEW = "RCTView";
 
 /**
  * React Native queues a view for preallocation when it is created with a reason to have an Android

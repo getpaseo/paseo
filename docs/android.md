@@ -252,52 +252,44 @@ Register this package before React Native's core package through its Expo config
 Android builds use the prebuilt `react-android` library, so patching Java under `node_modules` does
 not change the shipped scroll view. Keep this behavior in the app's compiled native module.
 
-## View preallocation is off
+## View preallocation
 
-`plugins/with-android-disable-view-preallocation.js` forces `disableViewPreallocationAndroid` to
-`true` from `MainApplication.onCreate`. React Native 0.86 preallocates Fabric views before the mount
-batch runs. When a view mounts and is flattened in the next commit, the preallocation drain
-registers its tag with no view behind it, and a later child removal crashes in
+React Native creates Android views ahead of the mount batch, while JavaScript is still rendering. That
+moves view creation out of the frame that shows a screen.
+
+It has a bug. A view is queued for creation, loses its Android view in the next commit, and the queue
+then registers its tag with no view behind it. A later child removal crashes in
 `SurfaceMountingManager.removeViewAt` with "Unable to remove a view from a view that is not a
-ViewGroup" (Play fingerprint `103391ea5a`, [react-native#60018](https://github.com/facebook/react-native/issues/60018)).
-The cost is that view creation moves from the preallocation phase into the mount batch.
+ViewGroup" (Play fingerprint `103391ea5a`,
+[react-native#60018](https://github.com/facebook/react-native/issues/60018)). The queue does not drain
+while the app is paused, so the two commits can be far apart. react-native#60660 is a separate crash
+with the same message, from deletes deferred during a touch. Nothing here covers it.
 
-`DefaultNewArchitectureEntryPoint` installs the Stable flag defaults and has no public way to add
-one more flag. The plugin calls `ReactNativeFeatureFlags.dangerouslyForceOverride` right after
-`loadReactNative(this)` with a provider that delegates to the same Stable defaults and overrides
-only that flag. It runs before the lazy `reactHost` exists and before Fabric reads the flag.
+`src/view-preallocation` makes preallocation safe by keeping plain `View`s out of the queue. A plain
+view is the only component React Native gives an Android view in some states and not in others. React
+Native queues a view when it is created with a reason to have an Android view, and never when it is
+cloned. The module wraps the renderer's `createNode` to create a plain view without props and clone it
+with them. A plain view may gain and lose its Android view at any time; it does not need
+`collapsable={false}` to be safe. It does need it when a text field inside has to keep focus: losing or
+gaining the Android view moves the field to another parent, which blurs it.
 
-Remove the plugin and its `app.config.js` entry when React Native ships the fix
-([react-native#60019](https://github.com/facebook/react-native/pull/60019), 0.86 pick
-[react-native-releases#1547](https://github.com/reactwg/react-native-releases/issues/1547)) and
-Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
-(react-native#60660).
+`packages/app/index.ts` imports the module right after `install-early`, before anything that loads
+React Native's renderer. The app throws at startup when the renderer does not take the wrapped
+function. `react-native-source.test.ts` reads React Native's own source and fails when an upgrade
+changes what the module relies on.
 
-### Plain views are never queued
+Three things get past it. The tests cover the first two. Check the third yourself:
 
-`src/view-preallocation` keeps plain `View`s out of the preallocation queue, so turning preallocation
-back on cannot bring that crash back through them. A plain view is the only component React Native
-gives an Android view in some states and not in others. React Native queues a view when it is
-created with a reason to have an Android view, and never when it is cloned. The module wraps the
-renderer's `createNode` to create a plain view without props and clone it with them. A plain view may
-gain and lose its Android view at any time; it does not need `collapsable={false}` to be safe.
-It does need it when a text field inside has to keep focus: losing or gaining the Android view moves
-the field to another parent, which blurs it.
-
-The module has to load before React Native's renderer, so `packages/app/index.ts` imports it first.
-The app throws at startup when the renderer does not take the wrapped function. `plain-views.test.ts`
-reads React Native's own source and fails when an upgrade changes what the module relies on.
-
-Three things get past it. None is in use:
-
-- View transitions, which create nodes from C++.
+- View transitions, which create nodes from C++. The flag is off.
 - The React Native flags `useTraitHiddenOnAndroid` and `enableViewCulling`, which take Android views
   away from every component. Both are off.
-- `display: "contents"` switched on or off on a component that is not a plain `View`, such as a `Text`
-  or an image. The tests cover the app and its React Native libraries, not plugins.
+- `display: "contents"` switched on or off on a mounted component that is not a plain `View`, such as a
+  `Text` or an image. Set it for good or not at all.
 
-Delete `src/view-preallocation`, its import and the plugin when Paseo upgrades to a React Native with
-[react-native#60019](https://github.com/facebook/react-native/pull/60019).
+Delete `src/view-preallocation` and its import when Paseo upgrades to a React Native with
+[react-native#60019](https://github.com/facebook/react-native/pull/60019). To turn preallocation off
+instead, restore `plugins/with-android-disable-view-preallocation.js` and its `app.config.js` entry
+from Git history. That takes a new native build.
 
 ## F-Droid / source-only Android builds
 
