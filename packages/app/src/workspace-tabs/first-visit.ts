@@ -18,14 +18,15 @@ export function openFirstVisitTabs(workspace: WorkspaceRef): void {
   if (layouts.layoutByWorkspace[workspace.key]) return;
   // A tab waiting to open goes in first. The screen opens it, then adds the agents beside it.
   if (layouts.pendingOpenByWorkspace[workspace.key]) return;
+  // The undone workspace is listed again before the host has restored its agents.
+  if (isWorkspaceArchiveUndoPending(workspace)) return;
 
   const sessions = useSessionStore.getState();
-  const hasHydratedAgents = sessions.sessions[workspace.serverId]?.hasHydratedAgents ?? false;
   layouts.reconcileTabs(
     workspace.key,
     buildWorkspaceTabSnapshot({
       agentVisibility: createWorkspaceAgentVisibilitySelector(workspace)(sessions),
-      agentsHydrated: hasHydratedAgents && !isWorkspaceArchiveUndoPending(workspace),
+      agentsHydrated: sessions.sessions[workspace.serverId]?.hasHydratedAgents ?? false,
       terminalsHydrated: false,
       terminalsSettled: false,
       knownTerminalIds: [],

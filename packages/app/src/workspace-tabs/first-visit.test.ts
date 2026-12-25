@@ -17,57 +17,26 @@ import {
   createWorkspaceAgentVisibilitySelector,
 } from "./agent-visibility";
 import { openFirstVisitTabs } from "./first-visit";
+import { makeWorkspaceTabAgent } from "./testing";
 
 const WORKSPACE = workspaceRef("srv-first-visit", "ws-1");
 
 function agent(id: string, createdMinute: number, overrides: Partial<Agent> = {}): Agent {
-  const createdAt = new Date(Date.UTC(2026, 2, 4, 0, createdMinute));
-  return {
-    serverId: WORKSPACE.serverId,
+  return makeWorkspaceTabAgent({
     id,
-    provider: "codex",
-    status: "idle",
-    turn: { phase: "idle", cancellationRequestId: null },
-    createdAt,
-    updatedAt: createdAt,
-    lastUserMessageAt: null,
-    lastActivityAt: createdAt,
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    runtimeInfo: { provider: "codex", sessionId: null },
-    title: null,
-    cwd: "/repo",
+    serverId: WORKSPACE.serverId,
     workspaceId: WORKSPACE.workspaceId,
-    model: null,
-    thinkingOptionId: null,
-    parentAgentId: null,
-    labels: {},
-    requiresAttention: false,
-    attentionReason: null,
-    attentionTimestamp: null,
-    archivedAt: null,
-    background: false,
+    createdAt: new Date(Date.UTC(2026, 2, 4, 0, createdMinute)),
     ...overrides,
-  };
+  });
 }
 
-const ARCHIVED_AGENT = agent("archived", 0, { archivedAt: new Date(Date.UTC(2026, 2, 5)) });
 const AGENTS = [
   agent("second", 2),
   agent("first", 1),
   agent("child", 3, { parentAgentId: "first" }),
   agent("background", 4, { background: true }),
-  ARCHIVED_AGENT,
+  agent("archived", 0, { archivedAt: new Date(Date.UTC(2026, 2, 5)) }),
   agent("elsewhere", 0, { workspaceId: "ws-2" }),
 ];
 
@@ -155,12 +124,15 @@ describe("openFirstVisitTabs", () => {
     expect(openTabs()).toBeNull();
   });
 
-  it("leaves a workspace alone while its archive is being undone", () => {
-    seedAgents([ARCHIVED_AGENT]);
+  it("waits for an archive undo to settle before opening agents", () => {
     const undo = markWorkspaceArchiveUndoPending(WORKSPACE);
     openFirstVisitTabs(WORKSPACE);
+    const duringUndo = openTabs();
     settleWorkspaceArchiveIntent(undo);
-    expect(openTabs()).toBeNull();
+    expect(duringUndo).toBeNull();
+
+    openFirstVisitTabs(WORKSPACE);
+    expect(openTabs()?.focusedTabId).toBe("agent_first");
   });
 
   it("leaves saved tabs alone", () => {
