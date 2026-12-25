@@ -5,6 +5,7 @@ export type ProviderMenuItem =
   | { kind: "checkAgain" }
   /** A copy of the provider this one is built on. */
   | { kind: "duplicate"; baseId: string }
+  | { kind: "rename" }
   | { kind: "diagnostic" }
   | { kind: "docs"; url: string }
   | { kind: "remove" };
@@ -14,6 +15,7 @@ export function readProviderMenuItems({
   entry,
   configured,
   duplicates,
+  renamable,
   removable,
 }: {
   entry: { provider: string; extends?: string; docsUrl?: string };
@@ -21,12 +23,15 @@ export function readProviderMenuItems({
   configured: Record<string, { extends?: string }> | null;
   /** The host can make duplicates. */
   duplicates: boolean;
+  /** The provider's name and description can be edited. */
+  renamable: boolean;
   /** Config owns the provider, so Remove can delete it. */
   removable: boolean;
 }): ProviderMenuItem[] {
   const items: ProviderMenuItem[] = [{ kind: "checkAgain" }];
   const baseId = duplicates && configured ? readBaseProviderId(entry, configured) : null;
   if (baseId !== null) items.push({ kind: "duplicate", baseId });
+  if (renamable) items.push({ kind: "rename" });
   items.push({ kind: "diagnostic" });
   if (entry.docsUrl) items.push({ kind: "docs", url: entry.docsUrl });
   if (removable) items.push({ kind: "remove" });

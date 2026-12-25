@@ -1,6 +1,6 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
-/** A provider's header, on its page or in its sheet: the status line and the ⋮ menu. */
+/** A provider's header, on its page or in its sheet: its name, the status line and the ⋮ menu. */
 
 export async function openProviderMenu(page: Page): Promise<void> {
   await page.getByTestId("provider-menu").click();
@@ -53,4 +53,53 @@ export async function expectProviderError(page: Page, message: string): Promise<
   const sheet = page.getByTestId("provider-error-sheet");
   await sheet.getByLabel("Close", { exact: true }).click();
   await expect(sheet).toBeHidden();
+}
+
+function nameField(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Name", exact: true });
+}
+
+function descriptionField(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Description for agents", exact: true });
+}
+
+/** The pencil beside a duplicate's name. */
+export function renamePencil(page: Page, providerName: string): Locator {
+  return page.getByRole("button", { name: `Rename ${providerName}`, exact: true });
+}
+
+export async function openRenameByPencil(page: Page, providerName: string): Promise<void> {
+  await renamePencil(page, providerName).click();
+  await expect(nameField(page)).toBeVisible();
+}
+
+export async function openRenameByMenu(page: Page): Promise<void> {
+  await chooseProviderAction(page, "Rename");
+  await expect(nameField(page)).toBeVisible();
+}
+
+export async function expectRenameFields(
+  page: Page,
+  { name, description }: { name: string; description: string },
+): Promise<void> {
+  await expect(nameField(page)).toHaveValue(name);
+  await expect(descriptionField(page)).toHaveValue(description);
+}
+
+export async function fillRenameFields(
+  page: Page,
+  { name, description }: { name: string; description: string },
+): Promise<void> {
+  await nameField(page).fill(name);
+  await descriptionField(page).fill(description);
+}
+
+export async function saveRename(page: Page): Promise<void> {
+  await page.getByTestId("provider-rename-save").click();
+  await expect(nameField(page)).toHaveCount(0);
+}
+
+export async function cancelRename(page: Page): Promise<void> {
+  await page.getByTestId("provider-rename-cancel").click();
+  await expect(nameField(page)).toHaveCount(0);
 }

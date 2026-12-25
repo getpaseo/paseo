@@ -49,10 +49,17 @@ import {
   workspaceSelection,
 } from "../support/helpers/provider-authentication";
 import {
+  cancelRename,
   chooseProviderAction,
   expectProviderActions,
   expectProviderStatus,
+  expectRenameFields,
+  fillRenameFields,
   openProviderError,
+  openRenameByMenu,
+  openRenameByPencil,
+  renamePencil,
+  saveRename,
 } from "../support/helpers/provider-header";
 import { scrollOwner } from "../support/helpers/scroll-owner";
 import {
@@ -121,7 +128,7 @@ interface ProviderRemovalDaemonClient {
       {
         extends: string;
         label: string;
-        command: string[];
+        command?: string[];
         additionalModels?: { id: string; label: string }[];
       }
     >;
@@ -518,6 +525,13 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
     await openSettingsHost(page, getServerId());
     await openSettingsHostSection(page, getServerId(), "providers");
 
+    await test.step("offers no rename for a built-in provider", async () => {
+      await openProviderDetail(page, "Claude");
+      await expectProviderActions(page, { offers: ["Duplicate"], withholds: ["Rename"] });
+      await expect(renamePencil(page, "Claude")).toHaveCount(0);
+      await leaveProviderDetail(page);
+    });
+
     await test.step("duplicates Claude with default settings and lands on it", async () => {
       await openDuplicateSheet(page);
       await chooseProviderToCopy(page, "Codex");
@@ -561,10 +575,41 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       const apiKey = page.getByRole("textbox", { name: "API key", exact: true });
       await apiKey.fill(INSTANCE_SECRET);
       await saveProviderText(page, { field: "Base URL", value: "https://api.z.ai/api/anthropic" });
+      await openRenameByPencil(page, "Work");
+      await expectRenameFields(page, { name: "Work", description: "" });
+      await fillRenameFields(page, { name: "Work account", description: "" });
+      await saveRename(page);
       // The new name shows only after everything the Base URL save published has arrived.
-      await saveProviderText(page, { field: "Name", value: "Work account" });
       await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
       await expect(apiKey).toHaveValue(INSTANCE_SECRET);
+      expect(await readConfiguredProvider(INSTANCE_ID)).not.toHaveProperty("description");
+    });
+
+    await test.step("changes nothing when the rename sheet is dismissed", async () => {
+      const before = await readConfiguredProvider(INSTANCE_ID);
+      await openRenameByMenu(page);
+      await fillRenameFields(page, { name: "Dropped", description: "Dropped too" });
+      await cancelRename(page);
+      await openRenameByPencil(page, "Work account");
+      await expectRenameFields(page, { name: "Work account", description: "" });
+      await fillRenameFields(page, { name: "Dropped", description: "Dropped too" });
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Work account");
+      expect(await readConfiguredProvider(INSTANCE_ID)).toEqual(before);
+    });
+
+    await test.step("renames from the menu, saving both fields at once", async () => {
+      await openRenameByMenu(page);
+      await fillRenameFields(page, {
+        name: "Client account",
+        description: "Use for client repositories",
+      });
+      await saveRename(page);
+      await expect(page.getByTestId("provider-detail-title")).toHaveText("Client account");
+      await expect
+        .poll(() => readConfiguredProvider(INSTANCE_ID))
+        .toMatchObject({ label: "Client account", description: "Use for client repositories" });
     });
 
     await test.step("saves the key, keeping it out of config.json", async () => {
@@ -575,7 +620,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       await expect
         .poll(() => readConfiguredProvider(INSTANCE_ID))
         .toMatchObject({
-          label: "Work account",
+          label: "Client account",
           instanceSettings: {
             credentialSource: "api_key",
             baseUrl: "https://api.z.ai/api/anthropic",
@@ -596,14 +641,25 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
       expect(await readHomeFile("config.json")).not.toContain(INSTANCE_SECRET);
     });
 
+    await test.step("shows the new name on the list's row and keeps both fields", async () => {
+      await leaveProviderDetail(page);
+      await openProviderDetail(page, "Client account");
+      await openRenameByPencil(page, "Client account");
+      await expectRenameFields(page, {
+        name: "Client account",
+        description: "Use for client repositories",
+      });
+      await cancelRename(page);
+    });
+
     await test.step("deletes it with its saved key", async () => {
       await clickRemoveProviderAndAcceptWarning(page, {
-        name: "Work account",
+        name: "Client account",
         consequence: "any folder Paseo manages",
       });
       await expect(page.getByTestId("provider-list")).toBeVisible();
       await expect(
-        page.getByRole("button", { name: "Work account provider details", exact: true }),
+        page.getByRole("button", { name: "Client account provider details", exact: true }),
       ).toHaveCount(0);
       expect(await readConfiguredProvider(INSTANCE_ID)).toBeUndefined();
       expect(await readHomeFile("provider-secrets.json")).toBe("");
@@ -886,6 +942,101 @@ test.describe("provider settings overlay stack", () => {
     } finally {
       await session.cleanup();
     }
+  });
+});
+
+// A duplicate, renamed from the sheet the model picker opens over itself.
+const PICKED_DUPLICATE = { id: "claude-picked", name: "Claude Work" } as const;
+
+test.describe("renaming a duplicate from the model picker", () => {
+  let client: ProviderRemovalDaemonClient;
+
+  test.beforeEach(async () => {
+    client = await connectDaemonClient<ProviderRemovalDaemonClient>({
+      clientIdPrefix: "provider-picker-rename-e2e",
+    });
+    await client.patchDaemonConfig({
+      providers: { [PICKED_DUPLICATE.id]: { extends: "claude", label: PICKED_DUPLICATE.name } },
+    });
+  });
+
+  test.afterEach(async () => {
+    await client
+      .patchDaemonConfig({ removeProviders: [PICKED_DUPLICATE.id] })
+      .catch(() => undefined);
+    await client.close().catch(() => undefined);
+  });
+
+  test("renames it over the desktop picker and leaves the picker open", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "provider-picker-rename-" });
+    await gotoWorkspace(page, workspace.workspaceId);
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await openModelPicker(page);
+    const selector = page.getByTestId("combobox-desktop-container");
+    const sheet = page.getByTestId("provider-settings-sheet");
+
+    await test.step("a built-in provider's sheet offers no rename", async () => {
+      await selector.getByTestId("model-provider-claude").click();
+      await selector.getByTestId("selector-header-settings-claude").click();
+      await expectProviderActions(page, { offers: ["Duplicate"], withholds: ["Rename"] });
+      await expect(renamePencil(page, "Claude")).toHaveCount(0);
+      await closeSheetByHeaderButton(page, "provider-settings-sheet");
+    });
+
+    await selector.getByTestId(`model-provider-${PICKED_DUPLICATE.id}`).click();
+    await selector.getByTestId(`selector-header-settings-${PICKED_DUPLICATE.id}`).click();
+
+    await test.step("Escape closes only the rename sheet", async () => {
+      await openRenameByMenu(page);
+      await fillRenameFields(page, { name: "Dropped", description: "Dropped too" });
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+      await expect(sheet).toBeVisible();
+      await expect(renamePencil(page, PICKED_DUPLICATE.name)).toBeVisible();
+    });
+
+    await test.step("Save renames the sheet behind it", async () => {
+      await openRenameByPencil(page, PICKED_DUPLICATE.name);
+      await fillRenameFields(page, { name: "Claude Client", description: "Client repositories" });
+      await saveRename(page);
+      await expect(renamePencil(page, "Claude Client")).toBeVisible();
+      expect(await readConfiguredProvider(PICKED_DUPLICATE.id)).toMatchObject({
+        label: "Claude Client",
+        description: "Client repositories",
+      });
+      await closeSheetByHeaderButton(page, "provider-settings-sheet");
+      await expect(selector).toBeVisible();
+    });
+  });
+
+  test("renames it from the compact model page's provider sheet", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "provider-picker-rename-compact-" });
+    await gotoWorkspace(page, workspace.workspaceId);
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+    await page.setViewportSize(MOBILE_VIEWPORT);
+    const modelPage = await openCompactModelPage(page);
+    await modelPage.getByTestId(`model-provider-${PICKED_DUPLICATE.id}`).click();
+    await page
+      .getByRole("button", { name: `Open ${PICKED_DUPLICATE.name} settings`, exact: true })
+      .click();
+
+    await openRenameByPencil(page, PICKED_DUPLICATE.name);
+    await fillRenameFields(page, { name: "Claude Client", description: "Client repositories" });
+    await saveRename(page);
+
+    await expect(renamePencil(page, "Claude Client")).toBeVisible();
+    await openRenameByMenu(page);
+    await expectRenameFields(page, { name: "Claude Client", description: "Client repositories" });
+    await cancelRename(page);
+    await closeSheetByHeaderButton(page, "provider-settings-sheet");
   });
 });
 

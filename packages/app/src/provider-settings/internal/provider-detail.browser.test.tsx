@@ -1,5 +1,7 @@
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { View } from "react-native";
 import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
@@ -9,7 +11,11 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useSessionStore } from "@/stores/session-store";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderDetail, type ProviderDetailState } from "./provider-detail";
-import { ProviderHeaderStatus } from "./provider-header";
+import {
+  ProviderHeaderActions,
+  ProviderHeaderRename,
+  ProviderHeaderStatus,
+} from "./provider-header";
 import { ProviderStatusLine } from "./provider-status-line";
 import { renderInHost } from "./render-in-host";
 
@@ -54,6 +60,9 @@ function found(entry: ProviderEntry): ProviderDetailState {
     installation: installedState,
     checking: false,
     checkAgain: stay,
+    renaming: false,
+    startRenaming: stay,
+    stopRenaming: stay,
   };
 }
 
@@ -75,7 +84,6 @@ function account(
 
 /** The page's sections, top to bottom, by test ID. */
 const SECTIONS = [
-  "provider-instance-identity",
   "provider-settings-form",
   "provider-sign-in-command",
   "provider-installation",
@@ -105,7 +113,7 @@ it.each([
       signInCommand,
     },
     configured: { enabled: true },
-    sections: SECTIONS.slice(1),
+    sections: SECTIONS,
   },
   {
     kind: "a duplicate",
@@ -265,4 +273,100 @@ it("follows accepted config for the selected account without a catalog refresh",
     providers: { work: { instanceSettings: { url: "https://work.example" } } },
   });
   await expect.element(input).toHaveValue("https://work.example");
+});
+
+const HEADER_ROW = { flexDirection: "row", gap: 16 } as const;
+
+/** A header's name controls, with the rename state its frame holds. */
+function RenamableHeader({ entry }: { entry: ProviderEntry }) {
+  const [renaming, setRenaming] = useState(false);
+  const detail = useMemo<ProviderDetailState>(
+    () => ({
+      ...found(entry),
+      label: entry.label ?? entry.provider,
+      renaming,
+      startRenaming: () => setRenaming(true),
+      stopRenaming: () => setRenaming(false),
+    }),
+    [entry, renaming],
+  );
+  return (
+    <View style={HEADER_ROW}>
+      <ProviderHeaderRename serverId="host" detail={detail} entry={entry} />
+      <ProviderHeaderActions
+        serverId="host"
+        detail={detail}
+        entry={entry}
+        frame="page"
+        onOpenProvider={stay}
+      />
+    </View>
+  );
+}
+
+const work: ProviderEntry = {
+  provider: "claude-work",
+  extends: "claude",
+  label: "Claude Work",
+  status: "ready",
+  enabled: true,
+};
+
+function renderHeader(entry: ProviderEntry) {
+  const queryClient = new QueryClient();
+  connectHost(queryClient, "host");
+  queryClient.setQueryData(daemonConfigQueryKey("host"), {
+    ...config,
+    providers: {
+      "claude-work": { extends: "claude", label: "Claude Work", description: "Client work" },
+    },
+  });
+  renderInHost(
+    <QueryClientProvider client={queryClient}>
+      <ToastApiProvider api={toast}>
+        <RenamableHeader entry={entry} />
+      </ToastApiProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const nameField = () => page.getByRole("textbox", { name: "Name", exact: true });
+const descriptionField = () =>
+  page.getByRole("textbox", { name: "Description for agents", exact: true });
+const save = () => page.getByTestId("provider-rename-save");
+
+it("opens the rename sheet on what the host holds, and saves only a named change", async () => {
+  renderHeader(work);
+
+  await page.getByRole("button", { name: "Rename Claude Work" }).click();
+
+  await expect.element(nameField()).toHaveValue("Claude Work");
+  await expect.element(descriptionField()).toHaveValue("Client work");
+  await expect.element(descriptionField()).toHaveAttribute("placeholder", "Optional");
+  await expect.element(save()).toBeDisabled();
+  await descriptionField().fill("");
+  await expect.element(save()).toBeEnabled();
+  await nameField().fill("   ");
+  await expect.element(save()).toBeDisabled();
+});
+
+it("keeps the rename sheet and what was typed when the host cannot be reached", async () => {
+  renderHeader(work);
+  await page.getByRole("button", { name: "Rename Claude Work" }).click();
+  await nameField().fill("Client account");
+
+  await save().click();
+
+  await expect.element(page.getByText("Host is not connected")).toBeVisible();
+  await expect.element(nameField()).toHaveValue("Client account");
+});
+
+it("gives a built-in provider no pencil and no Rename", async () => {
+  renderHeader({ provider: "claude", label: "Claude", status: "ready", enabled: true });
+
+  await page.getByRole("button", { name: "Claude actions" }).click();
+
+  await expect.element(page.getByRole("menuitem", { name: "Diagnostic report" })).toBeVisible();
+  expect(page.getByRole("menuitem", { name: "Rename" }).elements()).toHaveLength(0);
+  expect(page.getByRole("button", { name: "Rename Claude" }).elements()).toHaveLength(0);
 });

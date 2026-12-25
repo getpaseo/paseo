@@ -4025,7 +4025,8 @@ export const ja: TranslationResources = {
         notSet: "未設定",
         settings: "設定",
         name: "名前",
-        description: "説明",
+        description: "エージェント向けの説明",
+        renameProvider: "プロバイダー名を変更",
         optional: "任意",
         namePlaceholder: "例: {{baseLabel}} (仕事用)",
         defaultMode: "既定",
@@ -4058,6 +4059,8 @@ export const ja: TranslationResources = {
         menu: "{{name}} actions",
         checkAgain: "再確認",
         removing: "Removing...",
+        rename: "名前を変更",
+        renameNamed: "{{name}} の名前を変更",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

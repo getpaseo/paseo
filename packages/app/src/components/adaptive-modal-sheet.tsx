@@ -5,7 +5,14 @@ import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Keyboard, Platform, Text, View } from "react-native";
-import type { DimensionValue, StyleProp, TextInputProps, ViewProps, ViewStyle } from "react-native";
+import type {
+  DimensionValue,
+  StyleProp,
+  TextInputProps,
+  TextStyle,
+  ViewProps,
+  ViewStyle,
+} from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOverlayRoot, OverlayLayerProvider, useGlobalOverlayLayer } from "../lib/overlay-root";
@@ -85,6 +92,8 @@ export interface SheetHeaderBack {
 export interface SheetHeader {
   title: string;
   titleTestID?: string;
+  /** A control drawn right after a sheet's title, taking no height of its own. */
+  titleAccessory?: ReactNode;
   subtitle?: ReactNode;
   back?: SheetHeaderBack;
   leading?: ReactNode;
@@ -148,6 +157,15 @@ const styles = StyleSheet.create((theme) => ({
   headerLeadingSlot: {
     alignItems: "center",
     justifyContent: "center",
+  },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    minWidth: 0,
+  },
+  titleInRow: {
+    flexShrink: 1,
   },
   // The title takes the room the buttons leave and truncates; the buttons never shrink.
   headerTitleGroup: {
@@ -448,6 +466,28 @@ export function SheetHeaderSubtitle({ text, testID }: { text: string; testID?: s
   );
 }
 
+/** The header's title, followed by the control that belongs to it. The title truncates first. */
+function SheetHeaderTitle({ header, style }: { header: SheetHeader; style: StyleProp<TextStyle> }) {
+  const inRowStyle = useMemo(() => [style, styles.titleInRow], [style]);
+  const title = (
+    <Text
+      style={header.titleAccessory ? inRowStyle : style}
+      numberOfLines={1}
+      testID={header.titleTestID}
+    >
+      {header.title}
+    </Text>
+  );
+  if (!header.titleAccessory) return title;
+  return (
+    <View style={styles.titleRow}>
+      {title}
+      {/* It is the title's, so it is not sized as one of the header's buttons. */}
+      <IconButtonChromeProvider value="default">{header.titleAccessory}</IconButtonChromeProvider>
+    </View>
+  );
+}
+
 export function SheetHeaderView({
   header,
   onClose,
@@ -482,9 +522,7 @@ export function SheetHeaderView({
           {header.back ? <SheetHeaderBackButton back={header.back} /> : null}
           {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
           <View style={styles.headerTitleGroup}>
-            <Text style={titleStyle} numberOfLines={1} testID={header.titleTestID}>
-              {header.title}
-            </Text>
+            <SheetHeaderTitle header={header} style={titleStyle} />
             {header.subtitle}
           </View>
           <View style={styles.headerTrailing}>

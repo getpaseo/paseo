@@ -3989,7 +3989,8 @@ export const zhCN: TranslationResources = {
         notSet: "未设置",
         settings: "设置",
         name: "名称",
-        description: "说明",
+        description: "供智能体使用的说明",
+        renameProvider: "重命名提供商",
         optional: "可选",
         namePlaceholder: "例如：{{baseLabel}} (工作)",
         defaultMode: "默认",
@@ -4022,6 +4023,8 @@ export const zhCN: TranslationResources = {
         menu: "{{name}} 的操作",
         checkAgain: "重新检查",
         removing: "正在移除...",
+        rename: "重命名",
+        renameNamed: "重命名 {{name}}",
       },
       remove: {
         confirmTitle: "移除 {{name}}？",
