@@ -119,7 +119,7 @@ export async function expectPluginRemoved(page: Page, pluginId: string): Promise
 // Plugins on the host
 
 function pluginsOffAlert(page: Page) {
-  return page.getByRole("alert").filter({ hasText: "Plugins are off on" });
+  return page.getByRole("alert").filter({ hasText: "Plugins are disabled on" });
 }
 
 export async function expectPluginsOff(page: Page): Promise<void> {
@@ -131,7 +131,7 @@ export async function expectPluginsOn(page: Page): Promise<void> {
 }
 
 export async function turnOnPluginsFromAlert(page: Page): Promise<void> {
-  await pluginsOffAlert(page).getByRole("button", { name: "Turn on", exact: true }).click();
+  await pluginsOffAlert(page).getByRole("button", { name: "Enable", exact: true }).click();
   await expectPluginsOn(page);
 }
 
@@ -150,7 +150,7 @@ async function openGalleryMenu(page: Page): Promise<void> {
 
 export async function expectGalleryMenuWithoutSourceInstall(page: Page): Promise<void> {
   await openGalleryMenu(page);
-  await expect(page.getByRole("menuitem", { name: "Turn off plugins", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Disable plugins", exact: true })).toBeVisible();
   await expect(
     page.getByRole("menuitem", { name: "Install from source", exact: true }),
   ).toHaveCount(0);
@@ -159,14 +159,14 @@ export async function expectGalleryMenuWithoutSourceInstall(page: Page): Promise
 
 export async function turnOffPluginsFromMenu(page: Page): Promise<void> {
   await openGalleryMenu(page);
-  await page.getByRole("menuitem", { name: "Turn off plugins", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Disable plugins", exact: true }).click();
   await expectToast(page, "Plugins disabled");
   await expectPluginsOff(page);
 }
 
 export async function turnOnPluginsFromMenu(page: Page): Promise<void> {
   await openGalleryMenu(page);
-  await page.getByRole("menuitem", { name: "Turn on plugins", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Enable plugins", exact: true }).click();
   await expectToast(page, "Plugins enabled");
   await expectPluginsOn(page);
 }
@@ -185,7 +185,7 @@ export async function openSourceInstall(page: Page): Promise<void> {
 
 export async function expectSourceInstallTurnsPluginsOn(page: Page): Promise<void> {
   await expect(
-    page.getByText("Plugins are not sandboxed. Installing also turns plugins on.", {
+    page.getByText("Plugins are not sandboxed. Installing also enables plugins.", {
       exact: true,
     }),
   ).toBeVisible();
@@ -267,16 +267,32 @@ export async function selectPluginPageAction(
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
-export async function togglePluginRequiredFromPage(
+/** One host's row on the plugin's page, which has the actions when several hosts are configured. */
+export function pluginPageHost(page: Page, serverId: string) {
+  return page
+    .getByTestId("plugin-page-hosts")
+    .filter({ visible: true })
+    .getByTestId(`plugin-host-${serverId}`);
+}
+
+export async function selectPluginPageHostAction(
+  page: Page,
+  serverId: string,
+  action: "Disable" | "Enable" | "Reload" | "Uninstall",
+): Promise<void> {
+  await pluginPageHost(page, serverId)
+    .getByRole("button", { name: /^Actions on / })
+    .click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+export async function changePluginRequiredFromPage(
   page: Page,
   name: string,
-  expectedCheckedBefore: boolean,
+  action: "Mark required" | "Unmark required",
 ): Promise<void> {
   await openPluginPageActions(page, name);
-  const checkbox = page.getByRole("checkbox", { name: /Required/ });
-  await expect(checkbox).toBeVisible();
-  await expect(checkbox).toHaveAttribute("aria-checked", expectedCheckedBefore ? "true" : "false");
-  await checkbox.click();
+  await page.getByRole("menuitem", { name: new RegExp(`^${action}`) }).click();
 }
 
 export async function reloadPluginFromPage(page: Page, name: string): Promise<void> {

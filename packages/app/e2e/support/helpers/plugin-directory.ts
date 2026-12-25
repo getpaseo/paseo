@@ -16,7 +16,8 @@ import {
   openPluginPage,
   pluginPageName,
   selectInstalledTab,
-  selectPluginPageAction,
+  pluginPageHost,
+  selectPluginPageHostAction,
 } from "./plugin-gallery";
 import { openSettingsSection, selectSettingsHost } from "./settings";
 import { startHostDaemon } from "./versioned-host-daemon";
@@ -469,9 +470,9 @@ export async function openListingPage(page: Page) {
  * Uninstalling keeps the plugin's page open on its listing, back on Install, whether the page was
  * opened from Browse or from the Installed tab.
  */
-export async function uninstallFromPage(page: Page) {
+export async function uninstallFromPage(page: Page, serverId: string) {
   page.once("dialog", (dialog) => dialog.accept());
-  await selectPluginPageAction(page, LISTING.name, "Uninstall");
+  await selectPluginPageHostAction(page, serverId, "Uninstall");
   await expectToast(page, `Uninstalled ${LISTING.name}`);
   await expect(pluginPageName(page)).toHaveText(LISTING.name);
   await expect(
@@ -479,13 +480,13 @@ export async function uninstallFromPage(page: Page) {
   ).toBeVisible();
 }
 
-export async function installFromPage(page: Page) {
-  await page.getByTestId(`plugin-install-${LISTING.id}`).filter({ visible: true }).click();
+export async function installFromPage(page: Page, serverId: string) {
+  await pluginPageHost(page, serverId)
+    .getByRole("button", { name: /^Install / })
+    .click();
   await page.getByTestId("plugin-install-confirm").click();
   await approveClientPluginsInUi(page, ["directory-example"]);
-  await expect(
-    page.getByRole("button", { name: `Actions for ${LISTING.name}`, exact: true }),
-  ).toBeVisible({ timeout: 60_000 });
+  await expect(pluginPageHost(page, serverId)).toContainText("Enabled", { timeout: 60_000 });
 }
 
 export async function openFromInstalledTab(page: Page) {

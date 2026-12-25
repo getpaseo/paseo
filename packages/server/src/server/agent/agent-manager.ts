@@ -92,6 +92,7 @@ import {
   type ProviderSwitchTimelineItem,
   RewindAppliedError,
   RewindNotAppliedError,
+  checkClientAvailability,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type {
@@ -666,6 +667,20 @@ export type ImportablePersistedAgentQueryOptions = Omit<ListImportableSessionsOp
    */
   providerFilter?: Set<string>;
 };
+
+interface ImportAgentSessionInput {
+  provider: AgentProvider;
+  providerHandleId: string;
+  cwd: string;
+  workspaceId: string;
+  assertWorkspaceActive: () => Promise<void>;
+  labels?: Record<string, string>;
+}
+
+interface ProviderImportRegistration {
+  history: readonly TimelineEntry[];
+  assertWorkspaceActive: ImportAgentSessionInput["assertWorkspaceActive"];
+}
 
 export interface ManagedImportableProviderSession extends ImportableProviderSession {
   provider: AgentProvider;
@@ -2494,11 +2509,11 @@ export class AgentManager {
       let result: ProviderAvailability;
       let ttlMs = PROVIDER_AVAILABILITY_TTL_MS;
       try {
-        const available = await client.isAvailable();
+        const checked = await checkClientAvailability(client);
         result = {
           provider,
-          available,
-          error: null,
+          available: checked.status === "available",
+          error: checked.status === "error" ? checked.message : null,
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -2538,7 +2553,8 @@ export class AgentManager {
     }
     if (!availability.available) {
       throw new Error(
-        `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
+        availability.error ??
+          `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
   }
@@ -3351,13 +3367,7 @@ export class AgentManager {
     return await this.settleStoredRewind(registered);
   }
 
-  importProviderSession(input: {
-    provider: AgentProvider;
-    providerHandleId: string;
-    cwd: string;
-    workspaceId: string;
-    labels?: Record<string, string>;
-  }): Promise<ManagedAgent> {
+  importProviderSession(input: ImportAgentSessionInput): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     return this.trackAgentRegistrationOperation(
       this.launchAgent(resolvedAgentId, () => this.importAgentSession(input, resolvedAgentId)),
@@ -3365,13 +3375,7 @@ export class AgentManager {
   }
 
   private async importAgentSession(
-    input: {
-      provider: AgentProvider;
-      providerHandleId: string;
-      cwd: string;
-      workspaceId: string;
-      labels?: Record<string, string>;
-    },
+    input: ImportAgentSessionInput,
     resolvedAgentId: string,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
@@ -3389,37 +3393,39 @@ export class AgentManager {
       },
       { resolveDefaultModel: false },
     );
-    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
-    const { launchContext, paseoToolsDelivery } = await this.buildLaunchContext(
-      resolvedAgentId,
-      client,
-      storedConfig,
-      paseoToolPolicy,
-      undefined,
-      {
-        reason: "import",
-        purpose: "interactive",
-        workspaceId: input.workspaceId,
-        labels: input.labels ?? {},
-        approveProjectResources: true,
-      },
-    );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(
-      launchConfig,
-      launchContext,
-      paseoToolsDelivery,
-    );
-    const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const imported = await client.importSession(
-      {
-        providerHandleId: input.providerHandleId,
-        cwd: input.cwd,
-      },
-      { config: providerLaunchConfig, storedConfig, launchContext },
-    );
-    await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
+    let unregisteredSession: AgentSession | undefined;
+    this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     try {
+      const { launchContext, paseoToolsDelivery } = await this.buildLaunchContext(
+        resolvedAgentId,
+        client,
+        storedConfig,
+        paseoToolPolicy,
+        undefined,
+        {
+          reason: "import",
+          purpose: "interactive",
+          workspaceId: input.workspaceId,
+          labels: input.labels ?? {},
+          approveProjectResources: true,
+        },
+      );
+      const providerLaunchConfig = this.resolveProviderLaunchConfig(
+        launchConfig,
+        launchContext,
+        paseoToolsDelivery,
+      );
+      const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+      const imported = await client.importSession(
+        {
+          providerHandleId: input.providerHandleId,
+          cwd: input.cwd,
+        },
+        { config: providerLaunchConfig, storedConfig, launchContext },
+      );
+      await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
+      unregisteredSession = imported.session;
       const runtimeInfo = await imported.session.getRuntimeInfo();
       const importedConfig = await this.normalizeConfig(
         stripInternalPaseoMcpServer({
@@ -3436,7 +3442,10 @@ export class AgentManager {
         launchedOptions,
         labels: input.labels,
         workspaceId: input.workspaceId,
-        providerHistory: importedEntries,
+        providerImport: {
+          history: importedEntries,
+          assertWorkspaceActive: input.assertWorkspaceActive,
+        },
         sessionMetrics: imported.sessionMetrics,
         persistence: imported.persistence,
         initialTitle,
@@ -3452,8 +3461,21 @@ export class AgentManager {
       return agent;
     } finally {
       if (!handedToRegistration) {
-        await this.closeUnregisteredSession(imported.session);
+        await this.discardUnregisteredImport(resolvedAgentId, { importedHistory: false });
+        if (unregisteredSession) await this.closeUnregisteredSession(unregisteredSession);
       }
+    }
+  }
+
+  private async discardUnregisteredImport(
+    agentId: string,
+    options: { importedHistory: boolean },
+  ): Promise<void> {
+    this.paseoToolPolicies.delete(agentId);
+    if (options.importedHistory) {
+      await this.timeline.delete({ agentId }).catch((err) => {
+        this.logger.warn({ err, agentId }, "Failed to clean up aborted import history");
+      });
     }
   }
 
@@ -7960,7 +7982,7 @@ export class AgentManager {
       lastUserMessageAt?: Date | null;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
-      providerHistory?: readonly TimelineEntry[];
+      providerImport?: ProviderImportRegistration;
       persistence?: AgentPersistenceHandle;
       /**
        * Without history in the timeline, import the provider's own history into it before the
@@ -7995,6 +8017,7 @@ export class AgentManager {
     },
   ): Promise<ManagedAgent> {
     let registered = false;
+    let importedHistory = false;
     try {
       this.assertAcceptingAgentRegistrations();
       const config = this.withOpenedOptions({ config: openedConfig, session });
@@ -8020,6 +8043,8 @@ export class AgentManager {
         options,
       });
 
+      importedHistory = timelineInit.kind === "imported";
+
       const managed = this.buildManagedAgentForRegister({
         resolvedAgentId,
         session,
@@ -8038,6 +8063,11 @@ export class AgentManager {
             : options,
       });
 
+      // Archive enumerates live agents before marking the workspace archived.
+      // Check after history replay, immediately before the agent becomes visible.
+      if (options.providerImport) {
+        await options.providerImport.assertWorkspaceActive();
+      }
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
       this.agents.set(resolvedAgentId, managed);
@@ -8081,6 +8111,9 @@ export class AgentManager {
       return { ...managed };
     } catch (error) {
       if (!registered) {
+        if (options.providerImport) {
+          await this.discardUnregisteredImport(agentId, { importedHistory });
+        }
         await this.closeUnregisteredSession(session);
       }
       throw error;
@@ -8187,7 +8220,7 @@ export class AgentManager {
     inMemory: boolean;
     options:
       | {
-          providerHistory?: readonly TimelineEntry[];
+          providerImport?: ProviderImportRegistration;
           persistence?: AgentPersistenceHandle;
           importMissingHistory?: boolean;
           createdAt?: Date;
@@ -8201,8 +8234,8 @@ export class AgentManager {
   > {
     const { agentId, session, now, inMemory, options } = params;
     const scope: TimelineScope = { agentId };
-    if (options?.providerHistory) {
-      const result = await this.timeline.importHistory(scope, options.providerHistory, {
+    if (options?.providerImport) {
+      const result = await this.timeline.importHistory(scope, options.providerImport.history, {
         timestamp: (options.updatedAt ?? options.createdAt ?? now).toISOString(),
         inMemory,
       });
@@ -10584,15 +10617,17 @@ export class AgentManager {
     if (availability.available) {
       return client;
     }
-    const unavailableReason = availability.error;
+    // A provider's own reason says what to fix, so nothing is added around it.
+    if (availability.error) {
+      throw new Error(availability.error);
+    }
 
     const availableProviders = (await this.listProviderAvailability())
       .filter((entry) => entry.available)
       .map((entry) => entry.provider);
     const providerList = formatProviderList(availableProviders);
-    const reason = unavailableReason ? ` Reason: ${unavailableReason}.` : "";
     throw new Error(
-      `Provider '${options.provider}' is not available.${reason} Available providers: ${providerList}. Use one of those providers, or install/configure '${options.provider}'.`,
+      `Provider '${options.provider}' is not available. Available providers: ${providerList}. Use one of those providers, or install/configure '${options.provider}'.`,
     );
   }
 

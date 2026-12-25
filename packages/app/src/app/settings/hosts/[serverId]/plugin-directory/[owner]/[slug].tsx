@@ -10,7 +10,7 @@ export default function SettingsPluginListingRoute() {
   return (
     <PluginSettingsRedirect
       serverId={serverId}
-      href={buildPluginListingRoute(`${owner}/${slug}`)}
+      href={buildPluginListingRoute(`${owner}/${slug}`, serverId)}
     />
   );
 }

@@ -5,6 +5,8 @@ export interface CodeBlockRendererProps {
     code: string;
     /** Fence language, or an empty string for an unlabelled block. */
     language: string;
+    /** Nothing follows the block in the document, so an unclosed fence can only be this one. */
+    endsDocument: boolean;
 }
 export interface LinkRendererProps {
     link: LinkPressEvent;

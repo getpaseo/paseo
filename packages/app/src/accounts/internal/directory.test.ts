@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
-import type { AccessAccountEntry } from "@getpaseo/protocol/access";
+import type {
+  AccessAccountEntry,
+  AccessAccountSummary,
+  AccessCredentialSummary,
+} from "@getpaseo/protocol/access";
+import { createAccountsReplica } from "@/accounts/replica";
+import { useSessionStore } from "@/stores/session-store";
 import {
   createAccountDirectories,
   watchDirectory,
@@ -47,6 +53,22 @@ function createFakeHost() {
   return { source, streams };
 }
 
+/** The accounts kept for each host, in a session of its own and with nowhere to save them. */
+function createHostAccounts(serverId: string) {
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null);
+  onTestFinished(() => store.clearSession(serverId));
+  const saved = new Map<string, readonly AccessAccountSummary[]>();
+  return {
+    replica: createAccountsReplica({
+      readAccounts: async (host) => saved.get(host),
+      commitAccounts: (host, accounts) => void saved.set(host, accounts),
+    }),
+    names: () =>
+      useSessionStore.getState().sessions[serverId]?.accounts?.map((entry) => entry.label) ?? null,
+  };
+}
+
 describe("watchDirectory", () => {
   it("tags answers with its connection and drops the ones that arrive after it closes", () => {
     const host = createFakeHost();
@@ -71,16 +93,19 @@ describe("createAccountDirectories", () => {
   it("serves every watcher of one connection from a single stream", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
-    const key = { serverId: "host", epoch: 1 };
+    const { replica } = createHostAccounts("host");
+    const connection = { serverId: "host", epoch: 1, source: host.source, replica };
     const devicesChanged: string[] = [];
     const chatChanged: string[] = [];
 
-    const stopDevices = directories.subscribe(key, host.source, () => devicesChanged.push("d"));
-    const stopChat = directories.subscribe(key, host.source, () => chatChanged.push("c"));
+    const stopDevices = directories.subscribe(connection, () => devicesChanged.push("d"));
+    const stopChat = directories.subscribe(connection, () => chatChanged.push("c"));
     expect(host.streams).toHaveLength(1);
 
     host.streams[0].send([account("a", "Alex")]);
-    expect(directories.read(key)?.snapshot?.accounts.map((entry) => entry.label)).toEqual(["Alex"]);
+    expect(directories.read(connection)?.snapshot?.accounts.map((entry) => entry.label)).toEqual([
+      "Alex",
+    ]);
     expect(devicesChanged).toEqual(["d"]);
     expect(chatChanged).toEqual(["c"]);
 
@@ -92,20 +117,21 @@ describe("createAccountDirectories", () => {
 
     stopChat();
     expect(host.streams[0].released).toBe(true);
-    expect(directories.read(key)).toBeNull();
+    expect(directories.read(connection)).toBeNull();
   });
 
   it("hands a follower every answer in turn, starting with the one already read", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
-    const key = { serverId: "host", epoch: 1 };
+    const { replica } = createHostAccounts("host");
+    const connection = { serverId: "host", epoch: 1, source: host.source, replica };
     const seen: string[] = [];
     const record = (snapshot: AccessAccountsSnapshot) => seen.push(idsOf(snapshot));
-    const stopReader = directories.subscribe(key, host.source, () => {});
+    const stopReader = directories.subscribe(connection, () => {});
     const [stream] = host.streams;
     stream.send([account("a")]);
 
-    const stop = directories.follow(key, host.source, record);
+    const stop = directories.follow(connection, record);
     stream.send([account("b")]);
     stream.send([account("c")]);
     stream.fail(new Error("lost"));
@@ -119,10 +145,11 @@ describe("createAccountDirectories", () => {
   it("opens a new stream when the last watcher left and another arrives", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
-    const key = { serverId: "host", epoch: 1 };
+    const { replica } = createHostAccounts("host");
+    const connection = { serverId: "host", epoch: 1, source: host.source, replica };
 
-    directories.subscribe(key, host.source, () => {})();
-    directories.subscribe(key, host.source, () => {});
+    directories.subscribe(connection, () => {})();
+    directories.subscribe(connection, () => {});
 
     expect(host.streams).toHaveLength(2);
   });
@@ -130,18 +157,71 @@ describe("createAccountDirectories", () => {
   it("keeps each connection's directory apart", () => {
     const host = createFakeHost();
     const directories = createAccountDirectories();
-    const first = { serverId: "host", epoch: 1 };
-    const reconnected = { serverId: "host", epoch: 2 };
-    const other = { serverId: "other", epoch: 1 };
+    const { replica } = createHostAccounts("host");
+    const first = { serverId: "host", epoch: 1, source: host.source, replica };
+    const reconnected = { ...first, epoch: 2 };
+    const other = { ...first, serverId: "other" };
 
-    directories.subscribe(first, host.source, () => {});
-    directories.subscribe(reconnected, host.source, () => {});
-    directories.subscribe(other, host.source, () => {});
+    directories.subscribe(first, () => {});
+    directories.subscribe(reconnected, () => {});
+    directories.subscribe(other, () => {});
     host.streams[1].send([account("b")]);
 
     expect(host.streams).toHaveLength(3);
     expect(directories.read(first)).toBeNull();
     expect(directories.read(reconnected)?.snapshot?.accounts).toHaveLength(1);
     expect(directories.read(other)).toBeNull();
+  });
+
+  it("keeps who is on the host across a reconnect, but not devices or accepted invites", () => {
+    const host = createFakeHost();
+    const directories = createAccountDirectories();
+    const { replica, names } = createHostAccounts("host");
+    const first = { serverId: "host", epoch: 1, source: host.source, replica };
+    const phone: AccessCredentialSummary = {
+      id: "phone",
+      accountId: "alex",
+      alg: "ed25519",
+      publicKeyB64: "key",
+      label: "Phone",
+      clientType: "mobile",
+      createdAt: "2026-12-24T00:00:00Z",
+      lastUsedAt: "2026-12-24T00:00:00Z",
+      revokedAt: null,
+    };
+    expect(names()).toBeNull();
+
+    const disconnect = directories.subscribe(first, () => {});
+    host.streams[0].send([
+      account("owner", "Mo"),
+      { ...account("alex", "Alex"), credentials: [phone] },
+    ]);
+    disconnect();
+
+    const reconnected = { ...first, epoch: 2 };
+    const inviteFormSaw: string[] = [];
+    directories.follow(reconnected, (snapshot) => inviteFormSaw.push(idsOf(snapshot)));
+
+    expect(names()).toEqual(["Mo", "Alex"]);
+    expect(directories.read(reconnected)).toBeNull();
+    expect(inviteFormSaw).toEqual([]);
+
+    host.streams[1].send([account("owner", "Mo")]);
+    expect(names()).toEqual(["Mo"]);
+    expect(inviteFormSaw).toEqual(["owner"]);
+  });
+
+  it("keeps who is on the host when the list cannot be read", () => {
+    const host = createFakeHost();
+    const directories = createAccountDirectories();
+    const { replica, names } = createHostAccounts("host");
+    const connection = { serverId: "host", epoch: 1, source: host.source, replica };
+    directories.subscribe(connection, () => {});
+    host.streams[0].send([account("owner", "Mo"), account("alex", "Alex")]);
+
+    host.streams[0].fail(new Error("lost"));
+
+    expect(directories.read(connection)).toMatchObject({ snapshot: null, error: "lost" });
+    expect(names()).toEqual(["Mo", "Alex"]);
   });
 });

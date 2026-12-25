@@ -1,7 +1,6 @@
 import { ActionCover } from "@/actions";
 import {
   createContext,
-  use,
   useCallback,
   useContext,
   useEffect,
@@ -51,7 +50,7 @@ import {
   SheetHandle,
 } from "@/components/adaptive-modal-sheet";
 import { SPACING, type Theme } from "@/styles/theme";
-import { RetainedPanelActiveContext } from "@/components/retained-panel";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useMenuContext, MenuContextProvider } from "./menu-context";
 import { MenuPage } from "./menu-item";
 import { currentPageId, isSubPageOpen } from "./menu-navigation";
@@ -168,7 +167,7 @@ export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   const isSheet = presentation === "sheet";
   const [sheetMounted, setSheetMounted] = useState(isSheet && open);
   // Keep listening through dismissal. A closed sheet has no portal to remove.
-  const active = !isSheet || open || sheetMounted ? use(RetainedPanelActiveContext) : true;
+  const active = useRetainedPanelActive({ subscribe: !isSheet || open || sheetMounted });
 
   if (active && isSheet && open && !sheetMounted) {
     setSheetMounted(true);
@@ -905,7 +904,13 @@ function MenuSheetCanvasBody({
             <MenuSheetHeader title={headerTitle} onBack={onHeaderBack} trailing={headerTrailing} />
           </View>
         ) : null}
-        <View ref={bodyRef} onLayout={handleBodyLayout} style={bodyContainerStyle}>
+        {/* Clips or not depending on what the plugin mounts inside it, so it stays a native view. */}
+        <View
+          ref={bodyRef}
+          collapsable={false}
+          onLayout={handleBodyLayout}
+          style={bodyContainerStyle}
+        >
           <View
             onLayout={useIntrinsicMeasure ? handleStaticLayout : undefined}
             style={staticMeasureStyle}

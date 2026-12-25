@@ -272,6 +272,28 @@ describe("updatePlugins", () => {
 });
 
 describe("changing a plugin on several hosts", () => {
+  it("keeps showing an update while a quicker change starts and ends on another host", async () => {
+    const slow = new FakeHost(listedPlugin("acme/overlap"));
+    const quick = new FakeHost(listedPlugin("acme/overlap"));
+    const { access } = connect({ slow, quick });
+    const release = slow.hold();
+    const disable = () =>
+      changePlugin(access, { pluginId: "acme/overlap", serverIds: ["quick"], change: "disable" });
+    const updating = { kind: "update", done: 0, total: 1 };
+
+    const update = updatePlugins(access, [
+      { serverId: "slow", proposals: [updateFor("acme/overlap").proposal] },
+    ]);
+    const disabling = disable();
+    expect(getPluginRun("acme/overlap").progress).toEqual(updating);
+    await disabling;
+    expect(getPluginRun("acme/overlap").progress).toEqual(updating);
+
+    release();
+    await update;
+    expect(getPluginRun("acme/overlap")).toBe(IDLE_PLUGIN_RUN);
+  });
+
   it("turns it off where it can and says where it could not", async () => {
     const [good, bad] = [
       new FakeHost(listedPlugin("acme/toggle")),

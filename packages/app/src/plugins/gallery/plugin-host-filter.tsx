@@ -7,15 +7,10 @@ import type { PluginHost } from "./plugin-hosts";
 export function PluginHostFilter({
   hosts,
   selected,
-  includeAllHost = true,
-  hang = true,
   onSelect,
 }: {
   hosts: readonly PluginHost[];
   selected: string | null;
-  includeAllHost?: boolean;
-  /** `"end"` when the filter ends its row instead of leading it. */
-  hang?: true | "end";
   onSelect(serverId: string | null): void;
 }) {
   const select = useCallback(
@@ -27,8 +22,8 @@ export function PluginHostFilter({
       hosts={hosts}
       selectedHost={selected ?? ALL_HOSTS_OPTION_ID}
       onSelectHost={select}
-      includeAllHost={includeAllHost}
-      hang={hang}
+      includeAllHost
+      hang
       triggerTestID="plugin-host-filter"
       hostOptionTestID={hostOptionTestID}
     />

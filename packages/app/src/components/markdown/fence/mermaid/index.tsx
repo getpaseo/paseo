@@ -1,9 +1,8 @@
-import { useContext } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
-import { MarkdownStreamingContext } from "../../streaming-context";
+import type { CodeFenceRenderer } from "../registry";
 import { MermaidFenceHost } from "./host";
-export { splitMermaidFences } from "./segments";
+
 const ThemedHost = withUnistyles(MermaidFenceHost);
 const styles = (theme: Theme) => ({
   inheritedStyles: {
@@ -13,7 +12,9 @@ const styles = (theme: Theme) => ({
   },
   textStyle: { backgroundColor: theme.colors.surface2, padding: 12, borderRadius: 8 },
 });
-export function MermaidFence({ code }: { code: string }) {
-  const streaming = useContext(MarkdownStreamingContext);
-  return <ThemedHost code={code} phase={streaming ? "streaming" : "complete"} uniProps={styles} />;
-}
+
+export const mermaidCodeFenceRenderer: CodeFenceRenderer = {
+  languages: ["mermaid"],
+  priority: "builtin",
+  render: ({ code, phase }) => <ThemedHost code={code} phase={phase} uniProps={styles} />,
+};

@@ -296,7 +296,11 @@ import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
-import { DaemonSession, type DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
+import {
+  DaemonSession,
+  type DaemonPasswordChangeOutcome,
+  type DaemonRuntimeConfig,
+} from "./session/daemon/daemon-session.js";
 import type { DaemonWebSocketRuntimeDiagnosticSnapshot } from "./session/daemon/diagnostics.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
 import { HubExecutionController } from "./hub/execution-controller.js";
@@ -824,7 +828,7 @@ export interface SessionOptions {
   setDaemonPassword?: (input: {
     password: string | null;
     currentPassword?: string;
-  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  }) => Promise<DaemonPasswordChangeOutcome>;
 }
 
 export type SessionLifecycleIntent =
@@ -1339,6 +1343,7 @@ export class Session {
     });
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
+      getArchivingAt: (id) => this.workspaceArchiveOperations.getArchivingAt(id),
       paseoHome: this.paseoHome,
       unarchiveWorkspaceAgents: (request) =>
         unarchiveWorkspaceAgents({

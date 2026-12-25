@@ -241,6 +241,53 @@ async function fetchUsage(payload: unknown) {
   return source.fetch(account.input);
 }
 
+function fetchWeeklyUsage(remainingFraction: unknown) {
+  const buckets = [
+    {
+      id: "gemini-weekly",
+      name: "Weekly Limit Remaining",
+      window: "weekly",
+      remaining_fraction: remainingFraction,
+      reset_time: "2026-12-27T17:45:50Z",
+    },
+    {
+      id: "gemini-5h",
+      name: "Five Hour Limit Remaining",
+      window: "5h",
+      remaining_fraction: 0.9509783387184143,
+      reset_time: "2026-12-25T03:19:24Z",
+    },
+  ];
+  return fetchUsage({
+    status: "SUCCESS",
+    command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets }] } },
+  });
+}
+
+it.each([
+  [0, 100, 0],
+  [1, 0, 100],
+  [1.007751226425171, 0, 100], // gemini-weekly from agy 1.6.4 /usage
+  [Number.MAX_VALUE, 0, 100],
+])(
+  "maps a weekly remaining fraction of %s without affecting the 5h window",
+  async (fraction, usedPct, remainingPct) => {
+    expect(await fetchWeeklyUsage(fraction)).toMatchObject({
+      status: "available",
+      windows: [
+        { id: "gemini-5h", usedPct: expect.closeTo(4.902), remainingPct: expect.closeTo(95.098) },
+        { id: "gemini-weekly", usedPct, remainingPct, resetsAt: "2026-12-27T17:45:50Z" },
+      ],
+    });
+  },
+);
+
+it.each([-0.01, "0.5"])("rejects an invalid remaining fraction of %s", async (value) => {
+  await expect(fetchWeeklyUsage(value)).rejects.toMatchObject({
+    issues: [{ path: ["command", "data", "groups", 0, "buckets", 0, "remaining_fraction"] }],
+  });
+});
+
 it("reports per-model usage when agy omits window names", async () => {
   const result = await fetchUsage({
     status: "SUCCESS",

@@ -326,17 +326,17 @@ Open a host's **Providers** page and choose **Duplicate a provider**, or **Dupli
 
 The instance's page has:
 
-- **Name** and description. Renaming keeps its models and running agents.
+- **Rename**, on the pencil after the name or in the menu: its name and its **Description for agents**. Renaming keeps its models and running agents.
 - For Claude and Codex, choose **Config folder**, **Credential source** and **Base URL** independently. **Default** uses the CLI folder. **Managed** creates a private folder and can link instructions and skills. **Custom** points the CLI at a folder you manage. Choose **CLI login** with Managed or Custom to copy the login command.
 - **Sign in from a terminal**, when the instance needs its own login: a command to copy and run on the host. Paseo has no in-app sign-in for built-in providers.
 - **Advanced**: its launch command and environment variable names. Read-only; edit `config.json` to change them.
 - **Remove**, which deletes the entry, any managed folder and its saved keys.
 
-| What                                  | Where on the host                                        |
-| ------------------------------------- | -------------------------------------------------------- |
-| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`                 |
-| Secret settings, such as API keys     | `$PASEO_HOME/provider-secrets.json`, never `config.json` |
-| Managed folder                        | `$PASEO_HOME/providers/<id>/`                            |
+| What                                  | Where on the host                           |
+| ------------------------------------- | ------------------------------------------- |
+| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`    |
+| Secret settings, such as API keys     | `$PASEO_HOME/paseo.db`, never `config.json` |
+| Managed folder                        | `$PASEO_HOME/providers/<id>/`               |
 
 Settings come from the provider's instance hooks, so a provider without them shows only its name and the common controls.
 
@@ -770,7 +770,7 @@ Every entry under `agents.providers` accepts these fields:
 | ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
 | `extends`          | `string`                  | Yes (custom only) | Registered provider ID to inherit from, or `"acp"`                 |
 | `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
-| `description`      | `string`                  | No                | Short description shown in the UI                                  |
+| `description`      | `string`                  | No                | Read by agents when they list providers                            |
 | `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
 | `env`              | `Record<string, string>`  | No                | Environment variables to set for the agent process                 |
 | `options`          | `Record<string, unknown>` | No                | Provider-specific options such as `supportsMcpServers: false`      |

@@ -1,25 +1,36 @@
 import { expect } from "../support/fixtures";
-import { test } from "../support/helpers/plugin-directory";
+import { openListingPage, test } from "../support/helpers/plugin-directory";
 import {
   confirmInstall,
   expectPluginHosts,
   expectPluginStatus,
+  goBackInHostsMenu,
   hostMenuRow,
   installSheet,
   openHostsMenu,
   openListingInstall,
+  openPageInstall,
+  openPluginLink,
   openPluginsWithHosts,
+  selectHostAction,
   selectPluginsHost,
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
-import { expectToast, selectInstalledTab } from "../support/helpers/plugin-gallery";
+import {
+  backToPlugins,
+  expectToast,
+  openPluginPage,
+  pluginPageHost,
+  selectInstalledTab,
+  selectPluginPageHostAction,
+} from "../support/helpers/plugin-gallery";
 
 // Each install clones a repository on a real daemon, and these flows run several of them.
 test.describe.configure({ timeout: 120_000 });
 
 const OFFLINE_HOST = { serverId: "build-box", label: "build-box" };
 
-test("installs, turns off, and uninstalls a plugin across hosts from All hosts", async ({
+test("installs, disables, and uninstalls a plugin on each host from its row", async ({
   page,
   directoryHost,
   otherDirectoryHost,
@@ -44,28 +55,64 @@ test("installs, turns off, and uninstalls a plugin across hosts from All hosts",
   await test.step("the remaining host installs from the row's menu", async () => {
     await selectInstalledTab(page);
     await openHostsMenu(page);
+    await expect(hostMenuRow(page, laptop.serverId)).toContainText("Enabled");
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Not installed");
     await expect(hostMenuRow(page, OFFLINE_HOST.serverId)).toContainText("Offline");
-    await page.getByTestId("plugin-hosts-install").click();
+    await hostMenuRow(page, workstation.serverId).click();
     await confirmInstall(page, "on workstation");
     await expectPluginHosts(page, "2 hosts");
   });
 
-  await test.step("one host's switch leaves the other host running", async () => {
+  await test.step("disabling it on one host leaves the other host running", async () => {
+    await selectHostAction(page, workstation.serverId, "Disable");
+    await expectPluginStatus(page, "Disabled on workstation");
     await openHostsMenu(page);
-    await hostMenuRow(page, workstation.serverId).click();
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Disabled");
+    await expect(hostMenuRow(page, laptop.serverId)).toContainText("Enabled");
     await page.keyboard.press("Escape");
-    await expectPluginStatus(page, "Off on workstation");
   });
 
-  await test.step("uninstalling names every host it reaches", async () => {
+  await test.step("uninstalling from one host names only that host", async () => {
     page.once("dialog", (dialog) => {
-      expect(dialog.message()).toContain("laptop");
       expect(dialog.message()).toContain("workstation");
+      expect(dialog.message()).not.toContain("laptop");
       void dialog.accept();
     });
+    await selectHostAction(page, workstation.serverId, "Uninstall");
+    await expectPluginHosts(page, "1 of 2 hosts");
+  });
+
+  await test.step("the plugin's page has a row for each host with its own controls", async () => {
+    await openPluginPage(page, "Directory example", "directory-example");
+    await expect(page.getByTestId("plugin-page-hosts")).toContainText("build-box is offline");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Not installed");
+    await openPageInstall(page, workstation);
+    await confirmInstall(page, "on workstation");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Enabled", {
+      timeout: 60_000,
+    });
+    await selectPluginPageHostAction(page, laptop.serverId, "Disable");
+    await expect(pluginPageHost(page, laptop.serverId)).toContainText("Disabled");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Enabled");
+  });
+
+  await test.step("a link to the plugin on one host shows it on every host", async () => {
+    await openPluginLink(page, workstation.serverId);
+    await expect(pluginPageHost(page, laptop.serverId)).toContainText("Disabled");
+    page.once("dialog", (dialog) => dialog.accept());
+    await selectPluginPageHostAction(page, workstation.serverId, "Uninstall");
+    await expect(pluginPageHost(page, workstation.serverId)).toContainText("Not installed");
+    await expect(pluginPageHost(page, laptop.serverId)).toContainText("Disabled");
+    await backToPlugins(page, "directory-example");
+  });
+
+  await test.step("on a phone a host opens its actions in the same sheet, with a way back", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
     await openHostsMenu(page);
-    await page.getByTestId("plugin-hosts-uninstall").click();
-    await expect(page.getByTestId("plugin-row-directory-example")).toHaveCount(0);
+    await hostMenuRow(page, laptop.serverId).click();
+    await expect(page.getByRole("menuitem", { name: "Uninstall", exact: true })).toBeVisible();
+    await goBackInHostsMenu(page);
+    await expect(hostMenuRow(page, workstation.serverId)).toContainText("Not installed");
   });
 });
 
@@ -115,6 +162,15 @@ test("an install only reaches the hosts whose directory lists the plugin shown",
   ).toContainText("Directory differs");
   await confirmInstall(page, "on laptop");
   await expectPluginHosts(page, "1 of 2 hosts");
+
+  await test.step("opened from the other host's directory, it installs there as listed", async () => {
+    await selectPluginsHost(page, workstation.serverId);
+    await openListingPage(page);
+    await openPageInstall(page, workstation);
+    await expect(installSheet(page).getByTestId("plugin-install-confirm")).toHaveText(
+      "Install on workstation",
+    );
+  });
 });
 
 test("the install sheet shows what the directory has now, not what was browsed", async ({

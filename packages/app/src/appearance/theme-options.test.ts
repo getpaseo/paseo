@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { darkTheme } from "@/styles/theme";
+import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
 import { resolveThemeCatalog, resolveWindowChromeAppearance } from "./theme-catalog";
 import type { PluginThemeOption } from "@/plugins/themes";
 
@@ -39,7 +39,7 @@ describe("resolveThemeCatalog", () => {
     });
 
     expect(options.map((option) => option.id)).toEqual([
-      "auto",
+      "system",
       "light",
       "dark",
       "zinc",
@@ -79,16 +79,41 @@ describe("resolveThemeCatalog", () => {
       onSelectPlugin: () => undefined,
     });
     expect(missingPlugin.filter((option) => option.selected).map((option) => option.id)).toEqual([
-      "auto",
+      "system",
     ]);
-    missingPlugin.find((option) => option.id === "auto")?.select();
-    expect(selected).toEqual(["auto"]);
+    missingPlugin.find((option) => option.id === "system")?.select();
+    expect(selected).toEqual(["system"]);
   });
 
-  it("maps auto and missing plugin fallback to system chrome appearance across Light -> Dark -> System", () => {
+  it.each([
+    { theme: "system", selected: true, picks: "system", darkSide: darkPureBlackTheme },
+    { theme: "light", selected: false, picks: "system", darkSide: darkPureBlackTheme },
+    { theme: "auto", selected: true, picks: "auto", darkSide: darkTheme },
+  ] as const)(
+    "offers one System tile that picks $picks while $theme is saved",
+    ({ theme, selected, picks, darkSide }) => {
+      const picked: string[] = [];
+      const systemTiles = resolveThemeCatalog({
+        theme,
+        pluginThemes: [],
+        selectedPluginTheme: null,
+        labelForBuiltIn: (name) => `label:${name}`,
+        onSelectBuiltIn: (name) => picked.push(name),
+        onSelectPlugin: () => undefined,
+      }).filter((option) => option.colorScheme === null);
+
+      expect(systemTiles).toHaveLength(1);
+      expect(systemTiles[0]).toMatchObject({ id: "system", label: "label:system", selected });
+      expect(systemTiles[0]?.previewTheme).toEqual({ light: lightTheme, dark: darkSide });
+      systemTiles[0]?.select();
+      expect(picked).toEqual([picks]);
+    },
+  );
+
+  it("maps System and missing plugin fallback to system chrome appearance across Light -> Dark -> System", () => {
     expect(
       resolveWindowChromeAppearance({
-        theme: "auto",
+        theme: "system",
         hasContributedTheme: false,
         colorScheme: "light",
       }),
@@ -100,14 +125,12 @@ describe("resolveThemeCatalog", () => {
         colorScheme: "dark",
       }),
     ).toBe("dark");
-    // Switching back to System ("auto") while theme.colorScheme still reads "dark" must emit "system".
-    expect(
-      resolveWindowChromeAppearance({
-        theme: "auto",
-        hasContributedTheme: false,
-        colorScheme: "dark",
-      }),
-    ).toBe("system");
+    // Switching back to System while theme.colorScheme still reads "dark" must emit "system".
+    for (const theme of ["system", "auto"] as const) {
+      expect(
+        resolveWindowChromeAppearance({ theme, hasContributedTheme: false, colorScheme: "dark" }),
+      ).toBe("system");
+    }
     expect(
       resolveWindowChromeAppearance({
         theme: "plugin",

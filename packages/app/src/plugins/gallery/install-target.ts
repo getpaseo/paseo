@@ -30,13 +30,13 @@ export type InstallTarget =
       serverIds?: readonly string[];
     };
 
-/** A listing as the directory of the host `serverId` has it. */
+/** A listing as the directory of the host `serverId` has it, once that host is known. */
 export function listingInstallChoice(
   {
     serverId,
     listing,
     detail,
-  }: { serverId: string; listing: PluginListing; detail?: PluginListingDetail },
+  }: { serverId: string | undefined; listing: PluginListing; detail?: PluginListingDetail },
   language: string,
 ): InstallChoice {
   return {
@@ -58,7 +58,7 @@ export function listingInstallChoice(
  */
 export function installedPluginChoice(
   entry: PluginAcrossHosts,
-  directory: { serverId: string; listing: PluginListing | undefined },
+  directory: { serverId: string | undefined; listing: PluginListing | undefined },
   language: string,
 ): InstallChoice | undefined {
   const { serverId, listing } = directory;
@@ -67,7 +67,7 @@ export function installedPluginChoice(
   if (!source) return undefined;
   return {
     listingId,
-    readerId: listingId && serverId,
+    readerId: listingId ? serverId : undefined,
     source,
     subject: listingId ?? entry.id,
     name: pluginDisplayName(plugin),

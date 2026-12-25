@@ -6,7 +6,6 @@ import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
 import BookOpen from "lucide-react-native/icons/book-open";
 import Bug from "lucide-react-native/icons/bug";
 import Code2 from "lucide-react-native/icons/code-xml";
-import FileText from "lucide-react-native/icons/file-text";
 import Globe from "lucide-react-native/icons/globe";
 import Heart from "lucide-react-native/icons/heart";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
@@ -16,10 +15,6 @@ import Package from "lucide-react-native/icons/package";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import Power from "lucide-react-native/icons/power";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
-import ShieldAlert from "lucide-react-native/icons/shield-alert";
-import ShieldCheck from "lucide-react-native/icons/shield-check";
-import ShieldOff from "lucide-react-native/icons/shield-off";
-import Trash2 from "lucide-react-native/icons/trash";
 import type { PluginListItem, PluginLogEntry } from "@getpaseo/protocol/messages";
 import {
   pluginReportBugUrl,
@@ -36,7 +31,6 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -52,35 +46,22 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
 import { useFetchQuery } from "@/data/query";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import {
-  pluginExecutionApprovals,
-  usePluginExecutionDecision,
-  type PluginExecutionDecision,
-} from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
-import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { pluginErrorText } from "./error-text";
 import { InstallPluginSheet } from "./install-sheet";
+import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
 import type { PluginChange, PluginOperationKind } from "./operations";
-import { readyHosts } from "./plugin-hosts";
+import { manageableHosts, readyHosts } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 const SUBMIT_PLUGIN_URL =
   "https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml";
 const ThemedMore = withUnistyles(MoreHorizontal);
-const dangerIconMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedPower = withUnistyles(Power);
 const ThemedArrow = withUnistyles(ArrowUpRight);
-const ThemedRotate = withUnistyles(RotateCw);
-const ThemedShieldAlert = withUnistyles(ShieldAlert);
-const ThemedShieldCheck = withUnistyles(ShieldCheck);
-const ThemedShieldOff = withUnistyles(ShieldOff);
-const ThemedLogs = withUnistyles(FileText);
-const ThemedTrash = withUnistyles(Trash2);
 const ThemedBug = withUnistyles(Bug);
 const ThemedPackage = withUnistyles(Package);
 const ThemedGlobe = withUnistyles(Globe);
@@ -92,12 +73,6 @@ const ThemedHistory = withUnistyles(History);
 const installIcon = <ThemedPackagePlus size={14} uniProps={mutedIconColorMapping} />;
 const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
 const linkIcon = <ThemedArrow size={14} uniProps={mutedIconColorMapping} />;
-const reloadIcon = <ThemedRotate size={14} uniProps={mutedIconColorMapping} />;
-const requiredIcon = <ThemedShieldAlert size={14} uniProps={mutedIconColorMapping} />;
-const shieldAllowIcon = <ThemedShieldCheck size={14} uniProps={mutedIconColorMapping} />;
-const shieldBlockIcon = <ThemedShieldOff size={14} uniProps={mutedIconColorMapping} />;
-const logsIcon = <ThemedLogs size={14} uniProps={mutedIconColorMapping} />;
-const removeIcon = <ThemedTrash size={14} uniProps={dangerIconMapping} />;
 const bugIcon = <ThemedBug size={14} uniProps={mutedIconColorMapping} />;
 const packageIcon = <ThemedPackage size={14} uniProps={mutedIconColorMapping} />;
 const globeIcon = <ThemedGlobe size={14} uniProps={mutedIconColorMapping} />;
@@ -137,7 +112,8 @@ type TriggerState = PressableStateCallbackType & { hovered?: boolean; open?: boo
 // content rail and the frame does not grow the row.
 const TRIGGER_HANG = iconButtonChromeHang("small");
 
-function MenuTrigger({ label, testID }: { label: string; testID: string }) {
+/** The ⋯ that opens a menu. */
+export function MenuTrigger({ label, testID }: { label: string; testID: string }) {
   const compact = useIsCompactFormFactor();
   const style = useIconButtonChromeStyle({ size: "small", compact, style: styles.trigger });
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
@@ -163,7 +139,9 @@ export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
   const { t } = useTranslation();
   const toast = useToast();
   const { scope, shown } = gallery;
-  const sourceInstallSupported = readyHosts(shown).some((host) => host.installs.sources);
+  const sourceInstallSupported = manageableHosts(readyHosts(shown)).some(
+    (host) => host.installs.sources,
+  );
   // Turning every plugin off is a decision about one host.
   const host = scope.kind === "host" ? scope.host : null;
   const { config, patchConfig } = useDaemonConfig(host?.serverId ?? null);
@@ -196,11 +174,11 @@ export function PluginGalleryMenu({ gallery }: { gallery: PluginGallery }) {
               {t("settings.plugins.gallery.actions.installFromSource")}
             </DropdownMenuItem>
           ) : null}
-          {host ? (
+          {host?.canManage ? (
             <DropdownMenuItem leading={powerIcon} onSelect={toggle} disabled={!config}>
               {pluginsOn
-                ? t("settings.plugins.gallery.actions.turnOff")
-                : t("settings.plugins.gallery.actions.turnOnAll")}
+                ? t("settings.plugins.gallery.actions.disableAll")
+                : t("settings.plugins.gallery.actions.enableAll")}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem leading={linkIcon} onSelect={submit}>
@@ -237,17 +215,24 @@ function CustomLinkMenuItem({ entry }: { entry: SafeActionLink }) {
   );
 }
 
-function ListingMenuItems({
-  repoHref,
-  bugHref,
-  npmHref,
-  customLinks,
-}: {
+interface ListingLinks {
   repoHref?: string;
   bugHref?: string;
   npmHref?: string;
   customLinks: readonly SafeActionLink[];
-}) {
+}
+
+/** Where a plugin's menu can lead, or null when it leads nowhere. */
+function listingLinks(listing?: PluginListing, repositoryUrl?: string): ListingLinks | null {
+  const repoHref = pluginSafeHttpsUrl(repositoryUrl ?? listing?.repository.url);
+  const bugHref = reportBugUrl(repoHref);
+  const npmHref = listingNpmUrl(listing);
+  const customLinks = collectSafeLinks(listing);
+  if (!repoHref && !bugHref && !npmHref && customLinks.length === 0) return null;
+  return { repoHref, bugHref, npmHref, customLinks };
+}
+
+function ListingMenuItems({ repoHref, bugHref, npmHref, customLinks }: ListingLinks) {
   const { t } = useTranslation();
   const openRepository = useCallback(() => {
     if (repoHref) void openExternalUrl(repoHref);
@@ -284,102 +269,6 @@ function ListingMenuItems({
   );
 }
 
-function InstalledMenuHeader({
-  plugin,
-  logsSupported,
-  requiredSupported,
-  clientDecision,
-  pendingAction,
-  hasListingLinks,
-  onReload,
-  onOpenLogs,
-  onToggleRequired,
-  onToggleClientExecution,
-}: {
-  plugin: PluginListItem;
-  logsSupported: boolean;
-  requiredSupported: boolean;
-  clientDecision: PluginExecutionDecision | null;
-  pendingAction?: PluginOperationKind;
-  hasListingLinks: boolean;
-  onReload(): void;
-  onOpenLogs(): void;
-  onToggleRequired(): void;
-  onToggleClientExecution(): void;
-}) {
-  const { t } = useTranslation();
-  const isRequired = plugin.required === true;
-  return (
-    <>
-      <DropdownMenuItem
-        leading={reloadIcon}
-        onSelect={onReload}
-        disabled={!plugin.enabled || pendingAction !== undefined}
-        status={pendingAction === "reload" ? "pending" : "idle"}
-        pendingLabel={t("settings.plugins.actions.reloading")}
-      >
-        {t("settings.plugins.actions.reload")}
-      </DropdownMenuItem>
-      {requiredSupported ? (
-        <DropdownMenuCheckboxItem
-          leading={requiredIcon}
-          checked={isRequired}
-          onToggle={onToggleRequired}
-          closeOnSelect
-          disabled={pendingAction !== undefined || (!isRequired && plugin.status !== "running")}
-          status={pendingAction === "require" || pendingAction === "unrequire" ? "pending" : "idle"}
-          pendingLabel={t("settings.plugins.required.saving")}
-          description={t("settings.plugins.required.description")}
-          testID={`plugin-required-${plugin.id}`}
-        >
-          {t("settings.plugins.required.label")}
-        </DropdownMenuCheckboxItem>
-      ) : null}
-      {logsSupported ? (
-        <DropdownMenuItem leading={logsIcon} onSelect={onOpenLogs}>
-          {t("settings.plugins.logs.action")}
-        </DropdownMenuItem>
-      ) : null}
-      {clientDecision !== null ? (
-        <DropdownMenuItem
-          leading={clientDecision === "approved" ? shieldBlockIcon : shieldAllowIcon}
-          onSelect={onToggleClientExecution}
-        >
-          {clientDecision === "approved"
-            ? t("settings.plugins.clientExecution.blockAction")
-            : t("settings.plugins.clientExecution.allowAction")}
-        </DropdownMenuItem>
-      ) : null}
-      {hasListingLinks ? <DropdownMenuSeparator /> : null}
-    </>
-  );
-}
-
-function InstalledMenuRemove({
-  pendingAction,
-  onRemove,
-}: {
-  pendingAction?: PluginOperationKind;
-  onRemove(): void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        destructive
-        leading={removeIcon}
-        onSelect={onRemove}
-        disabled={pendingAction !== undefined}
-        status={pendingAction === "remove" ? "pending" : "idle"}
-        pendingLabel={t("settings.plugins.actions.removing")}
-      >
-        {t("settings.plugins.actions.remove")}
-      </DropdownMenuItem>
-    </>
-  );
-}
-
 function listingNpmUrl(listing?: PluginListing): string | undefined {
   if (listing?.artifact.kind === "npm" && listing.artifact.package) {
     return `https://www.npmjs.com/package/${listing.artifact.package}`;
@@ -387,27 +276,11 @@ function listingNpmUrl(listing?: PluginListing): string | undefined {
   return undefined;
 }
 
-function usePluginClientExecutionToggle(serverId: string, plugin?: PluginListItem) {
-  const { t } = useTranslation();
-  const toast = useToast();
-  const decision = usePluginExecutionDecision(serverId, plugin?.id ?? "");
-  const toggle = useCallback(() => {
-    if (!plugin || decision === null) return;
-    const nextDecision: PluginExecutionDecision = decision === "approved" ? "declined" : "approved";
-    pluginExecutionApprovals.setDecision(serverId, plugin.id, nextDecision);
-    const toastKey =
-      nextDecision === "approved"
-        ? "settings.plugins.clientExecution.allowedToast"
-        : "settings.plugins.clientExecution.blockedToast";
-    toast.show(t(toastKey, { name: pluginDisplayName(plugin) }), { variant: "success" });
-  }, [decision, plugin, serverId, t, toast]);
-  return { decision, toggle };
-}
-
 /** One plugin's actions menu on its page (works for both installed plugins and directory listings). */
 export function PluginActionsMenu({
   serverId,
   plugin,
+  canManage,
   listing,
   displayName,
   repositoryUrl,
@@ -417,6 +290,8 @@ export function PluginActionsMenu({
 }: {
   serverId: string;
   plugin?: PluginListItem;
+  /** Whether this account can reload, require, read the logs of or remove the installed plugin. */
+  canManage: boolean;
   listing?: PluginListing;
   displayName?: string;
   repositoryUrl?: string;
@@ -425,27 +300,14 @@ export function PluginActionsMenu({
   onRemove?(): void;
 }) {
   const { t } = useTranslation();
-  // COMPAT(pluginLogs): added in v0.4.0, remove gate after 2027-08-16.
-  const logsSupported = useHostFeature(serverId, "pluginLogs");
-  // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09.
-  const requiredSupported = useHostFeature(serverId, "pluginRequired");
-  const { decision: clientDecision, toggle: toggleClientExecution } =
-    usePluginClientExecutionToggle(serverId, plugin);
+  const actions = useInstalledActions(serverId, plugin, canManage);
   const [logsOpen, setLogsOpen] = useState(false);
-  const reload = useCallback(() => onChange?.("reload"), [onChange]);
+  const change = useCallback((next: PluginChange) => onChange?.(next), [onChange]);
   const remove = useCallback(() => onRemove?.(), [onRemove]);
-  const toggleRequired = useCallback(
-    () => onChange?.(plugin?.required ? "unrequire" : "require"),
-    [onChange, plugin?.required],
-  );
   const openLogs = useCallback(() => setLogsOpen(true), []);
   const closeLogs = useCallback(() => setLogsOpen(false), []);
-  const repoHref = pluginSafeHttpsUrl(repositoryUrl ?? listing?.repository.url);
-  const bugHref = reportBugUrl(repoHref);
-  const npmHref = listingNpmUrl(listing);
-  const customLinks = useMemo(() => collectSafeLinks(listing), [listing]);
-  const hasListingLinks = Boolean(repoHref || bugHref || npmHref || customLinks.length > 0);
-  if (!plugin && !hasListingLinks) return null;
+  const links = useMemo(() => listingLinks(listing, repositoryUrl), [listing, repositoryUrl]);
+  if (actions.length === 0 && !links) return null;
 
   const fallbackName = plugin ? pluginDisplayName(plugin) : (listing?.name ?? "");
   const label = t("settings.plugins.actions.menu", { name: displayName ?? fallbackName });
@@ -459,26 +321,23 @@ export function PluginActionsMenu({
         <MenuTrigger label={label} testID={testId} />
         <DropdownMenuContent align="end" width={230} sheetTitle={label}>
           {plugin ? (
-            <InstalledMenuHeader
+            <InstalledPluginItems
+              serverId={serverId}
               plugin={plugin}
-              logsSupported={logsSupported}
-              requiredSupported={requiredSupported}
-              clientDecision={clientDecision}
+              actions={actions}
               pendingAction={pendingAction}
-              hasListingLinks={hasListingLinks}
-              onReload={reload}
+              onChange={change}
               onOpenLogs={openLogs}
-              onToggleRequired={toggleRequired}
-              onToggleClientExecution={toggleClientExecution}
             />
           ) : null}
-          <ListingMenuItems
-            repoHref={repoHref}
-            bugHref={bugHref}
-            npmHref={npmHref}
-            customLinks={customLinks}
-          />
-          {plugin ? <InstalledMenuRemove pendingAction={pendingAction} onRemove={remove} /> : null}
+          {actions.length > 0 && links ? <DropdownMenuSeparator /> : null}
+          {links ? <ListingMenuItems {...links} /> : null}
+          {actions.includes("uninstall") ? (
+            <>
+              <DropdownMenuSeparator />
+              <UninstallItem pendingAction={pendingAction} onSelect={remove} />
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       {plugin && logsOpen ? (
@@ -488,7 +347,7 @@ export function PluginActionsMenu({
   );
 }
 
-function PluginLogsSheet({
+export function PluginLogsSheet({
   serverId,
   plugin,
   onClose,

@@ -11,10 +11,10 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { usePluginActivity, useWhere } from "./host-copy";
 import { PluginHostMenu } from "./host-menu";
+import { OfflineHosts } from "./host-states";
 import { installedPluginChoice, type InstallTarget } from "./install-target";
 import {
   installedVersion,
@@ -22,6 +22,7 @@ import {
   listingAuthorAvatar,
   listingText,
   shortRevision,
+  updateVersion,
 } from "./listing";
 import {
   pluginExceptions,
@@ -32,7 +33,8 @@ import {
   type PluginHost,
 } from "./plugin-hosts";
 import { PluginRow, type PluginRowNote } from "./plugin-row";
-import { buildPluginListingRoute, buildPluginPageRoute } from "./routes";
+import type { ListingLinks } from "./queries";
+import { buildPluginPageRoute } from "./routes";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 export function installedPluginDescription(
@@ -70,21 +72,18 @@ interface EntryRowProps {
   gallery: PluginGallery;
   entry: PluginAcrossHosts;
   listing?: PluginListing;
-  onPrepareOpen(listingId: string | undefined): void;
+  links: ListingLinks;
 }
 
 /** What every row for an installed plugin shows and opens: its page on the first host it is on. */
-function useEntryRow({ entry, listing, onPrepareOpen }: EntryRowProps) {
+function useEntryRow({ entry, listing, links }: EntryRowProps) {
   const name = pluginDisplayName(entry.plugin);
   const { serverId } = entry.copies[0]!.host;
   const open = useCallback(
     () => router.push(buildPluginPageRoute(serverId, entry.id)),
     [entry.id, serverId],
   );
-  const prepare = useCallback(
-    () => onPrepareOpen(entry.listingId),
-    [entry.listingId, onPrepareOpen],
-  );
+  const prepare = useCallback(() => links.prepare(entry.listingId), [entry.listingId, links]);
   return {
     name,
     icon: listing?.icon,
@@ -108,16 +107,11 @@ function installedMeta({ plugin, copies }: PluginAcrossHosts, listing: PluginLis
   return version ? `${listingAuthor(listing)} · ${version}` : listingAuthor(listing);
 }
 
-function updateTarget({ update }: HostCopy): string | undefined {
-  const target = update?.target;
-  return target?.kind === "npm" ? target.version : target?.commit.slice(0, 7);
-}
-
 /** "1.1.0 → 1.2.0 · mac-mini": the versions where the hosts agree, and where the update goes. */
 function useUpdateMeta(gallery: PluginGallery, copies: readonly HostCopy[]) {
   const { t } = useTranslation();
   const from = shared(copies, ({ update }) => shortRevision(update?.current?.currentRevision));
-  const to = shared(copies, updateTarget);
+  const to = shared(copies, ({ update }) => updateVersion(update));
   const parts = [from && to ? `${from} → ${to}` : to];
   if (gallery.scope.kind === "all")
     parts.push(
@@ -203,7 +197,7 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
       <Switch
         value={plugin.enabled}
         onValueChange={toggle}
-        disabled={run.progress !== null}
+        disabled={run.progress !== null || !copy.host.canManage}
         accessibilityLabel={`${row.name}: ${t(
           plugin.enabled ? "settings.plugins.actions.disable" : "settings.plugins.actions.enable",
         )}`}
@@ -215,12 +209,13 @@ function InstalledRow({ copy, ...props }: EntryRowProps & { copy: HostCopy }) {
 function useExceptionNotes(entry: PluginAcrossHosts): PluginRowNote[] {
   const { t } = useTranslation();
   const where = useWhere();
-  const { failed, off, offEverywhere } = pluginExceptions(entry);
+  const { failed, disabled, disabledEverywhere } = pluginExceptions(entry);
   const notes: PluginRowNote[] = [];
-  if (offEverywhere) notes.push({ text: t("settings.plugins.gallery.hosts.off"), tone: "muted" });
-  else if (off.length > 0)
+  if (disabledEverywhere)
+    notes.push({ text: t("settings.plugins.gallery.hosts.disabled"), tone: "muted" });
+  else if (disabled.length > 0)
     notes.push({
-      text: t("settings.plugins.gallery.hosts.offOn", { where: where(off) }),
+      text: t("settings.plugins.gallery.hosts.disabledOn", { where: where(disabled) }),
       tone: "muted",
     });
   if (failed.length > 0)
@@ -231,7 +226,7 @@ function useExceptionNotes(entry: PluginAcrossHosts): PluginRowNote[] {
   return notes;
 }
 
-/** A plugin across every host: the hosts it is on, and the ones where it is off or failed. */
+/** A plugin across every host: the hosts it is on, and the ones where it is disabled or failed. */
 function InstalledEverywhereRow({
   onInstall,
   ...props
@@ -273,7 +268,7 @@ function InstalledEverywhereRow({
   );
 }
 
-/** A plugin the shown host lacks. It opens the listing, where the host filter still applies. */
+/** A plugin the shown host lacks. It opens the listing. */
 function OtherHostRow({
   onInstall,
   ...props
@@ -281,14 +276,14 @@ function OtherHostRow({
   onInstall(entry: PluginAcrossHosts): void;
 }) {
   const { t, i18n } = useTranslation();
-  const { gallery, entry, listing } = props;
+  const { gallery, entry, listing, links } = props;
   const row = useEntryRow(props);
   const subjects = { listingId: entry.listingId, pluginId: entry.id };
   const { progress, installError } = usePluginActivity(gallery, subjects, undefined);
   const { listingId } = entry;
   const openListing = useCallback(() => {
-    if (listingId) router.push(buildPluginListingRoute(listingId));
-  }, [listingId]);
+    if (listingId) links.open(listingId);
+  }, [links, listingId]);
   const install = useCallback(() => onInstall(entry), [entry, onInstall]);
   const hostLabels = entry.copies.map((copy) => copy.host.label).join(", ");
   const label = installError
@@ -339,39 +334,23 @@ function SectionAction({
   );
 }
 
-/** Which hosts are missing from the list, since it only covers the ones that are connected. */
-function OfflineHosts({ hosts }: { hosts: readonly PluginHost[] }) {
-  const { t } = useTranslation();
-  const [first] = hosts;
-  if (!first) return null;
-  return (
-    <View style={styles.offline} testID="plugin-hosts-offline">
-      {hosts.length === 1 ? <HostStatusIcon serverId={first.serverId} /> : null}
-      <Text style={styles.offlineText} numberOfLines={1}>
-        {hosts.length === 1
-          ? t("settings.plugins.gallery.hosts.isOffline", { host: first.label })
-          : t("settings.plugins.gallery.hosts.manyOffline", { count: hosts.length })}
-      </Text>
-    </View>
-  );
-}
-
 export function InstalledTab({
   gallery,
   directory,
   query,
   onBrowse,
   onInstall,
-  onPrepareOpen,
+  links,
 }: {
   gallery: PluginGallery;
   /** One host's directory by listing ID, for icons and authors. Empty until it loads. */
   directory: { serverId: string; listings: ReadonlyMap<string, PluginListing> };
   query: string;
-  onBrowse(): void;
+  /** Absent when no shown host can install from the directory. */
+  onBrowse?(): void;
   /** Asks before installing. */
   onInstall(target: InstallTarget): void;
-  onPrepareOpen(listingId: string | undefined): void;
+  links: ListingLinks;
 }) {
   const { t, i18n } = useTranslation();
   const { commands, hosts, plugins, scope } = gallery;
@@ -449,14 +428,10 @@ export function InstalledTab({
       ) : undefined,
     [installAll, missing.length, t],
   );
-  const offline = useMemo(
-    () =>
-      host ? undefined : <OfflineHosts hosts={hosts.filter((item) => item.state === "offline")} />,
-    [host, hosts],
-  );
+  const offline = useMemo(() => (host ? undefined : <OfflineHosts hosts={hosts} />), [host, hosts]);
 
   function rowProps(entry: PluginAcrossHosts) {
-    return { gallery, entry, listing: listingOf(entry), onPrepareOpen };
+    return { gallery, entry, listing: listingOf(entry), links };
   }
   const rows = shown.map((entry) =>
     host ? (
@@ -491,7 +466,7 @@ export function InstalledTab({
                   ? t("settings.plugins.gallery.empty.noMatches")
                   : t("settings.plugins.states.empty")}
               </Text>
-              {normalizedQuery ? null : (
+              {normalizedQuery || !onBrowse ? null : (
                 <Button variant="outline" onPress={onBrowse}>
                   {t("settings.plugins.gallery.actions.browse")}
                 </Button>
@@ -522,6 +497,4 @@ const styles = StyleSheet.create((theme) => ({
   emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // Only the label shows, so the padding and border around it hang past the card's edge.
   sectionAction: { marginRight: -(theme.spacing[3] + 1) },
-  offline: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
-  offlineText: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));

@@ -154,7 +154,7 @@ function createImportWorkspace(
         updatedAt: "2026-04-30T00:00:00.000Z",
       });
       return {
-        value: await operation(workspace),
+        value: await operation(workspace, async () => {}),
         createdWorkspace: null,
       };
     },
@@ -1027,6 +1027,7 @@ test("importProviderSession uses the provider import path with the requested lab
       providerHandleId: "thread-imported",
       cwd: "/tmp/imported-agent",
       workspaceId: "ws-restored",
+      assertWorkspaceActive: expect.any(Function),
       labels: { source: "import" },
     },
   ]);
@@ -1790,6 +1791,7 @@ test.each(["disabled", "symlink"] as const)(
 
 async function createRealWorkspaceImportEnv(
   sessions: Record<string, { title?: string; firstUserMessage?: string }>,
+  getArchivingAt?: (workspaceId: string) => string | null,
 ) {
   const root = mkdtempSync(path.join(tmpdir(), "paseo-import-workspace-title-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -1805,6 +1807,7 @@ async function createRealWorkspaceImportEnv(
   await workspaceRegistry.initialize();
   await projectRegistry.initialize();
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    getArchivingAt,
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -1813,6 +1816,8 @@ async function createRealWorkspaceImportEnv(
     logger,
   });
 
+  const closeSession = vi.fn(async () => {});
+  const idFactory = vi.fn(() => randomUUID());
   const client: AgentClient = {
     provider: "codex",
     capabilities: TEST_CAPABILITIES,
@@ -1828,7 +1833,7 @@ async function createRealWorkspaceImportEnv(
       streamHistory: async function* () {},
       subscribe: () => () => {},
       interrupt: async () => {},
-      close: async () => {},
+      close: closeSession,
       getRuntimeInfo: async () => ({
         provider: "codex",
         sessionId: handle.sessionId,
@@ -1877,7 +1882,11 @@ async function createRealWorkspaceImportEnv(
     },
   };
 
+  const timeline = createStoredAgentTimeline(openTestTimelineDatabase());
   const manager = new AgentManager({
+    timeline,
+    resolvePaseoToolPolicy: () => ({ enabled: true }),
+    idFactory,
     clients: { codex: client },
     registry: storage,
     logger,
@@ -1890,7 +1899,20 @@ async function createRealWorkspaceImportEnv(
     await storage.flush().catch(() => undefined);
   });
 
-  return { root, cwd, logger, manager, storage, workspaceRegistry, workspaceProvisioning };
+  return {
+    root,
+    cwd,
+    logger,
+    manager,
+    client,
+    timeline,
+    closeSession,
+    idFactory,
+    storage,
+    projectRegistry,
+    workspaceRegistry,
+    workspaceProvisioning,
+  };
 }
 
 test.each(["read", "write"])(
@@ -2106,3 +2128,99 @@ test("importProviderSession seeds the new workspace title when re-importing an a
     "Paseo Renamed Title",
   );
 });
+
+test.each(["archive", "remove", "archiving", "project-only removal"])(
+  "rejects an import and allows a retry after %s during provider import",
+  async (action) => {
+    const timestamp = "2026-12-16T00:01:00.000Z";
+    let workspaceId = "";
+    const env = await createRealWorkspaceImportEnv(
+      { thread: { title: "Release audit", firstUserMessage: "Review the release" } },
+      (id) => (action === "archiving" && id === workspaceId ? timestamp : null),
+    );
+    const rejectedAgentId = randomUUID();
+    env.idFactory.mockReturnValueOnce(rejectedAgentId);
+    const original = env.client.importSession!.bind(env.client);
+    vi.spyOn(env.client, "importSession").mockImplementationOnce(async (input, context) => {
+      const imported = await original(input, context);
+      const [workspace] = await env.workspaceRegistry.listActive();
+      if (!workspace?.projectId) throw new Error("Expected a project workspace");
+      workspaceId = workspace.workspaceId;
+      if (action === "archive" || action === "remove") {
+        await env.workspaceRegistry.archive(workspaceId, timestamp);
+      }
+      if (action === "remove" || action === "project-only removal") {
+        await env.projectRegistry.remove(workspace.projectId);
+      }
+      return imported;
+    });
+    const run = () =>
+      importProviderSession({
+        request: {
+          requestId: randomUUID(),
+          provider: "codex",
+          providerHandleId: "thread",
+          cwd: env.cwd,
+          newWorkspace: true,
+        },
+        workspaceProvisioning: env.workspaceProvisioning,
+        agentManager: env.manager,
+        agentStorage: env.storage,
+        logger: env.logger,
+      });
+
+    await expect(run()).rejects.toThrow(/workspace is no longer active/i);
+    expect(env.closeSession).toHaveBeenCalledTimes(1);
+    expect(await env.manager.hasStoredHistory(rejectedAgentId)).toBe(false);
+    expect(env.manager.listAgents()).toHaveLength(0);
+    expect(await env.storage.listActive()).toHaveLength(0);
+
+    const previous = await env.workspaceRegistry.get(workspaceId);
+    if (action === "archive" || action === "remove") {
+      expect(previous).toMatchObject({ workspaceId, archivedAt: timestamp });
+    } else if (action === "archiving") {
+      expect(previous).toMatchObject({ workspaceId, archivedAt: null });
+    }
+
+    const retry = await run();
+    expect(await env.storage.listActive()).toMatchObject([
+      { id: retry.snapshot.id, workspaceId: retry.createdWorkspace?.workspaceId },
+    ]);
+  },
+);
+
+test.each([false, true])(
+  "shutdown during destination check cleans up only new history (existing: %s)",
+  async (existing) => {
+    const env = await createRealWorkspaceImportEnv({
+      thread: { firstUserMessage: "Review the release" },
+    });
+    const id = randomUUID();
+    env.idFactory.mockReturnValueOnce(id);
+    if (existing) {
+      await env.timeline.importHistory({ agentId: id }, [
+        { item: { type: "user_message", text: "Earlier conversation" } },
+      ]);
+    }
+    await expect(
+      env.manager.importProviderSession({
+        provider: "codex",
+        providerHandleId: "thread",
+        cwd: env.cwd,
+        workspaceId: randomUUID(),
+        assertWorkspaceActive: async () => {
+          expect(await env.manager.hasStoredHistory(id)).toBe(true);
+          expect(env.manager.getPaseoToolPolicy(id)).toBeDefined();
+          env.manager.prepareForShutdown();
+        },
+      }),
+    ).rejects.toThrow(/shutting down/i);
+    expect(env.closeSession).toHaveBeenCalledTimes(1);
+    expect(env.manager.getPaseoToolPolicy(id)).toBeUndefined();
+    expect(await env.manager.hasStoredHistory(id)).toBe(existing);
+    if (existing)
+      expect(await env.manager.getTimeline(id)).toMatchObject([{ text: "Earlier conversation" }]);
+    expect(env.manager.listAgents()).toHaveLength(0);
+    expect(await env.storage.listActive()).toHaveLength(0);
+  },
+);

@@ -1,7 +1,8 @@
-import { readSettingValues } from "./instance-settings";
+import { useSettingValues } from "./use-setting-values";
 import { useQuery, QueryClientProvider, skipToken } from "@tanstack/react-query";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { getStringAsync } from "expo-clipboard";
+import { act } from "react";
 import { describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import type {
@@ -11,6 +12,7 @@ import type {
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import type { ProviderSettingsWriter, SettingValue } from "./instance-settings";
 import { ProviderSettingsForm } from "./provider-settings-form";
+import { createDeferred } from "@/test-utils/deferred";
 import { recordingToast, renderInHost } from "./render-in-host";
 import { hostWith } from "./settings-host";
 
@@ -41,12 +43,20 @@ function recordingWriter() {
   const saved: [string, SettingValue | undefined][] = [];
   const secrets: [string, string | null][] = [];
   let refusal: string | null = null;
+  let holding = false;
+  const held: ReturnType<typeof createDeferred<void>>[] = [];
   const writer: ProviderSettingsWriter = {
     saveValue: async (key, value) => void saved.push([key, value]),
     saveSecret: async (key, value) => {
+      if (holding) {
+        const answer = createDeferred<void>();
+        held.push(answer);
+        return answer.promise;
+      }
       if (refusal) throw new Error(refusal);
       secrets.push([key, value]);
     },
+    isSaving: () => false,
   };
   return {
     writer,
@@ -54,6 +64,11 @@ function recordingWriter() {
     secrets,
     refuseSecrets: (message: string) => {
       refusal = message;
+    },
+    /** Leaves later secret writes unanswered; the list holds one answer for each, oldest first. */
+    holdSecrets: () => {
+      holding = true;
+      return held;
     },
   };
 }
@@ -79,6 +94,34 @@ function mount(initial: Partial<ProviderInstanceSettingsSnapshot> = {}) {
 
 const textbox = (name: string) => page.getByRole("textbox", { name, exact: true });
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+const secretInput = (name: string) => page.getByLabelText(name, { exact: true });
+const STORED = "••••••••";
+
+async function choose(trigger: string, option: string) {
+  await button(trigger).click();
+  await page.getByText(option, { exact: true }).last().click();
+}
+
+/** A select whose values each bring a secret, followed by a setting that is always there. */
+const CREDENTIAL_FIELDS: ProviderConfigField[] = [
+  {
+    type: "select",
+    key: "source",
+    label: "Credential source",
+    default: "cli",
+    options: [
+      { value: "cli", label: "CLI login" },
+      { value: "key", label: "API key" },
+      { value: "token", label: "OAuth token" },
+    ],
+  },
+  { type: "secret", key: "key", label: "Key", visibleWhen: { key: "source", equals: "key" } },
+  { type: "secret", key: "oauth", label: "Token", visibleWhen: { key: "source", equals: "token" } },
+  { type: "toggle", key: "share", label: "Share skills", default: false },
+];
+
+const rect = (element: Element) => element.getBoundingClientRect();
+const middle = (element: Element) => rect(element).y + rect(element).height / 2;
 
 describe("ProviderSettingsForm", () => {
   it("saves a picked option", async () => {
@@ -145,25 +188,122 @@ describe("ProviderSettingsForm", () => {
 
   it("sends a secret to the secret store and nowhere else", async () => {
     const host = mount({ values: { mode: "key" }, secretStatus: { token: false } });
-    await expect.element(page.getByText("Not set", { exact: true })).toBeVisible();
+    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", "Not set");
+    await expect.element(textbox("Base URL")).toHaveAttribute("placeholder", "Not set");
     await expect.element(button("Clear Token")).toBeDisabled();
 
-    await page.getByLabelText("Token", { exact: true }).fill("sk-secret");
+    await secretInput("Token").fill("sk-secret");
     await button("Save Token").click();
 
     await expect.poll(() => host.secrets).toEqual([["token", "sk-secret"]]);
-    await expect.element(page.getByLabelText("Token", { exact: true })).toHaveValue("");
+    await expect.element(secretInput("Token")).toHaveValue("");
     expect(host.saved).toEqual([]);
   });
 
   it("clears a stored secret", async () => {
     const host = mount({ values: { mode: "key" }, secretStatus: { token: true } });
-    await expect.element(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", STORED);
 
     await button("Clear Token").click();
 
     await expect.poll(() => host.secrets).toEqual([["token", null]]);
     expect(host.saved).toEqual([]);
+  });
+
+  it("keeps a select's field on its line, so choosing moves nothing", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS });
+    const card = () => rect(page.getByTestId("provider-settings-form").element());
+    const next = () => rect(page.getByRole("switch", { name: "Share skills" }).element());
+    const before = { height: card().height, next: next().y };
+
+    for (const [source, label, field] of [
+      ["key", "API key", "Key"],
+      ["token", "OAuth token", "Token"],
+    ]) {
+      host.render({ fields: CREDENTIAL_FIELDS, values: { source } });
+      await expect.element(secretInput(field)).toBeVisible();
+
+      const trigger = button(`Credential source: ${label}`).element();
+      expect(middle(secretInput(field).element())).toBeCloseTo(middle(trigger), 0);
+      expect(card().height).toBe(before.height);
+      expect(next().y).toBe(before.next);
+    }
+  });
+
+  it("keeps the label on the select's line when the field beside it is refused", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    host.refuseSecrets("Secret store is read-only");
+
+    await secretInput("Key").fill("sk-secret");
+    await button("Save Key").click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Secret store is read-only");
+
+    const label = page.getByText("Credential source", { exact: true }).element();
+    const trigger = button("Credential source: API key").element();
+    expect(middle(label)).toBeCloseTo(middle(trigger), 0);
+  });
+
+  it("comes back clean when a refused field left its line and returned", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    host.refuseSecrets("Secret store is read-only");
+    await secretInput("Key").fill("sk-secret");
+    await button("Save Key").click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Secret store is read-only");
+
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "cli" } });
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+
+    await expect.element(secretInput("Key")).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("drops a refusal that arrives after its field left the line", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    const answers = host.holdSecrets();
+    await secretInput("Key").fill("sk-secret");
+    await button("Save Key").click();
+    await expect.poll(() => answers.length).toBe(1);
+
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "cli" } });
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    await act(async () => answers[0]?.reject(new Error("Secret store is read-only")));
+
+    await expect.element(secretInput("Key")).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the current refusal when an earlier stay's arrives after it", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    const answers = host.holdSecrets();
+    await secretInput("Key").fill("sk-first");
+    await button("Save Key").click();
+    await expect.poll(() => answers.length).toBe(1);
+
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "cli" } });
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    await secretInput("Key").fill("sk-second");
+    await button("Save Key").click();
+    await expect.poll(() => answers.length).toBe(2);
+    await act(async () => answers[1]?.reject(new Error("Second refusal")));
+    await act(async () => answers[0]?.reject(new Error("First refusal")));
+
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Second refusal");
+  });
+
+  it("wraps a refusal that has no place to break inside the card", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    const refusal = `Refused by https://secrets.example.test/${"a".repeat(300)}`;
+    host.refuseSecrets(refusal);
+    await secretInput("Key").fill("sk-secret");
+    await button("Save Key").click();
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toHaveTextContent(refusal);
+
+    const card = page.getByTestId("provider-settings-form").element();
+    expect(rect(alert.element()).right).toBeLessThan(rect(card).right);
+    // The box can fit while an unbroken word paints past it.
+    expect(alert.element().scrollWidth).toBeLessThanOrEqual(alert.element().clientWidth);
   });
 
   it("keeps the typed secret and says why when the host refuses it", async () => {
@@ -208,28 +348,33 @@ function connected(initial: Record<string, unknown> = {}) {
   });
   function Connected({ writer }: { writer: ProviderSettingsWriter }) {
     const { data } = useQuery<MutableDaemonConfig>({ queryKey: host.key, queryFn: skipToken });
+    const values = useSettingValues({
+      serverId: "host",
+      providerId: "claude-work",
+      fields: settings.fields,
+    });
     if (!data) return null;
-    return (
-      <ProviderSettingsForm
-        settings={settings}
-        values={readSettingValues(settings.fields, data, "claude-work")}
-        writer={writer}
-      />
-    );
+    return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
   }
   const { api, copied } = recordingToast();
+  let sheet = 0;
   const tree = () => (
-    <QueryClientProvider client={host.queryClient}>
+    <QueryClientProvider key={sheet} client={host.queryClient}>
       <ToastApiProvider api={api}>
         <Connected writer={host.writer()} />
       </ToastApiProvider>
     </QueryClientProvider>
   );
-  renderInHost(tree());
+  const rerender = renderInHost(tree());
   let index = 0;
   return {
     ...host,
     copied,
+    /** Closes the form and opens a new one over the same host, writes under way and all. */
+    reopen() {
+      sheet += 1;
+      rerender(tree());
+    },
     publish: (stored: Record<string, unknown>) =>
       host.queryClient.setQueryData(host.key, host.config(stored)),
 
@@ -265,7 +410,6 @@ describe("config-backed settings", () => {
     await save.click();
     await expect.element(save).toBeDisabled();
     await expect.element(textbox("Folder")).toHaveAttribute("readonly");
-    await expectLocked();
     await host.answer("invalid path");
     await expect.element(page.getByRole("alert")).toHaveTextContent("invalid path");
     await expect.element(textbox("Folder")).toHaveValue(" /new ");
@@ -275,14 +419,97 @@ describe("config-backed settings", () => {
     await expect.element(textbox("Work only")).toBeVisible();
     await expect.element(save).toBeDisabled();
   });
-  async function expectLocked() {
-    for (const name of ["Default", "Managed", "Custom"])
-      await expect.element(button(name)).toBeDisabled();
-  }
-  it("locks pending changes and previews Custom over Managed without writing", async () => {
+  it("shows a picked option and its field before the host answers", async () => {
+    const host = connected();
+    await choose("Sign-in: Account", "API key");
+    await expect.element(button("Sign-in: API key")).toBeVisible();
+    await expect.element(textbox("Base URL")).toBeVisible();
+    await host.answer();
+    await expect.element(button("Sign-in: API key")).toBeVisible();
+  });
+  it("goes back to the stored option and says why when the host refuses it", async () => {
+    const host = connected();
+    await choose("Sign-in: Account", "API key");
+    await expect.element(button("Sign-in: API key")).toBeVisible();
+    await host.answer("config is read-only");
+    await expect.element(button("Sign-in: Account")).toBeVisible();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("config is read-only");
+    await expect.element(textbox("Base URL")).not.toBeInTheDocument();
+  });
+  it("flips a toggle before the host answers and flips it back when refused", async () => {
+    const host = connected();
+    const toggle = page.getByRole("switch", { name: "Share skills" });
+    await toggle.click();
+    await expect.element(toggle).toBeChecked();
+    await host.answer("config is read-only");
+    await expect.element(toggle).not.toBeChecked();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("config is read-only");
+  });
+  it("shows a pick in the press that made it, before any timer runs", () => {
+    connected();
+    const toggle = page.getByRole("switch", { name: "Share skills" }).element() as HTMLElement;
+    const managedMode = button("Managed").element() as HTMLElement;
+
+    act(() => managedMode.click());
+    expect(managedMode.getAttribute("aria-selected")).toBe("true");
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+  });
+  it("takes another folder choice while one is pending, showing each at once", async () => {
     const host = connected();
     await button("Managed").click();
-    await expectLocked();
+    await expect.element(button("Managed")).toHaveAttribute("aria-selected", "true");
+    await expect.element(page.getByText("/managed")).toBeVisible();
+    await button("Default").click();
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    await expect.element(page.getByText("/managed")).not.toBeInTheDocument();
+    await host.answer();
+    await host.answer();
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([{ dir: managed }, {}]);
+  });
+  it("keeps the last folder choice made while a custom path is saving", async () => {
+    const host = connected();
+    await button("Custom").click();
+    await textbox("Folder").fill("/new");
+    await button("Save Folder").click();
+
+    await button("Default").click();
+    await host.answer();
+    await host.answer();
+
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([{ dir: { mode: "custom", path: "/new" } }, {}]);
+  });
+  it("keeps the last folder choice made in a form reopened while a custom path saves", async () => {
+    const host = connected();
+    await button("Custom").click();
+    await textbox("Folder").fill("/new");
+    await button("Save Folder").click();
+
+    host.reopen();
+    await button("Custom").click();
+    await button("Default").click();
+    await host.answer();
+    await host.answer();
+
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([{ dir: { mode: "custom", path: "/new" } }, {}]);
+  });
+  it("reports only the last folder choice when an earlier one is refused", async () => {
+    const host = connected();
+    await button("Managed").click();
+    await button("Default").click();
+    await host.answer("config is read-only");
+    await host.answer();
+
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+  it("previews Custom over Managed without writing, and goes back when refused", async () => {
+    const host = connected();
+    await button("Managed").click();
     await host.answer();
     const dependent = textbox("Managed only");
     await expect.element(dependent).toBeVisible();

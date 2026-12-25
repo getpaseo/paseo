@@ -1,28 +1,23 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { SettingsAction, SettingsSwitch } from "@/components/settings";
+import { SettingsSwitch } from "@/components/settings";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import type { AccessControlSetting } from "./model";
 
-// Each row is its own component, not one fragment, so the card around them can divide them.
+const HINTS: Record<AccessControlSetting["effect"], string> = {
+  requires_sign_in: "devices.access.enableHint",
+  adds_invites: "devices.access.enableWithPasswordHint",
+  held_on_by_password: "devices.access.enableLockedHint",
+};
 
-/** The change is confirmed by a surface the caller owns, so this only asks to open it. */
-function enableHintKey(input: { managedByEnv: boolean; passwordConfigured: boolean }) {
-  if (input.managedByEnv) return "devices.access.enableEnvHint";
-  return input.passwordConfigured
-    ? "devices.access.enableHintPassword"
-    : "devices.access.enableHint";
-}
-
+/** A change is confirmed by a surface the caller owns, so this only asks to open it. */
 export function AccessControlSwitchRow({
-  enabled,
-  managedByEnv,
-  passwordConfigured,
+  setting,
   onRequestEnable,
   onRequestDisable,
 }: {
-  enabled: boolean;
-  /** `PASEO_PASSWORD` holds access control on. */
-  managedByEnv: boolean;
-  passwordConfigured: boolean;
+  setting: AccessControlSetting;
   onRequestEnable: () => void;
   onRequestDisable: () => void;
 }) {
@@ -37,24 +32,28 @@ export function AccessControlSwitchRow({
   return (
     <SettingsSwitch
       label={t("devices.access.enableLabel")}
-      hint={t(enableHintKey({ managedByEnv, passwordConfigured }))}
-      value={enabled}
+      hint={t(HINTS[setting.effect])}
+      value={setting.on}
       onValueChange={handleToggle}
-      disabled={managedByEnv}
+      disabled={setting.effect === "held_on_by_password"}
       testID="devices-access-control-row"
     />
   );
 }
 
-/** Shown while old relay links still connect without an invite. Requiring one is one-way. */
-export function RelayUpgradeRow({ onRequest }: { onRequest: () => void }) {
+/** Requiring an invite over the relay is one-way, so this goes away for good once it is done. */
+export function RelayInvitesCallout({ onRequest }: { onRequest: () => void }) {
   const { t } = useTranslation();
   return (
-    <SettingsAction
-      label={t("devices.access.relayUpgradeLabel")}
-      actionLabel={t("devices.access.relayUpgradeAction")}
-      onPress={onRequest}
-      testID="devices-relay-upgrade-row"
-    />
+    <Alert
+      size="sm"
+      variant="info"
+      description={t("devices.access.relayUpgradeLabel")}
+      testID="devices-relay-callout"
+    >
+      <Button size="sm" variant="outline" onPress={onRequest}>
+        {t("devices.access.relayUpgradeAction")}
+      </Button>
+    </Alert>
   );
 }

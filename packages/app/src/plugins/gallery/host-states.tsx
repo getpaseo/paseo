@@ -1,8 +1,11 @@
 import { useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { useQueryClient } from "@tanstack/react-query";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { pluginListQueryKey } from "@/plugins/plugin-list";
 import { hostIsLoading, readyHosts, type PluginHost } from "./plugin-hosts";
 import { choosePluginHost } from "./scope-store";
@@ -109,3 +112,26 @@ export function HostsUnavailable({ gallery }: { gallery: PluginGallery }) {
   if (host.state === "unsupported") return <HostOutdatedAlert host={host} named={false} />;
   return <HostFailedAlert host={host} named={false} />;
 }
+
+/** Which hosts a list leaves out, since it only covers the ones that are connected. */
+export function OfflineHosts({ hosts }: { hosts: readonly PluginHost[] }) {
+  const { t } = useTranslation();
+  const offline = hosts.filter((host) => host.state === "offline");
+  const [first] = offline;
+  if (!first) return null;
+  return (
+    <View style={styles.offline} testID="plugin-hosts-offline">
+      {offline.length === 1 ? <HostStatusIcon serverId={first.serverId} /> : null}
+      <Text style={styles.offlineText} numberOfLines={1}>
+        {offline.length === 1
+          ? t("settings.plugins.gallery.hosts.isOffline", { host: first.label })
+          : t("settings.plugins.gallery.hosts.manyOffline", { count: offline.length })}
+      </Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  offline: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
+  offlineText: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+}));

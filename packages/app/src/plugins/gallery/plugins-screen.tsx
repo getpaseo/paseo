@@ -18,13 +18,14 @@ import { PluginGalleryMenu } from "./menus";
 import {
   directoryHost,
   hostsHaveSettled,
+  manageableHosts,
   pluginsAcrossHosts,
   readyHosts,
   type PluginHost,
 } from "./plugin-hosts";
 import { PluginHostFilter } from "./plugin-host-filter";
 import { PluginsOffAlert } from "./plugins-off-alert";
-import { usePluginDirectory, usePrefetchPluginListing } from "./queries";
+import { usePluginDirectory, usePluginListingLinks } from "./queries";
 import { choosePluginHost } from "./scope-store";
 import { usePluginGallery, type PluginGallery } from "./use-plugin-gallery";
 
@@ -71,6 +72,18 @@ function useGalleryTabs(installedCount: number | null) {
   );
 }
 
+/** Which tab shows. The directory is for installing, so it needs a shown host to install on. */
+function useGalleryTab(shown: readonly PluginHost[], installedCount: number) {
+  const [chosenTab, setChosenTab] = useState<GalleryTab | null>(null);
+  const ready = readyHosts(shown).length > 0;
+  const canBrowse = manageableHosts(shown).length > 0;
+  // The opening tab is chosen once, so installing the first plugin does not move the user off Browse.
+  if (chosenTab === null && ready && hostsHaveSettled(shown))
+    setChosenTab(installedCount === 0 && canBrowse ? "browse" : "installed");
+  const tab: GalleryTab = (canBrowse ? chosenTab : null) ?? "installed";
+  return { tab, setTab: setChosenTab, canBrowse, opened: ready && chosenTab !== null };
+}
+
 /** What the shown hosts need from the user, above the tab. */
 function HostAlerts({ gallery, installedTab }: { gallery: PluginGallery; installedTab: boolean }) {
   const { scope, shown } = gallery;
@@ -96,18 +109,13 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
   const { hosts, scope, shown } = gallery;
   const readerId = directoryHost(hosts, scope)?.serverId ?? "";
   const directory = usePluginDirectory(readerId);
-  const prepareOpen = usePrefetchPluginListing(readerId);
-  const [chosenTab, setChosenTab] = useState<GalleryTab | null>(null);
+  const links = usePluginListingLinks(readerId);
   const [query, setQuery] = useState("");
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
 
   const installed = useMemo(() => pluginsAcrossHosts(shown), [shown]);
-  const ready = readyHosts(shown);
-  // The opening tab is chosen once, so installing the first plugin does not move the user off Browse.
-  if (chosenTab === null && ready.length > 0 && hostsHaveSettled(shown))
-    setChosenTab(installed.length === 0 ? "browse" : "installed");
-  const tab: GalleryTab = chosenTab ?? "installed";
-  const tabs = useGalleryTabs(ready.length > 0 && chosenTab !== null ? installed.length : null);
+  const { tab, setTab, canBrowse, opened } = useGalleryTab(shown, installed.length);
+  const tabs = useGalleryTabs(opened ? installed.length : null);
 
   const listings = useMemo(
     () => new Map((directory.query.data?.plugins ?? []).map((listing) => [listing.id, listing])),
@@ -117,7 +125,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
     () => ({ serverId: readerId, listings }),
     [listings, readerId],
   );
-  const browse = useCallback(() => setChosenTab("browse"), []);
+  const browse = useCallback(() => setTab("browse"), [setTab]);
   const installListing = useCallback(
     (listing: PluginListing, targets?: readonly PluginHost[]) =>
       setInstallTarget({
@@ -130,16 +138,16 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
   const closeInstall = useCallback(() => setInstallTarget(null), []);
 
   let content = <HostsUnavailable gallery={gallery} />;
-  if (ready.length > 0 && chosenTab !== null) {
+  if (opened) {
     content =
       tab === "installed" ? (
         <InstalledTab
           gallery={gallery}
           directory={installedDirectory}
           query={query}
-          onBrowse={browse}
+          onBrowse={canBrowse ? browse : undefined}
           onInstall={setInstallTarget}
-          onPrepareOpen={prepareOpen}
+          links={links}
         />
       ) : (
         <BrowseTab
@@ -147,7 +155,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
           directory={directory}
           query={query}
           onInstall={installListing}
-          onPrepareOpen={prepareOpen}
+          links={links}
         />
       );
   }
@@ -168,12 +176,14 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
               onSelect={choosePluginHost}
             />
           ) : null}
-          <SegmentedControl
-            options={tabs}
-            value={tab}
-            onValueChange={setChosenTab}
-            testID="plugin-tabs"
-          />
+          {canBrowse ? (
+            <SegmentedControl
+              options={tabs}
+              value={tab}
+              onValueChange={setTab}
+              testID="plugin-tabs"
+            />
+          ) : null}
         </View>
         <View style={compact ? styles.searchCompact : styles.search}>
           <SearchField

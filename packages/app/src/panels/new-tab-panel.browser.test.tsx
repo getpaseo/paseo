@@ -22,6 +22,7 @@ import { workspaceRef } from "@/workspace/ref";
 import { newTabPanelRegistration } from "./new-tab-panel";
 import { testPane } from "@/test/pane";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 vi.mock("expo-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -99,7 +100,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     pluginRegistry.installCatalog(
       SERVER_ID,
       [
-        {
+        catalogFixture({
           id: "launcher-plugin",
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function() {
@@ -114,7 +115,7 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client: fakeDaemon, audio: { play: async () => 0 } },
     );

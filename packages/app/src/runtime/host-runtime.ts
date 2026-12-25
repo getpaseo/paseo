@@ -85,7 +85,6 @@ import {
   probeClient,
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
-import { keepsSavedPassword } from "@/hosts/saved-password";
 import { revocableCredentialId, revokeCredentialAndClose } from "./revoke-credential";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
@@ -133,6 +132,7 @@ import {
   discardFailedStartupSettings,
 } from "@/composer/provider-switch";
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
+import { createAccountsReplica, type AccountsReplica } from "@/accounts/replica";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { createReplicaRowStore } from "@/runtime/replica-cache/row-store-factory";
@@ -938,7 +938,6 @@ export class HostRuntimeController {
   private deps: HostRuntimeControllerDeps;
   private onReconcileServerId: ((oldId: string, newId: string) => void) | null;
   private onRelayProtectedSecurityNegotiated: ((input: RelaySecurityPin) => void) | null;
-  private onAdmittedByKey: ((serverId: string) => void) | null;
   /** The password sign-in under way, so a newer one or a stop can end it. */
   private passwordSignIn: AbortController | null = null;
   private connectionMachineState: HostRuntimeConnectionMachineState;
@@ -971,14 +970,12 @@ export class HostRuntimeController {
     deviceKeys?: AppDeviceKeyStore;
     onReconcileServerId?: (oldId: string, newId: string) => void;
     onRelayProtectedSecurityNegotiated?: (input: RelaySecurityPin) => void;
-    onAdmittedByKey?: (serverId: string) => void;
   }) {
     this.host = input.host;
     this.deps = input.deps ?? createDefaultDeps();
     this.deviceKeys = input.deviceKeys ?? getAppDeviceKeyStore();
     this.onReconcileServerId = input.onReconcileServerId ?? null;
     this.onRelayProtectedSecurityNegotiated = input.onRelayProtectedSecurityNegotiated ?? null;
-    this.onAdmittedByKey = input.onAdmittedByKey ?? null;
     this.connectionMachineState = {
       tag: "booting",
     };
@@ -1195,9 +1192,11 @@ export class HostRuntimeController {
       return;
     }
     if (!activeConnectionId || !previousActiveConnection || !nextActiveConnection) return;
+    if (input.passwordChanged) this.activeClient?.setPassword(this.host.password);
+    // A connection the host has let in outlives a password change. One still trying starts over.
     const needsNewClient =
       connectionNeedsNewClient(previousActiveConnection, nextActiveConnection, this.activeClient) ||
-      input.passwordChanged;
+      (input.passwordChanged && this.snapshot.connectionStatus !== "online");
     if (!needsNewClient) return;
     this.connectionLastProbedAt.delete(activeConnectionId);
     await this.switchToConnection({
@@ -2180,7 +2179,6 @@ export class HostRuntimeController {
       }
       if (state.status === "connected") {
         this.learnRelaySecurity(client, connection.id);
-        this.learnKeyAdmission(client);
       }
       // Switch evidence belongs to the socket it was measured against.
       if (state.status !== "connected") {
@@ -2259,14 +2257,6 @@ export class HostRuntimeController {
       serverId: this.host.serverId,
       daemonPublicKeyB64: connection.daemonPublicKeyB64,
     });
-  }
-
-  /** A host that keeps no password, having admitted this device's key, needs none from it again. */
-  private learnKeyAdmission(client: DaemonClient): void {
-    if (!this.host.password) return;
-    const serverInfo = client.getLastServerInfoMessage();
-    if (keepsSavedPassword(serverInfo) || !serverInfo?.currentCredentialId) return;
-    this.onAdmittedByKey?.(this.host.serverId);
   }
 
   adoptReconciledServerId(newServerId: string): void {
@@ -2368,11 +2358,6 @@ function withPassword(host: HostProfile, password: string): HostProfile {
   return password ? { ...rest, password } : rest;
 }
 
-/** What this device saves of a password the host admitted. */
-function passwordToKeep(client: DaemonClient, admitted: string): string {
-  return keepsSavedPassword(client.getLastServerInfoMessage()) ? admitted : "";
-}
-
 async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -2436,6 +2421,8 @@ export class HostRuntimeStore {
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
+  /** Who is on each host, kept across connections and reloads. */
+  readonly accounts: AccountsReplica;
   private readonly revokePushNotifications: typeof revokePushNotifications;
   private readonly onHostTrustReset: (serverId: string) => void;
   private readonly agentArchiveReconciler: AgentArchiveReconciler;
@@ -2453,6 +2440,7 @@ export class HostRuntimeStore {
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
+    this.accounts = createAccountsReplica(this.replicaCache);
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
       input?.onHostTrustReset ?? ((serverId) => pluginExecutionApprovals.clearHost(serverId));
@@ -2721,7 +2709,14 @@ export class HostRuntimeStore {
       createTimelineReplica({
         serverId,
         storage: this.replicaCache,
-        prepareAgent: (agentId) => directory.prepareAgentRoute(agentId),
+        // The host's accounts decide whether prompts name their authors, so they come back with
+        // the cached messages and not after them.
+        prepareAgent: async (agentId) => {
+          await Promise.all([
+            directory.prepareAgentRoute(agentId),
+            this.accounts.restore(serverId),
+          ]);
+        },
       }),
     );
     void directory.restoreCachedDirectory().catch(() => undefined);
@@ -2877,13 +2872,10 @@ export class HostRuntimeStore {
       deviceKeys: this.deviceKeys,
     });
     const serverId = input.serverId || probe.serverId;
-    const kept = passwordToKeep(probe.client, password ?? "");
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? probe.hostname ?? undefined,
-      password: kept || undefined,
-      // A new login that keeps no password leaves a saved one unused.
-      clearPassword: !kept && Boolean(invite || password),
+      password,
       connection,
       adopt: probe.client,
     });
@@ -3087,8 +3079,7 @@ export class HostRuntimeStore {
       pinnedProtected && baseConnection.minimumSecurityMode !== "protected"
         ? { ...baseConnection, minimumSecurityMode: "protected" as const }
         : baseConnection;
-    // Never send a stale saved password when redeeming an invite, and clear it once enrolled so
-    // subsequent reconnects authenticate cleanly via the enrolled device key.
+    // The saved password is not sent with an invite: the invite decides which account this is.
     const probePassword = offer.invite
       ? password
       : (password ?? (hasMatchingRelayKey ? savedHost?.password : undefined));
@@ -3155,16 +3146,9 @@ export class HostRuntimeStore {
     await this.updateHost(serverId, (host) => withPassword(host, password));
   }
 
-  private async forgetSpentPassword(serverId: string): Promise<void> {
-    // Not until the key is stored: a relaunch without it would have no way back in.
-    if (!(await this.deviceKeys.isAdmittedKeyStored(serverId))) return;
-    await this.setHostPassword(serverId, "");
-  }
-
   /**
-   * Signs in to a saved host as its Owner. Nothing saved changes until the host admits the password.
-   * A host with accounts then keeps this device signed in by a new key; an older one needs the
-   * password saved.
+   * Signs in to a saved host as its Owner. Nothing saved changes until the host admits the password,
+   * which this device then keeps and sends on every connection.
    */
   async submitHostPassword(
     serverId: string,
@@ -3184,8 +3168,7 @@ export class HostRuntimeStore {
       return { status: "failed", message: "Host not found" };
     }
 
-    const kept = passwordToKeep(client, password);
-    const saved = this.updateHost(serverId, (host) => withPassword(host, kept), {
+    const saved = this.updateHost(serverId, (host) => withPassword(host, password), {
       connectionId,
       existingClient: client,
     });
@@ -3310,7 +3293,6 @@ export class HostRuntimeStore {
     serverId: string;
     label?: string;
     password?: string;
-    clearPassword?: boolean;
     connection: HostConnection;
     preferConnection?: boolean;
     /** A signed-in probe to keep as this connection's client. */
@@ -3324,7 +3306,6 @@ export class HostRuntimeStore {
       connection: input.connection,
       preferConnection: input.preferConnection,
       password: input.password,
-      clearPassword: input.clearPassword,
       now,
     });
     if (identityReplaced) {
@@ -3439,10 +3420,6 @@ export class HostRuntimeStore {
         deviceKeys: this.deviceKeys,
         onReconcileServerId: (oldId, newId) => this.reconcileServerId(oldId, newId),
         onRelayProtectedSecurityNegotiated: (pin) => void this.pinRelayProtectedSecurity(pin),
-        onAdmittedByKey: (serverId) =>
-          void this.forgetSpentPassword(serverId).catch((error) =>
-            console.error("[HostRuntime] Failed to forget a saved password", error),
-          ),
       });
       this.controllers.set(host.serverId, controller);
       useSessionStore.getState().initializeSession(host.serverId, null);

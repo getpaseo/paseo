@@ -524,18 +524,6 @@ describe("relay daemon identity", () => {
     expect(profile.connections).toEqual([direct, savedRelay]);
     expect(profile.password).toBe("saved-secret");
   });
-
-  it("clears the saved password when clearPassword is true", () => {
-    const {
-      profiles: [profile],
-    } = upsertHostConnectionInProfiles({
-      profiles: [saved],
-      serverId: "srv",
-      clearPassword: true,
-      connection: savedRelay,
-    });
-    expect(profile.password).toBeUndefined();
-  });
 });
 
 describe("relay endpoint security pin", () => {

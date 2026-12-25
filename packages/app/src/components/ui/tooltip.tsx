@@ -4,7 +4,6 @@ import {
   cloneElement,
   createContext,
   isValidElement,
-  use,
   useCallback,
   useContext,
   useEffect,
@@ -28,7 +27,7 @@ import {
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingSurface } from "@/components/ui/floating";
-import { RetainedPanelActiveContext } from "@/components/retained-panel";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
   measureFloatingPanelPortalHost,
   useFloatingPanelPortalHostName,
@@ -277,8 +276,9 @@ export function Tooltip({
   // A touch fires compatibility mouse events around its tap, which would close the tooltip the tap
   // just opened.
   const { finePointer: opensOnHover } = usePointerCapabilities();
-  const enabled =
-    (opensOnPress ? enabledOnMobile : enabledOnDesktop) && use(RetainedPanelActiveContext);
+  const enabledForInput = opensOnPress ? enabledOnMobile : enabledOnDesktop;
+  const panelActive = useRetainedPanelActive({ subscribe: enabledForInput });
+  const enabled = enabledForInput && panelActive;
 
   // Close when disabled (including when a retained panel goes inactive) so the portal unmounts
   // immediately and does not reappear when the tooltip is re-enabled.

@@ -25,8 +25,8 @@ export type PluginOperation =
   | { kind: "install" | "update"; status: "failed"; error: string };
 
 /**
- * What is happening to one plugin across hosts. `progress` counts the hosts since the plugin was
- * last idle, so work started on another host midway joins the same count.
+ * What is happening to one plugin across hosts. `progress` counts the hosts of one kind of change,
+ * so the same change started on another host midway joins the count and a different one does not.
  */
 export interface PluginRun {
   hosts: ReadonlyMap<string, PluginOperation>;
@@ -116,18 +116,37 @@ export function dismissFailedOperation(serverId: string, subject: string) {
   setRun(subject, { ...run, hosts });
 }
 
+/** Which change `progress` counts when several run at once: the ones that take a while come first. */
+const PROGRESS_ORDER: readonly PluginOperationKind[] = [
+  "install",
+  "update",
+  "remove",
+  "enable",
+  "disable",
+  "reload",
+  "require",
+  "unrequire",
+];
+
+function countProgress(
+  hosts: PluginRun["hosts"],
+  previous: PluginRun["progress"],
+  finished?: PluginOperationKind,
+): PluginRun["progress"] {
+  const running = [...hosts.values()].filter(({ status }) => status === "running");
+  const kind = PROGRESS_ORDER.find((candidate) => running.some((item) => item.kind === candidate));
+  if (!kind) return null;
+  let done = previous?.kind === kind ? previous.done : 0;
+  if (finished === kind) done += 1;
+  return { kind, done, total: done + running.filter((item) => item.kind === kind).length };
+}
+
 /** False when something is already running for the plugin on that host. */
 function start(serverId: string, subject: string, kind: PluginOperationKind): boolean {
   const run = getPluginRun(subject);
   if (run.hosts.get(serverId)?.status === "running") return false;
-  setRun(subject, {
-    hosts: new Map(run.hosts).set(serverId, { kind, status: "running" }),
-    progress: {
-      kind,
-      done: run.progress?.done ?? 0,
-      total: (run.progress?.total ?? 0) + 1,
-    },
-  });
+  const hosts = new Map(run.hosts).set(serverId, { kind, status: "running" });
+  setRun(subject, { hosts, progress: countProgress(hosts, run.progress) });
   return true;
 }
 
@@ -136,11 +155,8 @@ function finish(serverId: string, subject: string, failure?: PluginOperation) {
   const hosts = new Map(run.hosts);
   if (failure) hosts.set(serverId, failure);
   else hosts.delete(serverId);
-  const progress = run.progress && { ...run.progress, done: run.progress.done + 1 };
-  setRun(subject, {
-    hosts,
-    progress: progress && progress.done < progress.total ? progress : null,
-  });
+  const finished = run.hosts.get(serverId)?.kind;
+  setRun(subject, { hosts, progress: countProgress(hosts, run.progress, finished) });
 }
 
 /** How one plugin's change ended on one host. A host that failed never stops the others. */

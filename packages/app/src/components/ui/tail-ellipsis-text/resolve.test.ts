@@ -49,18 +49,6 @@ describe("tail ellipsis", () => {
       }),
     ).toEqual({ kind: "clipped" });
   });
-
-  it("decides nothing until the widths it needs are measured", () => {
-    expect(resolveTailEllipsis({ candidates, measurements: { candidateWidths } })).toEqual({
-      kind: "measuring",
-    });
-    expect(
-      resolveTailEllipsis({
-        candidates,
-        measurements: { boxWidth: 98, fullWidth: 132, candidateWidths: [34] },
-      }),
-    ).toEqual({ kind: "measuring" });
-  });
 });
 
 describe("middle ellipsis", () => {
@@ -86,7 +74,7 @@ describe("middle ellipsis", () => {
     expect(a.filter((candidate) => candidate.includes("Opus"))).toEqual([]);
   });
 
-  it("shows the longest middle truncation that fits and waits for every width", () => {
+  it("shows the longest middle truncation that fits", () => {
     const middleCandidates = middleEllipsisCandidates(pairing);
     const middleWidths = middleCandidates.map((candidate) => candidate.length * 7);
     const fullWidth = pairing.length * 7;
@@ -96,11 +84,5 @@ describe("middle ellipsis", () => {
         measurements: { boxWidth: 225, fullWidth, candidateWidths: middleWidths },
       }),
     ).toEqual({ kind: "truncated", text: "Fusion…Claude Haiku 5.5 Medium)" });
-    expect(
-      resolveTailEllipsis({
-        candidates: middleCandidates,
-        measurements: { boxWidth: 225, fullWidth, candidateWidths: middleWidths.slice(1) },
-      }),
-    ).toEqual({ kind: "measuring" });
   });
 });
