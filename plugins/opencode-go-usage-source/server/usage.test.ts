@@ -511,6 +511,7 @@ test("discovers a Console sign-in on its own, including one saved for the retire
 });
 
 test.each([
+  ["no Go subscription", null],
   ["another product", { product: "zen", access: null }],
   ["an ended subscription", goStatus(null)],
 ])("falls back to the opencode-go key when the sign-in's workspace has %s", async (_, body) => {
@@ -520,15 +521,18 @@ test.each([
     [`${USAGE_URL} Bearer go-key`]: () => Response.json(upstreamResponse),
   });
   const report = await fetchUsage(input, fetchApi, install);
-  expect(report.status === "available" && report.windows.map((w) => w.usedPct)).toEqual([
+  expect(report.status === "available" && report.windows.map((window) => window.usedPct)).toEqual([
     21, 42, 100,
   ]);
 });
 
-test("reports the absent subscription for a Console sign-in without Go", async () => {
+test.each([
+  ["never subscribed", null],
+  ["an ended subscription", goStatus(null)],
+])("reports the absent subscription for a Console sign-in without Go (%s)", async (_, body) => {
   const input = await storeWith([consoleSignIn()]);
   const { fetchApi } = upstream({
-    [`${CONSOLE_STATUS_URL} Bearer console-token`]: () => Response.json(goStatus(null)),
+    [`${CONSOLE_STATUS_URL} Bearer console-token`]: () => Response.json(body),
   });
   expect(await fetchUsage(input, fetchApi, install)).toEqual({
     status: "unavailable",
@@ -594,6 +598,11 @@ test.each<[string, Credential, Record<string, () => Response>]>([
     "sign-in",
     consoleSignIn(),
     { [`${CONSOLE_STATUS_URL} Bearer console-token`]: () => Response.json(goStatus(null)) },
+  ],
+  [
+    "sign-in without Go",
+    consoleSignIn(),
+    { [`${CONSOLE_STATUS_URL} Bearer console-token`]: () => Response.json(null) },
   ],
 ])(
   "reads the auth.json Go key when the workspace of OpenCode 2's opencode %s has no Go",
