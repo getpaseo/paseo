@@ -6,6 +6,7 @@ import {
   useMemo,
   useState,
   type ComponentProps,
+  type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import {
@@ -28,6 +29,7 @@ import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
+import { PressOnlyLinkContext } from "./press-only-link";
 import { FencedCodeBlock, useRenderedCodeFence } from "./fence";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
@@ -53,10 +55,57 @@ function PendingWebLink({
   return <span style={style}>{children}</span>;
 }
 
+/**
+ * An anchor without `href`, so neither a middle-click nor the browser's link menu can follow the
+ * matched text as a relative URL. The browser then gives it no focus, cursor or keyboard press.
+ */
+function PressOnlyWebLink({
+  anchorProps,
+  children,
+}: Pick<LinkRendererProps, "anchorProps" | "children">) {
+  const [hovered, setHovered] = useState(false);
+  const handleMouseEnter = useCallback(() => setHovered(true), []);
+  const handleMouseLeave = useCallback(() => setHovered(false), []);
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLAnchorElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.currentTarget.click();
+  }, []);
+  const style = useMemo(
+    () => ({
+      ...anchorProps.style,
+      overflowWrap: "anywhere" as const,
+      cursor: "pointer",
+      ...(hovered ? LINK_HOVER_STYLE : null),
+    }),
+    [anchorProps.style, hovered],
+  );
+  // Selection copy pastes it as the text the reply showed, like any link Paseo recognized.
+  const copyProps = { [MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE]: "true" };
+  return (
+    <a
+      {...copyProps}
+      role="link"
+      tabIndex={0}
+      style={style}
+      onClick={anchorProps.onClick}
+      onKeyDown={handleKeyDown}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+    >
+      {children}
+    </a>
+  );
+}
+
 function WebLink(props: LinkRendererProps) {
   const streaming = useContext(MarkdownStreamingContext);
+  const isPressOnly = useContext(PressOnlyLinkContext);
   if (streaming && props.link.url === PENDING_MARKDOWN_LINK) {
     return <PendingWebLink anchorProps={props.anchorProps}>{props.children}</PendingWebLink>;
+  }
+  if (isPressOnly(props.link)) {
+    return <PressOnlyWebLink anchorProps={props.anchorProps}>{props.children}</PressOnlyWebLink>;
   }
   return <InteractiveWebLink {...props} />;
 }

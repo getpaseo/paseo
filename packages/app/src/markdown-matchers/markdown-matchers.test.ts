@@ -71,6 +71,22 @@ describe("findOwningMatcher", () => {
 });
 
 describe("createMarkdownMatchers", () => {
+  // Hermes, which runs the app on iOS and Android, has no `Array.prototype.toSorted`.
+  it("orders matchers without it", () => {
+    const zed = matcher("zed", "any", /\bZ-\d+\b/);
+    const acme = matcher("acme", "issue", /\bA-\d+\b/);
+    const toSorted = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted")!;
+    Reflect.deleteProperty(Array.prototype, "toSorted");
+    let patterns: unknown;
+    try {
+      ({ patterns } = createMarkdownMatchers([zed, acme], () => {}));
+    } finally {
+      Reflect.defineProperty(Array.prototype, "toSorted", toSorted);
+    }
+
+    expect(patterns).toEqual([acme.pattern, zed.pattern]);
+  });
+
   const zed = matcher("zed", "incident", /\bINC-\d+\b/);
   const acme = matcher("acme", "ticket", /\b[A-Z]{2,5}-\d+\b/);
 

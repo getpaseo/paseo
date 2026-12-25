@@ -7,6 +7,7 @@ import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { paintTestColors } from "../../../test-stubs/react-native-unistyles";
 import type { PluginMarkdownMatcherPressContext } from "@getpaseo/plugin/client";
 import { AgentStreamView } from "@/agent-stream/view";
@@ -301,6 +302,28 @@ describe("plugin Markdown matchers in a renderer", () => {
 
     expect(look("ENG-1")).toEqual(look("docs"));
     expect(look("INC-100")).toEqual({ color: WARNING, background: RAISED, underline: "none" });
+  });
+
+  it("gives a match nothing to navigate to, unlike a web link", () => {
+    renderOnHost("ENG-1 and INC-100 at https://example.com/a today.");
+
+    for (const match of ["ENG-1", "INC-100"]) {
+      expect(link(match).hasAttribute("href")).toBe(false);
+      expect(getComputedStyle(link(match)).cursor).toBe("pointer");
+    }
+    expect(link("https://example.com/a").getAttribute("href")).toBe("https://example.com/a");
+  });
+
+  it("presses a focused match with Enter or Space", async () => {
+    renderOnHost("See ENG-1.");
+    expect(link("ENG-1").getAttribute("role")).toBe("link");
+
+    link("ENG-1").focus();
+    expect(document.activeElement).toBe(link("ENG-1"));
+    await act(() => userEvent.keyboard("{Enter}"));
+    await act(() => userEvent.keyboard(" "));
+
+    expect(presses.map((context) => context.match.text)).toEqual(["ENG-1", "ENG-1"]);
   });
 
   it("draws a reset match without a color in the muted prose of a muted surface", () => {

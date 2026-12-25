@@ -7,7 +7,8 @@ import type { HostMarkdownMatcher } from "./matcher";
 export function inPrecedenceOrder<Matcher extends HostMarkdownMatcher>(
   matchers: readonly Matcher[],
 ): Matcher[] {
-  return matchers.toSorted((a, b) => compareCodeUnits(a.pluginId, b.pluginId));
+  // Not `toSorted`: Hermes, which runs the app on iOS and Android, doesn't have it.
+  return [...matchers].sort((a, b) => compareCodeUnits(a.pluginId, b.pluginId));
 }
 
 function compareCodeUnits(a: string, b: string): number {

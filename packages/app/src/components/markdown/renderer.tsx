@@ -2,6 +2,7 @@ import {
   Fragment,
   useEffect,
   memo,
+  useCallback,
   useContext,
   useId,
   useMemo,
@@ -59,6 +60,7 @@ import {
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
 import { CodeFenceDocument, useCodeFenceSegments } from "./fence";
 import { HostMarkdownMatchersContext } from "./host-matchers";
+import { PressOnlyLinkContext } from "./press-only-link";
 
 export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
@@ -373,6 +375,17 @@ const MarkdownPart = memo(function MarkdownPart({
   const { t } = useTranslation();
   const toast = useOptionalToast();
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
+  const findMatcherPress = useCallback(
+    ({ url, sourceType }: LinkPressEvent) =>
+      activeMatchers && sourceType === "text" && !isBuiltInLink(url)
+        ? activeMatchers.pressFor(url)
+        : null,
+    [activeMatchers, isBuiltInLink],
+  );
+  const isPressOnlyLink = useCallback(
+    (link: LinkPressEvent) => findMatcherPress(link) !== null,
+    [findMatcherPress],
+  );
   // What a link is, for pressing it and for its menu alike.
   const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
     if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
@@ -380,10 +393,7 @@ const MarkdownPart = memo(function MarkdownPart({
     if (command) return { kind: "command", command };
     const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
     if (forgeUrl) return { kind: "web", url: forgeUrl };
-    const matcherPress =
-      activeMatchers && sourceType === "text" && !isBuiltInLink(url)
-        ? activeMatchers.pressFor(url)
-        : null;
+    const matcherPress = findMatcherPress({ url, sourceType });
     if (matcherPress) {
       // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`.
       // `url` is the rendered text, so compare it with the source's escapes and references decoded.
@@ -448,37 +458,39 @@ const MarkdownPart = memo(function MarkdownPart({
   );
   const segments = useCodeFenceSegments(markdown, streaming);
   return (
-    <MarkdownStreamingContext.Provider value={streaming}>
-      <CodeFenceDocument markdown={markdown} streaming={streaming}>
-        <LinkMenu describeLink={describeLink}>
-          <MarkdownBlockStack imageSources={imageSources}>
-            {segments.map((segment) =>
-              segment.kind === "fence" ? (
-                <Fragment key={segment.key}>{segment.element}</Fragment>
-              ) : (
-                <MarkdownText
-                  key={segment.key}
-                  markdown={segment.source}
-                  uniProps={textStyle}
-                  flavor="github"
-                  selectable={selectable}
-                  md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
-                  linkRecognition={linkRecognition}
-                  enableTaskListItemToggle={false}
-                  enableLinkPreview={false}
-                  enableBlockContextMenu={false}
-                  // JS reveal owns pacing; native fade animation is a separate experiment.
-                  streamingAnimation={false}
-                  onLinkPress={pressLink}
-                  onImagePress={pressImage}
-                  renderers={isWeb ? WEB_RENDERERS : undefined}
-                />
-              ),
-            )}
-          </MarkdownBlockStack>
-        </LinkMenu>
-      </CodeFenceDocument>
-      {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
-    </MarkdownStreamingContext.Provider>
+    <PressOnlyLinkContext.Provider value={isPressOnlyLink}>
+      <MarkdownStreamingContext.Provider value={streaming}>
+        <CodeFenceDocument markdown={markdown} streaming={streaming}>
+          <LinkMenu describeLink={describeLink}>
+            <MarkdownBlockStack imageSources={imageSources}>
+              {segments.map((segment) =>
+                segment.kind === "fence" ? (
+                  <Fragment key={segment.key}>{segment.element}</Fragment>
+                ) : (
+                  <MarkdownText
+                    key={segment.key}
+                    markdown={segment.source}
+                    uniProps={textStyle}
+                    flavor="github"
+                    selectable={selectable}
+                    md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                    linkRecognition={linkRecognition}
+                    enableTaskListItemToggle={false}
+                    enableLinkPreview={false}
+                    enableBlockContextMenu={false}
+                    // JS reveal owns pacing; native fade animation is a separate experiment.
+                    streamingAnimation={false}
+                    onLinkPress={pressLink}
+                    onImagePress={pressImage}
+                    renderers={isWeb ? WEB_RENDERERS : undefined}
+                  />
+                ),
+              )}
+            </MarkdownBlockStack>
+          </LinkMenu>
+        </CodeFenceDocument>
+        {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
+      </MarkdownStreamingContext.Provider>
+    </PressOnlyLinkContext.Provider>
   );
 });
