@@ -3,6 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type {
   GetProvidersSnapshotResponseMessage,
   ProviderInstallation,
+  ProviderInstallationUpdate,
   ProviderInstallationUpdateCheck,
 } from "@getpaseo/protocol/messages";
 import { QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
@@ -22,10 +23,23 @@ interface Request<Result> {
   fail: (message: string) => void;
 }
 
+type UpdateObservation = ReturnType<DaemonClient["observeProviderUpdates"]>;
+type UpdateListener = Parameters<UpdateObservation["subscribe"]>[0];
+
 /** A host that answers each inspection and update check only when told to. */
 function installationHost() {
   const inspections: Request<ProviderInstallation>[] = [];
   const updateChecks: Request<ProviderInstallationUpdateCheck>[] = [];
+  const observers = new Set<UpdateListener>();
+  /** Tells whoever observes the provider's update where it stands. */
+  const reportUpdate = (operation: ProviderInstallationUpdate["operation"]) => {
+    for (const observer of observers) {
+      observer.update?.({
+        type: "provider.installation.update.progress",
+        payload: { provider: "claude-work", operation, output: [] },
+      });
+    }
+  };
   const client = {
     inspectProviderInstallation: (provider: string) =>
       new Promise((resolve) => {
@@ -43,9 +57,15 @@ function installationHost() {
           fail: (error) => resolve({ ...answered, updateCheck: null, error }),
         });
       }),
-    observeProviderUpdates: () => ({ subscribe: () => () => {}, release: async () => {} }),
+    observeProviderUpdates: () => ({
+      subscribe: (observer: UpdateListener) => {
+        observers.add(observer);
+        return () => observers.delete(observer);
+      },
+      release: async () => {},
+    }),
   } as unknown as DaemonClient;
-  return { client, inspections, updateChecks };
+  return { client, inspections, updateChecks, reportUpdate };
 }
 
 const installed = (version: string): ProviderInstallation => ({
@@ -157,6 +177,7 @@ function openPage({ snapshot = [saved()] }: { snapshot?: ProviderSnapshotEntry[]
     show: ({ serverId = "host", provider = "claude-work" }) => rerender(tree(serverId, provider)),
     refresh: () => latest?.refresh(),
     read: () => ({ installation: latest?.state, updates: latest?.updates }),
+    updateStatus: () => latest?.action?.current?.operation.status,
   };
 }
 
@@ -306,6 +327,24 @@ describe("a provider's installation", () => {
     await page.writeKey(null);
 
     await expect.poll(page.read).toEqual(noSection);
+    expect(asked(page)).toEqual([1, 1]);
+  });
+
+  it("keeps following a running update after the secret is cleared", async () => {
+    const page = openPage();
+    await answer(page, 1, "1.0.0", "2.0.0");
+    const operation = { id: "update-1", startedAt: "2026-01-01T00:00:00.000Z" };
+    page.host.reportUpdate({ ...operation, status: "running" });
+
+    await page.writeKey(null);
+    await expect.poll(page.read).toEqual(noSection);
+    page.host.reportUpdate({
+      ...operation,
+      status: "succeeded",
+      finishedAt: "2026-01-01T00:01:00.000Z",
+    });
+
+    await expect.poll(page.updateStatus).toBe("succeeded");
     expect(asked(page)).toEqual([1, 1]);
   });
 
