@@ -42,9 +42,11 @@ function recordingWriter() {
   const saved: [string, SettingValue | undefined][] = [];
   const secrets: [string, string | null][] = [];
   let refusal: string | null = null;
+  let held: Promise<void> | null = null;
   const writer: ProviderSettingsWriter = {
     saveValue: async (key, value) => void saved.push([key, value]),
     saveSecret: async (key, value) => {
+      await held;
       if (refusal) throw new Error(refusal);
       secrets.push([key, value]);
     },
@@ -56,6 +58,14 @@ function recordingWriter() {
     secrets,
     refuseSecrets: (message: string) => {
       refusal = message;
+    },
+    /** Leaves secret writes unanswered until the returned function is called. */
+    holdSecrets: () => {
+      let release = () => {};
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
     },
   };
 }
@@ -228,6 +238,49 @@ describe("ProviderSettingsForm", () => {
     const label = page.getByText("Credential source", { exact: true }).element();
     const trigger = button("Credential source: API key").element();
     expect(middle(label)).toBeCloseTo(middle(trigger), 0);
+  });
+
+  it("comes back clean when a refused field left its line and returned", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    host.refuseSecrets("Secret store is read-only");
+    await secretInput("Key").fill("sk-secret");
+    await button("Save Key").click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Secret store is read-only");
+
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "cli" } });
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+
+    await expect.element(secretInput("Key")).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("drops a refusal that arrives after its field left the line", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    host.refuseSecrets("Secret store is read-only");
+    const answer = host.holdSecrets();
+    await secretInput("Key").fill("sk-secret");
+    await button("Save Key").click();
+
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "cli" } });
+    host.render({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    await act(async () => answer());
+
+    await expect.element(secretInput("Key")).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("wraps a refusal that has no place to break inside the card", async () => {
+    const host = mount({ fields: CREDENTIAL_FIELDS, values: { source: "key" } });
+    const refusal = `Refused by https://secrets.example.test/${"a".repeat(300)}`;
+    host.refuseSecrets(refusal);
+    await secretInput("Key").fill("sk-secret");
+    await button("Save Key").click();
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toHaveTextContent(refusal);
+
+    const card = page.getByTestId("provider-settings-form").element();
+    expect(rect(alert.element()).right).toBeLessThan(rect(card).right);
   });
 
   it("keeps the typed secret and says why when the host refuses it", async () => {
