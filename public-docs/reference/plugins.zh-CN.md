@@ -19,6 +19,7 @@ nav: 插件 API
 - 工作区标题栏中的[按钮](#header-buttons)，以及新建工作区界面上的[字段](#new-workspace-items)；
 - [设置界面](#settings-screens)，以及 **设置 → 外观** 中的浅色和深色主题；
 - 经过转换的、以及由 daemon 推送的 Agent 时间线行，以及随对话滚动的[聊天底部栏项](#chat-footer-items)；
+- 用于 Markdown 围栏代码块的[代码块渲染器](#code-block-renderers)；
 - 面向活跃客户端或移动推送的[通知](#notifications)以及自定义点击处理函数；
 - 在 daemon 旁运行、经过 schema 校验的 RPC 处理函数和事件流；
 - 修改或观察工作区、worktree 和 Agent 操作的[钩子](#hooks)；
@@ -2813,6 +2814,110 @@ async function publishReview(agentId: string, { paseo }: PluginHandlerContext) {
 daemon 会根据发起调用的插件会话写入 `pluginId`，并拒绝来自非插件会话的此 RPC。该行会实时出现，在时间线重新获取后依然保留，并且对于同一插件和 `id` 只保留最新的值。如果它的渲染器缺失，Paseo 会显示现有的“不可用”行。
 
 `kind` 以小写字母开头，只包含小写字母、数字或连字符，与 `addTimelineRenderer` 使用的规则相同。daemon 会拒绝其他任何 `kind`。daemon 会拒绝超过限制的 `data`，而不是截断它。支持此操作的 daemon 会声明 `server_info.features.pluginTimelineItems`。
+
+## 代码块渲染器 {#code-block-renderers}
+
+`client.addCodeBlockRenderer({ id, languages, render })` 用你的元素替换普通代码块，绘制围栏代码块。适合画出来比纯文本更易读的内容，例如表格、图表或卡片。它返回一个清理函数。
+
+下面的插件把 `checklist` 代码块变成用户可以勾选的行：
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+
+function Checklist({ items, color }: { items: string[]; color: string }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) => {
+    const next = new Set(done);
+    if (!next.delete(index)) next.add(index);
+    setDone(next);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      {items.map((item, index) => (
+        <Pressable
+          key={index}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: done.has(index) }}
+          onPress={() => toggle(index)}
+        >
+          <Text style={{ color }}>
+            {done.has(index) ? "☑" : "☐"} {item}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addCodeBlockRenderer) return () => {};
+  return client.addCodeBlockRenderer({
+    id: "checklist",
+    languages: ["checklist"],
+    render({ code, phase, theme }) {
+      if (phase === "streaming") return null;
+      const items = code.split("\n").filter((line) => line.trim() !== "");
+      if (items.length === 0) return null;
+      return <Checklist items={items} color={theme.colors.foreground} />;
+    },
+  });
+}
+```
+
+| 字段        | 含义                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `id`        | 在你插件的代码块渲染器中唯一。以小写字母开头，之后可用小写字母、数字和连字符。            |
+| `languages` | 要绘制的围栏语言，即开头反引号或波浪号后的第一个单词。不区分大小写。                      |
+| `render`    | 返回要显示的元素；返回 `null` 或 `undefined` 则不处理该代码块。同步执行，不能是 `async`。 |
+
+`render` 是普通函数，不是组件。不要在其中调用 hooks。返回一个组件（例如 `<Checklist />`），在组件里调用 hooks。Paseo 可能为同一个代码块多次调用 `render`，所以它应当快速且没有副作用。
+
+`render` 接收 `PluginCodeBlockRenderInput`：
+
+| 字段                      | 含义                                                      |
+| ------------------------- | --------------------------------------------------------- |
+| `code`                    | 两行围栏之间的文本。                                      |
+| `language`                | 代码块的语言（小写）。一个渲染器可以处理多种语言。        |
+| `phase`                   | 该代码块仍在写入时为 `"streaming"`，否则为 `"complete"`。 |
+| `context`                 | Markdown 显示在哪里。见下表。                             |
+| `theme`、`host`、`layout` | 与 `PluginScreenProps` 相同。                             |
+
+`phase` 只针对单个代码块。围栏一闭合，该块就变为 `"complete"`，即使 Agent 仍在写回复的其余部分。
+
+`context` 决定你能拿到哪些 ID：
+
+| `context`     | ID                       | 代码块所在位置                                                   |
+| ------------- | ------------------------ | ---------------------------------------------------------------- |
+| `"agent"`     | `workspaceId`、`agentId` | Agent 的对话（包括计划和提问）、Agent 面板以及输入框弹出层。     |
+| `"workspace"` | `workspaceId`            | 工作区内的其他内容，例如文件预览、PR 评论和只读的子 Agent 对话。 |
+| `"global"`    | 无                       | 工作区之外的 Markdown，例如你的某个页面。                        |
+
+读取 ID 之前先检查 `context`：
+
+```tsx
+render(input) {
+  if (input.context !== "agent") return null;
+  return <AgentCard agentId={input.agentId} source={input.code} />;
+}
+```
+
+渲染器作用于其插件所在主机的 Markdown：对话、计划卡片和提问卡片、文件预览、PR 评论，以及插件界面中的 [`<Markdown>`](#markdown)。它不作用于 Paseo 的更新日志，也不作用于插件库中的 README。
+
+当多个渲染器声明了同一种语言时，Paseo 按插件 ID、再按注册顺序依次询问，使用第一个返回的元素。`mermaid` 渲染器优先于 Paseo 自带的图表；返回 `null` 可保留图表。`math` 代码块始终绘制为公式，渲染器无法接管。
+
+出错时用户仍能看到代码：
+
+- 如果 `render` 返回 `null` 或 `undefined`，或抛出异常，Paseo 会询问下一个渲染器，最后显示普通代码块。
+- 如果你的组件在渲染时抛出异常，Paseo 显示普通代码块。当代码块内容变化或插件重新加载时，会再次尝试你的元素。
+
+你的元素占满 Markdown 列宽，外层没有内边距或卡片。在 Web 和桌面端跨越它复制选区时，复制的是原始代码块。在 iOS 和 Android 上，文本选区会在你的元素处中断。
+
+组件状态不会保存。回复仍在写入时以及回复结束时，Paseo 都可能重新挂载代码块，状态随之重置。
+
+早于此 API 的应用没有 `addCodeBlockRenderer`，请像示例那样先检查。[代码块渲染器示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/code-block-renderers)把 `csv` 和 `tsv` 代码块绘制为可排序的表格。
 
 ## 主题与布局 {#theme-and-layout}
 
