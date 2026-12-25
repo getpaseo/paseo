@@ -355,6 +355,7 @@ function createAlertGeometry(theme: Theme) {
       lead: { gap: input.iconGap },
       iconSlot: { width: iconSize },
       indent: { marginLeft: iconSize + input.iconGap },
+      message: { gap: input.textGap },
       text: { fontSize: input.fontSize },
     };
   }

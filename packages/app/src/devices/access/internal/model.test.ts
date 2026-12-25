@@ -84,6 +84,8 @@ function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel 
     clients: { status: "ready", sessions: [] },
     deviceKey: { status: "ready", publicKeyB64: "key-mac" },
     currentCredentialId: undefined,
+    passwordConfigured: false,
+    independentHostPassword: false,
     nowMs: NOW,
     ...overrides,
   });
@@ -105,6 +107,59 @@ function openModel(overrides: Partial<DevicesScreenInput> = {}) {
 
 const ready = (...sessions: DaemonSessionSummary[]): LiveClients => ({ status: "ready", sessions });
 
+describe("host access", () => {
+  const open = (relayRequiresAuth: boolean) =>
+    snapshot({ policy: { mode: "open", relayRequiresAuth } });
+  const inviteOnly = snapshot({ policy: { mode: "protected", relayRequiresAuth: true } });
+
+  it("follows access control and the relay on a host without a password", () => {
+    expect(openModel({ access: open(false) })).toMatchObject({
+      hostAccess: {
+        signIn: "not_required",
+        accessControl: { on: false, effect: "requires_sign_in" },
+      },
+      relayUpgradeImpact: { clientsStatus: "ready" },
+    });
+    expect(openModel({ access: open(true) })).toMatchObject({
+      hostAccess: { signIn: "not_required_on_direct" },
+      relayUpgradeImpact: null,
+    });
+    expect(protectedModel({ access: inviteOnly }).hostAccess).toEqual({
+      signIn: "invite_required",
+      accessControl: { on: true, effect: "requires_sign_in" },
+    });
+  });
+
+  it("holds access control on while a host that ties it to the password has one", () => {
+    const hostAccess = {
+      signIn: "password_or_invite_required",
+      accessControl: { on: true, effect: "held_on_by_password" },
+    };
+    const input = { passwordConfigured: true };
+    expect(protectedModel({ access: inviteOnly, ...input }).hostAccess).toEqual(hostAccess);
+    // A new password reaches the app before the policy it turned on does.
+    expect(openModel({ access: open(false), ...input })).toMatchObject({
+      hostAccess,
+      relayUpgradeImpact: null,
+    });
+  });
+
+  it("leaves access control to the owner on a host that keeps its password apart", () => {
+    const input = { passwordConfigured: true, independentHostPassword: true };
+    expect(openModel({ access: open(false), ...input })).toMatchObject({
+      hostAccess: {
+        signIn: "password_or_invite_required",
+        accessControl: { on: false, effect: "adds_invites" },
+      },
+      relayUpgradeImpact: null,
+    });
+    expect(protectedModel({ access: inviteOnly, ...input }).hostAccess).toEqual({
+      signIn: "password_or_invite_required",
+      accessControl: { on: true, effect: "adds_invites" },
+    });
+  });
+});
+
 describe("screen mode", () => {
   it("is legacy on a host without accounts, before it has answered", () => {
     expect(build({ daemonAccounts: false, access: null })).toEqual({ mode: "legacy" });
@@ -119,6 +174,8 @@ describe("screen mode", () => {
         clients: { status: "loading" },
         deviceKey: { status: "loading" },
         currentCredentialId: null,
+        passwordConfigured: false,
+        independentHostPassword: false,
         nowMs: NOW,
       }),
     ).toBeNull();
