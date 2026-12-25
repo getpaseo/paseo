@@ -5313,7 +5313,7 @@ export class DaemonClientCore {
   ): TimelineSubscription {
     return subscribeTimeline(agentId, this.observeTimeline([agentId]), handler, (error) =>
       this.logger.error({ err: error }, "Timeline observation failed"),
-    );
+    ).handle;
   }
 
   async buildAgentForkContext(

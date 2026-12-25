@@ -18,6 +18,7 @@ import { PluginRegistry } from "./registry";
 import { catalogFixture } from "./catalog-fixture";
 import { pluginSettingsKey } from "./settings/query";
 import type { InstalledPlugin } from "./types";
+import { releasable } from "@/test/releasable";
 
 const audio = { play: async () => 0 };
 const rpc = settingsRpc("preferences");
@@ -87,7 +88,6 @@ class CatalogClient extends DaemonClient {
     return {
       subscriptionId: snapshot.subscriptionId,
       ready: Promise.resolve(snapshot),
-      closed: new Promise<void>(() => {}),
       subscribe: (observer) => {
         subscribers.add(observer);
         this.observers.add(observer);
@@ -97,11 +97,11 @@ class CatalogClient extends DaemonClient {
           this.observers.delete(observer);
         };
       },
-      release: async () => {
+      ...releasable(() => {
         this.releases++;
         for (const observer of subscribers) this.observers.delete(observer);
         subscribers.clear();
-      },
+      }),
     };
   }
 

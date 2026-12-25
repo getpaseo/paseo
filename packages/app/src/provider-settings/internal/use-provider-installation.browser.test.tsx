@@ -17,6 +17,7 @@ import {
   useProviderInstallation,
   type ProviderInstallationRead,
 } from "./use-provider-installation";
+import { releasable } from "@/test/releasable";
 
 interface Request<Result> {
   answer: (result: Result) => void;
@@ -67,12 +68,11 @@ function installationHost() {
     observeProviderUpdates: () => ({
       subscriptionId: null,
       ready: new Promise<never>(() => {}),
-      closed: new Promise<void>(() => {}),
       subscribe: (observer) => {
         observers.add(observer);
         return () => observers.delete(observer);
       },
-      release: async () => {},
+      ...releasable(),
     }),
   };
   return { client, inspections, updateChecks, reportUpdate };

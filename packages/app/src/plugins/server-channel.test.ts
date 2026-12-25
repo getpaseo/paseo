@@ -68,6 +68,12 @@ async function connectHost(subscriptionId: string, labels: object[] = []) {
             },
           });
         }
+        if (message.type === "agent.timeline.set_subscription.request") {
+          emit({
+            type: "agent.timeline.set_subscription.response",
+            payload: { requestId: message.requestId, subscriptionId, agentIds: ["agent-a"] },
+          });
+        }
         if (message.type === "subscribe_terminal_request") {
           emit({
             type: "subscribe_terminal_response",
@@ -121,6 +127,12 @@ async function connectHost(subscriptionId: string, labels: object[] = []) {
       emit({
         type: "agent.provider_subagents.update",
         payload: { subscriptionId, kind: "upsert", subagent: { ...SUBAGENT, title } },
+      });
+    },
+    replaceTimeline(epoch: string) {
+      emit({
+        type: "agent.timeline.replacement",
+        payload: { subscriptionId, agentId: "agent-a", epoch },
       });
     },
     print(text: string) {
@@ -210,6 +222,30 @@ it("moves a workspace label subscription to the replacement client", async () =>
   ]);
 });
 
+it("moves a timeline subscription to the replacement client", async () => {
+  const c1 = await connectHost("c1");
+  const c2 = await connectHost("c2");
+  const channel = createMutableServerChannel("host-a", c1.client);
+  const lifetime = new AbortController();
+  lifetimes.push(lifetime);
+  const paseo = createServerPaseoApi({ channel, signal: lifetime.signal });
+  const events: string[] = [];
+  const subscription = paseo.agents.ref("agent-a").timeline.subscribe(({ event }) => {
+    events.push(event.type === "replacement" ? event.epoch : event.type);
+  });
+  await subscription.ready;
+  c1.replaceTimeline("from c1");
+
+  channel.setClient(c2.client);
+  await vi.waitFor(() => expect(events).toContain("subscription_restored"));
+  c1.replaceTimeline("stale c1");
+  c2.replaceTimeline("from c2");
+  await subscription.release();
+
+  expect(events).toEqual(["from c1", "subscription_restored", "from c2"]);
+  expect(c2.sent.map((message) => message.type)).toContain("subscription.release.request");
+});
+
 function followTerminal(client: DaemonClient) {
   const channel = createMutableServerChannel("host-a", client);
   const lifetime = new AbortController();
@@ -249,7 +285,6 @@ it("does not follow an exited terminal to the replacement client", async () => {
   c1.exitTerminal();
   await vi.waitFor(() => expect(sentTypes(c1)).toContain("subscription.release.request"));
   channel.setClient(c2.client);
-  await new Promise((resolve) => setImmediate(resolve));
 
   expect(events).toEqual(["exit"]);
   expect(sentTypes(c2)).not.toContain("subscribe_terminal_request");

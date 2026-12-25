@@ -19,6 +19,7 @@ import {
   mountServerDataPushRouter,
   workspaceTerminalsPushRoute,
 } from "@/data/push-router";
+import { releasable } from "@/test/releasable";
 
 type ProvidersSnapshotUpdateMessage = Extract<
   SessionOutboundMessage,
@@ -254,9 +255,8 @@ function createDiffStreamClient() {
   const noSubscription = {
     subscriptionId: "none",
     ready: Promise.resolve(undefined as never),
-    closed: new Promise<void>(() => {}),
     subscribe: () => () => {},
-    release: async () => {},
+    ...releasable(),
   };
   const client: RouterClient = {
     async getProvidersSnapshot() {
@@ -277,14 +277,13 @@ function createDiffStreamClient() {
       return {
         subscriptionId,
         ready: new Promise<never>(() => {}),
-        closed: new Promise<void>(() => {}),
         subscribe: (observer: SubscriptionObserver<SubscribedDiffState>) => {
           observers.add(observer);
           return () => observers.delete(observer);
         },
-        release: async () => {
+        ...releasable(() => {
           released = true;
-        },
+        }),
       };
     },
   };

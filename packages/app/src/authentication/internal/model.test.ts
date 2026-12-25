@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import type { AuthAttempt, AuthSource } from "@getpaseo/protocol/authentication";
 import { openAuthentication, type AuthenticationPorts } from "./model";
 import { openRecoveryStore } from "./recovery";
+import { releasable } from "@/test/releasable";
 
 type Client = AuthenticationPorts["client"];
 type AttemptObservation = ReturnType<Client["authentication"]["observeAttempt"]>;
@@ -63,30 +64,28 @@ function harness() {
           subscriptionId: "sources",
           sources: [source],
         }),
-        closed: new Promise<void>(() => {}),
         subscribe(listener) {
           sourceObserver = listener;
           return () => {
             sourceObserver = undefined;
           };
         },
-        release: async () => {},
+        ...releasable(),
       }),
       observeAttempt: (id) => {
         observed.push(id);
         return {
           subscriptionId: "attempts",
           ready: attemptReady.promise,
-          closed: new Promise<void>(() => {}),
           subscribe(listener) {
             attemptObserver = listener;
             return () => {
               attemptObserver = undefined;
             };
           },
-          release: async () => {
+          ...releasable(() => {
             released++;
-          },
+          }),
         };
       },
       start: async () => {

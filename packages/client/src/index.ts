@@ -80,7 +80,7 @@ import {
   type OwnedResource,
   type OwnedSubscription,
 } from "./connection/index.js";
-import { ownableTimeline } from "./timeline-subscription/index.js";
+import { subscribeTimeline } from "./timeline-subscription/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
 export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
@@ -1192,10 +1192,8 @@ export function createPaseoApi(
     listenAgents,
     (agentId, handler) =>
       own(() =>
-        ownableTimeline(
-          (receive) => daemonClient.subscribeAgentTimeline(agentId, receive),
-          handler,
-          (error) => console.error("Timeline subscription cleanup failed", error),
+        subscribeTimeline(agentId, daemonClient.observeTimeline([agentId]), handler, (error) =>
+          console.error("Timeline subscription cleanup failed", error),
         ),
       ),
     () => ownObservation(() => daemonClient.observeAgentBackgroundWork()),
@@ -1651,7 +1649,7 @@ function subscribeAgentObservation<T>(
 function createAgentHandleFactory(
   daemonClient: DaemonClient,
   listen: (handler: PaseoAgentUpdateHandler) => () => void,
-  subscribeTimeline: DaemonClient["subscribeAgentTimeline"],
+  subscribeAgentTimeline: DaemonClient["subscribeAgentTimeline"],
   observeBackgroundWork: () => ReturnType<DaemonClient["observeAgentBackgroundWork"]>,
   own: Own,
 ): AgentHandleFactory {
@@ -1691,7 +1689,7 @@ function createAgentHandleFactory(
           return result;
         },
         subscribe: (handler) =>
-          subscribeTimeline(id, (message) => {
+          subscribeAgentTimeline(id, (message) => {
             switch (message.type) {
               case "agent_stream":
                 return handler(message.payload);

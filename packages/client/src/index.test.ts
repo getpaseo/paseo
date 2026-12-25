@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   AgentProviderSwitchError,
   createPaseoApi,
@@ -4088,16 +4088,17 @@ function releaseRequests(ws: FakeWebSocket): unknown[] {
     .filter((message) => message?.type === "subscription.release.request");
 }
 
-/** Waits until the client has asked the host to release, and has handled the answer. */
-async function released(ws: FakeWebSocket): Promise<void> {
+/** Waits for a release the client started on its own, whether or not the host accepts it. */
+async function released(ws: FakeWebSocket, subscription: PaseoTerminalSubscription): Promise<void> {
   await vi.waitFor(() => expect(releaseRequests(ws)).toHaveLength(1));
-  await new Promise((resolve) => setImmediate(resolve));
+  // Releasing again returns the release already under way.
+  await subscription.release().catch(() => {});
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 test("a terminal subscription streams replay then live bytes, without wire slots, until exit", async () => {
-  const { client, ws, events } = await subscribeTerminal();
+  const { client, ws, events, subscription } = await subscribeTerminal();
   expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
     type: "subscribe_terminal_request",
     terminalId: "terminal_sdk",
@@ -4110,7 +4111,7 @@ test("a terminal subscription streams replay then live bytes, without wire slots
   sendTerminalFrame(ws, TerminalStreamOpcode.ReplayEnd, 7);
   sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "live");
   sendTerminalExit(ws, "stream-1");
-  await released(ws);
+  await released(ws, subscription);
   sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "late");
 
   expect(events).toStrictEqual([
@@ -4125,10 +4126,10 @@ test("a terminal subscription streams replay then live bytes, without wire slots
 });
 
 test("a failed terminal observation ends the stream with its reason", async () => {
-  const { client, ws, events } = await subscribeTerminal();
+  const { client, ws, events, subscription } = await subscribeTerminal();
 
   sendTerminalExit(ws, "stream-1", "Terminal snapshot failed");
-  await released(ws);
+  await released(ws, subscription);
 
   expect(events).toStrictEqual([{ type: "exit", error: "Terminal snapshot failed" }]);
   await client.close();
@@ -4173,7 +4174,7 @@ test.each(["unsubscribe", "release", "abort", "dispose"])(
     else if (ending === "release") await subscription.release();
     else if (ending === "abort") controller.abort();
     else await client.dispose();
-    await released(ws);
+    await released(ws, subscription);
     sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "late");
 
     expect(events).toStrictEqual([]);
@@ -4198,7 +4199,7 @@ test.each(["release", "abort", "dispose"])(
     else ended = client.dispose();
     answerTerminalSubscription(ws, "stream-1", 7);
     await ended;
-    await released(ws);
+    await released(ws, subscription);
 
     await expect(subscription.ready).rejects.toThrow("Subscription released");
     expect(events).toStrictEqual([]);
@@ -4214,15 +4215,15 @@ test.each(["release", "exit", "abort"])(
     const { client, ws, subscription } = await subscribeTerminal({ signal: controller.signal });
     ws.releaseError = "Release refused";
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
 
     if (ending === "release")
       await expect(subscription.release()).rejects.toThrow("Release refused");
     else if (ending === "exit") sendTerminalExit(ws, "stream-1");
     else controller.abort();
-    await released(ws);
+    await released(ws, subscription);
 
     await expect(client.dispose()).resolves.toBeUndefined();
-    logged.mockRestore();
     await client.close();
   },
 );
@@ -4232,10 +4233,9 @@ test("a terminal subscription gets a fresh stream after a reconnect", async () =
 
   const next = await reconnect(client, ws, WORKSPACE_FEATURES, "subscribe_terminal_request");
   answerTerminalSubscription(next, "stream-2", 9);
-  await vi.waitFor(() => {
-    sendTerminalFrame(next, TerminalStreamOpcode.Output, 9, "again");
-    expect(events.at(-1)).toStrictEqual({ type: "output", data: bytes("again") });
-  });
+  sendTerminalFrame(next, TerminalStreamOpcode.Output, 9, "again");
+
+  expect(events).toStrictEqual([{ type: "output", data: bytes("again") }]);
   await client.close();
 });
 
