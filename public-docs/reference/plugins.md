@@ -3343,6 +3343,10 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+A `user_message` item lists its images in `images`, and no other attachments. On the client that
+sent an image, its `path` is `""` until the history is loaded again, and an unknown `fileName` or
+`size` is `""` or `0`. Use `images.length` to detect images, and check `path` before you open one.
+
 A tool-call item can carry provider-specific values in `item.metadata`, typed as
 `Record<string, unknown>`. Check that a key exists and has the type you expect before you use it.
 
