@@ -59,15 +59,15 @@ export type DetailPresence =
 
 /**
  * Whether the page has a provider to show. A page opened from its URL renders before the host's
- * providers arrive, and its id may name a provider the host no longer has. A provider this page is
- * removing leaves the list before the removal answers; the page keeps showing it until it closes.
+ * providers arrive, and its id may name a provider the host no longer has. A provider being
+ * removed leaves the list before the removal answers; the page keeps showing it until it closes.
  */
 export function readDetailPresence(input: {
   provider: string;
   connected: boolean;
   entries: ProviderSnapshotEntry[] | undefined;
   error: string | null;
-  /** The provider this page's own Remove is deleting, as it was when the user confirmed. */
+  /** The provider a Remove is deleting, as it was when the user confirmed. */
   removing: ProviderSnapshotEntry | null;
 }): DetailPresence {
   const entry =

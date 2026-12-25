@@ -40,6 +40,7 @@ export { SettingsDetailRow } from "./detail-row";
 export { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsRowMenu } from "./row-menu";
+export type { SettingsRowHeaderMenu } from "./row-header-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";

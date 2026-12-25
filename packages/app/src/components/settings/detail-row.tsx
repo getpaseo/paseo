@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { SettingsRowHeader, type SettingsRowHintStatus } from "./row-header";
+import type { SettingsRowHeaderMenu } from "./row-header-menu";
 
 interface SettingsDetailRowProps {
   label: string;
@@ -24,6 +25,8 @@ interface SettingsDetailRowProps {
   external?: boolean;
   /** A control acting on the row's subject in place, such as a switch, before the chevron. */
   control?: ReactNode;
+  /** Further actions on the row's subject, in a ⋮ menu before the control. */
+  menu?: SettingsRowHeaderMenu;
   /** Names the row for assistive tech when the label alone does not say where it leads. */
   accessibilityLabel?: string;
   testID?: string;

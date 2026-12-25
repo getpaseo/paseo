@@ -38,7 +38,9 @@ function mount(summary: RowSummary, options: { enabled?: boolean; label?: string
         icon={ICON}
         summary={summary}
         enabled={options.enabled ?? true}
-        toggling={false}
+        busy={false}
+        checking={false}
+        menu={undefined}
         onOpen={onOpen}
         onToggle={onToggle}
       />,
@@ -105,14 +107,14 @@ describe("provider row", () => {
     expect(row.opener().contains(toggle)).toBe(false);
     // Dispatched in one act, so the test ends before the Switch's animation runs a frame.
     act(() => pressEnter(toggle));
-    expect(row.onToggle).toHaveBeenCalledWith("claude", false);
+    expect(row.onToggle).toHaveBeenCalledWith(false);
     expect(row.onOpen).not.toHaveBeenCalled();
   });
 
   it("toggles the provider from the switch without opening it", () => {
     const row = mount({ kind: "ready", version: null, models: 3 });
     act(() => row.toggle()?.click());
-    expect(row.onToggle).toHaveBeenCalledWith("claude", false);
+    expect(row.onToggle).toHaveBeenCalledWith(false);
     expect(row.onOpen).not.toHaveBeenCalled();
   });
 

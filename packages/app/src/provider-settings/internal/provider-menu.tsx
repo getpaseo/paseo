@@ -16,56 +16,51 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { DiagnosticSheet } from "./diagnostic-sheet";
 import { InstanceSheet } from "./instance-sheet";
 import type { ProviderEntry } from "./provider-config";
+import { readProviderView, useRenamable, type ProviderDetailState } from "./provider-detail";
 import { readProviderMenuItems } from "./provider-menu-items";
 import type { ProviderRefresh } from "./provider-refresh";
+import { ProviderRenameSheet } from "./provider-rename-sheet";
 
 /**
- * A provider's actions, for whatever shows one provider. `items` go in a `DropdownMenuContent`;
- * `overlays` are the sheets the items open and go anywhere outside the menu.
+ * A provider's ⋮ menu, the same wherever one provider is shown. `menu.items` go in a
+ * `DropdownMenuContent`; `overlays` are the sheets the items open and go anywhere outside the menu.
  */
 export function useProviderMenu({
   serverId,
+  detail,
   entry,
-  removable,
-  refresh,
-  onRename,
-  onRemove,
-  onDuplicated,
+  onOpenProvider,
 }: {
   serverId: string;
+  detail: ProviderDetailState;
   entry: ProviderEntry;
-  /** Config owns the provider, so Remove can delete it. */
-  removable: boolean;
-  /** What Check again runs, and whether a check is already running. */
-  refresh: ProviderRefresh;
-  /** Null for a provider whose name is not the user's to change. */
-  onRename: (() => void) | null;
-  /** Asks first. */
-  onRemove: () => void;
-  onDuplicated: (providerId: string) => void;
-}): { items: ReactNode; overlays: ReactNode } {
-  const duplicates = useHostFeature(serverId, "providerInstances");
+  /** Opens the provider a Duplicate made. */
+  onOpenProvider: (providerId: string) => void;
+}): {
+  menu: { label: string; items: ReactNode; disabled: boolean };
+  overlays: ReactNode;
+} {
+  const instances = useHostFeature(serverId, "providerInstances");
   const { config } = useDaemonConfig(serverId);
-  const [diagnosticOpen, setDiagnosticOpen] = useState(false);
-  const [duplicateOpen, setDuplicateOpen] = useState(false);
+  const renamable = useRenamable(serverId, entry);
+  const diagnostic = useSheetState();
+  const duplication = useSheetState();
   const { t } = useTranslation();
-  const openDiagnostic = useCallback(() => setDiagnosticOpen(true), []);
-  const closeDiagnostic = useCallback(() => setDiagnosticOpen(false), []);
-  const openDuplicate = useCallback(() => setDuplicateOpen(true), []);
-  const closeDuplicate = useCallback(() => setDuplicateOpen(false), []);
+  const { close: closeDuplication } = duplication;
   const handleDuplicated = useCallback(
     (providerId: string) => {
-      setDuplicateOpen(false);
-      onDuplicated(providerId);
+      closeDuplication();
+      onOpenProvider(providerId);
     },
-    [onDuplicated],
+    [closeDuplication, onOpenProvider],
   );
+  const { refresh } = readProviderView({ detail, entry, instances });
   const offered = readProviderMenuItems({
     entry,
     configured: config?.providers ?? null,
-    duplicates,
-    renamable: onRename !== null,
-    removable,
+    duplicates: instances,
+    renamable,
+    removable: detail.canRemove(entry),
   });
   const items = offered.map((item) => {
     switch (item.kind) {
@@ -76,7 +71,7 @@ export function useProviderMenu({
           <DropdownMenuItem
             key={item.kind}
             leading={duplicateIcon}
-            onSelect={openDuplicate}
+            onSelect={duplication.open}
             testID="provider-duplicate"
           >
             {t("settings.providers.instance.duplicate")}
@@ -87,7 +82,7 @@ export function useProviderMenu({
           <DropdownMenuItem
             key={item.kind}
             leading={renameIcon}
-            onSelect={onRename ?? undefined}
+            onSelect={detail.startRenaming}
             testID="provider-menu-rename"
           >
             {t("settings.providers.actions.rename")}
@@ -98,7 +93,7 @@ export function useProviderMenu({
           <DropdownMenuItem
             key={item.kind}
             leading={diagnosticIcon}
-            onSelect={openDiagnostic}
+            onSelect={diagnostic.open}
             testID="provider-diagnostic-report"
           >
             {t("settings.providers.detail.diagnosticReport")}
@@ -113,7 +108,7 @@ export function useProviderMenu({
             <DropdownMenuItem
               leading={removeIcon}
               destructive
-              onSelect={onRemove}
+              onSelect={detail.remove}
               testID="provider-remove"
             >
               {t("settings.providers.remove.confirm")}
@@ -125,24 +120,49 @@ export function useProviderMenu({
   const duplicate = offered.find((item) => item.kind === "duplicate");
   const overlays = (
     <>
-      <DiagnosticSheet
-        serverId={serverId}
-        provider={entry.provider}
-        visible={diagnosticOpen}
-        onClose={closeDiagnostic}
-      />
-      {duplicate ? (
+      {diagnostic.opened ? (
+        <DiagnosticSheet
+          serverId={serverId}
+          provider={entry.provider}
+          visible={diagnostic.visible}
+          onClose={diagnostic.close}
+        />
+      ) : null}
+      {duplicate && duplication.opened ? (
         <InstanceSheet
           serverId={serverId}
-          visible={duplicateOpen}
+          visible={duplication.visible}
           initialBaseId={duplicate.baseId}
-          onClose={closeDuplicate}
+          onClose={duplication.close}
           onCreated={handleDuplicated}
+        />
+      ) : null}
+      {renamable ? (
+        <ProviderRenameSheet
+          serverId={serverId}
+          entry={entry}
+          {...detail.renameSheet}
+          onClose={detail.stopRenaming}
         />
       ) : null}
     </>
   );
-  return { items, overlays };
+  return {
+    menu: {
+      label: t("settings.providers.actions.menu", { name: detail.label }),
+      items,
+      disabled: detail.removing,
+    },
+    overlays,
+  };
+}
+
+/** A sheet mounts when first opened, so a list of providers does not hold one of each per row. */
+function useSheetState() {
+  const [state, setState] = useState({ opened: false, visible: false });
+  const open = useCallback(() => setState({ opened: true, visible: true }), []);
+  const close = useCallback(() => setState(({ opened }) => ({ opened, visible: false })), []);
+  return { ...state, open, close };
 }
 
 const ThemedRotateCw = withUnistyles(RotateCw);

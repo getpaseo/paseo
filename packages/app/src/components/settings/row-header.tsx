@@ -1,16 +1,18 @@
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { View, type AccessibilityState } from "react-native";
+import { View, type AccessibilityState, type ViewProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AppearanceText as Text } from "@/appearance/text";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { isDrawnWithin } from "@/components/ui/pointer-target";
 import { PressRow } from "@/components/ui/press-row";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { useRowHeaderMenu, type SettingsRowHeaderMenu } from "./row-header-menu";
 import { SettingsRowTitle } from "./row-label";
 
 const ThemedChevron = withUnistyles(ChevronRight);
@@ -48,6 +50,8 @@ export interface SettingsRowHeaderProps {
   external?: boolean;
   /** A control acting on the row's subject in place, such as a switch, before the chevron. */
   control?: ReactNode;
+  /** Further actions on the row's subject, before the control; see `useRowHeaderMenu`. */
+  menu?: SettingsRowHeaderMenu;
   /** Names the row for assistive tech when the label alone does not say where it leads. */
   accessibilityLabel?: string;
   accessibilityState?: AccessibilityState;
@@ -84,6 +88,7 @@ export function SettingsRowHeader({
   expanded = false,
   external = false,
   control,
+  menu,
   accessibilityLabel,
   accessibilityState,
   webAccessibilityProps,
@@ -93,7 +98,13 @@ export function SettingsRowHeader({
   const [pointerOver, setPointerOver] = useState(false);
   const handlePointerEnter = useCallback(() => setPointerOver(true), []);
   const handlePointerLeave = useCallback(() => setPointerOver(false), []);
+  // Leaving for the row's own open menu is not a leave to React; see `isDrawnWithin`.
+  const handlePointerMove = useCallback<NonNullable<ViewProps["onPointerMove"]>>(
+    (event) => setPointerOver(isDrawnWithin(event.currentTarget, event.target)),
+    [],
+  );
   const hovered = pointerOver && !disabled;
+  const rowMenu = useRowHeaderMenu(menu, pointerOver);
   const rowStyle = useMemo(
     () => [layout.row, hovered && styles.hovered, selected && styles.selected],
     [hovered, layout, selected],
@@ -125,6 +136,9 @@ export function SettingsRowHeader({
       style={rowStyle}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
+      onPointerMove={handlePointerMove}
+      onFocusWithin={rowMenu.onFocus}
+      onBlurWithin={rowMenu.onBlur}
       testID={testID}
       accessibilityRole={external ? "link" : "button"}
       accessibilityLabel={accessibilityLabel ?? (summary ? `${label}, ${summary}` : label)}
@@ -134,7 +148,12 @@ export function SettingsRowHeader({
       pressTargetStyle={styles.pressTarget}
       highlightStyle={styles.pressed}
       contentStyle={contentStyle}
-      actions={controlSlot}
+      actions={
+        <>
+          {rowMenu.button}
+          {controlSlot}
+        </>
+      }
       trailing={
         <>
           {trailing ? (

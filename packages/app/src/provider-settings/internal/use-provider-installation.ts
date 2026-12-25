@@ -26,10 +26,11 @@ export interface ProviderInstallationRead {
   updates: ProviderUpdatesState;
   /** Absent when the host cannot report provider installations. */
   action: ProviderUpdateAction | undefined;
-  /** Ask the provider again, skipping the host's caches. */
-  refresh: () => void;
-  /** A refresh is in flight. The last answers stay on screen until the new ones arrive. */
-  refreshing: boolean;
+  /**
+   * Ask the provider again, skipping the host's caches. The last answers stay on screen until the
+   * new ones arrive, which is when this resolves.
+   */
+  refresh: () => Promise<void>;
 }
 
 /**
@@ -64,20 +65,6 @@ export function useProviderInstallation(input: {
   const updatesQueryResult = useFetchQuery(updateCheck);
   const updates = readUpdates(queryClient, subject, state, updatesQueryResult);
 
-  // A refresh runs through the queries so its answer or its failure is what the screen shows.
-  // `staleTime: 0` overrides the app default so the request always goes out.
-  const refreshInstallation = useMutation({
-    mutationFn: () => {
-      const { queryKey, queryFn } = installationQuery(subject, { refresh: true });
-      return queryClient.fetchQuery({ queryKey, queryFn, staleTime: 0 });
-    },
-  });
-  const refreshUpdates = useMutation({
-    mutationFn: () => {
-      const { queryKey, queryFn } = updateCheckQuery(subject, state, { refresh: true });
-      return queryClient.fetchQuery({ queryKey, queryFn, staleTime: 0 });
-    },
-  });
   // An update already running is followed even while the provider waits for a secret.
   const observes = supported && entry !== null && Boolean(client);
   // The host owns the update; this view follows it while open and catches up on reopen.
@@ -150,14 +137,24 @@ export function useProviderInstallation(input: {
       }
     : undefined;
 
-  const { mutate: mutateInstallation } = refreshInstallation;
-  const { mutate: mutateUpdates } = refreshUpdates;
-  const refresh = useCallback(() => {
+  // A refresh runs through the queries so its answer or its failure is what the screen shows.
+  // `staleTime: 0` overrides the app default so the request always goes out.
+  const refresh = async () => {
     if (!inspection.enabled) return;
-    mutateInstallation();
-    if (updateCheck.enabled) mutateUpdates();
-  }, [inspection.enabled, updateCheck.enabled, mutateInstallation, mutateUpdates]);
+    const inspectionAgain = installationQuery(subject, { refresh: true });
+    const asked: Promise<unknown>[] = [
+      queryClient.fetchQuery({
+        queryKey: inspectionAgain.queryKey,
+        queryFn: inspectionAgain.queryFn,
+        staleTime: 0,
+      }),
+    ];
+    if (updateCheck.enabled) {
+      const { queryKey, queryFn } = updateCheckQuery(subject, state, { refresh: true });
+      asked.push(queryClient.fetchQuery({ queryKey, queryFn, staleTime: 0 }));
+    }
+    await Promise.allSettled(asked);
+  };
 
-  const refreshing = refreshInstallation.isPending || refreshUpdates.isPending;
-  return { state, updates, action, refresh, refreshing };
+  return { state, updates, action, refresh };
 }
