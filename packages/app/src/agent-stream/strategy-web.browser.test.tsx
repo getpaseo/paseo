@@ -423,6 +423,59 @@ describe("web history start", () => {
   });
 });
 
+describe("web output following", () => {
+  async function mountFollowing() {
+    const history = Array.from({ length: 20 }, (_, index) => row(index));
+    const timeline = mountTimeline(history);
+    await timeline.settle();
+    expect(timeline.distanceFromEnd()).toBe(0);
+    return timeline;
+  }
+
+  it("stops following when an upward scroll moves one pixel per event", async () => {
+    const timeline = await mountFollowing();
+
+    for (let step = 1; step <= 3; step += 1) {
+      timeline.scrollUp(1);
+      timeline.render({ liveHead: [row(20, step * ROW_HEIGHT)] });
+      await timeline.settle(1);
+    }
+    const readingOffset = timeline.scrollTop();
+    timeline.render({ liveHead: [row(20, 200)] });
+    await timeline.settle();
+
+    expect(timeline.scrollTop()).toBe(readingOffset);
+    expect(timeline.distanceFromEnd()).toBeGreaterThan(ROW_HEIGHT);
+  });
+
+  it("keeps following when small upward and downward movements cancel out", async () => {
+    const timeline = await mountFollowing();
+
+    for (let step = 0; step < 4; step += 1) {
+      timeline.scrollUp(1);
+      timeline.scrollUp(-1);
+    }
+    timeline.render({ liveHead: [row(20)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBe(0);
+  });
+
+  it("keeps following when upward wheel input coincides with shrinking rows", async () => {
+    const timeline = await mountFollowing();
+
+    for (const height of [200, 199, 198, 197, 152]) {
+      timeline.wheelUpTo(timeline.scrollTop());
+      timeline.render({ liveHead: [row(20, height)] });
+      await timeline.settle(1);
+    }
+    timeline.render({ liveHead: [row(20, 240)] });
+    await timeline.settle();
+
+    expect(timeline.distanceFromEnd()).toBe(0);
+  });
+});
+
 describe("web virtualizer reconcile stability", () => {
   it("settles without nested update loops when virtualized rows grow far past estimates above a mounted anchor", async () => {
     const mounted = Array.from({ length: 10 }, (_, index) => row(500 + index));

@@ -524,6 +524,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     | null
   >(null);
   const upwardInputEvidenceUntilRef = useRef(0);
+  const upwardScrollDistanceRef = useRef(0);
   const lastTouchClientYRef = useRef<number | null>(null);
   const pendingAutoScrollFrameRef = useRef<number | null>(null);
   const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
@@ -1198,7 +1199,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const scrolledUp = currentScrollTop < lastKnownScrollTopRef.current - USER_SCROLL_DELTA_EPSILON;
     const scrolledDown =
       currentScrollTop > lastKnownScrollTopRef.current + USER_SCROLL_DELTA_EPSILON;
-    const userScrolledUp = scrolledUp && hasUpwardInputEvidence();
+    // Slow scrolling moves a pixel or less per event, so add the movement up. The sum is
+    // separate from lastKnownScrollTopRef, which every pin to the bottom overwrites.
+    upwardScrollDistanceRef.current = hasUpwardInputEvidence()
+      ? Math.max(
+          0,
+          upwardScrollDistanceRef.current + lastKnownScrollTopRef.current - currentScrollTop,
+        )
+      : 0;
+    const userScrolledUp = upwardScrollDistanceRef.current > USER_SCROLL_DELTA_EPSILON;
+    if (userScrolledUp) upwardScrollDistanceRef.current = 0;
 
     if (!followOutputRef.current && isAtBottom && scrolledDown && !isJumpSettling()) {
       setFollowOutput(true);
