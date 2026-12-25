@@ -446,11 +446,24 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
   function restoreClosedBatch(workspaceKey: string, batchId: string): boolean {
     const identity = parseWorkspaceTabPersistenceKey(workspaceKey);
     if (!identity) return false;
-    const entries = closedTabs.takeBatch(workspaceKey, batchId);
-    if (entries.length === 0) return false;
+    const entries = closedTabs.getBatch(workspaceKey, batchId);
+    if (
+      entries.some(
+        (entry) =>
+          entry.closeKind === "archive" &&
+          entry.target.kind === "agent" &&
+          ports.isAgentArchiving(identity.serverId, entry.target.agentId),
+      )
+    ) {
+      // The archive is still converging. Leave the batch intact so Undo can complete
+      // after it settles instead of restoring an agent the daemon has not archived yet.
+      return false;
+    }
+    const entriesToRestore = closedTabs.takeBatch(workspaceKey, batchId);
+    if (entriesToRestore.length === 0) return false;
 
     let restoredAny = false;
-    for (const entry of entries) {
+    for (const entry of entriesToRestore) {
       if (isEntryStaleBeforeOpen(workspaceKey, identity.serverId, entry)) continue;
       restoredAny = true;
       restoreEntry(workspaceKey, identity.serverId, entry, {
@@ -465,6 +478,17 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     if (!identity) return false;
 
     while (true) {
+      const head = closedTabs.peek(workspaceKey);
+      if (!head) return false;
+      if (
+        head.closeKind === "archive" &&
+        head.target.kind === "agent" &&
+        ports.isAgentArchiving(identity.serverId, head.target.agentId)
+      ) {
+        // Do not pop an archive that has not converged yet. The Undo shortcut
+        // should wait for the archive instead of racing it and un-archiving later.
+        return false;
+      }
       const entry = closedTabs.pop(workspaceKey);
       if (!entry) return false;
       if (entry.batchId) {
@@ -622,8 +646,15 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           dismissActiveBatchToast(workspaceKey, batchId);
           ports.reportError(toErrorMessage(error));
         },
+        // Show Undo only after the daemon confirms the archive. Showing it while
+        // the archive is still in flight lets a reopen queue behind it and win.
+        onConverged: () => {
+          if (activeToast?.batchId !== batchId) {
+            dismissActiveBatchToast(workspaceKey);
+          }
+          presentArchivedToast(workspaceKey, batchId, 1);
+        },
       });
-      presentArchivedToast(workspaceKey, batchId, 1);
       return true;
     }
 

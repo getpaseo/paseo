@@ -809,7 +809,7 @@ function mainTabIds(): string[] {
 describe("closed-tab recovery and archive undo toast", () => {
   it("records closed agent and utility tabs, skips terminals/drafts/new_tab/browser, and isolates stacks per workspace", async () => {
     const OTHER_WORKSPACE_KEY = `${SERVER_ID}:workspace-2`;
-    const { closeTab, closedTabs, reopenClosedTab, dialog } = setup();
+    const { closeTab, closedTabs, reopenClosedTab, dialog, toasts } = setup();
     dialog.answer(true);
     seedAgent("a-rec");
 
@@ -856,6 +856,9 @@ describe("closed-tab recovery and archive undo toast", () => {
     ]);
     expect(closedTabs.getState()[OTHER_WORKSPACE_KEY]).toBeUndefined();
     expect(reopenClosedTab(OTHER_WORKSPACE_KEY)).toBe(false);
+
+    // Wait for the agent archive to converge before exercising LIFO reopen order.
+    await vi.waitFor(() => expect(toasts.filter((toast) => !toast.dismissed)).toHaveLength(1));
 
     // Reopen in LIFO order: agent first (unarchived), then plugin, PR, changes, working_diff, file.
     expect(reopenClosedTab(WORKSPACE_KEY)).toBe(true);
@@ -927,30 +930,38 @@ describe("closed-tab recovery and archive undo toast", () => {
     });
   });
 
-  it("shows a single Agent archived toast with Undo that collapses cleanly within the grace window", async () => {
-    vi.useFakeTimers();
-    try {
-      const { closeTab, daemon, toasts } = setup();
-      seedAgent("a-undo-grace");
-      const stayedTab = open({ kind: "file", path: "src/stay.ts" });
-      const agentTab = open({ kind: "agent", agentId: "a-undo-grace" });
+  it("defers the Agent archived toast until the archive converges and Undo restores it", async () => {
+    const { closeTab, daemon, toasts } = setup();
+    seedAgent("a-undo-grace");
+    const stayedTab = open({ kind: "file", path: "src/stay.ts" });
+    const agentTab = open({ kind: "agent", agentId: "a-undo-grace" });
 
-      await expect(closeTab(WORKSPACE_KEY, agentTab)).resolves.toBe(true);
-      expect(toasts).toHaveLength(1);
-      expect(mainTabIds()).toEqual([stayedTab]);
+    let resolveArchive: (() => void) | undefined;
+    daemon.archivePromiseFactory = () =>
+      new Promise<void>((resolve) => {
+        resolveArchive = resolve;
+      });
 
-      // Undo immediately inside the grace window collapses to 0 archive/unarchive RPCs.
-      toasts[0]!.onUndo();
-      await vi.advanceTimersByTimeAsync(IDLE_ARCHIVE_DISPATCH_DELAY_MS);
-      expect(daemon.requests).toEqual([]);
-      expect(mainTabIds()).toEqual([stayedTab, agentTab]);
-    } finally {
-      vi.useRealTimers();
-    }
+    const closePromise = closeTab(WORKSPACE_KEY, agentTab);
+    await vi.waitFor(() => expect(resolveArchive).toBeTypeOf("function"));
+    // No Undo affordance while the archive is still in flight.
+    expect(toasts).toHaveLength(0);
+
+    resolveArchive!();
+    await expect(closePromise).resolves.toBe(true);
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+    expect(toasts[0]?.count).toBe(1);
+    expect(mainTabIds()).toEqual([stayedTab]);
+
+    toasts[0]!.onUndo();
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "a-undo-grace"]);
+    });
+    expect(mainTabIds()).toEqual([stayedTab, agentTab]);
   });
 
-  it("shows a single Agent archived toast with Undo that awaits in-flight archive and unarchives live", async () => {
-    const { closeTab, daemon, toasts } = setup();
+  it("does not undo an archive while it is in flight and shows Undo after it converges", async () => {
+    const { closeTab, reopenClosedTab, daemon, toasts } = setup();
     seedAgent("a-undo");
     const stayedTab = open({ kind: "file", path: "src/stay.ts" });
     const agentTab = open({ kind: "agent", agentId: "a-undo" });
@@ -962,16 +973,21 @@ describe("closed-tab recovery and archive undo toast", () => {
       });
 
     const closePromise = closeTab(WORKSPACE_KEY, agentTab);
-    // Toast is shown immediately once the tab closes; click Undo after the grace window puts archive in flight.
+    await vi.waitFor(() => expect(resolveArchive).toBeTypeOf("function"));
+    expect(toasts).toHaveLength(0);
+
+    // Reopening while the archive is still in flight must not queue an unarchive
+    // behind it; the archive has to win.
+    expect(reopenClosedTab(WORKSPACE_KEY)).toBe(false);
+    expect(daemon.requests.filter((request) => request[0] === "unarchiveAgent")).toEqual([]);
+
+    resolveArchive!();
+    await expect(closePromise).resolves.toBe(true);
     await vi.waitFor(() => expect(toasts).toHaveLength(1));
     expect(toasts[0]?.count).toBe(1);
     expect(mainTabIds()).toEqual([stayedTab]);
 
-    await vi.waitFor(() => expect(resolveArchive).toBeTypeOf("function"));
     toasts[0]!.onUndo();
-    resolveArchive!();
-    await expect(closePromise).resolves.toBe(true);
-
     await vi.waitFor(() => {
       expect(daemon.requests).toContainEqual(["refreshAgent", "a-undo"]);
     });
@@ -1058,40 +1074,42 @@ describe("closed-tab recovery and archive undo toast", () => {
     expect(mainTabIds()).toEqual([stayTab, t2]);
   });
 
-  it("uses unarchiveAgent when supported and does not let an older Undo supersede a newer close", async () => {
-    const { closeTab, daemon, toasts, replica } = setup();
+  it("uses unarchiveAgent when supported and blocks undo until the archive converges", async () => {
+    const { closeTab, reopenClosedTab, daemon, toasts, replica } = setup();
     daemon.supportsUnarchiveAgent = true;
     seedAgent("a-race", {}, replica);
     const stayTab = open({ kind: "file", path: "src/stay.ts" });
     const agentTab = open({ kind: "agent", agentId: "a-race" });
 
-    let resolveFirstArchive!: () => void;
-    let resolveSecondArchive!: () => void;
+    let resolveArchive!: () => void;
     let archiveCall = 0;
     daemon.archivePromiseFactory = () =>
       new Promise<void>((resolve) => {
         archiveCall += 1;
-        if (archiveCall === 1) resolveFirstArchive = resolve;
-        else resolveSecondArchive = resolve;
+        if (archiveCall === 1) resolveArchive = resolve;
       });
 
-    const firstClose = closeTab(WORKSPACE_KEY, agentTab);
-    await vi.waitFor(() => expect(toasts).toHaveLength(1));
-
-    // Flush grace window so archive #1 is in flight, then press Undo, then close again before #1 settles.
+    const closePromise = closeTab(WORKSPACE_KEY, agentTab);
     await vi.waitFor(() => expect(archiveCall).toBe(1));
+    expect(toasts).toHaveLength(0);
+
+    // The archive is still in flight, so reopening must be refused rather than
+    // queue an unarchive behind it.
+    expect(reopenClosedTab(WORKSPACE_KEY)).toBe(false);
+    expect(
+      daemon.requests.filter((request) => request[0] === "unarchiveAgent"),
+    ).toEqual([]);
+
+    resolveArchive();
+    await expect(closePromise).resolves.toBe(true);
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+    expect(mainTabIds()).toEqual([stayTab]);
+
     toasts[0]!.onUndo();
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["unarchiveAgent", "a-race"]);
+    });
     expect(mainTabIds()).toEqual([stayTab, agentTab]);
-
-    const secondClose = closeTab(WORKSPACE_KEY, agentTab);
-    await firstClose;
-    resolveFirstArchive();
-    await secondClose;
-
-    // Wait for any serialized follow-up to flush; ending closed collapses cleanly without unarchiving.
-    const getUnarchiveRequests = () => daemon.requests.filter((r) => r[0] === "unarchiveAgent");
-    await vi.waitFor(() => expect(getUnarchiveRequests()).toEqual([]));
-    if (resolveSecondArchive) resolveSecondArchive();
   });
 
   it("holds overlay on bulk closeItems transport timeout without rolling back", async () => {
