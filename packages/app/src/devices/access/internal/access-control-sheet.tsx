@@ -1,7 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { Text } from "react-native";
 import { useTranslation } from "react-i18next";
-import { StyleSheet } from "react-native-unistyles";
 import {
   AdaptiveModalSheet,
   SheetHeaderSubtitle,
@@ -9,9 +7,10 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/form-field";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
+import { ChangeSentence } from "@/devices/change-sentence";
+import { ConfirmActions } from "@/devices/confirm-actions";
 import { SessionCard, SessionRow, SessionsPending } from "@/devices/session-card";
 import { StatusDot } from "@/devices/status-dot";
 import type {
@@ -22,7 +21,6 @@ import type {
 } from "./access-control-effects";
 import type { SheetOutcome } from "./change-lock";
 
-const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
 const SNAP_POINTS: string[] = ["72%", "92%"];
 /** Under a long list of who stays, who is cut off would start below the fold on a phone. */
 const TALL_SNAP_POINTS: string[] = ["92%"];
@@ -118,25 +116,18 @@ export function AccessControlSheet({
     [copy.title, hostName, t],
   );
 
-  const footer = (
-    <>
-      <Button
-        variant="secondary"
-        onPress={onClose}
-        disabled={busy}
-        testID={`${copy.testID}-cancel`}
-      >
-        {t("common.actions.cancel")}
-      </Button>
-      <Button
-        variant="default"
-        onPress={handleConfirm}
-        loading={busy}
-        testID={`${copy.testID}-confirm`}
-      >
-        {busy ? t(copy.confirming) : t(copy.confirm)}
-      </Button>
-    </>
+  const footer = useMemo(
+    () => (
+      <ConfirmActions
+        confirmLabel={busy ? t(copy.confirming) : t(copy.confirm)}
+        busy={busy}
+        onConfirm={handleConfirm}
+        onCancel={onClose}
+        confirmTestID={`${copy.testID}-confirm`}
+        cancelTestID={`${copy.testID}-cancel`}
+      />
+    ),
+    [busy, copy, handleConfirm, onClose, t],
   );
 
   return (
@@ -146,14 +137,15 @@ export function AccessControlSheet({
       onClose={onClose}
       dismissible={!busy}
       footer={footer}
-      footerContainerStyle={FOOTER_END_ALIGNED}
       snapPoints={snapPoints}
       desktopMaxWidth={440}
       testID={`${copy.testID}-sheet`}
     >
-      <Text style={styles.intro} testID={`${copy.testID}-info`}>
-        {t(SENTENCES[effects.sentence], { name: effects.accountName })}
-      </Text>
+      <ChangeSentence
+        text={t(SENTENCES[effects.sentence], { name: effects.accountName })}
+        isChecking={effects.isChecking}
+        testID={`${copy.testID}-info`}
+      />
       <Field
         label={t("devices.signIn.afterChange")}
         hint={
@@ -231,11 +223,3 @@ function SignedInDeviceRow({ device }: { device: Extract<StayingDevice, { kind: 
     />
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  intro: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    lineHeight: Math.round(theme.fontSize.base * 1.4),
-  },
-}));

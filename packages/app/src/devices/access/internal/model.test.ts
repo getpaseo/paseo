@@ -718,11 +718,33 @@ describe("turning access control on", () => {
     ["is already signed in", { currentCredentialId: "laptop" }],
     ["may already be signed in", { currentCredentialId: undefined }],
     ["was let in by a sign-in plugin", { connections: ready(here("plugin")) }],
-    ["has no list of connections", { connections: { status: "loading" } }],
+    ["cannot list its connections", { connections: { status: "error", message: "lost" } }],
   ])("says you stay signed in when this device %s", (_reason, overrides) => {
     expect(openModel({ ...NOT_SIGNED_IN, ...overrides }).turnOn).toMatchObject({
       sentence: "turn_on_stays_signed_in_and_closes_relay",
+      isChecking: false,
       accountName: null,
+    });
+  });
+
+  it("does not say what happens to this device until it knows how the device came in", () => {
+    const { turnOn, requireRelayInvites } = openModel({
+      ...NOT_SIGNED_IN,
+      connections: { status: "loading" },
+    });
+    expect(turnOn.isChecking).toBe(true);
+    expect(requireRelayInvites?.isChecking).toBe(true);
+    expect(openModel(NOT_SIGNED_IN).turnOn.isChecking).toBe(false);
+  });
+
+  it.each<[string, Partial<DevicesScreenInput>]>([
+    ["is on the host machine", { isLocalCredential: true }],
+    ["is already signed in", { currentCredentialId: "laptop" }],
+  ])("does not wait for the connections when this device %s", (_reason, overrides) => {
+    const connections = { status: "loading" } as const;
+    expect(openModel({ ...NOT_SIGNED_IN, connections, ...overrides }).turnOn).toMatchObject({
+      sentence: "turn_on_stays_signed_in_and_closes_relay",
+      isChecking: false,
     });
   });
 
@@ -801,6 +823,7 @@ describe("turning access control off", () => {
   it("signs nobody out, and says what a new device needs from then on", () => {
     expect(protectedModel({ access }).turnOff).toEqual({
       sentence: "turn_off",
+      isChecking: false,
       accountName: null,
       signInAfter: "not_required_on_direct",
       connections: null,

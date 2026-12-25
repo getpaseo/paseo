@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -21,7 +21,6 @@ import { RelayLatchWarning } from "@/devices/access/relay-latch-warning";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useHostMutations, useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -41,6 +40,8 @@ import type {
   PasswordHost,
 } from "./host-password-effects";
 import type { LiveClients } from "./live-clients";
+import { ChangeSentence } from "./change-sentence";
+import { ConfirmActions } from "./confirm-actions";
 import { SessionCard, SessionsPending } from "./session-card";
 import { useHostName } from "./use-host-name";
 import { useEveryConnection } from "./use-live-clients";
@@ -141,13 +142,15 @@ function resolvePrimaryButtonLabel(
 /** What the change does on this host, above the fields. */
 function PasswordEffects({ effects }: { effects: PasswordChangeEffects }) {
   const { t } = useTranslation();
-  const { sentence, accountName, warning, impact, signInAfter } = effects;
+  const { sentence, isChecking, accountName, warning, impact, signInAfter } = effects;
   return (
     <>
       {sentence ? (
-        <Text style={styles.intro} testID="daemon-password-info">
-          {t(SENTENCES[sentence], { name: accountName })}
-        </Text>
+        <ChangeSentence
+          text={t(SENTENCES[sentence], { name: accountName })}
+          isChecking={isChecking}
+          testID="daemon-password-info"
+        />
       ) : null}
       {warning === "opens_host" ? (
         <Alert
@@ -402,7 +405,6 @@ function DaemonPasswordForm({
     })();
   }, [executeMutation, model, state.removalConfirmedIn, state.submitting, t]);
 
-  const isCompact = useIsCompactFormFactor();
   const removing = state.step === "remove";
   const primaryLabel = resolvePrimaryButtonLabel(state.step, state.submitting, t);
 
@@ -472,25 +474,15 @@ function DaemonPasswordForm({
       ) : null}
 
       <View style={styles.actions}>
-        <Button
-          variant="secondary"
-          style={styles.action}
-          onPress={state.step === "remove" ? model.backToChangeStep : onClose}
-          disabled={state.submitting}
-          testID="daemon-password-cancel-button"
-        >
-          {t("common.actions.cancel")}
-        </Button>
-        <Button
-          variant={removing ? "destructive" : "default"}
-          style={isCompact ? styles.submitActionCompact : styles.action}
-          loading={state.submitting}
-          disabled={state.submitting}
-          onPress={handleSubmit}
-          testID="daemon-password-submit-button"
-        >
-          {primaryLabel}
-        </Button>
+        <ConfirmActions
+          confirmLabel={primaryLabel}
+          destructive={removing}
+          busy={state.submitting}
+          onConfirm={handleSubmit}
+          onCancel={removing ? model.backToChangeStep : onClose}
+          confirmTestID="daemon-password-submit-button"
+          cancelTestID="daemon-password-cancel-button"
+        />
       </View>
 
       {state.step === "change" ? (
@@ -589,23 +581,8 @@ const styles = StyleSheet.create((theme) => ({
   form: {
     gap: theme.spacing[4],
   },
-  intro: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    lineHeight: Math.round(theme.fontSize.base * 1.4),
-  },
   actions: {
-    flexDirection: "row",
-    gap: theme.spacing[3],
     marginTop: theme.spacing[1],
-  },
-  action: {
-    flex: 1,
-  },
-  // On a phone, half the row is too narrow for the label. The split is fixed, not sized to the
-  // label, so the buttons hold still when the label changes on submit.
-  submitActionCompact: {
-    flex: 1.6,
   },
   removeSection: {
     gap: theme.spacing[3],

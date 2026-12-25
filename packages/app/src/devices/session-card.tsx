@@ -6,10 +6,8 @@ import { SettingsCard, SettingsRow } from "@/components/settings";
 import { describeSessionStatus, formatSessionTitle, formatTransportLabel } from "./device-display";
 import { StatusDot } from "./status-dot";
 
-const STATUS_DOTS = {
-  online: <StatusDot tone="online" />,
-  warning: <StatusDot tone="warning" />,
-};
+const ONLINE_DOT = <StatusDot tone="online" />;
+const OFFLINE_DOT = <StatusDot tone="offline" />;
 
 /** The other connections a confirmation names: who each one is and how it is connected. */
 export function SessionCard({
@@ -48,15 +46,18 @@ export function SessionsPending({
   );
 }
 
-/** One connection. `hint` replaces how it is connected, or that it dropped a moment ago. */
+/**
+ * One connection. `hint` replaces how it is connected. The host keeps a session for a while after its
+ * socket closes, and the row does not guess why it closed: a command that finished never returns.
+ */
 export function SessionRow({ session, hint }: { session: DaemonSessionSummary; hint?: string }) {
   const { t } = useTranslation();
-  const { tone, label: reconnecting } = describeSessionStatus(session, t);
+  const { isReconnecting: isDropped } = describeSessionStatus(session, t);
   return (
     <SettingsRow
       label={formatSessionTitle(session, t)}
-      hint={hint ?? reconnecting ?? formatTransportLabel(session.transport, null, t)}
-      leading={STATUS_DOTS[tone]}
+      hint={hint ?? formatTransportLabel(session.transport, null, t)}
+      leading={isDropped ? OFFLINE_DOT : ONLINE_DOT}
       testID={`connected-session-${session.sessionId}`}
     />
   );

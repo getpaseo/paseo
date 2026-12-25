@@ -62,8 +62,10 @@ import {
   enableAccessControl,
   expectAccessControl,
   expectAccessControlLockedByPassword,
+  expectAccessControlSheetChecking,
   expectAccessControlSheetSays,
   expectDisconnectedByAccessControl,
+  expectDisconnectedConnection,
   expectDisconnectedByPassword,
   expectHostPassword,
   expectHostPasswordSheetClosed,
@@ -74,7 +76,6 @@ import {
   expectOnlyOtherConnection,
   expectPasswordSheetOpensOnWhatItDoes,
   expectPasswordSheetSays,
-  expectReconnectingWhenDisconnected,
   expectRelayLatchWarning,
   expectRemovalOpensHost,
   expectSignInAfterChange,
@@ -84,6 +85,7 @@ import {
   expectThisDeviceListedOnce,
   expectToast,
   expectWrongHostPassword,
+  holdConnections,
   holdPasswordChange,
   openEnableAccessControl,
   openHostPasswordSheet,
@@ -283,12 +285,12 @@ test("requires relay invites once, and a password locks access control on until 
       await disableAccessControl(page);
       await expectNoRelayInvitesOffer(page);
     });
-    await test.step("A connection that dropped a moment ago is not shown as online", async () => {
-      const dropped = connectionWithoutSignIn(daemon.port, "mobile", "Dropped Phone");
-      await dropped.connect();
-      await dropped.close();
+    await test.step("A command that just finished is not said to be reconnecting", async () => {
+      const command = connectionWithoutSignIn(daemon.port, "cli", "Finished command");
+      await command.connect();
+      await command.close();
       await openEnableAccessControl(page);
-      await expectReconnectingWhenDisconnected(page, "Dropped Phone");
+      await expectDisconnectedConnection(page, { name: "Finished command", how: "Local" });
       await cancelAccessControlSheet(page);
     });
     await enableAccessControl(page);
@@ -371,10 +373,24 @@ test("an open Devices page follows access changes made on the host and from anot
   });
   try {
     const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    const connectionList = holdConnections(gate);
     await preparePairingHost(page, daemon);
     await expectSignInStatus(page, "No sign-in required");
     const connections = gate.getClientRequestCount("hello");
     expect(connections).toBeGreaterThan(0);
+
+    await test.step("The confirmation waits for the connections to say this browser signs in", async () => {
+      await openEnableAccessControl(page);
+      await connectionList.waitForHeldRequest();
+      await expectAccessControlSheetChecking(page);
+      connectionList.release();
+      connectionList.remove();
+      await expectAccessControlSheetSays(
+        page,
+        "This device signs in as Owner. If you turn access control off later, relay connections will still need an invite.",
+      );
+      await cancelAccessControlSheet(page);
+    });
 
     await test.step("Requiring relay invites on the host, under an open confirmation", async () => {
       await openEnableAccessControl(page);
