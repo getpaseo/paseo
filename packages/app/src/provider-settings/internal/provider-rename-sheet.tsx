@@ -6,8 +6,8 @@ import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { isWeb } from "@/constants/platform";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useSelectOnOpen } from "@/hooks/use-select-on-open";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { ProviderEntry } from "./provider-config";
 
@@ -69,6 +69,7 @@ function RenameForm({
   const [opened] = useState(() => ({ name: savedName, description: savedDescription }));
   const [name, setName] = useState(opened.name);
   const [description, setDescription] = useState(opened.description);
+  const selectName = useSelectOnOpen(visible, opened.name);
   const nextName = name.trim();
   const nextDescription = description.trim();
   const renamed = nextName !== opened.name;
@@ -145,12 +146,12 @@ function RenameForm({
         error={save.error ? toErrorMessage(save.error) : null}
       >
         <FormTextInput
+          {...selectName}
           accessibilityLabel={t("settings.providers.instance.name")}
           initialValue={opened.name}
           onChangeText={setName}
           onSubmitEditing={submit}
           editable={!saving}
-          autoFocus={isWeb}
           autoCapitalize="none"
           autoCorrect={false}
         />

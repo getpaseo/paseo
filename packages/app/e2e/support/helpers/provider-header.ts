@@ -78,6 +78,30 @@ export async function openRenameByMenu(page: Page): Promise<void> {
   await expect(nameField(page)).toBeVisible();
 }
 
+/** The sheet opens with the whole name selected, so typing replaces it. */
+export async function expectTypingReplacesName(page: Page): Promise<void> {
+  await expect(nameField(page)).toBeFocused();
+  await page.keyboard.type("Typed over");
+  await expect(nameField(page)).toHaveValue("Typed over");
+}
+
+async function readHeaderGlyphSize(page: Page, part: "title-icon" | "title-chevron") {
+  const glyph = page.getByTestId("provider-detail-page").getByTestId(part).locator("svg");
+  await expect(glyph).toBeVisible();
+  const { width, height } = (await glyph.boundingBox())!;
+  return { width, height };
+}
+
+/** The drawn size of the provider's icon before its name. */
+export function readProviderIconSize(page: Page) {
+  return readHeaderGlyphSize(page, "title-icon");
+}
+
+/** The drawn size of the breadcrumb's chevron, which only a wide page has. */
+export function readBreadcrumbChevronSize(page: Page) {
+  return readHeaderGlyphSize(page, "title-chevron");
+}
+
 export async function expectRenameFields(
   page: Page,
   { name, description }: { name: string; description: string },

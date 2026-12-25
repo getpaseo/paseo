@@ -1,21 +1,12 @@
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
-import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { SheetHeaderMenuButton } from "@/components/adaptive-modal-sheet";
 import { SettingsRowMenu } from "@/components/settings";
-import { bySizing } from "@/components/ui/control-sizing";
-import { ICON_BUTTON_SIZES } from "@/components/ui/control-geometry";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
-import {
-  iconButtonChromeGlyphSize,
-  iconButtonChromeHang,
-} from "@/components/ui/icon-button-chrome";
-import { mutedIconColorMapping } from "@/components/ui/icon-color";
-import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { Switch } from "@/components/ui/switch";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { TitleEditButton } from "@/components/ui/title-edit-button";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import type { ProviderEntry } from "./provider-config";
@@ -71,23 +62,14 @@ export function ProviderHeaderRename({
   entry: ProviderEntry;
 }) {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
   if (!useRenamable(serverId, entry)) return null;
   return (
-    <View style={styles.pencil}>
-      <ToolbarButton
-        label={t("settings.providers.actions.renameNamed", { name: detail.label })}
-        compact={isCompact}
-        disabled={detail.removing}
-        onPress={detail.startRenaming}
-        testID="provider-rename"
-      >
-        <ThemedPencil
-          size={iconButtonChromeGlyphSize("small", isCompact)}
-          uniProps={mutedIconColorMapping}
-        />
-      </ToolbarButton>
-    </View>
+    <TitleEditButton
+      label={t("settings.providers.actions.renameNamed", { name: detail.label })}
+      disabled={detail.removing}
+      onPress={detail.startRenaming}
+      testID="provider-rename"
+    />
   );
 }
 
@@ -157,19 +139,7 @@ export function ProviderHeaderActions({
   );
 }
 
-const ThemedPencil = withUnistyles(Pencil);
-
 const styles = StyleSheet.create((theme) => ({
-  // Lays out as the glyph alone, so the name's line keeps its height and the glyph sits one gap
-  // after the name; the hit area hangs past it on every side.
-  pencil: {
-    flexShrink: 0,
-    marginHorizontal: iconButtonChromeHang("small"),
-    marginVertical: bySizing({
-      touch: -ICON_BUTTON_SIZES.small.touch / 2,
-      pointer: -ICON_BUTTON_SIZES.small.pointer / 2,
-    }),
-  },
   actions: {
     flexDirection: "row",
     alignItems: "center",

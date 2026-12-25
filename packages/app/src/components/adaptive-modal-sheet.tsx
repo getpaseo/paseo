@@ -40,6 +40,7 @@ import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { TITLE_GAP } from "@/components/ui/control-geometry";
 import {
   DialogFadeOverlay,
   useDialogLifetime,
@@ -161,7 +162,7 @@ const styles = StyleSheet.create((theme) => ({
   titleRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    gap: TITLE_GAP,
     minWidth: 0,
   },
   titleInRow: {
