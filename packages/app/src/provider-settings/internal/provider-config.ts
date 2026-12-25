@@ -31,6 +31,10 @@ import { useRemoveFromHost } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
+type NumberedProviderConfig =
+  | ReturnType<typeof newInstanceConfig>
+  | ReturnType<typeof newCustomCommandConfig>;
+
 interface Toggle {
   providerId: string;
   enabled: boolean;
@@ -206,24 +210,33 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     [add, patchConfig, readHeld, serverId],
   );
 
-  const addInstance = useCallback<AddInstance>(
-    (instance) =>
+  // A provider the user names takes the first ID of its kind that the host does not hold.
+  const addNumbered = useCallback(
+    (createId: (held: ReadonlySet<string>) => string, entry: NumberedProviderConfig) =>
       add(null, async () => {
-        const providerId = createInstanceId(instance.baseId, instance.name, await readHeld());
-        await patchConfig({ providers: { [providerId]: newInstanceConfig(instance) } });
+        const providerId = createId(await readHeld());
+        await patchConfig({ providers: { [providerId]: entry } });
         return providerId;
       }),
     [add, patchConfig, readHeld],
   );
 
+  const addInstance = useCallback<AddInstance>(
+    (instance) =>
+      addNumbered(
+        (held) => createInstanceId(instance.baseId, instance.name, held),
+        newInstanceConfig(instance),
+      ),
+    [addNumbered],
+  );
+
   const addCustomCommand = useCallback<AddCustomCommand>(
     (provider) =>
-      add(null, async () => {
-        const providerId = createCustomCommandId(provider.name, await readHeld());
-        await patchConfig({ providers: { [providerId]: newCustomCommandConfig(provider) } });
-        return providerId;
-      }),
-    [add, patchConfig, readHeld],
+      addNumbered(
+        (held) => createCustomCommandId(provider.name, held),
+        newCustomCommandConfig(provider),
+      ),
+    [addNumbered],
   );
 
   return {
