@@ -14,7 +14,7 @@ Access policy, accounts, device credentials, and pending invitations are stored 
 
 ## Daemon password
 
-Set a shared password as a way to sign in as the owner. The app saves it and sends it on each connection, and the device also gets its own key. A device that has the current password can sign in again after you revoke it, so to keep it out, change the password too. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
+Set a shared password as a way to sign in as the owner. The app saves it and sends it on each connection, so the daemon keeps no saved sign-in for a device that gets in this way. Some devices may still have one, which a password change does not remove: those on an older Nightly app that does not keep the password, and those with their own device key that got in with the password while the daemon ran an earlier Nightly or set the daemon's first password over the network. A device that has the current password can sign in again after you revoke it, so to keep it out, change the password too. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
 
 ```bash
 paseo daemon set-password
@@ -28,7 +28,7 @@ To remove the password:
 paseo daemon set-password --remove
 ```
 
-Removing the password disconnects every client that signs in with the password alone, such as an out-of-date app. Access control stays on, so those clients cannot sign in again until you set a password. To keep a phone or another computer connected, update its app and reconnect before you remove the password. That gives the device its own key.
+Removing the password disconnects every client that has no saved sign-in, including phones and computers that got in with the password. Access control stays on, so those clients cannot sign in again until you set a password. To keep a phone or another computer connected, connect it with [a pairing invitation](#pairing-invitations) before you remove the password. That gives the device a saved sign-in.
 
 A client that signs in with the password alone and has no device key cannot remove the password: the daemon refuses. One that has a device key gets its own saved sign-in as it removes the password, and stays connected. If that key is already signed in to another account, the daemon refuses too.
 
@@ -37,7 +37,7 @@ In foreground deployments (`paseo daemon run` or Docker), you can also set `PASE
 ### Password behavior and limits
 
 - **Storage**: Stored as a bcrypt hash (cost 12) under `daemon.auth.password` in `$PASEO_HOME/config.json`. Maximum length is 72 UTF-8 bytes.
-- **Live updates**: Setting, replacing, or removing the password with `paseo daemon set-password`, or reloading `config.json` with `paseo daemon reload`, applies immediately and disconnects other active remote sessions, except devices that hold their own device key.
+- **Live updates**: Setting, replacing, or removing the password with `paseo daemon set-password`, or reloading `config.json` with `paseo daemon reload`, applies immediately and disconnects other active remote sessions, except devices with a saved sign-in.
 - **Rate limiting**: The daemon allows 3 failed attempts without delay, then applies exponential backoff from 500 ms up to 5 seconds, with a cap of 2 concurrent verifications and 16 queued attempts.
 - **Local owner IPC bypass**: Local CLI commands and Paseo Desktop connect over the daemon's user-private IPC socket (`ownerEndpoint`, mode `0600` on Unix or a random user-scoped named pipe on Windows) and authenticate as owner without entering the daemon password.
 - **Keeps access control on**: Access control cannot be turned off while a password is set. Removing the password leaves it on, and new connections then need a paired device or an invitation.

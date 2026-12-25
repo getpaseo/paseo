@@ -6,7 +6,13 @@ import type { PressHighlightProps } from "./press-highlight.types";
 
 type PressTargetProps = Omit<
   PressHighlightProps,
-  "style" | "children" | "highlightStyle" | "testID" | "onPointerEnter" | "onPointerLeave"
+  | "style"
+  | "children"
+  | "highlightStyle"
+  | "testID"
+  | "onPointerEnter"
+  | "onPointerLeave"
+  | "onPointerMove"
 >;
 
 export interface PressRowProps extends PressTargetProps {
@@ -23,6 +29,13 @@ export interface PressRowProps extends PressTargetProps {
   /** On the row, so hover holds while the pointer is over an action. */
   onPointerEnter?: ViewProps["onPointerEnter"];
   onPointerLeave?: ViewProps["onPointerLeave"];
+  /** On the row, for the pointer over anything that is the row's child to React. */
+  onPointerMove?: ViewProps["onPointerMove"];
+  /** On the row: focus entering or leaving the press target or an action. */
+  onFocusWithin?: ViewProps["onFocus"];
+  onBlurWithin?: ViewProps["onBlur"];
+  /** Drawn over the pressed fill, such as a selection mark. Positioned against the row. */
+  decoration?: ReactNode;
   /** The row's content, at its start. A press anywhere on it presses the row. */
   children: ReactNode;
   /** Lays out the view that holds the content, as one item of the row. */
@@ -57,6 +70,10 @@ export function PressRow({
   testID,
   onPointerEnter,
   onPointerLeave,
+  onPointerMove,
+  onFocusWithin,
+  onBlurWithin,
+  decoration,
   children,
   contentStyle,
   actions,
@@ -69,6 +86,9 @@ export function PressRow({
       style={[styles.row, style]}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
+      onPointerMove={onPointerMove}
+      onFocus={onFocusWithin}
+      onBlur={onBlurWithin}
       testID={testID}
     >
       <PressHighlight
@@ -77,6 +97,7 @@ export function PressRow({
         highlightStyle={highlightStyle}
         testID={pressTestID}
       />
+      {decoration}
       <View style={[styles.content, contentStyle, styles.passThrough]}>{children}</View>
       {actions}
       {trailing ? <View style={[trailingStyle, styles.passThrough]}>{trailing}</View> : null}

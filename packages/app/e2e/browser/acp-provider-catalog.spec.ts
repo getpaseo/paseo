@@ -18,7 +18,7 @@ import {
   expectProviderInstalledInSettings,
   findAcpCatalogProvider,
   installAcpCatalogProvider,
-  openAddProvider,
+  openProviderRegistry,
   openProviderDetail,
   openSettingsHost,
   openSettingsHostSection,
@@ -62,7 +62,7 @@ test.describe("ACP provider catalog", () => {
       await openSettings(page);
       await openSettingsHost(page, getServerId());
       await openSettingsHostSection(page, getServerId(), "providers");
-      await openAddProvider(page);
+      await openProviderRegistry(page, "header");
 
       await installAcpCatalogProvider(page, ACP_PROVIDER.name);
       await expectProviderInstalledInSettings(page, ACP_PROVIDER.name);
@@ -84,7 +84,7 @@ test("adds fx from the catalog with only a config entry", async ({ page }, testI
     await openSettings(page);
     await openSettingsHost(page, getServerId());
     await openSettingsHostSection(page, getServerId(), "providers");
-    await openAddProvider(page);
+    await openProviderRegistry(page, "header");
 
     await findAcpCatalogProvider(page, "fx");
     await page.screenshot({ path: testInfo.outputPath("fx-catalog.png") });
@@ -115,7 +115,7 @@ test("adds Hoplite from the catalog", async ({ page }, testInfo) => {
     await expect(
       page.getByRole("button", { name: "Hoplite provider details", exact: true }),
     ).toHaveCount(0);
-    await openAddProvider(page);
+    await openProviderRegistry(page, "header");
     await findAcpCatalogProvider(page, "Hoplite");
     await page.screenshot({ path: testInfo.outputPath("hoplite-catalog.png") });
     await installAcpCatalogProvider(page, "Hoplite");
@@ -143,7 +143,7 @@ test("adds Hoplite from the catalog", async ({ page }, testInfo) => {
       testInfo.outputPath("hoplite-removed.json"),
       JSON.stringify(await client.getProvidersSnapshot(), null, 2),
     );
-    await openAddProvider(page);
+    await openProviderRegistry(page, "header");
     await findAcpCatalogProvider(page, "Hoplite");
     await page.screenshot({ path: testInfo.outputPath("hoplite-removed.png") });
     await installAcpCatalogProvider(page, "Hoplite");
@@ -179,7 +179,7 @@ test("unsupported host asks for an update without writing Hoplite config", async
     await openSettings(page);
     await openSettingsHost(page, outdatedDaemon.serverId);
     await openSettingsHostSection(page, outdatedDaemon.serverId, "providers");
-    await openAddProvider(page);
+    await openProviderRegistry(page, "header");
     await page.getByRole("button", { name: "Add Hoplite", exact: true }).click();
     const errorToast = page.getByTestId("app-toast-message");
     await expect(errorToast).toHaveText("Update the host to add Hoplite.");
@@ -337,7 +337,7 @@ async function addGooseFromSettings(page: import("@playwright/test").Page, serve
   await openSettings(page);
   await openSettingsHost(page, serverId);
   await openSettingsHostSection(page, serverId, "providers");
-  await openAddProvider(page);
+  await openProviderRegistry(page, "header");
   await installAcpCatalogProvider(page, "goose");
   await expectProviderInstalledInSettings(page, "goose");
 }

@@ -20,7 +20,8 @@ vi.mock("@/constants/layout", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/constants/layout")>()),
   useIsCompactFormFactor: () => false,
 }));
-vi.mock("../navigation", () => ({
+vi.mock("../navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../navigation")>()),
   createPluginNavigation: () => ({}),
 }));
 vi.mock("../client-runtime", () => ({
@@ -41,6 +42,7 @@ vi.mock("../icons", () => ({
 }));
 
 import { pluginExecutionApprovals } from "../execution-approval";
+import { PluginNavigateProvider } from "../navigation";
 import { pluginRegistry } from "../registry";
 import { PluginTimelineItemView } from "./view";
 import { catalogFixture } from "@/plugins/catalog-fixture";
@@ -110,6 +112,28 @@ const navigatingBundle = `(function(require) {
   } };
 })`;
 
+const workspaceBundle = `(function(require) {
+  const React = require("react");
+  return { default: function(plugin) {
+    function Card(props) {
+      const open = () => props.openScreen({ screenId: "details", params: { from: "timeline" } });
+      return React.createElement(
+        "button",
+        { onClick: open },
+        "workspace:" + String(props.workspaceId),
+      );
+    }
+    plugin.addScreen({ id: "details", title: "Details", Component: function() { return null; } });
+    plugin.addTimelineRenderer({
+      kind: "test-report",
+      version: 1,
+      schema: { safeParse(value) { return { success: true, data: value }; } },
+      Component: Card,
+    });
+    return function() {};
+  } };
+})`;
+
 const timelineItem = {
   kind: "plugin" as const,
   id: "item-1",
@@ -141,6 +165,45 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+interface WorkspaceCardProps {
+  workspaceId?: string;
+  navigate?: (route: string) => void;
+}
+
+async function mountWorkspaceCard(initial: WorkspaceCardProps) {
+  pluginRegistry.installCatalog(
+    "host-1",
+    [
+      catalogFixture({
+        id: "reports",
+        requirements: { paseo: `>=${appPackage.version}` },
+        clientBundle: workspaceBundle,
+      }),
+    ],
+    { client: daemonClient, audio },
+  );
+  const container = document.createElement("div");
+  containers.push(container);
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const render = ({ workspaceId, navigate }: WorkspaceCardProps) =>
+    act(async () =>
+      root.render(
+        <PluginNavigateProvider navigate={navigate}>
+          <PluginTimelineItemView
+            serverId="host-1"
+            agentId="agent-1"
+            workspaceId={workspaceId}
+            item={timelineItem}
+          />
+        </PluginNavigateProvider>,
+      ),
+    );
+  await render(initial);
+  return { container, render };
+}
 
 describe("PluginTimelineItemView", () => {
   it("validates and renders the matching plugin component", async () => {
@@ -198,6 +261,25 @@ describe("PluginTimelineItemView", () => {
     act(() => container.querySelector("button")!.click());
 
     expect(navigate).toHaveBeenCalledWith(buildHostAgentDetailRoute("host-1", "agent-2"));
+  });
+
+  it("passes the agent's workspaceId to the renderer, and undefined without one", async () => {
+    const card = await mountWorkspaceCard({ workspaceId: "workspace-1" });
+    expect(card.container.textContent).toBe("workspace:workspace-1");
+
+    await card.render({});
+    expect(card.container.textContent).toBe("workspace:undefined");
+  });
+
+  it("opens one of the plugin's screens from the renderer", async () => {
+    const navigate = vi.fn();
+    const card = await mountWorkspaceCard({ navigate });
+
+    act(() => card.container.querySelector("button")!.click());
+
+    expect(navigate).toHaveBeenCalledWith(
+      "/h/host-1/plugin/reports/surface/details?param.from=timeline",
+    );
   });
 
   it("contains renderer crashes to one timeline item", async () => {

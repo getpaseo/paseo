@@ -1,4 +1,5 @@
 import pino from "pino";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -32,6 +33,7 @@ import {
   type ProviderSnapshotTransition,
   resolveSnapshotCwd,
 } from "./provider-snapshot-manager.js";
+import { resolveStructuredGenerationProviders } from "./structured-generation-providers.js";
 import { raceProviderRefreshAbort } from "./provider-refresh-deadline.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
@@ -5797,5 +5799,193 @@ describe("change notification coalescing", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await stopped;
     expect(changes).toEqual([]);
+  });
+});
+
+describe("ProviderSnapshotManager provider order", () => {
+  const duplicate = (base: string, order?: number) => ({
+    extends: base,
+    label: `Another ${base}`,
+    enabled: false,
+    ...(order === undefined ? {} : { order }),
+  });
+
+  /** Every provider is off unless a test turns it on, so listing probes nothing. */
+  function createManager(
+    providerOverrides: ConstructorParameters<
+      typeof ProviderSnapshotManager
+    >[0]["providerOverrides"] = {},
+    extraClients: ConstructorParameters<typeof ProviderSnapshotManager>[0]["extraClients"] = {},
+  ): ProviderSnapshotManager {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { ...onlyEnabledProviders([]), ...providerOverrides },
+      extraClients,
+    });
+    onTestFinished(() => manager.destroy());
+    return manager;
+  }
+
+  /** The built-ins as listed, each given duplicate directly after its original. */
+  function builtinsWith(duplicates: Record<string, string[]>): string[] {
+    return BUILTIN_PROVIDER_IDS.flatMap((id) => [id, ...(duplicates[id] ?? [])]);
+  }
+
+  function builtinsWithout(...moved: string[]): string[] {
+    return BUILTIN_PROVIDER_IDS.filter((id) => !moved.includes(id));
+  }
+
+  async function listedIds(manager: ProviderSnapshotManager): Promise<string[]> {
+    const entries = await manager.listProviders({ cwd: "/tmp/project", wait: true });
+    return entries.map((entry) => entry.provider);
+  }
+
+  function haikuClient(provider: string) {
+    const fetches = { count: 0 };
+    const client = createExtraClient(provider, {
+      isAvailable: async () => true,
+      fetchCatalog: async () => {
+        fetches.count += 1;
+        return {
+          models: [{ provider, id: "claude-haiku-test", label: "Haiku", isDefault: true }],
+          modes: [],
+        };
+      },
+    });
+    return { client, fetches };
+  }
+
+  test("a list with no order and no duplicate keeps built-ins first, then config file order", async () => {
+    const manager = createManager({
+      zed: { extends: "acp", label: "Zed", command: ["zed"], enabled: false },
+      aardvark: { extends: "acp", label: "Aardvark", command: ["aardvark"], enabled: false },
+    });
+
+    expect(await listedIds(manager)).toEqual([...BUILTIN_PROVIDER_IDS, "zed", "aardvark"]);
+  });
+
+  test("lists providers that have an order first, by that order", async () => {
+    const manager = createManager({
+      copilot: { enabled: false, order: 1 },
+      codex: { enabled: false, order: 2 },
+      zed: { extends: "acp", label: "Zed", command: ["zed"], enabled: false, order: 2 },
+    });
+
+    expect(await listedIds(manager)).toEqual([
+      "copilot",
+      "codex",
+      "zed",
+      ...builtinsWithout("copilot", "codex"),
+    ]);
+  });
+
+  test("lists a duplicate directly after its original", async () => {
+    const manager = createManager({
+      "claude-work": duplicate("claude"),
+      "my-agent": { extends: "acp", label: "Mine", command: ["mine"], enabled: false },
+      "codex-work": duplicate("codex"),
+      "claude-home": duplicate("claude"),
+    });
+
+    expect(await listedIds(manager)).toEqual([
+      ...builtinsWith({ claude: ["claude-work", "claude-home"], codex: ["codex-work"] }),
+      "my-agent",
+    ]);
+  });
+
+  test("an order places a duplicate, and one without an order still follows the original", async () => {
+    const manager = createManager({
+      codex: { enabled: false, order: 1 },
+      "claude-first": duplicate("claude", 0),
+      "claude-work": duplicate("claude"),
+      "codex-work": duplicate("codex"),
+    });
+
+    const unordered = builtinsWith({ claude: ["claude-work"], codex: ["codex-work"] }).filter(
+      (id) => id !== "codex" && id !== "codex-work",
+    );
+    expect(await listedIds(manager)).toEqual(["claude-first", "codex", "codex-work", ...unordered]);
+  });
+
+  // The id a lookup past the end of the list would read.
+  test("lists a duplicate named `undefined` after an original that is listed last", async () => {
+    const last = BUILTIN_PROVIDER_IDS.at(-1)!;
+    const manager = createManager({ undefined: duplicate(last) });
+
+    expect(await listedIds(manager)).toEqual(builtinsWith({ [last]: ["undefined"] }));
+  });
+
+  test("lists a plugin provider's duplicate after it once the plugin registers", async () => {
+    const manager = createManager({
+      "my-agent": { extends: "acp", label: "Mine", command: ["mine"], enabled: false },
+      "studio-work": duplicate("studio"),
+    });
+
+    manager.replacePluginProviders([
+      {
+        id: "studio",
+        label: "Studio",
+        async connect() {
+          throw new Error("not opened by this test");
+        },
+      },
+    ]);
+    const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry.provider);
+
+    expect(entries).toEqual([...BUILTIN_PROVIDER_IDS, "studio", "studio-work", "my-agent"]);
+  });
+
+  test("a new order applies to every list without reloading a provider", async () => {
+    const claude = haikuClient("claude");
+    const codex = haikuClient("codex");
+    const manager = createManager(
+      { claude: { enabled: true }, codex: { enabled: true } },
+      { claude: claude.client, codex: codex.client },
+    );
+    await listedIds(manager);
+
+    const agentProviders = manager.applyMutableProviderConfig({
+      codex: { enabled: true, order: 0 },
+      claude: { enabled: true, order: 1 },
+    });
+
+    expect((await listedIds(manager)).slice(0, 2)).toEqual(["codex", "claude"]);
+    expect(Object.keys(agentProviders.clients)).toEqual(["codex", "claude"]);
+    expect([claude.fetches.count, codex.fetches.count]).toEqual([1, 1]);
+  });
+
+  test("automatic metadata generation stays on the same provider after a reorder", async () => {
+    const manager = createManager(
+      { claude: { enabled: true }, "claude-work": { ...duplicate("claude", 0), enabled: true } },
+      {
+        claude: haikuClient("claude").client,
+        "claude-work": haikuClient("claude-work").client,
+      },
+    );
+
+    const choices = await resolveStructuredGenerationProviders({
+      cwd: "/tmp/project",
+      providerSnapshotManager: manager,
+    });
+
+    expect((await listedIds(manager))[0]).toBe("claude-work");
+    expect(choices[0]).toEqual({ provider: "claude", model: "claude-haiku-test" });
+  });
+
+  test("automatic metadata generation stays on its provider when a duplicate lists before it", async () => {
+    const manager = createManager(
+      { copilot: { enabled: true }, "claude-work": { ...duplicate("claude"), enabled: true } },
+      {
+        copilot: haikuClient("copilot").client,
+        "claude-work": haikuClient("claude-work").client,
+      },
+    );
+
+    const choices = await resolveStructuredGenerationProviders({
+      cwd: "/tmp/project",
+      providerSnapshotManager: manager,
+    });
+
+    expect(choices[0]).toEqual({ provider: "copilot", model: "claude-haiku-test" });
   });
 });

@@ -4051,8 +4051,12 @@ export const ar: TranslationResources = {
     providers: {
       title: "مقدمي الخدمات",
       addProvider: "إضافة مزود",
+      addKind: {
+        registry: "من السجل",
+        duplicate: "تكرار أحد مزوّديك",
+        duplicateHint: "واجهة سطر الأوامر نفسها باسم وإعدادات خاصة بها، مثلًا لحساب ثانٍ.",
+      },
       list: {
-        add: "مزود",
         updatingTo: "جارٍ التحديث إلى {{version}}...",
       },
       detail: {

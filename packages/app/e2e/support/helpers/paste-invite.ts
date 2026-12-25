@@ -24,12 +24,28 @@ export async function openHostDevices(page: Page, host: { serverId: string }): P
   await expect(page.getByTestId("devices-your-account-card")).toBeVisible();
 }
 
+/**
+ * The account card on Devices is for this account. Its row is a button named for the account and
+ * its summary; the role badge is not part of that name, which matters for the account named Owner.
+ */
+async function expectAccountCardFor(page: Page, account: string): Promise<void> {
+  const row = page
+    .getByTestId("devices-your-account-card")
+    .getByRole("button", { name: new RegExp(`^${account}(,|$)`) });
+  await expect(row).toBeVisible();
+}
+
 /** The account card on Devices names who this browser is signed in as. */
 export async function expectSignedInAs(page: Page, account: string): Promise<void> {
-  const card = page.getByTestId("devices-your-account-card");
-  // The name comes first in the row; the owner's role badge repeats the same word.
-  await expect(card.getByText(account, { exact: true }).first()).toBeVisible();
+  await expectAccountCardFor(page, account);
   await expectThisDeviceListedOnce(page);
+}
+
+/** The browser got in with the host password, so no account lists it as a saved device. */
+export async function expectSignedInByPassword(page: Page): Promise<void> {
+  await expectAccountCardFor(page, "Owner");
+  const card = page.getByTestId("devices-your-account-card");
+  await expect(card.getByText("This device", { exact: true })).toHaveCount(0);
 }
 
 /** The host page names who this browser is signed in as, followed by that account's role. */

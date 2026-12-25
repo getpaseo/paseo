@@ -8,13 +8,7 @@ test("an older host rejects terminal operations before sending requests", async 
   const terminals = createTerminalActions(
     {
       ensureConnected: () => {},
-      getLastServerInfoMessage: () => ({
-        status: "server_info",
-        serverId: "older-host",
-        hostname: null,
-        version: null,
-        features: {},
-      }),
+      hostFeatures: () => ({}),
       createTerminal: unexpectedRequest,
       listTerminals: unexpectedRequest,
       sendTerminalInput: unexpectedRequest,

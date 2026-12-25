@@ -29,6 +29,9 @@ interface SettingsRowMenuProps {
    */
   inline?: boolean;
   testID?: string;
+  /** Holds the open state for a caller that must know it, such as one that hides the button. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -41,11 +44,13 @@ export function SettingsRowMenu({
   disabled,
   inline = false,
   testID,
+  open,
+  onOpenChange,
 }: SettingsRowMenuProps) {
   const isCompact = useIsCompactFormFactor();
   return (
     <View style={inline ? styles.inlineTrigger : styles.trigger}>
-      <DropdownMenu compactMode="sheet">
+      <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
         <ToolbarButton
           kind="menu"
           label={label}

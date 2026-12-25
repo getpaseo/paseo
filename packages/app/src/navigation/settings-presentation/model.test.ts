@@ -105,10 +105,10 @@ describe("Settings sidebar presentation", () => {
   it("restores across replacements and rejects callbacks from older sidebars", () => {
     const settings = createSettingsPresentation();
     settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
-    const oldSidebar = settings.attachSidebar();
+    const oldSidebar = settings.attachScroll("sidebar");
     oldSidebar.remember(246);
     settings.enterRoute({ key: "host", pathname: "/settings/hosts/host/providers" }, "host");
-    const currentSidebar = settings.attachSidebar();
+    const currentSidebar = settings.attachScroll("sidebar");
     expect(currentSidebar.offset).toBe(246);
     oldSidebar.remember(0);
     oldSidebar.detach();
@@ -116,18 +116,29 @@ describe("Settings sidebar presentation", () => {
     currentSidebar.remember(190);
     currentSidebar.detach();
     currentSidebar.remember(0);
-    expect(settings.attachSidebar().offset).toBe(190);
+    expect(settings.attachScroll("sidebar").offset).toBe(190);
+  });
+
+  it("keeps each scrolling part's offset to itself", () => {
+    const settings = createSettingsPresentation();
+    settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
+    const sidebar = settings.attachScroll("sidebar");
+    const list = settings.attachScroll("providers:host");
+    sidebar.remember(246);
+    list.remember(90);
+    expect(settings.attachScroll("sidebar").offset).toBe(246);
+    expect(settings.attachScroll("providers:host").offset).toBe(90);
   });
 
   it("resets on leaving Settings and rejects callbacks from a previous visit", () => {
     const settings = createSettingsPresentation();
     settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
-    const previousVisit = settings.attachSidebar();
+    const previousVisit = settings.attachScroll("sidebar");
     previousVisit.remember(246);
     settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
     settings.enterRoute({ key: "app", pathname: "/settings/general" }, "host");
     previousVisit.remember(246);
-    expect(settings.attachSidebar().offset).toBe(0);
+    expect(settings.attachScroll("sidebar").offset).toBe(0);
   });
 });
 

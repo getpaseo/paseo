@@ -1,3 +1,4 @@
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import {
   MutableDaemonConfigSchema,
   type GetProvidersSnapshotResponseMessage,
@@ -24,13 +25,22 @@ export function hostWith(stored: Stored) {
   const sent: unknown[] = [];
   const answers: ((error?: string) => void)[] = [];
   const secrets: unknown[] = [];
+  let secretReply: Promise<void> | undefined;
+  /** Keeps secret writes unanswered until the returned function is called. */
+  const holdSecretReplies = () => {
+    let release = () => {};
+    secretReply = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return release;
+  };
   /** One entry per snapshot the app asked for; calling it answers that request. */
-  const snapshots: ((generatedAt: string) => void)[] = [];
+  const snapshots: ((generatedAt: string, entries?: ProviderSnapshotEntry[]) => void)[] = [];
   const client = {
     getProvidersSnapshot: () =>
       new Promise<GetProvidersSnapshotResponseMessage["payload"]>((resolve) => {
-        snapshots.push((generatedAt) =>
-          resolve({ requestId: "snapshot", entries: [], generatedAt }),
+        snapshots.push((generatedAt, entries = []) =>
+          resolve({ requestId: "snapshot", entries, generatedAt }),
         );
       }),
     patchDaemonConfig: (patch: MutableDaemonConfigPatch) =>
@@ -47,6 +57,7 @@ export function hostWith(stored: Stored) {
       }),
     setProviderInstanceSecrets: async (provider: string, updates: unknown) => {
       secrets.push([provider, updates]);
+      await secretReply;
       return { requestId: "secrets", provider, secretStatus: {}, error: null };
     },
   };
@@ -58,5 +69,5 @@ export function hostWith(stored: Stored) {
       client,
       unavailableMessage: "Host disconnected",
     });
-  return { config, queryClient, key, sent, answers, secrets, snapshots, writer };
+  return { config, queryClient, key, sent, answers, secrets, holdSecretReplies, snapshots, writer };
 }

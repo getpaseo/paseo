@@ -122,24 +122,26 @@ export function useSettingsContentPresented(isRoot = false) {
 
 export const selectSettingsHost = selection.selectHost;
 
-// Sibling routes remount the wide sidebar. Only the current mount owns its
-// offset: RN Web can deliver its final scroll callback after unmount.
-export function useSettingsSidebarScroll(enabled: boolean) {
+// Sibling routes remount the wide sidebar and a Settings list. Only the focused mount records and
+// restores its offset: RN Web can deliver a final scroll callback after unmount, and a screen
+// retained under another one still holds the position it was left at.
+export function useSettingsScrollPosition(key: string, enabled: boolean) {
+  const focused = useIsFocused();
   const ref = useRef<ScrollView>(null);
-  const owner = useRef<ReturnType<typeof selection.attachSidebar> | null>(null);
+  const owner = useRef<ReturnType<typeof selection.attachScroll> | null>(null);
   const restore = useCallback(() => {
     if (owner.current) ref.current?.scrollTo({ y: owner.current.offset, animated: false });
   }, []);
   useLayoutEffect(() => {
-    if (!enabled) return;
-    const sidebar = selection.attachSidebar();
-    owner.current = sidebar;
+    if (!enabled || !focused) return;
+    const position = selection.attachScroll(key);
+    owner.current = position;
     restore();
     return () => {
-      sidebar.detach();
+      position.detach();
       owner.current = null;
     };
-  }, [enabled, restore]);
+  }, [enabled, focused, key, restore]);
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     owner.current?.remember(event.nativeEvent.contentOffset.y);
   }, []);

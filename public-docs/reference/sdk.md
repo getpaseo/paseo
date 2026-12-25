@@ -171,6 +171,8 @@ See [Providers and events](/docs/sdk/providers-and-events#follow-provider-catalo
 | `ref(workspaceOrId)`               | `PaseoWorkspaceHandle`        | Creates a local handle.                                                                                                  |
 | `archive(workspaceOrId, options?)` | `PaseoWorkspaceArchiveResult` | Archives without first creating a handle. See [Workspace archive](#workspace-archive).                                   |
 | `subscribe(handler)`               | Unsubscribe function          | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.                           |
+| `listArchived(options?)`           | `{ workspaces, hasMore }`     | Lists archived workspaces, latest archive first. See [Archived workspaces](#archived-workspaces).                        |
+| `labels`                           | `PaseoWorkspaceLabelActions`  | The host's label catalog. See [Workspace labels](#workspace-labels).                                                     |
 
 `create({ source, agent, background })` creates a workspace and its initial agent together. `agent` accepts agent creation options except `worktree`, `git`, `onEvent`, `idempotencyKey`, and `requestId`. Set `background` on the workspace options; `agent.background` is rejected. See the [combined creation example](/docs/sdk/agents-and-workspaces#run-work-in-a-background-workspace).
 
@@ -191,10 +193,15 @@ Workspace handles expose:
 | `setTitle(title, requestId?)`            | `Promise<{ title: string \| null }>`    | Sets a custom title; pass `null` to restore the derived workspace name.                                |
 | `setMetadata(patch)`                     | `Promise<void>`                         | Replaces top-level plugin metadata keys; `null` removes a key. Requires host feature `entityMetadata`. |
 | `setPinned(pinned)`                      | `Promise<{ pinnedAt: string \| null }>` | Pins or unpins the workspace in the sidebar.                                                           |
-| `setLabel(name, { assigned })`           | `Promise<{ labels: string[] }>`         | Assigns or removes a label on the workspace and returns the resulting label list.                      |
+| `setLabel(name, { assigned, color? })`   | `Promise<{ labels: string[] }>`         | Assigns or removes a label. `color` applies only to a name new to the catalog.                         |
 | `setBaseBranch({ baseRef, requestId? })` | `Promise<{ baseRef: string \| null }>`  | Updates the base branch reference used for diffs and change requests.                                  |
 | `archive(options?)`                      | `Promise<PaseoWorkspaceArchiveResult>`  | Archives this workspace. See [Workspace archive](#workspace-archive).                                  |
 | `subscribe(handler)`                     | Unsubscribe function                    | Local listener filtering workspace-directory updates to this ID.                                       |
+| `clearAttention(options?)`               | `Promise<void>`                         | Clears the attention state of the workspace's agents.                                                  |
+| `markUnread(options?)`                   | `Promise<void>`                         | Marks the most recently updated read agent unread. Rejects when there is none.                         |
+| `scripts`                                | `PaseoWorkspaceScriptsHandle`           | Scripts and services from `paseo.json`. See [Workspace scripts](#workspace-scripts).                   |
+| `inspectRecovery(options?)`              | `Promise<PaseoWorkspaceRecoveryState>`  | Says whether an archived workspace can be restored.                                                    |
+| `restore(options?)`                      | `Promise<void>`                         | Restores an archived workspace. Waits without a deadline unless `timeoutMs` is set.                    |
 
 ### Workspace archive {#workspace-archive}
 
@@ -203,6 +210,35 @@ Workspace handles expose:
 `PaseoArchiveWarning` is `{ message, code?, params?, plugin? }`. `plugin` is `{ id, name }` when a plugin reported the warning.
 
 The positional `archive(workspaceOrId, requestId)` and `handle.archive(requestId)` forms are deprecated. Pass `{ requestId }` instead.
+
+### Archived workspaces {#archived-workspaces}
+
+`listArchived` takes `{ limit?, query?, workspaceId?, includeBackground?, before?, signal?, requestId?, timeoutMs? }`. `limit` defaults to 50 and is at most 200. For the next page, pass the last row's `{ archivedAt, workspaceId }` as `before`.
+
+`inspectRecovery()` returns `{ kind: "recoverable", action, ... }` or `{ kind: "unavailable", reason, message }`.
+
+### Workspace labels {#workspace-labels}
+
+| Method                               | Result                                       | Behavior                                                                        |
+| ------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------- |
+| `list(options?)`                     | `Promise<{ labels }>`                        | Each label is `{ name, color }`.                                                |
+| `update({ name, newName?, color? })` | `Promise<{ label, affectedWorkspaceCount }>` | Renames or recolors a label everywhere. Also takes `requestId` and `timeoutMs`. |
+| `inspectDelete(name, options?)`      | `Promise<{ affectedWorkspaceCount }>`        | Counts the workspaces a delete would change.                                    |
+| `delete(name, options?)`             | `Promise<{ affectedWorkspaceCount }>`        | Removes the label from the catalog and every workspace.                         |
+| `subscribe(listener)`                | `PaseoWorkspaceLabelsSubscription`           | Delivers catalog changes. Call it, or `release()`, to stop.                     |
+
+A subscription does not send the current catalog. Await `ready`, then call `list()`. `paseo.dispose()` also ends it.
+
+| Event                                       | Meaning                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| `{ type: "upsert", label, previousName? }`  | A label was added or changed. `previousName` is set on a rename.   |
+| `{ type: "remove", name }`                  | A label was deleted.                                               |
+| `{ type: "subscription_restored", labels }` | Delivery resumed after a reconnect. `labels` is the whole catalog. |
+| `{ type: "error", error }`                  | The subscription failed and was released.                          |
+
+### Workspace scripts {#workspace-scripts}
+
+`scripts.list(options?)` returns every script. `scripts.start(name, options?)` and `scripts.stop(name, options?)` return the changed `PaseoWorkspaceScript`. All three reject with the host's error.
 
 ## `client.terminals` {#clientterminals}
 

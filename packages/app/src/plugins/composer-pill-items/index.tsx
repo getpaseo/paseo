@@ -221,7 +221,7 @@ function ComposerPillItemContent({
               agentId={agentId}
             >
               <PluginEnvironmentProvider environment={environment}>
-                <PluginPopoverContent>
+                <PluginPopoverContent leave={close}>
                   <Popover
                     {...hostProps}
                     navigation={navigation}

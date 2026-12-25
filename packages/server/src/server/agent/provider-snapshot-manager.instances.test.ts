@@ -47,7 +47,10 @@ describe("provider snapshot manager instances", () => {
   function plugin(
     id: string,
     instance: ProviderInstanceHooks,
-    extra: Pick<ProviderRegistration, "getCatalogCacheKey" | "requiresConfiguration"> = {},
+    extra: Pick<
+      ProviderRegistration,
+      "getCatalogCacheKey" | "installation" | "requiresConfiguration"
+    > = {},
   ): ProviderRegistration {
     return {
       id,
@@ -107,6 +110,61 @@ describe("provider snapshot manager instances", () => {
       instanceSettings: { secretStatus: { apiKey: false } },
     });
     expect(entry?.instanceSettings?.fields.map((field) => field.key)).toEqual(["config", "apiKey"]);
+  });
+
+  const refusedWithoutKey = {
+    status: "error",
+    message: "Work is missing its API key. Add it in the provider's settings.",
+  };
+
+  test("saving or clearing a secret drops the inspection read before it", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks(), {
+        installation: {
+          inspect: async ({ launch }) => ({
+            status: "installed",
+            version: launch?.env.INSTANCE_KEY,
+          }),
+        },
+      }),
+    ]);
+    useInstance();
+    const inspection = async () => (await manager.installations.inspect("work"))?.inspection;
+    await expect(inspection()).resolves.toEqual(refusedWithoutKey);
+
+    for (const apiKey of ["sk-first", "sk-replaced"]) {
+      await manager.setInstanceSecrets("work", { apiKey });
+      await expect(inspection()).resolves.toEqual({ status: "installed", version: apiKey });
+    }
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(inspection()).resolves.toEqual(refusedWithoutKey);
+  });
+
+  // The installed version stays put, so only dropping the answer makes the host ask again.
+  test("saving or clearing a secret drops the update check read before it", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks(), {
+        installation: {
+          inspect: async () => ({ status: "installed", version: "1.0.0" }),
+          checkForUpdates: async ({ launch }) => ({
+            status: "unknown",
+            message: launch?.env.INSTANCE_KEY,
+          }),
+        },
+      }),
+    ]);
+    useInstance();
+    const updateCheck = () => manager.installations.checkForUpdates("work");
+    await expect(updateCheck()).resolves.toEqual(refusedWithoutKey);
+
+    for (const apiKey of ["sk-first", "sk-replaced"]) {
+      await manager.setInstanceSecrets("work", { apiKey });
+      await expect(updateCheck()).resolves.toEqual({ status: "unknown", message: apiKey });
+    }
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+    await expect(updateCheck()).resolves.toEqual(refusedWithoutKey);
   });
 
   test("usage discovery sees the instance's env, and skips an instance that cannot resolve", async () => {

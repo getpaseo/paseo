@@ -82,7 +82,19 @@ export function openProjectSettings(serverId: string, projectId: string): void {
   router.push(buildProjectSettingsRoute(serverId, projectId));
 }
 
-export function openProviderSettings(serverId: string, providerId: string): void {
+/**
+ * `replacesOpenProvider` is for switching providers while the list is beside the page: the switch
+ * takes the current history step, so Back still returns to where the user was before the first one.
+ */
+export function openProviderSettings(
+  serverId: string,
+  providerId: string,
+  { replacesOpenProvider = false }: { replacesOpenProvider?: boolean } = {},
+): void {
+  if (replacesOpenProvider) {
+    router.setParams({ providerId });
+    return;
+  }
   router.push(buildProviderSettingsRoute(serverId, providerId));
 }
 

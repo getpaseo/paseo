@@ -1,7 +1,7 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { WebSocket } from "ws";
-import { DaemonRpcError } from "@getpaseo/client";
+import { createPaseoApi, DaemonRpcError } from "@getpaseo/client";
 import { ArchivedWorkspaceHead } from "@getpaseo/protocol/sync/resources";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
@@ -107,6 +107,18 @@ export default function contribute(server: PluginServerContext) {
           sessionMetadata: { user: "alice" },
         };
       }
+      if (conn.auth?.payload?.token === "bob") {
+        return {
+          type: "authenticated",
+          identity: {
+            type: "external",
+            provider: "oidc",
+            subject: "bob",
+            label: "Bob",
+            permissions: ["daemon.read", "workspace.read", "workspace.write"],
+          },
+        };
+      }
       return { type: "abstain" };
     },
   });
@@ -177,6 +189,10 @@ export default function contribute(server: PluginServerContext) {
       aliceWs = new WebSocket(url);
       return aliceWs as unknown as globalThis.WebSocket;
     },
+  });
+
+  const bob = makeTestDaemonClient(wsUrl, VERSION, "clid_scope_bob", {
+    pluginAuth: { payload: { token: "bob" } },
   });
 
   try {
@@ -255,6 +271,47 @@ export default function contribute(server: PluginServerContext) {
     expect(aliceArchiveSync.items.map((item) => item.workspaceId)).toEqual([
       archivedA.workspace.id,
     ]);
+
+    // SDK workspace handles obey the same scope.
+    const aliceSdk = createPaseoApi(alice);
+    const sdkWsB = aliceSdk.workspaces.ref(wsB.workspace.id);
+    const sdkArchivedB = aliceSdk.workspaces.ref(archivedB.workspace.id);
+    await expectAccessDenied(sdkWsB.clearAttention(), "workspace.clear_attention B");
+    await expectAccessDenied(sdkWsB.markUnread(), "workspace.mark_unread B");
+    await expectAccessDenied(
+      sdkWsB.setLabel("Scoped", { assigned: true }),
+      "workspace.label.assignment.set B",
+    );
+    await expectAccessDenied(sdkWsB.scripts.list(), "workspace.script.list B");
+    await expectAccessDenied(sdkWsB.scripts.start("any"), "workspace.script.start B");
+    await expectAccessDenied(sdkWsB.scripts.stop("any"), "workspace.script.stop B");
+    await expectAccessDenied(sdkArchivedB.inspectRecovery(), "workspace.recovery.inspect B");
+    await expectAccessDenied(sdkArchivedB.restore(), "workspace.recovery.restore B");
+    expect(
+      (await aliceSdk.workspaces.listArchived()).workspaces.map((entry) => entry.workspaceId),
+    ).toEqual([archivedA.workspace.id]);
+    await aliceSdk.dispose();
+
+    // Without workspace.manage a session can read the catalog and recovery state, not change them.
+    await bob.connect();
+    const bobSdk = createPaseoApi(bob);
+    const bobArchivedA = bobSdk.workspaces.ref(archivedA.workspace.id);
+    await expect(bobArchivedA.inspectRecovery()).resolves.toMatchObject({ kind: "recoverable" });
+    await expect(bobSdk.workspaces.labels.list()).resolves.toEqual({ labels: [] });
+    await expectAccessDenied(bobArchivedA.restore(), "workspace.recovery.restore without manage");
+    await expectAccessDenied(
+      bobSdk.workspaces.ref(wsA.workspace.id).setLabel("Bob", { assigned: true }),
+      "workspace.label.assignment.set without manage",
+    );
+    await expectAccessDenied(
+      bobSdk.workspaces.labels.update({ name: "Bob", color: "sky" }),
+      "workspace.label.update without manage",
+    );
+    await expectAccessDenied(
+      bobSdk.workspaces.labels.delete("Bob"),
+      "workspace.label.delete without manage",
+    );
+    await bobSdk.dispose();
 
     // Path-only session can resolve visible project IDs for project.icon.get.
     expect((await alice.getProjectIcon(projectAId)).error).toBeNull();
@@ -566,6 +623,7 @@ export default function contribute(server: PluginServerContext) {
     );
   } finally {
     await alice.close().catch(() => undefined);
+    await bob.close().catch(() => undefined);
     await owner.close().catch(() => undefined);
     await daemon.close();
   }
