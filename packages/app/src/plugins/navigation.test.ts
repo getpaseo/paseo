@@ -13,6 +13,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { createPluginNavigation, openPluginScreen } from "./navigation";
 import { buildPluginSettingsRoute } from "./settings/routes";
 import type { InstalledPlugin } from "./types";
+import { emptyPluginContributions } from "./empty-contributions";
 
 const initialPanelState = usePanelStore.getState();
 
@@ -22,6 +23,7 @@ afterEach(() => {
 
 function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
   return {
+    ...emptyPluginContributions(),
     id: "review",
     serverId: "host-a",
     clientBundle: "",
@@ -35,27 +37,7 @@ function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
       throw new Error("Subscriptions are not used here");
     },
     cleanup: () => undefined,
-    settingsScreens: [],
     surfaces: screenIds.map((id) => ({ id, title: id, Component: () => null })),
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
   };
 }
 

@@ -86,6 +86,10 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
   const worktreeInFlight = new Map<string, InFlightWorktreeEntry<RepoRefsSnapshot | null>>();
   let invalidationGeneration = 0;
 
+  const traceJoinedRead = (cwd: string, joinedInFlight: "repo" | "worktree"): void => {
+    options.logger?.trace?.({ cwd, joinedInFlight }, "Joining in-flight refs read");
+  };
+
   const isWatchFastPathActive = (commonDir: string): RepoWatchSnapshotState | null => {
     const watchState = options.getRepoWatchState(commonDir);
     if (!watchState || !watchState.active || watchState.isReftable) {
@@ -302,12 +306,14 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
       if (canCoalesceAtRepoLevel) {
         const existingRepo = repoInFlight.get(repoKey);
         if (existingRepo) {
+          traceJoinedRead(normalizedCwd, "repo");
           return existingRepo;
         }
       }
 
       const existingWorktree = worktreeInFlight.get(worktreeKey);
       if (existingWorktree) {
+        traceJoinedRead(normalizedCwd, "worktree");
         return existingWorktree.promise;
       }
 

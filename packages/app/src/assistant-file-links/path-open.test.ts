@@ -96,6 +96,59 @@ it("opens an existing absolute folder outside the workspace without a trailing s
   await expect(destination(folder)).resolves.toEqual({ kind: "outsideDirectory", path: folder });
 });
 
+it.each([
+  ["./docs/guides", "docs/guides"],
+  ["./docs/guides/", "docs/guides"],
+  ["./docs/reports.v1", "docs/reports.v1"],
+  ["./.github/workflows", ".github/workflows"],
+  ["docs/guides", "docs/guides"],
+  ["docs/guides/", "docs/guides"],
+  ["docs/指南", "docs/指南"],
+  ["examples/next.js/", "examples/next.js"],
+  ["examples/next.js", "examples/next.js"],
+])("opens the chat link %s as a folder, not a same-named nested file", async (link, folder) => {
+  const workspaceRoot = await mkdtemp(path.join(tmpdir(), "chat-folder-link-"));
+  roots.push(workspaceRoot);
+  await mkdir(path.join(workspaceRoot, folder), { recursive: true });
+
+  const { classifyForResolution } = await import("./resolver");
+  const { createInlinePathOpener } = await import("./path-open");
+  const opened: Array<{ kind: "file" | "folder" | "outsideFolder"; path: string }> = [];
+  const opener = createInlinePathOpener({
+    workspaceRoot,
+    resolveRelativeFiles: true,
+    client: {
+      listDirectory: (cwd: string, requestedPath: string) =>
+        readdir(path.resolve(cwd, requestedPath)),
+      getDirectorySuggestions: async () => ({
+        entries: [{ path: `repo-a/${folder}`, kind: "file" as const }],
+        error: null,
+      }),
+    },
+    openFile: (location) => {
+      opened.push({ kind: "file", path: location.path });
+    },
+    openDirectory: (directory) => {
+      opened.push({ kind: "folder", path: directory });
+    },
+    openOutsideDirectory: (directory) => {
+      opened.push({ kind: "outsideFolder", path: directory });
+    },
+  });
+  // Markdown hands the resolver a percent-encoded href.
+  const resolution = classifyForResolution(
+    { href: encodeURI(link), text: "Open folder" },
+    { workspaceRoot },
+  );
+  if (resolution.kind !== "resolved" || resolution.value.kind !== "file") {
+    throw new Error("Expected an explicit path link");
+  }
+
+  await opener.open(resolution.value.target, "preferred");
+
+  expect(opened).toEqual([{ kind: "folder", path: folder }]);
+});
+
 it("ignores an older probe after a newer file link opens", async () => {
   const { createInlinePathOpener } = await import("./path-open");
   let rejectProbe!: (error: Error) => void;

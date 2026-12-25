@@ -10,17 +10,18 @@ import type { DaemonAccess } from "./use-daemon-access";
 export interface AccessActions {
   /** The sheet that asked renders the outcome; a refusal is never a toast. */
   enableAccessControl(): Promise<SheetOutcome>;
+  disableAccessControl(): Promise<SheetOutcome>;
   /** One-way: the host keeps requiring invites over the relay from then on. */
   requireRelayInvites(): Promise<SheetOutcome>;
-  disableAccessControl(effect: { relayRequiresAuth: boolean }): Promise<void>;
   revokeDevice(device: DeviceView): Promise<void>;
   revokeAccount(account: AccountView): Promise<void>;
   revokeInvitation(invitation: InvitationView, name: string): Promise<void>;
 }
 
 /**
- * What an owner can do on the Devices screen. Every destructive action asks first, one change runs
- * at a time, and a failure reaches the owner as a toast naming what did not happen.
+ * What an owner can do on the Devices screen. Every destructive action asks first and one change
+ * runs at a time. A change to access control is asked for in a sheet, which shows its failure. A
+ * revoke is asked for in a dialog, so its failure reaches the owner as a toast.
  */
 export function useAccessActions(
   access: Pick<
@@ -69,20 +70,8 @@ export function useAccessActions(
 
     return {
       enableAccessControl: () => runFromSheet(lock, () => setPolicy({ mode: "protected" })),
+      disableAccessControl: () => runFromSheet(lock, () => setPolicy({ mode: "open" })),
       requireRelayInvites: () => runFromSheet(lock, () => setPolicy({ relayRequiresAuth: true })),
-      disableAccessControl: ({ relayRequiresAuth }) =>
-        runConfirmed(
-          lock,
-          () =>
-            confirmed(
-              t("devices.access.disableTitle"),
-              relayRequiresAuth
-                ? `${t("devices.access.disableMessage")} ${t("devices.access.disableRelayNote")}`
-                : t("devices.access.disableMessage"),
-              t("devices.access.disableConfirm"),
-            ),
-          () => attempt(t("devices.access.changeError"), () => setPolicy({ mode: "open" })),
-        ),
       revokeDevice: (device) =>
         revokeWithConfirmation(
           t("devices.access.revokeDeviceTitle", { name: device.label }),

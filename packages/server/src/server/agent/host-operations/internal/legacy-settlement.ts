@@ -58,7 +58,8 @@ export function createLegacySettlement(isActive: (snapshot: AgentSnapshotPayload
 
     snapshot(snapshot: AgentSnapshotPayload): AgentSnapshotPayload {
       if (isActive(snapshot)) {
-        token = null;
+        // Resuming a session alone does not start another turn.
+        if (snapshot.status !== "initializing") token = null;
         return snapshot;
       }
       if (!token) {

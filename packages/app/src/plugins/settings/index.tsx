@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Platform,
   ScrollView,
   Text,
   View,
@@ -13,14 +12,15 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { PluginIconView } from "../icons";
 import { useInstalledPlugin } from "../registry";
 import type { InstalledPlugin } from "../types";
+import { usePluginHostNavigation } from "../host-navigation";
 import { PluginInstallationProvider } from "../installation-provider";
+import { usePluginHostProps } from "../item-host";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { resolveTabRevealOffset } from "./tab-reveal";
@@ -163,8 +163,6 @@ function SettingsContent({
   const plugin = useInstalledPlugin(serverId, pluginId);
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "pluginSettings");
-  const compact = useIsCompactFormFactor();
-  const hosts = useHosts();
   const [attempt, setAttempt] = useState(0);
   const screen = plugin?.settingsScreens.find((item) => item.id === screenId);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
@@ -179,18 +177,8 @@ function SettingsContent({
     ),
     [retry, t],
   );
-  const host = useMemo(
-    () => ({
-      id: serverId,
-      label: hosts.find((candidate) => candidate.serverId === serverId)?.label ?? serverId,
-    }),
-    [hosts, serverId],
-  );
-  const platform = Platform.OS === "ios" || Platform.OS === "android" ? Platform.OS : "web";
-  const layout = useMemo<PluginHostProps["layout"]>(
-    () => ({ compact, platform }),
-    [compact, platform],
-  );
+  const hostProps = usePluginHostProps(serverId, theme);
+  const navigation = usePluginHostNavigation(serverId);
   // COMPAT(pluginSettings): added in v0.8, remove after 2027-03-05.
   if (!plugin || !screen) {
     if (!connected)
@@ -211,7 +199,7 @@ function SettingsContent({
           resetKey={attempt}
           renderError={renderError}
         >
-          <Component theme={theme} layout={layout} host={host} />
+          <Component {...hostProps} navigation={navigation} />
         </SurfaceErrorBoundary>
       </View>
     </PluginInstallationProvider>

@@ -276,7 +276,7 @@ async function pointOriginToRemote(repoDir: string, remoteDir: string): Promise<
   await writeFile(configPath, updated, "utf8");
 }
 
-function formatGitConfigString(value: string): string {
+export function formatGitConfigString(value: string): string {
   // Quote and C-escape so spaces, `#`, `;`, and Windows backslashes parse identically in git config.
   const escaped = value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
   return `"${escaped}"`;

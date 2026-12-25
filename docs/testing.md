@@ -220,6 +220,12 @@ Required matrix legs are declared as statically named jobs. Their shared steps u
 
 The smallest meaningful contract wins over package ownership. Tiny structural invariants such as daemon launch supervision run unconditionally in the always-running routing job instead of maintaining a transitive file list; this check reads source entrypoints and builds no product. Routed integration contracts use stable domain directories. Browser changes select the required Playwright shards; desktop changes select the existing required desktop jobs, with renderer and real-Electron coverage together in the Ubuntu leg. Packaging runs on main in the Desktop Packages, Docker, and Nix workflows. CLI-side Hub changes select one focused test inside the existing required server jobs. The CLI source suite runs once in the third required CLI job; only the separate local E2E runner is sharded, and that runner owns its dependency build. Repository scripts and the shared Vitest configuration run every PR contract because they are cross-cutting toolchain inputs.
 
+## Server integration tests on Windows
+
+CI runs the files listed in `test:integration:files` in `packages/server/package.json`. Ubuntu runs all of them, then the tests `test:integration:named` selects by name. Windows runs the same list minus the `--exclude` entries in the `server-integration (windows-latest)` job in `.github/workflows/ci.yml`. From the named tests it runs only `test:integration:named:windows`: the Git worktree merges and the OpenCode bridge.
+
+A new file runs on Windows until someone excludes it. Exclude a file when everything it asserts is WebSocket, RPC or JSON behavior that is the same on every OS. Keep it when it covers process spawning or shutdown, PTYs, Git or worktrees, paths, file watching or shells, when it has caught a Windows-only product bug, or when you are unsure.
+
 ## Agent authentication in tests
 
 Agent providers handle their own auth. Do not add auth checks, environment variable gates, or conditional skips to tests. If auth fails, report it.

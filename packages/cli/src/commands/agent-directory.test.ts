@@ -1,6 +1,8 @@
+import { Command } from "commander";
 import { expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { AgentLookupClient } from "../utils/agent-directory.js";
+import { runDeleteCommand } from "./agent/delete.js";
 import { stopAgents } from "./agent/stop.js";
 import { listWorktrees } from "./worktree/ls.js";
 
@@ -102,6 +104,15 @@ it.each([
   const result = await stopAgents(undefined, { daemonTarget, ...options }, connect);
   expect(cancelled).toEqual(ids);
   expect(result.data).toEqual({ stoppedCount: ids.length, agentIds: ids });
+});
+it("needs an agent ID, --all or --cwd to stop or delete", async () => {
+  const missing = { code: "MISSING_ARGUMENT" };
+  await expect(stopAgents(undefined, { daemonTarget }, directory().connect)).rejects.toMatchObject(
+    missing,
+  );
+  await expect(runDeleteCommand(undefined, { daemonTarget }, new Command())).rejects.toMatchObject(
+    missing,
+  );
 });
 it("leaves an idle agent alone by ID", async () => {
   const { connect, cancelled } = directory();

@@ -1107,6 +1107,18 @@ describe("ClaudeAgentSession persisted history load", () => {
     }
   });
 
+  test("routes an escaped sidechain key only to its subagent", async () => {
+    const file = transcriptPath();
+    mkdirSync(path.dirname(file), { recursive: true });
+    const line = String.raw`{"isSidecha\u0069n":true,"agentId":"a","type":"assistant"}`;
+    writeFileSync(file, line);
+    await withClaudeReplayHistory(file, async (history) => {
+      expect(await Array.fromAsync(history.parentEntries)).toEqual([]);
+      expect(history.subagents).toMatchObject([{ agentId: "a" }]);
+      expect(await Array.fromAsync(history.subagents[0]!.entries)).toEqual([JSON.parse(line)]);
+    });
+  });
+
   test("loads readable history when the temporary directory is unavailable", async () => {
     const file = transcriptPath();
     const entry = { type: "assistant", message: { content: [{ type: "text", text: "saved" }] } };

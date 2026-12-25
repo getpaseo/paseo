@@ -1,7 +1,6 @@
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { useMemo } from "react";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import { PluginSettingsRedirect } from "@/plugins/gallery";
 import { LazySettingsScreen } from "@/screens/lazy-settings-screen";
 import {
   buildClientHostSettingsRoute,
@@ -30,7 +29,7 @@ export default function SettingsHostSectionRoute() {
     return <Redirect href={buildSettingsHostSectionRoute(serverId, normalized)} />;
   }
 
-  if (!view) return <PluginSettingsRedirect serverId={serverId} href={buildPluginsRoute()} />;
+  if (!view) return <Redirect href={buildPluginsRoute()} />;
 
   return (
     <HostRouteBootstrapBoundary>

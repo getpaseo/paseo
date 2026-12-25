@@ -7,13 +7,18 @@ import type {
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
-import { partitionSessions, type LiveClients } from "@/devices/live-clients";
+import { partitionSessions, sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
 import {
   describeSignIn,
-  findOpenRoutes,
   signInRulesOf,
   type SignInStatus,
 } from "@getpaseo/protocol/sign-in-status";
+import {
+  describeAccessControlChange,
+  isRelayOpen,
+  type AccessControlEffects,
+  type AccessControlHost,
+} from "./access-control-effects";
 
 /**
  * What the Devices screen shows for a host with accounts. Plain data in, plain data out: the host's
@@ -52,10 +57,15 @@ export interface DevicesScreenInput {
   serverPermissions: readonly DaemonPermission[] | undefined;
   /** Null until the host has answered. */
   access: AccessSnapshot | null;
+  /** The sessions the screen lists. */
   clients: LiveClients;
+  /** Every session, for which devices are online and what a change disconnects. */
+  connections: LiveClients;
   deviceKey: DeviceKeyState;
   /** The credential this connection was admitted with: null for none, undefined when the host does not say. */
   currentCredentialId: string | null | undefined;
+  /** `server_info.localCredentialAuth`. */
+  isLocalCredential: boolean;
   /** `server_info.passwordConfigured`. */
   passwordConfigured: boolean;
   /** `server_info.features.independentHostPassword`. */
@@ -106,14 +116,6 @@ export interface InvitationView {
   canRevoke: boolean;
 }
 
-/** Who keeps their connection and who is cut off when the host starts asking for an invite. */
-export interface AccessImpact {
-  /** Until `ready`, nobody is promised to stay connected. */
-  clientsStatus: "loading" | "ready" | "error";
-  staysConnected: DaemonSessionSummary[];
-  disconnects: DaemonSessionSummary[];
-}
-
 export interface AccessControlSetting {
   on: boolean;
   /**
@@ -144,16 +146,17 @@ export type DevicesScreenModel =
       sharedAccounts: AccountView[];
       /** Pending invites to anyone but you. */
       sharedInvitations: InvitationView[];
-      enableImpact: AccessImpact;
+      turnOn: AccessControlEffects;
       /** Set while the relay lets in a device that brings nothing. */
-      relayUpgradeImpact: AccessImpact | null;
+      requireRelayInvites: AccessControlEffects | null;
       /** Set once a card lists a device. Null while none does, and every client is listed. */
       otherConnections: DaemonSessionSummary[] | null;
     }
   | {
       mode: "owner_protected";
       hostAccess: HostAccess;
-      relayRequiresAuth: boolean;
+      /** Null while the host password holds access control on. */
+      turnOff: AccessControlEffects | null;
       yourAccount: YourAccountView;
       sharedAccounts: AccountView[];
       sharedInvitations: InvitationView[];
@@ -198,9 +201,17 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     return { mode: "collaborator", yourAccount };
   }
   const hostAccess = buildHostAccess(context);
+  const cards = [yourAccount, ...sharedAccounts];
+  const accessControlHost: AccessControlHost = {
+    policy,
+    passwordConfigured: input.passwordConfigured,
+    isLocalCredential: input.isLocalCredential,
+    currentCredentialId: input.currentCredentialId,
+    accountLabel: yourAccount.label,
+    accounts: cards,
+    connections: input.connections,
+  };
   if (policy.mode === "open") {
-    const impact = buildAccessImpact(input.clients);
-    const cards = [yourAccount, ...sharedAccounts];
     return {
       mode: "owner_open",
       hostAccess,
@@ -215,20 +226,23 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
           : null,
       sharedAccounts,
       sharedInvitations: invitations.shared,
-      enableImpact: impact,
-      relayUpgradeImpact: findOpenRoutes(signInRulesOf(policy, input.passwordConfigured)).relay
-        ? overRelay(impact)
+      turnOn: describeAccessControlChange("turn_on", accessControlHost),
+      requireRelayInvites: isRelayOpen(accessControlHost)
+        ? describeAccessControlChange("require_relay_invites", accessControlHost)
         : null,
     };
   }
   return {
     mode: "owner_protected",
     hostAccess,
-    relayRequiresAuth: policy.relayRequiresAuth,
+    turnOff:
+      hostAccess.accessControl.effect === "held_on_by_password"
+        ? null
+        : describeAccessControlChange("turn_off", accessControlHost),
     yourAccount,
     sharedAccounts,
     sharedInvitations: invitations.shared,
-    otherConnections: buildOtherConnections(context, [yourAccount, ...sharedAccounts]),
+    otherConnections: buildOtherConnections(context, cards),
   };
 }
 
@@ -322,9 +336,9 @@ function buildDeviceView(
   accountId: string,
   context: Context,
 ): DeviceView {
-  const { clients, deviceKey, currentCredentialId } = context;
-  const sessions = clients.status === "ready" ? clients.sessions : null;
-  const liveSession = sessions?.find((session) => session.credentialId === credential.id);
+  const { connections, deviceKey, currentCredentialId } = context;
+  const sessions =
+    connections.status === "ready" ? sessionsSignedInAs(connections.sessions, credential.id) : null;
   const keyMatches =
     deviceKey.status === "ready" &&
     deviceKey.publicKeyB64 !== null &&
@@ -332,10 +346,10 @@ function buildDeviceView(
   // Only a host that does not say leaves it to the saved key and the live sessions.
   const isThisDevice =
     currentCredentialId === undefined
-      ? keyMatches || liveSession?.isCurrentSession === true
+      ? keyMatches || sessions?.some((session) => session.isCurrentSession) === true
       : credential.id === currentCredentialId;
   // A session kept with no sockets is a device that dropped and has not come back yet.
-  const isConnected = (liveSession !== undefined && liveSession.socketCount > 0) || isThisDevice;
+  const isConnected = sessions?.some((session) => session.socketCount > 0) || isThisDevice;
   let presence: DevicePresence = "unknown";
   if (isConnected) presence = "online";
   else if (sessions !== null) presence = "offline";
@@ -418,36 +432,6 @@ function buildOtherConnections(
   return partitionSessions(context.clients.sessions).clients.filter(
     (session) => session.credentialId == null || !onCards.has(session.credentialId),
   );
-}
-
-/**
- * Mirrors what the host does when access control turns on: it closes every session admitted without
- * credentials, except the one that asked. Sessions admitted by a password, a device key, a local
- * credential or the hub keep their connection. Every live session counts, host links included.
- */
-export function buildAccessImpact(clients: LiveClients): AccessImpact {
-  const impact: AccessImpact = {
-    clientsStatus:
-      clients.status === "ready" || clients.status === "loading" ? clients.status : "error",
-    staysConnected: [],
-    disconnects: [],
-  };
-  if (clients.status !== "ready") return impact;
-  for (const session of clients.sessions) {
-    const disconnects = session.authMethod === "unprotected" && !session.isCurrentSession;
-    (disconnects ? impact.disconnects : impact.staysConnected).push(session);
-  }
-  return impact;
-}
-
-/** Requiring invites over the relay leaves every other way in as it is. */
-function overRelay(impact: AccessImpact): AccessImpact {
-  const relayed = (session: DaemonSessionSummary) => session.transport === "relay";
-  return {
-    clientsStatus: impact.clientsStatus,
-    staysConnected: impact.staysConnected.filter(relayed),
-    disconnects: impact.disconnects.filter(relayed),
-  };
 }
 
 export interface InviteExpiry {

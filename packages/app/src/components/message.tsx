@@ -438,11 +438,8 @@ export const UserMessage = memo(function UserMessage({
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
   const hasAttachments = images.length > 0 || attachments.length > 0;
-  const attachmentRoom = useMeasuredWidth();
-  const handleColumnLayout = useCallback(
-    (event: LayoutChangeEvent) => attachmentRoom.set(event.nativeEvent.layout.width),
-    [attachmentRoom],
-  );
+  const attachmentRulerRef = useRef<View>(null);
+  const attachmentRoom = useMeasuredWidth(attachmentRulerRef);
   const hasContent = hasText || hasAttachments;
   const showTrailingRow = !isPending && hasContent && (revealsWithoutHover || isHovered);
   const formattedTimestamp = useMemo(
@@ -538,8 +535,9 @@ export const UserMessage = memo(function UserMessage({
       </View>
       {hasAttachments ? (
         <View
+          ref={attachmentRulerRef}
           style={userMessageStylesheet.attachmentLineRuler}
-          onLayout={handleColumnLayout}
+          onLayout={attachmentRoom.onLayout}
           pointerEvents="none"
         />
       ) : null}

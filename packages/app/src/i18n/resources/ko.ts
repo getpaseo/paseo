@@ -2243,6 +2243,7 @@ export const ko: TranslationResources = {
       inviteRequiredHint: "초대한 사람만 연결할 수 있습니다",
       passwordOrInviteRequired: "호스트 비밀번호 또는 초대 필요",
       passwordOrInviteRequiredHint: "둘 중 하나가 있으면 누구나 연결할 수 있습니다",
+      afterChange: "변경 후",
     },
     access: {
       title: "액세스",
@@ -2276,10 +2277,6 @@ export const ko: TranslationResources = {
       inviteeUnnamed: "초대한 계정",
       loading: "액세스 불러오는 중...",
       loadError: "액세스를 불러올 수 없습니다",
-      disableTitle: "액세스 제어를 끌까요?",
-      disableMessage: "네트워크의 누구나 초대 없이 연결할 수 있게 됩니다.",
-      disableRelayNote: "릴레이 연결에는 계속 초대가 필요합니다.",
-      disableConfirm: "끄기",
       otherConnectionsTitle: "기타 연결",
       revokeDeviceTitle: "{{name}}을(를) 취소할까요?",
       revokeDeviceMessage: "이 기기는 연결이 끊어지고 액세스를 잃습니다.",
@@ -2291,46 +2288,67 @@ export const ko: TranslationResources = {
       changeError: "액세스 제어를 변경할 수 없습니다",
       revokeError: "취소할 수 없습니다",
     },
-    accessImpact: {
-      enableTitle: "액세스 제어 켜기",
-      enableIntro:
-        "초대받은 계정만 연결할 수 있습니다. 다른 사람은 초대를 받아 다시 연결할 수 있습니다.",
-      enableConfirm: "액세스 제어 켜기",
-      enabling: "켜는 중...",
+    accessControl: {
+      turnOnTitle: "액세스 제어 켜기",
+      turnOn: "켜기",
+      turningOn: "켜는 중...",
+      turnOffTitle: "액세스 제어 끄기",
+      turnOff: "끄기",
+      turningOff: "끄는 중...",
       relayTitle: "릴레이 연결에 초대 요구",
-      relayIntro:
-        "릴레이 연결에 초대가 필요해집니다. LAN과 Tailscale 연결은 계속 열려 있습니다. 이 작업은 되돌릴 수 없습니다.",
       relayConfirm: "초대 요구",
       relayConfirming: "업데이트 중...",
-      staysConnected: "연결 유지",
-      disconnects: "연결 끊김",
+      intro: {
+        turnOnSignsIn: "이 기기는 {{name}}(으)로 로그인합니다.",
+        turnOnSignsInAndClosesRelay:
+          "이 기기는 {{name}}(으)로 로그인합니다. 나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOnStaysSignedIn: "나는 로그인 상태를 유지합니다.",
+        turnOnStaysSignedInAndClosesRelay:
+          "나는 로그인 상태를 유지합니다. 나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOff: "모두 로그인 상태를 유지합니다.",
+        relaySignsIn: "이 작업은 되돌릴 수 없습니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+        relayStaysSignedIn: "이 작업은 되돌릴 수 없습니다. 나는 로그인 상태를 유지합니다.",
+      },
+      staysSignedIn: "로그인 상태 유지",
+      signedInAs: "{{name}}(으)로 로그인됨",
+      usesHostPassword: "호스트 비밀번호 사용 중",
+      inviteVersion: "초대를 사용하려면 기기에 Paseo {{version}} 이상이 필요합니다.",
       clientsLoading: "연결된 기기를 확인하는 중...",
       clientsUnavailable: "연결된 기기를 확인할 수 없습니다. 일부 연결이 끊어질 수 있습니다.",
     },
     password: {
-      setTitle: "비밀번호 설정",
-      changeTitle: "비밀번호 변경",
-      removeTitle: "비밀번호 제거",
+      setTitle: "호스트 비밀번호 설정",
+      changeTitle: "호스트 비밀번호 변경",
+      removeTitle: "호스트 비밀번호 제거",
       setAction: "비밀번호 설정",
       setting: "설정 중...",
-      saveAction: "비밀번호 저장",
-      saving: "저장 중...",
+      changeAction: "비밀번호 변경",
+      changing: "변경 중...",
       removeAction: "비밀번호 제거",
       removing: "제거 중...",
       show: "비밀번호 표시",
       hide: "비밀번호 숨기기",
-      setInfo:
-        "다른 원격 기기는 즉시 연결이 해제되며 이 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
-      setInfoAccessControl:
-        "비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
-      changeInfo:
-        "다른 원격 기기는 즉시 연결이 해제되며 새 비밀번호가 필요합니다. 이 기기는 연결이 유지됩니다.",
-      changeInfoAccessControl:
-        "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+      intro: {
+        set: "이 비밀번호가 있으면 누구나 모든 권한을 갖습니다. 나는 로그인 상태를 유지합니다.",
+        setHoldsAccessControl:
+          "이 비밀번호가 있으면 누구나 모든 권한을 갖습니다. 비밀번호가 있으면 액세스 제어가 계속 켜져 있습니다. 나는 로그인 상태를 유지합니다.",
+        change:
+          "현재 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        changeKeepsSignedInDevices:
+          "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
+        removeSignsIn: "이 기기는 {{name}}(으)로 로그인합니다.",
+        removeSignsOut:
+          "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        removeSignsOutAndIn:
+          "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+        removeKeepsAccessControl:
+          "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
+        removeKeepsAccessControlAndSignsIn:
+          "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+      },
       removeWarning:
         "페어링 링크나 네트워크 접근 권한이 있는 누구나 비밀번호 없이 연결할 수 있게 됩니다.",
-      removeWarningKeepsAccessControl:
-        "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
+      disconnected: "로그인할 때까지 연결 끊김",
       fields: {
         current: "현재 비밀번호",
         new: "새 비밀번호",
@@ -2339,7 +2357,7 @@ export const ko: TranslationResources = {
       },
       errors: {
         currentRequired: "현재 비밀번호를 입력하세요.",
-        currentIncorrect: "현재 비밀번호가 올바르지 않습니다.",
+        currentIncorrect: "호스트 비밀번호가 올바르지 않습니다.",
         tooShort: "8자 이상 입력하세요.",
         tooLong: "비밀번호는 72바이트 이하여야 합니다.",
         mismatch: "비밀번호가 일치하지 않습니다.",
@@ -2349,12 +2367,10 @@ export const ko: TranslationResources = {
         setDisconnectedOne: "비밀번호가 설정되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
         setDisconnectedOther:
           "비밀번호가 설정되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
-        updated: "비밀번호가 업데이트되었습니다.",
-        updatedDisconnectedOne:
-          "비밀번호가 업데이트되었습니다. 다른 기기 1대의 연결을 해제했습니다.",
-        updatedDisconnectedOther:
-          "비밀번호가 업데이트되었습니다. 다른 기기 {{count}}대의 연결을 해제했습니다.",
-        removed: "비밀번호가 제거되었습니다.",
+        changed: "비밀번호가 변경되었습니다.",
+        changedSignedOutOne: "비밀번호가 변경되었습니다. 다른 1건이 로그아웃되었습니다.",
+        changedSignedOutOther: "비밀번호가 변경되었습니다. 다른 {{count}}건이 로그아웃되었습니다.",
+        removed: "호스트 비밀번호가 제거됨",
       },
     },
     connected: {
@@ -3502,7 +3518,7 @@ export const ko: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "순수 검정",
-          auto: "시스템",
+          system: "시스템",
         },
       },
       detailLevel: {
@@ -4074,7 +4090,6 @@ export const ko: TranslationResources = {
         saveField: "{{label}} 저장",
         clear: "지우기",
         clearField: "{{label}} 지우기",
-        secretSaved: "저장됨",
         notSet: "설정 안 됨",
         settings: "설정",
         name: "이름",
@@ -4104,7 +4119,6 @@ export const ko: TranslationResources = {
         defaultValue: "기본값",
         environment: "환경 변수",
         none: "없음",
-        secretRequiredTitle: "{{field}} 필요",
         needsField: "{{field}} 입력 필요",
         removeMessageWithoutFolder: "제공자와 저장된 키를 삭제합니다. 되돌릴 수 없습니다.",
       },

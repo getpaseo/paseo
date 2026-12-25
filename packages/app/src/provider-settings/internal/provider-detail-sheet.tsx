@@ -8,7 +8,7 @@ import {
   ProviderHeaderRename,
   ProviderHeaderStatus,
 } from "./provider-header";
-import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
+import { DETAIL_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
 
 /** A provider's detail as a sheet, for surfaces with no Settings route to push. */
 export function ProviderDetailSheet({
@@ -17,7 +17,7 @@ export function ProviderDetailSheet({
   visible,
   onClose,
   onOpenProvider,
-  frame = OVERLAY_SHEET_FRAME,
+  frame = DETAIL_SHEET_FRAME,
 }: {
   serverId: string;
   provider: string;

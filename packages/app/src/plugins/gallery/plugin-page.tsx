@@ -108,7 +108,7 @@ function useResolvedPlugin(gallery: PluginGallery, subject: PluginPageSubject) {
   const source = listingId ? directory.readerOf(listingId) : undefined;
   const reader = source?.serverId;
   const detail = usePluginListing(reader ?? "", listingId);
-  const listing = detail.data ?? directory.index?.plugins.find((item) => item.id === listingId);
+  const listing = detail.data ?? source?.listing;
   const detailLoading = detail.isLoading || (!reader && directory.pending);
   const hostLoading =
     subject.kind === "installed" && routeHost ? hostIsLoading(routeHost) : !hostsHaveSettled(hosts);
@@ -122,7 +122,7 @@ function useResolvedPlugin(gallery: PluginGallery, subject: PluginPageSubject) {
     detailLoading,
     detailError: detail.error,
     directory,
-    reviewPolicyUrl: source?.index?.registry.reviewPolicyUrl,
+    reviewPolicyUrl: source?.registry?.reviewPolicyUrl,
     loading: (hostLoading && !entry) || (subject.kind === "listing" && detailLoading && !listing),
   };
 }
@@ -893,7 +893,7 @@ function usePluginPageInstall({ entry, listing, detail, reader }: ResolvedPlugin
         ? listingInstallChoice({ serverId: reader, listing, detail }, i18n.language)
         : entry && installedPluginChoice(entry, { serverId: reader, listing }, i18n.language);
       const serverIds = hosts?.map((host) => host.serverId);
-      if (plugin) setInstallTarget({ kind: "plugins", plugins: [plugin], serverIds });
+      if (plugin) setInstallTarget({ kind: "plugin", plugin, serverIds });
     },
     [detail, entry, i18n.language, listing, reader],
   );

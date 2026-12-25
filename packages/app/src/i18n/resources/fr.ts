@@ -2289,6 +2289,7 @@ export const fr: TranslationResources = {
       passwordOrInviteRequired: "Mot de passe de l’hôte ou invitation requis",
       passwordOrInviteRequiredHint:
         "Toute personne disposant de l’un ou de l’autre peut se connecter",
+      afterChange: "Après cette modification",
     },
     access: {
       title: "Accès",
@@ -2323,10 +2324,6 @@ export const fr: TranslationResources = {
       inviteeUnnamed: "Compte invité",
       loading: "Chargement de l'accès...",
       loadError: "Impossible de charger l'accès",
-      disableTitle: "Désactiver le contrôle d'accès ?",
-      disableMessage: "Toute personne sur votre réseau pourra se connecter sans invitation.",
-      disableRelayNote: "Les connexions via le relais exigent toujours une invitation.",
-      disableConfirm: "Désactiver",
       otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
@@ -2339,47 +2336,70 @@ export const fr: TranslationResources = {
       changeError: "Impossible de modifier le contrôle d'accès",
       revokeError: "Impossible de révoquer",
     },
-    accessImpact: {
-      enableTitle: "Activer le contrôle d'accès",
-      enableIntro:
-        "Seuls les comptes invités peuvent se connecter. Les autres peuvent se reconnecter avec une invitation.",
-      enableConfirm: "Activer le contrôle d'accès",
-      enabling: "Activation...",
+    accessControl: {
+      turnOnTitle: "Activer le contrôle d'accès",
+      turnOn: "Activer",
+      turningOn: "Activation...",
+      turnOffTitle: "Désactiver le contrôle d'accès",
+      turnOff: "Désactiver",
+      turningOff: "Désactivation...",
       relayTitle: "Exiger une invitation via le relais",
-      relayIntro:
-        "Les connexions via le relais exigeront une invitation. Les connexions LAN et Tailscale restent ouvertes. Cette action est irréversible.",
       relayConfirm: "Exiger les invitations",
       relayConfirming: "Mise à jour...",
-      staysConnected: "Restent connectés",
-      disconnects: "Sont déconnectés",
+      intro: {
+        turnOnSignsIn: "Cet appareil se connecte en tant que {{name}}.",
+        turnOnSignsInAndClosesRelay:
+          "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOnStaysSignedIn: "Vous restez connecté.",
+        turnOnStaysSignedInAndClosesRelay:
+          "Vous restez connecté. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOff: "Tout le monde reste connecté.",
+        relaySignsIn:
+          "Cette action est irréversible. Cet appareil se connecte en tant que {{name}}.",
+        relayStaysSignedIn: "Cette action est irréversible. Vous restez connecté.",
+      },
+      staysSignedIn: "Restent connectés",
+      signedInAs: "Connecté en tant que {{name}}",
+      usesHostPassword: "Utilise le mot de passe de l'hôte",
+      inviteVersion:
+        "Les appareils ont besoin de Paseo {{version}} ou d'une version ultérieure pour utiliser une invitation.",
       clientsLoading: "Vérification des connexions en cours...",
       clientsUnavailable:
         "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
     },
     password: {
-      setTitle: "Définir le mot de passe",
-      changeTitle: "Modifier le mot de passe",
-      removeTitle: "Supprimer le mot de passe",
+      setTitle: "Définir le mot de passe de l’hôte",
+      changeTitle: "Modifier le mot de passe de l’hôte",
+      removeTitle: "Supprimer le mot de passe de l’hôte",
       setAction: "Définir le mot de passe",
       setting: "Configuration...",
-      saveAction: "Enregistrer le mot de passe",
-      saving: "Enregistrement...",
+      changeAction: "Modifier le mot de passe",
+      changing: "Modification...",
       removeAction: "Supprimer le mot de passe",
       removing: "Suppression...",
       show: "Afficher le mot de passe",
       hide: "Masquer le mot de passe",
-      setInfo:
-        "Les autres appareils distants seront immédiatement déconnectés et devront saisir ce mot de passe. Cet appareil reste connecté.",
-      setInfoAccessControl:
-        "Un mot de passe maintient le contrôle d'accès activé. Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le mot de passe ou une invitation. Cet appareil reste connecté.",
-      changeInfo:
-        "Les autres appareils distants seront immédiatement déconnectés et devront saisir le nouveau mot de passe. Cet appareil reste connecté.",
-      changeInfoAccessControl:
-        "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
+      intro: {
+        set: "Toute personne disposant de ce mot de passe a le contrôle total. Vous restez connecté.",
+        setHoldsAccessControl:
+          "Toute personne disposant de ce mot de passe a le contrôle total. Un mot de passe maintient le contrôle d'accès activé. Vous restez connecté.",
+        change:
+          "Toutes les personnes utilisant le mot de passe actuel sont déconnectées. Vous restez connecté.",
+        changeKeepsSignedInDevices:
+          "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
+        removeSignsIn: "Cet appareil se connecte en tant que {{name}}.",
+        removeSignsOut:
+          "Toutes les personnes utilisant le mot de passe sont déconnectées. Vous restez connecté.",
+        removeSignsOutAndIn:
+          "Toutes les personnes utilisant le mot de passe sont déconnectées. Cet appareil se connecte en tant que {{name}}.",
+        removeKeepsAccessControl:
+          "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
+        removeKeepsAccessControlAndSignsIn:
+          "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation. Cet appareil se connecte en tant que {{name}}.",
+      },
       removeWarning:
         "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
-      removeWarningKeepsAccessControl:
-        "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
+      disconnected: "Déconnectés jusqu’à leur prochaine connexion",
       fields: {
         current: "Mot de passe actuel",
         new: "Nouveau mot de passe",
@@ -2388,7 +2408,7 @@ export const fr: TranslationResources = {
       },
       errors: {
         currentRequired: "Saisissez le mot de passe actuel.",
-        currentIncorrect: "Le mot de passe actuel est incorrect.",
+        currentIncorrect: "Le mot de passe de l’hôte est incorrect.",
         tooShort: "Utilisez au moins 8 caractères.",
         tooLong: "Le mot de passe doit faire 72 octets ou moins.",
         mismatch: "Les mots de passe ne correspondent pas.",
@@ -2397,11 +2417,10 @@ export const fr: TranslationResources = {
         set: "Mot de passe défini.",
         setDisconnectedOne: "Mot de passe défini. 1 autre appareil déconnecté.",
         setDisconnectedOther: "Mot de passe défini. {{count}} autres appareils déconnectés.",
-        updated: "Mot de passe mis à jour.",
-        updatedDisconnectedOne: "Mot de passe mis à jour. 1 autre appareil déconnecté.",
-        updatedDisconnectedOther:
-          "Mot de passe mis à jour. {{count}} autres appareils déconnectés.",
-        removed: "Mot de passe supprimé.",
+        changed: "Mot de passe modifié.",
+        changedSignedOutOne: "Mot de passe modifié. 1 autre session déconnectée.",
+        changedSignedOutOther: "Mot de passe modifié. {{count}} autres sessions déconnectées.",
+        removed: "Mot de passe de l’hôte supprimé",
       },
     },
     connected: {
@@ -3562,7 +3581,7 @@ export const fr: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "Noir pur",
-          auto: "Système",
+          system: "Système",
         },
       },
       detailLevel: {
@@ -4144,7 +4163,6 @@ export const fr: TranslationResources = {
         saveField: "Enregistrer {{label}}",
         clear: "Effacer",
         clearField: "Effacer {{label}}",
-        secretSaved: "Enregistré",
         notSet: "Non défini",
         settings: "Réglages",
         name: "Nom",
@@ -4174,7 +4192,6 @@ export const fr: TranslationResources = {
         defaultValue: "Par défaut",
         environment: "Variables d'environnement",
         none: "Aucune",
-        secretRequiredTitle: "{{field}} requis",
         needsField: "Il manque : {{field}}",
         removeMessageWithoutFolder:
           "Cette action supprime le fournisseur et ses clés enregistrées. Elle est irréversible.",

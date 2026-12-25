@@ -207,9 +207,7 @@ test("switches language from the keyboard", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(languageButton(page)).toHaveAttribute("aria-expanded", "false");
   await expect(languageButton(page)).toBeFocused();
-  // The menu leaves after a 150ms fade. Headless WebKit on a busy CI runner paints a few frames a
-  // second, so the fade can take several seconds of wall-clock time.
-  await expect(page.getByRole("menu")).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.getByRole("menu")).toHaveCount(0);
 
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("menuitemradio", { name: "English" })).toBeFocused();

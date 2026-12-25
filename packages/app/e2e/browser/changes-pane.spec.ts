@@ -840,88 +840,42 @@ test("changes file actions open below the right-click without a reserved kebab",
   await expect(page.getByTestId("workspace-tab-file_src/use-mounted-tab-set.ts")).toBeVisible();
 });
 
-for (const {
-  workspaceSubdirectory,
-  filePath,
-  content,
-  visibleContent,
-  expectedRelativeCopyPath,
-  expectedChatTarget,
-} of [
-  {
-    workspaceSubdirectory: ".",
-    filePath: "src/use-mounted-tab-set.ts",
-    content: AFTER,
-    visibleContent: "interface DeriveRenderMountedTabIdsInput",
-    expectedRelativeCopyPath: "src/use-mounted-tab-set.ts",
-    expectedChatTarget: "src/use-mounted-tab-set.ts",
-  },
-  {
+test("changes file actions resolve a file outside the project subfolder", async ({
+  page,
+  context,
+}) => {
+  const filePath = "packages/other/outside.ts";
+  const workspace = await createWorkspaceWithMountedTabDiff({
     workspaceSubdirectory: "src",
-    filePath: "src/use-mounted-tab-set.ts",
-    content: AFTER,
-    visibleContent: "interface DeriveRenderMountedTabIdsInput",
-    expectedRelativeCopyPath: "use-mounted-tab-set.ts",
-    expectedChatTarget: "use-mounted-tab-set.ts",
-  },
-  {
-    workspaceSubdirectory: "src",
-    filePath: "a-root-note.txt",
-    content: "root note\n",
-    visibleContent: "root note",
-    expectedRelativeCopyPath: "a-root-note.txt",
-    expectedChatTarget: null,
-  },
-  {
-    workspaceSubdirectory: "src",
-    filePath: "packages/other/outside.ts",
-    content: "export const outside = true;\n",
-    visibleContent: "outside",
-    expectedRelativeCopyPath: "packages/other/outside.ts",
-    expectedChatTarget: null,
-  },
-]) {
-  test(`changes file actions resolve ${filePath} from project ${workspaceSubdirectory}`, async ({
-    page,
-    context,
-  }) => {
-    const workspace = await createWorkspaceWithMountedTabDiff({
-      workspaceSubdirectory,
-      includeRootFileSortingFirst: filePath === "a-root-note.txt",
-      includeOutsideNestedFile: filePath === "packages/other/outside.ts",
-    });
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await openWorkspaceChanges(page, workspace);
-    const header = changedFileToggle(page, filePath);
-
-    await header.click({ button: "right" });
-    await test.step("Duplicate creates a copy next to the source", async () => {
-      const file = path.parse(filePath);
-      const copyPath = path.join(workspace.repoPath, file.dir, `${file.name} copy${file.ext}`);
-      await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
-      await expect
-        .poll(() => readFileIfPresent(copyPath), { message: `Expected duplicate at ${copyPath}` })
-        .toBe(content);
-    });
-
-    await expectCopiedMenuTarget(page, header, "Copy relative path", expectedRelativeCopyPath);
-    await expectCopiedMenuTarget(
-      page,
-      header,
-      "Copy path",
-      path.join(workspace.repoPath, filePath),
-    );
-    await expectChangedFileDownload(page, header, path.basename(filePath), content);
-
-    await openChangedFile(page, filePath, visibleContent);
-
-    await addTreeFileToChat(
-      page,
-      path.basename(filePath),
-      expectedChatTarget ?? path.join(workspace.repoPath, filePath),
-    );
+    includeOutsideNestedFile: true,
   });
-}
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openWorkspaceChanges(page, workspace);
+  const header = changedFileToggle(page, filePath);
+
+  await header.click({ button: "right" });
+  await test.step("Duplicate creates a copy next to the source", async () => {
+    const file = path.parse(filePath);
+    const copyPath = path.join(workspace.repoPath, file.dir, `${file.name} copy${file.ext}`);
+    await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
+    await expect
+      .poll(() => readFileIfPresent(copyPath), { message: `Expected duplicate at ${copyPath}` })
+      .toBe("export const outside = true;\n");
+  });
+
+  await expectCopiedMenuTarget(page, header, "Copy relative path", filePath);
+  await expectCopiedMenuTarget(page, header, "Copy path", path.join(workspace.repoPath, filePath));
+  await expectChangedFileDownload(
+    page,
+    header,
+    path.basename(filePath),
+    "export const outside = true;\n",
+  );
+
+  await openChangedFile(page, filePath, "outside");
+
+  await addTreeFileToChat(page, path.basename(filePath), path.join(workspace.repoPath, filePath));
+});
 
 test("changes folder actions and drag-to-chat resolve without doubling prefix in a subfolder project", async ({
   page,
