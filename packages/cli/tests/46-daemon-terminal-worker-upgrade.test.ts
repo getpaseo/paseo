@@ -29,6 +29,7 @@ import {
   readFileSync,
   renameSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -322,6 +323,14 @@ function runtimeCopies(): string[] {
   );
 }
 
+// An unused copy is deleted only once it is 10 minutes old; the copies here are seconds old.
+function ageRuntimeCopies(): void {
+  const past = new Date(Date.now() - 15 * 60 * 1000);
+  for (const name of runtimeCopies()) {
+    utimesSync(join(paseoHome, "terminal-worker", name), past, past);
+  }
+}
+
 function commandLineOf(pid: number): Promise<string> {
   return new Promise((resolve) => {
     execFile("ps", ["-ww", "-o", "command=", "-p", String(pid)], (_error, stdout) =>
@@ -352,6 +361,7 @@ async function startDaemon(installation: Installation, extraEnv: Record<string, 
 }
 
 async function stopDaemon(installation: Installation, keepTerminals = false) {
+  ageRuntimeCopies();
   await paseo(installation, [
     "daemon",
     "stop",
@@ -405,7 +415,7 @@ try {
   const [firstWorker] = workerRecords();
   assert(firstWorker, "one worker runs");
   assert.equal(firstWorker.protocolVersion, currentProtocolVersion, "the current wire is adopted");
-  assert.match(firstWorker.runtime ?? "", /^0\.98\.0-[0-9a-f]{12}$/);
+  assert.match(firstWorker.runtime ?? "", /^runtime-0\.98\.0-[0-9a-f]{12}-[0-9a-f]{8}$/);
   const copyA = join(paseoHome, "terminal-worker", firstWorker.runtime!);
   assert(
     (await commandLineOf(firstWorker.pid)).includes(join(copyA, "terminal-worker.mjs")),
@@ -484,7 +494,7 @@ try {
     assert.equal(workerRecords().length, 1, "one current worker runs");
     assert(current);
     assert.equal(current.protocolVersion, currentProtocolVersion);
-    assert.match(current.runtime ?? "", /^0\.99\.0-/);
+    assert.match(current.runtime ?? "", /^runtime-0\.99\.0-/);
     await waitFor(
       () => !runtimeCopies().includes(obsolete.runtime),
       () => `the obsolete worker's copy ${obsolete.runtime} was not deleted`,
