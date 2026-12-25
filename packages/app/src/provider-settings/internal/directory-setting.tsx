@@ -74,11 +74,11 @@ export function DirectorySetting({
       setCustomOpen(false);
       setDraft((current) => resetTextDraft(current, savedPath));
       // A custom path on its way to the host is not in `savedMode` yet, and this pick replaces it.
-      if (next === savedMode && !saving) return;
+      if (next === savedMode && !writer.isSaving(field.key)) return;
       // The control already shows the pick, so nothing waits here for the host.
       void write(next === "managed" ? { mode: "managed" } : undefined);
     },
-    [dismissError, savedMode, savedPath, saving, write],
+    [dismissError, field.key, savedMode, savedPath, write, writer],
   );
   const control = (
     <SegmentedControl<DirectoryMode>

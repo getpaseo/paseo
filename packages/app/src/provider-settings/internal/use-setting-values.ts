@@ -5,9 +5,9 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import {
   applyPendingPicks,
+  pendingSettingWrites,
   readSettingValues,
   settingWritesKey,
-  type SettingWrite,
 } from "./instance-settings";
 
 /**
@@ -46,10 +46,7 @@ export function useSettingValues({
   // Both are read together: a write that just landed is gone from one and already in the other.
   const read = () => {
     const config = queryClient.getQueryData<MutableDaemonConfig>(daemonConfigQueryKey(serverId));
-    const writes = queryClient
-      .getMutationCache()
-      .findAll({ mutationKey: settingWritesKey(serverId, providerId), status: "pending" })
-      .map((mutation) => mutation.state.variables as SettingWrite);
+    const writes = pendingSettingWrites(queryClient, serverId, providerId);
     const saved = config ? readSettingValues(fields, config, providerId) : {};
     return JSON.stringify(applyPendingPicks(fields, saved, writes));
   };

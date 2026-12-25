@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { QueryObserver } from "@tanstack/react-query";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { readMissingSecret, readSettingValues } from "./instance-settings";
@@ -71,6 +71,8 @@ describe("createProviderSettingsWriter", () => {
 
 describe("a secret write", () => {
   it("resolves once watchers have the snapshot the host pushed ahead of its answer", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const host = hostWith({});
     const queryKey = providersSnapshotQueryKey("host");
     host.queryClient.setQueryData(queryKey, "before");
@@ -88,18 +90,21 @@ describe("a secret write", () => {
       queryFn: () => new Promise<string>((resolve) => (land = resolve)),
       staleTime: 0,
     });
-    let written = false;
+    let shownWhenWritten: unknown;
     const write = host
       .writer()
       .saveSecret("apiKey", "sk-test")
-      .then(() => (written = true));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(written).toBe(false);
+      .then(() => (shownWhenWritten = shown));
+    // The host has answered and every timer has run: only the snapshot is outstanding.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(host.secrets).toHaveLength(1);
+    expect(shownWhenWritten).toBeUndefined();
 
     land("after");
+    await vi.advanceTimersByTimeAsync(1000);
     await write;
 
-    expect(shown).toBe("after");
+    expect(shownWhenWritten).toBe("after");
     unmount();
   });
 });

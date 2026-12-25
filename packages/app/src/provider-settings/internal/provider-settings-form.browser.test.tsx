@@ -48,6 +48,7 @@ function recordingWriter() {
       if (refusal) throw new Error(refusal);
       secrets.push([key, value]);
     },
+    isSaving: () => false,
   };
   return {
     writer,
@@ -280,18 +281,24 @@ function connected(initial: Record<string, unknown> = {}) {
     return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
   }
   const { api, copied } = recordingToast();
+  let sheet = 0;
   const tree = () => (
-    <QueryClientProvider client={host.queryClient}>
+    <QueryClientProvider key={sheet} client={host.queryClient}>
       <ToastApiProvider api={api}>
         <Connected writer={host.writer()} />
       </ToastApiProvider>
     </QueryClientProvider>
   );
-  renderInHost(tree());
+  const rerender = renderInHost(tree());
   let index = 0;
   return {
     ...host,
     copied,
+    /** Closes the form and opens a new one over the same host, writes under way and all. */
+    reopen() {
+      sheet += 1;
+      rerender(tree());
+    },
     publish: (stored: Record<string, unknown>) =>
       host.queryClient.setQueryData(host.key, host.config(stored)),
 
@@ -392,6 +399,21 @@ describe("config-backed settings", () => {
     await textbox("Folder").fill("/new");
     await button("Save Folder").click();
 
+    await button("Default").click();
+    await host.answer();
+    await host.answer();
+
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([{ dir: { mode: "custom", path: "/new" } }, {}]);
+  });
+  it("keeps the last folder choice made in a form reopened while a custom path saves", async () => {
+    const host = connected();
+    await button("Custom").click();
+    await textbox("Folder").fill("/new");
+    await button("Save Folder").click();
+
+    host.reopen();
+    await button("Custom").click();
     await button("Default").click();
     await host.answer();
     await host.answer();

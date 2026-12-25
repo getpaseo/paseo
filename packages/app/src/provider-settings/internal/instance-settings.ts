@@ -29,9 +29,21 @@ export interface SettingWrite {
   value: SettingValue | undefined;
 }
 
-/** Names the writes to one provider's declared settings that are under way. */
+/** Names the writes to one provider's declared settings. */
 export function settingWritesKey(serverId: string, providerId: string) {
   return ["provider-settings", serverId, providerId] as const;
+}
+
+/** The writes still on their way to the host, oldest first, whichever form started them. */
+export function pendingSettingWrites(
+  queryClient: QueryClient,
+  serverId: string,
+  providerId: string,
+): SettingWrite[] {
+  return queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: settingWritesKey(serverId, providerId), status: "pending" })
+    .map((mutation) => mutation.state.variables as SettingWrite);
 }
 
 /**
@@ -79,6 +91,8 @@ export interface ProviderSettingsWriter {
   saveValue: (key: string, value: SettingValue | undefined) => Promise<void>;
   /** `null` clears the secret. Secrets go to the host's secret store, never to config.json. */
   saveSecret: (key: string, value: string | null) => Promise<void>;
+  /** Whether a value for this field is still on its way to the host. */
+  isSaving: (key: string) => boolean;
 }
 
 export interface ProviderSettingsWriterDeps {
@@ -128,6 +142,11 @@ export function createProviderSettingsWriter({
         },
       });
       return write.mutate({ key, value });
+    },
+    isSaving(key) {
+      return pendingSettingWrites(queryClient, serverId, providerId).some(
+        (write) => write.key === key,
+      );
     },
     async saveSecret(key, value) {
       if (!client) throw new Error(unavailableMessage);
