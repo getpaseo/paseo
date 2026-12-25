@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Dialog, type Locator, type Page } from "@playwright/test";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "./app";
@@ -427,18 +427,10 @@ export async function duplicateOpenAgentProfileWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
+  await answerDiscardQuestion(page, decision, async () => {
+    await page.getByTestId("agent-profile-drawer-more").click();
+    await page.getByTestId("agent-profile-drawer-duplicate").click();
   });
-  await page.getByTestId("agent-profile-drawer-more").click();
-  await page.getByTestId("agent-profile-drawer-duplicate").click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
 }
 
 export async function openEditProfileFromModelRow(
@@ -477,34 +469,16 @@ export async function switchSettingsSectionWithConfirm(
   sectionName: string,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.getByRole("button", { name: sectionName, exact: true }).click();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.getByRole("button", { name: sectionName, exact: true }).click(),
+  );
 }
 
 export async function browserBackWithConfirm(
   page: Page,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.goBack();
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () => page.goBack());
 }
 
 export async function browserHistoryJumpWithConfirm(
@@ -512,17 +486,44 @@ export async function browserHistoryJumpWithConfirm(
   delta: number,
   decision: "accept" | "dismiss",
 ): Promise<void> {
-  const dialogMessage = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    if (decision === "accept") {
-      await dialog.accept();
-    } else {
-      await dialog.dismiss();
-    }
-    return message;
-  });
-  await page.evaluate((step) => window.history.go(step), delta);
-  expect(await dialogMessage).toMatch(/discard|unsaved/i);
+  await answerDiscardQuestion(page, decision, () =>
+    page.evaluate((step) => window.history.go(step), delta),
+  );
+}
+
+/**
+ * Collects the questions asked from now until the returned function is called, so a journey can
+ * prove it asked exactly once.
+ */
+export function recordDiscardQuestions(page: Page): () => string[] {
+  const questions: string[] = [];
+  const record = (dialog: Dialog) => questions.push(dialog.message());
+  page.on("dialog", record);
+  return () => {
+    page.off("dialog", record);
+    return questions;
+  };
+}
+
+export async function answerDiscardQuestion(
+  page: Page,
+  decision: "accept" | "dismiss",
+  attempt: () => Promise<unknown>,
+): Promise<void> {
+  const asked: string[] = [];
+  // An extra question is dismissed, so the click that raised it returns and the assertion reports it.
+  const answer = (dialog: Dialog) => {
+    asked.push(dialog.message());
+    void (asked.length === 1 ? dialog[decision]() : dialog.dismiss());
+  };
+  page.on("dialog", answer);
+  try {
+    await attempt();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+  } finally {
+    page.off("dialog", answer);
+  }
+  expect(asked).toEqual([expect.stringMatching(/discard|unsaved/i)]);
 }
 
 /** Opens the inspector for a profile purely to read back what it stored. */
