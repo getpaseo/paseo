@@ -767,6 +767,13 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       await expectProvidersListAlone(page);
     });
 
+    await test.step("lets go of the row when the menu is closed away from it", async () => {
+      await openRowMenu(page, "Claude");
+      await page.mouse.click(0, 0);
+      await expect(page.getByRole("menuitem")).toHaveCount(0);
+      await expectRowMenuHidden(page, "Claude");
+    });
+
     await test.step("shows it to the keyboard, and not to a row left by the mouse", async () => {
       await providerListRow(page, "Claude").click();
       await expectProviderBesideList(page, { id: "claude", name: "Claude" });
