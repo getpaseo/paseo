@@ -58,11 +58,6 @@ export async function expectProviderPageAlone(
   await expect(onScreen(page, "provider-list")).toHaveCount(0);
 }
 
-/** The close button beside the list, or the page's way back when the list is not there. */
-export async function closeProvider(page: Page): Promise<void> {
-  await onScreen(page, "provider-detail-back").click();
-}
-
 export async function selectSettingsSection(page: Page, section: "providers"): Promise<void> {
   await onScreen(page, `settings-host-section-${section}`).click();
 }

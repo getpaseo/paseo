@@ -1,11 +1,16 @@
 import { expect, test } from "../support/fixtures";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { getServerId } from "../support/helpers/server-id";
-import { gotoProviderPage, openAddProvider, openProviderDetail } from "../support/helpers/settings";
+import { chooseProviderAction } from "../support/helpers/provider-header";
+import {
+  gotoProviderPage,
+  leaveProviderDetail,
+  openAddProvider,
+  openProviderDetail,
+} from "../support/helpers/settings";
 import {
   PAGES_WINDOW,
   SPLIT_WINDOW,
-  closeProvider,
   expectProviderBesideList,
   expectProviderPageAlone,
   expectProvidersListAlone,
@@ -36,7 +41,7 @@ test.describe("a provider opened from the Providers list", () => {
     await page.goForward();
     await expectProviderBesideList(page, CODEX);
 
-    await closeProvider(page);
+    await leaveProviderDetail(page);
     await expectProvidersListAlone(page);
   });
 
@@ -63,7 +68,7 @@ test.describe("a provider opened from the Providers list", () => {
 
     await openProviderDetail(page, CODEX.name);
     await expectProviderBesideList(page, CODEX);
-    await closeProvider(page);
+    await leaveProviderDetail(page);
     await expectProvidersListAlone(page);
   });
 
@@ -84,6 +89,20 @@ test.describe("a provider opened from the Providers list", () => {
       await page.setViewportSize(SPLIT_WINDOW);
       await expectProviderBesideList(page, CLAUDE);
       await expect(baseUrl).toHaveValue(HALF_TYPED);
+    });
+
+    await test.step("a sheet the page's header opened keeps its input too", async () => {
+      await chooseProviderAction(page, "Duplicate");
+      const name = page
+        .getByTestId("provider-instance-sheet")
+        .getByRole("textbox", { name: "Name", exact: true });
+      await name.fill("Wor");
+      await page.setViewportSize(PAGES_WINDOW);
+      await expect(name).toHaveValue("Wor");
+      await page.setViewportSize(SPLIT_WINDOW);
+      await expect(name).toHaveValue("Wor");
+      await page.keyboard.press("Escape");
+      await expect(name).toHaveCount(0);
     });
 
     await test.step("a sheet the list opened keeps its input too", async () => {
@@ -127,7 +146,7 @@ test.describe("a provider opened from the Providers list", () => {
     await expect(rows.first()).not.toBeInViewport();
 
     await test.step("and when it is closed again", async () => {
-      await closeProvider(page);
+      await leaveProviderDetail(page);
       await expectProvidersListAlone(page);
       await expect(rows.last()).toBeInViewport();
       await expect(rows.first()).not.toBeInViewport();
@@ -135,7 +154,9 @@ test.describe("a provider opened from the Providers list", () => {
 
     await test.step("and across a resize to a narrow window and back", async () => {
       await page.goForward();
+      await expect(page).toHaveURL(/\/providers\/[^/]+$/);
       await page.setViewportSize({ width: PAGES_WINDOW.width, height: 500 });
+      await expect(rows).toHaveCount(0);
       await page.setViewportSize({ width: SPLIT_WINDOW.width, height: 500 });
       await expect(rows.last()).toBeInViewport();
       await expect(rows.first()).not.toBeInViewport();
@@ -148,7 +169,7 @@ test.describe("a provider opened from the Providers list", () => {
     await openProviderDetail(page, CLAUDE.name);
     await expectProviderPageAlone(page, CLAUDE);
     await expectAppRoute(page, buildProviderSettingsRoute(getServerId(), CLAUDE.id));
-    await closeProvider(page);
+    await leaveProviderDetail(page);
     await expectProvidersListAlone(page);
   });
 });

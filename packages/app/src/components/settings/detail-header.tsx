@@ -63,21 +63,26 @@ export function SettingsDetailHeader({
 }) {
   const isCompact = useIsCompactFormFactor();
   const isBesideList = useIsBesideSettingsList();
-  const actionsWithClose = useMemo(
-    () => (
-      <View style={styles.besideListActions}>
-        {actions}
-        <Button
-          testID={parent.testID}
-          accessibilityLabel={parent.accessibilityLabel}
-          onPress={parent.onPress}
-          variant="ghost"
-          size="sm"
-          leftIcon={X}
-        />
-      </View>
-    ),
-    [actions, parent],
+  // The wrapper stays at every width: an action's open sheet is state inside it, which a remount
+  // would drop.
+  const wideActions = useMemo(
+    () =>
+      actions || isBesideList ? (
+        <View style={styles.wideActions}>
+          {actions}
+          {isBesideList ? (
+            <Button
+              testID={parent.testID}
+              accessibilityLabel={parent.accessibilityLabel}
+              onPress={parent.onPress}
+              variant="ghost"
+              size="sm"
+              leftIcon={X}
+            />
+          ) : null}
+        </View>
+      ) : undefined,
+    [actions, isBesideList, parent],
   );
   if (!isCompact)
     return (
@@ -86,7 +91,7 @@ export function SettingsDetailHeader({
         icon={icon}
         title={title}
         adornment={trailing}
-        actions={isBesideList ? actionsWithClose : actions}
+        actions={wideActions}
         status={status}
         titleTestID={titleTestID}
       />
@@ -110,7 +115,7 @@ export function SettingsDetailHeader({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  besideListActions: {
+  wideActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
