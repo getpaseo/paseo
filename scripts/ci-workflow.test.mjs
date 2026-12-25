@@ -836,9 +836,19 @@ test("Windows units and integration run independently with complete routed cover
     'vitest run --fileParallelism src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security"',
   );
   // Windows runs the file list minus explicit exclusions, so a new file runs there too.
-  const windowsRun = loadWorkflowYaml(".github/workflows/ci.yml").jobs[
+  const windowsSteps = loadWorkflowYaml(".github/workflows/ci.yml").jobs[
     "server-integration-windows"
-  ].steps.find((step) => step.name === "Run server integration tests").run;
+  ].steps;
+  const windowsRun = windowsSteps.find((step) => step.name === "Run server integration tests").run;
+  // Of the name-filtered tests, Windows runs the Git worktree merges and the OpenCode binaries.
+  assert.equal(
+    scripts["test:integration:named:windows"],
+    'vitest run --fileParallelism src/server/daemon-e2e/git-operations.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts -t "merges into|versioned runtime"',
+  );
+  assert.deepEqual(
+    windowsSteps.map((step) => step.run).filter((run) => run?.includes("test:integration")),
+    [windowsRun, "npm run test:integration:named:windows --workspace=@getpaseo/server"],
+  );
   const [windowsCommand, ...exclusions] = windowsRun.split(" --exclude ");
   assert.equal(windowsCommand, "npm run test:integration:files --workspace=@getpaseo/server --");
   assert.ok(exclusions.length > 0);

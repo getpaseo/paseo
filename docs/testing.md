@@ -222,7 +222,7 @@ The smallest meaningful contract wins over package ownership. Tiny structural in
 
 ## Server integration tests on Windows
 
-CI runs the files listed in `test:integration:files` in `packages/server/package.json`. Ubuntu runs all of them, then the tests `test:integration:named` selects by name. Windows runs the same list minus the `--exclude` entries on the `server-integration (windows-latest)` step in `.github/workflows/ci.yml`, and skips the named tests.
+CI runs the files listed in `test:integration:files` in `packages/server/package.json`. Ubuntu runs all of them, then the tests `test:integration:named` selects by name. Windows runs the same list minus the `--exclude` entries in the `server-integration (windows-latest)` job in `.github/workflows/ci.yml`. From the named tests it runs only `test:integration:named:windows`: the Git worktree merges and the OpenCode bridge.
 
 A new file runs on Windows until someone excludes it. Exclude a file when everything it asserts is WebSocket, RPC or JSON behavior that is the same on every OS. Keep it when it covers process spawning or shutdown, PTYs, Git or worktrees, paths, file watching or shells, when it has caught a Windows-only product bug, or when you are unsure.
 
