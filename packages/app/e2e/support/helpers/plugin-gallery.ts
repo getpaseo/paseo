@@ -1,5 +1,7 @@
 import { buildPluginsRoute } from "@/utils/host-routes";
 import { expect, type Page } from "../fixtures";
+import { gotoAppShell } from "./app";
+import { replaceHostsAndReload } from "./hosts";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { escapeRegex } from "./regex";
@@ -20,7 +22,17 @@ export async function openPlugins(page: Page): Promise<void> {
   await expectPluginsRoute(page);
 }
 
-/** Opens Plugins from the host shown in Settings, which shows that host's plugins. */
+/** Opens Plugins from the sidebar with only these hosts configured. */
+export async function openPluginsWithHosts(
+  page: Page,
+  hosts: Array<{ serverId: string; label: string; port?: number }>,
+): Promise<void> {
+  await gotoAppShell(page);
+  await replaceHostsAndReload(page, hosts);
+  await openPlugins(page);
+}
+
+/** Opens Plugins from the host shown in Settings. */
 export async function openHostPlugins(page: Page): Promise<void> {
   await page.getByTestId("settings-host-section-plugins").click();
   await expectPluginsRoute(page);
@@ -118,16 +130,16 @@ export async function expectPluginRemoved(page: Page, pluginId: string): Promise
 
 // Plugins on the host
 
-function pluginsOffAlert(page: Page) {
-  return page.getByRole("alert").filter({ hasText: "Plugins are disabled on" });
+function pluginsOffAlert(page: Page, host = "") {
+  return page.getByRole("alert").filter({ hasText: `Plugins are disabled on ${host}` });
 }
 
-export async function expectPluginsOff(page: Page): Promise<void> {
-  await expect(pluginsOffAlert(page)).toBeVisible();
+export async function expectPluginsOff(page: Page, host?: string): Promise<void> {
+  await expect(pluginsOffAlert(page, host)).toBeVisible();
 }
 
-export async function expectPluginsOn(page: Page): Promise<void> {
-  await expect(pluginsOffAlert(page)).toHaveCount(0);
+export async function expectPluginsOn(page: Page, host?: string): Promise<void> {
+  await expect(pluginsOffAlert(page, host)).toHaveCount(0);
 }
 
 export async function turnOnPluginsFromAlert(page: Page): Promise<void> {
@@ -155,6 +167,17 @@ export async function expectGalleryMenuWithoutSourceInstall(page: Page): Promise
     page.getByRole("menuitem", { name: "Install from source", exact: true }),
   ).toHaveCount(0);
   await page.keyboard.press("Escape");
+}
+
+/** With several hosts, the menu has each host's switch for all of its plugins. */
+export async function selectHostPluginsAction(
+  page: Page,
+  host: string,
+  action: "Disable" | "Enable",
+): Promise<void> {
+  await openGalleryMenu(page);
+  await page.getByRole("menuitem", { name: `${action} plugins on ${host}`, exact: true }).click();
+  await expectToast(page, `Plugins ${action.toLowerCase()}d on ${host}`);
 }
 
 export async function turnOffPluginsFromMenu(page: Page): Promise<void> {

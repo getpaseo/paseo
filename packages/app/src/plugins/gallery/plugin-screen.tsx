@@ -8,7 +8,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { buildPluginsRoute } from "@/utils/host-routes";
 import type { PluginPageSubject } from "./page-settings";
 import { PluginPage } from "./plugin-page";
-import { useEveryHostGallery } from "./use-plugin-gallery";
+import { usePluginGallery } from "./use-plugin-gallery";
 
 function backToPlugins() {
   router.dismissTo(buildPluginsRoute());
@@ -18,7 +18,7 @@ function backToPlugins() {
 export function PluginScreen({ subject }: { subject: PluginPageSubject }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
-  const gallery = useEveryHostGallery();
+  const gallery = usePluginGallery();
   return (
     <PageLayout width="wide" onBack={backToPlugins} testID="plugin-page">
       {compact ? null : (

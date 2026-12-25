@@ -18,7 +18,8 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { directoryReader, knownIndexes, mergeDirectories } from "./directory";
+import { directoryFailures, directoryReader, knownIndexes, mergeDirectories } from "./directory";
+import { pluginErrorText } from "./error-text";
 import type { ListingAnswer } from "./install-target";
 import { directoryHosts, type PluginHost } from "./plugin-hosts";
 import { buildPluginListingRoute } from "./routes";
@@ -53,17 +54,6 @@ function pluginDirectoryQueryInput({
     staleTimeMs: DIRECTORY_STALE_MS,
     refetchOnMount: true,
   };
-}
-
-/** The host's plugin directory. `supported` is false until the host proxies the registry. */
-export function usePluginDirectory(serverId: string) {
-  const { client, ready } = useHostReady(serverId);
-  // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
-  const supported = useHostFeature(serverId, "pluginRegistry");
-  const query = useFetchQuery(
-    pluginDirectoryQueryInput({ client, serverId, enabled: ready && supported }),
-  );
-  return { supported, query };
 }
 
 function pluginListingQueryInput({
@@ -101,24 +91,46 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
     ),
   );
   const directories = readers.map(({ serverId }, position) => {
-    const { data, isPending } = queries[position]!;
-    return { serverId, pending: isPending, index: data };
+    const { data, error, isPending } = queries[position]!;
+    return {
+      serverId,
+      pending: isPending,
+      index: data,
+      error: error ? pluginErrorText(error) : undefined,
+    };
   });
   const indexes = useShallow(knownIndexes)(directories);
   const index = useMemo(() => mergeDirectories(indexes), [indexes]);
+  const readerOf = (listingId: string, preferredHost?: string) =>
+    directoryReader(directories, listingId, preferredHost);
   return {
+    /** False when no connected host can read a directory. */
+    supported: readers.length > 0,
     /** The plugins whose reader is known so far. */
     index,
     pending: queries.some((query) => query.isPending),
-    /** The host's directory to read a listing from. Undefined while that is not known. */
-    readerOf: (listingId: string) => directoryReader(directories, listingId),
-    prefetch(listingId: string) {
-      const serverId = directoryReader(directories, listingId)?.serverId;
+    failures: directoryFailures(directories),
+    retry() {
+      for (const query of queries) if (query.isError) void query.refetch();
+    },
+    /**
+     * The host to read a listing from: the preferred one when its directory has the listing.
+     * Undefined while that is not known.
+     */
+    readerOf,
+    /** Opens a listing in the directory it is shown from, which its link names. */
+    open(listingId: string) {
+      router.push(buildPluginListingRoute(listingId, readerOf(listingId)?.serverId));
+    },
+    prefetch(listingId: string, preferredHost?: string) {
+      const serverId = readerOf(listingId, preferredHost)?.serverId;
       if (serverId)
         prefetchListing(queryClient, { client: clientOf(serverId), serverId, listingId });
     },
   };
 }
+
+export type MergedPluginDirectory = ReturnType<typeof useMergedPluginDirectory>;
 
 /** One listing with its overview. */
 export function usePluginListing(serverId: string, listingId: string | undefined) {
@@ -172,31 +184,6 @@ function prefetchListing(
   preloadMarkdownParser();
   void queryClient.prefetchQuery(
     fetchQueryOptions(pluginListingQueryInput({ ...listing, enabled: true })),
-  );
-}
-
-/** Opening what one host's directory lists. */
-export interface ListingLinks {
-  /** Prefetches the listing. Without one, only the Markdown parser is warmed. */
-  prepare(listingId: string | undefined): void;
-  open(listingId: string): void;
-}
-
-export function usePluginListingLinks(serverId: string): ListingLinks {
-  const queryClient = useQueryClient();
-  const { client, ready } = useHostReady(serverId);
-  // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
-  const supported = useHostFeature(serverId, "pluginRegistry");
-  return useMemo(
-    () => ({
-      prepare(listingId) {
-        preloadMarkdownParser();
-        if (!ready || !supported || !client || !listingId) return;
-        prefetchListing(queryClient, { client, serverId, listingId });
-      },
-      open: (listingId) => router.push(buildPluginListingRoute(listingId, serverId)),
-    }),
-    [client, queryClient, ready, serverId, supported],
   );
 }
 

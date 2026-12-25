@@ -1,4 +1,3 @@
-import { router } from "expo-router";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -14,10 +13,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { formatInstallCount, listingAuthor, listingText } from "./listing";
 import { PluginTile } from "./plugin-row";
-import type { useMergedPluginDirectory } from "./queries";
-import { buildPluginListingRoute } from "./routes";
-
-type MergedDirectory = ReturnType<typeof useMergedPluginDirectory>;
+import type { MergedPluginDirectory } from "./queries";
 
 function toneDotStyle(tone: PluginMeterTone) {
   if (tone === "warning") return styles.dotWarning;
@@ -32,18 +28,14 @@ function RelatedPluginCard({
 }: {
   listing: PluginListing;
   wide: boolean;
-  directory: MergedDirectory;
+  directory: MergedPluginDirectory;
 }) {
   const { t, i18n } = useTranslation();
   const text = listingText(listing, i18n.language);
   const author = listingAuthor(listing);
   const reviewStatus = listing.scorecardSummary?.review?.status;
   const knownStatus = reviewStatus ? pluginKnownReviewStatus(reviewStatus) : undefined;
-  const open = useCallback(
-    () =>
-      router.push(buildPluginListingRoute(listing.id, directory.readerOf(listing.id)?.serverId)),
-    [directory, listing.id],
-  );
+  const open = useCallback(() => directory.open(listing.id), [directory, listing.id]);
   const prepare = useCallback(() => directory.prefetch(listing.id), [directory, listing.id]);
 
   return (
@@ -103,7 +95,7 @@ export function RelatedPluginsSection({
 }: {
   plugins: readonly PluginListing[];
   /** Where the page got them, which their own pages read them from too. */
-  directory: MergedDirectory;
+  directory: MergedPluginDirectory;
 }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
