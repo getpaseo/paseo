@@ -842,7 +842,7 @@ test("Windows units and integration run independently with complete routed cover
   const [windowsCommand, ...exclusions] = windowsRun.split(" --exclude ");
   assert.equal(windowsCommand, "npm run test:integration:files --workspace=@getpaseo/server --");
   assert.ok(exclusions.length > 0);
-  const listed = new Set(files.split(" "));
+  const listed = new Set(files.split(" ").filter((arg) => arg.endsWith(".test.ts")));
   for (const exclusion of exclusions) {
     assert.match(exclusion, /^"[^"*]+"$/, "exclude one file by its path, not a pattern");
     assert.ok(listed.has(exclusion.slice(1, -1)), `${exclusion} is not an integration file`);
