@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -9,7 +9,8 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { settingsStyles } from "@/styles/settings";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
-import { useAddProvider } from "./add-provider-action";
+import { useCanAddProvider, type AddProvider } from "./add-provider-action";
+import { AddProviderSheet } from "./add-provider-sheet";
 import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { ProviderNotice } from "./provider-notice";
@@ -19,6 +20,8 @@ import type { ProviderSheetFrame } from "./sheet-frame";
 
 export interface ProviderListProps {
   serverId: string;
+  /** Opens the Add provider sheet, which the list draws. */
+  addProvider: AddProvider;
   /** Opens a provider's detail wherever the host shows it: a Settings page or a sheet. */
   onOpenProvider: (providerId: string) => void;
   /** The provider whose page is open beside the list. */
@@ -30,18 +33,27 @@ export interface ProviderListProps {
 /** The host's providers, each saying how it is, and the way to add one. */
 export function ProviderList({
   serverId,
+  addProvider,
   onOpenProvider,
   selectedProviderId,
   sheetFrame,
 }: ProviderListProps) {
   const { t } = useTranslation();
-  const addProvider = useAddProvider({ serverId, onOpenProvider, sheetFrame });
+  const canAdd = useCanAddProvider(serverId);
+  const { close: closeAddProvider } = addProvider;
+  const handleAdded = useCallback(
+    (providerId: string) => {
+      closeAddProvider();
+      onOpenProvider(providerId);
+    },
+    [closeAddProvider, onOpenProvider],
+  );
   const { entries, isLoading } = useProvidersSnapshot(serverId);
   const { setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
   const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
 
   let body: React.ReactNode;
-  if (!addProvider.available) {
+  if (!canAdd) {
     body = <ProviderNotice message={t("settings.providers.unavailable")} />;
   } else if (isLoading) {
     body = <ProviderRowsSkeleton />;
@@ -78,7 +90,15 @@ export function ProviderList({
       <View style={settingsStyles.section} testID="host-page-providers-card">
         {body}
       </View>
-      {addProvider.sheet}
+      {canAdd ? (
+        <AddProviderSheet
+          serverId={serverId}
+          visible={addProvider.opened}
+          onClose={closeAddProvider}
+          onAdded={handleAdded}
+          frame={sheetFrame}
+        />
+      ) : null}
     </>
   );
 }

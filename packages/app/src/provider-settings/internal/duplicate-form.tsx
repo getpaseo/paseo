@@ -9,7 +9,8 @@ import { ComboboxItem } from "@/components/ui/combobox";
 import { SelectField, type SelectFieldRenderOptionInput } from "@/components/ui/select-field";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
+import { ICON_SIZE } from "@/styles/theme";
 import type { AddProviderStep } from "./add-provider-step";
 import { readBaseProviderId } from "./instance";
 import { useProviderConfigActions } from "./provider-config";
@@ -17,8 +18,7 @@ import { ProviderGlyph } from "./provider-glyph";
 import { useInstanceForm } from "./use-instance-form";
 
 const ThemedCopyPlus = withUnistyles(CopyPlus);
-const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const duplicateIcon = <ThemedCopyPlus size={ICON_SIZE.md} uniProps={foregroundColorMapping} />;
+const duplicateIcon = <ThemedCopyPlus size={ICON_SIZE.md} uniProps={foregroundIconColorMapping} />;
 
 export interface DuplicateFormInput {
   serverId: string;

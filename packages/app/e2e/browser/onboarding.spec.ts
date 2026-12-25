@@ -37,7 +37,7 @@ import {
   saveSkillSelection,
 } from "../support/helpers/agent-skills";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { openDuplicateProvider } from "../support/helpers/provider-instances";
+import { openDuplicateProvider, submitDuplicate } from "../support/helpers/provider-instances";
 import {
   chooseProviderAction,
   expectProviderActionEnabled,
@@ -115,12 +115,7 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
       const detail = setupSheet(page, "provider-settings-sheet");
       await openDuplicateProvider(page, "list");
       await expectSheetCoversSetupCard(page, setupSheet(page, "add-provider-sheet"));
-      const name = page.getByTestId("duplicate-provider-form").getByRole("textbox", {
-        name: "Name",
-        exact: true,
-      });
-      await name.fill("Second");
-      await name.press("Enter");
+      await submitDuplicate(page, { name: "Second" });
       await expect(detail.getByText("Second", { exact: true }).first()).toBeVisible({
         timeout: 30_000,
       });

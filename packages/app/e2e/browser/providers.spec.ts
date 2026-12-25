@@ -694,6 +694,7 @@ test("duplicates a provider, configures it, renames it and deletes it", async ({
 test("Add provider asks what to add, from the page header and from under the list", async ({
   page,
 }) => {
+  const gate = await installDaemonWebSocketGate(page);
   const client = await connectDaemonClient<ProviderRemovalDaemonClient>({
     clientIdPrefix: "provider-kinds-e2e",
   });
@@ -749,6 +750,26 @@ test("Add provider asks what to add, from the page header and from under the lis
       await closeAddProvider(page);
     });
 
+    await test.step("an add still running is still running from the other button", async () => {
+      const write = gate.routeClientRequests(
+        (request) => (request.type === "set_daemon_config_request" ? "hold" : null),
+        "Provider not added",
+      );
+      const add = page.getByRole("button", { name: "Add Junie", exact: true });
+      await openProviderRegistry(page, "header");
+      await findAcpCatalogProvider(page, "Junie");
+      await add.click();
+      await write.waitForHeldRequest();
+      await closeAddProvider(page);
+      await openProviderRegistry(page, "list");
+      await findAcpCatalogProvider(page, "Junie");
+      await expect(add).toBeDisabled();
+      await closeAddProvider(page);
+      write.remove();
+      write.release();
+      await expect(page.getByTestId("provider-row-junie")).toBeVisible({ timeout: 60_000 });
+    });
+
     await test.step("duplicates a provider from the row under the list", async () => {
       await openDuplicateProvider(page, "list");
       await createDuplicate(page, { name: "Second" });
@@ -758,7 +779,9 @@ test("Add provider asks what to add, from the page header and from under the lis
       });
     });
   } finally {
-    await client.patchDaemonConfig({ removeProviders: ["claude-second"] }).catch(() => undefined);
+    await client
+      .patchDaemonConfig({ removeProviders: ["claude-second", "junie"] })
+      .catch(() => undefined);
     await client.close().catch(() => undefined);
   }
 });

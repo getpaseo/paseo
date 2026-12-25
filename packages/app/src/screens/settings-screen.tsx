@@ -142,7 +142,7 @@ import {
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import { AddProviderHeaderAction, ProviderDetailPage } from "@/provider-settings";
+import { AddProviderHeaderAction, ProviderDetailPage, useAddProvider } from "@/provider-settings";
 import {
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
   SETTINGS_DESKTOP_SIDEBAR_WIDTH,
@@ -1684,6 +1684,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     leaveRemovedHostSettings({ isCompact: isCompactLayout });
   }, [isCompactLayout]);
 
+  const addProvider = useAddProvider();
   const handleOpenProvider = useCallback(
     (providerId: string) => {
       if (view.kind !== "provider" && view.kind !== "host") return;
@@ -1821,12 +1822,11 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     const openProviderId = view.kind === "provider" ? view.providerId : null;
     return {
       listKey: `providers:${view.serverId}`,
-      listActions: (
-        <AddProviderHeaderAction serverId={view.serverId} onOpenProvider={handleOpenProvider} />
-      ),
+      listActions: <AddProviderHeaderAction serverId={view.serverId} addProvider={addProvider} />,
       list: (
         <HostProvidersPage
           serverId={view.serverId}
+          addProvider={addProvider}
           selectedProviderId={openProviderId}
           onOpenProvider={handleOpenProvider}
         />

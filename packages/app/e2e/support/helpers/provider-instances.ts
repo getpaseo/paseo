@@ -36,11 +36,16 @@ export async function chooseProviderToCopy(page: Page, base: string): Promise<vo
   );
 }
 
-export async function createDuplicate(page: Page, input: { name: string }): Promise<void> {
+/** Names the copy and sends the form, wherever the new provider opens afterwards. */
+export async function submitDuplicate(page: Page, input: { name: string }): Promise<void> {
   const form = page.getByTestId("duplicate-provider-form");
   const name = form.getByRole("textbox", { name: "Name", exact: true });
   await name.fill(input.name);
   await name.press("Enter");
+}
+
+export async function createDuplicate(page: Page, input: { name: string }): Promise<void> {
+  await submitDuplicate(page, input);
   await expect(page.getByTestId("provider-detail-title")).toHaveText(input.name, {
     timeout: 30_000,
   });

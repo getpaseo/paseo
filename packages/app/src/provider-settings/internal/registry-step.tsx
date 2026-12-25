@@ -12,14 +12,16 @@ import {
   type AcpProviderCatalogItem,
 } from "@/hooks/use-acp-provider-catalog";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
+import { ICON_SIZE } from "@/styles/theme";
 import type { AddProviderStep } from "./add-provider-step";
 import { useProviderConfigActions } from "./provider-config";
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedSvgXml = withUnistyles(SvgXml);
-const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const registryIcon = <ThemedPackagePlus size={ICON_SIZE.md} uniProps={foregroundColorMapping} />;
+const registryIcon = (
+  <ThemedPackagePlus size={ICON_SIZE.md} uniProps={foregroundIconColorMapping} />
+);
 
 /** The registry's providers not added yet, searchable, each with Add. */
 export function useRegistryStep({
@@ -122,7 +124,7 @@ function CatalogRow({
           xml={entry.iconSvg}
           width={ICON_SIZE.md}
           height={ICON_SIZE.md}
-          uniProps={foregroundColorMapping}
+          uniProps={foregroundIconColorMapping}
         />
       ) : (
         registryIcon
