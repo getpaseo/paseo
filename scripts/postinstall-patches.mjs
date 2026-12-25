@@ -11,7 +11,8 @@ const patchedPackages = [
   // Wait 1000 ms (react-navigation#13217) instead of 100 ms for browser popstate after
   // history.go(n), and track the target entry id + replacement path so a late popstate settles
   // in place instead of triggering the user-Back resetRoot listener (#9189, expo/expo#50374).
-  // Remove when the installed expo-router includes this fix.
+  // The navigation store also replays immediate writes at the next layout flush. Keep that
+  // hunk until useSyncState marks only batched writes as pending. Retire each fix independently.
   {
     nodeModulesPath: "node_modules/expo-router",
     patchPrefix: "expo-router+",

@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
@@ -12,6 +13,10 @@ import {
   withHomeAgentStorage,
 } from "../test-utils/agent-storage.js";
 import { AgentTimeline } from "./timeline/index.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { buildProviderRegistry } from "./provider-registry.js";
+import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -158,6 +163,96 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
     await storage.flush().catch(() => undefined);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+/** A manager over a duplicate of Claude named "Claude Work", built the way the daemon builds it. */
+function claudeWorkManager(input: {
+  root: string;
+  storage: AgentStorage;
+  credentialSource: "cli_login" | "api_key";
+  hooks?: ProviderInstanceHooks;
+}): AgentManager {
+  const logger = createTestLogger();
+  const providers = buildProviderRegistry(logger, {
+    builtinInstanceHooks: { claude: input.hooks ?? createClaudeInstanceHooks() },
+    instanceStorage: createProviderInstanceStorage({
+      paseoHome: input.root,
+      database: openProviderInstanceTestDatabase(),
+    }),
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude Work",
+        instanceSettings: { credentialSource: input.credentialSource },
+      },
+    },
+  });
+  return new AgentManager({
+    clients: { "claude-work": providers["claude-work"]!.createClient(logger) },
+    registry: input.storage,
+    logger,
+  });
+}
+
+test("an instance that lost its key says so when an agent is reopened or started on it", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-missing-key-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000402";
+  const refusal = "Claude Work is missing its API key. Add it in the provider's settings.";
+
+  // The agent ran while the provider still had what it needed.
+  const before = new AgentManager({
+    clients: { "claude-work": createTestAgentClient("claude-work") },
+    registry: storage,
+    logger,
+  });
+  const agent = await before.createAgent({ provider: "claude-work", cwd: root }, agentId, {
+    workspaceId: "workspace-a",
+  });
+  await before.closeAgent(agent.id);
+  await before.flush();
+  await storage.flush();
+
+  // The daemon restarts with "API key" chosen and none saved.
+  const manager = claudeWorkManager({ root, storage, credentialSource: "api_key" });
+  onTestFinished(() => manager.flush());
+
+  const deps = { agentManager: manager, agentStorage: storage, logger };
+  await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+  // Nothing is remembered about the first attempt, so a second one answers the same.
+  await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+  await expect(
+    manager.createAgent({ provider: "claude-work", cwd: root, model: "haiku" }, undefined, {
+      workspaceId: "workspace-a",
+    }),
+  ).rejects.toThrow(new RegExp(`^${refusal}$`));
+});
+
+test("a refusal keeps the reason the availability check gave, even if a second check would pass", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-flaky-hook-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const storage = new AgentStorage(path.join(root, "agents"), createTestLogger());
+  const claude = createClaudeInstanceHooks();
+  let attempts = 0;
+  const manager = claudeWorkManager({
+    root,
+    storage,
+    credentialSource: "cli_login",
+    hooks: {
+      ...claude,
+      resolveInstance(context) {
+        attempts += 1;
+        if (attempts === 1) throw new Error("The credential service is restarting.");
+        return claude.resolveInstance(context);
+      },
+    },
+  });
+
+  await expect(
+    manager.listDraftCommands({ provider: "claude-work", cwd: root, model: "haiku" }),
+  ).rejects.toThrow(/^The credential service is restarting\.$/);
 });
 
 test("reopening an agent with no resumable session keeps a metadata write that overlaps it", async () => {

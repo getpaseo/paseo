@@ -65,6 +65,7 @@ describe("openInternalLink", () => {
             openTab: (request) => layoutStore.getState().openTab(request),
             revealTab: () => {},
             revealWorkspace: () => {},
+            openFirstVisitTabs: () => {},
             navigateToRoute: () => {},
           }),
       });

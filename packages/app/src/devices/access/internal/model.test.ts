@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   ACCESS_PERMISSION_PRESETS,
   type AccessAccountEntry,
-  type AccessCredentialSummary,
   type AccessInvitationSummary,
 } from "@getpaseo/protocol/access";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
@@ -15,47 +14,13 @@ import {
   type DevicesScreenInput,
   type DevicesScreenModel,
 } from "./model";
+import { account, credential } from "./test-fixtures";
 import type { LiveClients } from "@/devices/live-clients";
 
 const NOW = Date.parse("2026-12-19T12:00:00Z");
 const OWNER_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.owner];
 const COLLABORATOR_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.collaborator];
 const MINUTE = 60_000;
-
-function credential(
-  id: string,
-  accountId: string,
-  overrides: Partial<AccessCredentialSummary> = {},
-): AccessCredentialSummary {
-  return {
-    id,
-    accountId,
-    alg: "ed25519",
-    publicKeyB64: `key-${id}`,
-    label: `${id} device`,
-    clientType: "app",
-    createdAt: "2026-12-01T00:00:00Z",
-    lastUsedAt: "2026-12-19T11:00:00Z",
-    revokedAt: null,
-    ...overrides,
-  };
-}
-
-function account(
-  id: string,
-  credentials: AccessCredentialSummary[] = [],
-  overrides: Partial<AccessAccountEntry> = {},
-): AccessAccountEntry {
-  return {
-    id,
-    service: false,
-    label: id,
-    avatarRevision: null,
-    permissions: COLLABORATOR_PERMISSIONS,
-    credentials,
-    ...overrides,
-  };
-}
 
 function invitation(
   id: string,
@@ -119,6 +84,8 @@ function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel 
     clients: { status: "ready", sessions: [] },
     deviceKey: { status: "ready", publicKeyB64: "key-mac" },
     currentCredentialId: undefined,
+    passwordConfigured: false,
+    independentHostPassword: false,
     nowMs: NOW,
     ...overrides,
   });
@@ -140,6 +107,59 @@ function openModel(overrides: Partial<DevicesScreenInput> = {}) {
 
 const ready = (...sessions: DaemonSessionSummary[]): LiveClients => ({ status: "ready", sessions });
 
+describe("host access", () => {
+  const open = (relayRequiresAuth: boolean) =>
+    snapshot({ policy: { mode: "open", relayRequiresAuth } });
+  const inviteOnly = snapshot({ policy: { mode: "protected", relayRequiresAuth: true } });
+
+  it("follows access control and the relay on a host without a password", () => {
+    expect(openModel({ access: open(false) })).toMatchObject({
+      hostAccess: {
+        signIn: "not_required",
+        accessControl: { on: false, effect: "requires_sign_in" },
+      },
+      relayUpgradeImpact: { clientsStatus: "ready" },
+    });
+    expect(openModel({ access: open(true) })).toMatchObject({
+      hostAccess: { signIn: "not_required_on_direct" },
+      relayUpgradeImpact: null,
+    });
+    expect(protectedModel({ access: inviteOnly }).hostAccess).toEqual({
+      signIn: "invite_required",
+      accessControl: { on: true, effect: "requires_sign_in" },
+    });
+  });
+
+  it("holds access control on while a host that ties it to the password has one", () => {
+    const hostAccess = {
+      signIn: "password_or_invite_required",
+      accessControl: { on: true, effect: "held_on_by_password" },
+    };
+    const input = { passwordConfigured: true };
+    expect(protectedModel({ access: inviteOnly, ...input }).hostAccess).toEqual(hostAccess);
+    // A new password reaches the app before the policy it turned on does.
+    expect(openModel({ access: open(false), ...input })).toMatchObject({
+      hostAccess,
+      relayUpgradeImpact: null,
+    });
+  });
+
+  it("leaves access control to the owner on a host that keeps its password apart", () => {
+    const input = { passwordConfigured: true, independentHostPassword: true };
+    expect(openModel({ access: open(false), ...input })).toMatchObject({
+      hostAccess: {
+        signIn: "password_or_invite_required",
+        accessControl: { on: false, effect: "adds_invites" },
+      },
+      relayUpgradeImpact: null,
+    });
+    expect(protectedModel({ access: inviteOnly, ...input }).hostAccess).toEqual({
+      signIn: "password_or_invite_required",
+      accessControl: { on: true, effect: "adds_invites" },
+    });
+  });
+});
+
 describe("screen mode", () => {
   it("is legacy on a host without accounts, before it has answered", () => {
     expect(build({ daemonAccounts: false, access: null })).toEqual({ mode: "legacy" });
@@ -154,6 +174,8 @@ describe("screen mode", () => {
         clients: { status: "loading" },
         deviceKey: { status: "loading" },
         currentCredentialId: null,
+        passwordConfigured: false,
+        independentHostPassword: false,
         nowMs: NOW,
       }),
     ).toBeNull();

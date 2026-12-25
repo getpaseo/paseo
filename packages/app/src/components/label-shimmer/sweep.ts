@@ -1,5 +1,6 @@
 import { INDICATOR_STEP_MS, getIndicatorSteps } from "@/components/indicator-motion/steps";
-import type { StyleProp, TextStyle } from "react-native";
+import type { RenderQualifier } from "@/components/row-qualifier";
+import type { StyleProp, TextStyle, ViewStyle } from "react-native";
 
 /** Where a piece of text sits on the label row, as the row's layout reported it. */
 export interface LabelSpan {
@@ -25,6 +26,10 @@ export interface LabelShimmerProps {
   /** The row's own text styles: the highlight is set in the same type, at the same place. */
   labelStyle: StyleProp<TextStyle>;
   secondaryLabelStyle: StyleProp<TextStyle>;
+  /** What the row shows between the labels, drawn again in the highlight's paint. */
+  renderQualifier?: RenderQualifier;
+  qualifierStyle: StyleProp<ViewStyle>;
+  qualifierTextStyle: StyleProp<TextStyle>;
   measurements: LabelMeasurements;
 }
 

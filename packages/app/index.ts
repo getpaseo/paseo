@@ -1,6 +1,9 @@
 // Install runtime polyfills before any other module evaluates. Keep this the first import.
 // oxlint-disable-next-line import/no-unassigned-import -- Polyfills install on import.
 import "./src/polyfills/install-early";
+// Has to run before anything loads React Native's renderer.
+// oxlint-disable-next-line import/no-unassigned-import -- Watches the renderer on import.
+import "./src/native-view-watch";
 import { keepNativeSplash } from "./src/native-splash";
 keepNativeSplash();
 

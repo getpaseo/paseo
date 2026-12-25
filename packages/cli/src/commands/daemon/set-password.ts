@@ -173,16 +173,12 @@ export async function setDaemonPasswordInConfig(
 }
 
 function formatLiveMessage(isRemove: boolean, disconnectedSessionCount: number): string {
-  if (isRemove) {
-    return "Daemon password removed.";
+  const headline = isRemove ? "Daemon password removed." : "Daemon password updated.";
+  if (disconnectedSessionCount === 0) {
+    return headline;
   }
-  if (disconnectedSessionCount === 1) {
-    return "Daemon password updated.\nDisconnected 1 other remote session.";
-  }
-  if (disconnectedSessionCount > 1) {
-    return `Daemon password updated.\nDisconnected ${disconnectedSessionCount} other remote sessions.`;
-  }
-  return "Daemon password updated.";
+  const sessions = disconnectedSessionCount === 1 ? "session" : "sessions";
+  return `${headline}\nDisconnected ${disconnectedSessionCount} other remote ${sessions}.`;
 }
 
 interface LivePasswordConnection {

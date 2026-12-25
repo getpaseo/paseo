@@ -131,6 +131,13 @@ describe("runRunCommand option validation", () => {
     });
   }
 
+  it("rejects --output-schema combined with --no-wait", async () => {
+    await expectInvalidOptions(
+      { outputSchema: '{"type":"object"}', wait: false },
+      /--output-schema cannot be used with --no-wait/,
+    );
+  });
+
   it("rejects --new-workspace combined with --workspace", async () => {
     await expectInvalidOptions(
       { newWorkspace: "worktree", workspace: "ws-1" },

@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use paseo_ghostty_vt::{CellStyle, CellWidth, Cursor, Dirty, Frame, Rgb, RowId};
+use paseo_ghostty_vt::{CellStyle, CellWidth, Cursor, Dirty, Frame, MatchSpan, Rgb, RowId};
 
 /// How selected cells are painted.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -14,6 +14,10 @@ pub struct Highlight {
     pub background: u32,
     /// The color of selected text. `None` leaves each character its own.
     pub foreground: Option<Rgb>,
+    /// The outline of a match of a search.
+    pub found: Rgb,
+    /// The outline of the match navigation is on.
+    pub current: Rgb,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -31,6 +35,17 @@ pub struct Screen {
     pub selected: Vec<Option<Range<u16>>>,
     /// Whether anything is selected, in view or not.
     pub has_selection: bool,
+    /// What a search found in view. Apart from `rows`, like the selection.
+    pub matches: Vec<Match>,
+}
+
+/// The part of one match of a search on one row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Match {
+    pub line: usize,
+    pub columns: Range<u16>,
+    /// Part of the match navigation is on.
+    pub current: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -105,11 +120,13 @@ impl Row {
 
 impl Screen {
     /// Copies what changed since `previous` and marks the terminal clean.
+    /// `matches` is `None` to keep the previous ones.
     pub fn capture(
         frame: &mut Frame<'_>,
         previous: Option<&Arc<Screen>>,
         highlight: Highlight,
         has_selection: bool,
+        matches: Option<&[MatchSpan]>,
     ) -> Arc<Screen> {
         let dirty = frame.dirty();
         let colors = frame.colors();
@@ -158,6 +175,22 @@ impl Screen {
         }
         frame.mark_clean();
 
+        let matches = match matches {
+            Some(spans) => spans
+                .iter()
+                .filter_map(|span| {
+                    let line = usize::from(span.row);
+                    let row = rows.get(line)?;
+                    Some(Match {
+                        line,
+                        columns: row.highlighted(span.start_column, span.end_column),
+                        current: span.selected,
+                    })
+                })
+                .collect(),
+            None => previous.map_or_else(Vec::new, |screen| screen.matches.clone()),
+        };
+
         let screen = Screen {
             foreground,
             background,
@@ -167,6 +200,7 @@ impl Screen {
             highlight,
             selected,
             has_selection,
+            matches,
         };
         match previous {
             Some(previous) if **previous == screen => previous.clone(),
@@ -196,6 +230,7 @@ mod tests {
             previous,
             highlight,
             has_selection,
+            None,
         )
     }
 

@@ -32,6 +32,7 @@ export {
   MenuLabel,
   MenuSeparator,
   MenuTextField,
+  menuRowBlockInset,
   menuRowContentInset,
   type ActionStatus,
   type MenuCheckboxItemProps,

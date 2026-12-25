@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 import type { OutdatedDaemon } from "./daemon-update";
+import { DAEMONLESS_DESKTOP_SETTINGS } from "./desktop-settings";
 import { openSettings, gotoAppShell } from "./app";
 import {
   openSettingsHost,
@@ -27,40 +28,40 @@ export async function prepareLocalPairingHost(
   daemon: IsolatedHostDaemon | OutdatedDaemon,
   additionalHosts: PairingHostInput[] = [],
 ): Promise<void> {
-  await page.addInitScript((localServerId) => {
-    (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
-      platform: "darwin",
-      invoke: async (command: string) => {
-        if (command === "desktop_daemon_status") {
-          return {
-            serverId: localServerId,
-            status: "running",
-            listen: null,
-            hostname: null,
-            pid: null,
-            home: "",
-            version: null,
-            desktopManaged: true,
-            error: null,
-          };
-        }
-        if (command === "get_desktop_settings") {
-          return {
-            releaseChannel: "stable",
-            daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
-          };
-        }
-        return null;
-      },
-      getPendingOpenProject: async () => null,
-      events: { on: async () => () => undefined },
-      opener: {
-        openUrl: async (url: string) => {
-          localStorage.setItem("@paseo:e2e-opened-url", url);
+  await page.addInitScript(
+    ({ localServerId, desktopSettings }) => {
+      (window as unknown as { paseoDesktop: unknown }).paseoDesktop = {
+        platform: "darwin",
+        invoke: async (command: string) => {
+          if (command === "desktop_daemon_status") {
+            return {
+              serverId: localServerId,
+              status: "running",
+              listen: null,
+              hostname: null,
+              pid: null,
+              home: "",
+              version: null,
+              desktopManaged: true,
+              error: null,
+            };
+          }
+          if (command === "get_desktop_settings") {
+            return desktopSettings;
+          }
+          return null;
         },
-      },
-    };
-  }, daemon.serverId);
+        getPendingOpenProject: async () => null,
+        events: { on: async () => () => undefined },
+        opener: {
+          openUrl: async (url: string) => {
+            localStorage.setItem("@paseo:e2e-opened-url", url);
+          },
+        },
+      };
+    },
+    { localServerId: daemon.serverId, desktopSettings: DAEMONLESS_DESKTOP_SETTINGS },
+  );
 
   await preparePairingHost(page, daemon, additionalHosts);
 }
@@ -613,9 +614,25 @@ export async function chooseSomeoneElseAsCollaborator(page: Page, name: string):
   await page.getByRole("button", { name: "Collaborator", exact: true }).click();
 }
 
+function openRouteWarning(page: Page) {
+  return page.getByTestId("pair-or-invite-open-route");
+}
+
 /** Access control is off on the host, so the address being shared admits anyone as an owner. */
 export async function expectOpenRouteWarning(page: Page): Promise<void> {
-  await expect(page.getByText(/^Access control is off\. Anyone with this address/)).toBeVisible();
+  await expect(openRouteWarning(page)).toContainText(
+    "Access control is off. Anyone with this address",
+  );
+}
+
+export async function expectNoOpenRouteWarning(page: Page): Promise<void> {
+  await expect(openRouteWarning(page)).toHaveCount(0);
+}
+
+/** The form is filled in and can be sent: nothing put it back into loading. */
+export async function expectInviteFormReady(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
 }
 
 /** A created invite waits under Shared access, by the name it was made for. */

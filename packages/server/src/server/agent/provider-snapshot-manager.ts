@@ -489,6 +489,12 @@ export class ProviderSnapshotManager {
     return [...new Set([...providers, ...bases])];
   }
 
+  private hasErrorResult(provider: AgentProvider): boolean {
+    return [...this.catalogs.values()].some(
+      (catalogs) => catalogs.get(provider)?.result?.entry.status === "error",
+    );
+  }
+
   private clearProviderSnapshots(providers: readonly AgentProvider[]): void {
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of providers) catalogs.delete(provider);
@@ -671,7 +677,7 @@ export class ProviderSnapshotManager {
     definition: ProviderDefinition,
     settings: ProviderRuntimeSettings | undefined,
   ): HostUsageProvider | null {
-    if (definition.instancePort?.directory) return null;
+    if (definition.instancePort?.hasConfiguredDirectory) return null;
     if (settings?.command || Object.keys(settings?.env ?? {}).length > 0) return null;
     return {
       id: provider,
@@ -722,10 +728,10 @@ export class ProviderSnapshotManager {
     } else if (!client.resolveUsageLaunch) {
       launch = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
     }
-    const instanceDir = definition.instancePort?.directory;
+    const managedDirPath = definition.instancePort?.selectedManagedDirPath;
     return {
       id: provider,
-      ...(instanceDir ? { instanceDir } : {}),
+      ...(managedDirPath ? { managedDirPath } : {}),
       provider: baseProvider,
       label: definition.label,
       env,
@@ -1266,6 +1272,10 @@ export class ProviderSnapshotManager {
         definitions[provider] = before;
       } else {
         definitions[provider] = applyPresentationEdit(before, after);
+        // An error can name the provider, so it has to be checked again under the new name.
+        if (before.label !== after.label && this.hasErrorResult(provider)) {
+          changed.add(provider);
+        }
       }
     }
     Object.assign(clients, this.extraClients);
@@ -1464,6 +1474,7 @@ export class ProviderSnapshotManager {
       openCodeBridge: this.openCodeBridge,
       instanceStorage: this.instanceStorage,
       builtinInstanceHooks: this.builtinInstanceHooks,
+      providerLabel: (id) => this.generation?.definitions[id]?.label,
       isDev: this.isDev,
     });
 

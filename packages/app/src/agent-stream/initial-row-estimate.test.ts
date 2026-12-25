@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
-import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
+import { createInitialRowEstimates, estimateInitialStreamItemHeight } from "./initial-row-estimate";
 
 // A 410dp phone column: 49 characters a line.
 const PHONE_WIDTH = 410;
@@ -82,5 +82,34 @@ describe("estimateInitialStreamItemHeight", () => {
     expect(estimate(summary)).toBe(32);
     expect(estimate(tool)).toBe(32);
     expect(estimate(thought)).toBe(32);
+  });
+});
+
+describe("initial row measurements", () => {
+  it("only reuses the same agent, width, row ID, kind and message length", () => {
+    const estimates = createInitialRowEstimates(2);
+    const item = assistant("ok");
+    estimates.noteMeasured("a", PHONE_WIDTH, item, 93.125);
+    expect(estimates.estimate("a", PHONE_WIDTH, assistant("ok"))).toBe(93.125);
+    const otherRow = { ...item, id: "other" };
+    const longer = assistant("longer");
+    const otherKind = { ...user("ok"), id: item.id };
+    expect(estimates.estimate("a", PHONE_WIDTH, otherRow)).toBe(estimate(otherRow));
+    expect(estimates.estimate("b", PHONE_WIDTH, item)).toBe(estimate(item));
+    expect(estimates.estimate("a", 500, item)).toBe(estimate(item, 500));
+    expect(estimates.estimate("a", PHONE_WIDTH, longer)).toBe(estimate(longer));
+    expect(estimates.estimate("a", PHONE_WIDTH, otherKind)).toBe(estimate(otherKind));
+  });
+
+  it("evicts old measurements and ignores zero-height layouts", () => {
+    const estimates = createInitialRowEstimates(2);
+    const item = assistant("ok");
+    estimates.noteMeasured("a", PHONE_WIDTH, item, 52);
+    estimates.noteMeasured("b", PHONE_WIDTH, item, 56);
+    estimates.noteMeasured("b", PHONE_WIDTH, item, 0);
+    estimates.noteMeasured("c", PHONE_WIDTH, item, 64);
+    expect(estimates.estimate("a", PHONE_WIDTH, item)).toBe(estimate(item));
+    expect(estimates.estimate("b", PHONE_WIDTH, item)).toBe(56);
+    expect(estimates.estimate("c", PHONE_WIDTH, item)).toBe(64);
   });
 });
