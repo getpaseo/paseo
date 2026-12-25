@@ -122,7 +122,7 @@ function transformSourceItem(
   assistantPhase: AssistantPhase,
 ): StreamItem[] {
   const source = sourceTimelineItem(item);
-  if (!source || item.kind === "plugin") return [item];
+  if (!source) return [item];
   const isStreamingThought = item.kind === "thought" && item.status === "loading";
   const isStreamingToolCall =
     item.kind === "tool_call" &&

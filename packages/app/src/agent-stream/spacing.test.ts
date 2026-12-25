@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  getAssistantMessageSpacing,
-  getGapBetweenStreamItems,
-  isToolSequenceItem,
-} from "./spacing";
+import { getAssistantMessageSpacing, getGapBetweenStreamItems } from "./spacing";
 import { summarizeToolCalls } from "@/tool-calls/detail-level/overview/model";
 import type { StreamItem } from "@/types/stream";
 import { SPACING } from "@/styles/theme";
@@ -61,96 +57,82 @@ describe("whole-message spacing", () => {
   });
 });
 
-function toolCallBlock(id: string): Extract<StreamItem, { kind: "tool_call" }> {
-  return {
-    kind: "tool_call",
-    id,
-    timestamp: new Date("2026-05-01T00:00:00.000Z"),
-    payload: {
-      source: "orchestrator",
-      data: {
-        toolCallId: id,
-        toolName: "bash",
-        arguments: "cmd",
-        result: null,
-        status: "executing",
-      },
+const toolCall: StreamItem = {
+  kind: "tool_call",
+  id: "tc",
+  timestamp: new Date(0),
+  payload: {
+    source: "orchestrator",
+    data: {
+      toolCallId: "tc",
+      toolName: "bash",
+      arguments: "cmd",
+      result: null,
+      status: "executing",
     },
-  };
-}
+  },
+};
+const todoList: StreamItem = {
+  kind: "todo_list",
+  id: "todo",
+  timestamp: new Date(0),
+  provider: "claude",
+  items: [],
+  activity: { type: "created", count: 0 },
+};
+const notification: StreamItem = {
+  kind: "notification",
+  sourceType: "notification",
+  id: "n",
+  timestamp: new Date(0),
+  level: "info",
+  message: "Heads up",
+};
 
-function pluginItem(
-  id: string,
-  sourceKind?: Exclude<StreamItem["kind"], "plugin">,
-): Extract<StreamItem, { kind: "plugin" }> {
+/** A plugin row, either replacing `source` or appended by the plugin when there is none. */
+function pluginRow(source?: StreamItem): StreamItem {
   return {
     kind: "plugin",
-    id,
-    timestamp: new Date("2026-05-01T00:00:00.000Z"),
+    id: `card:${source?.id ?? "appended"}`,
+    timestamp: new Date(0),
     pluginId: "tools",
-    pluginItemId: id,
-    itemKind: "tool",
+    pluginItemId: "card",
+    itemKind: "card",
     version: 1,
     data: null,
-    ...(sourceKind ? { source: { kind: sourceKind } as StreamItem } : {}),
+    ...(source ? { source } : {}),
   };
 }
 
-function userMessage(id: string): Extract<StreamItem, { kind: "user_message" }> {
-  return { kind: "user_message", id, text: id, timestamp: new Date("2026-05-01T00:00:00.000Z") };
-}
-
-describe("tool sequence spacing for plugin items", () => {
-  it.each(["tool_call", "thought", "todo_list"] as const)(
-    "treats a plugin item projected from %s as part of the tool sequence",
-    (sourceKind) => {
-      expect(isToolSequenceItem(pluginItem("p", sourceKind))).toBe(true);
+describe("plugin row spacing", () => {
+  it.each([toolCall, thought, todoList])(
+    "spaces a row replacing a $kind like the original",
+    (source) => {
+      const card = pluginRow(source);
+      for (const neighbor of [prompt, message, summary, toolCall, thought, todoList]) {
+        expect(getGapBetweenStreamItems(card, neighbor)).toBe(
+          getGapBetweenStreamItems(source, neighbor),
+        );
+        expect(getGapBetweenStreamItems(neighbor, card)).toBe(
+          getGapBetweenStreamItems(neighbor, source),
+        );
+      }
     },
   );
 
-  it.each(["assistant_message", "user_message", "notification", "compaction"] as const)(
-    "does not treat a plugin item projected from %s as part of the tool sequence",
-    (sourceKind) => {
-      expect(isToolSequenceItem(pluginItem("p", sourceKind))).toBe(false);
-    },
-  );
-
-  it("does not treat a plugin item without a source kind as part of the tool sequence", () => {
-    expect(isToolSequenceItem(pluginItem("p"))).toBe(false);
+  it("stacks consecutive replaced work rows", () => {
+    expect(getGapBetweenStreamItems(pluginRow(toolCall), pluginRow(thought))).toBe(0);
+    expect(getGapBetweenStreamItems(pluginRow(thought), pluginRow(todoList))).toBe(0);
   });
 
-  it("stacks consecutive plugin tool rows with no gap", () => {
-    expect(
-      getGapBetweenStreamItems(pluginItem("a", "tool_call"), pluginItem("b", "tool_call")),
-    ).toBe(0);
-    expect(getGapBetweenStreamItems(pluginItem("a", "thought"), pluginItem("b", "todo_list"))).toBe(
-      0,
-    );
-  });
-
-  it("stacks plugin tool rows with native tool rows in either order", () => {
-    expect(getGapBetweenStreamItems(pluginItem("a", "tool_call"), toolCallBlock("tc"))).toBe(0);
-    expect(getGapBetweenStreamItems(toolCallBlock("tc"), pluginItem("a", "tool_call"))).toBe(0);
-  });
-
-  it("spaces plugin tool rows from user and assistant rows like native tool rows", () => {
-    const plugin = pluginItem("a", "tool_call");
-    const assistant = message;
-    const user = userMessage("u");
-    const native = toolCallBlock("tc");
-    expect(getGapBetweenStreamItems(user, plugin)).toBe(getGapBetweenStreamItems(user, native));
-    expect(getGapBetweenStreamItems(user, plugin)).toBe(SPACING[4]);
-    expect(getGapBetweenStreamItems(assistant, plugin)).toBe(
-      getGapBetweenStreamItems(assistant, native),
-    );
-    expect(getGapBetweenStreamItems(plugin, assistant)).toBe(
-      getGapBetweenStreamItems(native, assistant),
-    );
-  });
-
-  it("keeps the default gap for plugin rows that are not tool-like", () => {
-    expect(
-      getGapBetweenStreamItems(pluginItem("a", "assistant_message"), pluginItem("b", "tool_call")),
-    ).toBe(SPACING[4]);
+  it.each([
+    { row: "appended by a plugin", card: pluginRow() },
+    { row: "replacing a reply", card: pluginRow(message) },
+    { row: "replacing a prompt", card: pluginRow(prompt) },
+    { row: "replacing a notification", card: pluginRow(notification) },
+  ])("keeps the default gap around a row $row", ({ card }) => {
+    expect(getGapBetweenStreamItems(card, toolCall)).toBe(SPACING[4]);
+    expect(getGapBetweenStreamItems(toolCall, card)).toBe(SPACING[4]);
+    expect(getGapBetweenStreamItems(card, card)).toBe(SPACING[4]);
   });
 });

@@ -1,5 +1,6 @@
 import type { StreamItem } from "@/types/stream";
 import { SPACING } from "@/styles/theme";
+import { turnSource } from "./turn-membership";
 
 export function getAssistantMessageSpacing(params: {
   item: StreamItem;
@@ -11,10 +12,14 @@ export function getAssistantMessageSpacing(params: {
 }
 
 const isUserMessageItem = (item?: StreamItem | null) => item?.kind === "user_message";
-// Plugin items projected from a tool call, thought, or todo list take part in the tool
-// sequence, so a plugin that renders those items keeps the native stacking and spacing.
+/**
+ * A plugin row that replaced a tool call, thought, or todo list stays in the tool sequence.
+ * Replaced replies and prompts do not take their gaps from the source: native ones also pad
+ * themselves, and plugin rows have no padding of their own.
+ */
 export function isToolSequenceItem(item?: StreamItem | null): boolean {
-  const kind = item?.kind === "plugin" ? item.source?.kind : item?.kind;
+  if (!item) return false;
+  const { kind } = turnSource(item);
   return kind === "tool_call" || kind === "thought" || kind === "todo_list";
 }
 
