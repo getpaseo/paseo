@@ -3310,7 +3310,7 @@ Agent 快照字段：
 | `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
 | `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
 | `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
-| `pendingPermissions` | `readonly Readonly<AgentPermissionRequest>[]`                  |
+| `pendingPermissions` | `readonly AgentPermissionRequest[]`，每一层都只读              |
 
 `backgroundWork.count` 是 Agent 在回合结束后仍在运行的 shell 和监视器数量，没有时为 `0`。Agent 可能处于 `idle` 且 `attentionReason: "finished"`，同时这些工作仍在运行，因此请按插件的需要组合这些字段：
 
@@ -3326,7 +3326,7 @@ if (busy === null) return null; // Agent 不可用。
 
 [后台 Agent](/docs/sdk/agents-and-workspaces#run-a-helper-as-a-background-agent) 的 `background` 为 `true`，它是不出现在标签页、列表和提醒中的辅助 Agent，在创建时确定。后台工作区中的 Agent 除非本身以后台 Agent 创建，否则 `background` 为 `false`；要判断工作区，读取工作区自己的 `background`。`backgroundWork` 和 `background` 需要 Paseo 0.16.0 或更高版本。
 
-`lastUsage` 是 Provider 最近一次报告的令牌、费用和上下文窗口数值。Provider 报告之前为 `null`，其中每个数值都是可选的。`sessionMetrics` 是 Provider 自己的 `{ label, value, tone? }` 行，已按显示格式处理好。`pendingPermissions` 是等待回应的请求，用 [`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle) 回应。没有内容时两个列表都为空。这三个字段需要高于 0.22.4 的 Paseo 应用；旧版应用不会提供它们，请设置 [`requirements.app`](#requirements)，或用 `?.` 读取。`AgentUsage`、`AgentMetric`、`AgentMetricTone`、`AgentPermissionRequest` 和 `AgentPermissionResponse` 从 `@getpaseo/plugin` 导入。
+`lastUsage` 是 Provider 最近一次报告的令牌、费用和上下文窗口数值。Provider 报告之前为 `null`，其中每个数值都是可选的。`sessionMetrics` 是 Provider 自己的 `{ label, value, tone? }` 行，已按显示格式处理好。`pendingPermissions` 是等待回应的请求，用 [`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle) 回应。没有内容时两个列表都为空。待处理的请求是冻结的，排序或回传其中的列表前请先复制，例如 `updatedPermissions: [...request.suggestions]`。接收单个请求的辅助函数可将参数类型写为 `PluginAgentSnapshot["pendingPermissions"][number]`，它同样接受 `AgentPermissionRequest`。这三个字段需要高于 0.22.4 的 Paseo 应用；旧版应用不会提供它们，请设置 [`requirements.app`](#requirements)，或用 `?.` 读取。`AgentUsage`、`AgentMetric`、`AgentMetricTone`、`AgentPermissionRequest` 和 `AgentPermissionResponse` 从 `@getpaseo/plugin` 导入。
 
 标签页的焦点、拆分、关闭、持久化、查询状态、API/RPC Provider 以及渲染错误边界都由 Paseo 负责。如果恢复的标签页所对应的插件、面板、上下文、工作区或 Agent 不可用，该标签页会保持打开并显示“不可用”消息，而不会让工作区崩溃。
 

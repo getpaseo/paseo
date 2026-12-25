@@ -3943,7 +3943,7 @@ Agent snapshot fields:
 | `metadata`           | `Readonly<Record<string, JsonValue>>`                          |
 | `lastUsage`          | `Readonly<AgentUsage> \| null`                                 |
 | `sessionMetrics`     | `readonly Readonly<AgentMetric>[]`                             |
-| `pendingPermissions` | `readonly Readonly<AgentPermissionRequest>[]`                  |
+| `pendingPermissions` | `readonly AgentPermissionRequest[]`, readonly at every level   |
 
 `backgroundWork.count` is the number of shells and monitors the agent left running after its turn,
 and `0` when none are live. An agent can be `idle` with `attentionReason: "finished"` while that
@@ -3971,7 +3971,9 @@ until the provider reports any, and each figure inside it is optional. `sessionM
 provider's own `{ label, value, tone? }` rows, already formatted for display. `pendingPermissions`
 holds the requests waiting for an answer; answer one with
 [`paseo.agents.ref(id).respondToPermission`](/docs/reference/sdk#agent-handle). Both lists are empty
-when there is nothing to show. These three fields require a Paseo app newer than 0.22.4; older apps
+when there is nothing to show. A pending request is frozen, so copy a list before you sort it or
+send it back, as in `updatedPermissions: [...request.suggestions]`. Type a helper that takes one as
+`PluginAgentSnapshot["pendingPermissions"][number]`; it accepts an `AgentPermissionRequest` too. These three fields require a Paseo app newer than 0.22.4; older apps
 omit them, so set [`requirements.app`](#requirements) or read them with `?.`. Import `AgentUsage`,
 `AgentMetric`, `AgentMetricTone`, `AgentPermissionRequest` and `AgentPermissionResponse` from
 `@getpaseo/plugin`.

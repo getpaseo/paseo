@@ -2113,7 +2113,10 @@ describe("plugin agent snapshot SDK boundary", () => {
         const usage: Readonly<AgentUsage> | null = agent.lastUsage;
         const metrics: readonly Readonly<AgentMetric>[] = agent.sessionMetrics;
         const tone: AgentMetricTone | undefined = metrics[0]?.tone;
-        const pending: readonly Readonly<AgentPermissionRequest>[] = agent.pendingPermissions;
+        type Pending = PluginAgentSnapshot["pendingPermissions"][number];
+        const pending: readonly Pending[] = agent.pendingPermissions;
+        // A helper typed for snapshot requests also takes the ones hooks and streams deliver.
+        const fromHook = (request: AgentPermissionRequest): Pending => request;
         const response: AgentPermissionResponse = { behavior: "allow" };
         // @ts-expect-error an agent that has reported no usage has none
         const required: Readonly<AgentUsage> = agent.lastUsage;
@@ -2121,7 +2124,30 @@ describe("plugin agent snapshot SDK boundary", () => {
         agent.sessionMetrics = [];
         // @ts-expect-error the pending permission list is readonly
         agent.pendingPermissions.push(pending[0]!);
-        void [usage, tone, pending, response, required];
+        void [usage, tone, pending, fromHook, response, required];
+      }
+    `),
+    ).toEqual([]);
+  });
+
+  it("types a pending permission request as readonly at every level", () => {
+    expect(
+      typeErrors(`
+      import type { AgentPermissionResponse, PluginAgentSnapshot } from "@getpaseo/plugin";
+
+      export function answer(agent: PluginAgentSnapshot): AgentPermissionResponse {
+        const request = agent.pendingPermissions[0]!;
+        // @ts-expect-error actions cannot be sorted in place
+        request.actions?.sort((a, b) => a.label.localeCompare(b.label));
+        // @ts-expect-error an action cannot be relabelled
+        request.actions![0]!.label = "Other";
+        const sorted = [...(request.actions ?? [])].sort((a, b) => a.label.localeCompare(b.label));
+        return {
+          behavior: "allow",
+          selectedActionId: sorted[0]?.id,
+          updatedInput: request.input,
+          updatedPermissions: [...(request.suggestions ?? [])],
+        };
       }
     `),
     ).toEqual([]);

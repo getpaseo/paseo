@@ -1,12 +1,16 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginTheme, PluginThemeContribution } from "@getpaseo/plugin";
-import React, { act } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text } from "react-native";
 import { SafeAreaInsetsContext, type EdgeInsets } from "react-native-safe-area-context";
 import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyAppearance } from "@/appearance/apply";
+import { AppearanceProvider } from "@/appearance/provider";
+import { useThemeOptions, type ThemeCatalogOption } from "@/appearance/theme-options";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import {
   DEFAULT_CODE_FONT_SIZE,
@@ -18,18 +22,12 @@ import {
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
-import {
-  darkTheme,
-  DEFAULT_CONTENT_MAX_WIDTH,
-  lightTheme,
-  PLUGIN_THEME_NAMES,
-  type Theme,
-} from "@/styles/theme";
+import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
+import { useSessionStore } from "@/stores/session-store";
 import { seedSessionHosts } from "@/test/seed-session";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
-import { buildPluginTheme } from "./themes/palette";
 import { catalogFixture } from "@/plugins/catalog-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -78,12 +76,14 @@ function createFakeClient() {
   return client;
 }
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root?.unmount());
   container?.remove();
   root = null;
   container = null;
   pluginRegistry.removeHost(SERVER_ID);
+  pluginExecutionApprovals.clearHost(SERVER_ID);
+  await AsyncStorage.clear();
   applyAppearance({
     uiFontFamily: "",
     monoFontFamily: "",
@@ -96,7 +96,13 @@ afterEach(() => {
 });
 
 /** Mounts a plugin screen that prints one part of the theme the host hands it. */
-async function mountThemeProbe(read: (theme: PluginTheme) => unknown) {
+async function mountThemeProbe(
+  read: (theme: PluginTheme) => unknown,
+  {
+    themes = [],
+    wrap = (screen) => screen,
+  }: { themes?: PluginThemeContribution[]; wrap?: (screen: ReactNode) => ReactNode } = {},
+) {
   seedSessionHosts([SERVER_ID]);
   const client = createFakeClient();
   setHostRuntimeClient(SERVER_ID, client);
@@ -109,6 +115,7 @@ async function mountThemeProbe(read: (theme: PluginTheme) => unknown) {
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function() {
           return { default: function(client) {
+            ${JSON.stringify(themes)}.forEach(function(theme) { client.addTheme(theme); });
             client.addScreen({ id: "main", title: "Theme Probe", Component: function() { return null; } });
             return function() {};
           }};
@@ -131,33 +138,32 @@ async function mountThemeProbe(read: (theme: PluginTheme) => unknown) {
 
   await act(async () => {
     root?.render(
-      <CoreRegistriesProvider>
-        <SafeAreaInsetsContext.Provider value={INSETS}>
-          <PluginSurfaceScreenView
-            serverId={SERVER_ID}
-            pluginId={PLUGIN_ID}
-            identity={IDENTITY}
-            params={SCREEN_PARAMS}
-            focused
-            onClose={noop}
-          />
-        </SafeAreaInsetsContext.Provider>
-      </CoreRegistriesProvider>,
+      wrap(
+        <CoreRegistriesProvider>
+          <SafeAreaInsetsContext.Provider value={INSETS}>
+            <PluginSurfaceScreenView
+              serverId={SERVER_ID}
+              pluginId={PLUGIN_ID}
+              identity={IDENTITY}
+              params={SCREEN_PARAMS}
+              focused
+              onClose={noop}
+            />
+          </SafeAreaInsetsContext.Provider>
+        </CoreRegistriesProvider>,
+      ),
     );
   });
+}
+
+/** Lets stored settings load and save, and the effects they trigger run. */
+async function settle() {
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 }
 
 function probeValue(): unknown {
   const text = container?.querySelector('[data-testid="theme-probe"]')?.textContent;
   return JSON.parse(text || "null");
-}
-
-/** Switches the active theme the way the appearance provider does. */
-async function showTheme(name: Parameters<typeof UnistylesRuntime.setTheme>[0], theme: Theme) {
-  await act(async () => {
-    UnistylesRuntime.setTheme(name);
-    UnistylesRuntime.updateTheme(name, () => theme);
-  });
 }
 
 describe("plugin theme.fontSize", () => {
@@ -203,17 +209,64 @@ describe("plugin theme.fontSize", () => {
 });
 
 describe("plugin theme.appearance", () => {
+  let restoreThemes = noop;
+
+  beforeEach(() => {
+    const { themeName, hasAdaptiveThemes } = UnistylesRuntime;
+    const light = UnistylesRuntime.getTheme("light");
+    const dark = UnistylesRuntime.getTheme("dark");
+    restoreThemes = () => {
+      UnistylesRuntime.updateTheme("light", () => light);
+      UnistylesRuntime.updateTheme("dark", () => dark);
+      UnistylesRuntime.setTheme(themeName!);
+      UnistylesRuntime.setAdaptiveThemes(hasAdaptiveThemes);
+    };
+    // The picker offers contributed themes only for hosts that report the feature.
+    useSessionStore.setState({
+      sessions: {
+        [SERVER_ID]: {
+          serverInfo: { serverId: SERVER_ID, features: { plugins: true, pluginThemes: true } },
+        },
+      } as unknown as ReturnType<typeof useSessionStore.getState>["sessions"],
+    });
+  });
+
+  afterEach(() => {
+    restoreThemes();
+    useSessionStore.setState({ sessions: {} });
+  });
+
   it("follows built-in and plugin-contributed themes on a mounted plugin surface", async () => {
-    await mountThemeProbe((theme) => theme.appearance);
-    await showTheme("darkTeal", darkTheme);
-    expect(probeValue()).toBe("dark");
+    let options: readonly ThemeCatalogOption[] = [];
+    function ThemePicker() {
+      options = useThemeOptions();
+      return null;
+    }
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    await showTheme("light", lightTheme);
-    expect(probeValue()).toBe("light");
+    await mountThemeProbe((theme) => theme.appearance, {
+      themes: [contribution("dark"), contribution("light")],
+      wrap: (screen) => (
+        <QueryClientProvider client={queryClient}>
+          <AppearanceProvider>
+            <ThemePicker />
+            {screen}
+          </AppearanceProvider>
+        </QueryClientProvider>
+      ),
+    });
 
-    // A contributed theme repaints the slot for its appearance, as the appearance provider does.
-    for (const appearance of ["dark", "light"] as const) {
-      await showTheme(PLUGIN_THEME_NAMES[appearance], buildPluginTheme(contribution(appearance)));
+    const picks = [
+      ["dark", "dark"],
+      ["light", "light"],
+      [`${PLUGIN_ID}/theme/probe-dark`, "dark"],
+      [`${PLUGIN_ID}/theme/probe-light`, "light"],
+    ] as const;
+    for (const [id, appearance] of picks) {
+      await settle();
+      const option = options.find((candidate) => candidate.id === id)!;
+      act(() => option.select());
+      await settle();
       expect(probeValue()).toBe(appearance);
     }
   });

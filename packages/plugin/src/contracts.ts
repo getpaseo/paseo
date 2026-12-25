@@ -94,6 +94,13 @@ export interface PluginWorkspaceSnapshot {
   readonly metadata: Readonly<Record<string, JsonValue>>;
 }
 
+/** Snapshot values are frozen all the way down, so nested lists and objects are readonly too. */
+type DeepReadonly<Value> = Value extends readonly (infer Item)[]
+  ? readonly DeepReadonly<Item>[]
+  : Value extends object
+    ? { readonly [Key in keyof Value]: DeepReadonly<Value[Key]> }
+    : Value;
+
 export interface PluginAgentSnapshot {
   readonly ref: AgentRef;
   readonly hostId: string;
@@ -126,7 +133,7 @@ export interface PluginAgentSnapshot {
   /** Provider-formatted label and value rows about the session. */
   readonly sessionMetrics: readonly Readonly<AgentMetric>[];
   /** Requests waiting for an answer. */
-  readonly pendingPermissions: readonly Readonly<AgentPermissionRequest>[];
+  readonly pendingPermissions: DeepReadonly<AgentPermissionRequest[]>;
 }
 
 export interface PluginThemeColors {
