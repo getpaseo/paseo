@@ -57,6 +57,16 @@ test.each(["existing", "new"])(
       if (population === "new") {
         await Promise.all(removed.map((path) => writeFile(path, "before")));
         for (const path of removed) notifications.emit("change", "change", path);
+        // The backend stats each announced path. Removing a file first would leave it
+        // untracked, and both notifications would report its deletion.
+        await expect
+          .poll(() =>
+            events
+              .filter((event) => event.type === "create")
+              .map((event) => event.path)
+              .sort(),
+          )
+          .toEqual([...removed].sort());
       }
       await Promise.all(removed.map((path) => rm(path)));
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
