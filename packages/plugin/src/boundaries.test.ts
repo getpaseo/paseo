@@ -2077,6 +2077,83 @@ describe("theme fontSize SDK boundary", () => {
   });
 });
 
+describe("theme appearance SDK boundary", () => {
+  it("exposes an optional readonly theme.appearance matching theme contributions", () => {
+    expect(
+      typeErrors(`
+      import type { PluginTheme, PluginThemeContribution } from "@getpaseo/plugin";
+
+      export function read(theme: PluginTheme) {
+        const appearance: PluginThemeContribution["appearance"] | undefined = theme.appearance;
+        // @ts-expect-error older apps pass no appearance
+        const required: PluginThemeContribution["appearance"] = theme.appearance;
+        // @ts-expect-error appearance is readonly
+        theme.appearance = "dark";
+        void [appearance, required];
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin agent snapshot SDK boundary", () => {
+  it("types usage, session metrics and pending permissions from the shared entry", () => {
+    expect(
+      typeErrors(`
+      import type {
+        AgentMetric,
+        AgentMetricTone,
+        AgentPermissionRequest,
+        AgentPermissionResponse,
+        AgentUsage,
+        PluginAgentSnapshot,
+      } from "@getpaseo/plugin";
+
+      export function read(agent: PluginAgentSnapshot) {
+        const usage: Readonly<AgentUsage> | null = agent.lastUsage;
+        const metrics: readonly Readonly<AgentMetric>[] = agent.sessionMetrics;
+        const tone: AgentMetricTone | undefined = metrics[0]?.tone;
+        type Pending = PluginAgentSnapshot["pendingPermissions"][number];
+        const pending: readonly Pending[] = agent.pendingPermissions;
+        // A helper typed for snapshot requests also takes the ones hooks and streams deliver.
+        const fromHook = (request: AgentPermissionRequest): Pending => request;
+        const response: AgentPermissionResponse = { behavior: "allow" };
+        // @ts-expect-error an agent that has reported no usage has none
+        const required: Readonly<AgentUsage> = agent.lastUsage;
+        // @ts-expect-error snapshot fields are readonly
+        agent.sessionMetrics = [];
+        // @ts-expect-error the pending permission list is readonly
+        agent.pendingPermissions.push(pending[0]!);
+        void [usage, tone, pending, fromHook, response, required];
+      }
+    `),
+    ).toEqual([]);
+  });
+
+  it("types a pending permission request as readonly at every level", () => {
+    expect(
+      typeErrors(`
+      import type { AgentPermissionResponse, PluginAgentSnapshot } from "@getpaseo/plugin";
+
+      export function answer(agent: PluginAgentSnapshot): AgentPermissionResponse {
+        const request = agent.pendingPermissions[0]!;
+        // @ts-expect-error actions cannot be sorted in place
+        request.actions?.sort((a, b) => a.label.localeCompare(b.label));
+        // @ts-expect-error an action cannot be relabelled
+        request.actions![0]!.label = "Other";
+        const sorted = [...(request.actions ?? [])].sort((a, b) => a.label.localeCompare(b.label));
+        return {
+          behavior: "allow",
+          selectedActionId: sorted[0]?.id,
+          updatedInput: request.input,
+          updatedPermissions: [...(request.suggestions ?? [])],
+        };
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("project icon SDK boundary", () => {
   it("exposes ProjectIcon and ProjectIconProps from client UI", () => {
     expect(
