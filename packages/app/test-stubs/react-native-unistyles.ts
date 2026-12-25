@@ -1,6 +1,6 @@
 import { createElement, useSyncExternalStore, type ElementType } from "react";
 import { lightHighlightColors } from "@getpaseo/highlight/themes";
-import { lightTheme, REGISTERED_THEMES } from "../src/styles/theme";
+import { lightTheme, REGISTERED_THEMES, type Theme } from "../src/styles/theme";
 
 const pinnedTheme = {
   colorScheme: "light",
@@ -90,6 +90,10 @@ const pinnedTheme = {
   },
 };
 
+// Typed as strings: the light theme's ANSI colors are literals, which another theme's would not fit.
+const terminal: Record<keyof typeof lightTheme.colors.terminal, string> =
+  lightTheme.colors.terminal;
+
 // Tokens a test does not pin come from the real light theme, so a style or `uniProps` mapping
 // that reads one (the markdown renderer reads `colors.terminal`) gets a value instead of crashing.
 const testTheme = {
@@ -98,11 +102,16 @@ const testTheme = {
   colors: {
     ...lightTheme.colors,
     ...pinnedTheme.colors,
+    terminal,
     palette: { ...lightTheme.colors.palette, ...pinnedTheme.colors.palette },
   },
   fontSize: {
     ...lightTheme.fontSize,
     ...pinnedTheme.fontSize,
+  },
+  iconSize: {
+    ...lightTheme.iconSize,
+    ...pinnedTheme.iconSize,
   },
 };
 
@@ -115,6 +124,20 @@ const subscribeTheme = (listener: () => void) => {
   };
 };
 const getThemeSnapshot = () => activeTheme;
+const paint = (theme: typeof testTheme) => {
+  activeTheme = theme;
+  for (const listener of themeListeners) listener();
+};
+
+/**
+ * Paints mounted components in `colors` until the returned function puts the previous theme back.
+ * Registered themes, which `UnistylesRuntime.getTheme` reads, stay as they are.
+ */
+export function paintTestColors(colors: Theme["colors"]): () => void {
+  const previous = activeTheme;
+  paint({ ...testTheme, colors });
+  return () => paint(previous);
+}
 
 type StyleFactory<T> = (theme: typeof testTheme) => T;
 
@@ -220,10 +243,7 @@ export const UnistylesRuntime = {
   updateTheme: (name: string, updater: (current: typeof testTheme) => typeof testTheme) => {
     const current = runtimeThemes[name] ?? testTheme;
     runtimeThemes[name] = updater(current);
-    if (name === activeThemeName) {
-      activeTheme = updater(activeTheme);
-      for (const listener of themeListeners) listener();
-    }
+    if (name === activeThemeName) paint(updater(activeTheme));
   },
   getTheme: (name: string = activeThemeName) => runtimeThemes[name] ?? testTheme,
 };

@@ -102,6 +102,16 @@ test("an active provider crash retains a canceled pending plan", async () => {
   });
 });
 
+function spawnFromQueue(servers: FakeCodexAppServer[]) {
+  return async () => {
+    const server = servers.shift();
+    if (!server) {
+      throw new Error("No fake Codex app-server available");
+    }
+    return server.child;
+  };
+}
+
 class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentClient {
   constructor(private readonly appServers: FakeCodexAppServer[]) {
     super(logger);
@@ -119,13 +129,7 @@ class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentC
       config,
       null,
       logger,
-      async () => {
-        const appServer = this.appServers.shift();
-        if (!appServer) {
-          throw new Error("No fake Codex app-server available");
-        }
-        return appServer.child;
-      },
+      spawnFromQueue(this.appServers),
       {},
       false,
       false,
@@ -686,6 +690,71 @@ test("session close disposes a provider that arrives from an in-flight reconnect
     expect(spawnCount).toBe(2);
   } finally {
     releaseReconnect?.();
+    await session.close();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a prompt prepared across a Codex exit cannot start on a reconnecting client", async () => {
+  async function completeNextTurn(server: FakeCodexAppServer) {
+    const start = await server.waitForTurnStart();
+    const threadId = String(start.threadId);
+    server.startsTurn({ threadId, turnId: "fake-turn-1" });
+    server.completeTurn({ threadId });
+  }
+
+  const workdir = mkdtempSync(join(tmpdir(), "codex-reconnect-"));
+  const original = createFakeCodexAppServer();
+  const models = Promise.withResolvers<void>();
+  const replacement = createFakeCodexAppServer({
+    "model/list": async () => {
+      await models.promise;
+      throw new Error("reconnect failed");
+    },
+  });
+  const recovered = createFakeCodexAppServer();
+  const servers = [original, replacement, recovered];
+  const preparing = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const session = new CodexAppServerAgentSession(
+    { provider: "codex", cwd: workdir, modeId: "auto", model: "gpt-5.4" },
+    null,
+    logger,
+    spawnFromQueue(servers),
+    {
+      async resolveSlashCommandInvocation(prompt) {
+        if (typeof prompt !== "string") {
+          preparing.resolve();
+          await resume.promise;
+        }
+        return null;
+      },
+    },
+  );
+  try {
+    const initial = session.run("hello");
+    await completeNextTurn(original);
+    await initial;
+
+    const start = session.startTurn([{ type: "image", mimeType: "image/png", data: "YWJj" }]);
+    await preparing.promise;
+    original.child.emit("exit", 17, null);
+    const commands = expect(session.listCommands()).rejects.toThrow("reconnect failed");
+    await replacement.waitForRequest("model/list");
+    resume.resolve();
+    const [outcome] = await Promise.allSettled([start]);
+    models.resolve();
+    await commands;
+    expect(outcome.status).toBe("rejected");
+    expect(replacement.requests()).not.toContainEqual(
+      expect.objectContaining({ method: "turn/start" }),
+    );
+
+    const retry = session.run("retry");
+    await completeNextTurn(recovered);
+    await retry;
+  } finally {
+    models.resolve();
     await session.close();
     rmSync(workdir, { recursive: true, force: true });
   }

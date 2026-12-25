@@ -2,9 +2,13 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createMemoryDeviceKeyStore, generateDeviceKeypair } from "@getpaseo/client";
+import { createFileDeviceKeyStore } from "@getpaseo/client/node";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import { expect, test } from "vitest";
+import { afterAll, afterEach, expect, test } from "vitest";
+import { hashDaemonPassword } from "../auth.js";
 import { authenticateAndResolve, finalizeAdmissionWithRefresh } from "./access-policy.js";
+import { createDeviceKey, type Credentials, type Route } from "../test-utils/admission-client.js";
+import { createAdmissionHosts, createCountingPassword } from "../test-utils/admission-host.js";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import {
   makeOwnerIpcClient,
@@ -12,10 +16,10 @@ import {
   waitForCondition,
   writeTestPlugin,
 } from "./test-fixtures/access-e2e-harness.js";
-import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { gate } from "../test-utils/gate.js";
 
 const VERSION = resolveDaemonVersion(import.meta.url);
 const writePlugin = (id: string, source: string) => writeTestPlugin(id, VERSION, source);
@@ -527,6 +531,434 @@ export default function contribute(server: PluginServerContext) {
     await openOwner.close();
     await openDaemon.close();
   }
+}, 60_000);
+
+/**
+ * An authenticator that answers as it was last told to, and notes what it was shown. The plugin
+ * also notes the sign-in method its admission hook is told.
+ */
+const SWITCHABLE_AUTHENTICATOR = `import { defineRpc } from "@getpaseo/plugin";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+const answer = defineRpc({ name: "answer", permissions: ["daemon.manage"], input: z.object({ verdict: z.string() }), output: z.object({ asked: z.array(z.string()), methods: z.array(z.string()) }) });
+
+export default function contribute(server: PluginServerContext) {
+  let verdict = "abstain";
+  let asked: string[] = [];
+  let methods: string[] = [];
+  server.addHook("access.admit.before", async ({ request }) => { methods.push(request.authMethod); });
+  server.registerAccessAuthenticator({
+    id: "gate",
+    async authenticate(conn) {
+      const carriers = ["authorization", "sec-websocket-protocol"].filter((name) => /bearer/i.test(conn.headers?.[name] ?? ""));
+      asked.push(["asked", ...carriers].join(" + "));
+      if (verdict === "reject") return { type: "rejected", reason: "sso_denied" };
+      if (verdict === "challenge") return { type: "challenge", reason: "sso_required" };
+      if (verdict === "another account") {
+        return { type: "authenticated", identity: { type: "external", provider: "sso", subject: "bob", label: "Bob", permissions: ["workspace.read"] } };
+      }
+      return { type: "abstain" };
+    },
+  });
+  // Sets the next answer and returns what the plugin saw since the last call.
+  server.handle(answer, async (input) => {
+    const seen = { asked, methods };
+    asked = [];
+    methods = [];
+    verdict = input.verdict;
+    return seen;
+  });
+  return () => {};
+}`;
+
+const HOST_PASSWORD = "correct-password";
+const JUNK = "junk-password";
+
+type GatedHost = "password" | "access control on, no password" | "open";
+
+const gatedHosts = createAdmissionHosts();
+afterEach(() => gatedHosts.stopAll());
+afterAll(() => gatedHosts.dispose());
+
+/** A host with the switchable authenticator and one device that holds a saved sign-in. */
+async function startGatedHost(
+  kind: GatedHost,
+  { auth, counted } = createCountingPassword(HOST_PASSWORD),
+) {
+  const pluginDir = await writePlugin("gate", SWITCHABLE_AUTHENTICATOR);
+  const host = await gatedHosts.startEmpty({
+    auth: kind === "password" ? auth : undefined,
+    plugins: { daemonVersion: VERSION, directories: { gate: pluginDir } },
+  });
+  const owner = await host.operator();
+  if (kind === "access control on, no password") {
+    await owner.setAccessPolicy({ mode: "protected" });
+  }
+
+  async function invite(label: string): Promise<string> {
+    const invitation = await owner.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: label,
+      targetPermissions: ["daemon.read"],
+    });
+    return invitation.token;
+  }
+
+  const key = createDeviceKey();
+  const enrolment = await host.connect("direct", { key, invite: await invite("Teammate") });
+  enrolment.close();
+
+  async function answer(verdict: string) {
+    return (await owner.invokePluginRpc("gate", "answer", { verdict })) as {
+      asked: string[];
+      methods: string[];
+    };
+  }
+
+  return {
+    serverId: host.serverId,
+    port: host.port,
+    connect: host.connect,
+    admissionOutcome: host.admissionOutcome,
+    invite,
+    answer,
+    /** Changes the host password from the local socket, or removes it with `null`. */
+    async setPassword(password: string | null) {
+      await owner.setDaemonPassword({ password });
+    },
+    async accountLabels() {
+      const { accounts } = await owner.listAccessAccounts();
+      return accounts.map((account) => account.label).sort();
+    },
+    /** How the host answers the signed-in device, what the authenticator saw, and how many
+     * passwords were compared. */
+    async signIn(verdict: string, route: Route, brings: Credentials) {
+      await answer(verdict);
+      counted.comparisons = 0;
+      const outcome = await host.admissionOutcome(route, { key, ...brings });
+      const { asked } = await answer("abstain");
+      return { outcome, asked, checks: counted.comparisons };
+    },
+    /** The sign-in method the admission hook is told for a connection that brings this. */
+    async methodsTold(route: Route, brings: Credentials) {
+      await answer("abstain");
+      await host.admissionOutcome(route, brings);
+      return (await answer("abstain")).methods;
+    },
+  };
+}
+
+const SAVED_SIGN_IN = "Teammate permissions(daemon.read) + device credential";
+const AS_BOB = "Bob permissions(workspace.read)";
+const DENIED_BY_PLUGIN = "refused sso_denied [], closed 4401 Connection refused";
+const TOO_MANY_ATTEMPTS = "closed 1013 Too many password attempts";
+const CHALLENGED_BY_PLUGIN = "refused sso_required [], closed 4401 Connection refused";
+
+const JUNK_PASSWORDS: Array<{ sent: string; route: Route; brings: Credentials }> = [
+  { sent: "on the upgrade only", route: "direct", brings: { upgradePassword: JUNK } },
+  { sent: "on the upgrade and in hello", route: "direct", brings: { password: JUNK } },
+  { sent: "in hello only", route: "relay", brings: { password: JUNK } },
+];
+
+test.each([
+  { kind: "password" as const, checks: 1 },
+  { kind: "access control on, no password" as const, checks: 0 },
+])(
+  "a junk password does not take a saved sign-in past the authenticator: $kind host",
+  async ({ kind, checks }) => {
+    const host = await startGatedHost(kind);
+    const results = [];
+    for (const { sent, route, brings } of JUNK_PASSWORDS) {
+      results.push({
+        sent,
+        rejecting: await host.signIn("reject", route, brings),
+        challenging: await host.signIn("challenge", route, brings),
+        "signing in as another account": await host.signIn("another account", route, brings),
+        abstaining: await host.signIn("abstain", route, brings),
+      });
+    }
+
+    const asked = ["asked"];
+    expect(results).toEqual(
+      JUNK_PASSWORDS.map(({ sent }) => ({
+        sent,
+        rejecting: { outcome: DENIED_BY_PLUGIN, asked, checks },
+        challenging: { outcome: CHALLENGED_BY_PLUGIN, asked, checks },
+        "signing in as another account": { outcome: AS_BOB, asked, checks },
+        abstaining: { outcome: SAVED_SIGN_IN, asked, checks },
+      })),
+    );
+    // Sending nothing is what a junk password may never beat.
+    expect(await host.signIn("reject", "relay", {})).toEqual({
+      outcome: DENIED_BY_PLUGIN,
+      asked,
+      checks: 0,
+    });
+  },
+  60_000,
+);
+
+test("the authenticator is not asked about a device that sent the host password", async () => {
+  const host = await startGatedHost("password");
+  const right = HOST_PASSWORD;
+  const notAsked = { outcome: SAVED_SIGN_IN, asked: [], checks: 1 };
+
+  expect(await host.signIn("reject", "relay", { password: right })).toEqual(notAsked);
+  expect(await host.signIn("reject", "direct", { password: right })).toEqual(notAsked);
+  expect(await host.signIn("reject", "direct", { upgradePassword: right })).toEqual(notAsked);
+  expect(await host.signIn("reject", "direct", { upgradePassword: right, pluginAuth: {} })).toEqual(
+    notAsked,
+  );
+  // A right password counts wherever it was sent, whatever the other one is.
+  expect(await host.signIn("reject", "direct", { upgradePassword: right, password: JUNK })).toEqual(
+    { ...notAsked, checks: 2 },
+  );
+}, 60_000);
+
+test("an admission hook is told where the host password was sent", async () => {
+  const host = await startGatedHost("password");
+  const onOpen = { upgradePassword: HOST_PASSWORD };
+  const inHello = { password: HOST_PASSWORD, upgradePassword: null };
+  const inBoth = { password: HOST_PASSWORD };
+  const newDevice = () => ({ key: createDeviceKey() });
+
+  expect({
+    "on open": await host.methodsTold("direct", onOpen),
+    "in hello": await host.methodsTold("direct", inHello),
+    "in hello over the relay": await host.methodsTold("relay", inHello),
+    "in both": await host.methodsTold("direct", inBoth),
+    "on open, new device": await host.methodsTold("direct", { ...onOpen, ...newDevice() }),
+    "in hello, new device": await host.methodsTold("direct", { ...inHello, ...newDevice() }),
+    "in both, new device": await host.methodsTold("direct", { ...inBoth, ...newDevice() }),
+  }).toEqual({
+    "on open": ["header_bearer"],
+    "in hello": ["password"],
+    "in hello over the relay": ["password"],
+    // Released clients without a device key send it in both places.
+    "in both": ["header_bearer"],
+    "on open, new device": ["header_bearer"],
+    "in hello, new device": ["password"],
+    // Only the password in hello saves a sign-in for the device.
+    "in both, new device": ["password"],
+  });
+}, 60_000);
+
+test("a plugin credential beside a junk password is answered by the authenticator", async () => {
+  const host = await startGatedHost("password");
+  const brings = { upgradePassword: JUNK, pluginAuth: { token: "anything" } };
+  const asked = ["asked"];
+
+  expect(await host.signIn("reject", "direct", brings)).toMatchObject({
+    outcome: DENIED_BY_PLUGIN,
+    asked,
+  });
+  // No authenticator accepted the credential, which refuses a device that sent no password too.
+  expect(await host.signIn("abstain", "direct", brings)).toMatchObject({
+    outcome:
+      "refused auth_required [password, device_auth, invite], closed 4401 Authentication required",
+    asked,
+  });
+  expect(await host.signIn("another account", "direct", brings)).toMatchObject({
+    outcome: AS_BOB,
+    asked,
+  });
+}, 60_000);
+
+test("with the password queue full, a device that sent a password is refused before the authenticator is asked", async () => {
+  const busy = gate();
+  const host = await startGatedHost(
+    "password",
+    createCountingPassword(HOST_PASSWORD, {
+      limiter: { maxConcurrent: 1, maxQueued: 0 },
+      beforeCompare: async (candidate) => {
+        if (candidate === JUNK) await busy.pass();
+      },
+    }),
+  );
+  // Holds the only comparison slot, so no password below can be checked.
+  const holder = host.connect("relay", { password: JUNK });
+  try {
+    await busy.enteredDuring(holder.then((connection) => connection.outcome));
+    const accountsBefore = await host.accountLabels();
+    const results = [];
+    for (const route of ["direct", "relay"] as const) {
+      for (const verdict of ["abstain", "reject", "challenge", "another account"]) {
+        const { outcome, asked } = await host.signIn(verdict, route, { password: HOST_PASSWORD });
+        results.push({ route, verdict, outcome, asked });
+      }
+    }
+
+    expect(results).toEqual(
+      results.map(({ route, verdict }) => ({
+        route,
+        verdict,
+        outcome: TOO_MANY_ATTEMPTS,
+        asked: [],
+      })),
+    );
+    expect(await host.accountLabels()).toEqual(accountsBefore);
+    // A device that sent no password has nothing to check, so the authenticator answers it.
+    expect(await host.signIn("abstain", "relay", {})).toMatchObject({
+      outcome: SAVED_SIGN_IN,
+      asked: ["asked"],
+    });
+  } finally {
+    busy.release();
+    (await holder).close();
+  }
+}, 60_000);
+
+test.each([
+  { change: "changes", nextPassword: "next-password", checks: 1 },
+  { change: "is removed", nextPassword: null, checks: 0 },
+])(
+  "asks the authenticator when the host password $change before the device has signed",
+  async ({ nextPassword, checks }) => {
+    const host = await startGatedHost("password");
+    const accountsBefore = await host.accountLabels();
+    const results = [];
+    // "another account" goes last: it is the one answer that stores an account.
+    for (const verdict of ["reject", "challenge", "abstain", "another account"]) {
+      for (const route of ["direct", "relay"] as const) {
+        for (const device of ["signed in", "new"]) {
+          const proof = gate();
+          const newKey = device === "new" ? createDeviceKey() : null;
+          const signIn = host.signIn(verdict, route, {
+            password: HOST_PASSWORD,
+            ...(newKey ? { key: newKey } : {}),
+            beforeProof: () => proof.pass(),
+          });
+          await proof.enteredDuring(signIn);
+          await host.setPassword(nextPassword);
+          proof.release();
+          const result = await signIn;
+          await host.setPassword(HOST_PASSWORD);
+          // Whether the host stored a sign-in for the new device's key.
+          const stored = newKey
+            ? await host.admissionOutcome(route, { key: newKey })
+            : "not asked about";
+          results.push({ verdict, route, device, ...result, stored });
+        }
+      }
+      if (verdict === "abstain") {
+        expect(await host.accountLabels()).toEqual(accountsBefore);
+      }
+    }
+
+    // What the host answers without the authenticator: the saved sign-in, then the password rules.
+    const abstained = {
+      "signed in": SAVED_SIGN_IN,
+      new:
+        nextPassword === null
+          ? "refused auth_required [device_auth, invite], closed 4401 Authentication required"
+          : "refused incorrect_password [password], closed 4401 Incorrect password",
+    };
+    const expected: Record<string, (device: "signed in" | "new") => string> = {
+      reject: () => DENIED_BY_PLUGIN,
+      challenge: () => CHALLENGED_BY_PLUGIN,
+      abstain: (device) => abstained[device],
+      "another account": () => AS_BOB,
+    };
+    expect(results).toEqual(
+      results.map(({ verdict, route, device }) => ({
+        verdict,
+        route,
+        device,
+        outcome: expected[verdict](device as "signed in" | "new"),
+        asked: ["asked"],
+        checks,
+        stored:
+          device === "new"
+            ? "refused password_required [password], closed 4401 Password required"
+            : "not asked about",
+      })),
+    );
+  },
+  60_000,
+);
+
+/** The current client on its own key files, already signed in to `host` by invitation. */
+async function signInCurrentClient(host: Awaited<ReturnType<typeof startGatedHost>>) {
+  const keys = createFileDeviceKeyStore({ paseoHome: await createTempDir("paseo-client-") });
+
+  /** Connects, disconnects, and returns the account the host let the client in as. */
+  async function connectAs(
+    brings: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+  ): Promise<string | undefined> {
+    const url = `ws://127.0.0.1:${host.port}/ws`;
+    const client = makeTestDaemonClient(url, VERSION, "cid_saved_key", {
+      deviceKeyStore: keys,
+      ...brings,
+    });
+    try {
+      await client.connect();
+      return client.getLastServerInfoMessage()?.currentAccount?.label;
+    } finally {
+      await client.close();
+    }
+  }
+
+  await connectAs({ invite: await host.invite("Laptop"), deviceAuthMode: "enroll" });
+  return {
+    connectAs,
+    savedKey: async () => (await keys.perDaemon.getKeypair(host.serverId))?.publicKeyB64,
+  };
+}
+
+test.each([
+  { sends: "only its key", brings: {} },
+  { sends: "a plugin credential", brings: { pluginAuth: { payload: {} } } },
+  { sends: "an old host password", brings: { password: JUNK } },
+  {
+    sends: "a mistyped host password",
+    brings: { password: JUNK, deviceAuthMode: "enroll" as const },
+  },
+])(
+  "a client that sends $sends keeps its saved sign-in when the authenticator names another account",
+  async ({ brings }) => {
+    const host = await startGatedHost("password");
+    const client = await signInCurrentClient(host);
+    const saved = await client.savedKey();
+    expect(saved).toEqual(expect.any(String));
+
+    await host.answer("another account");
+    expect(await client.connectAs(brings)).toBe("Bob");
+    expect(await client.savedKey()).toBe(saved);
+
+    await host.answer("abstain");
+    expect(await client.connectAs({})).toBe("Laptop");
+  },
+  60_000,
+);
+
+test("an invitation the authenticator leaves unused does not cost the client its saved sign-in", async () => {
+  const host = await startGatedHost("password");
+  const client = await signInCurrentClient(host);
+  const saved = await client.savedKey();
+  expect(saved).toEqual(expect.any(String));
+  const invite = await host.invite("Invitee");
+
+  await host.answer("another account");
+  expect(
+    await client.connectAs({ invite, pluginAuth: { payload: {} }, deviceAuthMode: "enroll" }),
+  ).toBe("Bob");
+  expect(await client.savedKey()).toBe(saved);
+
+  await host.answer("abstain");
+  expect(await client.connectAs({})).toBe("Laptop");
+  expect(await host.admissionOutcome("direct", { key: createDeviceKey(), invite })).toBe(
+    "Invitee permissions(daemon.read) + device credential",
+  );
+}, 60_000);
+
+test("an open host still shows the authenticator the upgrade's Authorization header", async () => {
+  const host = await startGatedHost("open");
+  expect(await host.signIn("abstain", "direct", { upgradePassword: JUNK })).toEqual({
+    outcome: SAVED_SIGN_IN,
+    asked: ["asked + authorization + sec-websocket-protocol"],
+    checks: 0,
+  });
 }, 60_000);
 
 test("authenticateAndResolve rejects expired sign-ins before calling resolveIdentity", async () => {

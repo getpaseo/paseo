@@ -153,6 +153,7 @@ describe("app provider switching integration", () => {
       client: {
         sendAgentMessage,
         switchAgentProvider,
+        isRelayed: false,
         uploadFile: vi.fn(),
         getLastServerInfoMessage: () => null,
       },
@@ -198,6 +199,7 @@ describe("app provider switching integration", () => {
         client: {
           sendAgentMessage,
           switchAgentProvider,
+          isRelayed: false,
           uploadFile: vi.fn(),
           getLastServerInfoMessage: () => null,
         },
@@ -222,6 +224,7 @@ describe("app provider switching integration", () => {
         client: {
           sendAgentMessage,
           switchAgentProvider,
+          isRelayed: false,
           uploadFile: vi.fn(),
           getLastServerInfoMessage: () => null,
         },
@@ -503,7 +506,7 @@ describe("app provider switching integration", () => {
     const runtime = new HostRuntimeStore({
       deps: {
         createClient: () => client,
-        connectToDaemon: async () => ({ client, serverId, hostname: null, redeemedInvite: false }),
+        connectToDaemon: async () => ({ client, serverId, hostname: null }),
         getClientId: async () => "cid_rejected_startup_edits",
       },
     });

@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PairDeviceSection } from "@/devices/pair-device-section";
 import { DaemonPasswordFormContent } from "@/devices/daemon-password-sheet";
-import { SET_PASSWORD } from "@/devices/daemon-password-form-model";
 
 export interface PairDeviceModalProps {
   serverId: string;
@@ -50,7 +49,7 @@ export function PairDeviceModal({ serverId, visible, onClose, testID }: PairDevi
         <DaemonPasswordFormContent
           key={`${serverId}:modal-password`}
           serverId={serverId}
-          operation={SET_PASSWORD}
+          mode="set"
           onCancel={handleBackToRelay}
           onCompleted={handleBackToRelay}
         />

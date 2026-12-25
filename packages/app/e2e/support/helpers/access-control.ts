@@ -1,5 +1,4 @@
-import { expect, type Page, type WebSocket } from "@playwright/test";
-import { parseWsJsonFrame } from "./ws-frames";
+import { expect, type Page } from "@playwright/test";
 
 function accessControlSwitch(page: Page) {
   return page.getByRole("switch", { name: "Enable access control" });
@@ -25,63 +24,41 @@ export async function expectThisDeviceListedOnce(page: Page): Promise<void> {
   await expect(page.getByTestId("devices-other-connections-card")).toHaveCount(0);
 }
 
-/** With a password set, the switch names it as a way in besides an invite. */
-export async function expectPasswordNamedAsWayIn(page: Page): Promise<void> {
+/** A password holds access control on: the switch cannot be turned off, and its row says why. */
+export async function expectAccessControlLockedByPassword(page: Page): Promise<void> {
+  await expectAccessControl(page, "on");
+  await expect(accessControlSwitch(page)).toBeDisabled();
   await expect(page.getByTestId("devices-access-control-row")).toContainText(
-    "Invited accounts and anyone with the password can connect",
+    "Always on while this host has a password",
   );
 }
 
-interface ServerInfoFrame {
-  message?: { payload?: { status?: unknown } };
-}
-
-/**
- * The app saves a new password and reconnects with it. What follows belongs on that connection, so
- * this resolves once the host on `port` has greeted a new one.
- */
-function reconnected(page: Page, port: number): Promise<void> {
-  return new Promise((resolve) => {
-    function watch(socket: WebSocket) {
-      if (!socket.url().includes(`:${port}`)) return;
-      socket.on("framereceived", ({ payload }) => {
-        const frame = parseWsJsonFrame<ServerInfoFrame>(payload);
-        if (frame?.message?.payload?.status !== "server_info") return;
-        page.off("websocket", watch);
-        resolve();
-      });
-    }
-    page.on("websocket", watch);
-  });
-}
-
-export async function setHostPassword(
-  page: Page,
-  daemon: { port: number },
-  password: string,
-): Promise<void> {
-  const onNewConnection = reconnected(page, daemon.port);
+export async function setHostPassword(page: Page, password: string): Promise<void> {
   await page.getByTestId("devices-password-row").click();
   await page.getByTestId("daemon-password-new-input").fill(password);
   await page.getByTestId("daemon-password-confirm-input").fill(password);
   await page.getByTestId("daemon-password-submit-button").click();
   await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
-  await onNewConnection;
   await expect(page.getByTestId("devices-password-row")).toContainText("Set");
 }
 
-/** A password keeps access control on, so turning it off takes the password with it. */
-export async function disableAccessControlRemovingPassword(
-  page: Page,
-  currentPassword: string,
-): Promise<void> {
-  await accessControlSwitch(page).click();
-  const sheet = page.getByTestId("daemon-password-sheet");
-  await expect(sheet).toContainText("the host password will be removed");
+export async function removeHostPassword(page: Page, currentPassword: string): Promise<void> {
+  await page.getByTestId("devices-password-row").click();
+  await page.getByRole("button", { name: "Remove password", exact: true }).click();
   await page.getByTestId("daemon-password-current-input").fill(currentPassword);
-  await sheet.getByRole("button", { name: "Disable", exact: true }).click();
-  await expect(sheet).toHaveCount(0);
+  await page.getByTestId("daemon-password-submit-button").click();
+  await expect(page.getByTestId("daemon-password-sheet")).toHaveCount(0);
   await expect(page.getByTestId("devices-password-row")).toContainText("Not set");
+}
+
+export async function disableAccessControl(page: Page): Promise<void> {
+  const confirmation = page.waitForEvent("dialog");
+  const click = accessControlSwitch(page).click();
+  const dialog = await confirmation;
+  expect(dialog.message()).toContain("Disable access control?");
+  await dialog.accept();
+  await click;
+  await expectAccessControl(page, "off");
 }
 
 export async function enableAccessControl(page: Page): Promise<void> {

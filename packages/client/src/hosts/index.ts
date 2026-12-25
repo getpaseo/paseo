@@ -118,6 +118,9 @@ export function createHostChannelTransport(
       get supportsDrain() {
         return origin.supportsDrain;
       },
+      get relayed() {
+        return origin.isRelayed;
+      },
       maxFrameBytes: MAX_HOST_CHANNEL_FRAME_BYTES,
       send(data) {
         if (closed || !routeId)

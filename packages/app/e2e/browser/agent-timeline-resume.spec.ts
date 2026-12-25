@@ -1,10 +1,10 @@
 import { test } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { openAgentChat } from "../support/helpers/mock-agent";
 import {
   expectTimelinePresentationUnchanged,
   expectTimelinePromptNotMounted,
   expectTimelinePromptVisible,
-  openAgentTimeline,
   rememberTimelinePresentation,
   scrollTimelinePromptIntoView,
   scrollTimelineUntilOlderHistoryIsReachable,
@@ -44,7 +44,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const requests = rememberTimelineRequestCounts(gate);
       await disconnectViewedTimeline(page, gate);
@@ -68,7 +68,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 30 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await scrollTimelinePromptIntoView(page, agent.initialTailAnchorPrompt);
       const presentation = await rememberTimelinePresentation(page, agent.initialTailAnchorPrompt);
@@ -120,7 +120,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const requests = rememberTimelineRequestCounts(gate);
 
@@ -141,7 +141,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedLongMockAgentTimeline({ turns: 3 });
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       const presentation = await rememberTimelinePresentation(page, agent.newestPrompt);
 
@@ -165,7 +165,7 @@ test.describe("Agent timeline resume", () => {
     const gate = await installDaemonWebSocketGate(page);
     const agent = await seedStreamingReplyAgent();
     try {
-      await openAgentTimeline(page, agent);
+      await openAgentChat(page, agent);
       await expectEmptyChatSynced(page, gate);
       await disconnectViewedTimeline(page, gate);
       await sendPromptWhileDisconnected(agent);
@@ -192,7 +192,7 @@ test.describe("Agent timeline resume", () => {
 
       await test.step("cold open fetches one tail without showing a premature toast", async () => {
         const requests = rememberTimelineRequestCounts(gate, agent.agentId);
-        await openAgentTimeline(page, agent);
+        await openAgentChat(page, agent);
         await expectTimelinePromptVisible(page, agent.newestPrompt);
         await expectCleanLoadingSurfaces(page, gate, requests);
       });

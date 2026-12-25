@@ -35,14 +35,14 @@ export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
 export { SettingsCollapsibleRow } from "./collapsible-row";
 export { SettingsDetailRow } from "./detail-row";
-export type { SettingsRowHintStatus } from "./row-header";
+export { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
 export { SettingsRowMenu } from "./row-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
 
-export type SettingsRowControlLayout = "intrinsic" | "fill";
+export type SettingsRowControlLayout = "intrinsic" | "fill" | "stacked";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
@@ -59,6 +59,8 @@ interface AppRowExtras {
    * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
    * - `"fill"`: holds a compact inline width via a 999:1 flex ratio with the label and stretches
    *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
+   * - `"stacked"`: always takes its own line under the label, at the row's full inner width (for
+   *   values too long to read beside it, with their actions).
    */
   controlLayout?: SettingsRowControlLayout;
   /** Marks a text hint as work under way, a fault, or a value still loading. */
@@ -116,7 +118,11 @@ export function SettingsRow({
     () => (label ? layout.hint : [layout.hint, styles.hintOnly]),
     [label, layout],
   );
-  const controlStyle = controlLayout === "fill" ? styles.controlFluid : styles.control;
+  const controlStyle = {
+    intrinsic: styles.control,
+    fill: styles.controlFluid,
+    stacked: styles.controlStacked,
+  }[controlLayout];
 
   return (
     <View style={rowStyle} testID={testID}>
@@ -228,9 +234,16 @@ export function SettingsSelect<Value extends string>({
   options,
   onValueChange,
   disabled,
+  placeholder,
   ...row
-}: SettingsSelectProps<Value> & AppRowExtras) {
-  const selectedLabel = options.find((option) => option.value === value)?.label ?? value;
+}: Omit<SettingsSelectProps<Value>, "value"> &
+  AppRowExtras & {
+    /** Undefined while nothing is chosen, which no option stands for. */
+    value: Value | undefined;
+    placeholder?: string;
+  }) {
+  const selectedLabel =
+    options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
   return (
     <SettingsRow {...row}>
       <DropdownMenu>
@@ -259,12 +272,13 @@ export function SettingsSelect<Value extends string>({
 export function SettingsInput({
   initialValue,
   onChangeText,
+  onSubmitEditing,
   placeholder,
   disabled,
   secureTextEntry,
   ref,
   ...row
-}: SettingsInputProps & AppRowExtras) {
+}: SettingsInputProps & AppRowExtras & { onSubmitEditing?: () => void }) {
   const input = useRef<EditingTextInputHandle>(null);
   useImperativeHandle(
     ref,
@@ -282,6 +296,7 @@ export function SettingsInput({
         ref={input}
         initialValue={initialValue}
         onChangeText={onChangeText}
+        onSubmitEditing={onSubmitEditing}
         placeholder={placeholder}
         editable={!disabled}
         secureTextEntry={secureTextEntry}
@@ -353,4 +368,5 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     maxWidth: "100%",
   },
+  controlStacked: { flexGrow: 1, flexBasis: "100%", minWidth: 0 },
 }));

@@ -38,6 +38,9 @@ export interface AgentCommandsClient {
 }
 
 // COMPAT(dedupeListCommands): added in v0.17.0, remove after 2027-05-20 once daemon floor >= v0.17.0.
+// One list for "none yet", so what depends on the commands does not change on every render.
+const NO_SLASH_COMMANDS: AgentSlashCommand[] = [];
+
 function dedupeSlashCommands(commands: readonly AgentSlashCommand[]): AgentSlashCommand[] {
   const seen = new Set<string>();
   const unique: AgentSlashCommand[] = [];
@@ -125,7 +128,7 @@ export function useAgentCommandsQuery({
   }, [agentId, draftConfig, queryClient, serverId]);
 
   return {
-    commands: query.data ?? [],
+    commands: query.data ?? NO_SLASH_COMMANDS,
     isLoading,
     isError: query.isError && query.data === undefined,
     error: query.error,

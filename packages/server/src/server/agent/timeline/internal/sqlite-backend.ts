@@ -202,6 +202,16 @@ function isTextItemType(type: string): type is TextItemType {
   return type === "assistant_message" || type === "reasoning";
 }
 
+/** Ends every child still stored as running. `updatedAt` keeps the time of its last report. */
+export function cancelRunningChildren(database: DaemonDatabase): void {
+  database.write((sql) =>
+    sql.run(
+      "UPDATE timeline_scopes SET descriptor = json_set(descriptor, '$.status', 'canceled') " +
+        "WHERE subagent_id IS NOT NULL AND json_extract(descriptor, '$.status') = 'running'",
+    ),
+  );
+}
+
 /** Durable backend: history lives in the daemon database and survives restarts. */
 export class SqliteTimelineBackend implements AgentTimelineBackend {
   constructor(private readonly database: DaemonDatabase) {}

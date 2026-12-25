@@ -158,6 +158,12 @@ export interface PluginRpcCaller {
   readonly scopedSession: Omit<PluginScopedSessionIdentity, "permissions">;
 }
 
+/** The sign-in plugins: a host either offers both of these or has none. */
+export interface AccessAuthenticators {
+  areInstalled(): Promise<boolean>;
+  authenticate(connection: PluginAccessConnection): Promise<PluginAccessAuthResult>;
+}
+
 interface PluginCallScope {
   readonly id: string;
   readonly caller: PluginScopedSessionIdentity;
@@ -1138,12 +1144,20 @@ export class PluginRuntime {
     return false;
   }
 
+  readonly accessAuthenticators: AccessAuthenticators = {
+    areInstalled: async () =>
+      [...this.plugins.values()].some((loaded) => loaded.accessAuthenticators.length > 0),
+    authenticate: (connection) => this.authenticateAccess(connection),
+  };
+
   /**
    * Invokes registered access authenticators in deterministic `(pluginId, authenticatorId)` order.
    * Returns the first non-`abstain` result. Required plugin errors fail closed; optional plugins
    * log and abstain.
    */
-  async authenticateAccess(connection: PluginAccessConnection): Promise<PluginAccessAuthResult> {
+  private async authenticateAccess(
+    connection: PluginAccessConnection,
+  ): Promise<PluginAccessAuthResult> {
     const plugins = [...this.plugins.values()]
       .filter((loaded) => loaded.accessAuthenticators.length > 0)
       .sort((left, right) => left.id.localeCompare(right.id));

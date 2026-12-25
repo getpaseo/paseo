@@ -1,6 +1,6 @@
 # Custom Provider Configuration
 
-Paseo supports configuring custom agent providers through `config.json` (located at `$PASEO_HOME/config.json`, typically `~/.paseo/config.json`). You can extend built-in providers with different API backends, add ACP-compatible agents, set custom binaries, disable providers, and create multiple profiles for the same underlying provider.
+Paseo supports configuring custom agent providers through `config.json` (located at `$PASEO_HOME/config.json`, typically `~/.paseo/config.json`). You can extend built-in providers with different API backends, add ACP-compatible agents, set custom binaries, disable providers, and run multiple instances of the same underlying provider.
 
 Provider definitions live under `agents.providers` in config.json:
 
@@ -42,7 +42,7 @@ Providers without option handling ignore the record.
 The daemon deep-merges the agent's options over the provider defaults at each
 session launch or resume. Plain objects merge recursively; arrays, scalars, and
 `null` replace the base value. Only the agent's own options are persisted, so edits
-to provider defaults apply on the next launch or resume. A profile inherits its
+to provider defaults apply on the next launch or resume. A derived provider inherits its
 base provider's options unless it sets its own options record.
 
 ```json
@@ -69,7 +69,7 @@ per-agent examples and provider-specific keys.
 - [Z.AI (Zhipu) coding plan](#zai-zhipu-coding-plan)
 - [Alibaba Cloud (Qwen) coding plan](#alibaba-cloud-qwen-coding-plan)
 - [Codex with a custom OpenAI-compatible endpoint](#codex-with-a-custom-openai-compatible-endpoint)
-- [Multiple profiles for the same provider](#multiple-profiles-for-the-same-provider)
+- [Multiple instances of one provider](#multiple-instances-of-one-provider)
 - [Custom binary for a provider](#custom-binary-for-a-provider)
 - [Disabling a provider](#disabling-a-provider)
 - [ACP providers](#acp-providers)
@@ -316,13 +316,33 @@ requires_openai_auth = false
 
 ---
 
-## Multiple profiles for the same provider
+## Multiple instances of one provider
 
-You can create multiple entries that extend the same built-in provider. Each gets its own entry in the provider list with independent credentials, models, and environment.
+Each entry that extends a provider is a **provider instance**, with its own row, name, models, environment and, where the provider supports it, its own sign-in.
 
-"Profile" here means a provider alias, and it is not an **Agent profile** — that is a named bundle of provider, model, mode, thinking option and features, stored under `daemon.agentProfiles`. See [glossary.md](glossary.md) for all four senses of the word.
+### In Settings
 
-Example: two different Anthropic accounts as separate profiles:
+Open a host's **Providers** page and choose **Duplicate a provider**, or **Duplicate** on a provider's page. Pick the provider and name it. The host has to support provider instances; on an older one these controls are hidden.
+
+The instance's page has:
+
+- **Rename**, on the pencil after the name or in the menu: its name and its **Description for agents**. Renaming keeps its models and running agents.
+- For Claude and Codex, choose **Config folder**, **Credential source** and **Base URL** independently. **Default** uses the CLI folder. **Managed** creates a private folder and can link instructions and skills. **Custom** points the CLI at a folder you manage. Choose **CLI login** with Managed or Custom to copy the login command.
+- **Sign in from a terminal**, when the instance needs its own login: a command to copy and run on the host. Paseo has no in-app sign-in for built-in providers.
+- **Advanced**: its launch command and environment variable names. Read-only; edit `config.json` to change them.
+- **Remove**, which deletes the entry, any managed folder and its saved keys.
+
+| What                                  | Where on the host                           |
+| ------------------------------------- | ------------------------------------------- |
+| Name, description, `instanceSettings` | `agents.providers.<id>` in `config.json`    |
+| Secret settings, such as API keys     | `$PASEO_HOME/paseo.db`, never `config.json` |
+| Managed folder                        | `$PASEO_HOME/providers/<id>/`               |
+
+Settings come from the provider's instance hooks, so a provider without them shows only its name and the common controls.
+
+### In config.json
+
+Two Anthropic API accounts as separate instances:
 
 ```json
 {
@@ -349,9 +369,9 @@ Example: two different Anthropic accounts as separate profiles:
 }
 ```
 
-Each profile appears as a separate provider in the Paseo app. You can select which one to use when launching an agent.
+Each instance appears as a separate provider in the Paseo app. You pick one when launching an agent.
 
-You can also combine profiles with model overrides to pin specific models per profile:
+Instances can also pin their own models:
 
 ```json
 {
@@ -750,7 +770,7 @@ Every entry under `agents.providers` accepts these fields:
 | ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
 | `extends`          | `string`                  | Yes (custom only) | Registered provider ID to inherit from, or `"acp"`                 |
 | `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
-| `description`      | `string`                  | No                | Short description shown in the UI                                  |
+| `description`      | `string`                  | No                | Read by agents when they list providers                            |
 | `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
 | `env`              | `Record<string, string>`  | No                | Environment variables to set for the agent process                 |
 | `options`          | `Record<string, unknown>` | No                | Provider-specific options such as `supportsMcpServers: false`      |
@@ -759,6 +779,7 @@ Every entry under `agents.providers` accepts these fields:
 | `disallowedTools`  | `string[]`                | No                | Tool names to disable for this provider (e.g. `["WebSearch"]`)     |
 | `enabled`          | `boolean`                 | No                | Set to `false` to hide the provider (default: `true`)              |
 | `order`            | `number`                  | No                | Sort order in the provider list                                    |
+| `instanceSettings` | `Record<string, JSON>`    | No                | Values for the settings the provider declares. No secrets.         |
 
 ### Model definition
 
@@ -841,7 +862,7 @@ Use `disallowedTools` to disable unsupported tools:
 
 ### Valid `extends` values
 
-Any registered provider: the built-ins `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`, or a plugin provider's ID. A profile inherits its base's runtime settings, host services, `options` and icon. An unknown base puts only that profile in an error state.
+Any registered provider: the built-ins `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`, or a plugin provider's ID. A derived provider inherits its base's runtime settings, host services, `options` and icon. An unknown base puts only that entry in an error state.
 
 Special value: `acp` — creates a generic ACP provider (requires `command`)
 

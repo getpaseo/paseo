@@ -58,7 +58,7 @@ After an upgrade, an older Hub trigger can report that its Antigravity model is 
 
 ## Troubleshooting
 
-In Paseo, open **Settings → Providers → Antigravity** and select **Diagnostic report**. The report shows the command that Paseo runs, where the daemon found `agy`, the `agy` version, the number of models, and whether `agy` runs in an SSH session.
+In Paseo, open **Settings → Providers → Antigravity** and choose **Diagnostic report** from the ⋮ menu. The report shows the command that Paseo runs, where the daemon found `agy`, the `agy` version, the number of models, and whether `agy` runs in an SSH session.
 
 ### New models are missing
 

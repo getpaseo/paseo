@@ -24,16 +24,21 @@ import {
   describeSessionStatus,
 } from "@/devices/device-display";
 import { StatusDot } from "@/devices/status-dot";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
 import type { InviteTargetAccount } from "./invite-form-model";
 import {
   describeInviteExpiry,
+  describeSignedInAccount,
+  type AccountIdentity,
   type AccountRole,
   type AccountView,
   type DevicePresence,
   type DeviceView,
   type InvitationView,
   type InviteExpiry,
+  type YourAccountView,
 } from "./model";
 import type { AccessActions } from "./use-access-actions";
 
@@ -78,6 +83,53 @@ function RoleBadge({ role }: { role: AccountRole }) {
   return <StatusBadge label={roleLabel(role, t)} variant="muted" size="xs" />;
 }
 
+/** The avatar and role badge of an account's row, stable enough to pass as props. */
+function useAccountRowMarks(serverId: string, account: AccountIdentity) {
+  const avatar = useMemo(
+    () => (
+      <HostAccountAvatar
+        serverId={serverId}
+        accountId={account.id}
+        label={account.label}
+        avatarRevision={account.avatarRevision}
+      />
+    ),
+    [account.avatarRevision, account.id, account.label, serverId],
+  );
+  const roleBadge = useMemo(() => <RoleBadge role={account.role} />, [account.role]);
+  return { avatar, roleBadge };
+}
+
+/** Who this device is signed in as on a host, for a page outside Devices. */
+export function SignedInAccountSection({ serverId }: { serverId: string }) {
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
+  const account = describeSignedInAccount({
+    isConnected,
+    currentAccount: serverInfo?.currentAccount,
+    serverPermissions: serverInfo?.permissions,
+  });
+  return account ? <SignedInAccountCard serverId={serverId} account={account} /> : null;
+}
+
+function SignedInAccountCard({
+  serverId,
+  account,
+}: {
+  serverId: string;
+  account: AccountIdentity;
+}) {
+  const { t } = useTranslation();
+  const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
+  return (
+    <SettingsSection title={t("devices.access.yourAccountTitle")}>
+      <SettingsCard testID="host-page-account-card">
+        <SettingsRow label={account.label} leading={avatar} labelAccessory={roleBadge} />
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
 export type AccountsSectionActions = Pick<
   AccessActions,
   "revokeDevice" | "revokeAccount" | "revokeInvitation"
@@ -91,7 +143,7 @@ export function YourAccountSection({
   onEditProfile,
 }: {
   serverId: string;
-  account: AccountView;
+  account: YourAccountView;
   nowMs: number;
   actions: AccountsSectionActions;
   onEditProfile: () => void;
@@ -108,6 +160,7 @@ export function YourAccountSection({
           defaultExpanded
           onEditProfile={onEditProfile}
         />
+        {invitationRows(account.pendingInvitations, actions)}
       </SettingsCard>
     </SettingsSection>
   );
@@ -144,13 +197,7 @@ export function SharedAccessSection({
             onAddDevice={onAddDeviceForAccount}
           />
         ))}
-        {invitations.map((invitation) => (
-          <InvitationRow
-            key={invitation.id}
-            invitation={invitation}
-            onRevoke={actions.revokeInvitation}
-          />
-        ))}
+        {invitationRows(invitations, actions)}
       </SettingsCard>
     </SettingsSection>
   );
@@ -209,18 +256,8 @@ function AccountRow({
   const summary = accountSummary(account, t);
   const showAddDevice = onAddDevice !== undefined && account.canAddDevice;
   const showRevokeAccount = account.canRevokeAccount;
+  const { avatar, roleBadge } = useAccountRowMarks(serverId, account);
   // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
-  const avatar = useMemo(
-    () => (
-      <HostAccountAvatar
-        serverId={serverId}
-        accountId={account.id}
-        label={account.label}
-        avatarRevision={account.avatarRevision}
-      />
-    ),
-    [account.avatarRevision, account.id, account.label, serverId],
-  );
   const editButton = useMemo(
     () =>
       onEditProfile ? (
@@ -230,7 +267,6 @@ function AccountRow({
       ) : undefined,
     [onEditProfile, t],
   );
-  const roleBadge = useMemo(() => <RoleBadge role={account.role} />, [account.role]);
   return (
     <SettingsCollapsibleRow
       label={account.label}
@@ -348,6 +384,17 @@ function AccountActionsRow({
       </TrailingGroup>
     </SettingsRow>
   );
+}
+
+/** A list rather than a component, so the card around it divides each row from the next. */
+function invitationRows(invitations: readonly InvitationView[], actions: AccountsSectionActions) {
+  return invitations.map((invitation) => (
+    <InvitationRow
+      key={invitation.id}
+      invitation={invitation}
+      onRevoke={actions.revokeInvitation}
+    />
+  ));
 }
 
 /** A pending invite offers Revoke only: the link is shown once, when it is created. */

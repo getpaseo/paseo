@@ -18,6 +18,7 @@ import {
   createFetchAgentsPager,
   matchesAgentSnapshotFilters,
   type BackgroundVisibility,
+  type ListedAgent,
 } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import {
@@ -295,7 +296,11 @@ import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
-import { DaemonSession, type DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
+import {
+  DaemonSession,
+  type DaemonPasswordChangeOutcome,
+  type DaemonRuntimeConfig,
+} from "./session/daemon/daemon-session.js";
 import type { DaemonWebSocketRuntimeDiagnosticSnapshot } from "./session/daemon/diagnostics.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
 import { HubExecutionController } from "./hub/execution-controller.js";
@@ -662,7 +667,6 @@ export interface SessionOptions {
   onBinaryMessage?: (frame: Uint8Array) => void;
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
   getTransportBufferedAmount?: (source?: object) => number | null;
-  getConnectedHostBufferedAmount?: () => number | null;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   publishWorkspaceArchiveUpdates?: (workspaceIds: Iterable<string>) => Promise<void>;
   onWorkspaceRecovered?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
@@ -824,7 +828,7 @@ export interface SessionOptions {
   setDaemonPassword?: (input: {
     password: string | null;
     currentPassword?: string;
-  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  }) => Promise<DaemonPasswordChangeOutcome>;
 }
 
 export type SessionLifecycleIntent =
@@ -1339,6 +1343,7 @@ export class Session {
     });
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
+      getArchivingAt: (id) => this.workspaceArchiveOperations.getArchivingAt(id),
       paseoHome: this.paseoHome,
       unarchiveWorkspaceAgents: (request) =>
         unarchiveWorkspaceAgents({
@@ -7609,7 +7614,7 @@ export class Session {
   }
 
   private async collectFetchAgentsEntries(params: {
-    candidates: AgentDirectoryCandidate[];
+    candidates: ListedAgent[];
     limit: number;
     getPlacement: (workspaceId: string | undefined) => Promise<{
       project: ProjectPlacementPayload | null;
@@ -7624,27 +7629,32 @@ export class Session {
       ? prepareAgentHistoryQuery(search, { oneWorkspace: Boolean(filter?.workspaceId) })
       : null;
     const matchedEntries: FetchAgentsResponseEntry[] = [];
-    const batchSize = 25;
-    for (
-      let start = 0;
-      start < candidates.length && matchedEntries.length <= limit;
-      start += batchSize
-    ) {
-      const batch = candidates.slice(start, start + batchSize);
+    let start = 0;
+    while (start < candidates.length && matchedEntries.length <= limit) {
+      // No more than the page still needs, so records past it stay unread.
+      const batch = candidates.slice(
+        start,
+        start + Math.min(25, limit + 1 - matchedEntries.length),
+      );
+      start += batch.length;
       const batchEntries = await Promise.all(
         batch.map(async (candidate) => {
           const resolved = await getPlacement(candidate.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
-          const agent = candidate.snapshot();
-          const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
-          return { entry: { agent, project: resolved.project }, workspace };
+          // Search reads names only, so it rules an agent out before its record is read.
+          if (matchesSearch) {
+            const workspace = await this.workspaceForAgentSearch(candidate.workspaceId, resolved);
+            const named = { title: candidate.title ?? null };
+            if (!matchesSearch({ agent: named, project: resolved.project, workspace })) return null;
+          }
+          const agent = await candidate.load();
+          return agent && { agent, project: resolved.project };
         }),
       );
-      for (const candidate of batchEntries) {
-        if (!candidate) {
+      for (const entry of batchEntries) {
+        if (!entry) {
           continue;
         }
-        const { entry, workspace } = candidate;
         if (
           !matchesAgentUpdatesFilter({
             agent: entry.agent,
@@ -7654,7 +7664,6 @@ export class Session {
         ) {
           continue;
         }
-        if (matchesSearch && !matchesSearch({ ...entry, workspace })) continue;
         matchedEntries.push(entry);
         if (matchedEntries.length > limit) {
           break;
@@ -7709,8 +7718,19 @@ export class Session {
       });
     }
 
+    if (request.type === "fetch_agent_history_request") {
+      return this.listAgentHistoryEntries({
+        filter,
+        backgroundVisibility,
+        includeProjectless,
+        search: agentDirectorySearchQuery(request),
+        sort,
+        limit,
+        cursorToken,
+      });
+    }
+
     return this.listSortedFetchAgentsEntries({
-      request,
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
@@ -7719,6 +7739,75 @@ export class Session {
       limit,
       cursorToken,
     });
+  }
+
+  /** Reads history in order until the page is full, so a page reads only the records on it. */
+  private async listAgentHistoryEntries(input: {
+    filter: AgentUpdatesFilter | undefined;
+    backgroundVisibility: BackgroundVisibility;
+    includeProjectless: boolean;
+    search: string;
+    sort: SortSpec<FetchAgentsRequestSort["key"]>[];
+    limit: number;
+    cursorToken: string | undefined;
+  }): Promise<{ entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo }> {
+    const { filter, backgroundVisibility, includeProjectless, search, sort, limit, cursorToken } =
+      input;
+    const scan = this.agentDirectory.scan({
+      filter: {
+        workspaceId: filter?.workspaceId?.trim() || undefined,
+        labels: filter?.labels,
+        statuses: filter?.statuses,
+        includeArchived: filter?.includeArchived,
+        archivedOnly: filter?.archivedOnly,
+        excludeSubagents: filter?.excludeSubagents,
+        includeBackground: backgroundVisibility,
+        includeUnavailablePersisted: true,
+      },
+      sort,
+      cursor: cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null,
+      firstBatchSize: limit + 1,
+    });
+    const getPlacement = this.createAgentPlacementLookup(null);
+    const matched: FetchAgentsResponseEntry[] = [];
+    for await (const candidates of scan) {
+      const found = await this.collectFetchAgentsEntries({
+        candidates,
+        limit: limit - matched.length,
+        getPlacement,
+        filter,
+        includeProjectless,
+        search,
+      });
+      matched.push(...found);
+      if (matched.length > limit) break;
+    }
+    return this.fetchAgentsPage({ matched, limit, sort, cursorToken });
+  }
+
+  /** `matched` holds one entry more than `limit` when there is a next page. */
+  private fetchAgentsPage(input: {
+    matched: FetchAgentsResponseEntry[];
+    limit: number;
+    sort: SortSpec<FetchAgentsRequestSort["key"]>[];
+    cursorToken: string | undefined;
+    totalCount?: number;
+  }): { entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo } {
+    const { matched, limit, sort, cursorToken, totalCount } = input;
+    const entries = matched.slice(0, limit);
+    const hasMore = matched.length > limit;
+    return {
+      entries,
+      pageInfo: {
+        nextCursor:
+          hasMore && entries.length > 0
+            ? this.agentsPager.encode(entries[entries.length - 1].agent, sort)
+            : null,
+        prevCursor: cursorToken ?? null,
+        hasMore,
+        ...(totalCount !== undefined ? { totalCount } : {}),
+      },
+    };
   }
 
   private resolveFetchAgentsFilter(
@@ -7889,15 +7978,15 @@ export class Session {
 
   /** A workspace without a project has no placement, so a search reads its names from the record. */
   private async workspaceForAgentSearch(
-    agent: AgentSnapshotPayload,
+    workspaceId: string | undefined,
     resolved: {
       project: ProjectPlacementPayload | null;
       workspace: PersistedWorkspaceRecord | null;
     },
   ): Promise<PersistedWorkspaceRecord | null> {
     if (resolved.workspace) return resolved.workspace;
-    if (resolved.project || !agent.workspaceId) return null;
-    return this.workspaceRegistry.get(agent.workspaceId);
+    if (resolved.project || !workspaceId) return null;
+    return this.workspaceRegistry.get(workspaceId);
   }
 
   private async matchesSortedAgentCandidate(input: {
@@ -7918,27 +8007,25 @@ export class Session {
       return false;
     }
     if (!queryText) return true;
-    const workspace = await this.workspaceForAgentSearch(agent, resolved);
+    const workspace = await this.workspaceForAgentSearch(agent.workspaceId, resolved);
     return Boolean(
       agentQueryMatchClass(queryText, agent, resolved.project, workspace ?? undefined),
     );
   }
 
   private async loadSortedAgentCandidates(input: {
-    request: AgentDirectoryRequestMessage;
     filter: AgentUpdatesFilter | undefined;
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
   }): Promise<AgentDirectoryCandidate[]> {
-    const { request, filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
+    const { filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
     const workspaceIdFilter = filter?.workspaceId?.trim();
     let agents = await this.agentDirectory.listCandidates({
       workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
       labels: filter?.labels,
       includeArchived: filter?.includeArchived,
       includeBackground: backgroundVisibility,
-      includeUnavailablePersisted: request.type === "fetch_agent_history_request",
     });
     if (workspaceIdFilter) {
       agents = agents.filter((agent) => agent.workspaceId === workspaceIdFilter);
@@ -7955,7 +8042,6 @@ export class Session {
   }
 
   private async listSortedFetchAgentsEntries(input: {
-    request: AgentDirectoryRequestMessage;
     filter: AgentUpdatesFilter | undefined;
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
@@ -7965,7 +8051,6 @@ export class Session {
     cursorToken: string | undefined;
   }): Promise<{ entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo }> {
     const {
-      request,
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
@@ -7976,7 +8061,6 @@ export class Session {
     } = input;
     const decodedCursor = cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null;
     let candidates = await this.loadSortedAgentCandidates({
-      request,
       filter,
       backgroundVisibility,
       activePlacementsByWorkspaceId,
@@ -7984,25 +8068,14 @@ export class Session {
     });
     const getPlacement = this.createAgentPlacementLookup(activePlacementsByWorkspaceId);
 
-    let totalCount: number | undefined;
-    if (request.type === "fetch_agents_request") {
-      candidates = await this.filterSortedAgentCandidates({
-        candidates,
-        filter,
-        activePlacementsByWorkspaceId,
-        includeProjectless,
-        getPlacement,
-      });
-      totalCount = candidates.length;
-    } else if (!includeProjectless && !activePlacementsByWorkspaceId) {
-      candidates = await this.filterSortedAgentCandidates({
-        candidates,
-        filter,
-        activePlacementsByWorkspaceId,
-        includeProjectless,
-        getPlacement,
-      });
-    }
+    candidates = await this.filterSortedAgentCandidates({
+      candidates,
+      filter,
+      activePlacementsByWorkspaceId,
+      includeProjectless,
+      getPlacement,
+    });
+    const totalCount = candidates.length;
 
     if (decodedCursor) {
       candidates = candidates.filter(
@@ -8010,28 +8083,14 @@ export class Session {
       );
     }
 
-    const matchedEntries = await this.collectFetchAgentsEntries({
+    const matched = await this.collectFetchAgentsEntries({
       candidates,
       limit,
       getPlacement,
       filter,
       includeProjectless,
-      search: agentDirectorySearchQuery(request),
     });
-    const pagedEntries = matchedEntries.slice(0, limit);
-    const hasMore = matchedEntries.length > limit;
-    return {
-      entries: pagedEntries,
-      pageInfo: {
-        nextCursor:
-          hasMore && pagedEntries.length > 0
-            ? this.agentsPager.encode(pagedEntries[pagedEntries.length - 1].agent, sort)
-            : null,
-        prevCursor: cursorToken ?? null,
-        hasMore,
-        ...(totalCount !== undefined ? { totalCount } : {}),
-      },
-    };
+    return this.fetchAgentsPage({ matched, limit, sort, cursorToken, totalCount });
   }
 
   private readonly agentsPager = createFetchAgentsPager();
@@ -12886,7 +12945,7 @@ function createHostSession(options: SessionOptions, session: Session): Connected
     (message) => session.publish(message),
     () => session.isRouted(),
     session.getSessionId(),
-    () => options.getConnectedHostBufferedAmount?.() ?? 0,
+    (source) => options.getTransportBufferedAmount?.(source) ?? 0,
   );
 }
 
