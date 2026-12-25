@@ -45,10 +45,10 @@ export interface SetDaemonPasswordInput {
   currentPassword?: string;
   isLocalCredential: boolean;
   /**
-   * Whether the caller gets back in once there is no password, asked when the removal's turn comes.
-   * Unless it answers true, the removal is refused.
+   * Gives the caller a way back in that does not use the password, and says whether it has one.
+   * Asked as the password is about to be removed; unless it answers true, the removal is refused.
    */
-  canSignInWithoutPassword?: () => boolean;
+  ensureSignInWithoutPassword?: () => boolean;
 }
 
 export type SetDaemonPasswordResult =
@@ -201,16 +201,16 @@ export class DaemonPasswordStore {
       if (!previousConfigured) {
         return { changed: false, passwordConfigured: false };
       }
-      if (!input.canSignInWithoutPassword?.()) {
-        throw new DaemonPasswordError(
-          "would_lock_out_caller",
-          "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.",
-        );
-      }
       if (this.version !== versionBefore) {
         throw new DaemonPasswordError(
           "incorrect_password",
           "Daemon password changed while request was in progress",
+        );
+      }
+      if (!input.ensureSignInWithoutPassword?.()) {
+        throw new DaemonPasswordError(
+          "would_lock_out_caller",
+          "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.",
         );
       }
       await this.persistHash?.(null);

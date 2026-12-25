@@ -172,7 +172,8 @@ async function startCountingDaemon(
     lazyTerminalWorker: true,
     auth,
   });
-  return { daemon, counted, url: `ws://127.0.0.1:${daemon.port}/ws` };
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  return { daemon, counted, url, passwordStore: auth.passwordStore! };
 }
 
 /** A client on the host's local socket, which makes it an Owner. */
@@ -702,7 +703,7 @@ describe("live daemon password management and session eviction", () => {
       await passwordStore.setPassword({
         password: nextPassword,
         isLocalCredential: true,
-        canSignInWithoutPassword: () => true,
+        ensureSignInWithoutPassword: () => true,
       });
 
       // Release the old comparison returning ok=true; socket MUST still be rejected with 4401.
@@ -711,6 +712,45 @@ describe("live daemon password management and session eviction", () => {
     },
     20_000,
   );
+
+  test("a device whose session is ended while its password is checked does not remove the password", async () => {
+    let whileChecking = async () => {};
+    const { daemon, url, passwordStore } = await startCountingDaemon("shared-password", () =>
+      whileChecking(),
+    );
+    daemons.push(daemon);
+    // The ended device hears nothing back, so keep the answer the store gives the host.
+    let answer: Promise<unknown> | undefined;
+    const setPassword = passwordStore.setPassword.bind(passwordStore);
+    passwordStore.setPassword = (input) => {
+      const change = setPassword(input);
+      answer = change;
+      return change;
+    };
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      authHeader: "Bearer shared-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    let endedSessions = 0;
+    whileChecking = async () => {
+      endedSessions = await endRemoteSessions(daemon);
+    };
+
+    await Promise.allSettled([
+      device.setDaemonPassword({ password: null, currentPassword: "shared-password" }),
+    ]);
+    await expect(answer).rejects.toMatchObject({ code: "would_lock_out_caller" });
+    await device.close();
+
+    expect(endedSessions).toBe(1);
+    expect(passwordStore.getStatus().configured).toBe(true);
+    expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("password_required");
+  });
 
   test("a device whose session is ended while its password is being set can connect again", async () => {
     let whileHashing = async () => {};
@@ -1020,6 +1060,44 @@ describe("live daemon password management and session eviction", () => {
       comparison.release();
     }
   }, 30_000);
+
+  test("a device signed in as it removes the password reconnects with the key it already sent", async () => {
+    const testDaemon = await createTestPaseoDaemon({
+      relayEnabled: false,
+      lazyTerminalWorker: true,
+      auth: { password: hashDaemonPassword("old-password") },
+    });
+    daemons.push(testDaemon);
+    const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
+    const deviceKeyStore = createMemoryDeviceKeyStore();
+    // `authHeader` sends the password only as the socket opens, which stores no saved sign-in.
+    const device = new DaemonClient({
+      url,
+      clientId: "phone",
+      authHeader: "Bearer old-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await device.connect();
+    expect(device.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
+
+    const { enrolledCredentialId } = await device.setDaemonPassword({
+      password: null,
+      currentPassword: "old-password",
+    });
+    await device.close();
+
+    const again = new DaemonClient({
+      url,
+      clientId: "phone",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await again.connect();
+    expect(enrolledCredentialId).toEqual(expect.any(String));
+    expect(again.getLastServerInfoMessage()?.currentCredentialId).toBe(enrolledCredentialId);
+    await again.close();
+  });
 
   test("redeems an invitation whose sender's password changed during the handshake", async () => {
     const testDaemon = await createTestPaseoDaemon({

@@ -243,7 +243,10 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 import type { SecurityMode } from "@getpaseo/relay/e2ee";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
-import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
+import type {
+  DaemonPasswordChangeOutcome,
+  DaemonRuntimeConfig,
+} from "./session/daemon/daemon-session.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
 import {
   intersectPermissions,
@@ -3955,22 +3958,41 @@ export class VoiceAssistantWebSocketServer {
   private async handleSessionSetDaemonPassword(
     connection: SessionConnection,
     input: { password: string | null; currentPassword?: string },
-  ): Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }> {
+  ): Promise<DaemonPasswordChangeOutcome> {
     await this.enforceAccessPolicyBefore(
       { kind: "password", action: input.password ? "set" : "clear" },
       connection,
     );
+    let enrolledCredential: { id: string } | null = null;
     const result = await this.passwordStore.setPassword({
       password: input.password,
       currentPassword: input.currentPassword,
       isLocalCredential: connection.authMethod === "local_credential",
-      // Removing a password leaves access control on, so only another login gets the caller back.
-      canSignInWithoutPassword: () => restsOnMoreThanPassword(connection),
+      // Removing a password leaves access control on, so a caller the password alone admitted
+      // has to be signed in first.
+      ensureSignInWithoutPassword: () => {
+        if (restsOnMoreThanPassword(connection)) return true;
+        // Ended while its current password was being checked: there is nobody left to sign in.
+        if (!this.snapshotSessionConnections().includes(connection)) return false;
+        const removal = this.accessService?.prepareForPasswordRemoval(
+          this.accessCallerOf(connection),
+        );
+        if (!removal || removal.kind === "locked_out") return false;
+        if (removal.kind === "signed_in") {
+          // Bound before the write is awaited, so removing the sign-in meanwhile, or after a
+          // failed write, still ends this session.
+          const credential = { id: removal.credentialId };
+          this.adoptEnrolledCredential(connection, credential);
+          if (removal.stored) enrolledCredential = credential;
+        }
+        return true;
+      },
     });
     if (!result.changed) {
       return {
         passwordConfigured: result.passwordConfigured,
         disconnectedSessionCount: 0,
+        enrolledCredentialId: null,
       };
     }
     const eviction = this.evictSessionsAfterPasswordChange({
@@ -3979,13 +4001,13 @@ export class VoiceAssistantWebSocketServer {
     });
     if (result.passwordConfigured) {
       const change = this.accessService?.recordPasswordLogin(this.accessCallerOf(connection));
-      if (change) {
-        this.adoptEnrolledCredential(connection, change.enrolledCredential);
-      }
+      enrolledCredential = change?.enrolledCredential ?? null;
+      this.adoptEnrolledCredential(connection, enrolledCredential);
     }
     return {
       passwordConfigured: result.passwordConfigured,
       disconnectedSessionCount: await eviction,
+      enrolledCredentialId: enrolledCredential?.id ?? null,
     };
   }
 
