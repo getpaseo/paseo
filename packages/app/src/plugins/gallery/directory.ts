@@ -13,17 +13,18 @@ function firstByKey<Item>(items: readonly Item[], key: (item: Item) => string): 
   return [...byKey.values()];
 }
 
+/** What hosts' directories list, without the registry each reads it from. */
+export type PluginDirectory = Pick<PluginListingIndex, "plugins" | "categories" | "featured">;
+
 /**
  * Several hosts' directories as one. A host can point at its own registry, so two can have different
  * plugins under one ID; the first host's stands for it, and installing checks each host's own.
  */
 export function mergeDirectories(
   indexes: readonly PluginListingIndex[],
-): PluginListingIndex | undefined {
-  const [first] = indexes;
-  if (!first || indexes.length === 1) return first;
+): PluginDirectory | undefined {
+  if (indexes.length < 2) return indexes[0];
   return {
-    ...first,
     plugins: firstByKey(
       indexes.flatMap((index) => index.plugins),
       (listing) => listing.id,
@@ -37,16 +38,16 @@ export function mergeDirectories(
 }
 
 /**
- * The host to read a listing through: the one whose copy the merged directory shows. Undefined while
+ * The directory to read a listing from: the one whose copy the merged directory shows. Undefined while
  * an earlier host may still turn out to list it, so the answer never changes.
  */
 export function directoryReader(
   directories: readonly HostDirectory[],
   listingId: string,
-): string | undefined {
+): HostDirectory | undefined {
   const reader = directories.find(
     ({ pending, index }) => pending || index?.plugins.some((listing) => listing.id === listingId),
   );
   if (reader?.pending) return undefined;
-  return (reader ?? directories[0])?.serverId;
+  return reader ?? directories[0];
 }

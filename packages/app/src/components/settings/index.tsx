@@ -31,7 +31,7 @@ import { SeparateSettingsCards, useIsNestedCard } from "./nested-cards";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 import { SettingsRowMenu } from "./row-menu";
-export { NestedSettingsCards, SettingsCardHeader } from "./nested-cards";
+export { NestedSettingsCards, SeparateSettingsCards, SettingsCardHeader } from "./nested-cards";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";

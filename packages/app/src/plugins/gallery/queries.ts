@@ -1,4 +1,5 @@
-import { useCallback, useMemo } from "react";
+import { router } from "expo-router";
+import { useMemo } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
 import { preloadMarkdownParser } from "@/components/markdown/parser-ready";
@@ -20,6 +21,7 @@ import {
 import { directoryReader, mergeDirectories } from "./directory";
 import type { ListingAnswer } from "./install-target";
 import { directoryHosts, type PluginHost } from "./plugin-hosts";
+import { buildPluginListingRoute } from "./routes";
 
 // The directory changes when a maintainer publishes, not while someone browses. These queries
 // refetch on mount only once stale, so opening a plugin's page does not fetch them again.
@@ -111,10 +113,10 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
     /** The plugins of the hosts that answered so far. */
     index,
     pending: queries.some((query) => query.isPending),
-    /** The host to read a listing through. Undefined while that is not known. */
+    /** The host's directory to read a listing from. Undefined while that is not known. */
     readerOf: (listingId: string) => directoryReader(directories, listingId),
     prefetch(listingId: string) {
-      const serverId = directoryReader(directories, listingId);
+      const serverId = directoryReader(directories, listingId)?.serverId;
       if (serverId)
         prefetchListing(queryClient, { client: clientOf(serverId), serverId, listingId });
     },
@@ -176,18 +178,27 @@ function prefetchListing(
   );
 }
 
-/** Prefetches from one host's directory. Without a listing, only the Markdown parser is warmed. */
-export function usePrefetchPluginListing(serverId: string) {
+/** Opening what one host's directory lists. */
+export interface ListingLinks {
+  /** Prefetches the listing. Without one, only the Markdown parser is warmed. */
+  prepare(listingId: string | undefined): void;
+  open(listingId: string): void;
+}
+
+export function usePluginListingLinks(serverId: string): ListingLinks {
   const queryClient = useQueryClient();
   const { client, ready } = useHostReady(serverId);
   // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
   const supported = useHostFeature(serverId, "pluginRegistry");
-  return useCallback(
-    (listingId: string | undefined) => {
-      preloadMarkdownParser();
-      if (!ready || !supported || !client || !listingId) return;
-      prefetchListing(queryClient, { client, serverId, listingId });
-    },
+  return useMemo(
+    () => ({
+      prepare(listingId) {
+        preloadMarkdownParser();
+        if (!ready || !supported || !client || !listingId) return;
+        prefetchListing(queryClient, { client, serverId, listingId });
+      },
+      open: (listingId) => router.push(buildPluginListingRoute(listingId, serverId)),
+    }),
     [client, queryClient, ready, serverId, supported],
   );
 }

@@ -13,7 +13,7 @@ import {
   usePluginPageSettings,
   type PluginPageSubject,
 } from "./page-settings";
-import { findPlugin, type PluginHost } from "./plugin-hosts";
+import { findPlugin, hostPlugins, type PluginHost } from "./plugin-hosts";
 import { copyOf, listedPlugin, pluginHost } from "./plugin-hosts.fixtures";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -78,7 +78,7 @@ afterEach(() => {
 });
 
 function SettingsOf({ hosts }: { hosts: readonly PluginHost[] }) {
-  const settings = usePluginPageSettings(hosts, LISTING, findPlugin(hosts, LISTING));
+  const settings = usePluginPageSettings(hosts, LISTING, findPlugin(hostPlugins(hosts), LISTING));
   return settings ? <PluginPageSettingsCards settings={settings} named={hosts.length > 1} /> : null;
 }
 
@@ -98,7 +98,6 @@ function renderSettings(hosts: readonly PluginHost[]) {
     act(() => root.unmount());
     container.remove();
   };
-  return container;
 }
 
 const card = (serverId: string) => page.getByTestId(`plugin-settings-${serverId}`);
@@ -115,8 +114,8 @@ it("shows each host's settings in a card of its own, on its own screen", async (
 });
 
 it("leaves the only host out of its settings", async () => {
-  const container = renderSettings([laptop]);
+  renderSettings([laptop]);
   await expect.element(page.getByText("General of laptop")).toBeInTheDocument();
   await expect.element(card("laptop")).not.toBeInTheDocument();
-  expect(container.textContent).toBe("GeneralAdvancedGeneral of laptop");
+  await expect.element(page.getByText("laptop", { exact: true })).not.toBeInTheDocument();
 });

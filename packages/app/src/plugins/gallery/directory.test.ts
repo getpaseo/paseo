@@ -78,10 +78,13 @@ describe("directoryReader", () => {
     index,
   });
 
-  it("reads a listing through the first host that lists it", () => {
+  it("reads a listing from the first host that lists it, under that host's registry", () => {
     const directories = [answered("laptop", main), answered("desk", team)];
-    expect(directoryReader(directories, "acme/timer")).toBe("laptop");
-    expect(directoryReader(directories, "team/deploy")).toBe("desk");
+    expect(directoryReader(directories, "acme/timer")?.serverId).toBe("laptop");
+    expect(directoryReader(directories, "team/deploy")).toMatchObject({
+      serverId: "desk",
+      index: { registry: { name: "team" } },
+    });
   });
 
   it("waits for an earlier host instead of changing its answer later", () => {
@@ -91,7 +94,7 @@ describe("directoryReader", () => {
 
   it("asks the first host about a listing no directory has", () => {
     const directories = [answered("laptop", main), answered("desk")];
-    expect(directoryReader(directories, "acme/unknown")).toBe("laptop");
+    expect(directoryReader(directories, "acme/unknown")?.serverId).toBe("laptop");
     expect(directoryReader([], "acme/unknown")).toBeUndefined();
   });
 });

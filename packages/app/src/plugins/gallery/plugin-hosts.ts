@@ -192,17 +192,28 @@ export function pluginsAcrossHosts(hosts: readonly PluginHost[]): PluginAcrossHo
     .sort((left, right) => sortName(left).localeCompare(sortName(right)));
 }
 
-/** Plugins by the directory listing they came from. */
-export function pluginsByListing(plugins: readonly PluginAcrossHosts[]) {
-  return new Map(
-    plugins.flatMap((entry) => (entry.listingId ? [[entry.listingId, entry] as const] : [])),
-  );
-}
-
 /** Which plugin a page is for: one installed on a host, or one listed in the directory. */
 export type PluginSubject =
   | { kind: "installed"; serverId: string; pluginId: string }
-  | { kind: "listing"; listingId: string };
+  /** `serverId` is the host whose directory the link came from. */
+  | { kind: "listing"; listingId: string; serverId?: string };
+
+/** The hosts, and every plugin on them by plugin and by listing. */
+export interface HostPlugins {
+  hosts: readonly PluginHost[];
+  /** Every plugin on every ready host. */
+  plugins: readonly PluginAcrossHosts[];
+  /** The same plugins by the directory listing they came from. */
+  byListing: ReadonlyMap<string, PluginAcrossHosts>;
+}
+
+export function hostPlugins(hosts: readonly PluginHost[]): HostPlugins {
+  const plugins = pluginsAcrossHosts(hosts);
+  const byListing = new Map(
+    plugins.flatMap((entry) => (entry.listingId ? [[entry.listingId, entry] as const] : [])),
+  );
+  return { hosts, plugins, byListing };
+}
 
 /**
  * The plugin a page is for, on every ready host that has it. A link names one host, which can be
@@ -210,11 +221,10 @@ export type PluginSubject =
  * copy last seen on that host. Undefined when it is installed nowhere.
  */
 export function findPlugin(
-  hosts: readonly PluginHost[],
+  { hosts, plugins, byListing }: HostPlugins,
   subject: PluginSubject,
 ): PluginAcrossHosts | undefined {
-  const plugins = pluginsAcrossHosts(hosts);
-  if (subject.kind === "listing") return pluginsByListing(plugins).get(subject.listingId);
+  if (subject.kind === "listing") return byListing.get(subject.listingId);
   const { pluginId, serverId } = subject;
   const host = hosts.find((item) => item.serverId === serverId);
   const lastSeen = host && findCopy(host, pluginId);

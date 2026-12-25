@@ -5,6 +5,7 @@ import {
   directoryHost,
   directoryHosts,
   findPlugin,
+  hostPlugins,
   hostsHaveSettled,
   installHostState,
   pluginCopy,
@@ -262,7 +263,7 @@ describe("pluginHostRow", () => {
   it("shows a host as offline whatever it had when last seen", () => {
     const gone = pluginHost("gone", [copyOf(localPlugin("scratch"))], { state: "offline" });
     const subject = { kind: "installed", serverId: "gone", pluginId: "scratch" } as const;
-    expect(pluginHostRow(gone, findPlugin([gone], subject)!, undefined)).toEqual({
+    expect(pluginHostRow(gone, findPlugin(hostPlugins([gone]), subject)!, undefined)).toEqual({
       kind: "offline",
     });
   });
@@ -295,25 +296,31 @@ describe("findPlugin", () => {
     ({ kind: "installed", serverId, pluginId }) as const;
 
   it("finds every host's copy, whichever host the link names", () => {
-    expect(copyNames(findPlugin(hosts, on("desk", "acme/notes"))!.copies)).toEqual([
+    expect(copyNames(findPlugin(hostPlugins(hosts), on("desk", "acme/notes"))!.copies)).toEqual([
       "laptop",
       "desk",
     ]);
-    expect(copyNames(findPlugin(hosts, on("box", "acme/notes"))!.copies)).toEqual([
+    expect(copyNames(findPlugin(hostPlugins(hosts), on("box", "acme/notes"))!.copies)).toEqual([
       "laptop",
       "desk",
     ]);
   });
 
   it("finds a listing's plugin once it is installed", () => {
-    expect(findPlugin(hosts, { kind: "listing", listingId: "acme/timer" })?.id).toBe("acme/timer");
-    expect(findPlugin(hosts, { kind: "listing", listingId: "acme/new" })).toBeUndefined();
+    expect(findPlugin(hostPlugins(hosts), { kind: "listing", listingId: "acme/timer" })?.id).toBe(
+      "acme/timer",
+    );
+    expect(
+      findPlugin(hostPlugins(hosts), { kind: "listing", listingId: "acme/new" }),
+    ).toBeUndefined();
   });
 
   it("falls back to what the linked host had before it went offline", () => {
     const gone = pluginHost("gone", [copyOf(localPlugin("draft"))], { state: "offline" });
-    expect(copyNames(findPlugin([laptop, gone], on("gone", "draft"))!.copies)).toEqual(["gone"]);
-    expect(findPlugin([laptop, gone], on("laptop", "draft"))).toBeUndefined();
+    expect(copyNames(findPlugin(hostPlugins([laptop, gone]), on("gone", "draft"))!.copies)).toEqual(
+      ["gone"],
+    );
+    expect(findPlugin(hostPlugins([laptop, gone]), on("laptop", "draft"))).toBeUndefined();
   });
 });
 

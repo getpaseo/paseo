@@ -9,6 +9,7 @@ import {
   type PluginListingIndex,
   type PluginListing,
 } from "@getpaseo/protocol/plugin-registry";
+import type { PluginDirectory } from "./directory";
 
 export type DirectorySort = "popular" | "recent" | "name";
 export const ALL_CATEGORIES = "all";
@@ -137,6 +138,6 @@ export function featuredListings(index: PluginListingIndex): PluginListing[] {
   return index.featured.flatMap((id) => byId.get(id) ?? []);
 }
 
-export function categoryLabel(index: PluginListingIndex, slug: string): string {
+export function categoryLabel(index: PluginDirectory, slug: string): string {
   return index.categories.find((category) => category.slug === slug)?.label ?? slug;
 }

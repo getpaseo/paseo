@@ -33,7 +33,8 @@ import {
   type PluginHost,
 } from "./plugin-hosts";
 import { PluginRow, type PluginRowNote } from "./plugin-row";
-import { buildPluginListingRoute, buildPluginPageRoute } from "./routes";
+import type { ListingLinks } from "./queries";
+import { buildPluginPageRoute } from "./routes";
 import type { PluginGallery } from "./use-plugin-gallery";
 
 export function installedPluginDescription(
@@ -71,21 +72,18 @@ interface EntryRowProps {
   gallery: PluginGallery;
   entry: PluginAcrossHosts;
   listing?: PluginListing;
-  onPrepareOpen(listingId: string | undefined): void;
+  links: ListingLinks;
 }
 
 /** What every row for an installed plugin shows and opens: its page on the first host it is on. */
-function useEntryRow({ entry, listing, onPrepareOpen }: EntryRowProps) {
+function useEntryRow({ entry, listing, links }: EntryRowProps) {
   const name = pluginDisplayName(entry.plugin);
   const { serverId } = entry.copies[0]!.host;
   const open = useCallback(
     () => router.push(buildPluginPageRoute(serverId, entry.id)),
     [entry.id, serverId],
   );
-  const prepare = useCallback(
-    () => onPrepareOpen(entry.listingId),
-    [entry.listingId, onPrepareOpen],
-  );
+  const prepare = useCallback(() => links.prepare(entry.listingId), [entry.listingId, links]);
   return {
     name,
     icon: listing?.icon,
@@ -278,14 +276,14 @@ function OtherHostRow({
   onInstall(entry: PluginAcrossHosts): void;
 }) {
   const { t, i18n } = useTranslation();
-  const { gallery, entry, listing } = props;
+  const { gallery, entry, listing, links } = props;
   const row = useEntryRow(props);
   const subjects = { listingId: entry.listingId, pluginId: entry.id };
   const { progress, installError } = usePluginActivity(gallery, subjects, undefined);
   const { listingId } = entry;
   const openListing = useCallback(() => {
-    if (listingId) router.push(buildPluginListingRoute(listingId));
-  }, [listingId]);
+    if (listingId) links.open(listingId);
+  }, [links, listingId]);
   const install = useCallback(() => onInstall(entry), [entry, onInstall]);
   const hostLabels = entry.copies.map((copy) => copy.host.label).join(", ");
   const label = installError
@@ -342,7 +340,7 @@ export function InstalledTab({
   query,
   onBrowse,
   onInstall,
-  onPrepareOpen,
+  links,
 }: {
   gallery: PluginGallery;
   /** One host's directory by listing ID, for icons and authors. Empty until it loads. */
@@ -352,7 +350,7 @@ export function InstalledTab({
   onBrowse?(): void;
   /** Asks before installing. */
   onInstall(target: InstallTarget): void;
-  onPrepareOpen(listingId: string | undefined): void;
+  links: ListingLinks;
 }) {
   const { t, i18n } = useTranslation();
   const { commands, hosts, plugins, scope } = gallery;
@@ -433,7 +431,7 @@ export function InstalledTab({
   const offline = useMemo(() => (host ? undefined : <OfflineHosts hosts={hosts} />), [host, hosts]);
 
   function rowProps(entry: PluginAcrossHosts) {
-    return { gallery, entry, listing: listingOf(entry), onPrepareOpen };
+    return { gallery, entry, listing: listingOf(entry), links };
   }
   const rows = shown.map((entry) =>
     host ? (

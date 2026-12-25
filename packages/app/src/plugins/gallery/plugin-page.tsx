@@ -11,7 +11,6 @@ import {
   selectRelatedPlugins,
   type PluginListing,
   type PluginListingDetail,
-  type PluginListingIndex,
 } from "@getpaseo/protocol/plugin-registry";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { useMarkdownParserReady } from "@/components/markdown/parser-ready";
@@ -34,6 +33,7 @@ import { usePluginCatalogStatus } from "@/plugins/registry";
 import { useHostFeature } from "@/runtime/host-features";
 import { usePanelStore } from "@/stores/panel-store";
 import { SPACING } from "@/styles/theme";
+import type { PluginDirectory } from "./directory";
 import { pluginErrorText } from "./error-text";
 import { usePluginActivity, type PluginActivity } from "./host-copy";
 import { HostOfflineAlert } from "./host-states";
@@ -95,21 +95,23 @@ function usePluginPageWidth(): number {
 type PluginPageTab = "settings" | "overview" | "scorecard" | "updates" | "details";
 
 /** Where the plugin is installed, and its listing. */
-function useResolvedPlugin({ hosts }: PluginGallery, subject: PluginPageSubject) {
-  const entry = useMemo(() => findPlugin(hosts, subject), [hosts, subject]);
-  const routeHostId = subject.kind === "installed" ? subject.serverId : undefined;
+function useResolvedPlugin(gallery: PluginGallery, subject: PluginPageSubject) {
+  const { hosts } = gallery;
+  const entry = useMemo(() => findPlugin(gallery, subject), [gallery, subject]);
   // The route may name a host that was removed.
-  const routeHost = hosts.find((host) => host.serverId === routeHostId);
+  const routeHost = hosts.find((host) => host.serverId === subject.serverId);
   // Two directories can list different plugins by one ID, so the host in the route answers first.
   const directory = useMergedPluginDirectory(
     routeHost ? [routeHost, ...hosts.filter((host) => host !== routeHost)] : hosts,
   );
   const listingId = subject.kind === "listing" ? subject.listingId : entry?.listingId;
-  const reader = listingId && directory.readerOf(listingId);
+  const source = listingId ? directory.readerOf(listingId) : undefined;
+  const reader = source?.serverId;
   const detail = usePluginListing(reader ?? "", listingId);
   const listing = detail.data ?? directory.index?.plugins.find((item) => item.id === listingId);
   const detailLoading = detail.isLoading || (!reader && directory.pending);
-  const hostLoading = routeHost ? hostIsLoading(routeHost) : !hostsHaveSettled(hosts);
+  const hostLoading =
+    subject.kind === "installed" && routeHost ? hostIsLoading(routeHost) : !hostsHaveSettled(hosts);
   return {
     routeHost,
     entry,
@@ -120,6 +122,7 @@ function useResolvedPlugin({ hosts }: PluginGallery, subject: PluginPageSubject)
     detailLoading,
     detailError: detail.error,
     directory,
+    reviewPolicyUrl: source?.index?.registry.reviewPolicyUrl,
     loading: (hostLoading && !entry) || (subject.kind === "listing" && detailLoading && !listing),
   };
 }
@@ -833,7 +836,7 @@ function ListedPluginLayout({
 
 function useListingDirectoryFacts(
   listing: PluginListing | undefined,
-  directory: PluginListingIndex | undefined,
+  directory: PluginDirectory | undefined,
 ) {
   const relatedPlugins = useMemo(
     () => (listing && directory ? selectRelatedPlugins(directory.plugins, listing, 6) : []),
@@ -900,15 +903,15 @@ function usePluginPageInstall({ entry, listing, detail, reader }: ResolvedPlugin
 /** Once the last host's copy is gone, an installed plugin's page has nothing left to show. */
 function useLeaveOnRemoved(
   subject: PluginPageSubject,
-  { entry, listingId }: ResolvedPlugin,
+  { entry, listingId, reader }: ResolvedPlugin,
   onBack: () => void,
 ) {
   const elsewhere = (entry?.copies.length ?? 0) > 1;
   return useCallback(() => {
     if (subject.kind !== "installed" || elsewhere) return;
-    if (listingId) router.replace(buildPluginListingRoute(listingId));
+    if (listingId) router.replace(buildPluginListingRoute(listingId, reader));
     else onBack();
-  }, [elsewhere, listingId, onBack, subject.kind]);
+  }, [elsewhere, listingId, onBack, reader, subject.kind]);
 }
 
 /** The app's own list of plugins is still loading, and it may have settings for this page. */
@@ -1016,7 +1019,7 @@ function PluginPageContent({
           listing={listing}
           plugin={multiHost ? undefined : entry?.plugin}
           detail={detail}
-          reviewPolicyUrl={directory?.registry.reviewPolicyUrl}
+          reviewPolicyUrl={resolved.reviewPolicyUrl}
           scorecardsSupported={scorecardsSupported}
           overviewLoading={detailLoading}
           markdownReady={markdownReady}
@@ -1032,10 +1035,7 @@ function PluginPageContent({
       )}
 
       {listing && !detailPending && markdownReady ? (
-        <RelatedPluginsSection
-          plugins={facts.relatedPlugins}
-          onPrepareOpen={resolved.directory.prefetch}
-        />
+        <RelatedPluginsSection plugins={facts.relatedPlugins} directory={resolved.directory} />
       ) : null}
 
       {installTarget ? (

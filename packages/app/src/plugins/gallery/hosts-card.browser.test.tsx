@@ -9,7 +9,7 @@ import { i18n } from "@/i18n/i18next";
 import type { PluginCommands } from "./commands";
 import { PluginHostsCard } from "./hosts-card";
 import type { PluginOperation } from "./operations";
-import { findPlugin, pluginsByListing, type HostCopy, type PluginHost } from "./plugin-hosts";
+import { findPlugin, hostPlugins, type HostCopy, type PluginHost } from "./plugin-hosts";
 import { copyOf, listedPlugin, localPlugin, pluginHost, updateFor } from "./plugin-hosts.fixtures";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -46,15 +46,13 @@ function renderCard(
 ) {
   vi.stubGlobal("React", React);
   const { asked, commands } = recordingCommands();
-  const entry = findPlugin(hosts, { kind: "installed", serverId: "", pluginId });
-  const plugins = entry ? [entry] : [];
+  const plugins = hostPlugins(hosts);
+  const entry = findPlugin(plugins, { kind: "installed", serverId: "", pluginId });
   const card: ComponentProps<typeof PluginHostsCard> = {
     gallery: {
-      hosts,
+      ...plugins,
       scope: { kind: "all" },
       shown: hosts,
-      plugins,
-      byListing: pluginsByListing(plugins),
       commands,
     },
     entry,

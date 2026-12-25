@@ -4,7 +4,7 @@ import { gotoAppShell } from "./app";
 import { keepStorageOnNextLoad, replaceHostsAndReload } from "./hosts";
 import { LISTING } from "./plugin-directory";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { openPlugins, pluginPageRoute, pluginRow } from "./plugin-gallery";
+import { openPlugins, pluginPageHost, pluginPageRoute, pluginRow } from "./plugin-gallery";
 
 /** Plugins on several hosts: which hosts have a plugin, and acting on some or all of them. */
 
@@ -40,6 +40,17 @@ export function installSheet(page: Page) {
 
 export async function openListingInstall(page: Page): Promise<void> {
   await page.getByTestId(`plugin-install-${LISTING.id}`).filter({ visible: true }).click();
+  await expect(installSheet(page)).toBeVisible();
+}
+
+/** Opens the install sheet from one host's row on the plugin's page. */
+export async function openPageInstall(
+  page: Page,
+  host: { serverId: string; label: string },
+): Promise<void> {
+  await pluginPageHost(page, host.serverId)
+    .getByRole("button", { name: `Install ${host.label}` })
+    .click();
   await expect(installSheet(page)).toBeVisible();
 }
 

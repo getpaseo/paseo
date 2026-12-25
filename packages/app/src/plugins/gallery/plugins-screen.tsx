@@ -25,7 +25,7 @@ import {
 } from "./plugin-hosts";
 import { PluginHostFilter } from "./plugin-host-filter";
 import { PluginsOffAlert } from "./plugins-off-alert";
-import { usePluginDirectory, usePrefetchPluginListing } from "./queries";
+import { usePluginDirectory, usePluginListingLinks } from "./queries";
 import { choosePluginHost } from "./scope-store";
 import { usePluginGallery, type PluginGallery } from "./use-plugin-gallery";
 
@@ -109,7 +109,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
   const { hosts, scope, shown } = gallery;
   const readerId = directoryHost(hosts, scope)?.serverId ?? "";
   const directory = usePluginDirectory(readerId);
-  const prepareOpen = usePrefetchPluginListing(readerId);
+  const links = usePluginListingLinks(readerId);
   const [query, setQuery] = useState("");
   const [installTarget, setInstallTarget] = useState<InstallTarget | null>(null);
 
@@ -147,7 +147,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
           query={query}
           onBrowse={canBrowse ? browse : undefined}
           onInstall={setInstallTarget}
-          onPrepareOpen={prepareOpen}
+          links={links}
         />
       ) : (
         <BrowseTab
@@ -155,7 +155,7 @@ function PluginsScreenBody({ gallery }: { gallery: PluginGallery }) {
           directory={directory}
           query={query}
           onInstall={installListing}
-          onPrepareOpen={prepareOpen}
+          links={links}
         />
       );
   }

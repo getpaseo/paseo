@@ -1,5 +1,5 @@
 import { expect } from "../support/fixtures";
-import { test } from "../support/helpers/plugin-directory";
+import { openListingPage, test } from "../support/helpers/plugin-directory";
 import {
   confirmInstall,
   expectPluginHosts,
@@ -9,6 +9,7 @@ import {
   installSheet,
   openHostsMenu,
   openListingInstall,
+  openPageInstall,
   openPluginLink,
   openPluginsWithHosts,
   selectHostAction,
@@ -85,9 +86,7 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await openPluginPage(page, "Directory example", "directory-example");
     await expect(page.getByTestId("plugin-page-hosts")).toContainText("build-box is offline");
     await expect(pluginPageHost(page, workstation.serverId)).toContainText("Not installed");
-    await pluginPageHost(page, workstation.serverId)
-      .getByRole("button", { name: "Install workstation" })
-      .click();
+    await openPageInstall(page, workstation);
     await confirmInstall(page, "on workstation");
     await expect(pluginPageHost(page, workstation.serverId)).toContainText("Enabled", {
       timeout: 60_000,
@@ -163,6 +162,15 @@ test("an install only reaches the hosts whose directory lists the plugin shown",
   ).toContainText("Directory differs");
   await confirmInstall(page, "on laptop");
   await expectPluginHosts(page, "1 of 2 hosts");
+
+  await test.step("opened from the other host's directory, it installs there as listed", async () => {
+    await selectPluginsHost(page, workstation.serverId);
+    await openListingPage(page);
+    await openPageInstall(page, workstation);
+    await expect(installSheet(page).getByTestId("plugin-install-confirm")).toHaveText(
+      "Install on workstation",
+    );
+  });
 });
 
 test("the install sheet shows what the directory has now, not what was browsed", async ({
