@@ -1,13 +1,38 @@
 import { useState } from "react";
-import { useMutationState } from "@tanstack/react-query";
+import {
+  useMutation,
+  useMutationState,
+  useQueryClient,
+  type MutationState,
+} from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { dropProvidersSnapshotEntry } from "@/data/providers-snapshot";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import type { ProviderEntry } from "./provider-config";
 
-/**
- * Names the Removes on one host. The list row that starts one and the page open beside it are not
- * the same component, so both read it from here. A Remove's variables are the provider's entry.
- */
-export function providerRemovalKey(serverId: string) {
+// The list row that starts a Remove and the page open beside it are not the same component, so
+// both read it from the mutation.
+function removalKey(serverId: string) {
   return ["provider-removal", serverId] as const;
+}
+
+/** Removes a provider from the host's config, and then from the cached list. */
+export function useRemoveFromHost(serverId: string): (entry: ProviderEntry) => Promise<void> {
+  const { patchConfig } = useDaemonConfig(serverId);
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+  const { mutateAsync } = useMutation({
+    mutationKey: removalKey(serverId),
+    // The host may be on this machine or the local network while the browser reports offline.
+    networkMode: "always",
+    mutationFn: async (entry: ProviderEntry) => {
+      const saved = await patchConfig({ removeProviders: [entry.provider] });
+      if (!saved) throw new Error(t("workspace.terminal.hostDisconnected"));
+      // The host can answer before it has told the list.
+      dropProvidersSnapshotEntry({ queryClient, serverId, providerId: entry.provider });
+    },
+  });
+  return mutateAsync;
 }
 
 /**
@@ -26,17 +51,16 @@ export function useProviderRemoval({
   listed: boolean;
 }): ProviderEntry | null {
   const removals = useMutationState({
-    filters: { mutationKey: providerRemovalKey(serverId) },
-    select: (mutation) => mutation.state,
+    filters: { mutationKey: removalKey(serverId) },
+    // Only `useRemoveFromHost` writes under this key.
+    select: (mutation) => mutation.state as MutationState<void, Error, ProviderEntry>,
   });
-  const latest = removals.findLast(
-    (removal) => (removal.variables as ProviderEntry).provider === providerId,
-  );
+  const latest = removals.findLast((removal) => removal.variables?.provider === providerId);
   // A removal that finished before this opened is history: the provider is just not there.
   const [finishedBefore] = useState(() =>
     latest?.status === "success" ? latest.submittedAt : null,
   );
   if (!latest) return null;
   const succeeded = latest.status === "success" && !listed && latest.submittedAt !== finishedBefore;
-  return latest.status === "pending" || succeeded ? (latest.variables as ProviderEntry) : null;
+  return latest.status === "pending" || succeeded ? (latest.variables ?? null) : null;
 }

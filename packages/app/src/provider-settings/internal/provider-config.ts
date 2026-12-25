@@ -10,7 +10,6 @@ import {
   getAcpProviderCatalog,
   type AcpProviderCatalogItem,
 } from "@/hooks/use-acp-provider-catalog";
-import { dropProvidersSnapshotEntry } from "@/data/providers-snapshot";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { selectHostFeature, useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -23,7 +22,7 @@ import {
   type NewInstance,
 } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
-import { providerRemovalKey } from "./provider-removal";
+import { useRemoveFromHost } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
@@ -54,7 +53,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const toast = useToast();
   const { config, patchConfig } = useDaemonConfig(serverId);
   const { entries, refresh } = useProvidersSnapshot(serverId);
-  const queryClient = useQueryClient();
+  const removeFromHost = useRemoveFromHost(serverId);
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
   const removingRef = useRef<string | null>(null);
   const [addingProviderId, setAddingProviderId] = useState<string | null>(null);
@@ -97,17 +96,6 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     },
     [config, supportsProviderRemoval],
   );
-
-  const { mutateAsync: removeFromHost } = useMutation({
-    mutationKey: providerRemovalKey(serverId),
-    networkMode: "always",
-    mutationFn: async (entry: ProviderEntry) => {
-      const saved = await patchConfig({ removeProviders: [entry.provider] });
-      if (!saved) throw new Error(t("workspace.terminal.hostDisconnected"));
-      // The host can answer before it has told the list.
-      dropProvidersSnapshotEntry({ queryClient, serverId, providerId: entry.provider });
-    },
-  });
 
   const remove = useCallback(
     async (entry: ProviderEntry, providerLabel: string) => {
