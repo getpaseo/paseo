@@ -27,6 +27,7 @@ import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
 import { PromptText } from "@/rich-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
+import type { QualifierPaint, RenderQualifier } from "@/components/row-qualifier";
 import type {
   ResolvedAuthor,
   TaskActivity,
@@ -65,7 +66,7 @@ import Plus from "lucide-react-native/icons/plus";
 import Scissors from "lucide-react-native/icons/scissors";
 import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
 import XCircle from "lucide-react-native/icons/circle-x";
-import type { ComponentType, ReactElement, ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import * as React from "react";
 import {
   createContext,
@@ -980,15 +981,18 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     opacity: 0.72,
   },
-  secondaryLabel: {
+  // Shared by the secondary label and the qualifier.
+  secondaryText: {
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+  },
+  secondaryLabel: {
     marginLeft: theme.spacing[2],
   },
-  secondaryLabelActive: {
+  secondaryTextActive: {
     color: theme.colors.foreground,
   },
   openFileButton: {
@@ -1610,7 +1614,7 @@ interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
   /** Sits between the labels and keeps its width while the secondary label truncates. Memoize it. */
-  qualifier?: ReactElement;
+  renderQualifier?: RenderQualifier;
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1651,7 +1655,8 @@ interface ExpandableBadgeLabelRowProps {
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
-  qualifier?: ReactElement;
+  renderQualifier?: RenderQualifier;
+  qualifierPaint: QualifierPaint;
   isLoading: boolean;
 }
 
@@ -1660,16 +1665,23 @@ function ExpandableBadgeLabelRow({
   labelStyle,
   secondaryLabel,
   secondaryLabelStyle,
-  qualifier,
+  renderQualifier,
+  qualifierPaint,
   isLoading,
 }: ExpandableBadgeLabelRowProps) {
   const measuring = useLabelMeasurements(isLoading);
+  const restingSecondaryLabelStyle = useMemo(
+    () => [expandableBadgeStylesheet.secondaryText, expandableBadgeStylesheet.secondaryLabel],
+    [],
+  );
   return (
     <View style={expandableBadgeStylesheet.labelRow} onLayout={measuring.onRowLayout}>
       <Text style={labelStyle} numberOfLines={1} onLayout={measuring.onLabelLayout}>
         {label}
       </Text>
-      {qualifier ? <View style={expandableBadgeStylesheet.qualifier}>{qualifier}</View> : null}
+      {renderQualifier ? (
+        <View style={expandableBadgeStylesheet.qualifier}>{renderQualifier(qualifierPaint)}</View>
+      ) : null}
       <ExpandableBadgeSecondaryLabel
         secondaryLabel={secondaryLabel}
         secondaryLabelStyle={secondaryLabelStyle}
@@ -1680,9 +1692,10 @@ function ExpandableBadgeLabelRow({
           label={label}
           secondaryLabel={secondaryLabel}
           labelStyle={expandableBadgeStylesheet.label}
-          secondaryLabelStyle={expandableBadgeStylesheet.secondaryLabel}
-          qualifier={qualifier}
+          secondaryLabelStyle={restingSecondaryLabelStyle}
+          renderQualifier={renderQualifier}
           qualifierStyle={expandableBadgeStylesheet.qualifier}
+          qualifierTextStyle={expandableBadgeStylesheet.secondaryText}
           measurements={measuring.measurements}
         />
       ) : null}
@@ -1792,7 +1805,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
-  qualifier,
+  renderQualifier,
   icon,
   isExpanded,
   onToggle,
@@ -1887,12 +1900,26 @@ export const ExpandableBadge = memo(function ExpandableBadge({
     [isActive, isLoading],
   );
 
-  const secondaryLabelStyle = useMemo(
+  // The title and the qualifier share this; the title only adds its margin.
+  const secondaryTextStyle = useMemo(
     () => [
-      expandableBadgeStylesheet.secondaryLabel,
-      isActive && expandableBadgeStylesheet.secondaryLabelActive,
+      expandableBadgeStylesheet.secondaryText,
+      isActive && expandableBadgeStylesheet.secondaryTextActive,
     ],
     [isActive],
+  );
+
+  const secondaryLabelStyle = useMemo(
+    () => [...secondaryTextStyle, expandableBadgeStylesheet.secondaryLabel],
+    [secondaryTextStyle],
+  );
+
+  const qualifierPaint = useMemo<QualifierPaint>(
+    () => ({
+      textStyle: secondaryTextStyle,
+      iconColorMapping: isActive ? foregroundColorMapping : foregroundMutedColorMapping,
+    }),
+    [isActive, secondaryTextStyle],
   );
 
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
@@ -1934,7 +1961,8 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
             secondaryLabelStyle={secondaryLabelStyle}
-            qualifier={qualifier}
+            renderQualifier={renderQualifier}
+            qualifierPaint={qualifierPaint}
             isLoading={isLoading}
           />
         </Pressable>
@@ -1968,7 +1996,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
   if (previous.secondaryLabel !== next.secondaryLabel) return false;
-  if (previous.qualifier !== next.qualifier) return false;
+  if (previous.renderQualifier !== next.renderQualifier) return false;
   if (previous.icon !== next.icon) return false;
   if (previous.isExpanded !== next.isExpanded) return false;
   if (previous.style !== next.style) return false;
@@ -2161,7 +2189,7 @@ export const ToolCall = memo(function ToolCall({
       testID="tool-call-badge"
       label={presentation.displayName}
       secondaryLabel={presentation.summary}
-      qualifier={presentation.qualifier}
+      renderQualifier={presentation.renderQualifier}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}
