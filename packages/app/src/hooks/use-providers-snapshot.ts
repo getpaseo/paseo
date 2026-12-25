@@ -15,6 +15,7 @@ import {
   providersSnapshotQueryRoot,
   fetchProvidersSnapshot,
   refreshAndApplyProvidersSnapshot,
+  replaceProvidersSnapshotFetch,
 } from "@/data/providers-snapshot";
 
 export {
@@ -63,6 +64,11 @@ interface UseProvidersSnapshotResult {
   error: string | null;
   supportsSnapshot: boolean;
   refresh: (providers?: AgentProvider[]) => Promise<void>;
+  /**
+   * Reads the list again without checking any provider, so a change the host has answered shows.
+   * A failed read leaves the list for the host's next update.
+   */
+  reload: () => Promise<void>;
   refetchIfStale: (
     selectedProvider?: AgentProvider | null,
     options?: { fixedProvider?: boolean },
@@ -130,6 +136,11 @@ export function useProvidersSnapshot(
     [refreshSnapshot],
   );
 
+  const reload = useCallback(async () => {
+    if (!client || !serverId) return;
+    await replaceProvidersSnapshotFetch({ client, queryClient, serverId, cwd }).catch(() => {});
+  }, [client, cwd, queryClient, serverId]);
+
   const refetchIfStale = useCallback(
     (selectedProvider?: AgentProvider | null, refetchOptions?: { fixedProvider?: boolean }) => {
       const decision = selectorOpenRefetchDecision({
@@ -155,6 +166,7 @@ export function useProvidersSnapshot(
     error: snapshotQuery.error instanceof Error ? snapshotQuery.error.message : null,
     supportsSnapshot,
     refresh,
+    reload,
     refetchIfStale,
   };
 }

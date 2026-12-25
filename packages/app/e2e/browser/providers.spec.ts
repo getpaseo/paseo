@@ -154,6 +154,7 @@ const MOBILE_VIEWPORT = { width: 390, height: 844 };
 const MISSING_NOTICE = '[data-testid="provider-detail-missing"]';
 const CONFIG_RESPONSE = "set_daemon_config_response";
 const REFRESH_RESPONSE = "refresh_providers_snapshot_response";
+const SNAPSHOT_UPDATE = "providers_snapshot_update";
 
 interface ProviderRemovalDaemonClient {
   connect(): Promise<void>;
@@ -857,6 +858,8 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
 
     await test.step("removes the open provider and closes its page", async () => {
       await watchForMissingNotice(page);
+      // The host can answer a Remove before it has told the list, so the list's news stays held.
+      gate.holdNextServerMessage(SNAPSHOT_UPDATE);
       gate.holdNextServerMessage(CONFIG_RESPONSE);
       await clickRemoveProviderAndAcceptWarning(page, {
         name: ROW_RENAMED.name,
@@ -871,6 +874,7 @@ test("acts on a provider from the menu on its row in the list", async ({ page })
       gate.releaseHeldServerMessage(CONFIG_RESPONSE);
       await expectProvidersListAlone(page);
       await expect(providerListRow(page, ROW_RENAMED.name)).toHaveCount(0);
+      gate.releaseHeldServerMessage(SNAPSHOT_UPDATE);
       await expectMissingNoticeNeverShown(page);
     });
   } finally {

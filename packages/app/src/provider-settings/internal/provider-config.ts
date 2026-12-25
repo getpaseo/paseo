@@ -47,7 +47,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const { t } = useTranslation();
   const toast = useToast();
   const { config, patchConfig } = useDaemonConfig(serverId);
-  const { entries, refresh } = useProvidersSnapshot(serverId);
+  const { entries, refresh, reload } = useProvidersSnapshot(serverId);
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
   const [togglingProviderId, setTogglingProviderId] = useState<string | null>(null);
   const removingRef = useRef<string | null>(null);
@@ -100,6 +100,9 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         if (!confirmed) return false;
         recordRemoval(serverId, { entry, done: false });
         await patchConfig({ removeProviders: [entry.provider] });
+        // The host can answer before it has told the list, and a finished removal of a listed
+        // provider reads as one added back.
+        await reload();
         recordRemoval(serverId, { entry, done: true });
         return true;
       } catch (error) {
@@ -113,7 +116,7 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [patchConfig, serverId, t],
+    [patchConfig, reload, serverId, t],
   );
 
   const add = useCallback(
