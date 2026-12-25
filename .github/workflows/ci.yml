@@ -421,8 +421,24 @@ jobs:
         run: npm run test:unit --workspace=@getpaseo/server -- --shard=1/2
         env: *server_test_env
 
+      # Windows runs every file in `test:integration:files` except those excluded here, and skips
+      # `test:integration:named`. Ubuntu runs all of both. A new file runs on Windows by default.
+      # Exclude one only if nothing it tests differs by OS. See docs/testing.md.
       - name: Run server integration tests
-        run: npm run test:integration --workspace=@getpaseo/server
+        run: >-
+          npm run test:integration:files --workspace=@getpaseo/server --
+          --exclude "src/server/connected-hosts/hosts.e2e.test.ts"
+          --exclude "src/server/plugins/plugin-subscriptions.e2e.test.ts"
+          --exclude "src/server/plugins/closed-provider-session.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/frame-compression.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/mcp-server.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/live-preferences.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/oversized-message.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/creation-status.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/concurrent-agent-refresh.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/agent-archive-overlap.e2e.test.ts"
+          --exclude "src/server/daemon-e2e/persisted-creation-caller.e2e.test.ts"
+          --exclude "src/server/agent/model-catalog.e2e.test.ts"
         env: *server_test_env
 
   # Keep this job scoped to regressions reported on macOS.
