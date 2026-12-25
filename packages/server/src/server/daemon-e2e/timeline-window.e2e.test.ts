@@ -420,6 +420,50 @@ describe("daemon E2E - timeline window", () => {
     expect(after.hasOlder).toBe(true);
   });
 
+  test("scrolling back from a partial turn stops at the cursor, while a prompt jump completes it", async () => {
+    const cwd = tmpCwd();
+    try {
+      const agent = await ctx.client.createAgent({ provider: "codex", cwd });
+      const manager = ctx.daemon.daemon.agentManager;
+      for (const prompt of ["earlier", "latest"]) {
+        await manager.appendTimelineItem(agent.id, { type: "user_message", text: prompt });
+        for (const text of ["one", "two"]) {
+          await manager.appendTimelineItem(agent.id, {
+            type: "assistant_message",
+            messageId: prompt + text,
+            text,
+          });
+        }
+      }
+      // A cached item page can start in the middle of a turn.
+      const tail = await ctx.client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 1 });
+      expect(tail.startCursor?.seq).toBe(6);
+      const before = {
+        direction: "before",
+        cursor: tail.startCursor!,
+        limit: 1,
+        wholeTurns: true,
+      } as const;
+      const older = await ctx.client.fetchAgentTimeline(agent.id, before);
+      expect(older.endCursor?.seq).toBe(5);
+      expect(older.entries.map((row) => row.seqStart)).toEqual([4, 5]);
+      expect(older.hasOlder).toBe(true);
+      const first = await ctx.client.fetchAgentTimeline(agent.id, {
+        ...before,
+        cursor: older.startCursor!,
+      });
+      expect(first.endCursor?.seq).toBe(3);
+      expect(first.hasOlder).toBe(false);
+      expect(
+        [...first.entries, ...older.entries, ...tail.entries].map((row) => row.seqStart),
+      ).toEqual([1, 2, 3, 4, 5, 6]);
+      const jump = await ctx.client.fetchAgentTimeline(agent.id, { ...before, mergeWindow: true });
+      expect(jump.entries.map((row) => row.seqStart)).toEqual([4, 5, 6]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("before fetch does not re-fetch full plain chat history", async () => {
     const cwd = tmpCwd();
     const agent = await ctx.client.createAgent({

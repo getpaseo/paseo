@@ -1291,18 +1291,12 @@ class StoredPageSelection {
     const limit = Math.max(0, Math.floor(input.limit ?? 0));
     const requested = (limit > 0 && this.nthActiveFromEnd(limit, endSeq)) || this.firstActive();
     const start = input.wholeTurns ? this.wholeTurnWindowStart(requested) : requested;
-    // The first active row after the page; undefined when the page reaches the end.
-    let after = this.sql.get<RowShape>(
-      `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ` +
-        "ORDER BY seq_start LIMIT 1",
-      this.scopeId,
-      endSeq,
-    );
-    if (input.wholeTurns && after) {
+    let selectedEnd = endSeq;
+    if (input.wholeTurns && !input.strictBefore) {
       // Choose the window before extending the right edge, so a prompt jump cannot lose its
       // target when the next turn is arbitrarily large.
       let previous = lastInPage;
-      after = undefined;
+      selectedEnd = input.bounds.maxSeq;
       for (const row of this.sql.iterate<RowShape>(
         `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ` +
           "ORDER BY seq_start",
@@ -1310,20 +1304,16 @@ class StoredPageSelection {
         endSeq,
       )) {
         if (!continuesShape(previous, row)) {
-          after = row;
+          selectedEnd = row.seq_start - 1;
           break;
         }
         previous = row;
       }
     }
-    let selectedEnd = endSeq;
-    if (input.wholeTurns) {
-      selectedEnd = after ? after.seq_start - 1 : input.bounds.maxSeq;
-    }
     return {
       entries: readActiveRows(this.sql, this.scopeId, {
         fromSeq: start,
-        beforeSeq: after?.seq_start,
+        beforeSeq: selectedEnd + 1,
       }),
       startSeq: start,
       endSeq: selectedEnd,
