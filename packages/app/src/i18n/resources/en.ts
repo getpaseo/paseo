@@ -3228,7 +3228,8 @@ export const en = {
       },
       status: { running: "running", disabled: "disabled", failed: "failed", required: "required" },
       required: {
-        label: "Required",
+        mark: "Mark required",
+        unmark: "Unmark required",
         description: "Stop daemon if this plugin fails",
         saving: "Saving…",
       },

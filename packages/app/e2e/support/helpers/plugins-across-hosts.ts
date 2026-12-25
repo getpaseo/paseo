@@ -65,6 +65,17 @@ export function hostMenuRow(page: Page, serverId: string) {
   return page.getByTestId(`plugin-host-${serverId}`);
 }
 
+/** Opens one host's actions from its row and picks one. */
+export async function selectHostAction(
+  page: Page,
+  serverId: string,
+  action: "Disable" | "Enable" | "Reload" | "Uninstall",
+): Promise<void> {
+  await openHostsMenu(page);
+  await hostMenuRow(page, serverId).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 export async function expectPluginStatus(page: Page, status: string): Promise<void> {
   await expect(pluginRow(page, PLUGIN_ID)).toContainText(status);
 }

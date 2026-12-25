@@ -1,6 +1,7 @@
 import type { PluginListItem, PluginUpdatePreview } from "@getpaseo/protocol/messages";
 import { formatPluginIdentity } from "@getpaseo/protocol/plugin-source-reference";
 import { installedListingId } from "./listing";
+import type { PluginOperation, PluginOperationKind } from "./operations";
 
 /**
  * `unsupported` hosts are connected but too old to manage plugins, and `failed` ones are connected
@@ -264,24 +265,55 @@ export function pluginsOnOtherHosts(
 /** The hosts where a plugin is not running normally, to name on its row. */
 export function pluginExceptions(entry: PluginAcrossHosts) {
   const failed = entry.copies.filter((copy) => copy.error !== undefined);
-  const off = entry.copies.filter((copy) => copy.error === undefined && !copy.plugin.enabled);
+  const disabled = entry.copies.filter((copy) => copy.error === undefined && !copy.plugin.enabled);
   return {
     failed: failed.map((copy) => copy.host),
-    off: off.map((copy) => copy.host),
-    offEverywhere: off.length === entry.copies.length,
+    disabled: disabled.map((copy) => copy.host),
+    disabledEverywhere: disabled.length === entry.copies.length,
   };
 }
 
-/** The hosts each change to a plugin would reach. */
-export function pluginHostActions(entry: PluginAcrossHosts, hosts: readonly PluginHost[]) {
-  const copies = entry.copies.filter((copy) => copy.host.canManage);
-  return {
-    install: hosts.filter((host) => installHostState(host, entry, entry) === "available"),
-    update: entry.outdated,
-    turnOn: copies.filter((copy) => !copy.plugin.enabled),
-    turnOff: copies.filter((copy) => copy.plugin.enabled),
-    remove: copies,
-  };
+/**
+ * What a host's row says about a plugin, and the one control it ends with: its actions once it is
+ * installed, Install where it can be, or nothing.
+ */
+export type PluginHostRow =
+  | { kind: "changing"; change: PluginOperationKind }
+  | {
+      kind: "installed";
+      copy: HostCopy;
+      state: "failed" | "blocked" | "disabled" | "outdated" | "enabled";
+    }
+  | { kind: "installable"; retry: boolean }
+  | { kind: "notInstallable"; reason: "local" | "permission" | "hostOutdated" }
+  | { kind: "offline" };
+
+export function pluginHostRow(
+  host: PluginHost,
+  entry: PluginAcrossHosts,
+  operation: PluginOperation | undefined,
+): PluginHostRow {
+  if (operation?.status === "running") return { kind: "changing", change: operation.kind };
+  const copy = entry.copies.find((item) => item.host.serverId === host.serverId);
+  if (copy) return { kind: "installed", copy, state: copyState(copy) };
+  switch (installHostState(host, entry, entry)) {
+    case "available":
+      return { kind: "installable", retry: operation?.status === "failed" };
+    case "unavailable":
+      return { kind: "notInstallable", reason: entry.source ? "permission" : "local" };
+    case "unsupported":
+      return { kind: "notInstallable", reason: "hostOutdated" };
+    default:
+      return { kind: "offline" };
+  }
+}
+
+/** What stops the plugin comes before its update, which can wait. */
+function copyState(copy: HostCopy) {
+  if (copy.error !== undefined) return "failed";
+  if (copy.blocked) return "blocked";
+  if (!copy.plugin.enabled) return "disabled";
+  return copy.update ? "outdated" : "enabled";
 }
 
 /** What went wrong on which hosts, one line per error. One configured host is not named. */

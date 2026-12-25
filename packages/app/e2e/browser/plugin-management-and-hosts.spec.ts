@@ -75,7 +75,7 @@ import {
   selectInstalledTab,
   selectPluginPageAction,
   submitSourceInstall,
-  togglePluginRequiredFromPage,
+  changePluginRequiredFromPage,
   turnOffPluginsFromMenu,
   turnOnPluginsFromAlert,
   turnOnPluginsFromMenu,
@@ -1060,7 +1060,7 @@ managementTest(
     await expectNoPluginRequiredBadge(page, "required-e2e");
 
     await openPluginPage(page, "required-e2e");
-    await togglePluginRequiredFromPage(page, "required-e2e", false);
+    await changePluginRequiredFromPage(page, "required-e2e", "Mark required");
     await expectToast(page, "Marked required-e2e as required");
     await expect(
       page.getByText("required", { exact: true }).filter({ visible: true }),
@@ -1070,7 +1070,7 @@ managementTest(
     await expectPluginRequiredBadge(page, "required-e2e");
 
     await openPluginPage(page, "required-e2e");
-    await togglePluginRequiredFromPage(page, "required-e2e", true);
+    await changePluginRequiredFromPage(page, "required-e2e", "Unmark required");
     await expectToast(page, "required-e2e is no longer required");
     await backToPlugins(page, "required-e2e");
     await expectNoPluginRequiredBadge(page, "required-e2e");
@@ -1081,7 +1081,7 @@ managementTest(
     await openPlugins(page);
     await openPluginPage(page, "required-e2e");
     await openPluginPageActions(page, "required-e2e");
-    await expect(page.getByRole("checkbox", { name: /Required/ })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: /required/ })).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: "Reload", exact: true })).toBeVisible();
   },
 );
