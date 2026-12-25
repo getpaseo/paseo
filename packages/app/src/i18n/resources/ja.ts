@@ -4279,6 +4279,9 @@ export const ja: TranslationResources = {
       },
       dangerZone: "危険な操作",
       removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
+      discardTitle: "変更を破棄しますか？",
+      discardMessage: "このプロジェクトに未保存の変更があります。",
+      discardConfirm: "破棄",
     },
   },
   externalProtocolPrompt: {

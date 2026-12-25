@@ -4241,6 +4241,9 @@ export const zhCN: TranslationResources = {
       },
       dangerZone: "危险操作",
       removeHint: "从 Paseo 移除此项目，不会删除磁盘上的文件",
+      discardTitle: "放弃更改？",
+      discardMessage: "此项目有未保存的更改。",
+      discardConfirm: "放弃",
     },
   },
   externalProtocolPrompt: {

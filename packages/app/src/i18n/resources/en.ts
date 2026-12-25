@@ -4411,6 +4411,9 @@ export const en = {
       },
       dangerZone: "Danger zone",
       removeHint: "Removes this project from Paseo without deleting files on disk",
+      discardTitle: "Discard changes?",
+      discardMessage: "You have unsaved changes to this project.",
+      discardConfirm: "Discard",
     },
   },
   externalProtocolPrompt: {

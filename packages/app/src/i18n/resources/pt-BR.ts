@@ -4299,6 +4299,9 @@ export const ptBR: TranslationResources = {
       },
       dangerZone: "Zona de perigo",
       removeHint: "Remove este projeto do Paseo sem excluir os arquivos no disco",
+      discardTitle: "Descartar alterações?",
+      discardMessage: "Você tem alterações não salvas neste projeto.",
+      discardConfirm: "Descartar",
     },
   },
   externalProtocolPrompt: {

@@ -4374,6 +4374,9 @@ export const ru: TranslationResources = {
       },
       dangerZone: "Опасная зона",
       removeHint: "Удаляет проект из Paseo, не затрагивая файлы на диске",
+      discardTitle: "Отменить изменения?",
+      discardMessage: "В этом проекте есть несохранённые изменения.",
+      discardConfirm: "Отменить",
     },
   },
   externalProtocolPrompt: {

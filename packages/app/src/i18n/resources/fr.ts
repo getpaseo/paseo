@@ -4400,6 +4400,9 @@ export const fr: TranslationResources = {
       },
       dangerZone: "Zone de danger",
       removeHint: "Retire ce projet de Paseo sans supprimer les fichiers sur le disque",
+      discardTitle: "Ignorer les modifications ?",
+      discardMessage: "Vous avez des modifications non enregistrées pour ce projet.",
+      discardConfirm: "Ignorer",
     },
   },
   externalProtocolPrompt: {

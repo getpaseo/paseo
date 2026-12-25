@@ -4320,6 +4320,9 @@ export const ko: TranslationResources = {
       },
       dangerZone: "위험 구역",
       removeHint: "디스크의 파일을 삭제하지 않고 Paseo에서 이 프로젝트를 제거합니다",
+      discardTitle: "변경 사항을 버리시겠습니까?",
+      discardMessage: "이 프로젝트에 저장되지 않은 변경 사항이 있습니다.",
+      discardConfirm: "버리기",
     },
   },
   externalProtocolPrompt: {

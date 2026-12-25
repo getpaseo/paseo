@@ -1,4 +1,19 @@
-import { expect, test } from "../support/fixtures";
+import { expect, test as base } from "../support/fixtures";
+import { gotoAppShell } from "../support/helpers/app";
+import {
+  clickSaveProjectSettings,
+  editWorktreeSetup,
+  openProjectSettings,
+  openProjects,
+  returnToProjectsList,
+} from "../support/helpers/project-settings";
+import {
+  browserBackWithConfirm,
+  recordDiscardQuestions,
+  seedModelProvider,
+  switchSettingsSectionWithConfirm,
+} from "../support/helpers/agent-profiles";
+import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { getServerId } from "../support/helpers/server-id";
 import { chooseProviderAction } from "../support/helpers/provider-header";
@@ -13,19 +28,103 @@ import {
 } from "../support/helpers/settings";
 import {
   PAGES_WINDOW,
+  PHONE_WINDOW,
   SPLIT_WINDOW,
+  backToProjectsWithConfirm,
+  expectProjectBesideList,
+  expectProjectPageAlone,
+  expectProjectsListAlone,
   expectProviderBesideList,
   expectProviderPageAlone,
   expectProvidersListAlone,
+  expectRowHeights,
+  expectRowsAsTallAs,
+  leaveSettings,
+  openProjectSettingsFromSidebar,
   openProviders,
+  projectRow,
+  projectRowLines,
+  projectRows,
+  projectSetup,
+  providerRowLines,
   providerRows,
+  removeOpenProject,
+  rowHeights,
   selectSettingsSection,
+  selectSettingsSectionWithConfirm,
+  selectedProjectRows,
+  selectedProviderRows,
+  tapOwnRowThenProjectWithConfirm,
+  tapProject,
+  tapProjectWithConfirm,
 } from "../support/helpers/settings-list-and-item";
-import { buildProviderSettingsRoute } from "@/utils/host-routes";
+import { buildProjectSettingsRoute, buildProviderSettingsRoute } from "@/utils/host-routes";
 
 const CLAUDE = { id: "claude", name: "Claude" };
 const CODEX = { id: "codex", name: "Codex" };
 const HALF_TYPED = "https://half-ty";
+const HALF_TYPED_SETUP = "npm ins";
+/** Short enough that the lists overflow, so a far-down row starts off screen. */
+const SHORT_SPLIT_WINDOW = { width: SPLIT_WINDOW.width, height: 400 };
+
+interface SeededProject {
+  id: string;
+  /** The key the project's rows are identified by. */
+  key: string;
+  name: string;
+}
+
+function listedProject(workspace: SeededWorkspace): SeededProject {
+  return {
+    id: workspace.projectId,
+    key: workspace.projectKey,
+    name: workspace.projectDisplayName,
+  };
+}
+
+const test = base.extend<{
+  twoProjects: [SeededProject, SeededProject];
+  manyProjects: SeededProject[];
+  longNamedProject: SeededProject;
+  longNamedProvider: { id: string; name: string };
+}>({
+  twoProjects: async ({ page: _page }, provide) => {
+    const first = await seedWorkspace({ repoPrefix: "split-first-" });
+    const second = await seedWorkspace({ repoPrefix: "split-second-" });
+    await provide([listedProject(first), listedProject(second)]);
+    await first.cleanup();
+    await second.cleanup();
+  },
+  manyProjects: async ({ page: _page }, provide) => {
+    const workspaces: SeededWorkspace[] = [];
+    for (let index = 10; index < 22; index += 1) {
+      workspaces.push(await seedWorkspace({ repoPrefix: `split-${index}-`, git: false }));
+    }
+    await provide(workspaces.map(listedProject));
+    for (const workspace of workspaces) await workspace.cleanup();
+  },
+  longNamedProject: async ({ page: _page }, provide) => {
+    const workspace = await seedWorkspace({
+      repoPrefix: "split-a-project-whose-name-runs-well-past-the-edge-of-the-list-column-",
+      git: false,
+    });
+    await provide(listedProject(workspace));
+    await workspace.cleanup();
+  },
+  longNamedProvider: async ({ page: _page }, provide) => {
+    const provider = {
+      id: "split-long-name",
+      name: "Claude for the client work, with a name that runs well past the edge of the column",
+    };
+    const seeded = await seedModelProvider({
+      id: provider.id,
+      label: provider.name,
+      models: [{ id: "split-model", label: "Split model", description: "" }],
+    });
+    await provide(provider);
+    await seeded.restore();
+  },
+});
 
 test.describe("a provider opened from the Providers list", () => {
   test("sits beside the list on a wide window and is one Back press from it", async ({ page }) => {
@@ -191,6 +290,31 @@ test.describe("a provider opened from the Providers list", () => {
     });
   });
 
+  test("keeps each row one height, so nothing moves when its page opens", async ({
+    page,
+    longNamedProvider,
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProviders(page);
+    const rows = providerRowLines(page);
+    const claude = page.getByTestId(`provider-row-${CLAUDE.id}`).filter({ visible: true });
+    await expect(page.getByTestId(`provider-row-${longNamedProvider.id}`)).toBeVisible();
+
+    await expectRowsAsTallAs(rows, claude);
+    const alone = await rowHeights(rows);
+
+    await test.step("beside a page, no row changes height", async () => {
+      await openProviderDetail(page, CLAUDE.name);
+      await expectProviderBesideList(page, CLAUDE);
+      await expectRowHeights(rows, alone);
+    });
+    await test.step("on a phone", async () => {
+      await leaveProviderDetail(page);
+      await page.setViewportSize(PHONE_WINDOW);
+      await expectRowsAsTallAs(rows, claude);
+    });
+  });
+
   test("replaces the list on a window too narrow for both", async ({ page }) => {
     await page.setViewportSize(PAGES_WINDOW);
     await openProviders(page);
@@ -200,4 +324,240 @@ test.describe("a provider opened from the Providers list", () => {
     await leaveProviderDetail(page);
     await expectProvidersListAlone(page);
   });
+});
+
+test.describe("a project opened from the Projects list", () => {
+  test("sits beside the list on a wide window and is one Back press from it", async ({
+    page,
+    twoProjects: [first, second],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await expectProjectsListAlone(page);
+
+    await openProjectSettings(page, first.name);
+    await expectProjectBesideList(page, first);
+    await openProjectSettings(page, second.name);
+    await expectProjectBesideList(page, second);
+
+    // Switching projects replaced the history step, so Back does not revisit the first one.
+    await page.goBack();
+    await expectProjectsListAlone(page);
+    await page.goForward();
+    await expectProjectBesideList(page, second);
+
+    await page.reload();
+    await expectProjectBesideList(page, second);
+
+    await returnToProjectsList(page);
+    await expectProjectsListAlone(page);
+  });
+
+  test("closes from the Projects sidebar row without leaving a dead Back press", async ({
+    page,
+    twoProjects: [first],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await expectProjectBesideList(page, first);
+
+    await selectSettingsSection(page, "projects");
+    await expectProjectsListAlone(page);
+
+    await page.goBack();
+    await expect(page).not.toHaveURL(/\/projects(\/|$)/);
+  });
+
+  test("keeps unsaved input when the window crosses the split width", async ({
+    page,
+    twoProjects: [first],
+  }) => {
+    await page.setViewportSize(PAGES_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await expectProjectPageAlone(page, first);
+    await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+    const setup = page.getByRole("textbox", { name: "Worktree setup commands" });
+
+    await test.step("wider: the list comes beside it", async () => {
+      await page.setViewportSize(SPLIT_WINDOW);
+      await expectProjectBesideList(page, first);
+      await expect(setup).toHaveValue(HALF_TYPED_SETUP);
+    });
+
+    await test.step("narrower again: the page takes the window", async () => {
+      await page.setViewportSize(PAGES_WINDOW);
+      await expectProjectPageAlone(page, first);
+      await expect(setup).toHaveValue(HALF_TYPED_SETUP);
+    });
+  });
+
+  test("asks before another project replaces unsaved edits", async ({
+    page,
+    twoProjects: [first, second],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+    const setup = projectSetup(page);
+
+    await test.step("its own row asks nothing; another project asks once and Cancel stays", async () => {
+      await tapOwnRowThenProjectWithConfirm(page, first.name, second.name);
+      await expectProjectBesideList(page, first);
+      await expect(setup).toHaveValue(HALF_TYPED_SETUP);
+    });
+
+    await test.step("Discard opens the other project", async () => {
+      await tapProjectWithConfirm(page, second.name, "accept");
+      await expectProjectBesideList(page, second);
+      await expect(setup).toHaveValue("");
+    });
+
+    await test.step("saved edits are not asked about", async () => {
+      await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+      await clickSaveProjectSettings(page);
+      await expect(page.getByTestId("app-toast-message")).toHaveText("Project saved");
+      const asked = recordDiscardQuestions(page);
+      await tapProject(page, first.name);
+      await expectProjectBesideList(page, first);
+      expect(asked()).toEqual([]);
+    });
+  });
+
+  test("asks once for each way of leaving a project with unsaved edits", async ({
+    page,
+    twoProjects: [first],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+    const expectEditsKept = async () => {
+      await expectProjectBesideList(page, first);
+      await expect(projectSetup(page)).toHaveValue(HALF_TYPED_SETUP);
+    };
+
+    await test.step("the page's back control", async () => {
+      await backToProjectsWithConfirm(page, "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("the Projects sidebar row", async () => {
+      await selectSettingsSectionWithConfirm(page, "projects", "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("another section", async () => {
+      await switchSettingsSectionWithConfirm(page, "General", "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("browser Back", async () => {
+      await browserBackWithConfirm(page, "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("and Discard leaves", async () => {
+      await browserBackWithConfirm(page, "accept");
+      await expectProjectsListAlone(page);
+    });
+  });
+
+  test("removes a project with unsaved edits asking only about the removal", async ({
+    page,
+    twoProjects: [first, second],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+
+    const asked = await removeOpenProject(page);
+
+    expect(asked).toEqual([expect.stringMatching(/remove/i)]);
+    await expect(projectRows(page)).toHaveCount(1);
+    await expect(projectRow(page, second.key)).toBeVisible();
+  });
+
+  test("keeps each row one height, so nothing moves when its page opens", async ({
+    page,
+    twoProjects: [short],
+    longNamedProject,
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    const rows = projectRowLines(page);
+    const shortRow = projectRow(page, short.key);
+    await expect(projectRow(page, longNamedProject.key)).toBeVisible();
+    await expectRowsAsTallAs(rows, shortRow);
+    const alone = await rowHeights(rows);
+
+    await test.step("beside a page, no row changes height", async () => {
+      await openProjectSettings(page, short.name);
+      await expectProjectBesideList(page, short);
+      await expectRowHeights(rows, alone);
+    });
+    await test.step("on a phone", async () => {
+      await returnToProjectsList(page);
+      await page.setViewportSize(PHONE_WINDOW);
+      await expectRowsAsTallAs(rows, shortRow);
+    });
+  });
+
+  test("is on screen in the list when the page is opened directly", async ({
+    page,
+    manyProjects,
+  }) => {
+    await page.setViewportSize(SHORT_SPLIT_WINDOW);
+    await openProjects(page);
+    const rows = projectRows(page);
+    await expect(rows).toHaveCount(manyProjects.length);
+    // The list is in name order, so the last one seeded is the last row.
+    const last = manyProjects[manyProjects.length - 1];
+    const lastRow = projectRow(page, last.key);
+    await expect(lastRow).not.toBeInViewport();
+
+    await test.step("selecting it by hand leaves the list where it was", async () => {
+      await lastRow.scrollIntoViewIfNeeded();
+      await lastRow.click();
+      await expectProjectBesideList(page, last);
+      await expect(rows.first()).not.toBeInViewport();
+    });
+
+    await test.step("a reload brings the marked row on screen", async () => {
+      await page.reload();
+      await expectProjectBesideList(page, last);
+      await expect(selectedProjectRows(page)).toBeInViewport({ ratio: 1 });
+    });
+
+    await test.step("closing keeps the list there", async () => {
+      await returnToProjectsList(page);
+      await expectProjectsListAlone(page);
+      await expect(lastRow).toBeInViewport();
+      await expect(rows.first()).not.toBeInViewport();
+    });
+
+    await test.step("opening its settings from the sidebar does too", async () => {
+      await leaveSettings(page);
+      await gotoAppShell(page);
+      await openProjectSettingsFromSidebar(page, last.key);
+      await expectAppRoute(page, buildProjectSettingsRoute(getServerId(), last.id));
+      await expect(selectedProjectRows(page)).toBeInViewport({ ratio: 1 });
+    });
+  });
+});
+
+test("a far-down provider is on screen in the list after its page is reloaded", async ({
+  page,
+}) => {
+  await page.setViewportSize(SHORT_SPLIT_WINDOW);
+  await openProviders(page);
+  const rows = providerRows(page);
+  await expect(rows.first()).toBeInViewport();
+  await expect(rows.last()).not.toBeInViewport();
+  await rows.last().scrollIntoViewIfNeeded();
+  await rows.last().click();
+  await expect(page).toHaveURL(/\/providers\/[^/]+$/);
+
+  await page.reload();
+  await expect(selectedProviderRows(page)).toBeInViewport({ ratio: 1 });
+  await expect(rows.first()).not.toBeInViewport();
 });

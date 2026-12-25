@@ -4302,6 +4302,9 @@ export const ar: TranslationResources = {
       },
       dangerZone: "منطقة الخطر",
       removeHint: "يزيل هذا المشروع من Paseo دون حذف الملفات على القرص",
+      discardTitle: "تجاهل التغييرات؟",
+      discardMessage: "لديك تغييرات غير محفوظة في هذا المشروع.",
+      discardConfirm: "تجاهل",
     },
   },
   externalProtocolPrompt: {

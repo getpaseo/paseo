@@ -4319,6 +4319,9 @@ export const es: TranslationResources = {
       },
       dangerZone: "Zona de peligro",
       removeHint: "Quita este proyecto de Paseo sin eliminar los archivos en el disco",
+      discardTitle: "¿Descartar cambios?",
+      discardMessage: "Tienes cambios sin guardar en este proyecto.",
+      discardConfirm: "Descartar",
     },
   },
   externalProtocolPrompt: {
