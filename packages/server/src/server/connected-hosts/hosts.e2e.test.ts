@@ -14,6 +14,7 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
+import { startDaemonBridge } from "../test-utils/daemon-bridge.js";
 import { withHomeAgentStorage } from "../test-utils/agent-storage.js";
 import {
   agentSubscriptionsSchema,
@@ -979,6 +980,27 @@ test("old capabilities fail before execution and authentication errors recover t
     connection: `tcp://127.0.0.1:${b.port}?password=right-password`,
   });
   expect((await online(paseo)).hosts[0]!.serverId).toBe(b.daemon.getServerId());
+});
+
+test("a host link says it keeps the password, and brings no device key to save a sign-in for", async () => {
+  const b = await daemon({ auth: { password: hashSync("right-password", 4) } });
+  const hellos: unknown[] = [];
+  const bridge = await startDaemonBridge(b.port, () => ({
+    toDaemon: (frame) => {
+      const message = JSON.parse(frame);
+      if (message.type === "hello") hellos.push(message);
+      return frame;
+    },
+  }));
+  cleanup.push(() => bridge.close());
+  const a = await daemon();
+  const { paseo } = await api(a);
+
+  await paseo.hosts.add({ connection: `tcp://${bridge.endpoint}?password=right-password` });
+  await online(paseo);
+
+  expect(hellos[0]).toMatchObject({ capabilities: { keeps_host_password: true } });
+  expect(hellos[0]).not.toHaveProperty("device");
 });
 
 async function updatableDestination() {

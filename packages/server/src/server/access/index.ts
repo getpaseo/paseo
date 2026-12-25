@@ -618,7 +618,10 @@ export class AccessService {
     if (this.hasHostPassword() && sentPassword) {
       const password = asked.password ?? (await this.judgeHostPassword(evidence));
       if (password.kind !== "correct") return refusePassword(password);
-      return this.admitWithPassword(password.sentIn, provenDevice);
+      return this.admitWithPassword(password.sentIn, {
+        keepsPassword: hello.capabilities?.[CLIENT_CAPS.keepsHostPassword] === true,
+        provenDevice,
+      });
     }
     if (signIn) return signIn;
     if (this.hasHostPassword()) {
@@ -823,28 +826,30 @@ export class AccessService {
   }
 
   /**
-   * Signs in as the Owner, and enrolls the device if it proved a key and sent the password in its
-   * hello. A password sent only on open stores nothing, but keeps the proven key: the host can
-   * still sign that device in when a change asks for it.
+   * Signs in as the Owner. An app that keeps the password sends it again, so nothing is stored for
+   * it, and neither for a password sent only on open. Both keep the proven key: the host can still
+   * sign that device in when a change asks for it.
    */
   private admitWithPassword(
     sentIn: "hello" | "upgrade",
-    provenDevice?: ProvenDeviceIdentity,
+    device: { keepsPassword: boolean; provenDevice?: ProvenDeviceIdentity },
   ): AccessHelloResolution {
+    const { keepsPassword, provenDevice } = device;
     if (sentIn === "upgrade") {
       return {
         kind: "admitted",
         admission: this.buildOwnerAdmission({ authMethod: "header_bearer", provenDevice }),
       };
     }
-    if (!provenDevice) {
-      return { kind: "admitted", admission: this.buildOwnerAdmission({ authMethod: "password" }) };
-    }
+    // COMPAT(keepsHostPassword): added in v0.22.5. An app without the capability has dropped the
+    // password, so a saved sign-in is its way back. Remove once no supported app lacks it.
+    const savedSignIn =
+      provenDevice && !keepsPassword ? this.saveOwnerSignIn(provenDevice) : undefined;
     return {
       kind: "admitted",
       admission: this.buildOwnerAdmission({
         authMethod: "password",
-        credentialId: this.saveOwnerSignIn(provenDevice).id,
+        credentialId: savedSignIn?.id,
         provenDevice,
       }),
     };

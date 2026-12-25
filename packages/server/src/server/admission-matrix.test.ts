@@ -65,6 +65,22 @@ const CLIENTS = {
     password: PASSWORD,
     key: seed.devices.revokedForPasswordSignIn[route],
   }),
+  // Apps and the SDK from #14807 on keep the password, and say so.
+  "Current: right password, new key": () => ({
+    password: PASSWORD,
+    key: createDeviceKey(),
+    keepsHostPassword: true,
+  }),
+  "Current: right password, Teammate key": (seed) => ({
+    password: PASSWORD,
+    key: seed.devices.teammate,
+    keepsHostPassword: true,
+  }),
+  "Current: right password, revoked key": (seed, route) => ({
+    password: PASSWORD,
+    key: seed.devices.revokedForKeptPassword[route],
+    keepsHostPassword: true,
+  }),
   "Invitation: new device": (seed, route) => ({
     key: createDeviceKey(),
     invite: seed.invitations[route],
@@ -127,6 +143,10 @@ const PASSWORD_HOST: Profile = {
   "Right password, Teammate key": TEAMMATE_DEVICE,
   // T3: the password restores a revoked Teammate device, as the Owner.
   "Right password, revoked key": OWNER_DEVICE,
+  // It sends the password again next time, so nothing is stored for it.
+  "Current: right password, new key": OWNER,
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, revoked key": OWNER,
   // T5: with stored access off (after T2), an invitation is no longer redeemed.
   "Invitation: new device": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
@@ -159,6 +179,9 @@ const OPEN_HOST: Profile = {
   "Right password, Teammate key": TEAMMATE_DEVICE,
   // T5: ignored, not refused.
   "Right password, revoked key": DEVICE_REVOKED,
+  "Current: right password, new key": OWNER,
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, revoked key": DEVICE_REVOKED,
   // T5: an invitation is no longer redeemed with access off.
   "Invitation: new device": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
@@ -184,6 +207,9 @@ const RELAY_ONLY_HOST: Profile = {
   "Key only: revoked device": DEVICE_REVOKED,
   "Right password, Teammate key": TEAMMATE_DEVICE,
   "Right password, revoked key": DEVICE_REVOKED,
+  "Current: right password, new key": [OWNER, AUTH_REQUIRED],
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, revoked key": DEVICE_REVOKED,
   "Invitation: new device": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
   "Wrong password, Teammate key": TEAMMATE_DEVICE,
@@ -209,6 +235,9 @@ const PROTECTED_HOST: Profile = {
   "Key only: revoked device": DEVICE_REVOKED,
   "Right password, Teammate key": TEAMMATE_DEVICE,
   "Right password, revoked key": DEVICE_REVOKED,
+  "Current: right password, new key": AUTH_REQUIRED,
+  "Current: right password, Teammate key": TEAMMATE_DEVICE,
+  "Current: right password, revoked key": DEVICE_REVOKED,
   "Invitation: new device": INVITEE_DEVICE,
   "Invitation beside a wrong password": INVITEE_DEVICE,
   "Wrong password, Teammate key": TEAMMATE_DEVICE,

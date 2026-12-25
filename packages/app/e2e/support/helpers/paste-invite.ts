@@ -32,6 +32,23 @@ export async function expectSignedInAs(page: Page, account: string): Promise<voi
   await expectThisDeviceListedOnce(page);
 }
 
+/** The browser got in with the host password, so no account lists it as a saved device. */
+export async function expectSignedInByPassword(page: Page): Promise<void> {
+  const card = page.getByTestId("devices-your-account-card");
+  await expect(card.getByText("Owner", { exact: true }).first()).toBeVisible();
+  await expect(card.getByText("This device", { exact: true })).toHaveCount(0);
+}
+
+/**
+ * A browser that paired from a password sign-in. The connection it paired from has nothing to
+ * revoke, so it stays listed until the host stops waiting for it to return.
+ */
+export async function expectPairedFromPassword(page: Page, account: string): Promise<void> {
+  const card = page.getByTestId("devices-your-account-card");
+  await expect(card.getByText(account, { exact: true }).first()).toBeVisible();
+  await expect(card.getByText("This device", { exact: true })).toHaveCount(1);
+}
+
 /** The host page names who this browser is signed in as, followed by that account's role. */
 export async function expectHostPageAccount(
   page: Page,

@@ -76,6 +76,7 @@ function clientHoldingProof(input: {
   deviceKeyStore: DeviceKeyStore;
   password?: string;
   invite?: string;
+  capabilities?: Record<string, unknown>;
 }) {
   const proof = gate();
   const client = new SocketDaemonClient({
@@ -129,7 +130,10 @@ async function signInWithProofHeld(
   }
 }
 
-/** Signs a device in once with `password`, which stores a sign-in for its key, and disconnects. */
+/**
+ * Signs a device in once with `password` and disconnects. It says it does not keep the password, so
+ * the host stores a sign-in for its key.
+ */
 async function storeSignIn(url: string, password: string) {
   const deviceKeyStore = createMemoryDeviceKeyStore();
   const client = new DaemonClient({
@@ -137,6 +141,7 @@ async function storeSignIn(url: string, password: string) {
     clientId: "phone",
     password,
     deviceKeyStore,
+    capabilities: { [CLIENT_CAPS.keepsHostPassword]: false },
     reconnect: { enabled: false },
   });
   await client.connect();
@@ -958,7 +963,13 @@ describe("live daemon password management and session eviction", () => {
       await admin.connect();
       const { deviceKeyStore, credentialId } = await storeSignIn(url, "correct-secret");
 
-      const phone = clientHoldingProof({ url, clientId: "phone", deviceKeyStore, password });
+      const phone = clientHoldingProof({
+        url,
+        clientId: "phone",
+        deviceKeyStore,
+        password,
+        capabilities: { [CLIENT_CAPS.keepsHostPassword]: false },
+      });
       const [outcome] = await signInWithProofHeld([phone], () =>
         admin.revokeAccessCredential(credentialId),
       );

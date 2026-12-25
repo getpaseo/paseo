@@ -24,7 +24,9 @@ import {
   expectInviteNoLongerActive,
   expectInviteRefused,
   expectPastedLinkAccepted,
+  expectPairedFromPassword,
   expectSignedInAs,
+  expectSignedInByPassword,
   joinFromAnotherBrowser,
   listPendingInvitees,
   openHostDevices,
@@ -64,7 +66,7 @@ test("an already paired device switches accounts by pasting invite links", async
       await openSettings(page);
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
-      await expectSignedInAs(page, "Owner");
+      await expectSignedInByPassword(page);
       await expectAccessControlLockedByPassword(page);
       demoLink = await createInviteLinkFor(page, "demo");
       reviewerLink = await createInviteLinkFor(page, "reviewer");
@@ -99,11 +101,11 @@ test("an already paired device switches accounts by pasting invite links", async
       await removeCurrentHostFromSettings(page);
       await addDirectHostFromSettings(page, address);
       await openHostDevices(page, daemon);
-      await expectSignedInAs(page, "Owner");
-      // The key this browser used before it switched accounts was given up, not left behind.
+      await expectSignedInByPassword(page);
+      // Neither password sign-in saved this browser under the owner.
       await expect(
         page.getByTestId("devices-your-account-card").locator('[data-testid^="devices-device-"]'),
-      ).toHaveCount(1);
+      ).toHaveCount(0);
     });
   } finally {
     await host.close();
@@ -127,7 +129,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await confirmNewRouteToHost(page);
       await expectPastedLinkAccepted(page);
       await openHostDevices(page, daemon);
-      await expectSignedInAs(page, "Owner");
+      await expectPairedFromPassword(page, "Owner");
       demoLink = onAppUnderTest(await createInviteLinkFor(page, "demo"));
       await openClientHostSettings(page, daemon.serverId);
       await renameHostFromSettings(page, SAVED_LABEL);
@@ -140,7 +142,7 @@ test("an opened invite link asks before it replaces a saved login", async ({ pag
       await expectPairingSheetClosed(page);
       await expectAppRoute(page, PAIRING_LANDING_ROUTE);
       await openHostDevices(page, daemon);
-      await expectSignedInAs(page, "Owner");
+      await expectPairedFromPassword(page, "Owner");
       await expectPendingInviteFor(page, "demo", "Collaborator");
       expect(await listPendingInvitees(daemon)).toEqual(["demo"]);
     });
