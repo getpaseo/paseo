@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import type { Dialog, Locator, Page } from "@playwright/test";
 import {
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
@@ -6,6 +6,7 @@ import {
   buildSettingsHostSectionRoute,
 } from "@/utils/host-routes";
 import { expect } from "../fixtures";
+import { answerDiscardQuestion } from "./agent-profiles";
 import { gotoAppShell, openSettings } from "./app";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectAppRoute } from "./route-assertions";
@@ -37,7 +38,10 @@ export function providerRows(page: Page): Locator {
 
 /** The whole line of each provider row, its switch included. */
 export function providerRowLines(page: Page): Locator {
-  return onScreen(page, "provider-list").locator('[data-testid^="provider-row-"]');
+  // A row's menu button shares the prefix.
+  return onScreen(page, "provider-list").locator(
+    '[data-testid^="provider-row-"]:not([data-testid^="provider-row-menu-"])',
+  );
 }
 
 /** One project's row, by the key the list identifies it with. */
@@ -175,4 +179,72 @@ export async function openProjectSettingsFromSidebar(
   await page.getByTestId(`sidebar-project-row-${projectViewKey}`).scrollIntoViewIfNeeded();
   await openProjectContextMenu(page, projectViewKey);
   await page.getByRole("menuitem", { name: "Open project settings" }).click();
+}
+
+/** Taps a project's row, without expecting its page to open. */
+export async function tapProject(page: Page, projectName: string): Promise<void> {
+  await projectRows(page)
+    .and(page.getByRole("button", { name: `Edit ${projectName}`, exact: true }))
+    .click();
+}
+
+/** Picks another project in the list while the open one has unsaved edits. */
+export async function tapProjectWithConfirm(
+  page: Page,
+  projectName: string,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => tapProject(page, projectName));
+}
+
+/** Taps the open project's own row and then another one, expecting one question for both. */
+export async function tapOwnRowThenProjectWithConfirm(
+  page: Page,
+  openProjectName: string,
+  otherProjectName: string,
+): Promise<void> {
+  await answerDiscardQuestion(page, "dismiss", async () => {
+    await tapProject(page, openProjectName);
+    await tapProject(page, otherProjectName);
+  });
+}
+
+/** Presses the page's way back to Projects: its breadcrumb, or the X beside the list. */
+export async function backToProjectsWithConfirm(
+  page: Page,
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () =>
+    page.getByRole("button", { name: "Back to projects", exact: true }).click(),
+  );
+}
+
+export async function selectSettingsSectionWithConfirm(
+  page: Page,
+  section: "providers" | "projects",
+  decision: "accept" | "dismiss",
+): Promise<void> {
+  await answerDiscardQuestion(page, decision, () => selectSettingsSection(page, section));
+}
+
+/** The setup commands field of the project page on screen. */
+export function projectSetup(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Worktree setup commands" }).filter({ visible: true });
+}
+
+/**
+ * Removes the open project from its page, accepting every question asked, and returns what was
+ * asked once the Projects list is back.
+ */
+export async function removeOpenProject(page: Page): Promise<string[]> {
+  const questions: string[] = [];
+  const accept = (dialog: Dialog) => {
+    questions.push(dialog.message());
+    void dialog.accept();
+  };
+  page.on("dialog", accept);
+  await onScreen(page, "project-settings-remove-button").click();
+  await expectProjectsListAlone(page);
+  page.off("dialog", accept);
+  return questions;
 }

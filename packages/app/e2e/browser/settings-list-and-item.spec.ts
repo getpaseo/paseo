@@ -1,12 +1,18 @@
 import { expect, test as base } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
+  clickSaveProjectSettings,
   editWorktreeSetup,
   openProjectSettings,
   openProjects,
   returnToProjectsList,
 } from "../support/helpers/project-settings";
-import { seedModelProvider } from "../support/helpers/agent-profiles";
+import {
+  browserBackWithConfirm,
+  recordDiscardQuestions,
+  seedModelProvider,
+  switchSettingsSectionWithConfirm,
+} from "../support/helpers/agent-profiles";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { getServerId } from "../support/helpers/server-id";
@@ -24,6 +30,7 @@ import {
   PAGES_WINDOW,
   PHONE_WINDOW,
   SPLIT_WINDOW,
+  backToProjectsWithConfirm,
   expectProjectBesideList,
   expectProjectPageAlone,
   expectProjectsListAlone,
@@ -38,12 +45,18 @@ import {
   projectRow,
   projectRowLines,
   projectRows,
+  projectSetup,
   providerRowLines,
   providerRows,
+  removeOpenProject,
   rowHeights,
   selectSettingsSection,
+  selectSettingsSectionWithConfirm,
   selectedProjectRows,
   selectedProviderRows,
+  tapOwnRowThenProjectWithConfirm,
+  tapProject,
+  tapProjectWithConfirm,
 } from "../support/helpers/settings-list-and-item";
 import { buildProjectSettingsRoute, buildProviderSettingsRoute } from "@/utils/host-routes";
 
@@ -378,6 +391,90 @@ test.describe("a project opened from the Projects list", () => {
       await expectProjectPageAlone(page, first);
       await expect(setup).toHaveValue(HALF_TYPED_SETUP);
     });
+  });
+
+  test("asks before another project replaces unsaved edits", async ({
+    page,
+    twoProjects: [first, second],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+    const setup = projectSetup(page);
+
+    await test.step("its own row asks nothing; another project asks once and Cancel stays", async () => {
+      await tapOwnRowThenProjectWithConfirm(page, first.name, second.name);
+      await expectProjectBesideList(page, first);
+      await expect(setup).toHaveValue(HALF_TYPED_SETUP);
+    });
+
+    await test.step("Discard opens the other project", async () => {
+      await tapProjectWithConfirm(page, second.name, "accept");
+      await expectProjectBesideList(page, second);
+      await expect(setup).toHaveValue("");
+    });
+
+    await test.step("saved edits are not asked about", async () => {
+      await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+      await clickSaveProjectSettings(page);
+      await expect(page.getByTestId("app-toast-message")).toHaveText("Project saved");
+      const asked = recordDiscardQuestions(page);
+      await tapProject(page, first.name);
+      await expectProjectBesideList(page, first);
+      expect(asked()).toEqual([]);
+    });
+  });
+
+  test("asks once for each way of leaving a project with unsaved edits", async ({
+    page,
+    twoProjects: [first],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+    const expectEditsKept = async () => {
+      await expectProjectBesideList(page, first);
+      await expect(projectSetup(page)).toHaveValue(HALF_TYPED_SETUP);
+    };
+
+    await test.step("the page's back control", async () => {
+      await backToProjectsWithConfirm(page, "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("the Projects sidebar row", async () => {
+      await selectSettingsSectionWithConfirm(page, "projects", "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("another section", async () => {
+      await switchSettingsSectionWithConfirm(page, "General", "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("browser Back", async () => {
+      await browserBackWithConfirm(page, "dismiss");
+      await expectEditsKept();
+    });
+    await test.step("and Discard leaves", async () => {
+      await browserBackWithConfirm(page, "accept");
+      await expectProjectsListAlone(page);
+    });
+  });
+
+  test("removes a project with unsaved edits asking only about the removal", async ({
+    page,
+    twoProjects: [first, second],
+  }) => {
+    await page.setViewportSize(SPLIT_WINDOW);
+    await openProjects(page);
+    await openProjectSettings(page, first.name);
+    await editWorktreeSetup(page, [HALF_TYPED_SETUP]);
+
+    const asked = await removeOpenProject(page);
+
+    expect(asked).toEqual([expect.stringMatching(/remove/i)]);
+    await expect(projectRows(page)).toHaveCount(1);
+    await expect(projectRow(page, second.key)).toBeVisible();
   });
 
   test("keeps each row one height, so nothing moves when its page opens", async ({

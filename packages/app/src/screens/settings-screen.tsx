@@ -1623,9 +1623,11 @@ function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
 
   const handleOpenProject = useCallback(
     (projectId: string) => {
+      // The open project's own row replaces nothing, so it must not ask about its unsaved edits.
+      if (view.kind === "project" && view.projectId === projectId) return;
       openListItem((serverId, options) => openProjectSettings(serverId, projectId, options));
     },
-    [openListItem],
+    [openListItem, view],
   );
 
   const handleBackToWorkspace = useCallback(() => {
