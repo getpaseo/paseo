@@ -619,6 +619,16 @@ export async function expectOpenRouteWarning(page: Page): Promise<void> {
   await expect(page.getByText(/^Access control is off\. Anyone with this address/)).toBeVisible();
 }
 
+export async function expectNoOpenRouteWarning(page: Page): Promise<void> {
+  await expect(page.getByTestId("pair-or-invite-open-route")).toHaveCount(0);
+}
+
+/** The form is filled in and can be sent: nothing put it back into loading. */
+export async function expectInviteFormReady(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
+}
+
 /** A created invite waits under Shared access, by the name it was made for. */
 export async function expectPendingInviteFor(
   page: Page,

@@ -31,6 +31,8 @@ import {
   cancelPairOrInviteSheet,
   chooseSomeoneElseAsCollaborator,
   expectOpenRouteWarning,
+  expectNoOpenRouteWarning,
+  expectInviteFormReady,
   expectPendingInviteFor,
   expectOwnPendingInvite,
   revokeOwnPendingInvite,
@@ -44,17 +46,25 @@ import {
   preparePairingHost,
 } from "../support/helpers/pair-device";
 import {
+  cancelEnableAccessControl,
+  changeAccessFromHostCli,
   disableAccessControl,
   enableAccessControl,
   expectAccessControl,
   expectAccessControlLockedByPassword,
+  expectHostPassword,
   expectNoRelayInvitesOffer,
+  expectNoRelayLatchWarning,
+  expectRelayLatchWarning,
   expectSignInStatus,
   expectThisDeviceListedOnce,
+  openEnableAccessControl,
   removeHostPassword,
   requireInvitesOverRelay,
   setHostPassword,
+  setHostPasswordFromAnotherDevice,
 } from "../support/helpers/access-control";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { reportIndependentHostPassword } from "../support/helpers/server-features";
 
 test("lists connected clients with scopes and creates a relay invite from Pair or invite", async ({
@@ -169,6 +179,91 @@ test("requires relay invites once, and a password locks access control on until 
 
     await enableAccessControl(page);
     await expectAccessControl(page, "on");
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("an open Devices page follows access changes made on the host and from another device", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-access-elsewhere", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    await expectSignInStatus(page, "No sign-in required");
+    const connections = gate.getClientRequestCount("hello");
+    expect(connections).toBeGreaterThan(0);
+
+    await test.step("Requiring relay invites on the host, under an open confirmation", async () => {
+      await openEnableAccessControl(page);
+      await expectRelayLatchWarning(page);
+      await changeAccessFromHostCli(daemon, "require-relay-invites");
+      await expectNoRelayLatchWarning(page);
+      await cancelEnableAccessControl(page);
+      await expectSignInStatus(page, "No sign-in required on direct connections");
+      await expectNoRelayInvitesOffer(page);
+    });
+
+    // Turned on from this browser, which saves its sign-in and keeps it connected from here on.
+    await enableAccessControl(page);
+    await expectSignInStatus(page, "Invite required");
+
+    await test.step("Turning access control off on the host", async () => {
+      await changeAccessFromHostCli(daemon, "disable");
+      await expectAccessControl(page, "off");
+      await expectSignInStatus(page, "No sign-in required on direct connections");
+    });
+
+    await test.step("Turning access control on on the host", async () => {
+      await changeAccessFromHostCli(daemon, "enable");
+      await expectAccessControl(page, "on");
+      await expectSignInStatus(page, "Invite required");
+    });
+
+    await test.step("Setting and removing the host password from another device", async () => {
+      await setHostPasswordFromAnotherDevice(daemon, "correct-horse-battery");
+      await expectHostPassword(page, "On");
+      await expectAccessControlLockedByPassword(page);
+      await expectSignInStatus(page, "Host password or invite required");
+
+      await setHostPasswordFromAnotherDevice(daemon, null);
+      await expectHostPassword(page, "Off");
+      await expectSignInStatus(page, "Invite required");
+    });
+
+    expect(gate.getClientRequestCount("hello")).toBe(connections);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test("an open invite form follows an access change without going back to loading", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-invite-elsewhere", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    const gate = await installDaemonWebSocketGate(page, { port: daemon.port });
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await chooseSomeoneElseAsCollaborator(page, "Alex");
+    await expectOpenRouteWarning(page);
+
+    const accessRead = gate.routeClientRequests(
+      (request) => (request.type === "access.status.get.request" ? "hold" : null),
+      "The access status read is held",
+    );
+    await changeAccessFromHostCli(daemon, "require-relay-invites");
+    await accessRead.waitForHeldRequest();
+    await expectInviteFormReady(page, "Alex");
+
+    accessRead.release();
+    await expectNoOpenRouteWarning(page);
+    await expectInviteFormReady(page, "Alex");
   } finally {
     await daemon.close();
   }
