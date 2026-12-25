@@ -4,6 +4,7 @@ import { usePluginRuntimeContextBridge } from "@getpaseo/plugin/client/host";
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 import { useAssistantFileLinkEnvironmentBridge } from "@/assistant-file-links";
 import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
+import { SeparateSettingsCards } from "@/components/settings";
 import { ToastApiProvider, useToast as useAppToast } from "@/contexts/toast-api-context";
 import { usePluginInstallationServerIdBridge } from "../installation-provider";
 
@@ -51,7 +52,11 @@ function ModalContent({
       <QueryClientProvider client={queryClient}>
         <ToastApiProvider api={toast}>
           {bridgeMarkdownOccurrence(
-            bridgeFileLinkEnvironment(bridgePluginServerId(bridgePluginRuntime(content))),
+            bridgeFileLinkEnvironment(
+              bridgePluginServerId(
+                bridgePluginRuntime(<SeparateSettingsCards>{content}</SeparateSettingsCards>),
+              ),
+            ),
           )}
         </ToastApiProvider>
       </QueryClientProvider>

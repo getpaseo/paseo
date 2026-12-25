@@ -1,10 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker-constants";
 import { gotoAppShell } from "./app";
-import { replaceHostsAndReload } from "./hosts";
+import { keepStorageOnNextLoad, replaceHostsAndReload } from "./hosts";
 import { LISTING } from "./plugin-directory";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { openPlugins, pluginRow } from "./plugin-gallery";
+import { openPlugins, pluginPageHost, pluginPageRoute, pluginRow } from "./plugin-gallery";
 
 /** Plugins on several hosts: which hosts have a plugin, and acting on some or all of them. */
 
@@ -18,6 +18,12 @@ export async function openPluginsWithHosts(
   await gotoAppShell(page);
   await replaceHostsAndReload(page, hosts);
   await openPlugins(page);
+}
+
+/** Follows a link to the plugin on one host, keeping the hosts configured. */
+export async function openPluginLink(page: Page, serverId: string): Promise<void> {
+  await keepStorageOnNextLoad(page);
+  await page.goto(pluginPageRoute(PLUGIN_ID, serverId));
 }
 
 export async function selectPluginsHost(page: Page, serverId: string | null): Promise<void> {
@@ -34,6 +40,17 @@ export function installSheet(page: Page) {
 
 export async function openListingInstall(page: Page): Promise<void> {
   await page.getByTestId(`plugin-install-${LISTING.id}`).filter({ visible: true }).click();
+  await expect(installSheet(page)).toBeVisible();
+}
+
+/** Opens the install sheet from one host's row on the plugin's page. */
+export async function openPageInstall(
+  page: Page,
+  host: { serverId: string; label: string },
+): Promise<void> {
+  await pluginPageHost(page, host.serverId)
+    .getByRole("button", { name: `Install ${host.label}` })
+    .click();
   await expect(installSheet(page)).toBeVisible();
 }
 

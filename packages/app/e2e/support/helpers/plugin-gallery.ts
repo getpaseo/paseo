@@ -267,6 +267,25 @@ export async function selectPluginPageAction(
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
+/** One host's row on the plugin's page, which has the actions when several hosts are configured. */
+export function pluginPageHost(page: Page, serverId: string) {
+  return page
+    .getByTestId("plugin-page-hosts")
+    .filter({ visible: true })
+    .getByTestId(`plugin-host-${serverId}`);
+}
+
+export async function selectPluginPageHostAction(
+  page: Page,
+  serverId: string,
+  action: "Disable" | "Enable" | "Reload" | "Uninstall",
+): Promise<void> {
+  await pluginPageHost(page, serverId)
+    .getByRole("button", { name: /^Actions on / })
+    .click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 export async function changePluginRequiredFromPage(
   page: Page,
   name: string,

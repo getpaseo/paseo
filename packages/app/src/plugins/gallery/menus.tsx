@@ -112,7 +112,8 @@ type TriggerState = PressableStateCallbackType & { hovered?: boolean; open?: boo
 // content rail and the frame does not grow the row.
 const TRIGGER_HANG = iconButtonChromeHang("small");
 
-function MenuTrigger({ label, testID }: { label: string; testID: string }) {
+/** The ⋯ that opens a menu. */
+export function MenuTrigger({ label, testID }: { label: string; testID: string }) {
   const compact = useIsCompactFormFactor();
   const style = useIconButtonChromeStyle({ size: "small", compact, style: styles.trigger });
   const glyphSize = useIconButtonChromeGlyphSize("small", compact);
