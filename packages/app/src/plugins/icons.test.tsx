@@ -72,6 +72,7 @@ function makePlugin(serverId: string): InstalledPlugin {
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],
+    codeBlockRenderers: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],

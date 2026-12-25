@@ -58,6 +58,7 @@ function installed(
     timelineRenderers: [],
     notificationOpenHandlers: [],
     chatFooterItems: [],
+    codeBlockRenderers: [],
   };
 }
 

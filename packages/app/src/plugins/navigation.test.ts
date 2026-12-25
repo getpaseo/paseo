@@ -53,6 +53,7 @@ function createTestPlugin(screenIds: readonly string[]): InstalledPlugin {
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],
+    codeBlockRenderers: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],

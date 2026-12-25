@@ -45,6 +45,7 @@ export function createInstalledPlugin(serverId: string): InstalledPlugin {
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],
+    codeBlockRenderers: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
