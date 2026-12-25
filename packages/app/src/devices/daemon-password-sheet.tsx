@@ -261,6 +261,7 @@ export function DaemonPasswordFormContent({
           client,
           payload,
           connections: host?.connections ?? [],
+          savedPassword: host?.password,
           saveHostPassword: (password) => setHostPassword(serverId, password),
         });
         model.finishSubmitSuccess();
@@ -272,7 +273,17 @@ export function DaemonPasswordFormContent({
         model.finishSubmitError(extractRpcError(error, t("errors.unableToSave")));
       }
     },
-    [client, host?.connections, model, onCompleted, serverId, setHostPassword, t, toast],
+    [
+      client,
+      host?.connections,
+      host?.password,
+      model,
+      onCompleted,
+      serverId,
+      setHostPassword,
+      t,
+      toast,
+    ],
   );
 
   const handleSubmit = useCallback(() => {

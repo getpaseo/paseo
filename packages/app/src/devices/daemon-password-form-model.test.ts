@@ -180,8 +180,14 @@ describe("daemon password form model", () => {
     ).toBe(true);
   });
 
-  /** What the sheet's submit saves on this device, over a relay connection. */
-  async function savedByChange(input: { daemonAccounts: boolean; password: string | null }) {
+  /** What the sheet's submit saves on this device. */
+  async function savedByChange(input: {
+    password: string | null;
+    /** Over the relay, or as the desktop's own host: owner socket only. */
+    route?: "relay" | "ownerSocket";
+    savedPassword?: string;
+  }) {
+    const ownerSocket = input.route === "ownerSocket";
     const saved: string[] = [];
     await changeDaemonPassword({
       client: {
@@ -195,18 +201,22 @@ describe("daemon password form model", () => {
           serverId: "srv_password",
           hostname: "test",
           version: "0.9.0",
-          features: input.daemonAccounts ? { daemonAccounts: true } : {},
+          features: { daemonAccounts: true },
+          localCredentialAuth: ownerSocket,
         }),
       },
       payload: { password: input.password },
       connections: [
-        {
-          id: "relay:relay.paseo.sh:443",
-          type: "relay",
-          relayEndpoint: "relay.paseo.sh:443",
-          daemonPublicKeyB64: "pk",
-        },
+        ownerSocket
+          ? { id: "socket:/tmp/paseo.sock", type: "directSocket", path: "/tmp/paseo.sock" }
+          : {
+              id: "relay:relay.paseo.sh:443",
+              type: "relay",
+              relayEndpoint: "relay.paseo.sh:443",
+              daemonPublicKeyB64: "pk",
+            },
       ],
+      savedPassword: input.savedPassword,
       saveHostPassword: async (password) => {
         saved.push(password);
       },
@@ -214,19 +224,22 @@ describe("daemon password form model", () => {
     return saved;
   }
 
-  test.each([
-    ["changing", "new-password"],
-    ["removing", null],
-  ])(
-    "%s the password of a host with accounts drops any copy saved on this device",
-    async (_name, password) => {
-      expect(await savedByChange({ daemonAccounts: true, password })).toEqual([""]);
-    },
-  );
+  test("changing the password saves the new one on this device", async () => {
+    expect(await savedByChange({ password: "new-password" })).toEqual(["new-password"]);
+  });
 
-  test("changing the password of a host from before accounts saves the new one", async () => {
-    expect(await savedByChange({ daemonAccounts: false, password: "new-password" })).toEqual([
-      "new-password",
-    ]);
+  test("removing the password clears the copy saved on this device", async () => {
+    expect(await savedByChange({ password: null })).toEqual([""]);
+  });
+
+  test("a local-only profile updates the copy it kept from a route it no longer has", async () => {
+    const kept = { route: "ownerSocket", savedPassword: "old-password" } as const;
+
+    expect(await savedByChange({ ...kept, password: "new-password" })).toEqual(["new-password"]);
+    expect(await savedByChange({ ...kept, password: null })).toEqual([""]);
+  });
+
+  test("a local-only profile with no saved copy does not start one", async () => {
+    expect(await savedByChange({ route: "ownerSocket", password: "new-password" })).toEqual([]);
   });
 });
