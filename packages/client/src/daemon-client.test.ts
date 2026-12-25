@@ -13288,7 +13288,19 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.listAgentTimelinePrompts("a"),
     feature: "agentTimelinePromptIndex",
   },
-  archiveProviderSubagents: { call: (c) => c.archiveProviderSubagents("a") },
+  listProviderSubagents: {
+    call: (c) => c.listProviderSubagents("a"),
+    feature: "providerSubagents",
+  },
+  "listProviderSubagents with archived": {
+    call: (c) => c.listProviderSubagents("a", { includeArchived: true }),
+    has: { providerSubagents: true },
+    feature: "providerSubagentArchive",
+  },
+  archiveProviderSubagents: {
+    call: (c) => c.archiveProviderSubagents("a"),
+    feature: "providerSubagentArchive",
+  },
   listAgentBackgroundWork: { call: (c) => c.listAgentBackgroundWork("a") },
   stopAgentBackgroundWork: { call: (c) => c.stopAgentBackgroundWork("a", backgroundWorkItem) },
   observeAgentBackgroundWork: { call: (c) => c.observeAgentBackgroundWork() },
@@ -13302,7 +13314,10 @@ const gatedCalls: Record<string, GatedCall> = {
     call: (c) => c.promoteAgentQueueItem("a", "m", "steer"),
     feature: "agentMessageQueue",
   },
-  fetchProviderSubagentTimeline: { call: (c) => c.fetchProviderSubagentTimeline("a", "s") },
+  fetchProviderSubagentTimeline: {
+    call: (c) => c.fetchProviderSubagentTimeline("a", "s"),
+    feature: "projectedSubagentTimeline",
+  },
   buildAgentForkContext: {
     call: (c) => c.buildAgentForkContext("a"),
     feature: "agentForkContext",

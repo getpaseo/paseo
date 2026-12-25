@@ -3174,6 +3174,9 @@ const gatedSdkCalls: Record<string, (client: PaseoClient) => unknown> = {
   "agent.backgroundWork.stop": (c) =>
     c.agents.ref("a").backgroundWork.stop({ ...SHELL_ITEM, canStop: true, stopToken: "t" }),
   "agent.backgroundWork.subscribe": (c) => c.agents.ref("a").backgroundWork.subscribe(() => {}),
+  "agent.providerSubagents.list": (c) => c.agents.ref("a").providerSubagents.list(),
+  "agent.providerSubagents.archive": (c) => c.agents.ref("a").providerSubagents.archive(),
+  "agent.providerSubagents.timeline": (c) => c.agents.ref("a").providerSubagents.timeline("s"),
   "agent.queue.list": (c) => c.agents.ref("a").queue.list(),
   "agent.queue.withdraw": (c) => c.agents.ref("a").queue.withdraw("m"),
   "agent.queue.promote": (c) => c.agents.ref("a").queue.promote("m", "steer"),
@@ -3447,21 +3450,11 @@ test("disposing the API releases provider subagent subscriptions silently", asyn
   await client.close();
 });
 
-test("provider subagent calls on a disconnected client report the connection", async () => {
+test("provider subagent subscriptions made while disconnected wait for the host", async () => {
   const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
-  const { providerSubagents } = client.agents.ref("agent_sdk");
-  ws.readyState = 3;
   ws.onclose?.({ code: 1006, reason: "Connection lost" });
 
-  for (const call of [
-    () => providerSubagents.list(),
-    () => providerSubagents.list({ includeArchived: true }),
-    () => providerSubagents.archive(),
-    () => providerSubagents.timeline("child-1"),
-  ]) {
-    await expect(call()).rejects.toThrow("Transport not connected");
-  }
-  expect(() => providerSubagents.subscribe(() => {})).not.toThrow();
+  expect(() => client.agents.ref("agent_sdk").providerSubagents.subscribe(() => {})).not.toThrow();
   await client.close();
 });
 
