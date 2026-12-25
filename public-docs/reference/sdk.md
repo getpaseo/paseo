@@ -119,10 +119,34 @@ A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenC
 | `features`                                               | Agent features or `null`                   | Deprecated; use `controls` and `options`.                                                                                                                                                                                      |
 | `runtimeInfo`                                            | Runtime info or `null`                     | Live provider, session ID, model, thinking option, and mode.                                                                                                                                                                   |
 | `archivedAt`                                             | `string \| null`                           | Archive timestamp; `null` while the agent is active.                                                                                                                                                                           |
+| `provider`                                               | Provider ID or `null`                      | Provider the agent runs on.                                                                                                                                                                                                    |
+| `title`                                                  | `string \| null`                           | Agent title.                                                                                                                                                                                                                   |
+| `labels`                                                 | Labels or `null`                           | Labels on the agent.                                                                                                                                                                                                           |
+| `model`                                                  | `string \| null`                           | Selected model.                                                                                                                                                                                                                |
+| `currentModeId`                                          | `string \| null`                           | Mode in use.                                                                                                                                                                                                                   |
+| `thinkingOptionId`                                       | `string \| null`                           | Configured thinking option; `null` also means the provider default.                                                                                                                                                            |
+| `effectiveThinkingOptionId`                              | `string \| null`                           | Thinking option in use, including a provider default.                                                                                                                                                                          |
+| `requiresAttention`                                      | `boolean \| null`                          | Whether the agent is waiting to be looked at.                                                                                                                                                                                  |
+| `attentionReason`                                        | Reason or `null`                           | Why it needs attention.                                                                                                                                                                                                        |
+| `attentionTimestamp`                                     | `string \| null`                           | When it started needing attention.                                                                                                                                                                                             |
+| `sessionMetrics`                                         | Metrics or `null`                          | Session metrics the provider reports.                                                                                                                                                                                          |
+| `createdAt`                                              | `string \| null`                           | Creation timestamp.                                                                                                                                                                                                            |
+| `updatedAt`                                              | `string \| null`                           | Last update timestamp.                                                                                                                                                                                                         |
+| `lastUserMessageAt`                                      | `string \| null`                           | Timestamp of the last user message.                                                                                                                                                                                            |
+| `background`                                             | `boolean \| null`                          | Hidden from default lists, tabs, and notifications.                                                                                                                                                                            |
 | `current()`                                              | `PaseoAgent \| null`                       | Current detailed value observed by this handle; never fetches.                                                                                                                                                                 |
 | `refresh(requestId?)`                                    | `PaseoAgentRefetchResult \| null`          | Fetches the current agent and project placement.                                                                                                                                                                               |
 | `reload(options?)`                                       | `Promise<PaseoAgentRefetchResult \| null>` | Reopens the provider session with current configuration, rerunning session-open hooks. Interrupts any running turn and returns the refreshed snapshot. Options: `requestId`.                                                   |
 | `send(text, options?)`                                   | `Promise<void>`                            | Resolves when the daemon accepts the prompt.                                                                                                                                                                                   |
+| `cancel(options?)`                                       | `Promise<void>`                            | Stops the running turn.                                                                                                                                                                                                        |
+| `delete(options?)`                                       | `Promise<void>`                            | Permanently deletes the agent and its history. Use `archive()` to keep them.                                                                                                                                                   |
+| `unarchive(options?)`                                    | `Promise<void>`                            | Unarchives the agent without reloading it. Requires `features.unarchiveAgent`.                                                                                                                                                 |
+| `clearAttention(options?)`                               | `Promise<void>`                            | Clears the agent's attention state.                                                                                                                                                                                            |
+| `update(patch, options?)`                                | `Promise<void>`                            | Sets `title` and merges `labels`. A blank title is ignored; labels you leave out are kept.                                                                                                                                     |
+| `applyConfig(patch, options?)`                           | `Promise<{ notice }>`                      | Changes model, mode, thinking, and provider options together. See [Change a running agent](#change-a-running-agent).                                                                                                           |
+| `rewind(options)`                                        | `Promise<void>`                            | Returns the conversation, files, or both to an earlier user message.                                                                                                                                                           |
+| `buildForkContext(options?)`                             | `Promise<PaseoAgentForkContextResult>`     | Packages the agent's history as an attachment for a new agent.                                                                                                                                                                 |
+| `switchProvider(options)`                                | `Promise<PaseoAgentSwitchProviderResult>`  | Moves the chat to another provider and sends it `text`.                                                                                                                                                                        |
 | `respondToPermission(options)`                           | `Promise<void>`                            | Answers a pending permission by `requestId` with an allow or deny `response`.                                                                                                                                                  |
 | `setOptions(patch)`                                      | `Promise<void>`                            | Updates the agent's own provider options. Top-level keys replace; `null` removes a key so `config.json` or provider defaults apply again. Rejects if the provider cannot apply a key live.                                     |
 | `setMetadata(patch)`                                     | `Promise<void>`                            | Sets top-level plugin metadata keys on the agent; `null` removes a key. Requires host feature `entityMetadata`.                                                                                                                |
@@ -140,7 +164,7 @@ A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenC
 | `queue.promote(messageId, activeTurnBehavior, options?)` | `Promise<PaseoAgentQueuePromoteResult>`    | Promotes a queued message immediately using the given `activeTurnBehavior`. Options: `requestId`, `timeout`.                                                                                                                   |
 | `queue.subscribe(listener, options?)`                    | `() => void`                               | Calls `listener` with the current queue state and on every change. `onError` receives failed reads. Returns the unsubscribe function.                                                                                          |
 
-`workspaceId` through `archivedAt` mirror the last snapshot the handle observed. A handle from `ref()` reads `null` for all of them until `refresh()`, `reload()`, `run()`, `waitForFinish()`, a timeline refetch, or `subscribe()` delivers a snapshot. Optional values in an observed snapshot also read as `null`. Call `current()` when you need the whole snapshot or need to distinguish those states.
+`workspaceId` through `background` mirror the last snapshot the handle observed. A handle from `ref()` reads `null` for all of them until `refresh()`, `reload()`, `run()`, `waitForFinish()`, a timeline refetch, or `subscribe()` delivers a snapshot. Optional values in an observed snapshot also read as `null`. Call `current()` when you need the whole snapshot or need to distinguish those states.
 
 `PaseoAgentRunResult` contains `status`, `final`, `error`, and `lastMessage`. `final` refreshes the handle when present.
 
@@ -151,6 +175,55 @@ A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenC
 `agent.timeline.refetch(options?)` fetches a page. Options are `direction`, `cursor`, `limit`, `projection`, `wholeTurns`, and `requestId`. `wholeTurns: true` extends a `tail` or `before` page back to the start of the oldest turn it reaches, so `{ direction: "tail", limit: 1, wholeTurns: true }` returns the latest turn. It requires `features.wholeTurnTimeline`; older hosts ignore it and return a page of `limit` items.
 
 `agent.timeline.subscribe(handler)` establishes network demand for this agent and restores it after reconnect. Its unsubscribe function releases that demand; await `unsubscribe.ready` for initial daemon acknowledgement before starting work. Delivery is live-only. Reconnect emits a local `subscription_restored` event; request missed history explicitly with `refetch()`. A live replacement invalidates the previous epoch; a live rewind removes a range of entries and keeps the epoch. See the callback shapes, paging, and failure behavior in [Providers and events](/docs/sdk/providers-and-events#follow-timeline-events).
+
+`agent.timeline.search(query, options?)` searches the whole history and returns `{ epoch, locations, nextCursor }`. Each location has the `seq` and `role` of a matching message and, on current hosts, a `count` of matches. Pass `nextCursor` as `cursor` for the next page; `null` means there is none. It rejects when the history changes between pages, so start again from the first page.
+
+`agent.timeline.listPrompts(options?)` returns `{ epoch, prompts }`, one `{ seq, timestamp, preview }` for every prompt in the history. Requires `features.agentTimelinePromptIndex`. Both methods accept `requestId` and `timeoutMs`.
+
+### Change a running agent {#change-a-running-agent}
+
+The methods in this section, and `cancel`, `delete`, `unarchive`, `clearAttention`, and `update`, accept `requestId` and `timeoutMs`. `rewind` and `buildForkContext` take them in the same object as their other fields.
+
+`applyConfig` takes `{ model?, modeId?, thinkingOptionId?, options? }` in one request, so nothing else can interleave between the changes. `model: null` and `thinkingOptionId: null` return to the provider default. `options` follows `setOptions`: top-level keys replace and `null` removes a key. Pass `expectedProvider` to reject the change if the agent moved to another provider. A provider rejection can still leave some fields applied. Requires `features.agentConfigApply`.
+
+```ts
+const { notice } = await agent.applyConfig(
+  { model: "gpt-5.5", thinkingOptionId: "high" },
+  { expectedProvider: "codex" },
+);
+if (notice) console.log(notice.message);
+```
+
+`rewind` takes `{ messageId, mode }`, where `mode` is `conversation`, `files`, or `both`. `capabilities` says which modes the agent supports. Requires `features.rewind`.
+
+`buildForkContext` takes `{ boundaryCursor?, boundaryMessageId? }` to stop at a point in the history. It returns `{ attachment, itemCount, boundaryMessageId, boundaryCursor }`; pass `attachment` in `attachments` when creating the new agent. It is `null` when there is no history. Requires `features.agentForkContext`, and `features.agentForkContextCursor` for `boundaryCursor`.
+
+`switchProvider` takes `{ provider, text, model?, modeId?, thinkingOptionId?, options?, messageId?, images?, attachments?, activeTurnBehavior? }`. `provider` is a provider ID, and `model` is passed separately. `activeTurnBehavior: "queue"` waits for the running turn. The result's `deliveryStatus` is `switched` or `queued`. A rejected switch throws `AgentProviderSwitchError`. Requires `features.providerSwitching`.
+
+`respondToPermission` resolves once the answer is sent. Pass `wait: true` to resolve once the host confirms it, within `timeoutMs` (default 15 seconds).
+
+A method that needs a host feature the host lacks rejects with `HostFeatureUnsupportedError`.
+
+### Provider subagents {#provider-subagents}
+
+`agent.providerSubagents` reads the subagents a provider runs inside this agent's session. They are not Paseo child agents.
+
+| Method                           | Result                     | Behavior                                                                                                                   |
+| -------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `list(options?)`                 | `Promise<{ subagents }>`   | `includeArchived` adds archived ones. Requires `features.providerSubagents`.                                               |
+| `timeline(subagentId, options?)` | A timeline page            | Options: `direction`, `cursor`, `limit`. Requires `features.projectedSubagentTimeline`.                                    |
+| `archive(options?)`              | `{ archived, skippedIds }` | Archives finished subagents. Narrow with `subagentIds` or `parentSubagentId`. Requires `features.providerSubagentArchive`. |
+| `subscribe(handler)`             | Subscription               | Live `upsert`, `timeline`, `remove`, `subscription_restored`, and `error` events. Await `ready` before `list()`.           |
+
+```ts
+const events = agent.providerSubagents.subscribe((event) => {
+  if (event.type === "upsert") console.log(event.subagent.id, event.subagent.status);
+});
+await events.ready;
+const { subagents } = await agent.providerSubagents.list();
+```
+
+Events do not include history. After `subscription_restored`, call `list()` again.
 
 ## `client.projects` {#clientprojects}
 
@@ -323,6 +396,60 @@ await stream.release();
 | `requestId` | Request correlation ID.                                                                                                                                    |
 
 `subscribe` throws when the client is disconnected or the host does not support workspace terminals. `paseo.dispose()` and closing the client end every subscription.
+
+## `client.schedules` {#clientschedules}
+
+Runs a prompt on a cron cadence. See [Schedules](/docs/schedules) for how runs behave. Every method requires the `automation.manage` permission and rejects with the host's error, including for an unknown ID. A caller limited to part of a host sees and changes only the schedules inside that part.
+
+| Method                          | Result                            | Behavior                                                                        |
+| ------------------------------- | --------------------------------- | ------------------------------------------------------------------------------- |
+| `list(options?)`                | `Promise<PaseoScheduleSummary[]>` | Schedules without their run history.                                            |
+| `inspect(scheduleId, options?)` | `Promise<PaseoSchedule \| null>`  | One schedule with its runs.                                                     |
+| `logs(scheduleId, options?)`    | `Promise<PaseoScheduleRun[]>`     | The runs alone.                                                                 |
+| `create(options)`               | `Promise<PaseoScheduleSummary>`   | Creates a schedule.                                                             |
+| `update(scheduleId, patch)`     | `Promise<PaseoSchedule>`          | Changes only the fields you pass.                                               |
+| `pause(scheduleId, options?)`   | `Promise<PaseoSchedule>`          | Stops future runs.                                                              |
+| `resume(scheduleId, options?)`  | `Promise<PaseoSchedule>`          | Schedules runs again.                                                           |
+| `delete(scheduleId, options?)`  | `Promise<void>`                   | Removes the schedule.                                                           |
+| `runOnce(scheduleId, options?)` | `Promise<PaseoSchedule>`          | Runs now and resolves when the run ends. No deadline unless `timeoutMs` is set. |
+
+```ts
+const schedule = await client.schedules.create({
+  name: "morning-triage",
+  prompt: "Review overnight CI failures and summarize anything urgent.",
+  cadence: { type: "cron", expression: "0 9 * * 1-5", timezone: "America/New_York" },
+  target: {
+    type: "new-agent",
+    config: { provider: "codex/gpt-5.5", cwd: "/Users/me/dev/storefront" },
+  },
+});
+
+const run = await client.schedules.runOnce(schedule.id);
+const latest = run.runs.at(-1);
+console.log(latest?.status, latest?.error);
+```
+
+A run that fails still resolves `runOnce`. Read its `status` and `error` from `runs`.
+
+All methods accept `requestId` and `timeoutMs`; `create` and `update` take them alongside their other fields.
+
+`create` options:
+
+| Field         | Meaning                                                                                                        |
+| ------------- | -------------------------------------------------------------------------------------------------------------- |
+| `prompt`      | Required.                                                                                                      |
+| `cadence`     | Required. `{ type: "cron", expression, timezone? }`. The time zone defaults to UTC.                            |
+| `target`      | Required. `{ type: "agent", agentId }` prompts an existing agent; `{ type: "new-agent", config }` creates one. |
+| `name`        | Optional name.                                                                                                 |
+| `maxRuns`     | Complete the schedule after this many runs.                                                                    |
+| `expiresAt`   | Complete the schedule at this ISO 8601 time.                                                                   |
+| `runOnCreate` | Also run once right away.                                                                                      |
+
+A `new-agent` `config` takes `provider` (`provider/model`), `cwd`, `modeId`, `thinkingOptionId`, `options`, `systemPrompt`, `mcpServers`, `title`, `isolation` (`local` or `worktree`), and `archiveOnFinish` (defaults to `true`). It does not accept `toolPolicy` or `featureValues`.
+
+`update` takes `name`, `prompt`, `cadence`, `maxRuns`, `expiresAt`, and `newAgentConfig`. `null` clears `name`, `maxRuns`, or `expiresAt`. A cron cadence without `timezone` keeps the current one. `newAgentConfig` changes `provider`, `modeId`, `thinkingOptionId`, `cwd`, `isolation`, or `archiveOnFinish` on a `new-agent` schedule.
+
+Schedules stored by older clients can report a `{ type: "every", everyMs }` cadence. You can read it, but new writes take `cron`.
 
 ## `client.providers` {#clientproviders}
 

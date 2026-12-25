@@ -39,6 +39,18 @@ export type {
   PaseoWorkspaceScript,
   PaseoWorkspaceScriptsHandle,
 } from "./workspace-scripts/index.js";
+import { parseProviderModel } from "./provider-model/index.js";
+import { createScheduleActions, type PaseoScheduleActions } from "./schedules/index.js";
+export type {
+  PaseoSchedule,
+  PaseoScheduleActions,
+  PaseoScheduleCadence,
+  PaseoScheduleCreateOptions,
+  PaseoScheduleRun,
+  PaseoScheduleSummary,
+  PaseoScheduleTarget,
+  PaseoScheduleUpdateOptions,
+} from "./schedules/index.js";
 import {
   createProviderSubagentsHandle,
   type PaseoAgentProviderSubagentsHandle,
@@ -1079,6 +1091,8 @@ export interface PaseoApi {
   readonly projects: PaseoProjectActions;
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
+  /** Prompts the host runs on a cron cadence. Needs the `automation.manage` permission. */
+  readonly schedules: PaseoScheduleActions;
   readonly config: PaseoConfigActions;
 }
 
@@ -1426,6 +1440,7 @@ export function createPaseoApi(
         });
       },
     },
+    schedules: createScheduleActions(daemonClient),
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
@@ -2090,17 +2105,6 @@ function encodeParent(
   return address.serverId === serverId
     ? { callerAgentId: address.agentId, labels: parentAddressLabels(address) }
     : { labels: parentAddressLabels(address) };
-}
-
-function parseProviderModel(selection: string): { provider: string; model: string } {
-  const separator = selection.indexOf("/");
-  if (separator <= 0 || separator === selection.length - 1) {
-    throw new Error('Expected config.provider in "provider/model" format');
-  }
-  return {
-    provider: selection.slice(0, separator),
-    model: selection.slice(separator + 1),
-  };
 }
 
 async function listProviderUsage(

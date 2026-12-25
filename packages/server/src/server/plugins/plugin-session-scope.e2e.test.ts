@@ -74,6 +74,7 @@ const listViaCtx = defineRpc({
     workspaceIds: z.array(z.string()),
     agentIds: z.array(z.string()),
     terminalIds: z.array(z.string()),
+    scheduleIds: z.array(z.string()),
   }),
 });
 const probeScope = defineRpc({
@@ -132,17 +133,19 @@ export default function contribute(server: PluginServerContext) {
   server.handle(getDenied, async () => ({ events: [...deniedEvents] }));
   server.handle(probeScope, async (_input, ctx) => ({ sessionId: ctx.origin.sessionId ?? null }));
   server.handle(listViaCtx, async (_input, ctx) => {
-    const [projects, workspaces, agents, terminals] = await Promise.all([
+    const [projects, workspaces, agents, terminals, schedules] = await Promise.all([
       ctx.paseo.projects.list(),
       ctx.paseo.workspaces.list(),
       ctx.paseo.agents.list(),
       ctx.paseo.terminals.list(),
+      ctx.paseo.schedules.list(),
     ]);
     return {
       projectIds: projects.projects.map((p) => p.projectId),
       workspaceIds: workspaces.entries.map((w) => w.id),
       agentIds: agents.entries.map((a) => a.agent.id),
       terminalIds: terminals.entries.map((t) => t.id),
+      scheduleIds: schedules.map((s) => s.id),
     };
   });
   return () => {};
@@ -260,6 +263,7 @@ export default function contribute(server: PluginServerContext) {
       workspaceIds: [wsA.workspace.id],
       agentIds: [agentA.id],
       terminalIds: [termA.terminal!.id],
+      scheduleIds: [],
     });
 
     // workspace.archive.sync returns ONLY archived A (never archived B).
@@ -409,6 +413,46 @@ export default function contribute(server: PluginServerContext) {
       }),
       "schedule/create B",
     );
+    // SDK schedules obey the same scope, for both kinds of target.
+    const aliceScheduleSdk = createPaseoApi(alice);
+    const { schedules } = aliceScheduleSdk;
+    const cron = { type: "cron", expression: "0 0 1 1 *" } as const;
+    const schedB = ownerSchedB.schedule!.id;
+    expect((await schedules.list()).map((s) => s.id)).toEqual([ownerSchedA.schedule!.id]);
+    await expect(schedules.inspect(ownerSchedA.schedule!.id)).resolves.toMatchObject({
+      prompt: "run in A",
+    });
+    await expectAccessDenied(schedules.inspect(schedB), "schedules.inspect B");
+    await expectAccessDenied(schedules.logs(schedB), "schedules.logs B");
+    await expectAccessDenied(schedules.update(schedB, { name: "Hacked" }), "schedules.update B");
+    await expectAccessDenied(schedules.pause(schedB), "schedules.pause B");
+    await expectAccessDenied(schedules.resume(schedB), "schedules.resume B");
+    await expectAccessDenied(schedules.runOnce(schedB), "schedules.runOnce B");
+    await expectAccessDenied(schedules.delete(schedB), "schedules.delete B");
+    await expectAccessDenied(
+      schedules.create({
+        prompt: "drive agent B",
+        cadence: cron,
+        target: { type: "agent", agentId: agentB.id },
+      }),
+      "schedules.create agent B",
+    );
+    await expectAccessDenied(
+      schedules.create({
+        prompt: "escape to B",
+        cadence: cron,
+        target: { type: "new-agent", config: { provider: "claude/test", cwd: dirB } },
+      }),
+      "schedules.create new-agent dirB",
+    );
+    await expectAccessDenied(
+      schedules.update(ownerSchedA.schedule!.id, { newAgentConfig: { cwd: dirB } }),
+      "schedules.update A into dirB",
+    );
+    await aliceScheduleSdk.dispose();
+    expect(await alice.invokePluginRpc("scope-auth", "list-via-ctx", {})).toMatchObject({
+      scheduleIds: [ownerSchedA.schedule!.id],
+    });
     // Controlled HOME ensures omitted-cwd directory suggestions always find a known out-of-scope match.
     const prevHome = process.env.HOME;
     const controlledHome = path.join(root, "fake-home");
@@ -609,6 +653,7 @@ export default function contribute(server: PluginServerContext) {
       workspaceIds: [],
       agentIds: [],
       terminalIds: [],
+      scheduleIds: [],
     });
 
     await waitForCondition(
