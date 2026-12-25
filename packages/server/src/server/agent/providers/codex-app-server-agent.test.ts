@@ -7641,6 +7641,93 @@ process.stdin.on("data", (chunk) => {
     });
   });
 
+  test("streams throttled running shell output from exec_command_output_delta and cancels pending flush on completion", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createSession();
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      await asInternals(session).handleNotification("codex/event/exec_command_begin", {
+        msg: { type: "exec_command_begin", call_id: "live-1", command: "npm test", cwd: "/repo" },
+      });
+
+      const encode = (text: string) => Buffer.from(text, "utf8").toString("base64");
+      await asInternals(session).handleNotification("codex/event/exec_command_output_delta", {
+        msg: { type: "exec_command_output_delta", call_id: "live-1", chunk: encode("step 1\n") },
+      });
+
+      const runningAfterFirst = events.filter(
+        (event) =>
+          event.type === "timeline" &&
+          event.item.type === "tool_call" &&
+          event.item.callId === "live-1" &&
+          event.item.status === "running",
+      );
+      expect(runningAfterFirst.at(-1)).toMatchObject({
+        type: "timeline",
+        item: {
+          callId: "live-1",
+          status: "running",
+          detail: { type: "shell", command: "npm test", output: "step 1\n" },
+        },
+      });
+
+      // Chunks arriving inside the throttle window coalesce into one trailing flush.
+      await asInternals(session).handleNotification("codex/event/exec_command_output_delta", {
+        msg: { type: "exec_command_output_delta", call_id: "live-1", chunk: encode("step 2\n") },
+      });
+      await asInternals(session).handleNotification("codex/event/exec_command_output_delta", {
+        msg: { type: "exec_command_output_delta", call_id: "live-1", chunk: encode("step 3\n") },
+      });
+      const countBeforeTimer = events.length;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(events.length).toBe(countBeforeTimer + 1);
+      expect(events.at(-1)).toMatchObject({
+        type: "timeline",
+        item: {
+          callId: "live-1",
+          status: "running",
+          detail: { type: "shell", command: "npm test", output: "step 1\nstep 2\nstep 3\n" },
+        },
+      });
+
+      // Queue another trailing flush, then complete before the timer fires.
+      await asInternals(session).handleNotification("codex/event/exec_command_output_delta", {
+        msg: { type: "exec_command_output_delta", call_id: "live-1", chunk: encode("step 4\n") },
+      });
+      await asInternals(session).handleNotification("codex/event/exec_command_end", {
+        msg: {
+          type: "exec_command_end",
+          call_id: "live-1",
+          command: "npm test",
+          exit_code: 0,
+          success: true,
+        },
+      });
+
+      const completedCount = events.length;
+      expect(events.at(-1)).toMatchObject({
+        type: "timeline",
+        item: {
+          callId: "live-1",
+          status: "completed",
+          detail: {
+            type: "shell",
+            command: "npm test",
+            output: "step 1\nstep 2\nstep 3\nstep 4\n",
+          },
+        },
+      });
+
+      // Stale timer must not fire after completion.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(events.length).toBe(completedCount);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("routes msg-scoped legacy Codex events to their child thread", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];

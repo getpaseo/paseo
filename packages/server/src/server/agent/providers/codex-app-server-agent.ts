@@ -1,5 +1,6 @@
 import { codexUpdateEnv } from "./codex-update-home.js";
 import { readCodexModelPages } from "./codex-model-pages.js";
+import { LIVE_SHELL_OUTPUT_THROTTLE_MS, sliceLiveShellOutputTail } from "./live-shell-output.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
@@ -1866,6 +1867,25 @@ function decodeCodexOutputDeltaChunk(chunk: string): string {
   }
 }
 
+function buildCodexExecOutputPayload(params: {
+  command: string | string[];
+  output?: string | null;
+  exitCode?: number | null;
+  running: boolean;
+}): Record<string, unknown> | null {
+  const hasOutput = params.output !== null && params.output !== undefined;
+  if (params.running) {
+    return hasOutput ? { command: params.command, output: params.output } : null;
+  }
+  return {
+    command: params.command,
+    ...(hasOutput ? { output: params.output } : {}),
+    ...(params.exitCode !== null && params.exitCode !== undefined
+      ? { exitCode: params.exitCode }
+      : {}),
+  };
+}
+
 function mapCodexExecNotificationToToolCall(params: {
   callId?: string | null;
   command: unknown;
@@ -1883,15 +1903,12 @@ function mapCodexExecNotificationToToolCall(params: {
   const isFailure = params.running
     ? false
     : params.success === false || (typeof params.exitCode === "number" && params.exitCode !== 0);
-  const output = params.running
-    ? null
-    : {
-        command,
-        ...(params.output !== null && params.output !== undefined ? { output: params.output } : {}),
-        ...(params.exitCode !== null && params.exitCode !== undefined
-          ? { exitCode: params.exitCode }
-          : {}),
-      };
+  const output = buildCodexExecOutputPayload({
+    command,
+    output: params.output,
+    exitCode: params.exitCode,
+    running: params.running,
+  });
   const failureMessage =
     params.stderr?.trim() || commandExitMessage(params.exitCode) || "Command failed";
   const mapped = mapCodexToolCallEnvelope({
@@ -4055,6 +4072,18 @@ export class CodexAppServerAgentSession implements AgentSession {
   private pendingAgentMessages = new Map<string, string>();
   private pendingReasoning = new Map<string, string[]>();
   private pendingCommandOutputDeltas = new Map<string, string[]>();
+  private runningExecCommands = new Map<
+    string,
+    {
+      callId: string;
+      command: unknown;
+      cwd: string | null;
+      threadId: string | null;
+      subAgentCallId: string | null;
+      lastEmittedAt: number;
+      flushTimer: ReturnType<typeof setTimeout> | null;
+    }
+  >();
   private pendingFileChangeOutputDeltas = new Map<string, string[]>();
   private pendingToolCallDetails = new Map<string, ToolCallTimelineItem["detail"]>();
   // The root turn's model-stream reconnect run that has not yet resumed or ended.
@@ -6443,6 +6472,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.connectAbort?.abort(this.createClosedError());
     this.background.stop();
     this.clearPendingPermissions();
+    this.clearAllRunningExecCommands();
     this.pendingToolCallDetails.clear();
     this.pendingSubAgentNotificationsByThreadId.clear();
     this.settleStreamRetry({ status: "canceled" });
@@ -7617,6 +7647,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.appendOutputDeltaChunk(outputDeltas, parsed.callId, parsed.chunk, {
         decodeBase64: true,
       });
+      this.scheduleRunningExecCommandOutput(parsed.callId, routedSubAgentCallId);
       return;
     }
     const outputDeltas = routedSubAgentCallId
@@ -7874,6 +7905,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingAgentMessages.clear();
     this.pendingReasoning.clear();
     this.pendingCommandOutputDeltas.clear();
+    this.clearAllRunningExecCommands();
     this.pendingFileChangeOutputDeltas.clear();
     this.deniedItemErrors.clear();
     this.pendingToolCallDetails.clear();
@@ -8095,6 +8127,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     if (parsed.callId) {
       outputDeltas.delete(parsed.callId);
+      this.clearRunningExecCommand(parsed.callId, subAgentCallId);
+      this.runningExecCommands.set(this.runningExecCommandKey(parsed.callId, subAgentCallId), {
+        callId: parsed.callId,
+        command: parsed.command,
+        cwd: parsed.cwd ?? this.config.cwd ?? null,
+        threadId: parsed.threadId ?? null,
+        subAgentCallId,
+        lastEmittedAt: 0,
+        flushTimer: null,
+      });
     }
     const timelineItem = mapCodexExecNotificationToToolCall({
       callId: parsed.callId,
@@ -8111,6 +8153,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     parsed: Extract<ParsedCodexNotification, { kind: "exec_command_completed" }>,
     subAgentCallId: string | null = null,
   ): void {
+    this.clearRunningExecCommand(parsed.callId, subAgentCallId);
     const outputDeltas = subAgentCallId
       ? this.subAgentCallsByCallId.get(subAgentCallId)?.pendingCommandOutputDeltas
       : this.pendingCommandOutputDeltas;
@@ -8649,6 +8692,97 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     store.delete(id);
     return buffered.join("");
+  }
+
+  private runningExecCommandKey(callId: string, subAgentCallId: string | null): string {
+    return `${subAgentCallId ?? ""}\u0000${callId}`;
+  }
+
+  private scheduleRunningExecCommandOutput(
+    callId: string | null | undefined,
+    subAgentCallId: string | null,
+  ): void {
+    if (!callId || this.closed) {
+      return;
+    }
+    const key = this.runningExecCommandKey(callId, subAgentCallId);
+    const running = this.runningExecCommands.get(key);
+    if (!running || running.flushTimer) {
+      return;
+    }
+    const elapsedMs = Date.now() - running.lastEmittedAt;
+    if (elapsedMs >= LIVE_SHELL_OUTPUT_THROTTLE_MS) {
+      this.flushRunningExecCommandOutput(key);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const current = this.runningExecCommands.get(key);
+      if (current) {
+        current.flushTimer = null;
+      }
+      this.flushRunningExecCommandOutput(key);
+    }, LIVE_SHELL_OUTPUT_THROTTLE_MS - elapsedMs);
+    timer.unref?.();
+    running.flushTimer = timer;
+  }
+
+  private flushRunningExecCommandOutput(key: string): void {
+    if (this.closed) {
+      return;
+    }
+    const running = this.runningExecCommands.get(key);
+    if (!running) {
+      return;
+    }
+    const outputDeltas = running.subAgentCallId
+      ? this.subAgentCallsByCallId.get(running.subAgentCallId)?.pendingCommandOutputDeltas
+      : this.pendingCommandOutputDeltas;
+    const chunks = outputDeltas?.get(running.callId);
+    if (!chunks || chunks.length === 0) {
+      return;
+    }
+    const liveOutput = sliceLiveShellOutputTail(chunks.join(""));
+    if (!liveOutput) {
+      return;
+    }
+    running.lastEmittedAt = Date.now();
+    const timelineItem = mapCodexExecNotificationToToolCall({
+      callId: running.callId,
+      command: running.command,
+      cwd: running.cwd,
+      output: liveOutput,
+      running: true,
+    });
+    if (timelineItem) {
+      this.emitCodexToolTimelineItem(timelineItem, running.subAgentCallId, running.threadId);
+    }
+  }
+
+  private clearRunningExecCommand(
+    callId: string | null | undefined,
+    subAgentCallId: string | null,
+  ): void {
+    if (!callId) {
+      return;
+    }
+    const key = this.runningExecCommandKey(callId, subAgentCallId);
+    const running = this.runningExecCommands.get(key);
+    if (!running) {
+      return;
+    }
+    if (running.flushTimer) {
+      clearTimeout(running.flushTimer);
+    }
+    this.runningExecCommands.delete(key);
+  }
+
+  private clearAllRunningExecCommands(): void {
+    for (const running of this.runningExecCommands.values()) {
+      if (running.flushTimer) {
+        clearTimeout(running.flushTimer);
+      }
+    }
+    this.runningExecCommands.clear();
   }
 
   private rememberTerminalProcessForCommand(command: unknown, output: string | null): void {

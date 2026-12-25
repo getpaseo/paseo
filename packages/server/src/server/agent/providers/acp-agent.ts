@@ -2,6 +2,7 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import { readFileStamp } from "../../../utils/file-stamp.js";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
+import { LIVE_SHELL_OUTPUT_THROTTLE_MS, sliceLiveShellOutputTail } from "./live-shell-output.js";
 import {
   createBoundedNdJsonStream,
   type ProviderStreamLimitError,
@@ -2133,6 +2134,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private submittedUserMessageTurnId: string | null = null;
   private readonly toolCalls = new Map<string, ACPToolSnapshot>();
   private readonly terminalEntries = new Map<string, TerminalEntry>();
+  private readonly terminalToolCallIds = new Map<string, string>();
+  private readonly terminalOutputFlushes = new Map<
+    string,
+    { lastEmittedAt: number; timer: ReturnType<typeof setTimeout> | null }
+  >();
   private readonly persistedHistory: AgentTimelineItem[] = [];
   private readonly initialHandle?: AgentPersistenceHandle;
   private readonly resumePurpose: AgentResumePurpose;
@@ -3214,6 +3220,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async terminateRunningTerminals(timeoutMs: number): Promise<void> {
+    this.clearAllTerminalOutputFlushes();
+    this.terminalToolCallIds.clear();
     const terminalTerminations = Array.from(this.terminalEntries.values())
       .filter((terminal) => terminal.running)
       .map((terminal) =>
@@ -3509,15 +3517,18 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       rejectExit,
     };
 
-    child.stdout!.on("data", (chunk: Buffer | string) =>
-      appendTerminalOutput(entry, chunk.toString()),
-    );
-    child.stderr!.on("data", (chunk: Buffer | string) =>
-      appendTerminalOutput(entry, chunk.toString()),
-    );
+    child.stdout!.on("data", (chunk: Buffer | string) => {
+      appendTerminalOutput(entry, chunk.toString());
+      this.scheduleTerminalOutputUpdate(terminalId);
+    });
+    child.stderr!.on("data", (chunk: Buffer | string) => {
+      appendTerminalOutput(entry, chunk.toString());
+      this.scheduleTerminalOutputUpdate(terminalId);
+    });
     child.once("error", (error) => {
       const spawnError = error instanceof Error ? error : new Error(String(error));
       appendTerminalOutput(entry, `${spawnError.message}\n`);
+      this.scheduleTerminalOutputUpdate(terminalId);
       // A failed spawn has no exit event. Other process errors do not prove exit.
       if (child.pid === undefined) entry.running = false;
       rejectExit(spawnError);
@@ -3526,6 +3537,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       const exit = { exitCode: code, signal };
       entry.running = false;
       entry.exit = exit;
+      this.flushTerminalOutputUpdate(terminalId);
+      this.clearTerminalOutputFlush(terminalId);
       resolveExit(exit);
     });
 
@@ -3548,6 +3561,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async releaseTerminal(params: { sessionId: string; terminalId: string }): Promise<void> {
+    this.clearTerminalOutputFlush(params.terminalId);
+    this.terminalToolCallIds.delete(params.terminalId);
     const entry = this.getTerminalEntry(params.terminalId);
     if (entry.running) {
       await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
@@ -4012,10 +4027,97 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       }),
     );
     this.toolCalls.set(toolCallId, snapshot);
+    const terminalId = findTerminalId(snapshot.content);
     if (update.status === "completed" || update.status === "failed") {
+      if (terminalId) {
+        this.clearTerminalOutputFlush(terminalId);
+        this.terminalToolCallIds.delete(terminalId);
+      }
       this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
+    } else if (terminalId) {
+      this.terminalToolCallIds.set(terminalId, toolCallId);
     }
     return [this.wrapTimeline(mapToolSnapshotToTimeline(snapshot, this.terminalEntries))];
+  }
+
+  private scheduleTerminalOutputUpdate(terminalId: string): void {
+    const toolCallId = this.terminalToolCallIds.get(terminalId);
+    if (!toolCallId) {
+      return;
+    }
+    const snapshot = this.toolCalls.get(toolCallId);
+    if (!snapshot || snapshot.status === "completed" || snapshot.status === "failed") {
+      return;
+    }
+    const state = this.terminalOutputFlushes.get(terminalId) ?? {
+      lastEmittedAt: 0,
+      timer: null,
+    };
+    this.terminalOutputFlushes.set(terminalId, state);
+    if (state.timer) {
+      return;
+    }
+    const elapsedMs = Date.now() - state.lastEmittedAt;
+    if (elapsedMs >= LIVE_SHELL_OUTPUT_THROTTLE_MS) {
+      this.flushTerminalOutputUpdate(terminalId);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const current = this.terminalOutputFlushes.get(terminalId);
+      if (current) {
+        current.timer = null;
+      }
+      this.flushTerminalOutputUpdate(terminalId);
+    }, LIVE_SHELL_OUTPUT_THROTTLE_MS - elapsedMs);
+    timer.unref?.();
+    state.timer = timer;
+  }
+
+  private flushTerminalOutputUpdate(terminalId: string): void {
+    const toolCallId = this.terminalToolCallIds.get(terminalId);
+    if (!toolCallId) {
+      return;
+    }
+    const snapshot = this.toolCalls.get(toolCallId);
+    if (!snapshot || snapshot.status === "completed" || snapshot.status === "failed") {
+      this.clearTerminalOutputFlush(terminalId);
+      return;
+    }
+    const entry = this.terminalEntries.get(terminalId);
+    if (!entry || entry.output.length === 0) {
+      return;
+    }
+    const state = this.terminalOutputFlushes.get(terminalId) ?? {
+      lastEmittedAt: 0,
+      timer: null,
+    };
+    state.lastEmittedAt = Date.now();
+    this.terminalOutputFlushes.set(terminalId, state);
+    const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries);
+    if (mapped.detail.type === "shell" && mapped.detail.output) {
+      mapped.detail = {
+        ...mapped.detail,
+        output: sliceLiveShellOutputTail(mapped.detail.output),
+      };
+    }
+    this.pushEvent(this.wrapTimeline(mapped));
+  }
+
+  private clearTerminalOutputFlush(terminalId: string): void {
+    const state = this.terminalOutputFlushes.get(terminalId);
+    if (state?.timer) {
+      clearTimeout(state.timer);
+    }
+    this.terminalOutputFlushes.delete(terminalId);
+  }
+
+  private clearAllTerminalOutputFlushes(): void {
+    for (const state of this.terminalOutputFlushes.values()) {
+      if (state.timer) {
+        clearTimeout(state.timer);
+      }
+    }
+    this.terminalOutputFlushes.clear();
   }
 
   private createMessageTimelineItem(
@@ -4937,6 +5039,13 @@ function extractDiffContent(
   return diff ? { oldText: diff.oldText ?? undefined, newText: diff.newText } : null;
 }
 
+function findTerminalId(content: ToolCallContent[] | null | undefined): string | undefined {
+  const terminal = content?.find(
+    (item): item is Extract<ToolCallContent, { type: "terminal" }> => item.type === "terminal",
+  );
+  return terminal?.terminalId;
+}
+
 function extractTerminalContent(
   content: ToolCallContent[] | null | undefined,
   terminals: Map<string, TerminalEntry>,
@@ -4948,13 +5057,11 @@ function extractTerminalContent(
       exitCode?: number | null;
     }
   | undefined {
-  const terminal = content?.find(
-    (item): item is Extract<ToolCallContent, { type: "terminal" }> => item.type === "terminal",
-  );
-  if (!terminal) {
+  const terminalId = findTerminalId(content);
+  if (!terminalId) {
     return undefined;
   }
-  const entry = terminals.get(terminal.terminalId);
+  const entry = terminals.get(terminalId);
   if (!entry) {
     return undefined;
   }
