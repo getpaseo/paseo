@@ -3,6 +3,7 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsDetailRow, type SettingsRowHintStatus } from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
+import { describeBlocker } from "./blocker";
 import { rowHasSwitch, type RowSummary } from "./row-summary";
 
 export interface ProviderRowProps {
@@ -56,7 +57,7 @@ export function ProviderRow({
       leading={icon}
       label={label}
       hint={hint.text}
-      hintStatus={hint.status}
+      hintStatus={hint.mark}
       control={toggle}
       accessibilityLabel={t("settings.providers.providerDetails", { name: label })}
       onPress={handleOpen}
@@ -68,10 +69,10 @@ export function ProviderRow({
 function describeRowSummary(
   summary: RowSummary,
   t: TFunction,
-): { text: string | undefined; status: SettingsRowHintStatus | undefined } {
+): { text: string | undefined; mark: SettingsRowHintStatus | undefined } {
   switch (summary.kind) {
     case "pending":
-      return { text: undefined, status: "pending" };
+      return { text: undefined, mark: "pending" };
     case "ready": {
       const models =
         summary.models === 1
@@ -80,7 +81,7 @@ function describeRowSummary(
       const parts = [summary.version, summary.models > 0 ? models : null].filter(Boolean);
       return {
         text: parts.length ? parts.join(" · ") : t("settings.providers.statuses.available"),
-        status: undefined,
+        mark: undefined,
       };
     }
     case "updateAvailable":
@@ -88,28 +89,23 @@ function describeRowSummary(
         text: [summary.version, t("settings.providers.installation.updateAvailable")]
           .filter(Boolean)
           .join(" · "),
-        status: undefined,
+        mark: undefined,
       };
     case "updating":
       return {
         text: summary.target
           ? t("settings.providers.list.updatingTo", { version: summary.target })
           : t("settings.providers.installation.updating"),
-        status: "busy",
+        mark: "busy",
       };
     case "failing":
       return {
         text: summary.message ?? t("settings.providers.diagnostic.unknownError"),
-        status: "error",
+        mark: "error",
       };
     case "secretRequired":
-      return {
-        text: t("settings.providers.instance.secretRequiredTitle", { field: summary.field }),
-        status: "error",
-      };
     case "notInstalled":
-      return { text: t("settings.providers.statuses.notInstalled"), status: undefined };
     case "disabled":
-      return { text: t("settings.providers.statuses.disabled"), status: undefined };
+      return describeBlocker(summary, t);
   }
 }

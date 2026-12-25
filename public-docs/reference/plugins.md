@@ -21,6 +21,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
 - transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
+- [code block renderers](#code-block-renderers) for fenced blocks in Markdown;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
 - schema-validated RPC handlers and event streams running beside the daemon;
 - [hooks](#hooks) that change or observe workspace, worktree, and agent operations;
@@ -383,7 +384,7 @@ Navigable `paseo://` links (such as `paseo://h/<serverId>/agent/<agentId>`) navi
 
 #### Open a workspace browser
 
-Use `navigation.openBrowser` from a surface or panel. Check availability before rendering
+Use `navigation.openBrowser` from any surface that receives `navigation`. Check availability before rendering
 the action. This workspace panel chooses an external link on other platforms:
 
 ```tsx
@@ -2624,15 +2625,16 @@ of its items, else the first host.
 
 `Component` receives `PluginSidebarItemProps`:
 
-| Field                     | Meaning                                                                                       |
-| ------------------------- | --------------------------------------------------------------------------------------------- |
-| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                    |
-| `currentScreen`           | `{ screenId, params }` of this plugin's screen open on the item's host, or `null`.            |
-| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.        |
-| `openPopover(Content)`    | Opens `Content` anchored to the pressed row on wide layouts and as a bottom sheet on compact. |
+| Field                     | Meaning                                                                                                          |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                                       |
+| `navigation`              | As in `PluginScreenProps`. Opening a target closes the item's popover and compact sidebar. Older apps pass none. |
+| `currentScreen`           | `{ screenId, params }` of this plugin's screen open on the item's host, or `null`.                               |
+| `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.                           |
+| `openPopover(Content)`    | Opens `Content` anchored to the pressed row on wide layouts and as a bottom sheet on compact.                    |
 
-`Content` receives `theme`, `host`, `layout`, `close()`, and `openScreen(input)`. Opening a screen
-closes the popover.
+`Content` receives `theme`, `host`, `layout`, `navigation`, `close()`, and `openScreen(input)`.
+Opening a screen, agent, workspace, or browser closes the popover.
 
 Popovers hand your component a raw bounded canvas with no host scroll wrapper or outer padding
 (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on wide layouts; a bottom sheet capped at
@@ -3221,6 +3223,8 @@ Unknown providers render Paseo's standard provider fallback.
 | ------------------------- | ------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                      |
 | `agentId`                 | The conversation's agent ID.                                                    |
+| `workspaceId`             | The agent's workspace. Undefined when it has none here, and on older apps.      |
+| `navigation`              | As in `PluginScreenProps`. Older apps pass none.                                |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
 Footer items do not receive the plugin client as a prop. To play audio, pass `client.playAudio` from the contribution closure to the component. You can also play audio from a command or action handler that has access to the client.
@@ -3343,6 +3347,11 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+A `user_message` item lists its images in `images`, and no other attachments. On the client that
+sent an image, its `path` is `""` until the history is loaded again, and an unknown `fileName` or
+`size` is `""` or `0`. `images` is absent on a prompt without them, so test `item.images?.length`, and check
+`path` before you open one.
+
 A tool-call item can carry provider-specific values in `item.metadata`, typed as
 `Record<string, unknown>`. Check that a key exists and has the type you expect before you use it.
 
@@ -3351,7 +3360,11 @@ when OMP records no intent. OMP 19 and later do not record it for Paseo agents u
 OMP's `tools.intentTracing` setting or set `PI_INTENT_TRACING`. Paseo's built-in timeline does not
 display it.
 
-Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, and `layout`. Paseo validates
+Renderers receive `agentId`, `workspaceId`, `item`, `timestamp`, `theme`, `host`, `layout`,
+`navigation`, and `openScreen`. `workspaceId` is the agent's workspace, and is undefined when the
+agent has none here. `openScreen({ screenId, params? })` opens one of this plugin's screens; unknown
+IDs throw. Older apps pass no `workspaceId`, `navigation`, or `openScreen`, so hide the actions that
+need them when they are absent. Paseo validates
 `item.data` with the registered schema before rendering. Keep transformers synchronous and
 deterministic. Paseo memoizes results by source-item reference and derives replacement identity from
 the source row, so updates to one streaming item do not remount its renderer. Render `<StreamedText text={item.data.text} phase={item.data.phase} />` from
@@ -3400,6 +3413,110 @@ same plugin and `id`. If its renderer is missing, Paseo shows the existing unava
 rule `addTimelineRenderer` applies. Daemons reject any other `kind`. Daemons reject `data` over the
 limit rather than truncating it. Daemons that support this operation advertise
 `server_info.features.pluginTimelineItems`.
+
+## Code block renderers {#code-block-renderers}
+
+`client.addCodeBlockRenderer({ id, languages, render })` draws a fenced code block with your element in place of the normal code block. Use it for content that reads better drawn than as text, such as a table, a chart or a card. It returns a cleanup function.
+
+This plugin turns a `checklist` code block into rows the user can tick:
+
+```tsx
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
+
+function Checklist({ items, color }: { items: string[]; color: string }) {
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) => {
+    const next = new Set(done);
+    if (!next.delete(index)) next.add(index);
+    setDone(next);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      {items.map((item, index) => (
+        <Pressable
+          key={index}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: done.has(index) }}
+          onPress={() => toggle(index)}
+        >
+          <Text style={{ color }}>
+            {done.has(index) ? "☑" : "☐"} {item}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+export default function contribute(client: PluginClientContext) {
+  if (!client.addCodeBlockRenderer) return () => {};
+  return client.addCodeBlockRenderer({
+    id: "checklist",
+    languages: ["checklist"],
+    render({ code, phase, theme }) {
+      if (phase === "streaming") return null;
+      const items = code.split("\n").filter((line) => line.trim() !== "");
+      if (items.length === 0) return null;
+      return <Checklist items={items} color={theme.colors.foreground} />;
+    },
+  });
+}
+```
+
+| Field       | Meaning                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Unique among your plugin's code block renderers. A lowercase letter, then letters, digits or hyphens.               |
+| `languages` | The fence languages to draw: the first word after the opening backticks or tildes. Case is ignored.                 |
+| `render`    | Returns the element to show, or `null` or `undefined` to leave the block alone. Runs synchronously, so not `async`. |
+
+`render` is a plain function, not a component. Do not call hooks in it. Return a component, such as `<Checklist />`, and call hooks there. Paseo can call `render` many times for one block, so keep it fast and free of side effects.
+
+`render` receives `PluginCodeBlockRenderInput`:
+
+| Field                     | Meaning                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| `code`                    | The text between the fence lines.                                              |
+| `language`                | The block's language in lowercase. One renderer can handle several.            |
+| `phase`                   | `"streaming"` while this block is still being written, otherwise `"complete"`. |
+| `context`                 | Where the Markdown is shown. See the next table.                               |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                     |
+
+`phase` is about one block. A block becomes `"complete"` when its fence closes, even if the agent is still writing the rest of the reply.
+
+`context` decides which IDs you get:
+
+| `context`     | IDs                      | Where the block is                                                                                  |
+| ------------- | ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `"agent"`     | `workspaceId`, `agentId` | An agent's chat, including plans and questions, and agent panels and composer popovers.             |
+| `"workspace"` | `workspaceId`            | Other workspace content, such as file previews, pull request comments and read-only subagent chats. |
+| `"global"`    | None                     | Markdown outside a workspace, such as in one of your screens.                                       |
+
+Check `context` before you read an ID:
+
+```tsx
+render(input) {
+  if (input.context !== "agent") return null;
+  return <AgentCard agentId={input.agentId} source={input.code} />;
+}
+```
+
+A renderer applies to the Markdown of its plugin's host: chat, plan and question cards, file previews, pull request comments and [`<Markdown>`](#markdown) in plugin UI. It does not apply to Paseo's changelog or the READMEs in the plugin gallery.
+
+When several renderers name a language, Paseo asks them in order of plugin ID and then registration, and uses the first element returned. A renderer for `mermaid` comes before Paseo's diagram; return `null` to keep the diagram. `math` blocks are always drawn as equations, so a renderer cannot claim them.
+
+Failures leave the user with the code:
+
+- If `render` returns `null` or `undefined`, or throws, Paseo asks the next renderer and then shows the normal code block.
+- If your component throws while rendering, Paseo shows the normal code block. It tries your element again when the block changes or the plugin reloads.
+
+Your element fills the Markdown column with no padding or card around it. Copying a selection across it on web and desktop copies the original code block. On iOS and Android, a text selection stops at your element.
+
+Component state is not saved. Paseo can remount a block while its reply is still being written and when the reply finishes, which resets the state.
+
+Apps older than this API have no `addCodeBlockRenderer`, so check for it as the example does. The [code block renderers example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/code-block-renderers) draws `csv` and `tsv` blocks as sortable tables.
 
 ## Theme and layout
 
@@ -3520,7 +3637,8 @@ Call `client.openSettings(id)` or a Command Center callback's `openSettings(id)`
 of your own screens. Each installation has its own values and route, even when several hosts
 install the same plugin.
 
-The component receives `PluginSurfaceProps`. Paseo owns the header, back navigation, safe areas,
+The component receives `PluginSurfaceProps`. Older apps pass no `navigation` to settings screens, so
+hide the actions that need it when it is absent. Paseo owns the header, back navigation, safe areas,
 scrolling, and the centered settings column. Compact windows push a full-screen detail; wide
 windows keep the settings sidebar. Render content inside that frame using React Native components.
 A disabled or removed plugin leaves an unavailable screen with working Back navigation.
@@ -4829,10 +4947,11 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 | ------------------------- | ------------------------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                        |
 | `workspaceId`, `agentId`  | The tab's workspace and agent IDs.                                                                |
+| `navigation`              | As in `PluginScreenProps`. Opening a target closes the pill's popover. Older apps pass none.      |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
 | `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to `>=0.20.0`: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
+`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `navigation`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to `>=0.20.0`: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). Opening a screen, agent, workspace, or browser closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
@@ -5007,7 +5126,9 @@ Choosing an action closes the menu; opening another page keeps it open.
 Render a React Native icon or indicator within the supplied size. Paseo bounds the icon slot and
 owns all pointer interaction. The icon component can use plugin hooks.
 
-`PluginButtonContentProps` contains `theme`, `host`, `layout`, the target context, and `close()`.
+`PluginButtonContentProps` contains `theme`, `host`, `layout`, `navigation`, the target context,
+and `close()`. Opening a target through `navigation` closes the popover. Older apps pass no
+`navigation`, so hide the actions that need it when it is absent.
 Paseo owns anchoring, bounds (`minWidth: 280`, `maxWidth: 420`, `maxHeight: 440` on desktop; 80% max
 sheet height with bottom safe-area clearance on compact layouts), and sheet presentation, and hands
 your component a raw bounded canvas with no host scroll wrapper or outer padding. Supply your own

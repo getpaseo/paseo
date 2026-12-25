@@ -6,6 +6,7 @@ import type {
 import { createContext, useContext, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { usePluginHostNavigation } from "../host-navigation";
 import { pluginThemeMapping, usePluginItemHost } from "../item-host";
 import { usePluginOpenScreen } from "../navigation";
 import { PluginEnvironmentProvider } from "../popover";
@@ -32,9 +33,11 @@ interface ChatFooterItemTarget {
 export function PluginChatFooterItems({
   serverId,
   agentId,
+  workspaceId,
 }: {
   serverId: string;
   agentId: string;
+  workspaceId?: string;
 }) {
   const installed = useInstalledPlugins();
   const targets = useMemo<ChatFooterItemTarget[]>(
@@ -54,6 +57,7 @@ export function PluginChatFooterItems({
             plugin={plugin}
             item={item}
             agentId={agentId}
+            workspaceId={workspaceId}
             uniProps={pluginThemeMapping}
           />
         ))}
@@ -66,18 +70,21 @@ function ChatFooterItemHost({
   plugin,
   item,
   agentId,
+  workspaceId,
   theme,
 }: {
   plugin: InstalledPlugin;
   item: PluginChatFooterItemContribution;
   agentId: string;
+  workspaceId?: string;
   theme: PluginTheme;
 }) {
   const { environment, props: hostProps } = usePluginItemHost(plugin, theme);
   const openScreen = usePluginOpenScreen(plugin);
+  const navigation = usePluginHostNavigation(plugin.serverId);
   const props = useMemo<PluginChatFooterItemProps>(
-    () => ({ ...hostProps, agentId, openScreen }),
-    [agentId, hostProps, openScreen],
+    () => ({ ...hostProps, agentId, workspaceId, openScreen, navigation }),
+    [agentId, hostProps, navigation, openScreen, workspaceId],
   );
   const Item = item.Component;
   return (
