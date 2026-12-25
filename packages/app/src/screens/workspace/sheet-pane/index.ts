@@ -12,5 +12,6 @@ export {
   useSheetPaneHostIfAny,
   type SheetPaneHost,
 } from "./host";
-export { SheetPane, useLeaveSheet, type SheetPaneProps } from "./sheet-pane";
+export { useLeaveSheet } from "./exit";
+export { SheetPane, type SheetPaneProps } from "./sheet-pane";
 export { useSheetPanePage } from "./page";

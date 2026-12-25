@@ -890,6 +890,9 @@ export function runPluginClientBundle(
       );
     },
     addMarkdownMatcher(contribution) {
+      if (typeof contribution !== "object" || contribution === null) {
+        throw new Error("addMarkdownMatcher takes { id, pattern, onPress }");
+      }
       const normalizedId = requireId(contribution.id, "Markdown matcher id");
       if (markdownMatcherIds.has(normalizedId)) {
         throw new Error(`Duplicate Markdown matcher: ${normalizedId}`);

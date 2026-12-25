@@ -51,7 +51,6 @@ import {
   createStreamingMarkdownStabilizer,
   PENDING_MARKDOWN_LINK,
 } from "./streaming";
-import { MarkdownStreamingContext } from "./streaming-context";
 import {
   retainEphemeralMarkdownOccurrence,
   useMarkdownSource,
@@ -60,7 +59,7 @@ import {
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
 import { CodeFenceDocument, useCodeFenceSegments } from "./fence";
 import { HostMarkdownMatchersContext } from "./host-matchers";
-import { PressOnlyLinkContext } from "./press-only-link";
+import { LinkModeContext, type LinkMode } from "./link-mode";
 
 export type { MarkdownDestinations };
 export type MarkdownSoftBreaks = "break" | "join";
@@ -282,6 +281,11 @@ type ReadMarkdownLink =
   | { kind: "matcher"; press: () => void }
   | { kind: "inert" };
 
+function linkModeOf({ kind }: ReadMarkdownLink): LinkMode {
+  if (kind === "inert") return "inert";
+  return kind === "matcher" || kind === "command" ? "press" : "navigate";
+}
+
 /** The text view, with the link menu's native gestures. */
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
   const linkMenuGestures = useLinkMenuLongPress(props.markdown);
@@ -375,38 +379,48 @@ const MarkdownPart = memo(function MarkdownPart({
   const { t } = useTranslation();
   const toast = useOptionalToast();
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
-  const findMatcherPress = useCallback(
-    ({ url, sourceType }: LinkPressEvent) =>
-      activeMatchers && sourceType === "text" && !isBuiltInLink(url)
-        ? activeMatchers.pressFor(url)
-        : null,
-    [activeMatchers, isBuiltInLink],
+  // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`. A match
+  // is rendered text, so it is compared with the source's escapes and references decoded.
+  const arriving = useMemo(
+    () => (streaming && activeMatchers ? decodeString(revealedText ?? text) : null),
+    [streaming, activeMatchers, revealedText, text],
   );
-  const isPressOnlyLink = useCallback(
-    (link: LinkPressEvent) => findMatcherPress(link) !== null,
-    [findMatcherPress],
+  // What a link is, for presenting it, pressing it and its menu alike. A new function whenever
+  // an answer can change, so that Web links are drawn again.
+  const readLink = useCallback(
+    ({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
+      if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
+      const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
+      if (command) return { kind: "command", command };
+      const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
+      if (forgeUrl) return { kind: "web", url: forgeUrl };
+      const matcherPress =
+        activeMatchers && sourceType === "text" && !isBuiltInLink(url)
+          ? activeMatchers.pressFor(url)
+          : null;
+      if (matcherPress) {
+        if (arriving?.endsWith(url)) return { kind: "inert" };
+        return { kind: "matcher", press: matcherPress };
+      }
+      if (httpsOnly) {
+        // The parser still autolinks bare http, www and email text; only https links open.
+        const safe = pluginOverviewUrl(url);
+        return safe ? { kind: "web", url: safe } : { kind: "inert" };
+      }
+      return { kind: "source", source: linkSource(url, sourceType) };
+    },
+    [
+      streaming,
+      commandHints,
+      activeForgeShorthand,
+      activeMatchers,
+      isBuiltInLink,
+      arriving,
+      httpsOnly,
+      linkSource,
+    ],
   );
-  // What a link is, for pressing it and for its menu alike.
-  const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
-    if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
-    const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
-    if (command) return { kind: "command", command };
-    const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
-    if (forgeUrl) return { kind: "web", url: forgeUrl };
-    const matcherPress = findMatcherPress({ url, sourceType });
-    if (matcherPress) {
-      // A match at the end of a live reply may still be arriving: `ENG-4`, then `ENG-412`.
-      // `url` is the rendered text, so compare it with the source's escapes and references decoded.
-      if (streaming && decodeString(revealedText ?? text).endsWith(url)) return { kind: "inert" };
-      return { kind: "matcher", press: matcherPress };
-    }
-    if (httpsOnly) {
-      // The parser still autolinks bare http, www and email text; only https links open.
-      const safe = pluginOverviewUrl(url);
-      return safe ? { kind: "web", url: safe } : { kind: "inert" };
-    }
-    return { kind: "source", source: linkSource(url, sourceType) };
-  });
+  const linkMode = useCallback((link: LinkPressEvent) => linkModeOf(readLink(link)), [readLink]);
   const pressLink = useStableEvent((event: LinkPressEvent) => {
     const link = readLink(event);
     if (link.kind === "web") {
@@ -458,39 +472,37 @@ const MarkdownPart = memo(function MarkdownPart({
   );
   const segments = useCodeFenceSegments(markdown, streaming);
   return (
-    <PressOnlyLinkContext.Provider value={isPressOnlyLink}>
-      <MarkdownStreamingContext.Provider value={streaming}>
-        <CodeFenceDocument markdown={markdown} streaming={streaming}>
-          <LinkMenu describeLink={describeLink}>
-            <MarkdownBlockStack imageSources={imageSources}>
-              {segments.map((segment) =>
-                segment.kind === "fence" ? (
-                  <Fragment key={segment.key}>{segment.element}</Fragment>
-                ) : (
-                  <MarkdownText
-                    key={segment.key}
-                    markdown={segment.source}
-                    uniProps={textStyle}
-                    flavor="github"
-                    selectable={selectable}
-                    md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
-                    linkRecognition={linkRecognition}
-                    enableTaskListItemToggle={false}
-                    enableLinkPreview={false}
-                    enableBlockContextMenu={false}
-                    // JS reveal owns pacing; native fade animation is a separate experiment.
-                    streamingAnimation={false}
-                    onLinkPress={pressLink}
-                    onImagePress={pressImage}
-                    renderers={isWeb ? WEB_RENDERERS : undefined}
-                  />
-                ),
-              )}
-            </MarkdownBlockStack>
-          </LinkMenu>
-        </CodeFenceDocument>
-        {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
-      </MarkdownStreamingContext.Provider>
-    </PressOnlyLinkContext.Provider>
+    <LinkModeContext.Provider value={linkMode}>
+      <CodeFenceDocument markdown={markdown} streaming={streaming}>
+        <LinkMenu describeLink={describeLink}>
+          <MarkdownBlockStack imageSources={imageSources}>
+            {segments.map((segment) =>
+              segment.kind === "fence" ? (
+                <Fragment key={segment.key}>{segment.element}</Fragment>
+              ) : (
+                <MarkdownText
+                  key={segment.key}
+                  markdown={segment.source}
+                  uniProps={textStyle}
+                  flavor="github"
+                  selectable={selectable}
+                  md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                  linkRecognition={linkRecognition}
+                  enableTaskListItemToggle={false}
+                  enableLinkPreview={false}
+                  enableBlockContextMenu={false}
+                  // JS reveal owns pacing; native fade animation is a separate experiment.
+                  streamingAnimation={false}
+                  onLinkPress={pressLink}
+                  onImagePress={pressImage}
+                  renderers={isWeb ? WEB_RENDERERS : undefined}
+                />
+              ),
+            )}
+          </MarkdownBlockStack>
+        </LinkMenu>
+      </CodeFenceDocument>
+      {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
+    </LinkModeContext.Provider>
   );
 });

@@ -9,6 +9,8 @@ import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } 
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { AgentCommandsProvider } from "@/agent-commands";
+import { useComposerEditingSession } from "@/composer/editing-session";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
 import { compileMarkdownMatcherPattern } from "@/markdown-matchers/pattern";
@@ -17,10 +19,15 @@ import {
   createSurfaceCodeFenceRegistry,
   type CodeFenceRegistry,
 } from "./fence";
+import { HostRuntimeStoreProvider } from "@/runtime/host-runtime";
+import {
+  connectHostRuntime,
+  createConnectedHostClient,
+  createHostConnection,
+} from "@/test/connected-host";
+import { LinkModeContext } from "./link-mode";
 import { MarkdownRenderer, type MarkdownMatchers } from "./renderer";
 import { WEB_RENDERERS } from "./renderers.web";
-import { PENDING_MARKDOWN_LINK } from "./streaming";
-import { MarkdownStreamingContext } from "./streaming-context";
 
 const Link = WEB_RENDERERS.link;
 const LINK_TEXT = "src/index.ts";
@@ -77,33 +84,39 @@ it("leaves an authored link wrapped", () => {
   expect(anchor.hasAttribute("data-paseo-markdown-recognized-link")).toBe(false);
 });
 
-const PENDING_LINK = { url: PENDING_MARKDOWN_LINK, sourceType: "markdown" as const };
-const PENDING_ANCHOR_PROPS = {
-  href: PENDING_MARKDOWN_LINK,
-  style: { color: "rgb(56, 189, 248)" },
+const FORWARDED_CLICKS: string[] = [];
+const FORWARDED_LINK = { url: "/deploy" };
+const FORWARDED_ANCHOR_PROPS = {
+  href: "/deploy",
+  title: "Deploy",
+  target: "_blank",
+  rel: "noopener noreferrer",
+  className: "forwarded",
+  onClick: () => FORWARDED_CLICKS.push("click"),
 };
+const alwaysPressOnly = () => "press" as const;
 
-it("renders a pending streaming link as a non-interactive link-styled span", () => {
+it("keeps what the library forwards on a press-only link, apart from the navigation", () => {
   if (!Link) {
     throw new Error("Expected a web link renderer");
   }
-  const client = new QueryClient();
   act(() =>
     root.render(
-      <QueryClientProvider client={client}>
-        <MarkdownStreamingContext.Provider value={true}>
-          <Link link={PENDING_LINK} anchorProps={PENDING_ANCHOR_PROPS}>
-            Paseo docs
-          </Link>
-        </MarkdownStreamingContext.Provider>
-      </QueryClientProvider>,
+      <LinkModeContext.Provider value={alwaysPressOnly}>
+        <Link link={FORWARDED_LINK} anchorProps={FORWARDED_ANCHOR_PROPS}>
+          /deploy
+        </Link>
+      </LinkModeContext.Provider>,
     ),
   );
-  expect(container.querySelector("a")).toBeNull();
-  const span = container.querySelector("span");
-  expect(span?.textContent).toBe("Paseo docs");
-  expect(span?.style.color).toBe("rgb(56, 189, 248)");
-  expect(span?.style.overflowWrap).toBe("anywhere");
+  const anchor = container.querySelector("a");
+  act(() => anchor?.click());
+
+  expect(anchor?.className).toBe("forwarded");
+  for (const name of ["href", "title", "target", "rel"]) {
+    expect(anchor?.hasAttribute(name), name).toBe(false);
+  }
+  expect(FORWARDED_CLICKS).toEqual(["click"]);
 });
 
 it("rewrites navigable paseo:// links to in-app web routes on browser web and keeps custom app schemes", () => {
@@ -162,7 +175,9 @@ function renderMarkdownWithProviders(
     codeFences?: CodeFenceRegistry;
     destinations?: "host" | "https";
     matchers?: MarkdownMatchers;
+    agentCommands?: boolean;
     onOpenWorkspaceFile?: (target: { path: string }) => void;
+    wrap?: (content: ReactNode) => ReactNode;
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -172,6 +187,7 @@ function renderMarkdownWithProviders(
       streaming={options.streaming}
       destinations={options.destinations}
       matchers={options.matchers}
+      agentCommands={options.agentCommands}
     />
   );
   if (options.codeFences) {
@@ -202,6 +218,7 @@ function renderMarkdownWithProviders(
       </ForgeShorthandProvider>
     );
   }
+  if (options.wrap) content = options.wrap(content);
   act(() =>
     root.render(
       <QueryClientProvider client={client}>
@@ -644,16 +661,50 @@ describe("web Markdown matchers", () => {
     return { matchers, pressed };
   }
 
-  function press(label: string) {
-    const link = Array.from(container.querySelectorAll("a")).find((a) => a.textContent === label);
+  function findLink(label: string) {
+    return Array.from(container.querySelectorAll("a")).find((a) => a.textContent === label);
+  }
+
+  function linkReading(label: string): HTMLAnchorElement {
+    const link = findLink(label);
     if (!link) throw new Error(`Expected a link reading ${label}`);
+    return link;
+  }
+
+  function press(label: string) {
+    const link = linkReading(label);
     act(() => link.click());
+  }
+
+  /** The element drawing exactly `text`, link or not. */
+  function drawing(text: string): HTMLElement {
+    const element = Array.from(container.querySelectorAll<HTMLElement>("a, span")).find(
+      (candidate) => candidate.textContent === text,
+    );
+    if (!element) throw new Error(`Expected an element drawing ${text}`);
+    return element;
+  }
+
+  async function hoverDecoration(element: HTMLElement): Promise<string> {
+    await act(() => userEvent.hover(element));
+    const decoration = getComputedStyle(element).textDecorationLine;
+    await act(() => userEvent.unhover(element));
+    return decoration;
+  }
+
+  function expectPressOnly(label: string) {
+    const link = linkReading(label);
+    for (const name of ["href", "target", "rel", "title"]) {
+      expect(link.hasAttribute(name), name).toBe(false);
+    }
+    expect(link.getAttribute("role")).toBe("link");
+    expect(link.tabIndex).toBe(0);
+    expect(getComputedStyle(link).cursor).toBe("pointer");
   }
 
   /** Right-clicks a link and reports whether Paseo's link menu took the event. */
   function opensLinkMenu(label: string) {
-    const link = Array.from(container.querySelectorAll("a")).find((a) => a.textContent === label);
-    if (!link) throw new Error(`Expected a link reading ${label}`);
+    const link = linkReading(label);
     const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     act(() => {
       link.dispatchEvent(event);
@@ -725,13 +776,12 @@ describe("web Markdown matchers", () => {
     ["is closed only by the stabilizer", "See **ENG-4"],
     ["is written with a Markdown escape", "See ENG\\-4"],
     ["ends the unsealed tail of a long reply", `${filler}${filler}See **ENG-4`],
-  ])("ignores a press while the streaming match %s", (_name, text) => {
-    const { matchers, pressed } = recordingMatchers(issueKey);
+  ])("leaves the streaming match as text while it %s", (_name, text) => {
+    const { matchers } = recordingMatchers(issueKey);
     renderMarkdownWithProviders(text, { streaming: true, matchers });
 
-    press("ENG-4");
-
-    expect(pressed).toEqual([]);
+    expect(findLink("ENG-4")).toBeUndefined();
+    expect(container.textContent).toContain("ENG-4");
   });
 
   it.each([
@@ -744,6 +794,91 @@ describe("web Markdown matchers", () => {
     press("ENG-4");
 
     expect(pressed).toEqual(["ENG-4"]);
+  });
+
+  it("presents a web URL, a match and a still-arriving match each as what it does", async () => {
+    const { matchers } = recordingMatchers(issueKey);
+    const url = "https://example.com/a";
+    const text = `ENG-412 at ${url} then ENG-4`;
+    renderMarkdownWithProviders(text, { streaming: true, matchers });
+
+    expect(linkReading(url).getAttribute("href")).toBe(url);
+    expectPressOnly("ENG-412");
+    expect(await hoverDecoration(linkReading("ENG-412"))).toBe("underline");
+
+    const arriving = drawing("ENG-4");
+    expect(arriving.tagName).toBe("SPAN");
+    expect(arriving.getAttribute("role")).toBeNull();
+    expect(arriving.getAttribute("tabindex")).toBeNull();
+    expect(getComputedStyle(arriving).cursor).not.toBe("pointer");
+    expect(await hoverDecoration(arriving)).not.toBe("underline");
+
+    // The same message, complete.
+    renderMarkdownWithProviders(text, { streaming: false, matchers });
+    expectPressOnly("ENG-4");
+    expect(opensLinkMenu(url)).toBe(true);
+  });
+
+  it("draws a link whose address is still arriving as text", () => {
+    renderMarkdownWithProviders("Read [the docs](https://exa", { streaming: true });
+
+    const pending = drawing("the docs");
+    expect(findLink("the docs")).toBeUndefined();
+    expect(pending.style.overflowWrap).toBe("anywhere");
+  });
+
+  it("draws an address an https surface will not open as text", () => {
+    renderMarkdownWithProviders("See http://example.com/a today.", { destinations: "https" });
+
+    expect(findLink("http://example.com/a")).toBeUndefined();
+    expect(container.textContent).toContain("http://example.com/a");
+  });
+
+  function ChatWithCommands({ children }: { children: ReactNode }) {
+    const editingSession = useComposerEditingSession("chat");
+    return (
+      <AgentCommandsProvider
+        serverId="commands-host"
+        agentId="agent-1"
+        workspaceId={null}
+        editingSession={editingSession}
+        enabled
+      >
+        {children}
+      </AgentCommandsProvider>
+    );
+  }
+
+  it("presses a slash command with no address to navigate to", async () => {
+    const connection = createHostConnection();
+    const runtime = await connectHostRuntime({
+      serverId: "commands-host",
+      client: createConnectedHostClient({
+        serverId: "commands-host",
+        connection,
+        answers: {
+          listCommands: async () => ({
+            requestId: "commands",
+            agentId: "agent-1",
+            commands: [{ name: "deploy", description: "", argumentHint: "", kind: "skill" }],
+            error: null,
+          }),
+        },
+      }),
+    });
+    renderMarkdownWithProviders("Run `/deploy` next.", {
+      agentCommands: true,
+      wrap: (content) => (
+        <HostRuntimeStoreProvider store={runtime}>
+          <ChatWithCommands>{content}</ChatWithCommands>
+        </HostRuntimeStoreProvider>
+      ),
+    });
+
+    await vi.waitFor(() => expectPressOnly("/deploy"));
+    act(() => root.unmount());
+    root = createRoot(container);
+    runtime.dispose();
   });
 
   it("opens no link menu on a match a matcher owns", () => {

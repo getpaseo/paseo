@@ -4,16 +4,18 @@ import {
   HostMarkdownMatchersContext,
   type HostMarkdownMatcherSet,
 } from "@/components/markdown/host-matchers";
+import { useCloseEnclosingMenu } from "@/components/ui/menu";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useUnchangedValue } from "@/hooks/use-unchanged-value";
 import { createMarkdownMatchers, type HostMarkdownMatcher } from "@/markdown-matchers";
+import { useCloseSheet } from "@/screens/workspace/sheet-pane/exit";
 import {
   createPluginAgentActionContext,
   createPluginCapabilities,
   createPluginWorkspaceActionContext,
 } from "../actions";
 import { createPluginClientStateSource } from "../client-state/source";
-import { createPluginNavigation } from "../navigation";
+import { createPluginNavigation, usePluginNavigate } from "../navigation";
 import { pluginRegistry, useInstalledPlugins } from "../registry";
 import type { InstalledPlugin } from "../types";
 import type { PluginMarkdownMatcher } from "./contribution";
@@ -58,8 +60,12 @@ function useRegisteredMatchers(serverId: string): readonly RegisteredMatcher[] {
 }
 
 /** The narrowest context the place still has: agent, then workspace, then global. */
-function pressContext(plugin: InstalledPlugin, { serverId, workspaceId, agentId }: Place) {
-  const navigation = createPluginNavigation({ serverId, workspaceId: workspaceId ?? null });
+function pressContext(
+  plugin: InstalledPlugin,
+  { serverId, workspaceId, agentId }: Place,
+  deps: Parameters<typeof createPluginNavigation>[1],
+) {
+  const navigation = createPluginNavigation({ serverId, workspaceId: workspaceId ?? null }, deps);
   if (workspaceId) {
     const state = createPluginClientStateSource(serverId);
     const input = { plugin, navigation, state, workspaceId };
@@ -75,13 +81,21 @@ function pressContext(plugin: InstalledPlugin, { serverId, workspaceId, agentId 
 export function PluginMarkdownMatchers({ children, ...place }: Place & { children: ReactNode }) {
   const { serverId } = place;
   const registered = useRegisteredMatchers(serverId);
+  const navigate = usePluginNavigate();
+  const closeSheet = useCloseSheet();
+  const closeMenu = useCloseEnclosingMenu();
+  // A press may go somewhere else, which must not happen under the sheet or popover it was in.
+  const beforeNavigate = useStableEvent(() => {
+    closeMenu();
+    closeSheet();
+  });
   const press = useStableEvent((matcher: RegisteredMatcher, text: string) => {
     const plugin = pluginRegistry
       .getSnapshot()
       .find((candidate) => candidate.serverId === serverId && candidate.id === matcher.pluginId);
     if (!plugin) return;
     const context: PluginMarkdownMatcherPressContext = {
-      ...pressContext(plugin, place),
+      ...pressContext(plugin, place, { navigate, beforeNavigate }),
       match: { text },
     };
     return matcher.contribution.onPress(context);

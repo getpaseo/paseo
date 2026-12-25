@@ -15,17 +15,20 @@ import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { HostMarkdownMatchersContext } from "@/components/markdown/host-matchers";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
+import { MenuRoot, MenuSurface } from "@/components/ui/menu";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-context";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
+import { SheetPane, SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useSessionStore } from "@/stores/session-store";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
-import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import type { SheetTab } from "@/stores/workspace-layout-store";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { catalogFixture } from "../catalog-fixture";
@@ -33,6 +36,7 @@ import { agent, workspace } from "../client-state/fixtures";
 import { pluginExecutionApprovals } from "../execution-approval";
 import { PluginInstallationProvider } from "../installation-provider";
 import { PluginMarkdownSurface } from "../markdown-surface";
+import { PluginNavigateProvider, type PluginNavigationRoute } from "../navigation";
 import { Markdown } from "../react-native/markdown";
 import { pluginRegistry } from "../registry";
 
@@ -51,6 +55,8 @@ const BUNDLE = `(function() {
       async onPress() { throw new Error("Tracker timed out"); } });
     plugin.addMarkdownMatcher({ id: "note", pattern: /\\bNOTE-\\d+\\b/, style: {}, onPress: record });
     plugin.addMarkdownMatcher({ id: "ticket", pattern: /\\b[A-Z]{2,5}-\\d+\\b/, onPress: record });
+    plugin.addScreen({ id: "incident", title: "Incident", Component() { return null; } });
+    plugin.addSettingsScreen({ id: "tracker", title: "Tracker", icon: "Settings", Component() { return null; } });
     return function() {};
   } };
 })`;
@@ -72,6 +78,7 @@ beforeEach(async () => {
   vi.stubGlobal("React", React);
   presses = [];
   toastErrors = [];
+  steps = [];
   vi.stubGlobal("__presses", presses);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   await i18n.changeLanguage("en");
@@ -175,11 +182,37 @@ const DRAFT_TAB: WorkspaceTabDescriptor = {
 registerPanel(
   definePanel("draft", {
     component: () => <MarkdownRenderer text="Panel ENG-3" serverId="host-a" />,
-    useDescriptor: () => {
-      throw new Error("The test panel has no descriptor");
-    },
+    useDescriptor: () => ({
+      label: "Panel",
+      subtitle: "",
+      tooltip: "",
+      titleState: "ready",
+      icon: () => null,
+      statusBucket: null,
+    }),
   }),
 );
+const SHEET_TAB: SheetTab = {
+  tab: { tabId: "tab-a", target: DRAFT_TAB.target, createdAt: 0 },
+  policy: { openAsTab: false },
+  parentTabId: null,
+};
+const SHEET_WORKSPACE = workspaceRef("host-a", workspace.id);
+const SHEET_PANE_HOST = { isWorkspaceFocused: true };
+/** What happened, in order: the sheet or popover closing, and the routes navigated to. */
+let steps: unknown[] = [];
+const navigate = (route: PluginNavigationRoute) => steps.push(route);
+const closeSheet = () => steps.push("close sheet");
+const onPopoverOpenChange = (open: boolean) => steps.push(open ? "open popover" : "close popover");
+
+/** A popover draws in a portal, outside the test's container. */
+function popoverLink(label: string): HTMLAnchorElement {
+  const found = Array.from(document.querySelectorAll("a")).find(
+    (anchor) => anchor.textContent === label,
+  );
+  if (!found) throw new Error(`Expected the popover's link reading ${label}`);
+  return found;
+}
 
 const AGENT_CONTEXT = {
   serverId: "host-a",
@@ -278,6 +311,67 @@ describe("plugin Markdown matcher press context", () => {
     ]);
   });
 
+  it("closes the sheet it was pressed in before it opens a screen over it", async () => {
+    render(
+      <PortalProvider>
+        <PluginNavigateProvider navigate={navigate}>
+          <WorkspaceProvider workspace={SHEET_WORKSPACE}>
+            <WorkspaceScreenModelProvider model={createTestWorkspaceScreenModel(SHEET_WORKSPACE)}>
+              <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+                <SheetPane sheet={SHEET_TAB} panelRevision={0} onClose={closeSheet} isTop />
+              </SheetPaneHostProvider>
+            </WorkspaceScreenModelProvider>
+          </WorkspaceProvider>
+        </PluginNavigateProvider>
+      </PortalProvider>,
+    );
+
+    await press("ENG-3");
+    const [context] = presses;
+    // Running the press leaves the sheet alone; only going somewhere else closes it.
+    expect(steps).toEqual([]);
+
+    expect(() => context.openScreen({ screenId: "missing" })).toThrow("missing");
+    expect(steps).toEqual([]);
+
+    act(() => context.openScreen({ screenId: "incident" }));
+    act(() => context.openSettings("tracker"));
+
+    expect(steps).toEqual([
+      "close sheet",
+      "/h/host-a/plugin/tracker/surface/incident",
+      "close sheet",
+      expect.objectContaining({
+        params: { serverId: "host-a", pluginId: "tracker", screenId: "tracker" },
+      }),
+    ]);
+  });
+
+  it("closes the popover it was pressed in before it opens a screen over it", async () => {
+    render(
+      <PortalProvider>
+        <CoreRegistriesProvider>
+          <PluginNavigateProvider navigate={navigate}>
+            <MenuRoot open onOpenChange={onPopoverOpenChange}>
+              <MenuSurface testID="popover">
+                <PluginMarkdownSurface serverId="host-a">
+                  <MarkdownRenderer text="Popover ENG-5" serverId="host-a" />
+                </PluginMarkdownSurface>
+              </MenuSurface>
+            </MenuRoot>
+          </PluginNavigateProvider>
+          <FloatingPanelPortalHost />
+        </CoreRegistriesProvider>
+      </PortalProvider>,
+    );
+
+    const match = await vi.waitFor(() => popoverLink("ENG-5"));
+    await act(async () => match.click());
+    act(() => presses[0].openScreen({ screenId: "incident" }));
+
+    expect(steps).toEqual(["close popover", "/h/host-a/plugin/tracker/surface/incident"]);
+  });
+
   it("is global for a plugin's own Markdown outside a workspace", async () => {
     const tracker = pluginRegistry.getSnapshot()[0];
     render(
@@ -361,6 +455,24 @@ describe("plugin Markdown matchers in a renderer", () => {
     expect(presses).toEqual([]);
   });
 
+  it("runs matchers on a surface that opens only https links", async () => {
+    render(
+      <PluginMarkdownSurface serverId="host-a">
+        <MarkdownRenderer
+          text="INC-100 at https://example.com/a, not http://example.com/b."
+          serverId="host-a"
+          destinations="https"
+        />
+      </PluginMarkdownSurface>,
+    );
+
+    await press("INC-100");
+
+    expect(presses.map((context) => context.match.text)).toEqual(["INC-100"]);
+    expect(link("https://example.com/a").getAttribute("href")).toBe("https://example.com/a");
+    expect(findLink("http://example.com/b")).toBeUndefined();
+  });
+
   it("toasts what a press throws or rejects with", async () => {
     renderOnHost("BOOM-1 and LATE-2.");
 
@@ -370,10 +482,10 @@ describe("plugin Markdown matchers in a renderer", () => {
     expect(toastErrors).toEqual(["Tracker unreachable", "Tracker timed out"]);
   });
 
-  it("ignores a press on a match that may still be streaming in", async () => {
+  it("draws a match that may still be streaming in as text", async () => {
     renderOnHost("See ENG-4", { streaming: true });
-    await press("ENG-4");
-    expect(presses).toEqual([]);
+    expect(findLink("ENG-4")).toBeUndefined();
+    expect(container.textContent).toContain("See ENG-4");
 
     renderOnHost("See ENG-412 now", { streaming: true });
     await press("ENG-412");

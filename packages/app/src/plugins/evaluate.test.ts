@@ -218,6 +218,18 @@ describe("evaluatePluginClientBundle", () => {
     expect(plugin.markdownMatchers).toEqual([]);
   });
 
+  it.each(["", "null", `"issue"`])(
+    "says what addMarkdownMatcher takes when it is called with (%s)",
+    (contribution) => {
+      expect(() =>
+        evaluatePluginClientBundle(
+          "matchers",
+          bundle(`plugin.addMarkdownMatcher(${contribution});`),
+        ),
+      ).toThrow("addMarkdownMatcher takes { id, pattern, onPress }");
+    },
+  );
+
   it.each([
     [`id: "Issue", pattern: /ENG/, onPress() {}`, "Invalid Markdown matcher id: Issue"],
     [`id: "issue", pattern: /ENG/`, 'Markdown matcher "issue" has no onPress'],
