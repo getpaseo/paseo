@@ -2,11 +2,12 @@
 
 import { normalizeLinkPatternEntries } from "./linkVariantUtils.js";
 /**
- * Flattens `linkContextMenuItems` for native: patterns in matching order, hidden
- * items and patterns left without items dropped, callbacks kept on the JS side.
+ * Flattens `linkContextMenuItems` for native: patterns in matching order (longest
+ * first, so the most specific wins), hidden items and patterns left without
+ * items dropped, callbacks kept on the JS side.
  */
 export function normalizeLinkContextMenuItems(menus) {
-  return normalizeLinkPatternEntries(menus, '[EnrichedMarkdownText] linkContextMenuItems').flatMap(([pattern, items]) => {
+  return normalizeLinkPatternEntries(menus, '[EnrichedMarkdownText] linkContextMenuItems').sort(([a], [b]) => b.length - a.length).flatMap(([pattern, items]) => {
     const visible = items.filter(item => item.visible !== false).map(item => ({
       text: item.text,
       icon: item.icon ?? '',

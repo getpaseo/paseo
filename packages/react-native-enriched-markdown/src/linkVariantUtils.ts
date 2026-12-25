@@ -20,35 +20,33 @@ function warnAboutUnsafePattern(owner: string, pattern: string): void {
 }
 
 /**
- * Orders URL patterns the way native tries them: longest first, so the most
- * specific pattern wins. Patterns that are not valid regexes are dropped.
- * `owner` names the prop in warnings.
+ * Lists URL patterns in the caller's key order. Patterns that are not valid
+ * regexes are dropped. `owner` names the prop in warnings.
  */
 export function normalizeLinkPatternEntries<T>(
   entries: Record<string, T> | undefined,
   owner: string
 ): LinkPatternEntry<T>[] {
-  return Object.entries(entries ?? {})
-    .sort(([a], [b]) => b.length - a.length)
-    .filter(([pattern]) => {
-      try {
-        RegExp(pattern);
-      } catch {
-        if (__DEV__) {
-          console.warn(
-            `${owner} pattern "${pattern}" is not a valid regex and will be ignored.`
-          );
-        }
-        return false;
-      }
-
+  return Object.entries(entries ?? {}).filter(([pattern]) => {
+    try {
+      RegExp(pattern);
+    } catch {
       if (__DEV__) {
-        warnAboutUnsafePattern(owner, pattern);
+        console.warn(
+          `${owner} pattern "${pattern}" is not a valid regex and will be ignored.`
+        );
       }
-      return true;
-    });
+      return false;
+    }
+
+    if (__DEV__) {
+      warnAboutUnsafePattern(owner, pattern);
+    }
+    return true;
+  });
 }
 
+/** Native applies the first variant that matches, so key order is precedence. */
 export function normalizeLinkVariantEntries(
   linkVariants?: Record<string, LinkVariantStyle>
 ): LinkPatternEntry<LinkVariantStyle>[] {

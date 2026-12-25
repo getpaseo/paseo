@@ -12,12 +12,11 @@ function warnAboutUnsafePattern(owner, pattern) {
 }
 
 /**
- * Orders URL patterns the way native tries them: longest first, so the most
- * specific pattern wins. Patterns that are not valid regexes are dropped.
- * `owner` names the prop in warnings.
+ * Lists URL patterns in the caller's key order. Patterns that are not valid
+ * regexes are dropped. `owner` names the prop in warnings.
  */
 export function normalizeLinkPatternEntries(entries, owner) {
-  return Object.entries(entries ?? {}).sort(([a], [b]) => b.length - a.length).filter(([pattern]) => {
+  return Object.entries(entries ?? {}).filter(([pattern]) => {
     try {
       RegExp(pattern);
     } catch {
@@ -32,6 +31,8 @@ export function normalizeLinkPatternEntries(entries, owner) {
     return true;
   });
 }
+
+/** Native applies the first variant that matches, so key order is precedence. */
 export function normalizeLinkVariantEntries(linkVariants) {
   return normalizeLinkPatternEntries(linkVariants, '[MarkdownStyle] linkVariants');
 }
