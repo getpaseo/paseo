@@ -42,7 +42,7 @@ vi.mock("../icons", () => ({
 }));
 
 import { pluginExecutionApprovals } from "../execution-approval";
-import { PluginNavigateProvider } from "../navigation";
+import { PluginNavigateProvider, type PluginNavigationRoute } from "../navigation";
 import { pluginRegistry } from "../registry";
 import { PluginTimelineItemView } from "./view";
 import { catalogFixture } from "@/plugins/catalog-fixture";
@@ -168,7 +168,7 @@ afterEach(() => {
 
 interface WorkspaceCardProps {
   workspaceId?: string;
-  navigate?: (route: string) => void;
+  navigate?: (route: PluginNavigationRoute) => void;
 }
 
 async function mountWorkspaceCard(initial: WorkspaceCardProps) {

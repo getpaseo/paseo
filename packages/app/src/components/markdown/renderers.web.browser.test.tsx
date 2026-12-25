@@ -3,14 +3,14 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { preloadMarkdownParser } from "react-native-enriched-markdown";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { AgentCommandsProvider } from "@/agent-commands";
-import { useComposerEditingSession } from "@/composer/editing-session";
+import { ComposerEditingSession, useComposerEditingSession } from "@/composer/editing-session";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
 import { compileMarkdownMatcherPattern } from "@/markdown-matchers/pattern";
@@ -834,8 +834,14 @@ describe("web Markdown matchers", () => {
     expect(container.textContent).toContain("http://example.com/a");
   });
 
-  function ChatWithCommands({ children }: { children: ReactNode }) {
-    const editingSession = useComposerEditingSession("chat");
+  function ChatWithCommands({
+    composer,
+    children,
+  }: {
+    composer: ComposerEditingSession;
+    children: ReactNode;
+  }) {
+    const editingSession = useComposerEditingSession("chat", composer);
     return (
       <AgentCommandsProvider
         serverId="commands-host"
@@ -849,7 +855,22 @@ describe("web Markdown matchers", () => {
     );
   }
 
+  /** A composer holding `draft`, as its mounted editor would. */
+  function composerWithDraft(initial: string) {
+    const session = new ComposerEditingSession();
+    let draft = initial;
+    session.attachEditor({
+      getText: () => draft,
+      replaceText: (text) => {
+        draft = text;
+      },
+      focus: () => undefined,
+    });
+    return { session, draft: () => draft };
+  }
+
   it("presses a slash command with no address to navigate to", async () => {
+    const composer = composerWithDraft("Please");
     const connection = createHostConnection();
     const runtime = await connectHostRuntime({
       serverId: "commands-host",
@@ -866,19 +887,19 @@ describe("web Markdown matchers", () => {
         },
       }),
     });
+    onTestFinished(() => runtime.dispose());
     renderMarkdownWithProviders("Run `/deploy` next.", {
       agentCommands: true,
       wrap: (content) => (
         <HostRuntimeStoreProvider store={runtime}>
-          <ChatWithCommands>{content}</ChatWithCommands>
+          <ChatWithCommands composer={composer.session}>{content}</ChatWithCommands>
         </HostRuntimeStoreProvider>
       ),
     });
 
     await vi.waitFor(() => expectPressOnly("/deploy"));
-    act(() => root.unmount());
-    root = createRoot(container);
-    runtime.dispose();
+    act(() => linkReading("/deploy").click());
+    expect(composer.draft()).toBe("Please /deploy ");
   });
 
   it("opens no link menu on a match a matcher owns", () => {
