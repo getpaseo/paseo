@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import pino from "pino";
 import { afterEach, expect, it } from "vitest";
 import { DaemonConfigStore } from "../daemon-config-store.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
-import { PluginService } from "./index.js";
+import type { PluginService } from "./index.js";
 import { ManagedPluginSources } from "./managed-source.js";
+import { createPluginTestServiceForStore } from "./test-fixtures/plugin-service-harness.js";
 
 const roots: string[] = [];
 const services: PluginService[] = [];
@@ -46,7 +46,10 @@ async function host(version = "0.8.0", pluginPath?: string) {
       ? { example: { source: "directory", path: pluginPath, enabled: true } }
       : {},
   });
-  const service = new PluginService(pino({ level: "silent" }), store, version, {
+  const service = createPluginTestServiceForStore({
+    home,
+    store,
+    daemonVersion: version,
     managedSources: new ManagedPluginSources(home),
   });
   services.push(service);

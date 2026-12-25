@@ -1,5 +1,6 @@
 import type {
   AccessAccountEntry,
+  AccessAccountSummary,
   AccessInvitationRequest,
   AccessInvitationSummary,
   AccessPolicy,
@@ -27,7 +28,7 @@ export interface AccessSnapshot {
 
 export interface AccessStatus {
   policy: AccessPolicy;
-  account: { id: string; label: string };
+  account: Pick<AccessAccountSummary, "id" | "service" | "label">;
 }
 
 export interface AccessPolicyChange {

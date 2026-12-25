@@ -1,5 +1,6 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+import { readFileStamp } from "../../../utils/file-stamp.js";
 import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
   createBoundedNdJsonStream,
@@ -15,7 +16,6 @@ import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 import { setImmediate } from "node:timers/promises";
 
 import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugin/server/provider";
@@ -95,6 +95,7 @@ import {
   type AgentPromptInput,
   type AgentResumePurpose,
   type AgentCreateSessionOptions,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentRunOptions,
   type AgentRunResult,
@@ -1235,17 +1236,12 @@ export class ACPAgentClient implements AgentClient {
     }
 
     const storedConfig = coerceSessionConfigMetadata(handle.metadata);
-    const cwd = overrides?.cwd ?? storedConfig.cwd;
-    if (!cwd) {
-      throw new Error(`${this.provider} resume requires the original working directory`);
-    }
-
-    const mergedConfig: AgentSessionConfig = {
-      ...storedConfig,
-      ...overrides,
+    const mergedConfig = resolveResumeSessionConfig({
       provider: this.provider,
-      cwd,
-    };
+      metadata: storedConfig,
+      overrides,
+      authoritativeConfig: options?.authoritativeConfig,
+    });
     const providerOptions = ACPProviderOptionsSchema.parse(mergedConfig.providerOptions ?? {});
     const session = new ACPAgentSession(mergedConfig, {
       provider: this.provider,
@@ -1661,8 +1657,7 @@ export class ACPAgentClient implements AgentClient {
         { probe: false },
       );
       if (!availability.resolvedPath) return undefined;
-      const info = await fs.stat(path.resolve(availability.resolvedPath));
-      return `${info.mtimeMs}:${info.size}`;
+      return await readFileStamp(path.resolve(availability.resolvedPath));
     } catch {
       return undefined;
     }
@@ -2608,7 +2603,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.currentMode = providerResult.currentModeId ?? modeId;
       if (providerResult.configOptions) {
         this.configOptions = this.transformConfigOptions(providerResult.configOptions);
-        this.syncThinkingAfterModeChange();
+        this.syncThinkingAfterConfigChange("mode");
       }
       this.availableModes = this.modesFromConfig().modes;
       this.pushEvent({
@@ -2690,7 +2685,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modeId,
       label: "mode",
     });
-    this.syncThinkingAfterModeChange();
+    this.syncThinkingAfterConfigChange("mode");
     this.reportFeatureChanges(before);
     this.availableModes = this.modesFromConfig().modes;
     this.pushEvent({
@@ -2701,9 +2696,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
   }
 
-  private syncThinkingAfterModeChange(): void {
+  private syncThinkingAfterConfigChange(change: "mode" | "model"): void {
     const level = deriveCurrentConfigValue(this.configOptions, "thought_level");
-    if (level === null || level === this.thinkingOptionId) return;
+    if ((level === null && change === "mode") || level === this.thinkingOptionId) return;
     this.thinkingOptionId = level;
     this.pushEvent({
       type: "thinking_option_changed",
@@ -2768,25 +2763,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       throw new Error("ACP session not initialized");
     }
 
-    if (selection.hasAvailableModels && !selection.availableModel) {
-      this.warnInvalidSelection(
-        modelId,
-        `is not a valid ${this.provider} model. Available options: ${this.availableModels
-          ?.map((model) => model.modelId)
-          .join(", ")}`,
-      );
-      return;
-    }
-
-    if (
-      selection.availableModel &&
-      typeof this.connection.unstable_setSessionModel === "function"
-    ) {
-      try {
-        await this.connection.unstable_setSessionModel({
-          sessionId: this.sessionId,
-          modelId,
-        });
+    const { connection, sessionId } = this;
+    const modelOption = selection.configOption;
+    if (!selection.configChoice || !modelOption) {
+      if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
+        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }));
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -2794,16 +2775,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           runtimeInfo: this.runtimeInfo(),
         });
         return;
-      } catch {
-        // Fall through to config option path.
       }
-    }
-
-    const modelOption = selection.configOption;
-    if (!modelOption) {
-      throw new Error(this.modelSelectionUnavailableMessage());
-    }
-    if (!selection.configChoice) {
+      if (selection.hasAvailableModels && !selection.availableModel) {
+        this.warnInvalidSelection(
+          modelId,
+          `is not a valid ${this.provider} model. Available options: ${this.availableModels
+            ?.map((model) => model.modelId)
+            .join(", ")}`,
+        );
+        return;
+      }
+      if (!modelOption) {
+        throw new Error(this.modelSelectionUnavailableMessage());
+      }
       this.warnInvalidSelection(
         modelId,
         `is not a valid ${this.provider} model config option. Available options: ${flattenSelectOptions(
@@ -2815,7 +2799,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
 
-    const { connection, sessionId } = this;
     const before = this.featureValues();
     const response = await this.runACPRequest(() =>
       connection.setSessionConfigOption({
@@ -2831,6 +2814,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modelId,
       label: "model",
     });
+    this.syncThinkingAfterConfigChange("model");
     this.reportFeatureChanges(before);
     this.pushEvent({
       type: "model_changed",
@@ -3463,91 +3447,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async readTextFile(params: ReadTextFileRequest): Promise<{ content: string }> {
+    const raw = await fs.readFile(params.path, "utf8");
     if (!params.line && !params.limit) {
-      return { content: await fs.readFile(params.path, "utf8") };
+      return { content: raw };
     }
-    if (!params.limit || params.limit < 0) {
-      const raw = await fs.readFile(params.path, "utf8");
-      const start = Math.max((params.line ?? 1) - 1, 0);
-      const end = params.limit ? start + params.limit : undefined;
-      return { content: raw.split(/\r?\n/).slice(start, end).join("\n") };
-    }
+    const lines = raw.split(/\r?\n/);
     const start = Math.max((params.line ?? 1) - 1, 0);
-    const end = start + params.limit;
-    const handle = await fs.open(params.path, "r");
-    try {
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      const decoder = new StringDecoder("utf8");
-      const collected: string[] = [];
-      let lineIndex = 0;
-      let currentLine = "";
-      let pendingCarriageReturn = false;
-
-      const processChunk = (chunk: string): boolean => {
-        let cursor = 0;
-        while (lineIndex < end) {
-          const nlIdx = chunk.indexOf("\n", cursor);
-          if (nlIdx === -1) break;
-          if (lineIndex >= start) {
-            if (pendingCarriageReturn) {
-              if (nlIdx !== cursor) {
-                currentLine += "\r";
-              }
-              pendingCarriageReturn = false;
-            }
-            const segEnd = nlIdx > cursor && chunk.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
-            if (currentLine.length === 0) {
-              collected.push(chunk.slice(cursor, segEnd));
-            } else {
-              collected.push(currentLine + chunk.slice(cursor, segEnd));
-              currentLine = "";
-            }
-          } else {
-            pendingCarriageReturn = false;
-          }
-          lineIndex++;
-          cursor = nlIdx + 1;
-        }
-        if (lineIndex >= end) return true;
-        const remainderLen = chunk.length - cursor;
-        if (remainderLen === 0) return false;
-        if (lineIndex >= start) {
-          if (pendingCarriageReturn) {
-            currentLine += "\r";
-            pendingCarriageReturn = false;
-          }
-          if (chunk.charCodeAt(chunk.length - 1) === 13) {
-            pendingCarriageReturn = true;
-            if (remainderLen > 1) {
-              currentLine += chunk.slice(cursor, chunk.length - 1);
-            }
-          } else {
-            currentLine += chunk.slice(cursor);
-          }
-        } else {
-          pendingCarriageReturn = chunk.charCodeAt(chunk.length - 1) === 13;
-        }
-        return false;
-      };
-
-      let done = false;
-      while (!done) {
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-        if (bytesRead === 0) {
-          const tail = decoder.end();
-          if (tail.length > 0) processChunk(tail);
-          if (lineIndex < end && lineIndex >= start) {
-            collected.push(pendingCarriageReturn ? `${currentLine}\r` : currentLine);
-          }
-          break;
-        }
-        done = processChunk(decoder.write(buffer.subarray(0, bytesRead)));
-      }
-
-      return { content: collected.join("\n") };
-    } finally {
-      await handle.close();
-    }
+    const end = params.limit ? start + params.limit : undefined;
+    return { content: lines.slice(start, end).join("\n") };
   }
 
   async writeTextFile(params: WriteTextFileRequest): Promise<Record<string, never>> {
@@ -3890,30 +3797,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   private async applyConfiguredThinkingOption(modelChanged: boolean): Promise<void> {
-    if (this.initialHandle) {
-      // Restoring the saved model or mode can also change the current thinking level.
-      this.thinkingOptionId =
-        deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
-    }
-
     const requested = this.config.thinkingOptionId;
-    const switchedAtStartup = modelChanged && !this.initialHandle;
-    const usesConfigOptions = !this.thinkingOptionWriter;
-    if (switchedAtStartup && usesConfigOptions) {
-      this.thinkingOptionId = deriveCurrentConfigValue(this.configOptions, "thought_level");
-      if (requested) {
-        const option = findSelectConfigOption({
-          configOptions: this.configOptions,
-          category: "thought_level",
-          value: requested,
-        });
-        if (!findSelectConfigChoice({ option, value: requested })) {
-          return;
-        }
-      }
-    }
     if (!requested || requested === this.thinkingOptionId) {
       return;
+    }
+    if (modelChanged && !this.initialHandle && !this.thinkingOptionWriter) {
+      const option = findSelectConfigOption({
+        configOptions: this.configOptions,
+        category: "thought_level",
+        value: requested,
+      });
+      if (!findSelectConfigChoice({ option, value: requested })) {
+        return;
+      }
     }
 
     try {
@@ -4713,33 +4609,15 @@ function coalesceDefined<T>(next: T | undefined, previous: T | undefined, fallba
 }
 
 // The typed `name` arrived after this SDK version; the other key is Zed's earlier convention.
-export const ACPToolNameSchema = z.union([
+const ACPToolNameSchema = z.union([
   z.object({ name: z.string().min(1) }).transform((update) => update.name),
   z
     .object({ _meta: z.object({ tool_name: z.string().min(1) }) })
     .transform((update) => update._meta.tool_name),
 ]);
 
-export function readACPToolName(update: unknown): string | undefined {
-  if (!isRecord(update)) {
-    return undefined;
-  }
-  const directName = update.name;
-  if (typeof directName === "string" && directName.length > 0) {
-    return directName;
-  }
-  const meta = update._meta;
-  if (isRecord(meta)) {
-    const metaToolName = meta.tool_name;
-    if (typeof metaToolName === "string" && metaToolName.length > 0) {
-      return metaToolName;
-    }
-  }
-  return undefined;
-}
-
 /** Later updates often omit the name, so a call keeps the one it was first given. */
-export function readToolIdentity({
+function readToolIdentity({
   update,
   previous,
   mcpServerNames,
@@ -4748,18 +4626,9 @@ export function readToolIdentity({
   previous?: ACPToolSnapshot;
   mcpServerNames: readonly string[];
 }): Pick<ACPToolSnapshot, "name" | "mcp"> {
-  const name = readACPToolName(update) ?? previous?.name;
+  const name = ACPToolNameSchema.safeParse(update).data ?? previous?.name;
   const mcp = (name ? parseMcpToolName(name, mcpServerNames) : undefined) ?? previous?.mcp;
-  if (name && mcp) {
-    return { name, mcp };
-  }
-  if (name) {
-    return { name };
-  }
-  if (mcp) {
-    return { mcp };
-  }
-  return {};
+  return { ...(name ? { name } : {}), ...(mcp ? { mcp } : {}) };
 }
 
 function mergeToolSnapshot({
@@ -4791,6 +4660,7 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
     type: "todo",
     items: plan.entries.map((entry) => ({
       text: entry.content,
+      status: entry.status,
       completed: entry.status === "completed",
     })),
   };

@@ -8,10 +8,12 @@ import { SettingsAddRow, SettingsCard, SettingsSection } from "@/components/sett
 import { Button } from "@/components/ui/button";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { AddProviderSheet } from "./add-provider-sheet";
+import { InstanceSheet } from "./instance-sheet";
 import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
 import { ProviderGlyph } from "./provider-glyph";
 import { ProviderNotice } from "./provider-notice";
@@ -34,12 +36,17 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
   const { entries, isLoading } = useProvidersSnapshot(serverId);
   const { setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
   const definitions = useMemo(() => buildProviderDefinitions(entries), [entries]);
+  const instances = useHostFeature(serverId, "providerInstances");
+  const [duplicating, setDuplicating] = useState(false);
+  const openDuplicate = useCallback(() => setDuplicating(true), []);
+  const closeDuplicate = useCallback(() => setDuplicating(false), []);
   const [adding, setAdding] = useState(false);
   const openAdd = useCallback(() => setAdding(true), []);
   const closeAdd = useCallback(() => setAdding(false), []);
   const handleAdded = useCallback(
     (providerId: string) => {
       setAdding(false);
+      setDuplicating(false);
       onOpenProvider(providerId);
     },
     [onOpenProvider],
@@ -89,6 +96,13 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
           onPress={openAdd}
           testID="provider-list-add-row"
         />
+        {instances ? (
+          <SettingsAddRow
+            label={t("settings.providers.instance.duplicateProvider")}
+            onPress={openDuplicate}
+            testID="provider-list-duplicate-row"
+          />
+        ) : null}
       </SettingsCard>
     );
   }
@@ -108,6 +122,15 @@ export function ProviderList({ serverId, onOpenProvider, sheetFrame }: ProviderL
           visible={adding}
           onClose={closeAdd}
           onAdded={handleAdded}
+          frame={sheetFrame}
+        />
+      ) : null}
+      {isConnected && instances ? (
+        <InstanceSheet
+          serverId={serverId}
+          visible={duplicating}
+          onClose={closeDuplicate}
+          onCreated={handleAdded}
           frame={sheetFrame}
         />
       ) : null}

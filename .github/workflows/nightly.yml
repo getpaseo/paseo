@@ -19,7 +19,7 @@ on:
       dry_run:
         description: Plan the Nightly and show its notes without building or publishing.
         type: boolean
-        default: true
+        default: false
 
 concurrency:
   group: nightly
@@ -256,7 +256,7 @@ jobs:
             ~/.cargo/git
             .artifacts/gpui/macos/target
             .artifacts/gpui/macos/native-deps
-          key: gpui-cargo-v2-macos26-arm64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+          key: gpui-cargo-v2-macos26-arm64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json', 'packages/paseo-ghostty-terminal/VERSION') }}
           restore-keys: |
             gpui-cargo-v2-macos26-arm64-
 
@@ -466,7 +466,7 @@ jobs:
             ~/.cargo/git
             .artifacts/gpui/linux/target
             .artifacts/gpui/linux/native-deps
-          key: gpui-cargo-v2-linux-x64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+          key: gpui-cargo-v2-linux-x64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json', 'packages/paseo-ghostty-terminal/VERSION') }}
           restore-keys: |
             gpui-cargo-v2-linux-x64-
 
@@ -474,28 +474,7 @@ jobs:
         run: find .artifacts/gpui/linux/target -name CMakeCache.txt -delete 2>/dev/null || true
 
       - name: Install Linux GPUI build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            clang \
-            cmake \
-            ninja-build \
-            pkg-config \
-            libssl-dev \
-            libasound2-dev \
-            libfontconfig-dev \
-            libfreetype-dev \
-            libvulkan-dev \
-            libwayland-dev \
-            libx11-xcb-dev \
-            libxcb1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-shm0-dev \
-            libxcb-xfixes0-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev
+        run: bash scripts/install-gpui-linux-deps.sh
 
       - name: Install JS dependencies and build app dependencies
         run: |

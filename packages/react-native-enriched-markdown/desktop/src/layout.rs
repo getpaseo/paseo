@@ -1,4 +1,4 @@
-use crate::image_source::{resolve_image_source, ImageSource};
+use crate::image_source::{resolve_image_source, ImageFit, ImageSource};
 use crate::model::{
     argb_or, normalize_font_family, parse_font_weight, text_align_of, AstNode, BlockStyle,
     LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
@@ -231,6 +231,7 @@ pub enum LaidOutItem {
         url: String,
         alt_text: String,
         border_radius: f32,
+        object_fit: ImageFit,
         source: Option<ImageSource>,
     },
     InlineImage {
@@ -1788,22 +1789,27 @@ impl<'a> LayoutEngine<'a> {
             "Image" => {
                 let im = &self.style().image;
                 if !is_first {
-                    y += im.margin_top.max(4.0);
+                    y += im.margin_top.max(0.0);
                 }
                 let url = node.attr("url").unwrap_or("").to_string();
                 let source = resolve_image_source(&url);
                 let alt_text = image_alt_text(node);
-                let w = avail_width.unwrap_or(240.0).min(360.0);
-                let mut h = if im.height > 0.0 {
-                    im.height
-                } else if im.aspect_ratio > 0.0 {
+                let w = avail_width.unwrap_or(240.0);
+                // Sizing precedence matches web/native: aspectRatio > maxHeight > height.
+                // aspectRatio ignores maxHeight (matching MarkdownStyle.ts and web styles).
+                let h = if im.aspect_ratio > 0.0 {
                     w / im.aspect_ratio
+                } else if im.max_height > 0.0 {
+                    im.max_height
+                } else if im.height > 0.0 {
+                    im.height
                 } else {
                     180.0
                 };
-                if im.max_height > 0.0 {
-                    h = h.min(im.max_height);
-                }
+                let object_fit = ImageFit::from_resize_mode(
+                    &im.resize_mode,
+                    im.aspect_ratio > 0.0 || im.max_height > 0.0,
+                );
                 self.register_image_press(x, y, w, h, &url, &alt_text);
                 self.doc.items.push(LaidOutItem::Image {
                     x,
@@ -1813,11 +1819,12 @@ impl<'a> LayoutEngine<'a> {
                     url,
                     alt_text,
                     border_radius: im.border_radius,
+                    object_fit,
                     source,
                 });
                 y += h;
                 if keep_bottom_margin {
-                    y += im.margin_bottom.max(4.0);
+                    y += im.margin_bottom.max(0.0);
                 }
                 (w, y)
             }
@@ -2502,6 +2509,115 @@ mod tests {
         assert!(
             cell_text.iter().any(|text| text == "badge"),
             "{cell_text:?}"
+        );
+    }
+
+    #[test]
+    fn block_image_fills_available_width_and_honors_aspect_ratio_and_margins() {
+        let wide_snapshot: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 21,
+            "isGFM": true,
+            "enableImagePress": true,
+            "allowTrailingMargin": false,
+            "style": {
+                "image": {
+                    "height": 320,
+                    "borderRadius": 8,
+                    "marginTop": 0,
+                    "marginBottom": 12,
+                    "resizeMode": "contain"
+                }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Wide" } }
+                ]
+            }
+        }))
+        .expect("wide snapshot");
+        let doc = layout_document(&wide_snapshot, Some(680.0));
+        let LaidOutItem::Image {
+            width,
+            height,
+            y,
+            border_radius,
+            ..
+        } = doc
+            .items
+            .iter()
+            .find(|item| matches!(item, LaidOutItem::Image { .. }))
+            .expect("image item")
+        else {
+            unreachable!()
+        };
+        assert_eq!(*width, 680.0, "block image must span the full column width");
+        assert_eq!(*height, 320.0);
+        assert_eq!(*y, 0.0);
+        assert_eq!(*border_radius, 8.0);
+        assert_eq!(doc.images[0].width, 680.0);
+
+        let aspect_snapshot: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "contentHash": 22,
+            "isGFM": true,
+            "enableImagePress": true,
+            "style": {
+                "paragraph": { "fontSize": 15, "lineHeight": 20, "marginTop": 0, "marginBottom": 0 },
+                "image": {
+                    "height": 320,
+                    "maxHeight": 100,
+                    "aspectRatio": 2.0,
+                    "marginTop": 0,
+                    "marginBottom": 0
+                }
+            },
+            "ast": {
+                "type": "Document",
+                "children": [
+                    { "type": "Paragraph", "children": [{ "type": "Text", "content": "Above" }] },
+                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "Aspect" } },
+                    { "type": "Paragraph", "children": [{ "type": "Text", "content": "Below" }] }
+                ]
+            }
+        }))
+        .expect("aspect snapshot");
+        let aspect_doc = layout_document(&aspect_snapshot, Some(500.0));
+        let paragraphs: Vec<_> = aspect_doc
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                LaidOutItem::Paragraph(para) => Some(para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paragraphs.len(), 2);
+        let LaidOutItem::Image {
+            y: image_y,
+            width,
+            height,
+            ..
+        } = aspect_doc
+            .items
+            .iter()
+            .find(|item| matches!(item, LaidOutItem::Image { .. }))
+            .expect("aspect image item")
+        else {
+            unreachable!()
+        };
+        assert_eq!(*width, 500.0);
+        assert_eq!(
+            *height, 250.0,
+            "aspectRatio must take precedence over height and ignore maxHeight"
+        );
+        assert_eq!(
+            *image_y,
+            paragraphs[0].y + paragraphs[0].height,
+            "zero marginTop must not inject extra spacing above the image"
+        );
+        assert_eq!(
+            paragraphs[1].y,
+            *image_y + *height,
+            "zero marginBottom must not inject extra spacing below the image"
         );
     }
 }

@@ -160,7 +160,7 @@ interface TurnOptions {
   signal: AbortSignal;
   logger?: Logger;
   sessionIdleTime(): number | undefined;
-  updateInfo?(info: SessionInfo): void;
+  refreshInfo(isCurrent: () => boolean): Promise<SessionInfo>;
   emit(event: AgentStreamEvent): void;
   reconcile(): Promise<TurnSnapshot>;
   scheduleReconcile(): void;
@@ -264,12 +264,9 @@ export class SessionTurns {
       // Refresh baselineIdleTime before dispatch so an out-of-band turn completed while Paseo
       // was idle cannot falsely satisfy `time.idle > baselineIdleTime` on OpenCode < 2.2.2.
       try {
-        const info = await this.options
-          .client()
-          .session.get({ sessionID: this.options.id }, { signal: this.options.signal });
+        const info = await this.options.refreshInfo(() => this.turn === turn);
         if (this.turn !== turn) return;
         turn.baselineIdleTime = info.time.idle;
-        this.options.updateInfo?.(info);
       } catch {
         // Keep the cached baselineIdleTime if the pre-dispatch read fails transiently.
       }
@@ -366,14 +363,11 @@ export class SessionTurns {
   ): Promise<TurnResolution | "stale" | null> {
     // OpenCode disables durable event log persistence by default, so recover missed terminal
     // SSE events from the persisted SessionInfo projection instead of session.log.
-    const info = await this.options
-      .client()
-      .session.get({ sessionID: this.options.id }, { signal: this.options.signal });
+    const info = await this.options.refreshInfo(() => revision === this.revision);
     if (revision !== this.revision) {
       this.logReconcileReturn("revision_changed_after_session_get", turn);
       return "stale";
     }
-    this.options.updateInfo?.(info);
     if (!isTurnFinalized(info, turn)) {
       if (turn.requestDenied || turn.interruptRequested) return { outcome: "interrupted" };
       this.logReconcileReturn("turn_not_finalized", turn, {

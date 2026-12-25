@@ -1,6 +1,6 @@
 ---
 title: Access & permissions
-description: Control who can reach your Paseo daemon with daemon passwords, protected access modes, Ed25519 device invitations, and semantic permissions.
+description: Control who can reach your Paseo daemon with access control, daemon passwords, Ed25519 device invitations, and semantic permissions.
 nav: Access & permissions
 order: 65
 category: Server
@@ -8,13 +8,13 @@ category: Server
 
 # Access & permissions
 
-Paseo offers two independent mechanisms to control access to a daemon: a shared daemon password and per-device Ed25519 authentication backed by semantic permissions. Use a daemon password for fast single-owner protection on network or Docker deployments, and use protected access with pairing invitations when you share a daemon with teammates or want revocable per-device credentials.
+Access control decides who can connect to your daemon. When it is on, a client needs a paired device key, a single-use invitation, or the daemon password. Use a password for a single-owner network or Docker deployment, and invitations when you share a daemon with teammates or want to revoke devices one at a time.
 
 Access policy, accounts, device credentials, and pending invitations are stored in `$PASEO_HOME/paseo.db`. Local trust boundaries, `$PASEO_HOME` secret protection, and DNS rebinding checks are covered in the [Security overview](/docs/security).
 
 ## Daemon password
 
-Set a shared password to require authentication on network connections, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
+Set a shared password as a way to sign in as the owner. The app sends it once to give the device its own key, and does not save it. Revoking that device signs it out even though the password is unchanged. On a host running a version without access control, the app saves the password. Setting one turns access control on, so network connections need to authenticate, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
 
 ```bash
 paseo daemon set-password
@@ -28,41 +28,45 @@ To remove the password:
 paseo daemon set-password --remove
 ```
 
+Removing the password disconnects every client that signs in with the password alone, such as an out-of-date app. Access control stays on, so those clients cannot sign in again until you set a password. To keep a phone or another computer connected, update its app and reconnect before you remove the password. That gives the device its own key.
+
+The daemon refuses a removal sent by a client that signs in with the password alone.
+
 In foreground deployments (`paseo daemon run` or Docker), you can also set `PASEO_PASSWORD` in the environment. When `PASEO_PASSWORD` controls the password, `paseo daemon set-password` refuses edits until you update or unset the environment variable and restart.
 
 ### Password behavior and limits
 
 - **Storage**: Stored as a bcrypt hash (cost 12) under `daemon.auth.password` in `$PASEO_HOME/config.json`. Maximum length is 72 UTF-8 bytes.
-- **Live updates**: Setting or replacing the password with `paseo daemon set-password` or reloading `config.json` with `paseo daemon reload` applies immediately and disconnects other active remote sessions. Removing the password applies immediately without disconnecting existing remote sessions.
+- **Live updates**: Setting, replacing, or removing the password with `paseo daemon set-password`, or reloading `config.json` with `paseo daemon reload`, applies immediately and disconnects other active remote sessions, except devices that hold their own device key.
 - **Rate limiting**: The daemon allows 3 failed attempts without delay, then applies exponential backoff from 500 ms up to 5 seconds, with a cap of 2 concurrent verifications and 16 queued attempts.
 - **Local owner IPC bypass**: Local CLI commands and Paseo Desktop connect over the daemon's user-private IPC socket (`ownerEndpoint`, mode `0600` on Unix or a random user-scoped named pipe on Windows) and authenticate as owner without entering the daemon password.
-- **Independent from access policy**: Enabling or disabling protected access mode does not disable a configured daemon password. Anyone holding the daemon password is still admitted.
+- **Keeps access control on**: Access control cannot be turned off while a password is set. Removing the password leaves it on, and new connections then need a paired device or an invitation.
 - **Transport confidentiality**: Relay clients transmit the password inside the [end-to-end encrypted relay channel](/docs/security/relay-encryption), so the relay never sees it. Direct HTTP and WebSocket connections do not encrypt traffic on their own, so terminate TLS at a reverse proxy or VPN on untrusted networks.
 - **Exempt paths**: `GET /api/health`, CORS `OPTIONS` preflights, and static [self-hosted web UI](/docs/server/web-ui) assets load without the password so health checks and the login screen work. All API and WebSocket agent endpoints require authentication.
 
-## Access modes
+## Access control
 
-Device-based access control uses an explicit access policy stored in `$PASEO_HOME/paseo.db`. Manage policies, invitations, and revocations with the [`paseo access`](/docs/reference/cli#paseo-access) commands. Check the current policy:
+Turn access control on or off in the app under **Settings → Devices → Access control**, or with the [`paseo access`](/docs/reference/cli#paseo-access) commands. Check the current state:
 
 ```bash
 paseo access status
 ```
 
-Switch between the three policy modes with `paseo access protect`:
+| Command                              | Effect                                                                                                               |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `paseo access enable`                | Every network and relay client needs a paired device, an invitation, or the daemon password.                         |
+| `paseo access disable`               | Direct network clients connect without pairing. Relay clients still need an invitation once that is required.        |
+| `paseo access require-relay-invites` | Relay clients need a paired device or an invitation. Direct and Tailscale connections stay open. You cannot undo it. |
 
-| Command                             | Policy state                           | Who can connect                                                                     |
-| ----------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------- |
-| `paseo access protect`              | `protected`                            | Only paired devices with an Ed25519 credential or a valid invitation                |
-| `paseo access protect --relay-only` | `open` with `relayRequiresAuth: true`  | Direct network connections stay open while relay connections require paired devices |
-| `paseo access protect --off`        | `open` with `relayRequiresAuth: false` | Pairing is not required                                                             |
+`enable` also requires invitations over the relay, so a later `disable` opens direct connections only.
 
-Enabling `protected` or `--relay-only` disconnects other currently open sessions that do not satisfy the new policy. If the daemon is stopped, `paseo access` reads and updates `paseo.db` directly so the policy applies on the next start.
+While a daemon password is set, `disable` fails. Remove the password first with `paseo daemon set-password --remove`, after reading what [removing it](#daemon-password) disconnects. In the app, the access control switch stays locked until you remove the password. While `PASEO_PASSWORD` is set, access control stays on.
 
-Remember that a configured daemon password stays active independently of the access policy. To require device credentials exclusively, remove the daemon password with `paseo daemon set-password --remove`.
+Turning either requirement on disconnects open sessions that do not meet it. If the daemon is stopped, `paseo access` reads and updates `paseo.db` directly, and the change applies on the next start.
 
 ## Pairing invitations
 
-In protected mode, issue a single-use invitation to enroll a teammate or another one of your own devices.
+With access control on, issue a single-use invitation to enroll a teammate or another one of your own devices.
 
 Invite a new account (defaults to the `collaborator` preset and a 24-hour expiration):
 
@@ -95,8 +99,8 @@ The daemon authorizes every account and service principal with explicit semantic
 
 | Permission          | Scope of authority                                                         |
 | ------------------- | -------------------------------------------------------------------------- |
-| `daemon.read`       | Daemon status, diagnostics, configuration reads, and provider metadata     |
-| `daemon.manage`     | Restart, updates, configuration edits, providers, skills, and plugins      |
+| `daemon.read`       | Daemon status, diagnostics, configuration, provider and plugin information |
+| `daemon.manage`     | Restart, updates, configuration edits, providers, skills, plugin changes   |
 | `tunnel.manage`     | Relay, Hub, connected hosts, service tunnels, and public endpoints         |
 | `access.manage`     | Pairing invitations, accounts, device credentials, grants, and revocation  |
 | `workspace.read`    | Projects, workspaces, agents, timelines, files, diffs, and terminal output |
@@ -144,3 +148,5 @@ Revoking an account (`acc_...`) cascades automatically:
 4. Evicts all active live sessions for that account immediately.
 
 The built-in `owner` account cannot be revoked.
+
+The app also revokes its own device credential when you remove a host while connected to it, or when an invitation or the daemon password signs the app in again on a saved host. If that was your only owner device, sign back in with the daemon password or issue yourself a new invitation from the daemon's machine.

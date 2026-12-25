@@ -97,6 +97,22 @@ export interface AcpOptions {
     quietLimitMs?: number;
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /**
+     * Allow up to two concurrent `session/prompt` requests when a steer joins the running turn,
+     * dispatching additional steers in submission order once earlier responses and updates drain.
+     * Only enable this for agents that accept a follow-up before answering the previous prompt.
+     *
+     * Turn-settlement guarantees when enabled:
+     * - Explicit Stop cancels the turn even if an in-flight prompt returns `end_turn` while
+     *   draining, and emits failure notices for accepted steers that were never sent.
+     * - Turn-level failures (including `turnEnd` transformer failures and transport exits) fail
+     *   the turn and emit failure notices for unsent queued steers; an individual steer RPC
+     *   rejection notifies only that steer and lets the turn continue.
+     * - Among successful steer replies, the latest by submission order decides between normal
+     *   completion and a non-`end_turn` limit (such as `max_tokens`). A limit on the original
+     *   prompt stands. Cancellation and turn-level failures take precedence over both.
+     */
+    steerPendingPrompt?: boolean;
   };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {

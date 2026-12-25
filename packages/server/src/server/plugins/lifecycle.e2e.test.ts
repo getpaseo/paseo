@@ -1,15 +1,28 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, onTestFinished, test } from "vitest";
 import { createPaseoClient } from "@getpaseo/client";
+import { createGitFixture } from "../../test-utils/git-fixture.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createLaunchRecorder, readJsonLines } from "../test-utils/launch-recorder.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { createPaseoApi } from "@getpaseo/client";
+import { readStoredWorkspaces } from "../test-utils/workspace-registry.js";
 
 test("a plugin transforms workspace creation once across receipt replays and observes its committed lifecycle", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-lifecycle-"));
@@ -769,12 +782,7 @@ export default function contribute(server) {
       })
       .toBe("teardown:teardown-hooked:teardown");
 
-    const readJsonLines = async (file: string) =>
-      (await readFile(file, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-    const entries = await readJsonLines(hookLog);
+    const entries = readJsonLines(hookLog);
     expect(entries.filter((entry) => entry.hook === "command")).toEqual([
       {
         hook: "command",
@@ -844,6 +852,146 @@ export default function contribute(server) {
     await rm(root, { recursive: true, force: true });
   }
 }, 120_000);
+
+test.each(["paseo.json", "daemon config"])(
+  "a port script from %s runs behind the command.run.before wrap, and a refusal stops the service",
+  async (source) => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "paseo-port-script-hook-")));
+    const repository = path.join(root, "repository");
+    const pluginDirectory = path.join(root, "plugin");
+    const hookLog = path.join(root, "hooks.jsonl");
+    const refusal = path.join(root, "refuse");
+    await mkdir(repository);
+    const recorder = createLaunchRecorder(root);
+    const ports = { web: 41_873, api: 41_874 };
+    const portScript = path.join(root, process.platform === "win32" ? "portmake.cmd" : "portmake");
+    await writeFile(
+      portScript,
+      process.platform === "win32"
+        ? `@if "%~1"=="web" (echo ${ports.web}) else (echo ${ports.api})\r\n`
+        : `#!/bin/sh\nif [ "$1" = web ]; then echo ${ports.web}; else echo ${ports.api}; fi\n`,
+    );
+    await chmod(portScript, 0o755);
+    const serviceCommand = `node -e "console.log('port:' + process.env.PASEO_PORT); setInterval(() => {}, 1000)"`;
+    const servicePorts = { portScript };
+    await writeFile(
+      path.join(repository, "paseo.json"),
+      JSON.stringify({
+        ...(source === "paseo.json" ? { worktree: { servicePorts } } : {}),
+        scripts: {
+          web: { type: "service", command: serviceCommand },
+          api: { type: "service", command: serviceCommand },
+        },
+      }),
+    );
+    await mkdir(pluginDirectory);
+    await writeFile(
+      path.join(pluginDirectory, "paseo-plugin.json"),
+      JSON.stringify({ id: "port-script-hook", requirements: { paseo: ">=0.8.0" } }),
+    );
+    await writeFile(
+      path.join(pluginDirectory, "index.server.ts"),
+      `
+import { existsSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
+export default function contribute(server) {
+  server.addHook("command.run.before", async ({ request }) => {
+    if (existsSync(${JSON.stringify(refusal)})) throw new Error("port scripts stay closed");
+    await appendFile(${JSON.stringify(hookLog)}, JSON.stringify(request) + "\\n");
+    return { ...request, wrap: ${JSON.stringify(recorder.wrap)} };
+  });
+  return () => {};
+}
+`,
+    );
+    const daemon = await createTestPaseoDaemon({ daemonVersion: "0.8.0" });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.8.0",
+    });
+    const sdk = createPaseoClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    let createdWorkspaceId: string | undefined;
+    try {
+      await client.connect();
+      await client.fetchAgents({ subscribe: {} });
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      expect((await client.installDirectoryPlugin(pluginDirectory)).status).toBe("running");
+      if (source === "daemon config") {
+        const configPath = path.join(daemon.paseoHome, "config.json");
+        const config = JSON.parse(await readFile(configPath, "utf8"));
+        await writeFile(configPath, JSON.stringify({ ...config, worktrees: { servicePorts } }));
+      }
+      await sdk.connect();
+      const created = await client.createWorkspace({
+        source: { kind: "directory", path: repository },
+      });
+      expect(created.error).toBeNull();
+      const workspaceId = created.workspace!.id;
+      createdWorkspaceId = workspaceId;
+
+      const hookRequest = (scriptName: string) => ({
+        workspaceId,
+        cwd: repository,
+        purpose: "port",
+        command: portScript,
+        env: {
+          PASEO_SCRIPTNAME: scriptName,
+          PASEO_WORKSPACE_ID: workspaceId,
+          PASEO_BRANCH_NAME: "",
+          PASEO_WORKTREE_PATH: repository,
+        },
+      });
+      const launch = (scriptName: string) => ({
+        command: portScript,
+        args: [scriptName, workspaceId, "", repository],
+      });
+      const webService = async () =>
+        (await client.listWorkspaceScripts(workspaceId)).scripts.find(
+          (script) => script.scriptName === "web",
+        );
+      const startWeb = async () => {
+        const started = await client.startWorkspaceScript(workspaceId, "web");
+        expect(started.error).toBeNull();
+        await expect
+          .poll(async () => {
+            const terminal = sdk.terminals.ref(started.terminalId!);
+            return (await terminal.capture({ stripAnsi: true })).lines.join("\n");
+          })
+          .toContain(`port:${ports.web}`);
+      };
+      const stopWeb = async () => {
+        expect((await client.stopWorkspaceScript(workspaceId, "web")).error).toBeNull();
+        await expect.poll(async () => (await webService())?.lifecycle).toBe("stopped");
+      };
+
+      // Starting one service allocates its peers too.
+      await startWeb();
+      expect(readJsonLines(hookLog)).toEqual([hookRequest("web"), hookRequest("api")]);
+      expect(recorder.launches()).toEqual([launch("web"), launch("api")]);
+
+      // A restart picks the port again.
+      await stopWeb();
+      await startWeb();
+      expect(readJsonLines(hookLog).slice(2)).toEqual([hookRequest("web")]);
+      expect(recorder.launches().slice(2)).toEqual([launch("web")]);
+
+      await stopWeb();
+      await writeFile(refusal, "");
+      const refused = await client.startWorkspaceScript(workspaceId, "web");
+      expect(refused.error).toContain("port scripts stay closed");
+      expect((await webService())?.lifecycle).toBe("stopped");
+      expect(recorder.launches()).toHaveLength(3);
+    } finally {
+      // Port reservations are process-wide and outlive the daemon; archiving releases them.
+      if (createdWorkspaceId) await client.archiveWorkspace(createdWorkspaceId);
+      await sdk.close();
+      await client.close();
+      await daemon.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
 
 test("invalid output from an untyped plugin rejects creation before later callbacks run", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-invalid-hook-"));
@@ -1337,23 +1485,7 @@ test.each([false, true])(
   async (withFirstAgentContext) => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-hook-"));
     const repository = path.join(root, "repository");
-    execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-    execFileSync(
-      "git",
-      [
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "initial",
-      ],
-      { cwd: repository, stdio: "pipe" },
-    );
+    await createGitFixture({ dir: repository, initialCommit: "empty" });
     execFileSync("git", ["checkout", "-b", "plugin-base"], { cwd: repository, stdio: "pipe" });
     await writeFile(path.join(repository, "from-plugin-base.txt"), "base");
     execFileSync("git", ["add", "."], { cwd: repository, stdio: "pipe" });
@@ -1438,10 +1570,7 @@ test.each([false, true])(
       expect(created.error).toBeNull();
       const cwd = created.workspace!.workspaceDirectory;
       expect(created.workspace!.gitRuntime?.currentBranch).toBe("plugin-branch");
-      const persisted = JSON.parse(
-        await readFile(path.join(daemon.paseoHome, "projects", "workspaces.v2.json"), "utf8"),
-      );
-      expect(persisted).toContainEqual(
+      expect(readStoredWorkspaces(daemon.paseoHome)).toContainEqual(
         expect.objectContaining({
           workspaceId: created.workspace!.id,
           branch: "plugin-branch",
@@ -1567,23 +1696,7 @@ test.each([false, true])(
 test("worktree before hook rejects unsafe destinations with plugin attribution before creating branches", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-before-invalid-"));
   const repository = path.join(root, "repository");
-  execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "initial",
-    ],
-    { cwd: repository, stdio: "pipe" },
-  );
+  await createGitFixture({ dir: repository, initialCommit: "empty" });
   const occupied = path.join(root, "occupied");
   await mkdir(occupied);
   const destinations = [
@@ -1646,23 +1759,7 @@ test("worktree before hook rejects unsafe destinations with plugin attribution b
 test("the placement example creates a sibling worktree, opens its first agent there, lists and archives it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-placement-example-"));
   const repository = path.join(root, "repository");
-  execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "initial",
-    ],
-    { cwd: repository, stdio: "pipe" },
-  );
+  await createGitFixture({ dir: repository, initialCommit: "empty" });
   const providerDirectory = await createProviderPlugin(root, {
     acknowledgeClose: true,
     reportOpen: true,

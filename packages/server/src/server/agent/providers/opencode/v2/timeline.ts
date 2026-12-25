@@ -21,24 +21,13 @@ function textPartKey(messageID: string, part: "text" | "reasoning", ordinal: num
 // store would hold the whole text it was cut from. Copying the UTF-16 code units makes
 // the chunk independent; UTF-8 would corrupt a surrogate pair split across chunks.
 function detachedSuffix(text: string, start: number): string {
-  if (start === 0) return text;
   return Buffer.from(text.slice(start), "utf16le").toString("utf16le");
-}
-
-interface TextStreamState {
-  part: TextPartIdentity;
-  text: string;
-  // True while `this.content.get(key) ?? ""` is an exact prefix of `text` with
-  // `text === (this.content.get(key) ?? "") + pendingDelta`.
-  synced: boolean;
-  pendingDelta: string;
 }
 
 // Text and reasoning each number parts from zero, independent of snapshot position.
 export class V2Timeline {
   private readonly content = new Map<string, string>();
-  private readonly toolParts = new Map<string, SessionMessageAssistantTool>();
-  private readonly streams = new Map<string, TextStreamState>();
+  private readonly streams = new Map<string, { part: TextPartIdentity; text: string }>();
   private readonly emittedUsers = new Set<string>();
   private readonly snapshotAssistants = new Set<string>();
   private readonly settledAssistants = new Set<string>();
@@ -51,13 +40,9 @@ export class V2Timeline {
 
   startPart(part: TextPartIdentity) {
     if (this.settledAssistants.has(part.assistantMessageID)) return;
-    const key = textPartKey(part.assistantMessageID, part.type, part.ordinal);
-    const emitted = this.content.get(key);
-    this.streams.set(key, {
+    this.streams.set(textPartKey(part.assistantMessageID, part.type, part.ordinal), {
       part,
       text: "",
-      synced: emitted === undefined || emitted.length === 0,
-      pendingDelta: "",
     });
   }
 
@@ -80,10 +65,6 @@ export class V2Timeline {
     if (!stream) return false;
     if (event.delta.length > 0) {
       stream.text += event.delta;
-      if (stream.synced) {
-        stream.pendingDelta =
-          stream.pendingDelta.length === 0 ? event.delta : stream.pendingDelta + event.delta;
-      }
     }
     return true;
   }
@@ -94,32 +75,18 @@ export class V2Timeline {
       if (this.settledAssistants.has(assistantMessageID)) continue;
       if (!this.snapshotAssistants.has(assistantMessageID)) continue;
       if (this.lastUserTurn?.structured && type === "text") continue;
-      let suffix: string;
-      let isFirst: boolean;
-      if (stream.synced) {
-        if (stream.pendingDelta.length === 0) continue;
-        isFirst = stream.text.length === stream.pendingDelta.length;
-        suffix = stream.pendingDelta;
-        stream.pendingDelta = "";
-        this.content.set(key, stream.text);
-      } else {
-        const emitted = this.content.get(key) ?? "";
-        if (stream.text.length <= emitted.length) continue;
-        if (!stream.text.startsWith(emitted)) {
-          throw new Error("OpenCode changed previously emitted message content");
-        }
-        this.content.set(key, stream.text);
-        stream.synced = true;
-        stream.pendingDelta = "";
-        isFirst = emitted.length === 0;
-        suffix = detachedSuffix(stream.text, emitted.length);
+      const emitted = this.content.get(key) ?? "";
+      if (stream.text.length <= emitted.length) continue;
+      if (!stream.text.startsWith(emitted)) {
+        throw new Error("OpenCode changed previously emitted message content");
       }
-      const item = this.textItemFromSuffix({
+      this.content.set(key, stream.text);
+      const item = this.textItem({
         messageID: assistantMessageID,
         type,
         ordinal,
-        suffix,
-        isFirst,
+        text: stream.text,
+        previous: emitted,
       });
       publish({
         type: "timeline",
@@ -142,23 +109,6 @@ export class V2Timeline {
     // Deltas are ephemeral and have no offset. After reconnect, only stream
     // parts whose start we observed; snapshots recover any interrupted part.
     if (!stream || event.delta.length === 0) return null;
-    if (stream.synced) {
-      const isFirst = stream.text.length === stream.pendingDelta.length;
-      const suffix =
-        stream.pendingDelta.length === 0 ? event.delta : stream.pendingDelta + event.delta;
-      stream.text += event.delta;
-      stream.pendingDelta = "";
-      this.content.set(key, stream.text);
-      const item = this.textItemFromSuffix({
-        messageID: event.assistantMessageID,
-        type: event.type,
-        ordinal: event.ordinal,
-        suffix,
-        isFirst,
-      });
-      return { type: "timeline", provider: "opencode", item, timestamp: new Date().toISOString() };
-    }
-    const previousStreamLength = stream.text.length;
     const text = stream.text + event.delta;
     stream.text = text;
     const emitted = this.content.get(key) ?? "";
@@ -166,16 +116,12 @@ export class V2Timeline {
     if (!text.startsWith(emitted))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, text);
-    stream.synced = true;
-    stream.pendingDelta = "";
-    const suffix =
-      emitted.length === previousStreamLength ? event.delta : detachedSuffix(text, emitted.length);
-    const item = this.textItemFromSuffix({
+    const item = this.textItem({
       messageID: event.assistantMessageID,
       type: event.type,
       ordinal: event.ordinal,
-      suffix,
-      isFirst: emitted.length === 0,
+      text,
+      previous: emitted,
     });
     return { type: "timeline", provider: "opencode", item, timestamp: new Date().toISOString() };
   }
@@ -312,7 +258,6 @@ export class V2Timeline {
       if (part.type !== "tool") continue;
       const key = `${message.id}:${partIndex}`;
       this.content.delete(key);
-      this.toolParts.delete(key);
       if ("content" in part.state && part.state.content) {
         let imageIndex = 0;
         for (const item of part.state.content) {
@@ -368,40 +313,28 @@ export class V2Timeline {
     if (!part.text.startsWith(previous))
       throw new Error("OpenCode changed previously emitted message content");
     this.content.set(key, part.text);
-    const stream = this.streams.get(key);
-    if (stream) {
-      stream.synced = false;
-      stream.pendingDelta = "";
-    }
-    push(
-      this.textItemFromSuffix({
-        messageID,
-        type: part.type,
-        ordinal,
-        suffix: detachedSuffix(part.text, previous.length),
-        isFirst: previous.length === 0,
-      }),
-    );
+    push(this.textItem({ messageID, type: part.type, ordinal, text: part.text, previous }));
   }
 
-  private textItemFromSuffix({
+  private textItem({
     messageID,
     type,
     ordinal,
-    suffix,
-    isFirst,
+    text,
+    previous,
   }: {
     messageID: string;
     type: "text" | "reasoning";
     ordinal: number;
-    suffix: string;
-    isFirst: boolean;
+    text: string;
+    previous: string;
   }): AgentTimelineItem {
+    const suffix = detachedSuffix(text, previous.length);
     if (type === "reasoning") return { type: "reasoning", text: suffix };
 
     // Projection joins chunks with the same message ID. Separate OpenCode text parts
     // once, at the first emitted chunk, so live output and history replay agree.
-    if (isFirst) {
+    if (previous.length === 0) {
       for (let earlier = ordinal - 1; earlier >= 0; earlier--) {
         if (this.content.has(textPartKey(messageID, "text", earlier))) {
           return { type: "assistant_message", text: `\n\n${suffix}`, messageId: messageID };
@@ -421,9 +354,9 @@ export class V2Timeline {
     push: (item: AgentTimelineItem) => void,
   ) {
     const key = `${messageID}:${partIndex}`;
-    const previous = this.toolParts.get(key);
-    if (previous !== undefined && jsonValueEqual(previous, part)) return;
-    this.toolParts.set(key, cloneJsonValue(part));
+    const serialized = JSON.stringify(part);
+    if (serialized === this.content.get(key)) return;
+    this.content.set(key, serialized);
     const { output, images } = splitToolContent(part.state);
     const item = toolFromV2(part, output, this.mcp?.identify(part.name));
     if (item) push(item);
@@ -450,64 +383,6 @@ export class V2Timeline {
     this.content.set(message.id, status);
     push({ type: "compaction", status });
   }
-}
-
-function jsonArrayEqual(a: unknown[], b: unknown[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (!jsonValueEqual(a[i], b[i])) return false;
-  }
-  return true;
-}
-
-function jsonObjectEqual(objA: Record<string, unknown>, objB: Record<string, unknown>): boolean {
-  let countA = 0;
-  for (const key in objA) {
-    if (!Object.hasOwn(objA, key)) continue;
-    const valA = objA[key];
-    if (valA === undefined) continue;
-    countA += 1;
-    if (!Object.hasOwn(objB, key) || !jsonValueEqual(valA, objB[key])) {
-      return false;
-    }
-  }
-  let countB = 0;
-  for (const key in objB) {
-    if (!Object.hasOwn(objB, key)) continue;
-    if (objB[key] !== undefined) countB += 1;
-  }
-  return countA === countB;
-}
-
-function jsonValueEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") {
-    return false;
-  }
-  if (Array.isArray(a)) {
-    return Array.isArray(b) && jsonArrayEqual(a, b);
-  }
-  if (Array.isArray(b)) return false;
-  if (a instanceof Date || b instanceof Date) {
-    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
-  }
-  return jsonObjectEqual(a as Record<string, unknown>, b as Record<string, unknown>);
-}
-
-function cloneJsonValue<T>(value: T): T {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => cloneJsonValue(item)) as unknown as T;
-  }
-  if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
-  const src = value as Record<string, unknown>;
-  const copy: Record<string, unknown> = {};
-  for (const key in src) {
-    if (!Object.hasOwn(src, key)) continue;
-    const v = src[key];
-    if (v !== undefined) copy[key] = cloneJsonValue(v);
-  }
-  return copy as T;
 }
 
 interface TimelineState {

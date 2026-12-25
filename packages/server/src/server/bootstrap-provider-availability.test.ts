@@ -42,6 +42,7 @@ describe("bootstrap provider availability", () => {
     const now = new Date("2026-04-16T00:00:00.000Z").toISOString();
     const agentId = "11111111-1111-4111-8111-111111111111";
     await mkdir(agentStoragePath, { recursive: true });
+    await writeFile(path.join(paseoHome, "provider-secrets.json"), "{ not valid json");
     await writeFile(
       path.join(agentStoragePath, `${agentId}.json`),
       JSON.stringify({

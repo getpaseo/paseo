@@ -157,7 +157,7 @@ export function resolveWorkspaceFilePaths(input: {
   path: string;
   workspaceRoot: string;
 }): ResolvedWorkspaceFilePaths | null {
-  const filePath = input.path.trim().replace(/\\/g, "/");
+  const filePath = input.path.replace(/\\/g, "/");
   const workspaceRoot = normalizeAbsolutePath(input.workspaceRoot.trim().replace(/\\/g, "/"));
   if (!filePath || !workspaceRoot) {
     return null;

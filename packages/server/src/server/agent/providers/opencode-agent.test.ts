@@ -14,8 +14,6 @@ import {
   __openCodeInternals,
   OpenCodeAgentClient,
   type OpenCodeEventTranslationState,
-  OpencodeToolPartTimelineEnvelopeSchema,
-  parseOpenCodeToolPartEnvelope,
   translateOpenCodeEvent,
 } from "./opencode-agent.js";
 import { streamSession } from "./test-utils/session-stream-adapter.js";
@@ -1030,6 +1028,40 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
 
     await session.close();
     rmSync(cwd, { recursive: true, force: true });
+  }, 60_000);
+
+  test("getAvailableModes and listCommands throw on SDK errors while preserving built-ins for drafts and /compact", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCodeClient = new TestOpenCodeClient();
+    openCodeClient.appAgentsResponse = { error: new Error("agents endpoint down") };
+    openCodeClient.commandListResponse = { error: new Error("commands endpoint down") };
+    openCodeClient.sessionSummarizeEvents = manualCompactEvents();
+    runtime.enqueueClient(openCodeClient);
+    runtime.enqueueClient(openCodeClient);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const config = buildConfig(cwd);
+    const session = await client.createSession(config);
+    try {
+      await expect(session.getAvailableModes()).rejects.toThrow("Failed to list OpenCode agents");
+      await expect(session.listCommands()).rejects.toThrow("Failed to list OpenCode commands");
+
+      // Draft command menus still keep built-in /compact and /summarize on discovery failure.
+      const draftCommands = await client.listCommands(config);
+      expect(draftCommands.map((cmd) => cmd.name)).toEqual(["compact", "summarize"]);
+
+      // Executing /compact still routes through session.summarize, not promptAsync.
+      const result = await session.run("/compact");
+      expect(result.sessionId).toBe(session.id);
+      expect(openCodeClient.calls.sessionSummarize).toHaveLength(1);
+      expect(openCodeClient.calls.sessionPromptAsync).toHaveLength(0);
+    } finally {
+      await session.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   }, 60_000);
 
   test("custom agents defined in opencode.json appear in available modes", async () => {
@@ -7526,120 +7558,4 @@ test("OpenCode v1 runtime safety retains terminals and busy sessions on its shar
   } finally {
     await parent.close();
   }
-});
-
-describe("parseOpenCodeToolPartEnvelope parity with OpencodeToolPartTimelineEnvelopeSchema", () => {
-  const cases: Array<{ label: string; input: unknown }> = [
-    {
-      label: "branch 1: callID present with full state and passthrough fields",
-      input: {
-        type: "tool",
-        tool: "  bash  ",
-        callID: "  call-123  ",
-        id: "part-999",
-        extra: true,
-        state: {
-          status: "completed",
-          input: { command: "ls -la" },
-          output: "ok",
-          error: undefined,
-          metadata: { exitCode: 0, cwd: "/tmp" },
-          time: { start: 1, end: 2 },
-        },
-      },
-    },
-    {
-      label: "branch 1: callID present without id or state",
-      input: { tool: "read", callID: "call-only" },
-    },
-    {
-      label: "branch 2: id fallback when callID is omitted",
-      input: {
-        tool: "edit",
-        id: "  part-456  ",
-        state: { status: "running", input: { filePath: "a.ts" } },
-      },
-    },
-    {
-      label: "branch 2: id fallback when callID is whitespace-only",
-      input: {
-        tool: "glob",
-        callID: "   ",
-        id: "part-789",
-        state: { status: "error", error: "boom" },
-      },
-    },
-    {
-      label: "branch 3: neither callID nor id present",
-      input: {
-        tool: "grep",
-        state: { status: "pending", input: { pattern: "foo" } },
-      },
-    },
-    {
-      label: "branch 3: both callID and id are whitespace-only",
-      input: {
-        tool: "  grep  ",
-        callID: " \t ",
-        id: "",
-        state: {},
-      },
-    },
-    { label: "malformed: null", input: null },
-    { label: "malformed: undefined", input: undefined },
-    { label: "malformed: primitive", input: "tool" },
-    { label: "malformed: array", input: [] },
-    { label: "malformed: missing tool", input: { callID: "call-1" } },
-    { label: "malformed: empty tool", input: { tool: "   ", callID: "call-1" } },
-    { label: "malformed: non-string tool", input: { tool: 42, callID: "call-1" } },
-    { label: "malformed: non-string callID", input: { tool: "bash", callID: 123, id: "part-1" } },
-    { label: "malformed: null callID", input: { tool: "bash", callID: null, id: "part-1" } },
-    { label: "malformed: non-string id", input: { tool: "bash", callID: "call-1", id: 99 } },
-    { label: "malformed: null state", input: { tool: "bash", callID: "call-1", state: null } },
-    { label: "malformed: array state", input: { tool: "bash", callID: "call-1", state: [] } },
-    {
-      label: "malformed: non-string state.status",
-      input: { tool: "bash", callID: "call-1", state: { status: 200 } },
-    },
-    {
-      label: "malformed: null state.metadata",
-      input: { tool: "bash", callID: "call-1", state: { metadata: null } },
-    },
-    {
-      label: "malformed: array state.metadata",
-      input: { tool: "bash", callID: "call-1", state: { metadata: ["x"] } },
-    },
-  ];
-
-  test.each(cases)("$label", ({ input }) => {
-    const zodResult = OpencodeToolPartTimelineEnvelopeSchema.safeParse(input);
-    const expected = zodResult.success ? zodResult.data : null;
-    expect(parseOpenCodeToolPartEnvelope(input)).toEqual(expected);
-  });
-
-  test("mapOpenCodeToolPart maps MCP tool names and returns null when callId is absent", () => {
-    const mapped = __openCodeInternals.mapOpenCodeToolPart(
-      {
-        tool: "  github_list_issues  ",
-        callID: "  call-mcp-1  ",
-        state: {
-          status: "completed",
-          input: { repo: "paseo" },
-          output: "[]",
-        },
-      },
-      ["github"],
-    );
-    expect(mapped).not.toBeNull();
-    expect(mapped?.name).toBe("github_list_issues");
-    expect(mapped?.callId).toBe("call-mcp-1");
-    expect(mapped?.mcp).toEqual({ server: "github", tool: "list_issues" });
-
-    expect(
-      __openCodeInternals.mapOpenCodeToolPart(
-        { tool: "grep", callID: "   ", id: "  ", state: { status: "running" } },
-        ["github"],
-      ),
-    ).toBeNull();
-  });
 });

@@ -7,7 +7,12 @@ import {
   type createCreationScenario,
 } from "../support/helpers/creation";
 import { gotoAppShell } from "../support/helpers/app";
-import { fillComposerDraft, expectComposerText } from "../support/helpers/composer";
+import {
+  composerError,
+  dismissComposerError,
+  expectComposerText,
+  fillComposerDraft,
+} from "../support/helpers/composer";
 import {
   connectNewWorkspaceDaemonClient,
   openNewWorkspaceComposer,
@@ -245,6 +250,40 @@ test("an edited agent draft starts after its first start failed", async ({
   await expect(page.getByText(/request_key_conflict/)).toHaveCount(0);
 });
 
+test("a dismissed agent draft error stays gone and the next failure shows", async ({
+  creation,
+  startup,
+  page,
+}) => {
+  await creation.openAgentDraft();
+
+  await startup.fail();
+  await creation.submitPrompt("Start the original task.");
+  await expect(composerError(page)).toContainText("Creation startup failed for test");
+  await dismissComposerError(page);
+
+  await startup.fail();
+  await creation.submitPrompt("Start the edited task.");
+  await expect(composerError(page)).toContainText("Creation startup failed for test");
+});
+
+test("a dismissed New workspace error stays gone and the next failure shows", async ({
+  creation,
+  workspaceProvision,
+  page,
+}) => {
+  await creation.openWorkspaceForm("local");
+
+  await workspaceProvision.fail();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(composerError(page)).toContainText("Workspace provisioning failed for test");
+  await dismissComposerError(page);
+
+  await workspaceProvision.fail();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(composerError(page)).toContainText("Workspace provisioning failed for test");
+});
+
 test("editing a failed New workspace submission starts without a request key conflict", async ({
   page,
 }) => {
@@ -273,8 +312,7 @@ test("editing a failed New workspace submission starts without a request key con
     await fillComposerDraft(page, "Start original worktree task.");
     await page.getByRole("button", { name: "Create", exact: true }).click();
 
-    const composerError = page.getByTestId("composer-error").filter({ visible: true }).first();
-    await expect(composerError).toContainText("Unable to resolve repository default branch");
+    await expect(composerError(page)).toContainText("Unable to resolve repository default branch");
     // The failure renders once in the composer alert, not duplicated in a top toast.
     await expect(page.getByText("Unable to resolve repository default branch")).toHaveCount(1);
 
@@ -312,9 +350,7 @@ test("switching only the launch target after a failed New workspace creation sta
     await creation.openWorkspaceForm("local");
     await workspaceProvision.fail();
     await page.getByRole("button", { name: "Create", exact: true }).click();
-    await expect(
-      page.getByTestId("composer-error").filter({ visible: true }).first(),
-    ).toContainText("Workspace provisioning failed for test");
+    await expect(composerError(page)).toContainText("Workspace provisioning failed for test");
 
     await selectLaunchOption(page, "promptless-shell");
     await submitTerminalLaunch(page);

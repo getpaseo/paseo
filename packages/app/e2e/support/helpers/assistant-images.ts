@@ -59,10 +59,11 @@ export async function createSettledMockAgent(
   workspace: SeededWorkspace,
   title: string,
   markdown?: string,
+  model = "ten-second-stream",
 ): Promise<ArchiveTabAgent> {
   const agent = await workspace.client.createAgent({
     provider: "mock",
-    model: "ten-second-stream",
+    model,
     modeId: "load-test",
     cwd: workspace.repoPath,
     workspaceId: workspace.workspaceId,

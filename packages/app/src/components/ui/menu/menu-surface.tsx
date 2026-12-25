@@ -164,9 +164,10 @@ export interface MenuSurfaceProps {
  */
 export function MenuSurface(props: MenuSurfaceProps): ReactElement | null {
   const { presentation, open, setOpen, path, prunePages } = useMenuContext("MenuSurface");
-  const active = useRetainedPanelActive();
   const isSheet = presentation === "sheet";
-  const [sheetMounted, setSheetMounted] = useState(active && isSheet && open);
+  const [sheetMounted, setSheetMounted] = useState(isSheet && open);
+  // Keep listening through dismissal. A closed sheet has no portal to remove.
+  const active = useRetainedPanelActive({ subscribe: !isSheet || open || sheetMounted });
 
   if (active && isSheet && open && !sheetMounted) {
     setSheetMounted(true);

@@ -30,6 +30,7 @@ import {
   type AgentDraftControls,
   type AgentOptionControl,
   type AgentLaunchContext,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentMode,
   type AgentModelDefinition,
@@ -486,7 +487,7 @@ const OpencodeToolPartSchema = z.union([
   OpencodeToolPartWithoutIdSchema,
 ]);
 
-export const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.transform((part) => ({
+const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.transform((part) => ({
   toolName: part.toolName,
   callId: part.callId,
   status: part.status,
@@ -496,115 +497,16 @@ export const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.tra
   metadata: part.metadata,
 }));
 
-export interface OpenCodeToolPartTimelineEnvelope {
-  toolName: string;
-  callId: string | undefined;
-  status: string | undefined;
-  input: unknown;
-  output: unknown;
-  error: unknown;
-  metadata: Record<string, unknown> | undefined;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function parseOpenCodeToolPartEnvelope(
-  part: unknown,
-): OpenCodeToolPartTimelineEnvelope | null {
-  if (!isPlainRecord(part)) {
-    return null;
-  }
-
-  const rawTool = part.tool;
-  if (typeof rawTool !== "string") {
-    return null;
-  }
-  const toolName = rawTool.trim();
-  if (toolName.length === 0) {
-    return null;
-  }
-
-  const rawCallId = part.callID;
-  if (rawCallId !== undefined && typeof rawCallId !== "string") {
-    return null;
-  }
-  const rawId = part.id;
-  if (rawId !== undefined && typeof rawId !== "string") {
-    return null;
-  }
-
-  let status: string | undefined;
-  let input: unknown;
-  let output: unknown;
-  let error: unknown;
-  let metadata: Record<string, unknown> | undefined;
-
-  const rawState = part.state;
-  if (rawState !== undefined) {
-    if (!isPlainRecord(rawState)) {
-      return null;
-    }
-    const rawStatus = rawState.status;
-    if (rawStatus !== undefined && typeof rawStatus !== "string") {
-      return null;
-    }
-    const rawMetadata = rawState.metadata;
-    if (rawMetadata !== undefined && !isPlainRecord(rawMetadata)) {
-      return null;
-    }
-    status = rawStatus;
-    input = rawState.input;
-    output = rawState.output;
-    error = rawState.error;
-    metadata = rawMetadata;
-  }
-
-  let callId: string | undefined;
-  if (rawCallId !== undefined) {
-    const trimmedCallId = rawCallId.trim();
-    if (trimmedCallId.length > 0) {
-      callId = trimmedCallId;
-    }
-  }
-  if (callId === undefined && rawId !== undefined) {
-    const trimmedId = rawId.trim();
-    if (trimmedId.length > 0) {
-      callId = trimmedId;
-    }
-  }
-
-  return {
-    toolName,
-    callId,
-    status,
-    input,
-    output,
-    error,
-    metadata,
-  };
-}
-
 function mapOpenCodeToolPart(
   part: unknown,
   mcpServerNames: readonly string[],
 ): ToolCallTimelineItem | null {
-  const parsed = parseOpenCodeToolPartEnvelope(part);
-  if (!parsed || parsed.callId === undefined) {
+  const parsed = OpencodeToolPartTimelineEnvelopeSchema.safeParse(part);
+  if (!parsed.success) {
     return null;
   }
-  const mcp = readOpenCodeMcpTool(parsed.toolName, mcpServerNames);
-  return mapOpencodeToolCall({
-    toolName: parsed.toolName,
-    callId: parsed.callId,
-    status: parsed.status,
-    input: parsed.input,
-    output: parsed.output,
-    error: parsed.error,
-    metadata: parsed.metadata,
-    mcp,
-  });
+  const mcp = readOpenCodeMcpTool(parsed.data.toolName, mcpServerNames);
+  return mapOpencodeToolCall({ ...parsed.data, mcp });
 }
 
 function getCompletedToolWithAttachments(event: OpenCodeEvent) {
@@ -713,10 +615,9 @@ async function abortOpenCodeSession(params: {
 function isOpenCodeHeadersTimeoutFailure(error: unknown): boolean {
   const diagnostics = new Set<string>();
   const queue: unknown[] = [error];
-  let head = 0;
 
-  while (head < queue.length) {
-    const current = queue[head++];
+  while (queue.length > 0) {
+    const current = queue.shift();
     if (!current) {
       continue;
     }
@@ -769,99 +670,17 @@ function readOpenCodeMcpOperationError(data: unknown, name: string): unknown {
   return entry.error ?? `OpenCode reported MCP server '${name}' failed`;
 }
 
-function isJsonOmittedValue(value: unknown): boolean {
-  return value === undefined || typeof value === "function" || typeof value === "symbol";
-}
-
-function nextJsonKeyIndex(obj: Record<string, unknown>, keys: string[], start: number): number {
-  let index = start;
-  while (index < keys.length && isJsonOmittedValue(obj[keys[index]])) {
-    index += 1;
-  }
-  return index;
-}
-
-function jsonArraysEqual(left: readonly unknown[], right: readonly unknown[]): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-  for (let i = 0; i < left.length; i += 1) {
-    const l = left[i];
-    const r = right[i];
-    // In JSON.stringify, undefined/function/symbol array elements serialize as null.
-    const lNull = l === null || isJsonOmittedValue(l);
-    const rNull = r === null || isJsonOmittedValue(r);
-    if (lNull || rNull) {
-      if (lNull !== rNull) return false;
-      continue;
-    }
-    if (!jsonValuesEqual(l, r)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function jsonObjectsEqual(left: Record<string, unknown>, right: Record<string, unknown>): boolean {
-  const leftKeys = Object.keys(left);
-  const rightKeys = Object.keys(right);
-  let i = 0;
-  let j = 0;
-  while (true) {
-    i = nextJsonKeyIndex(left, leftKeys, i);
-    j = nextJsonKeyIndex(right, rightKeys, j);
-    if (i === leftKeys.length || j === rightKeys.length) {
-      return i === leftKeys.length && j === rightKeys.length;
-    }
-    const key = leftKeys[i];
-    if (key !== rightKeys[j] || !jsonValuesEqual(left[key], right[key])) {
-      return false;
-    }
-    i += 1;
-    j += 1;
-  }
-}
-
-function isJsonNullValue(value: unknown): boolean {
-  return value === null || (typeof value === "number" && !Number.isFinite(value));
-}
-
-function jsonValuesEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) {
-    return true;
-  }
-  if (isJsonNullValue(left) || isJsonNullValue(right)) {
-    return isJsonNullValue(left) && isJsonNullValue(right);
-  }
-  if (
-    (typeof left === "object" && typeof (left as { toJSON?: unknown }).toJSON === "function") ||
-    (typeof right === "object" && typeof (right as { toJSON?: unknown }).toJSON === "function")
-  ) {
-    return JSON.stringify(left) === JSON.stringify(right);
-  }
-  if (typeof left !== "object" || typeof right !== "object") {
-    return typeof left === "number" && typeof right === "number" && left === 0 && right === 0;
-  }
-  const leftIsArray = Array.isArray(left);
-  if (leftIsArray !== Array.isArray(right)) {
-    return false;
-  }
-  return leftIsArray
-    ? jsonArraysEqual(left, right as readonly unknown[])
-    : jsonObjectsEqual(left as Record<string, unknown>, right as Record<string, unknown>);
-}
-
 function matchesHydratedFingerprint(
-  fingerprints: Map<string, unknown> | undefined,
+  fingerprints: Map<string, string> | undefined,
   id: string,
   value: unknown,
 ): boolean {
-  if (!fingerprints?.has(id)) {
+  const hydratedFingerprint = fingerprints?.get(id);
+  if (!hydratedFingerprint) {
     return false;
   }
-  const hydratedValue = fingerprints.get(id);
-  fingerprints.delete(id);
-  return jsonValuesEqual(hydratedValue, value);
+  fingerprints?.delete(id);
+  return hydratedFingerprint === JSON.stringify(value);
 }
 
 // `null` = no explicit mode. The `agent` field is then omitted from OpenCode
@@ -1603,7 +1422,6 @@ export const __openCodeInternals = {
   buildOpenCodeModelLookupKey,
   extractOpenCodeModelContextWindow,
   hasNormalizedOpenCodeUsage,
-  mapOpenCodeToolPart,
   mergeOpenCodeStepFinishUsage,
   parseOpenCodeModelLookupKey,
   resolveOpenCodeModelLookupKeyFromAssistantMessage,
@@ -1748,20 +1566,16 @@ export class OpenCodeAgentClient implements AgentClient {
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
-    _options?: AgentResumeSessionOptions,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const cwd = overrides?.cwd ?? metadata.cwd;
-    if (!cwd) {
-      throw new Error("OpenCode resume requires the original working directory");
-    }
-
-    const config: AgentSessionConfig = {
-      ...metadata,
-      ...overrides,
+    const authoritativeConfig = options?.authoritativeConfig === true;
+    const config = resolveResumeSessionConfig({
       provider: "opencode",
-      cwd,
-    };
+      metadata,
+      overrides,
+      authoritativeConfig,
+    });
     const openCodeConfig = this.assertConfig(config);
     // A registered parent server runs outside this launch's wrap, so a wrapped resume starts its own.
     const registeredServerUrl = launchContext?.wrap
@@ -1777,7 +1591,14 @@ export class OpenCodeAgentClient implements AgentClient {
     const { client } = connection;
 
     try {
-      await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId);
+      if (options?.purpose !== "history") {
+        await syncOpenCodeSessionPermissions({
+          client,
+          sessionId: handle.sessionId,
+          config: openCodeConfig,
+          includeAgentDefaults: authoritativeConfig,
+        });
+      }
       await this.populateModelContextWindowCache(client, openCodeConfig.cwd);
       const unbindBridge = this.bindBridgeSession(handle.sessionId, launchContext);
 
@@ -1801,29 +1622,6 @@ export class OpenCodeAgentClient implements AgentClient {
     } catch (error) {
       await connection.release();
       throw error;
-    }
-  }
-
-  private async applySessionPermissionRules(
-    client: OpencodeClient,
-    config: OpenCodeAgentConfig,
-    sessionId: string,
-  ): Promise<void> {
-    const permission = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
-    if (!permission) return;
-    // OpenCode appends updated rules to the session's list and applies the last matching rule,
-    // so a session whose list already ends with these rules is already governed by them.
-    const current = readOpenCodeRecord(
-      await client.session.get({ sessionID: sessionId, directory: config.cwd }),
-    );
-    if (endsWithPermissionRules(readOpenCodeRecord(current?.data)?.permission, permission)) return;
-    const response = readOpenCodeRecord(
-      await client.session.update({ sessionID: sessionId, directory: config.cwd, permission }),
-    );
-    if (response?.error) {
-      throw new Error(
-        `Failed to apply OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
-      );
     }
   }
 
@@ -1929,7 +1727,9 @@ export class OpenCodeAgentClient implements AgentClient {
     });
 
     try {
-      return await listOpenCodeCommandsFromSdk(client, openCodeConfig.cwd);
+      return await listOpenCodeCommandsFromSdk(client, openCodeConfig.cwd, {
+        fallbackToBuiltins: true,
+      });
     } finally {
       await acquisition.release();
     }
@@ -2235,8 +2035,8 @@ export interface OpenCodeEventTranslationState {
   emittedStructuredMessageIds: Set<string>;
   compactionSummaryMessageIds: Set<string>;
   emittedCompactionPartIds: Set<string>;
-  hydratedMessageFingerprints?: Map<string, unknown>;
-  hydratedPartFingerprints?: Map<string, unknown>;
+  hydratedMessageFingerprints?: Map<string, string>;
+  hydratedPartFingerprints?: Map<string, string>;
   suppressAssistantMessagesUntilIdle?: { active: boolean };
   partTypes: Map<string, string>;
   subAgentsByCallId?: Map<string, OpenCodeSubAgentActivityState>;
@@ -2318,13 +2118,23 @@ function stringifyStructuredAssistantMessage(value: unknown): string | null {
 async function listOpenCodeCommandsFromSdk(
   client: Pick<OpencodeClient, "command">,
   directory: string,
+  options?: { fallbackToBuiltins?: boolean },
 ): Promise<AgentSlashCommand[]> {
-  const result = await client.command.list({ directory });
   const commandsByName = new Map(
     OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS.map((command) => [command.name, command]),
   );
-  if (result.error || !result.data) {
-    return Array.from(commandsByName.values());
+  const result = await client.command.list({ directory });
+  if (result.error) {
+    if (options?.fallbackToBuiltins) {
+      return Array.from(commandsByName.values());
+    }
+    throw new Error(`Failed to list OpenCode commands: ${toDiagnosticErrorMessage(result.error)}`);
+  }
+  if (!result.data) {
+    if (options?.fallbackToBuiltins) {
+      return Array.from(commandsByName.values());
+    }
+    throw new Error("Failed to list OpenCode commands: empty response");
   }
 
   for (const cmd of result.data) {
@@ -2351,6 +2161,128 @@ function endsWithPermissionRules(current: unknown, rules: OpenCodePermissionRule
       existing.action === rule.action
     );
   });
+}
+
+async function readOpenCodeSessionPermissions(
+  client: OpencodeClient,
+  sessionId: string,
+  cwd: string,
+): Promise<unknown> {
+  const current = readOpenCodeRecord(
+    await client.session.get({ sessionID: sessionId, directory: cwd }),
+  );
+  if (current?.error) {
+    throw new Error(
+      `Failed to read OpenCode session permissions: ${toDiagnosticErrorMessage(current.error)}`,
+    );
+  }
+  return readOpenCodeRecord(current?.data)?.permission;
+}
+
+async function resolveOpenCodeTargetAgentName(
+  client: OpencodeClient,
+  cwd: string,
+  modeId: string | undefined,
+  agents: ReadonlyArray<{ name?: string; mode?: string; hidden?: boolean }>,
+): Promise<string> {
+  const explicit = normalizeOpenCodeModeId(modeId);
+  if (explicit) {
+    return explicit;
+  }
+  const configResponse = await client.config.get({ directory: cwd });
+  if (configResponse.error) {
+    throw new Error(
+      `Failed to read OpenCode config to resolve default agent: ${toDiagnosticErrorMessage(configResponse.error)}`,
+    );
+  }
+  const configuredDefault = readNonEmptyString(
+    readOpenCodeRecord(configResponse.data)?.default_agent,
+  );
+  if (configuredDefault) {
+    return configuredDefault;
+  }
+  if (agents.some((entry) => entry.name === OPENCODE_BUILD_MODE_ID)) {
+    return OPENCODE_BUILD_MODE_ID;
+  }
+  return agents.find((entry) => isSelectableOpenCodeAgent(entry))?.name ?? OPENCODE_BUILD_MODE_ID;
+}
+
+async function readOpenCodeDefaultAgentPermissionRules(
+  client: OpencodeClient,
+  cwd: string,
+  modeId: string | undefined,
+): Promise<OpenCodePermissionRule[]> {
+  const response = await client.app.agents({ directory: cwd });
+  if (response.error || !Array.isArray(response.data)) {
+    throw new Error(
+      `Failed to read OpenCode default agent permissions to clear session rules: ${
+        response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
+      }`,
+    );
+  }
+  const targetName = await resolveOpenCodeTargetAgentName(client, cwd, modeId, response.data);
+  const agent =
+    response.data.find((entry) => entry.name === targetName) ??
+    response.data.find((entry) => entry.name === OPENCODE_BUILD_MODE_ID);
+  const rawRules = readOpenCodeRecord(agent)?.permission;
+  const rules = Array.isArray(rawRules)
+    ? rawRules.flatMap((entry): OpenCodePermissionRule[] => {
+        const rule = readOpenCodeRecord(entry);
+        const permission = typeof rule?.permission === "string" ? rule.permission : null;
+        const pattern = typeof rule?.pattern === "string" ? rule.pattern : null;
+        const action =
+          rule?.action === "ask" || rule?.action === "allow" || rule?.action === "deny"
+            ? rule.action
+            : null;
+        return permission && pattern && action ? [{ permission, pattern, action }] : [];
+      })
+    : [];
+  if (rules.length === 0) {
+    throw new Error(
+      `OpenCode agent '${targetName}' did not report default permission rules needed to clear session rules`,
+    );
+  }
+  return rules;
+}
+
+// OpenCode v1 PATCH /session/{id} is append-only; `permission: []` and `permission: null`
+// are no-ops (verified live against OpenCode 1.19.5), and session rules are merged after
+// agent rules with last match winning. Clearing on wake or switching modes with stored
+// rules therefore appends the target agent's defaults (followed by any explicit rules).
+async function syncOpenCodeSessionPermissions(input: {
+  client: OpencodeClient;
+  sessionId: string;
+  config: OpenCodeAgentConfig;
+  includeAgentDefaults: boolean;
+}): Promise<void> {
+  const { client, sessionId, config } = input;
+  const explicitRules = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
+  if (!explicitRules && !input.includeAgentDefaults) return;
+  const existing = await readOpenCodeSessionPermissions(client, sessionId, config.cwd);
+  const hasStoredRules = Array.isArray(existing) && existing.length > 0;
+  if (!explicitRules && !hasStoredRules) return;
+  // OpenCode v1 session rules are append-only, so whenever an authoritative wake or live
+  // mode switch syncs a session with stored rules, restore the target agent's defaults
+  // before appending any remaining overrides (including toolPolicy rules after a clear).
+  const agentDefaults =
+    hasStoredRules && input.includeAgentDefaults
+      ? await readOpenCodeDefaultAgentPermissionRules(client, config.cwd, config.modeId)
+      : [];
+  const targetRules = explicitRules ? [...agentDefaults, ...explicitRules] : agentDefaults;
+  if (targetRules.length === 0 || endsWithPermissionRules(existing, targetRules)) return;
+  const response = readOpenCodeRecord(
+    await client.session.update({
+      sessionID: sessionId,
+      directory: config.cwd,
+      permission: targetRules,
+    }),
+  );
+  if (response?.error) {
+    const action = explicitRules ? "apply" : "reset";
+    throw new Error(
+      `Failed to ${action} OpenCode session permission rules: ${toDiagnosticErrorMessage(response.error)}`,
+    );
+  }
 }
 
 function readOpenCodeRecord(value: unknown): Record<string, unknown> | null {
@@ -4458,11 +4390,10 @@ class OpenCodeAgentSession implements AgentSession {
 
   private async discoverChildSessions(): Promise<OpenCodeChildSessionInfo[]> {
     const queue = [{ id: this.sessionId, directory: this.config.cwd }];
-    let head = 0;
     const visited = new Set<string>();
     const discovered: OpenCodeChildSessionInfo[] = [];
-    while (head < queue.length && visited.size < OPENCODE_CHILD_SESSION_HYDRATION_LIMIT) {
-      const parent = queue[head++];
+    while (queue.length > 0 && visited.size < OPENCODE_CHILD_SESSION_HYDRATION_LIMIT) {
+      const parent = queue.shift();
       if (!parent || visited.has(parent.id)) {
         continue;
       }
@@ -4476,7 +4407,7 @@ class OpenCodeAgentSession implements AgentSession {
       if (this.closed) return discovered;
       for (const child of children) {
         discovered.push(child);
-        if (visited.size + (queue.length - head) < OPENCODE_CHILD_SESSION_HYDRATION_LIMIT) {
+        if (visited.size + queue.length < OPENCODE_CHILD_SESSION_HYDRATION_LIMIT) {
           queue.push({ id: child.id, directory: child.directory ?? parent.directory });
         }
       }
@@ -4487,29 +4418,16 @@ class OpenCodeAgentSession implements AgentSession {
   private async readChildStatuses(
     children: OpenCodeChildSessionInfo[],
   ): Promise<Map<string, Record<string, unknown> | null>> {
-    const directories = [...new Set(children.map((child) => child.directory ?? this.config.cwd))];
-    const results: Array<Record<string, unknown> | null> = Array.from(
-      { length: directories.length },
-      () => null,
-    );
-    const concurrency = Math.min(12, directories.length);
-    let nextIndex = 0;
-    await Promise.all(
-      Array.from({ length: concurrency }, async () => {
-        while (nextIndex < directories.length) {
-          const index = nextIndex++;
-          const directory = directories[index]!;
-          const response = await this.client.session
-            .status({ directory }, { signal: this.recoveryAbortController.signal })
-            .catch(() => null);
-          const record = readOpenCodeRecord(response);
-          results[index] = record && !record.error ? readOpenCodeRecord(record.data) : null;
-        }
-      }),
-    );
     const statusesByDirectory = new Map<string, Record<string, unknown> | null>();
-    for (let i = 0; i < directories.length; i += 1) {
-      statusesByDirectory.set(directories[i]!, results[i]!);
+    for (const directory of new Set(children.map((child) => child.directory ?? this.config.cwd))) {
+      const response = await this.client.session
+        .status({ directory }, { signal: this.recoveryAbortController.signal })
+        .catch(() => null);
+      const record = readOpenCodeRecord(response);
+      statusesByDirectory.set(
+        directory,
+        record && !record.error ? readOpenCodeRecord(record.data) : null,
+      );
     }
     return statusesByDirectory;
   }
@@ -4620,10 +4538,10 @@ class OpenCodeAgentSession implements AgentSession {
     if (latestReplayedMessage) {
       translationState.hydratedMessageFingerprints?.set(
         latestReplayedMessage.info.id,
-        latestReplayedMessage.info,
+        JSON.stringify(latestReplayedMessage.info),
       );
       for (const part of latestReplayedMessage.parts) {
-        translationState.hydratedPartFingerprints?.set(part.id, part);
+        translationState.hydratedPartFingerprints?.set(part.id, JSON.stringify(part));
       }
     }
     this.emitHydratedChildPresentation(child, messages);
@@ -5250,7 +5168,15 @@ class OpenCodeAgentSession implements AgentSession {
         directory: this.config.cwd,
       }),
     );
-    const agents = response.error || !response.data ? [] : response.data;
+    if (response.error) {
+      throw new Error(
+        `Failed to list OpenCode agents: ${toDiagnosticErrorMessage(response.error)}`,
+      );
+    }
+    if (!response.data) {
+      throw new Error("Failed to list OpenCode agents: empty response");
+    }
+    const agents = response.data;
 
     const discoveredModes = agents.filter(isSelectableOpenCodeAgent).map(mapOpenCodeAgentToMode);
 
@@ -5268,9 +5194,22 @@ class OpenCodeAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void> {
-    const normalizedModeId = normalizeOpenCodeModeId(modeId);
-    if (normalizedModeId === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID) {
-      this.currentMode = OPENCODE_BUILD_MODE_ID;
+    await this.reconnectIfServerExited();
+    const isLegacyFullAccess =
+      normalizeOpenCodeModeId(modeId) === OPENCODE_LEGACY_FULL_ACCESS_MODE_ID;
+    const nextConfig = normalizeOpenCodeConfig({
+      ...this.config,
+      modeId: normalizeOpenCodeModeId(modeId) ?? undefined,
+    });
+    await syncOpenCodeSessionPermissions({
+      client: this.client,
+      sessionId: this.sessionId,
+      config: nextConfig,
+      includeAgentDefaults: true,
+    });
+    this.currentMode = normalizeOpenCodeModeId(nextConfig.modeId);
+    this.config.modeId = nextConfig.modeId;
+    if (isLegacyFullAccess) {
       this.setAutoAccept(true);
       this.notifySubscribers(
         {
@@ -5280,11 +5219,7 @@ class OpenCodeAgentSession implements AgentSession {
         },
         null,
       );
-      return;
     }
-
-    this.currentMode = normalizedModeId;
-    this.config.modeId = normalizedModeId ?? undefined;
   }
 
   async applyOptions(options: ProviderOptions): Promise<void> {
@@ -5495,9 +5430,13 @@ class OpenCodeAgentSession implements AgentSession {
     } catch (error) {
       this.logger.warn(
         { err: error, commandName: parsed.commandName },
-        "Failed to resolve slash command; falling back to plain prompt input",
+        "Failed to resolve slash command; falling back to built-in check",
       );
-      return null;
+      return OPENCODE_HANDLED_BUILTIN_SLASH_COMMANDS.some(
+        (command) => command.name === parsed.commandName,
+      )
+        ? parsed
+        : null;
     }
   }
 

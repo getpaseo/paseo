@@ -36,6 +36,7 @@ export function ProvidersStep({ serverId }: { serverId: string }) {
           provider={opened.provider}
           visible={opened.visible}
           onClose={closeProvider}
+          onOpenProvider={openProvider}
           frame={SETUP_SHEET_FRAME}
         />
       ) : null}
