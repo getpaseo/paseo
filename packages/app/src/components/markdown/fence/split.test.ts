@@ -9,13 +9,13 @@ function registryFor(
   languages: string[] = ["mermaid"],
   accepts: (fence: CodeFence) => boolean = () => true,
 ): CodeFenceRegistry {
-  const registry = createCodeFenceRegistry();
-  registry.register({
-    languages,
-    priority: "builtin",
-    render: (fence) => (accepts(fence) ? createElement("diagram", fence) : null),
-  });
-  return registry;
+  return createCodeFenceRegistry([
+    {
+      languages,
+      priority: "builtin",
+      render: (fence) => (accepts(fence) ? createElement("diagram", fence) : null),
+    },
+  ]);
 }
 
 function split(
@@ -141,6 +141,7 @@ describe("splitting registered code fences out of Markdown", () => {
     const source = `![image](a.png)\n\n${DIAGRAM}`;
     const keys = (markdown: string) => split(markdown).map((segment) => segment.key);
 
+    expect(keys(source)).toEqual(["markdown:start", "fence:0"]);
     expect(keys(source.replace("a.png", "file:///long/cache/path/image.png"))).toEqual(
       keys(source),
     );
@@ -153,6 +154,7 @@ describe("splitting registered code fences out of Markdown", () => {
 
     const later = keys(`Intro.\n\n${DIAGRAM}\n\nMore.\n\n\`\`\`mermaid\ngraph TD`);
 
+    expect(first).toEqual(["markdown:start", "fence:0"]);
     expect(later.slice(0, first.length)).toEqual(first);
     expect(new Set(later).size).toBe(later.length);
   });
@@ -161,9 +163,8 @@ describe("splitting registered code fences out of Markdown", () => {
     const source = "```csv\nfirst\n```\n\n```csv\nsecond\n```";
     const lastKey = (registry: CodeFenceRegistry) => split(source, { registry }).at(-1)?.key;
 
-    expect(lastKey(registryFor(["csv"], (fence) => fence.code !== "first"))).toBe(
-      lastKey(registryFor(["csv"])),
-    );
+    expect(lastKey(registryFor(["csv"], (fence) => fence.code !== "first"))).toBe("fence:1");
+    expect(lastKey(registryFor(["csv"]))).toBe("fence:1");
   });
 });
 

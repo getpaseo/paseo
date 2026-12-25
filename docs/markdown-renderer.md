@@ -69,6 +69,8 @@ While streaming, `streaming.ts` keeps open `$$`, `\[`, and `math` fences in the 
 
 A fence can be drawn as something other than code. `components/markdown/fence` keeps the renderers by fence language, and Mermaid is the built-in one. A renderer returns an element or declines, and a declined fence stays a normal code block.
 
+A surface adds renderers with `createSurfaceCodeFenceRegistry`, which keeps the built-in ones, and provides the result through `CodeFenceRegistryContext`. A registry never changes; provide a new one when the renderers change, so memoized segments are rebuilt.
+
 Web dispatches through the library’s code-block override. Native and GPUI have no block-renderer hook, so the renderer cuts the accepted fences out of the Markdown and places their elements between library-rendered segments. A declined fence is not cut, so text selection and quoting around it stay as they were. This is the only block exception; see [native selection limitations](native-text-selection.md) for grouping and leading inline images.
 
 A renderer is told whether its fence is still streaming. Only an unclosed fence at the end of a streaming reply is. On web the library's override receives `endsDocument` to tell that block apart, because the code alone cannot: two blocks can hold the same text.

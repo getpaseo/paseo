@@ -22,9 +22,8 @@ export interface CodeFenceRenderer {
   render: (fence: CodeFence) => ReactElement | null | undefined;
 }
 
+/** A fixed set of renderers. A different set is a different registry, so callers can memoize on it. */
 export interface CodeFenceRegistry {
-  /** Returns the function that removes the renderer again. */
-  register: (renderer: CodeFenceRenderer) => () => void;
   /** Every language a renderer is registered for, lowercase. */
   languages: () => readonly string[];
   /** The first element a renderer of the fence's language returns, or `null` for a code block. */
@@ -48,23 +47,22 @@ function normalizeLanguage(language: string): string {
   return language.trim().toLowerCase();
 }
 
-export function createCodeFenceRegistry(): CodeFenceRegistry {
-  // Kept in the order renderers are asked: by priority, then by registration.
-  let renderers: CodeFenceRenderer[] = [];
+export function createCodeFenceRegistry(
+  renderers: readonly CodeFenceRenderer[],
+): CodeFenceRegistry {
+  // The order they are asked in: by priority, then as listed.
+  const ordered = renderers
+    .map((renderer) => ({
+      ...renderer,
+      languages: renderer.languages.map(normalizeLanguage),
+    }))
+    .sort((a, b) => PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority]);
+  const languages = [...new Set(ordered.flatMap((renderer) => renderer.languages))];
   return {
-    register(renderer) {
-      const entry = { ...renderer, languages: renderer.languages.map(normalizeLanguage) };
-      renderers = [...renderers, entry].sort(
-        (a, b) => PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority],
-      );
-      return () => {
-        renderers = renderers.filter((candidate) => candidate !== entry);
-      };
-    },
-    languages: () => [...new Set(renderers.flatMap((renderer) => renderer.languages))],
+    languages: () => languages,
     render(fence) {
       const language = normalizeLanguage(fence.language);
-      for (const renderer of renderers) {
+      for (const renderer of ordered) {
         if (!renderer.languages.includes(language)) continue;
         try {
           const element = renderer.render({ ...fence, language });

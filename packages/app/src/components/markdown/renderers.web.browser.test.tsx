@@ -9,7 +9,11 @@ import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
-import { CodeFenceRegistryContext, createCodeFenceRegistry, type CodeFenceRegistry } from "./fence";
+import {
+  CodeFenceRegistryContext,
+  createSurfaceCodeFenceRegistry,
+  type CodeFenceRegistry,
+} from "./fence";
 import { MarkdownRenderer } from "./renderer";
 import { WEB_RENDERERS } from "./renderers.web";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
@@ -510,18 +514,18 @@ describe("web Markdown code fence renderers", () => {
 
   /** Renders `csv` fences as their phase and code, and declines a fence that says "skip". */
   function csvRenderers() {
-    const registry = createCodeFenceRegistry();
-    registry.register({
-      languages: ["csv"],
-      priority: "builtin",
-      render: ({ code, phase }) =>
-        code === "skip" ? null : (
-          <output data-phase={phase} data-code={code}>
-            custom
-          </output>
-        ),
-    });
-    return registry;
+    return createSurfaceCodeFenceRegistry([
+      {
+        languages: ["csv"],
+        priority: "builtin",
+        render: ({ code, phase }) =>
+          code === "skip" ? null : (
+            <output data-phase={phase} data-code={code}>
+              custom
+            </output>
+          ),
+      },
+    ]);
   }
 
   function renderedFences(text: string, options: { streaming?: boolean } = {}) {
@@ -571,5 +575,12 @@ describe("web Markdown code fence renderers", () => {
       { phase: "complete", code: "a,b" },
       { phase: "streaming", code: "c,d" },
     ]);
+  });
+
+  it("keeps Mermaid on a surface that adds its own renderers", () => {
+    const fences = renderedFences(`${CLOSED}\n\n\`\`\`mermaid\ngraph TD\nA-->B\n\`\`\``);
+
+    expect(fences).toEqual([{ phase: "complete", code: "a,b" }]);
+    expect(container.querySelector('[data-testid="mermaid-viewport"]')).not.toBeNull();
   });
 });

@@ -2,25 +2,25 @@ import { createContext, useContext, useMemo, type ReactElement, type ReactNode }
 import { isWeb } from "@/constants/platform";
 import { endsInOpenFence } from "../streaming-stabilize";
 import { mermaidCodeFenceRenderer } from "./mermaid";
-import { codeFencePhase, createCodeFenceRegistry, type CodeFenceRegistry } from "./registry";
-import { splitCodeFences, type CodeFenceSegment } from "./split";
-
-export {
+import {
+  codeFencePhase,
   createCodeFenceRegistry,
-  type CodeFence,
-  type CodeFencePhase,
   type CodeFenceRegistry,
   type CodeFenceRenderer,
 } from "./registry";
+import { splitCodeFences, type CodeFenceSegment } from "./split";
 
-function createBuiltinRegistry(): CodeFenceRegistry {
-  const registry = createCodeFenceRegistry();
-  registry.register(mermaidCodeFenceRenderer);
-  return registry;
+export type { CodeFence, CodeFencePhase, CodeFenceRegistry, CodeFenceRenderer } from "./registry";
+
+/** The built-in renderers plus a surface's own. */
+export function createSurfaceCodeFenceRegistry(
+  additions: readonly CodeFenceRenderer[] = [],
+): CodeFenceRegistry {
+  return createCodeFenceRegistry([...additions, mermaidCodeFenceRenderer]);
 }
 
 /** The renderers of the Markdown below. Provide another registry to add renderers to a surface. */
-export const CodeFenceRegistryContext = createContext(createBuiltinRegistry());
+export const CodeFenceRegistryContext = createContext(createSurfaceCodeFenceRegistry());
 
 const InOpenFenceContext = createContext(false);
 

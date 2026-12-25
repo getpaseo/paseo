@@ -129,7 +129,8 @@ export function reduceMermaidRenderModel(
     if (input.phase === state.phase) {
       return state;
     }
-    const finalFailure = input.phase === "complete" && state.status === "failed";
+    const finalFailure =
+      input.phase === "complete" && (state.status === "failed" || state.status === "rejected");
     return {
       ...state,
       phase: input.phase,

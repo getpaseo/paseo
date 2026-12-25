@@ -570,6 +570,8 @@ function resolveFenceState(
 
 /** Whether the source stops inside a code fence that has not closed. */
 export function endsInOpenFence(source: string): boolean {
+  // Most streaming text is prose, which needs no line by line scan.
+  if (!source.includes("```") && !source.includes("~~~")) return false;
   return resolveFenceState(source, null).openFence !== null;
 }
 

@@ -17,35 +17,36 @@ function renderer(
 
 describe("code fence registry", () => {
   it("renders nothing for a language nobody registered", () => {
-    const registry = createCodeFenceRegistry();
-    registry.register(renderer(element("table")));
+    const registry = createCodeFenceRegistry([renderer(element("table"))]);
 
     expect(registry.render({ ...fence, language: "ts" })).toBeNull();
     expect(registry.render({ ...fence, language: "" })).toBeNull();
   });
 
   it("matches fence languages regardless of case and hands renderers the lowercase name", () => {
-    const registry = createCodeFenceRegistry();
     const seen: CodeFence[] = [];
-    registry.register({
-      languages: [" CSV "],
-      priority: "builtin",
-      render: (input) => {
-        seen.push(input);
-        return element("table");
+    const registry = createCodeFenceRegistry([
+      {
+        languages: [" CSV "],
+        priority: "builtin",
+        render: (input) => {
+          seen.push(input);
+          return element("table");
+        },
       },
-    });
+    ]);
 
     expect(registry.render({ ...fence, language: "Csv" })?.type).toBe("table");
     expect(seen).toEqual([fence]);
     expect(registry.languages()).toEqual(["csv"]);
   });
 
-  it("asks plugin renderers before built-in ones, whatever order they registered in", () => {
-    const registry = createCodeFenceRegistry();
-    registry.register(renderer(element("builtin")));
-    registry.register(renderer(element("first-plugin"), { priority: "plugin" }));
-    registry.register(renderer(element("second-plugin"), { priority: "plugin" }));
+  it("asks plugin renderers before built-in ones, wherever they are listed", () => {
+    const registry = createCodeFenceRegistry([
+      renderer(element("builtin")),
+      renderer(element("first-plugin"), { priority: "plugin" }),
+      renderer(element("second-plugin"), { priority: "plugin" }),
+    ]);
 
     expect(registry.render(fence)?.type).toBe("first-plugin");
   });
@@ -60,28 +61,20 @@ describe("code fence registry", () => {
       },
     ],
   ])("falls through to the next renderer when one %s", (_name, render) => {
-    const registry = createCodeFenceRegistry();
-    registry.register({ languages: ["csv"], priority: "plugin", render });
-    registry.register(renderer(element("builtin")));
+    const registry = createCodeFenceRegistry([
+      { languages: ["csv"], priority: "plugin", render },
+      renderer(element("builtin")),
+    ]);
 
     expect(registry.render(fence)?.type).toBe("builtin");
   });
 
   it("renders nothing when every renderer declines", () => {
-    const registry = createCodeFenceRegistry();
-    registry.register(renderer(null, { priority: "plugin" }));
-    registry.register(renderer(undefined));
+    const registry = createCodeFenceRegistry([
+      renderer(null, { priority: "plugin" }),
+      renderer(undefined),
+    ]);
 
     expect(registry.render(fence)).toBeNull();
-  });
-
-  it("stops asking a renderer once it unregisters", () => {
-    const registry = createCodeFenceRegistry();
-    const unregister = registry.register(renderer(element("table")));
-
-    unregister();
-
-    expect(registry.render(fence)).toBeNull();
-    expect(registry.languages()).toEqual([]);
   });
 });
