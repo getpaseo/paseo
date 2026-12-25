@@ -323,7 +323,7 @@ describe("plugin code block renderers", () => {
   });
 
   it("matches a renderer's languages without regard to case or surrounding spaces", () => {
-    install(plugin("alpha", [renderer("alpha", { languages: [" CHART ", "chart"] })]));
+    install(plugin("alpha", [renderer("alpha", { languages: [" CHART "] })]));
 
     renderOnHost(fence("a,b", "Chart"));
 
