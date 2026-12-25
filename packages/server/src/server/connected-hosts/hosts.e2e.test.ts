@@ -3464,7 +3464,15 @@ test(
   "remote child resumes without a turn and clears the parent wait",
   { timeout: 30000 },
   async () => {
-    const b = await daemon({ agentClients: createTestAgentClients() });
+    const resume = Promise.withResolvers<void>();
+    const b = await daemon({
+      agentClients: createTestAgentClients({
+        availableModes: async ({ resumePurpose }) => {
+          if (resumePurpose === "interactive") await resume.promise;
+          return [];
+        },
+      }),
+    });
     const { parent, parentPrompts, origin, mcp, childId, serverId } = await subscribedRemoteChild(
       "Respond with exactly: DONE",
       b,
@@ -3475,12 +3483,22 @@ test(
     const { agentManager, agentStorage } = b.daemon;
     const runtime = agentManager.getRuntimeCleanupCandidates().find((c) => c.agentId === childId);
     expect(await runtime?.closeIfEligible(() => true)).toBe(true);
-    await ensureAgentLoaded(childId, {
+    const loading = ensureAgentLoaded(childId, {
       agentManager,
       agentStorage,
       logger: completionLogger(),
       purpose: "interactive",
     });
+    try {
+      await expect
+        .poll(async () => (await origin.client.fetchAgent(parent.id))?.agent.waitingOn, {
+          timeout: 10000,
+        })
+        .toBe(1);
+    } finally {
+      resume.resolve();
+      await loading;
+    }
     const status = await mcp.callTool({
       name: "get_agent_status",
       arguments: { agentId: childId, serverId },
