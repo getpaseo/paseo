@@ -4,6 +4,7 @@ import {
   confirmInstall,
   expectPluginHosts,
   expectPluginStatus,
+  goBackInHostsMenu,
   hostMenuRow,
   installSheet,
   openHostsMenu,
@@ -77,7 +78,7 @@ test("installs, disables, and uninstalls a plugin on each host from its row", as
     await openHostsMenu(page);
     await hostMenuRow(page, laptop.serverId).click();
     await expect(page.getByRole("menuitem", { name: "Uninstall", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Back", exact: true }).last().click();
+    await goBackInHostsMenu(page);
     await expect(hostMenuRow(page, workstation.serverId)).toContainText("Not installed");
   });
 });

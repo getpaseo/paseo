@@ -16,12 +16,12 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { menuRowContentInset } from "@/components/ui/menu";
+import { menuRowBlockInset, menuRowContentInset } from "@/components/ui/menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { PluginCommands } from "./commands";
 import { useChangeLabel, usePluginActivity } from "./host-copy";
 import { PluginHostRow } from "./host-row";
-import { InstalledPluginItems, UninstallItem, useHasInstalledActions } from "./installed-actions";
+import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
 import { installedVersion, updateVersion } from "./listing";
 import { PluginLogsSheet } from "./menus";
 import type { PluginChange, PluginOperation } from "./operations";
@@ -29,6 +29,7 @@ import {
   connectedHosts,
   pluginHostRow,
   type HostCopy,
+  type InstallObstacle,
   type PluginAcrossHosts,
   type PluginHost,
   type PluginHostRow as HostRowState,
@@ -45,6 +46,13 @@ const powerIcon = <ThemedPower size={14} uniProps={mutedIconColorMapping} />;
 const spinner = <ThemedSpinner size={14} uniProps={mutedIconColorMapping} />;
 
 type InstalledState = Extract<HostRowState, { kind: "installed" }>["state"];
+
+const OBSTACLE_LABELS = {
+  failed: "settings.plugins.states.errorTitle",
+  unsupported: "settings.plugins.gallery.hosts.cannotInstall.hostOutdated",
+  local: "settings.plugins.gallery.hosts.cannotInstall.local",
+  permission: "settings.plugins.gallery.hosts.cannotInstall.permission",
+} as const satisfies Record<InstallObstacle, string>;
 
 const INSTALLED_TONES: Partial<Record<InstalledState, "attention" | "danger">> = {
   failed: "danger",
@@ -85,11 +93,11 @@ function InstalledHostRow({ copy, state }: { copy: HostCopy; state: InstalledSta
   const { host, plugin } = copy;
   const { serverId, label } = host;
   const { anchorRef, anchorProps, isOpen, open } = useDropdownMenuSubTrigger({ id: serverId });
-  const hasActions = useHasInstalledActions(serverId, plugin, host.canManage);
+  const actions = useInstalledActions(serverId, plugin, host.canManage);
   const status = useInstalledStatus(copy, state);
   const tone = INSTALLED_TONES[state];
   const detail = installedVersion(plugin) ?? t("settings.plugins.gallery.hosts.local");
-  if (!hasActions)
+  if (actions.length === 0)
     return (
       <StaticHostRow serverId={serverId}>
         <PluginHostRow
@@ -187,7 +195,7 @@ function OnlineHostRow({
   const changing = row.kind === "changing";
   const status = changing
     ? changeLabel(row.change)
-    : t(`settings.plugins.gallery.hosts.cannotInstall.${row.reason}`, {
+    : t(OBSTACLE_LABELS[row.reason], {
         host: entry.copies.map((copy) => copy.host.label).join(", "),
       });
   return (
@@ -213,6 +221,7 @@ function HostActions({
 }) {
   const { t } = useTranslation();
   const { host, plugin } = copy;
+  const actions = useInstalledActions(host.serverId, plugin, host.canManage);
   const pendingAction = operation?.status === "running" ? operation.kind : undefined;
   const busy = pendingAction !== undefined;
   const change = useCallback(
@@ -243,12 +252,14 @@ function HostActions({
       <InstalledPluginItems
         serverId={host.serverId}
         plugin={plugin}
-        canManage={host.canManage}
+        actions={actions}
         pendingAction={pendingAction}
         onChange={change}
         onOpenLogs={openLogs}
       />
-      {host.canManage ? <UninstallItem pendingAction={pendingAction} onSelect={remove} /> : null}
+      {actions.includes("uninstall") ? (
+        <UninstallItem pendingAction={pendingAction} onSelect={remove} />
+      ) : null}
     </>
   );
 }
@@ -324,6 +335,7 @@ export function PluginHostMenu({
           align="end"
           width={MENU_WIDTH}
           sheetTitle={name}
+          testID="plugin-hosts-menu"
           pages={pages}
         >
           {rows.map(({ host, row }) =>
@@ -370,12 +382,12 @@ const styles = StyleSheet.create((theme) => {
   const offlineText = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm };
   return {
     staticRow: { flexDirection: "row", paddingHorizontal: inset },
-    // Takes back the menu item's own padding and border, so both kinds of row are equally tall.
+    // Takes back what the menu item adds, so both kinds of row are equally tall.
     pressableRow: {
       flex: 1,
       minWidth: 0,
       flexDirection: "row",
-      marginVertical: -(theme.spacing[1] + theme.borderWidth[1]),
+      marginVertical: -menuRowBlockInset(theme),
     },
     // Optical: the dots stop short of the glyph's box, so this puts them on the trailing rail.
     more: { marginRight: bySizing({ touch: -3, pointer: -2 }) },

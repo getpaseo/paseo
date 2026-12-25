@@ -51,7 +51,7 @@ import { pluginDisplayName } from "@/plugins/plugin-list";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { pluginErrorText } from "./error-text";
 import { InstallPluginSheet } from "./install-sheet";
-import { InstalledPluginItems, UninstallItem, useHasInstalledActions } from "./installed-actions";
+import { InstalledPluginItems, UninstallItem, useInstalledActions } from "./installed-actions";
 import type { PluginChange, PluginOperationKind } from "./operations";
 import { manageableHosts, readyHosts } from "./plugin-hosts";
 import type { PluginGallery } from "./use-plugin-gallery";
@@ -299,14 +299,14 @@ export function PluginActionsMenu({
   onRemove?(): void;
 }) {
   const { t } = useTranslation();
-  const hasInstalledActions = useHasInstalledActions(serverId, plugin, canManage);
+  const actions = useInstalledActions(serverId, plugin, canManage);
   const [logsOpen, setLogsOpen] = useState(false);
   const change = useCallback((next: PluginChange) => onChange?.(next), [onChange]);
   const remove = useCallback(() => onRemove?.(), [onRemove]);
   const openLogs = useCallback(() => setLogsOpen(true), []);
   const closeLogs = useCallback(() => setLogsOpen(false), []);
   const links = useMemo(() => listingLinks(listing, repositoryUrl), [listing, repositoryUrl]);
-  if (!hasInstalledActions && !links) return null;
+  if (actions.length === 0 && !links) return null;
 
   const fallbackName = plugin ? pluginDisplayName(plugin) : (listing?.name ?? "");
   const label = t("settings.plugins.actions.menu", { name: displayName ?? fallbackName });
@@ -323,15 +323,15 @@ export function PluginActionsMenu({
             <InstalledPluginItems
               serverId={serverId}
               plugin={plugin}
-              canManage={canManage}
+              actions={actions}
               pendingAction={pendingAction}
               onChange={change}
               onOpenLogs={openLogs}
             />
           ) : null}
-          {hasInstalledActions && links ? <DropdownMenuSeparator /> : null}
+          {actions.length > 0 && links ? <DropdownMenuSeparator /> : null}
           {links ? <ListingMenuItems {...links} /> : null}
-          {plugin && canManage ? (
+          {actions.includes("uninstall") ? (
             <>
               <DropdownMenuSeparator />
               <UninstallItem pendingAction={pendingAction} onSelect={remove} />

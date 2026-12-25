@@ -193,8 +193,8 @@ describe("where a plugin can be installed", () => {
 });
 
 describe("pluginHostRow", () => {
-  const rowOn = (host: PluginHost, id: string, from: readonly PluginHost[] = [host, ...hosts]) =>
-    pluginHostRow(host, plugin(id, from), undefined);
+  const rowOn = (host: PluginHost, id: string) =>
+    pluginHostRow(host, plugin(id, [host, ...hosts.filter((other) => other !== host)]), undefined);
 
   it("says how an installed plugin is doing on the host", () => {
     expect(rowOn(laptop, "acme/notes")).toMatchObject({ kind: "installed", state: "enabled" });
@@ -242,15 +242,18 @@ describe("pluginHostRow", () => {
   it("gives the reason where the host cannot install it", () => {
     const readOnly = pluginHost("read-only", [], { canManage: false });
     const ancient = pluginHost("ancient", [], { state: "unsupported" });
+    const silent = pluginHost("silent", [], { state: "failed" });
     const reasons = [
       rowOn(laptop, "scratch"),
       rowOn(readOnly, "acme/notes"),
       rowOn(ancient, "acme/notes"),
+      rowOn(silent, "acme/notes"),
     ];
     expect(reasons).toEqual([
       { kind: "notInstallable", reason: "local" },
       { kind: "notInstallable", reason: "permission" },
-      { kind: "notInstallable", reason: "hostOutdated" },
+      { kind: "notInstallable", reason: "unsupported" },
+      { kind: "notInstallable", reason: "failed" },
     ]);
     expect(rowOn(away, "scratch")).toEqual({ kind: "offline" });
   });
@@ -307,9 +310,9 @@ describe("a host whose plugins this account cannot change", () => {
     expect(pluginsOnOtherHosts(pluginsAcrossHosts([theirs, mine]), theirs)).toEqual([]);
   });
 
-  it("says an install is unavailable rather than asking for a host update", () => {
-    expect(installHostState(theirs, { source: "npm:timer" }, undefined)).toBe("unavailable");
-    expect(installHostState(mine, {}, undefined)).toBe("unavailable");
+  it("says what is in the way rather than asking for a host update", () => {
+    expect(installHostState(theirs, { source: "npm:timer" }, undefined)).toBe("permission");
+    expect(installHostState(mine, {}, undefined)).toBe("local");
   });
 
   it("updates only the manageable copy of a plugin both hosts have", () => {

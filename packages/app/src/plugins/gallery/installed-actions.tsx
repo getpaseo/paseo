@@ -33,14 +33,31 @@ const shieldBlockIcon = <ThemedShieldOff size={14} uniProps={mutedIconColorMappi
 const logsIcon = <ThemedLogs size={14} uniProps={mutedIconColorMapping} />;
 const removeIcon = <ThemedTrash size={14} uniProps={mutedIconColorMapping} />;
 
-/** Without the right to manage, only this app's choice to run the plugin's code is left. */
-export function useHasInstalledActions(
+export type InstalledAction = "logs" | "reload" | "required" | "clientExecution" | "uninstall";
+
+/**
+ * What this account can do to a plugin on one host. The items draw from this list, so a menu that
+ * would be empty can be left out.
+ */
+export function useInstalledActions(
   serverId: string,
   plugin: PluginListItem | undefined,
   canManage: boolean,
-): boolean {
+): readonly InstalledAction[] {
+  // COMPAT(pluginLogs): added in v0.4.0, remove gate after 2027-08-16.
+  const logsSupported = useHostFeature(serverId, "pluginLogs");
+  // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09.
+  const requiredSupported = useHostFeature(serverId, "pluginRequired");
   const decision = usePluginExecutionDecision(serverId, plugin?.id ?? "");
-  return plugin !== undefined && (canManage || decision !== null);
+  const actions: InstalledAction[] = [];
+  if (!plugin) return actions;
+  if (canManage && logsSupported) actions.push("logs");
+  if (canManage) actions.push("reload");
+  if (canManage && requiredSupported) actions.push("required");
+  // This app's own choice to run the plugin's code, so it takes no right to manage the host.
+  if (decision !== null) actions.push("clientExecution");
+  if (canManage) actions.push("uninstall");
+  return actions;
 }
 
 function RequiredItem({
@@ -76,8 +93,7 @@ function RequiredItem({
 function ClientExecutionItem({ serverId, plugin }: { serverId: string; plugin: PluginListItem }) {
   const { t } = useTranslation();
   const toast = useToast();
-  const decision = usePluginExecutionDecision(serverId, plugin.id);
-  const approved = decision === "approved";
+  const approved = usePluginExecutionDecision(serverId, plugin.id) === "approved";
   const toggle = useCallback(() => {
     const next: PluginExecutionDecision = approved ? "declined" : "approved";
     pluginExecutionApprovals.setDecision(serverId, plugin.id, next);
@@ -86,7 +102,6 @@ function ClientExecutionItem({ serverId, plugin }: { serverId: string; plugin: P
       : "settings.plugins.clientExecution.allowedToast";
     toast.show(t(message, { name: pluginDisplayName(plugin) }), { variant: "success" });
   }, [approved, plugin, serverId, t, toast]);
-  if (decision === null) return null;
   return (
     <DropdownMenuItem leading={approved ? shieldBlockIcon : shieldAllowIcon} onSelect={toggle}>
       {approved
@@ -96,38 +111,33 @@ function ClientExecutionItem({ serverId, plugin }: { serverId: string; plugin: P
   );
 }
 
-/** What can be done to a plugin on one host, short of switching, updating or uninstalling it. */
+/** The shared items, short of `uninstall`, which each menu puts last. */
 export function InstalledPluginItems({
   serverId,
   plugin,
-  canManage,
+  actions,
   pendingAction,
   onChange,
   onOpenLogs,
 }: {
   serverId: string;
   plugin: PluginListItem;
-  /** Whether this account can reload, require or read the logs of the plugin. */
-  canManage: boolean;
+  actions: readonly InstalledAction[];
   pendingAction?: PluginOperationKind;
   onChange(change: PluginChange): void;
   /** The caller draws the logs, because the menu closes. */
   onOpenLogs(): void;
 }) {
   const { t } = useTranslation();
-  // COMPAT(pluginLogs): added in v0.4.0, remove gate after 2027-08-16.
-  const logsSupported = useHostFeature(serverId, "pluginLogs");
-  // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09.
-  const requiredSupported = useHostFeature(serverId, "pluginRequired");
   const reload = useCallback(() => onChange("reload"), [onChange]);
   return (
     <>
-      {canManage && logsSupported ? (
+      {actions.includes("logs") ? (
         <DropdownMenuItem leading={logsIcon} onSelect={onOpenLogs}>
           {t("settings.plugins.logs.action")}
         </DropdownMenuItem>
       ) : null}
-      {canManage ? (
+      {actions.includes("reload") ? (
         <DropdownMenuItem
           leading={reloadIcon}
           onSelect={reload}
@@ -138,10 +148,12 @@ export function InstalledPluginItems({
           {t("settings.plugins.actions.reload")}
         </DropdownMenuItem>
       ) : null}
-      {canManage && requiredSupported ? (
+      {actions.includes("required") ? (
         <RequiredItem plugin={plugin} pendingAction={pendingAction} onChange={onChange} />
       ) : null}
-      <ClientExecutionItem serverId={serverId} plugin={plugin} />
+      {actions.includes("clientExecution") ? (
+        <ClientExecutionItem serverId={serverId} plugin={plugin} />
+      ) : null}
     </>
   );
 }

@@ -61,6 +61,12 @@ export async function openHostsMenu(page: Page): Promise<void> {
   await hostsPill(page).click();
 }
 
+/** On a phone, returns from one host's actions to the list of hosts. */
+export async function goBackInHostsMenu(page: Page): Promise<void> {
+  const sheet = page.getByTestId("plugin-hosts-menu-content");
+  await sheet.getByRole("button", { name: "Back", exact: true }).click();
+}
+
 export function hostMenuRow(page: Page, serverId: string) {
   return page.getByTestId(`plugin-host-${serverId}`);
 }

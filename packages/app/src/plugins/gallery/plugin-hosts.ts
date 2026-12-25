@@ -201,18 +201,26 @@ export interface InstallablePlugin {
   source?: string;
 }
 
-export function canInstallPlugin(host: PluginHost, { listingId, source }: InstallablePlugin) {
-  if (host.state !== "ready" || !host.canManage || !source) return false;
-  return listingId ? host.installs.listings : host.installs.sources;
-}
+/**
+ * What stops an install on a connected host: it did not answer with its plugins, it needs an
+ * update, the plugin is a local folder on another host's disk, or this account cannot manage it.
+ */
+export type InstallObstacle = "failed" | "unsupported" | "local" | "permission";
 
-/** `unsupported` asks for a host update. `unavailable` is a connected host no update would help. */
-export type InstallHostState =
-  | "installed"
-  | "available"
-  | "offline"
-  | "unsupported"
-  | "unavailable";
+export type InstallHostState = "installed" | "available" | "offline" | InstallObstacle;
+
+/** Whether a host that lacks a plugin can install it, or what stops it. */
+function installEligibility(
+  host: PluginHost,
+  { listingId, source }: InstallablePlugin,
+): Exclude<InstallHostState, "installed"> {
+  if (host.state === "failed" || host.state === "unsupported") return host.state;
+  if (host.state !== "ready") return "offline";
+  if (!source) return "local";
+  if (!host.canManage) return "permission";
+  const supported = listingId ? host.installs.listings : host.installs.sources;
+  return supported ? "available" : "unsupported";
+}
 
 /** Where a plugin stands on one host, before installing it there. */
 export function installHostState(
@@ -220,12 +228,8 @@ export function installHostState(
   installable: InstallablePlugin,
   entry: PluginAcrossHosts | undefined,
 ): InstallHostState {
-  if (entry?.copies.some((copy) => copy.host.serverId === host.serverId)) return "installed";
-  if (canInstallPlugin(host, installable)) return "available";
-  // A local folder is on its host's disk only, so no other host can install it.
-  if (host.state === "ready" && (!installable.source || !host.canManage)) return "unavailable";
-  if (host.state === "ready" || host.state === "unsupported") return "unsupported";
-  return "offline";
+  const installed = entry?.copies.some((copy) => copy.host.serverId === host.serverId);
+  return installed ? "installed" : installEligibility(host, installable);
 }
 
 /**
@@ -285,7 +289,7 @@ export type PluginHostRow =
       state: "failed" | "blocked" | "disabled" | "outdated" | "enabled";
     }
   | { kind: "installable"; retry: boolean }
-  | { kind: "notInstallable"; reason: "local" | "permission" | "hostOutdated" }
+  | { kind: "notInstallable"; reason: InstallObstacle }
   | { kind: "offline" };
 
 export function pluginHostRow(
@@ -296,16 +300,10 @@ export function pluginHostRow(
   if (operation?.status === "running") return { kind: "changing", change: operation.kind };
   const copy = entry.copies.find((item) => item.host.serverId === host.serverId);
   if (copy) return { kind: "installed", copy, state: copyState(copy) };
-  switch (installHostState(host, entry, entry)) {
-    case "available":
-      return { kind: "installable", retry: operation?.status === "failed" };
-    case "unavailable":
-      return { kind: "notInstallable", reason: entry.source ? "permission" : "local" };
-    case "unsupported":
-      return { kind: "notInstallable", reason: "hostOutdated" };
-    default:
-      return { kind: "offline" };
-  }
+  const state = installEligibility(host, entry);
+  if (state === "available") return { kind: "installable", retry: operation?.status === "failed" };
+  if (state === "offline") return { kind: "offline" };
+  return { kind: "notInstallable", reason: state };
 }
 
 /** What stops the plugin comes before its update, which can wait. */
