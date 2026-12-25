@@ -3491,7 +3491,7 @@ export const ar: TranslationResources = {
           ghostty: "شبحي",
           nikus: "Nikus",
           pureBlack: "أسود خالص",
-          auto: "نظام",
+          system: "نظام",
         },
       },
       detailLevel: {

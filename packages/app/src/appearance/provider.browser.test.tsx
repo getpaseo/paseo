@@ -2,6 +2,7 @@ import appPackage from "../../package.json";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, describe, expect, it } from "vitest";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
@@ -11,6 +12,7 @@ import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { darkPureBlackTheme, darkTheme, THEME_TO_UNISTYLES } from "@/styles/theme";
 import { AppearanceProvider, useContributedThemes } from "./provider";
 import { useThemeOptions } from "./theme-options";
 import { catalogFixture } from "@/plugins/catalog-fixture";
@@ -134,7 +136,7 @@ function Probe() {
   const { settings, resetSettings } = useAppSettings();
   const { selected } = useContributedThemes();
   const options = useThemeOptions();
-  const systemOption = options.find((option) => option.id === "auto");
+  const systemOption = options.find((option) => option.id === "system");
 
   latestProbe = {
     selectedServerId: selected?.serverId ?? null,
@@ -381,8 +383,57 @@ describe("AppearanceProvider pluginThemeSnapshot lifecycle", () => {
     });
     await flushEffects();
     const afterReset = await readStoredAppSettings();
-    expect(afterReset?.theme).toBe("auto");
+    expect(afterReset?.theme).toBe("system");
     expect(afterReset?.pluginThemeId).toBeNull();
     expect(afterReset?.pluginThemeSnapshot).toBeNull();
+  });
+});
+
+describe("AppearanceProvider System dark side", () => {
+  const PURE_BLACK = darkPureBlackTheme.colors.surface0;
+  const TEAL = darkTheme.colors.surface0;
+  const surface = (name: "light" | "dark" | (typeof THEME_TO_UNISTYLES)["dark"]) =>
+    UnistylesRuntime.getTheme(name).colors.surface0;
+
+  async function select(id: string): Promise<void> {
+    await act(async () => {
+      selectBuiltInFn?.(id);
+    });
+    await flushEffects();
+  }
+
+  it("is pure black on a new install", async () => {
+    await mountProvider();
+
+    expect(latestProbe).toMatchObject({ theme: "system", systemSelected: true });
+    expect(UnistylesRuntime.hasAdaptiveThemes).toBe(true);
+    expect(surface("dark")).toBe(PURE_BLACK);
+    expect(surface("light")).toBe("#ffffff");
+  });
+
+  it("stays teal for an existing install until it leaves System", async () => {
+    await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify({ theme: "auto" }));
+    await mountProvider();
+
+    expect(latestProbe).toMatchObject({ theme: "auto", systemSelected: true });
+    expect(UnistylesRuntime.hasAdaptiveThemes).toBe(true);
+    expect(surface("dark")).toBe(TEAL);
+
+    await select("system");
+    expect((await readStoredAppSettings())?.theme).toBe("auto");
+
+    await select("light");
+    await select("system");
+    expect((await readStoredAppSettings())?.theme).toBe("system");
+    expect(surface("dark")).toBe(PURE_BLACK);
+  });
+
+  it("leaves the Dark theme teal", async () => {
+    await mountProvider();
+    await select("dark");
+
+    expect(UnistylesRuntime.hasAdaptiveThemes).toBe(false);
+    expect(UnistylesRuntime.themeName).toBe(THEME_TO_UNISTYLES.dark);
+    expect(surface(THEME_TO_UNISTYLES.dark)).toBe(TEAL);
   });
 });
