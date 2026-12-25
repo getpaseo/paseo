@@ -5,6 +5,7 @@ import {
   preloadMarkdownParser,
   type MarkdownStyle,
 } from "react-native-enriched-markdown";
+import { normalizeLinkContextMenuItems } from "react-native-enriched-markdown/lib/module/linkContextMenuUtils";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 const RED = "rgb(255, 0, 0)";
@@ -55,4 +56,15 @@ it("restyles a mounted link when the same patterns are declared in another order
 
   expect(renderLinkColor({ linkVariants: { "example\\.com": host, "/docs/": path } })).toBe(RED);
   expect(renderLinkColor({ linkVariants: { "/docs/": path, "example\\.com": host } })).toBe(BLUE);
+});
+
+it("hands native the link menus longest pattern first, whatever order they are declared in", () => {
+  const onPress = () => {};
+
+  const menus = normalizeLinkContextMenuItems({
+    "example\\.com": [{ text: "Open", onPress }],
+    "example\\.com/docs": [{ text: "Copy path", onPress }],
+  });
+
+  expect(menus.map((menu) => menu.pattern)).toEqual(["example\\.com/docs", "example\\.com"]);
 });
