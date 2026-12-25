@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { test as base, expect, type Page } from "../fixtures";
+import { expectProviderError, expectProviderStatus } from "./provider-header";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { gotoAppShell, openSettings } from "./app";
@@ -115,9 +116,8 @@ export async function browserHandoff(journey: AuthenticationJourney) {
 export async function reconnect(journey: AuthenticationJourney) {
   // Reload reconstructs the public client/observations from persisted IDs. No start RPC.
   const before = journey.page.url();
-  await journey.page.reload();
+  await reloadWithAttempt(journey);
   await expect(journey.page).toHaveURL(before);
-  await expectProviderAccount(journey.page);
   await expect(journey.page.getByText("Approve browser sign-in", { exact: true })).toBeVisible();
 }
 export async function compact(journey: AuthenticationJourney) {
@@ -139,6 +139,11 @@ export async function blockBrowserActions(journey: AuthenticationJourney) {
       },
     });
   });
+  await reloadWithAttempt(journey);
+}
+/** The attempt shows before it is saved, and a reload recovers only a saved one. */
+async function reloadWithAttempt(journey: AuthenticationJourney) {
+  await expect.poll(() => recoveryId(journey)).not.toBeNull();
   await journey.page.reload();
   await expectProviderAccount(journey.page);
 }
@@ -229,13 +234,11 @@ export async function copyCode(journey: AuthenticationJourney) {
 }
 
 export async function expectProviderNeedsSignIn(journey: AuthenticationJourney) {
-  await expect(journey.page.getByTestId("provider-error")).toContainText(
-    "Sign in to the synthetic source",
-  );
+  await expectProviderError(journey.page, "Sign in to the synthetic source");
 }
-/** The page's provider error ("Sign in to the synthetic source") clears once the source links. */
+/** The provider's error ("Sign in to the synthetic source") clears once the source links. */
 export async function expectProviderReady(journey: AuthenticationJourney) {
-  await expect(journey.page.getByTestId("provider-error")).toHaveCount(0);
+  await expectProviderStatus(journey.page, "Available");
 }
 
 export async function openLoginOnlyProviderAccount(page: Page) {

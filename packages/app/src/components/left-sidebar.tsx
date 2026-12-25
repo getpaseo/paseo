@@ -1,8 +1,10 @@
+import { CompactSidebarTopChrome } from "./desktop/compact-sidebar-top-chrome";
 import { router } from "expo-router";
 import { SidebarViewSlot, useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
 import type { LucideIcon } from "lucide-react-native";
 import Archive from "lucide-react-native/icons/archive";
+import Blocks from "lucide-react-native/icons/blocks";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import Server from "lucide-react-native/icons/server";
@@ -93,16 +95,21 @@ import {
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
-import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
 import { systemBackPress, type BackPressSource } from "@/components/ui/isolated-bottom-sheet-modal";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
+  buildPluginsRoute,
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
 } from "@/utils/host-routes";
-import { useGetCurrentRouteLocation } from "@/navigation/route-location";
+import {
+  useGetCurrentRouteLocation,
+  useIsPluginsRoute,
+  useIsSchedulesRoute,
+} from "@/navigation/route-location";
 import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
@@ -143,6 +150,7 @@ interface SidebarLabels {
   archived: string;
   hosts: string;
   newWorkspace: string;
+  plugins: string;
   schedules: string;
   search: string;
   settings: string;
@@ -167,7 +175,7 @@ export function useCompactSidebarBackHandler(input: {
     return backPressSource.subscribe(() => {
       if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) {
         // Consume Back throughout the entire close slide (before and after laidOut()) so it
-        // neither strips the switch mask off already-navigated destination UI nor pops the stack.
+        // neither strips the switch cover off already-navigated destination UI nor pops the stack.
         return true;
       }
       closeSidebar();
@@ -250,12 +258,18 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     router.push(buildSchedulesRoute());
   }, [closeSidebar]);
 
+  const handlePlugins = useCallback(() => {
+    closeSidebar();
+    router.push(buildPluginsRoute());
+  }, [closeSidebar]);
+
   const labels = useMemo(
     (): SidebarLabels => ({
       addProject: t("sidebar.actions.addProject"),
       archived: t("sidebar.archived.title"),
       hosts: t("sidebar.actions.hosts"),
       newWorkspace: t(builtinSidebarNavLabelKey("new-workspace")),
+      plugins: t("sidebar.plugins.title"),
       schedules: t(builtinSidebarNavLabelKey("schedules")),
       search: t(builtinSidebarNavLabelKey("search")),
       settings: t("sidebar.actions.settings"),
@@ -383,6 +397,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
             <SidebarFooter
               handleOpenProject={handleOpenProject}
               handleArchived={handleArchived}
+              handlePlugins={handlePlugins}
               handleSchedules={handleSchedules}
               handleSettings={handleSettings}
               labels={labels}
@@ -405,6 +420,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       handleManageHosts,
       handleOpenHostSettings,
       handleOpenProject,
+      handlePlugins,
       handleSchedules,
       handleSettings,
       hasDesktopNavRows,
@@ -514,7 +530,6 @@ function SidebarWorkspaceBody({
             onImportSession={onImportSession}
             parentGestureRef={parentGestureRef}
             onBeforeCreateNavigate={closeSidebar}
-            dragGestureHostActive={active}
           />
         )}
         <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />
@@ -539,7 +554,7 @@ const SidebarTopChrome = memo(function SidebarTopChrome({
   newWorkspaceLabel: string;
 }) {
   if (isCompact) {
-    return <WindowChromeSafeArea placement="below" />;
+    return <CompactSidebarTopChrome />;
   }
   return (
     <DesktopSidebarTopChrome
@@ -682,6 +697,7 @@ function SidebarFooterHostPicker({
 export function SidebarFooter({
   handleOpenProject,
   handleArchived,
+  handlePlugins,
   handleSchedules,
   handleSettings,
   labels,
@@ -692,12 +708,14 @@ export function SidebarFooter({
 }: {
   handleOpenProject: () => void;
   handleArchived: () => void;
+  handlePlugins: () => void;
   handleSchedules: () => void;
   handleSettings: () => void;
   labels: {
     addProject: string;
     archived: string;
     hosts: string;
+    plugins: string;
     schedules: string;
     settings: string;
     searchHosts: string;
@@ -738,12 +756,18 @@ export function SidebarFooter({
       overflowEntries.push({ kind: "action", action: key });
     }
   }
+  const schedulesOpen = useIsSchedulesRoute();
+  const pluginsOpen = useIsPluginsRoute();
+  // Archived is a Command Center tab, not a route.
+  const archivedOpen = useKeyboardShortcutsStore(
+    (state) => state.commandCenterOpen && state.commandCenterTab === "archived",
+  );
   const iconLineRef = useRef<View | null>(null);
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
   // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts,
-  // Schedules, Archived, then Help and Settings at the end. Actions that don't fit move behind
-  // a caret before Settings.
+  // Schedules, Archived, Plugins, then Help and Settings at the end. Actions that don't fit move
+  // behind a caret before Settings. The one whose screen is open is highlighted.
   return (
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">
@@ -781,6 +805,7 @@ export function SidebarFooter({
               testID="sidebar-schedules"
               label={labels.schedules}
               icon={builtinSidebarNavIcon("schedules")}
+              active={schedulesOpen}
             />
           ) : null}
           {isInline("archived") ? (
@@ -789,6 +814,16 @@ export function SidebarFooter({
               testID="sidebar-archived"
               label={labels.archived}
               icon={Archive}
+              active={archivedOpen}
+            />
+          ) : null}
+          {isInline("plugins") ? (
+            <FooterIconButton
+              onPress={handlePlugins}
+              testID="sidebar-plugins"
+              label={labels.plugins}
+              icon={Blocks}
+              active={pluginsOpen}
             />
           ) : null}
           {iconItems.map((item) =>
@@ -812,6 +847,7 @@ export function SidebarFooter({
               labels={labels}
               onAddProject={handleOpenProject}
               onArchived={handleArchived}
+              onPlugins={handlePlugins}
               onSchedules={handleSchedules}
               onSettings={handleSettings}
               onAddHost={handleAddHost}

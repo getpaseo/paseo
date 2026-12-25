@@ -9,7 +9,10 @@ import type {
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { withoutLostControls } from "@/agent-controls/lost-controls";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  resolveProviderSnapshotEntry,
+} from "@/provider-selection/model-catalog";
 
 /**
  * The persisted profile minus the id; the list owns identity.
@@ -174,25 +177,17 @@ export interface AgentProfileFormModel {
   setSubmitError: (value: string | null) => void;
 }
 
-function findEntry(
-  entries: readonly ProviderSnapshotEntry[],
-  provider: string,
-): ProviderSnapshotEntry | null {
-  if (!provider) {
-    return null;
-  }
-  return entries.find((entry) => entry.provider === provider) ?? null;
-}
-
 function resolveModels(
   entries: readonly ProviderSnapshotEntry[],
   provider: string,
 ): AgentModelDefinition[] {
-  return filterSelectableModels(findEntry(entries, provider)?.models ?? null) ?? [];
+  return (
+    filterSelectableModels(resolveProviderSnapshotEntry(entries, provider)?.models ?? null) ?? []
+  );
 }
 
 function resolveModes(entries: readonly ProviderSnapshotEntry[], provider: string): AgentMode[] {
-  return findEntry(entries, provider)?.modes ?? [];
+  return resolveProviderSnapshotEntry(entries, provider)?.modes ?? [];
 }
 
 /**
@@ -602,7 +597,7 @@ export function buildInstantAgentProfile(input: {
   preferredThinkingOptionId?: string | null;
 }): AgentProfileValue {
   const entries = input.entries ?? [];
-  const entry = findEntry(entries, input.seed.provider);
+  const entry = resolveProviderSnapshotEntry(entries, input.seed.provider);
   const models = resolveModels(entries, input.seed.provider);
   const modes = resolveModes(entries, input.seed.provider);
   const modelId = input.seed.modelId?.trim() || defaultModelId(models);
@@ -696,7 +691,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     const modes = resolveModes(entries, incoming.provider);
     const next: AgentProfileFormState = {
       ...seedSelections(incoming, {
-        entry: findEntry(entries, incoming.provider),
+        entry: resolveProviderSnapshotEntry(entries, incoming.provider),
         models,
         modes,
       }),
@@ -730,7 +725,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       providerDisplay: refineDisplay(
         next.providerDisplay,
         next.provider,
-        findEntry(entries, next.provider)?.label ?? null,
+        resolveProviderSnapshotEntry(entries, next.provider)?.label ?? null,
       ),
       modelDisplay: refineDisplay(
         next.modelDisplay,

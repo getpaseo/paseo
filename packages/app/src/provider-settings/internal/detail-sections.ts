@@ -1,36 +1,20 @@
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationState } from "@/components/provider-installation-section";
 
-export interface DetailSections {
-  /** The failure the page leads with, or null. Empty when the provider gave no message. */
-  error: string | null;
-  /**
-   * Which models the page lists. The provider reports its own only while it runs; custom models
-   * live in config, so they stay manageable while it fails.
-   */
-  models: "all" | "custom" | null;
-}
+/**
+ * Which models the page lists. The provider reports its own only while it runs; custom models
+ * live in config, so they stay manageable while it fails.
+ */
+export type ShownModels = "all" | "custom" | null;
 
-/** Which of the detail's state-dependent parts show, so each fact is said once. */
-export function readDetailSections(
+export function readShownModels(
   entry: ProviderSnapshotEntry,
   installation: ProviderInstallationState,
-): DetailSections {
+): ShownModels {
   const notInstalled =
     entry.status === "unavailable" ||
     (installation.status === "ready" &&
       installation.installation?.inspection?.status === "not_installed");
-  const failing = entry.enabled && entry.status === "error" && !notInstalled;
-  return {
-    error: failing ? (entry.error?.trim() ?? "") : null,
-    models: readShownModels(entry, notInstalled),
-  };
-}
-
-function readShownModels(
-  entry: ProviderSnapshotEntry,
-  notInstalled: boolean,
-): DetailSections["models"] {
   if (!entry.enabled || notInstalled) return null;
   return entry.status === "error" ? "custom" : "all";
 }
@@ -46,8 +30,12 @@ export function readShownInstallation(input: {
   installation: ProviderInstallationState;
   /** The catalog's install guide for this provider, or null. */
   installGuide: string | null;
+  /** A required secret is not set, so the host cannot start the provider to check it. */
+  secretMissing?: boolean;
 }): ProviderInstallationState {
-  const { entry, installation, installGuide } = input;
+  const { entry, installation, installGuide, secretMissing = false } = input;
+  // The check's failure would repeat the missing secret and offer to install what is installed.
+  if (secretMissing && checkFailed(installation)) return { status: "unsupported" };
   if (!installGuide) return installation;
   if (installation.status !== "ready" && installation.status !== "unsupported") return installation;
   const reported = installation.status === "ready" ? installation.installation : null;
@@ -64,6 +52,13 @@ export function readShownInstallation(input: {
       installUrl: installGuide,
     },
   };
+}
+
+function checkFailed(installation: ProviderInstallationState): boolean {
+  if (installation.status === "error") return true;
+  return (
+    installation.status === "ready" && installation.installation?.inspection?.status === "error"
+  );
 }
 
 export type DetailPresence =

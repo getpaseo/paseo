@@ -813,4 +813,86 @@ describe("AgentProjector", () => {
     expect(unavailable.capabilities.supportsRewindConversation).toBe(false);
     expect(unavailable.availableModes).toEqual([]);
   });
+
+  it("prefers persisted lastCapabilities and lastAvailableModes (including empty array) over resolver and peek fallbacks", () => {
+    const persistedCapabilities = {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+      supportsRewindConversation: true,
+      supportsRewindFiles: false,
+      supportsRewindBoth: false,
+      supportsCustomPluginFlag: true,
+    };
+    const persistedModes = [{ id: "dynamic", label: "Dynamic Mode" }];
+    const baseRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        lifecycle: "closed",
+        capabilities: persistedCapabilities,
+        capabilitiesLoaded: true,
+        availableModes: persistedModes,
+        availableModesLoaded: true,
+        commands: [{ name: "compact", description: "Compact", argumentHint: "" }],
+      }),
+    );
+    expect(baseRecord.lastCapabilities).toEqual(persistedCapabilities);
+    expect(baseRecord.lastAvailableModes).toEqual(persistedModes);
+    expect(baseRecord.lastCommands).toEqual([
+      { name: "compact", description: "Compact", argumentHint: "" },
+    ]);
+
+    const unloadedRecord = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "opencode",
+        cwd: "/tmp/project",
+        lifecycle: "closed",
+        capabilities: persistedCapabilities,
+        capabilitiesLoaded: false,
+        availableModes: persistedModes,
+        availableModesLoaded: false,
+        commands: undefined,
+      }),
+    );
+    expect(unloadedRecord).not.toHaveProperty("lastCapabilities");
+    expect(unloadedRecord).not.toHaveProperty("lastAvailableModes");
+    expect(unloadedRecord).not.toHaveProperty("lastCommands");
+
+    const projector = new AgentProjector({
+      agentManager: {
+        effectiveOptionsFor: (_provider, own) => own ?? {},
+        resolveCapabilitiesFor: () => ({
+          supportsStreaming: false,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+          supportsRewindConversation: false,
+        }),
+        getAgentBackgroundWorkSummary: () => undefined,
+        getAgentWaitingOn: () => 0,
+        getAgentLocalWaitingOn: () => 0,
+      },
+      providerSnapshotManager: {
+        listRegisteredProviderIds: () => ["opencode"],
+        peek: () => ({ modes: [{ id: "static", label: "Static Fallback" }] }),
+      },
+    });
+
+    const projected = projector.projectStored(baseRecord);
+    expect(projected.capabilities).toEqual(persistedCapabilities);
+    expect(projected.availableModes).toEqual(persistedModes);
+
+    const zeroModes = projector.projectStored({ ...baseRecord, lastAvailableModes: [] });
+    expect(zeroModes.availableModes).toEqual([]);
+
+    const legacy = projector.projectStored(unloadedRecord);
+    expect(legacy.capabilities.supportsRewindConversation).toBe(false);
+    expect(legacy.availableModes).toEqual([{ id: "static", label: "Static Fallback" }]);
+  });
 });

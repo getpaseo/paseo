@@ -1,13 +1,22 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
-import { AgentStorage } from "./agent-storage.js";
+import {
+  TestAgentStorage as AgentStorage,
+  withHomeAgentStorage,
+} from "../test-utils/agent-storage.js";
+import { AgentTimeline } from "./timeline/index.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { buildProviderRegistry } from "./provider-registry.js";
+import { createClaudeInstanceHooks } from "./providers/claude/instance-hooks.js";
+import { openProviderInstanceTestDatabase } from "../test-utils/provider-instance.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -78,7 +87,10 @@ test("loads archived records for history and active records with the interactive
     await ensureAgentLoaded(archived.id, { agentManager: manager, agentStorage: storage, logger });
     await ensureAgentLoaded(active.id, { agentManager: manager, agentStorage: storage, logger });
 
-    expect(resumeOptions).toEqual([{ purpose: "history" }, { purpose: "interactive" }]);
+    expect(resumeOptions).toEqual([
+      { purpose: "history", authoritativeConfig: true },
+      { purpose: "interactive", authoritativeConfig: true },
+    ]);
     expect(resolvedWorkspaceIds).toEqual(["workspace-active"]);
     expect(launchContexts[2]?.approveProjectResources).toBeUndefined();
     expect(launchContexts[3]?.approveProjectResources).toBe(true);
@@ -151,6 +163,96 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
     await storage.flush().catch(() => undefined);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+/** A manager over a duplicate of Claude named "Claude Work", built the way the daemon builds it. */
+function claudeWorkManager(input: {
+  root: string;
+  storage: AgentStorage;
+  credentialSource: "cli_login" | "api_key";
+  hooks?: ProviderInstanceHooks;
+}): AgentManager {
+  const logger = createTestLogger();
+  const providers = buildProviderRegistry(logger, {
+    builtinInstanceHooks: { claude: input.hooks ?? createClaudeInstanceHooks() },
+    instanceStorage: createProviderInstanceStorage({
+      paseoHome: input.root,
+      database: openProviderInstanceTestDatabase(),
+    }),
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude Work",
+        instanceSettings: { credentialSource: input.credentialSource },
+      },
+    },
+  });
+  return new AgentManager({
+    clients: { "claude-work": providers["claude-work"]!.createClient(logger) },
+    registry: input.storage,
+    logger,
+  });
+}
+
+test("an instance that lost its key says so when an agent is reopened or started on it", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-missing-key-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const agentId = "00000000-0000-4000-8000-000000000402";
+  const refusal = "Claude Work is missing its API key. Add it in the provider's settings.";
+
+  // The agent ran while the provider still had what it needed.
+  const before = new AgentManager({
+    clients: { "claude-work": createTestAgentClient("claude-work") },
+    registry: storage,
+    logger,
+  });
+  const agent = await before.createAgent({ provider: "claude-work", cwd: root }, agentId, {
+    workspaceId: "workspace-a",
+  });
+  await before.closeAgent(agent.id);
+  await before.flush();
+  await storage.flush();
+
+  // The daemon restarts with "API key" chosen and none saved.
+  const manager = claudeWorkManager({ root, storage, credentialSource: "api_key" });
+  onTestFinished(() => manager.flush());
+
+  const deps = { agentManager: manager, agentStorage: storage, logger };
+  await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+  // Nothing is remembered about the first attempt, so a second one answers the same.
+  await expect(ensureAgentLoaded(agentId, deps)).rejects.toThrow(new RegExp(`^${refusal}$`));
+  await expect(
+    manager.createAgent({ provider: "claude-work", cwd: root, model: "haiku" }, undefined, {
+      workspaceId: "workspace-a",
+    }),
+  ).rejects.toThrow(new RegExp(`^${refusal}$`));
+});
+
+test("a refusal keeps the reason the availability check gave, even if a second check would pass", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-flaky-hook-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const storage = new AgentStorage(path.join(root, "agents"), createTestLogger());
+  const claude = createClaudeInstanceHooks();
+  let attempts = 0;
+  const manager = claudeWorkManager({
+    root,
+    storage,
+    credentialSource: "cli_login",
+    hooks: {
+      ...claude,
+      resolveInstance(context) {
+        attempts += 1;
+        if (attempts === 1) throw new Error("The credential service is restarting.");
+        return claude.resolveInstance(context);
+      },
+    },
+  });
+
+  await expect(
+    manager.listDraftCommands({ provider: "claude-work", cwd: root, model: "haiku" }),
+  ).rejects.toThrow(/^The credential service is restarting\.$/);
 });
 
 test("reopening an agent with no resumable session keeps a metadata write that overlaps it", async () => {
@@ -264,14 +366,18 @@ test("reads stored history without starting or requiring the provider, and impor
   };
   const agentId = "00000000-0000-4000-8000-000000000601";
   const managers: AgentManager[] = [];
-  function startDaemon(): AgentManager {
-    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  function startDaemon(
+    clients: Partial<Record<AgentProvider, AgentClient>> = { codex: client },
+    timeline = new AgentTimeline(),
+  ) {
+    const manager = new AgentManager({ clients, registry: storage, timeline, logger });
     managers.push(manager);
     return manager;
   }
 
   try {
-    const manager = startDaemon();
+    const sharedTimeline = new AgentTimeline();
+    const manager = startDaemon({ codex: client }, sharedTimeline);
     const agent = await manager.createAgent({ provider: "codex", cwd: root }, agentId, {
       workspaceId: "workspace-a",
     });
@@ -291,27 +397,27 @@ test("reads stored history without starting or requiring the provider, and impor
     expect(await manager.getTimeline(agentId)).toEqual(transcript);
     expect(manager.getAgent(agentId)).toBeNull();
     // Stored history needs no provider, so it still reads once the provider is removed.
+    const withoutProvider = startDaemon({}, sharedTimeline);
     await expect(
       loadAgentHistory(agentId, {
-        agentManager: manager,
+        agentManager: withoutProvider,
         agentStorage: storage,
         logger,
-        validProviders: [],
       }),
     ).resolves.toMatchObject({ kind: "stored", record: { id: agentId } });
     expect(resumes).toBe(0);
 
     // A restarted daemon has no history in memory; the provider's own history is imported,
     // which needs the provider.
-    const restarted = startDaemon();
+    const restartedWithoutProvider = startDaemon({});
     await expect(
       loadAgentHistory(agentId, {
-        agentManager: restarted,
+        agentManager: restartedWithoutProvider,
         agentStorage: storage,
         logger,
-        validProviders: [],
       }),
     ).rejects.toThrow("references unavailable provider 'codex'");
+    const restarted = startDaemon();
     const loaded = await loadAgentHistory(agentId, {
       agentManager: restarted,
       agentStorage: storage,
@@ -444,19 +550,19 @@ test.each([
     const agentId = "00000000-0000-4000-8000-000000000602";
     const now = new Date().toISOString();
     try {
-      const storage = new AgentStorage(path.join(root, ".paseo", "agents"), createTestLogger());
-      await storage.upsert({
-        id: agentId,
-        provider: "codex",
-        cwd: root,
-        createdAt: now,
-        updatedAt: now,
-        labels: {},
-        lastStatus: "closed",
-        archivedAt: null,
-        persistence,
-      });
-      await storage.flush();
+      await withHomeAgentStorage(path.join(root, ".paseo"), (storage) =>
+        storage.upsert({
+          id: agentId,
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+          labels: {},
+          lastStatus: "closed",
+          archivedAt: null,
+          persistence,
+        }),
+      );
       const ctx = await createDaemonTestContext({
         paseoHomeRoot: root,
         agentClients: createTestAgentClients({
@@ -539,7 +645,10 @@ test("timeline reads of stored history leave the provider closed until a prompt 
     ]);
     // The prompt resumed once, and the concurrent prompts after the removed-cwd read share one
     // resume. Every resume is interactive, so no history session needs replacing.
-    expect(purposes).toEqual([{ purpose: "interactive" }, { purpose: "interactive" }]);
+    expect(purposes).toEqual([
+      { purpose: "interactive", authoritativeConfig: true },
+      { purpose: "interactive", authoritativeConfig: true },
+    ]);
   } finally {
     await ctx.cleanup();
     await rm(cwd, { recursive: true, force: true });
@@ -617,9 +726,13 @@ test.each(["mode", "thinking", "rewind"])(
         expect(runtime.latestSession().branchRequests).toEqual(["user-1"]);
       }
       if (setting === "thinking") {
-        await manager.setAgentThinkingOption(agentId, "high");
-        expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
-        expect(runtime.latestSession().setThinkingLevelRequests).toContain("high");
+        // Editing config on a history-only session evicts it and saves desired config without waking.
+        await manager.applyAgentConfig(agentId, { thinkingOptionId: "high" });
+        expect(
+          runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
+        ).toHaveLength(0);
+        expect(manager.getAgent(agentId)).toBeNull();
+        expect((await storage.get(agentId))?.config?.thinkingOptionId).toBe("high");
       }
       await sendPreparedPromptToAgent({
         agentManager: manager,
@@ -629,24 +742,34 @@ test.each(["mode", "thinking", "rewind"])(
         prompt: "continue",
         sessionMode: "full",
       });
-      expect(
-        runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
-      ).toHaveLength(1);
+      const resumedLaunches = runtime.recordedLaunches.filter(
+        (launch) => launch.session === sessionFile,
+      );
+      expect(resumedLaunches).toHaveLength(1);
+      if (setting === "thinking") {
+        expect(manager.getAgent(agentId)?.config.thinkingOptionId).toBe("high");
+        expect(resumedLaunches[0]?.thinkingOptionId).toBe("high");
+      }
       expect(manager.getAgent(agentId)?.currentModeId).toBe("full");
+      const resumedSession = runtime
+        .allSessions()
+        .find((session) => session.state.sessionFile === sessionFile);
+      expect(resumedSession).toBeDefined();
+      if (!resumedSession) throw new Error("Expected resumed OMP session");
       // The run reads its timeline before the provider starts the turn.
       await vi.waitFor(() =>
-        expect(runtime.latestSession().prompts).toEqual([
-          expect.objectContaining({ message: "continue" }),
-        ]),
+        expect(resumedSession.prompts).toEqual([expect.objectContaining({ message: "continue" })]),
       );
-      runtime.latestSession().beginTurn();
-      runtime.latestSession().finishTurn();
+      resumedSession.beginTurn();
+      resumedSession.finishTurn();
       await manager.waitForAgentEvent(agentId);
       await manager.archiveAgent(agentId);
       await manager.closeAgent(agentId);
       await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
       const launchesBeforeModeChange = runtime.recordedLaunches.length;
-      await expect(manager.setAgentMode(agentId, "full")).rejects.toThrow("Agent is archived");
+      await expect(manager.applyAgentConfig(agentId, { modeId: "full" })).rejects.toThrow(
+        "Agent is archived",
+      );
       expect(runtime.recordedLaunches).toHaveLength(launchesBeforeModeChange);
     } finally {
       await manager.closeAgent(agentId).catch(() => undefined);

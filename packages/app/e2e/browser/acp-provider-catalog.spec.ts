@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "../support/fixtures";
+import { chooseProviderAction } from "../support/helpers/provider-header";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { getServerId } from "../support/helpers/server-id";
@@ -165,7 +166,7 @@ async function removeHoplite(page: import("@playwright/test").Page): Promise<voi
   page.once("dialog", (dialog) => {
     void dialog.accept();
   });
-  await page.getByTestId("provider-remove").click();
+  await chooseProviderAction(page, "Remove");
 }
 
 test("unsupported host asks for an update without writing Hoplite config", async ({

@@ -4,10 +4,7 @@ import { providersSnapshotQuery } from "@/data/providers-snapshot";
 import { replicaQueryOptions } from "@/data/query";
 import { queryClient as singletonQueryClient } from "@/data/query-client";
 import type { ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
-import {
-  resolveAgentModelSelection,
-  resolveProviderSnapshotEntry,
-} from "@/composer/agent-controls/utils";
+import { resolveAgentModelSelection } from "@/composer/agent-controls/utils";
 import {
   setLiveAgentMode,
   setLiveAgentModel,
@@ -15,7 +12,10 @@ import {
   setLiveAgentThinkingOption,
 } from "@/composer/agent-mutations";
 import type { ComposerFocusOptions, ComposerModel, ComposerState } from "@/composer/model";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  resolveProviderSnapshotEntry,
+} from "@/provider-selection/model-catalog";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
 import { toDraftInputIfReady, type DraftRecord } from "@/stores/draft-store/state";

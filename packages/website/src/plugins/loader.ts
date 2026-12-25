@@ -4,7 +4,7 @@ import { getWebsiteCacheContext } from "~/cloudflare-cache";
 import { resolveCategories } from "./categories";
 import {
   loadInstallCounts,
-  loadPluginCount,
+  loadPluginShowcase,
   loadRegistryIndex,
   loadRegistryPlugin,
   type RegistryEnvironment,
@@ -33,7 +33,7 @@ export const getRegistryPlugin = createServerFn({ method: "GET" })
   .validator((id: string) => id)
   .handler(({ data }) => loadRegistryPlugin(registryBase(), data, getWebsiteCacheContext()));
 
-/** Listed plugin count from the cached registry index. */
-export const getPluginCount = createServerFn({ method: "GET" }).handler(() =>
-  loadPluginCount(registryBase(), getWebsiteCacheContext()),
+/** The registry's size and featured plugins for the landing pages, which never wait on it. */
+export const getPluginShowcase = createServerFn({ method: "GET" }).handler(() =>
+  loadPluginShowcase(registryBase(), getWebsiteCacheContext()),
 );

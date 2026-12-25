@@ -124,6 +124,7 @@ function catalog(marker: string): Catalog {
   return [
     {
       id: "reports",
+      clientBundleHash: marker,
       requirements: { paseo: `>=${appPackage.version}` },
       clientBundle: `(function() { return { default: function(plugin) {
       plugin.addTimelineTransformer({
@@ -542,6 +543,7 @@ it("keeps catalog loading before server_info arrives so cold-launch plugin taps 
   h.client.catalog = [
     {
       id: "ci-alerts",
+      clientBundleHash: "ci-alerts",
       requirements: { paseo: `>=${appPackage.version}` },
       clientBundle: `(function() { return { default: function(plugin) {
         plugin.addScreen({ id: "alert", title: "Alert", Component: function() { return null; } });
@@ -770,6 +772,7 @@ function probeEntry(id: string, requirements = { paseo: `>=${appPackage.version}
   return {
     id,
     requirements,
+    clientBundleHash: id,
     clientBundle: `(function() { return { default: function(plugin) {
       return function() { plugin.openSettings("cleanup"); };
     } }; })`,

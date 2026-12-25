@@ -168,6 +168,18 @@ export function menuRowContentInset(theme: Theme): number {
   return theme.spacing[1] + theme.borderWidth[1] + theme.spacing[2];
 }
 
+function rowPaddingVertical(theme: Theme): number {
+  return theme.spacing[1];
+}
+
+/**
+ * What a row adds above and below its content: its padding and its border. Taller content takes
+ * this back to be as tall as the same content outside a row.
+ */
+export function menuRowBlockInset(theme: Theme): number {
+  return rowPaddingVertical(theme) + theme.borderWidth[1];
+}
+
 /**
  * A text field on a menu page, drawn as the row it stands in for: same box as a row's fill, same
  * left rail for the text inside it. The form kit's `FormTextInput` carries a screen's geometry
@@ -564,7 +576,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
+    paddingVertical: rowPaddingVertical(theme),
     borderWidth: theme.borderWidth[1],
     borderColor: "transparent",
     borderRadius: theme.borderRadius.md,
@@ -579,7 +591,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: MENU_ITEM_HEIGHT,
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
+    paddingVertical: rowPaddingVertical(theme),
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius.md,

@@ -19,7 +19,11 @@ import { runPluginClientBundle } from "./evaluate";
 import { pluginExecutionApprovals } from "./execution-approval";
 import type { InstalledPlugin } from "./types";
 
-type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
+/** The parts of a catalog entry the registry reads. */
+type CatalogPlugin = Pick<
+  Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number],
+  "id" | "clientBundle" | "requirements"
+>;
 export type PluginCatalogStatus = "loading" | "ready" | "error";
 
 export class PluginRegistry {

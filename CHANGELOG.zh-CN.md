@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.22.4 - 2026-12-22
+
+### 新增
+
+- 在支持推送的 iOS 与非 F-Droid Android 构建的 **设置 → 通知** 中新增可选的 **隐藏通知预览** 开关，使经由 Expo、APNs 与 FCM 发送的通知载荷不包含消息正文、命令、路径与插件详情 ([#13799](https://github.com/getpaseo/paseo/pull/13799))
+
+### 变更
+
+- 将 Docker 基础镜像从 Debian 12（`node:22-bookworm-slim`）升级至 Debian 13（`node:22-trixie-slim`），使通过 `apt-get` 安装软件包的子镜像获得 Debian 13 软件包（如 Git 2.47.3）([#14272](https://github.com/getpaseo/paseo/pull/14272)，贡献者：[@ShockaKhan](https://github.com/ShockaKhan))
+
+### 修复
+
+- 修复 iPad 与桌面端宽屏原生对话框从底部滑入滑出，而非与遮罩一同淡入淡出的问题 ([#13995](https://github.com/getpaseo/paseo/pull/13995))
+- 修复在设置中调大界面字号时，侧边栏工作区行、分组标题与分区标题仍保持固定高度的问题 ([#12957](https://github.com/getpaseo/paseo/pull/12957)，贡献者：[@jasonhnd](https://github.com/jasonhnd))
+- 修复将标签页拖至 HTML 预览上方时拖拽停滞且无法分屏的问题 ([#14187](https://github.com/getpaseo/paseo/pull/14187)，贡献者：[@haehoonseo](https://github.com/haehoonseo))
+- 修复桌面端与 Web 端聊天消息中由中日韩标点分隔的行内代码未能换行并溢出窗格的问题 ([#14489](https://github.com/getpaseo/paseo/pull/14489))
+- 修复在桌面端浏览器地址栏按下回车时，同 URL 导航事件导致已输入网址被丢弃或覆盖的问题 ([#14204](https://github.com/getpaseo/paseo/pull/14204))
+- 修复文件浏览器中 **复制路径** 与 **复制相对路径** 裁剪文件名首尾空格的问题 ([#14399](https://github.com/getpaseo/paseo/pull/14399)，贡献者：[@vh53](https://github.com/vh53))
+- 修复停止语音模式期间若收到延迟的转录或轮次事件，思考提示音持续循环播放的问题 ([#13975](https://github.com/getpaseo/paseo/pull/13975))
+- 修复语音模式 TTS 句子之间出现明显停顿的问题，现可提前发送最多两段未确认的音频 ([#14374](https://github.com/getpaseo/paseo/pull/14374)，贡献者：[@bg172](https://github.com/bg172))
+- 修复带网关前缀的 Claude 模型 ID（例如 `gateway/claude-opus-5-5[1m]`）在底层模型支持时缺少 `xhigh` 思考选项的问题 ([#12941](https://github.com/getpaseo/paseo/pull/12941)，贡献者：[@puchkoff](https://github.com/puchkoff))
+- 修复 OpenCode 步骤用量报告在会话刷新后误取后续步骤的 token 总数与模型上限的问题 ([#13726](https://github.com/getpaseo/paseo/pull/13726)，贡献者：[@chanhopk](https://github.com/chanhopk))
+- 修复 OpenCode v2 命令切换模式后，Composer 仍显示旧模式的问题 ([#14396](https://github.com/getpaseo/paseo/pull/14396)，贡献者：[@axsuul](https://github.com/axsuul))
+- 修复返回文本包含原始 U+2028 或 U+2029 Unicode 分隔符时，Muse 轮次报错 `Invalid MSP frame` 的问题 ([#8626](https://github.com/getpaseo/paseo/pull/8626)，贡献者：[@kbitz](https://github.com/kbitz), [@pernakor](https://github.com/pernakor))
+- 修复对话回退终止轮次后，后台子 Agent 状态停留在运行中的问题 ([#14312](https://github.com/getpaseo/paseo/pull/14312))
+- 修复回退对话时隐藏了一并发送的排队消息及其回复的问题 ([#14461](https://github.com/getpaseo/paseo/pull/14461)，贡献者：[@NightMachinery](https://github.com/NightMachinery))
+- 修复本地 Agent 之间排队的后续消息显示发送方初始创建标题而非重命名后标题的问题 ([#14363](https://github.com/getpaseo/paseo/pull/14363))
+- 修复 Copilot Free 用量报告遗漏对话额度与内联补全额度，并将已禁用的高级额度显示为已用尽的问题 ([#14094](https://github.com/getpaseo/paseo/pull/14094))
+- 修复 `servicePorts.portScript` 绕过插件 `command.run.before` 钩子的问题，现以 `purpose: "port"` 调用以允许插件包装或拒绝端口脚本 ([#14382](https://github.com/getpaseo/paseo/pull/14382)，贡献者：[@mygrexit](https://github.com/mygrexit))
+- 修复头部无法验证为基仓库存活分支的变更请求（如 Gitea、Forgejo 或 Codeberg 上的 pull-ref 头部）自动运行工作区 setup、脚本与 teardown 的问题 ([#14503](https://github.com/getpaseo/paseo/pull/14503))
+- 修复未提交、基分支与提交 diff 执行仓库 `textconv` 驱动、桌面端开发工作区 Git 检查缺少 `core.fsmonitor=false` 与 `safe.bareRepository=explicit`，以及被包装的 Claude 会话在启动包装之外执行 `--version` 的问题 ([#14450](https://github.com/getpaseo/paseo/pull/14450))
+- 修复在 `references` 为 `null` 的旧版 GitLab 响应上解析合并请求状态时报错 `GitLab CLI command failed` 的问题 ([#6501](https://github.com/getpaseo/paseo/pull/6501))
+- 修复将已检出分支合并至基分支时误合并同名标签的问题 ([#13989](https://github.com/getpaseo/paseo/pull/13989)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复本地存在与分支同名的标签时，推送或创建 PR 报错 `src refspec ... matches more than one` 的问题 ([#13983](https://github.com/getpaseo/paseo/pull/13983)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复分支更新与提交历史将短分支名解析为同名标签的问题 ([#14098](https://github.com/getpaseo/paseo/pull/14098)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复启用 `diff.relative=true` 时，在嵌套工作区查看提交历史返回被截断或错位文件路径的问题 ([#13981](https://github.com/getpaseo/paseo/pull/13981)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复分支切换器拒绝 `fix/#123-login` 或非 ASCII 名称等合法 Git 分支名的问题 ([#14413](https://github.com/getpaseo/paseo/pull/14413)，贡献者：[@puchkoff](https://github.com/puchkoff))
+- 修复带 UTF-8 BOM 的 `paseo.json` 被判定为无效 JSON 的问题 ([#14412](https://github.com/getpaseo/paseo/pull/14412)，贡献者：[@puchkoff](https://github.com/puchkoff))
+- 修复在工作区目录尚未存在前开始监听时，`paseo.json` 实时更新永久停用的问题 ([#14047](https://github.com/getpaseo/paseo/pull/14047))
+- 修复跨越 2 秒 racy write 边界时错误丢弃 Git 元数据缓存并产生多余 Git 子进程的问题 ([#14440](https://github.com/getpaseo/paseo/pull/14440))
+- 修复未安装且无已缓存就绪目录的 Provider 每 30 分钟在后台刷新时记录警告日志的问题 ([#14059](https://github.com/getpaseo/paseo/pull/14059))
+- 修复原生 Windows 主机在图标设为自动时始终显示服务器图标，未能根据 SMBIOS 机箱类型识别笔记本、台式机或迷你主机的问题 ([#14305](https://github.com/getpaseo/paseo/pull/14305)，贡献者：[@matchy233](https://github.com/matchy233))
+- 修复远程主机在回复前断开连接时，跨主机 MCP `create_agent` 与 `create_workspace` 调用永久挂起的问题 ([#14332](https://github.com/getpaseo/paseo/pull/14332))
+- 修复 MCP `create_schedule` 与 `update_schedule` 从 daemon 目录而非调用 Agent 目录解析相对 `cwd`，以及更新时跳过 `~` 展开的问题 ([#14411](https://github.com/getpaseo/paseo/pull/14411)，贡献者：[@puchkoff](https://github.com/puchkoff))
+- 修复客户端追赶重放丢弃 epoch 不匹配的挂起帧或并发执行重叠追赶，以及中继刷新失败丢失或乱序缓冲帧的问题 ([#13895](https://github.com/getpaseo/paseo/pull/13895)，贡献者：[@feltrindavide](https://github.com/feltrindavide))
+- 修复中继安全通道在建立连接前超过 200 条排队发送时静默丢弃最早帧而非拒绝超出部分的问题 ([#14065](https://github.com/getpaseo/paseo/pull/14065)，贡献者：[@feltrindavide](https://github.com/feltrindavide))
+- 修复 POSIX 上 Agent `--cwd` 过滤将反斜杠视为路径分隔符而误匹配 `team\archive` 等同级目录的问题 ([#13985](https://github.com/getpaseo/paseo/pull/13985)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复 `paseo stop` 与 `paseo delete` 接受 ID、`--cwd` 与 `--all` 的冲突组合而非报错 `INVALID_OPTIONS` 的问题 ([#14102](https://github.com/getpaseo/paseo/pull/14102)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复本地 `paseo schedule create` 与 `update` 直接保存相对 `--cwd` 路径而未基于调用方目录解析的问题 ([#13987](https://github.com/getpaseo/paseo/pull/13987)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+- 修复本地 `paseo terminal create` 与 `ls` 拒绝相对 `--cwd` 路径而未基于调用方目录解析的问题 ([#14096](https://github.com/getpaseo/paseo/pull/14096)，贡献者：[@KiritoXDone](https://github.com/KiritoXDone))
+
+## 0.22.3 - 2026-12-22
+
+### 新增
+
+- 在 Claude Code 2.1.354 及以上版本的内置 Claude 目录中新增 Claude Opus 5.6（默认，支持快速模式）与 Claude Sonnet 5.6，并将 Opus 5.5 与 Sonnet 5.5 标记为上一代发布 ([#14389](https://github.com/getpaseo/paseo/pull/14389))
+
+### 变更
+
+- 将 `@anthropic-ai/claude-agent-sdk` 从 `0.3.326` 更新至 `0.3.354`
+
+### 修复
+
+- 修复自定义 Claude 模型使用未识别的小版本号（例如 `claude-opus-5-6`）时，在完成一轮对话后 Composer 选择器退回显示对应主版本标签的问题 ([#14380](https://github.com/getpaseo/paseo/pull/14380))
+- 修复使用 OIDC 登录的 Mistral Vibe 3.2.7 账号在 macOS、Linux 及启用 `VIBE_TOKEN_STORE=file` 的 Windows 上未出现在用量中的问题 ([#14349](https://github.com/getpaseo/paseo/pull/14349))
+
 ## 0.22.2 - 2026-12-21
 
 ### 新增

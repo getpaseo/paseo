@@ -313,6 +313,8 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} is over the {{size}} relay upload limit. Use a direct or Tailscale connection for larger uploads.",
     },
     providerSwitch: {
       switchingNextMessage: "Switching to {{provider}} on next message",
@@ -2062,6 +2064,28 @@ export const en = {
     actions: {
       settings: "Settings",
     },
+    install: {
+      npm: {
+        install: "Install Paseo on your computer",
+        start: "Start it",
+        getPairingLink: "Enable the relay to get a pairing link",
+        getQrCode: "Enable the relay to get a QR code",
+      },
+      docker: {
+        run: "Set your own password, then run",
+        connect: "Use {{label}} with that password",
+        guide: "Guide",
+      },
+      desktop: {
+        label: "Desktop",
+        install: "Install the app on your computer",
+        download: "Download",
+        openSettings: "Open Settings",
+        selectHost: "Select your host",
+        pairDevice: "Choose {{label}}",
+      },
+    },
+    alreadyRunning: "Already running Paseo?",
   },
   modelSelector: {
     title: "Select provider",
@@ -2207,24 +2231,36 @@ export const en = {
       expiresDays: "Single-use · Expires in {{count}}d",
       expired: "Invite expired",
       createNew: "Create new invite",
+      joined: "{{name}} joined",
+      devicePaired: "Device paired",
+      noLongerActive: "Invite no longer active",
       createFailed: "Could not create the invite",
       noLink: "The host's address changed while the invite was created. Try again.",
     },
+    signIn: {
+      notRequired: "No sign-in required",
+      notRequiredHint: "Anyone who can reach this host can connect",
+      notRequiredOnDirect: "No sign-in required on direct connections",
+      notRequiredOnDirectHint: "Invite required over the relay",
+      inviteRequired: "Invite required",
+      inviteRequiredHint: "Only people you invite can connect",
+      passwordOrInviteRequired: "Host password or invite required",
+      passwordOrInviteRequiredHint: "Anyone with either can connect",
+    },
     access: {
-      title: "Access control",
-      passwordLabel: "Password",
-      passwordNotSetSummary: "Not set",
+      title: "Access",
+      passwordLabel: "Host password",
+      passwordOff: "Off",
       passwordNotSetHint: "Anyone with a pairing link can connect",
-      passwordSetSummary: "Set",
+      passwordOn: "On",
       passwordSetHint: "Required for remote connections",
-      passwordEnvSummary: "Set by environment",
-      passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
+      passwordEnvHint: "Set by PASEO_PASSWORD",
       yourAccountTitle: "Your account",
       sharedTitle: "Shared access",
-      enableLabel: "Enable access control",
-      enableHint: "Only invited accounts can connect",
-      enableHintPassword: "Invited accounts and anyone with the password can connect",
-      enableEnvHint: "Controlled by PASEO_PASSWORD",
+      enableLabel: "Access control",
+      enableHint: "Devices must sign in to connect",
+      enableWithPasswordHint: "Invite people to this host",
+      enableLockedHint: "Always on while this host has a password",
       relayUpgradeLabel: "Old relay links still connect without an invite.",
       relayUpgradeAction: "Require invites over relay",
       relayLatchWarning:
@@ -2248,9 +2284,6 @@ export const en = {
       disableMessage: "Anyone on your network will be able to connect without an invite.",
       disableRelayNote: "Relay connections still need an invite.",
       disableConfirm: "Disable",
-      disableRemovePasswordMessage:
-        "Anyone on your network will be able to connect without an invite, and the host password will be removed.",
-      disabling: "Disabling...",
       otherConnectionsTitle: "Other connections",
       revokeDeviceTitle: "Revoke {{name}}?",
       revokeDeviceMessage: "This device disconnects and loses its access.",
@@ -2292,9 +2325,11 @@ export const en = {
       setInfo:
         "Other remote devices disconnect immediately and will need this password. This device stays connected.",
       setInfoAccessControl:
-        "A password keeps access control on. Other remote devices disconnect immediately and need the password or an invite. This device stays connected.",
+        "A password keeps access control on. Devices with their own access stay connected. Other remote connections disconnect immediately and need the password or an invite. This device stays connected.",
       changeInfo:
         "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      changeInfoAccessControl:
+        "Devices with their own access stay connected. Other remote connections disconnect immediately and need the new password or an invite. This device stays connected.",
       removeWarning:
         "Anyone with a pairing link or network access will be able to connect without a password.",
       removeWarningKeepsAccessControl: "Access control stays on. New devices will need an invite.",
@@ -2421,15 +2456,25 @@ export const en = {
     },
     inviteRequired: {
       title: "Invite required",
-      description: "{{hostName}} only accepts invited accounts. Ask an owner for an invite.",
+      description: "Only invited accounts can use {{hostName}}. Ask an owner for an invite.",
     },
     accessRevoked: {
       title: "Access revoked",
       description: "An owner removed your access to this host. Ask them for a new invite.",
     },
-    deviceNotRecognized: {
-      title: "Device not recognized",
-      description: "{{hostName}} does not recognize this device. Ask an owner for a new invite.",
+    deviceRevoked: {
+      title: "Device access revoked",
+      description:
+        "This device no longer has access to {{hostName}}. Ask an owner for a new invite.",
+    },
+    deviceNotVerified: {
+      title: "Device verification failed",
+      description:
+        "This device could not be verified by {{hostName}}. Ask an owner for a new invite.",
+    },
+    inviteUsed: {
+      title: "Invite already used",
+      description: "This invite was already used or cancelled. Ask an owner for a new one.",
     },
     inviteExpired: {
       title: "Invite expired",
@@ -2469,6 +2514,7 @@ export const en = {
     },
   },
   pairing: {
+    unknownHost: "this host",
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",
@@ -2482,8 +2528,15 @@ export const en = {
       hostLabel: "Host",
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
+      addressLabel: "Address",
       connect: "Connect",
       savedHostLabel: "Saved host",
+      replaceLogin: {
+        title: "Replace your login?",
+        description:
+          "This link has its own login for “{{label}}”. Using it replaces the login saved on this device, and you could lose access you have now.",
+        replace: "Replace login",
+      },
       keyChanged: {
         title: "Host identity changed",
         description:
@@ -2497,6 +2550,9 @@ export const en = {
     },
     connectionMethods: {
       title: "Add connection",
+      manual: {
+        title: "Connect manually",
+      },
       direct: {
         title: "Direct connection",
         description: "Local network or VPN.",
@@ -2608,7 +2664,6 @@ export const en = {
       cameraPermissionTitle: "Camera permission",
       cameraPermissionBody: "Allow camera access to scan the pairing QR code from your daemon.",
       grantPermission: "Grant permission",
-      pairing: "Pairing...",
       unableToPair: "Unable to pair host",
       errorTitle: "Error",
     },
@@ -3183,7 +3238,8 @@ export const en = {
       },
       status: { running: "running", disabled: "disabled", failed: "failed", required: "required" },
       required: {
-        label: "Required",
+        mark: "Mark required",
+        unmark: "Unmark required",
         description: "Stop daemon if this plugin fails",
         saving: "Saving…",
       },
@@ -3215,7 +3271,6 @@ export const en = {
       removeConfirmMessage: "Its download and settings on this host are deleted.",
       removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
       states: {
-        offlineTitle: "Plugin host is offline",
         offlineDescription: "Reconnect to this host to manage its plugins.",
         updateTitle: "Update this host to manage plugins",
         sourceUpdateTitle: "Update this host to install plugins",
@@ -3651,6 +3706,7 @@ export const en = {
         moveTabRight: "Move tab right",
         moveTabUp: "Move tab up",
         moveTabDown: "Move tab down",
+        toggleMaximizePane: "Toggle maximize pane",
         closePane: "Close pane",
         newTerminal: "New terminal",
         searchFiles: "Search files",
@@ -4071,6 +4127,12 @@ export const en = {
           errorMessage: "Unable to remove host",
           localErrorMessage: "Unable to remove localhost connection",
         },
+        leave: {
+          title: "Leave host",
+          hint: "Revokes this device's access and removes its saved connections",
+          confirmMessage:
+            "Leave {{name}}? This revokes this device's access and deletes its saved connections.",
+        },
       },
     },
     providers: {
@@ -4083,15 +4145,10 @@ export const en = {
       detail: {
         backToProviders: "Back to providers",
         notOnHost: "This provider isn't on this host",
-        enabled: "Enabled",
         unavailableTitle: "{{name}} isn't available",
-        troubleshooting: "Troubleshooting",
-        status: "Provider status",
         checked: "Checked {{time}}",
         diagnosticReport: "Diagnostic report",
         docs: "Docs",
-        dangerZone: "Danger zone",
-        removeHint: "Deletes this provider from config.json",
       },
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
@@ -4099,10 +4156,51 @@ export const en = {
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "Unable to update provider",
+      instance: {
+        saveField: "Save {{label}}",
+        clear: "Clear",
+        clearField: "Clear {{label}}",
+        secretSaved: "Saved",
+        notSet: "Not set",
+        settings: "Settings",
+        name: "Name",
+        description: "Description for agents",
+        renameProvider: "Rename provider",
+        optional: "Optional",
+        namePlaceholder: "e.g. {{baseLabel}} (Work)",
+        defaultMode: "Default",
+        managedMode: "Managed",
+        customMode: "Custom",
+        managedHint: "Paseo manages this folder and removes it with the provider.",
+        folderPath: "Folder path",
+        copyField: "Copy {{label}}",
+        customHint: "Folders outside Paseo’s managed folder are kept.",
+        removeDirectory:
+          "Deletes the provider, its saved keys and any folder Paseo manages for it. Other folders are kept.",
+        signInTitle: "Sign in from a terminal",
+        command: "command",
+        copySignInCommand: "Copy sign-in command",
+        duplicate: "Duplicate",
+        duplicateProvider: "Duplicate a provider",
+        base: "Provider",
+        create: "Create",
+        advanced: "Advanced",
+        advancedHint: "Read from config.json",
+        launchCommand: "Launch command",
+        defaultValue: "Default",
+        environment: "Environment variables",
+        none: "None",
+        secretRequiredTitle: "{{field}} required",
+        needsField: "Needs {{field}}",
+        removeMessageWithoutFolder:
+          "This deletes the provider and its saved keys. It cannot be undone.",
+      },
       actions: {
         menu: "{{name}} actions",
-        remove: "Remove provider",
+        checkAgain: "Check again",
         removing: "Removing...",
+        rename: "Rename",
+        renameNamed: "Rename {{name}}",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

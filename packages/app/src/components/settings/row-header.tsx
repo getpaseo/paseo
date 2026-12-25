@@ -99,6 +99,7 @@ export function SettingsRowHeader({
   // A hint can be a sentence, so a hinted row gives the room to the label column and caps the
   // summary. A label alone keeps its one-line width and the summary truncates in what is left.
   const hinted = Boolean(hint || hintStatus);
+  const showsChevron = !external && !disabled;
   const contentStyle = hinted ? styles.contentRow : styles.labelContent;
   const controlSlot = useMemo(
     () =>
@@ -138,15 +139,16 @@ export function SettingsRowHeader({
             summary={summary}
             summaryLeading={summaryLeading}
             titleStyle={layout.title}
+            beforeChevron={showsChevron}
           />
-          {external || disabled ? null : (
+          {showsChevron ? (
             <View style={chevronStyle} {...HIDDEN_FROM_ASSISTIVE_TECH}>
               <ThemedChevron
                 size={ICON_SIZE.sm}
                 uniProps={hovered ? hoveredIconColorMapping : mutedIconColorMapping}
               />
             </View>
-          )}
+          ) : null}
         </>
       }
       trailingStyle={hinted ? styles.hintedTrailingRow : styles.trailingRow}
@@ -182,14 +184,20 @@ function RowTrailing({
   summary,
   summaryLeading,
   titleStyle,
+  beforeChevron,
 }: {
   external: boolean;
   hovered: boolean;
   summary: string | undefined;
   summaryLeading: ReactNode;
   titleStyle: SettingsRowLayout["title"];
+  /** A summary with nothing after it ends on the card's trailing rail. */
+  beforeChevron: boolean;
 }) {
-  const summaryStyle = useMemo(() => [titleStyle, styles.summary], [titleStyle]);
+  const summaryStyle = useMemo(
+    () => [titleStyle, styles.summary, beforeChevron && styles.summaryBeforeChevron],
+    [beforeChevron, titleStyle],
+  );
   return (
     <View style={styles.summaryLine} {...HIDDEN_FROM_ASSISTIVE_TECH}>
       {/* Drawn the same as a section header's docs link, so the two read as one thing. */}
@@ -215,18 +223,23 @@ export function RowHintLine({
   hint,
   status,
   hintStyle,
+  flush = false,
 }: {
   hint: string | undefined;
-  status: SettingsRowHintStatus;
+  /** Absent for a line with no mark. */
+  status: SettingsRowHintStatus | undefined;
   hintStyle: SettingsRowLayout["hint"];
+  /** Drops the space above the line, for a container that spaces its own lines. */
+  flush?: boolean;
 }) {
   const textStyle = useMemo(
     () => [hintStyle, styles.hintText, status === "error" && styles.hintError],
     [hintStyle, status],
   );
+  const lineStyle = useMemo(() => [styles.hintLine, flush && styles.hintLineFlush], [flush]);
   if (status === "pending") {
     return (
-      <View style={styles.hintLine}>
+      <View style={lineStyle}>
         {/* A blank line of hint text holds the height; the placeholder sits over it. */}
         <Text style={textStyle}> </Text>
         <HintPlaceholder />
@@ -234,12 +247,11 @@ export function RowHintLine({
     );
   }
   return (
-    <View style={styles.hintLine}>
+    <View style={lineStyle}>
       {status === "busy" ? (
         <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
-      ) : (
-        <View style={styles.errorDot} testID="settings-row-error-dot" />
-      )}
+      ) : null}
+      {status === "error" ? <View style={styles.errorDot} testID="settings-row-error-dot" /> : null}
       <Text style={textStyle} numberOfLines={1}>
         {hint}
       </Text>
@@ -328,6 +340,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1.5],
     marginTop: theme.spacing[1],
   },
+  hintLineFlush: {
+    marginTop: 0,
+  },
   // The line carries the hint's top margin, so the mark and the words share one baseline box.
   hintText: {
     marginTop: 0,
@@ -363,6 +378,8 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
+  },
+  summaryBeforeChevron: {
     marginRight: theme.spacing[2],
   },
   hovered: {

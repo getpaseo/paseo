@@ -7,6 +7,7 @@ import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { runPaseoCli } from "../test-utils/cli.js";
+import { readStoredWorkspaces } from "../test-utils/workspace-registry.js";
 
 let daemon: TestPaseoDaemon;
 let client: DaemonClient;
@@ -506,8 +507,10 @@ async function observeWorkspaceScriptNames(
 test("editing paseo.json refreshes every subscribed client for each workspace sharing a directory", async () => {
   const first = await createWorkspace("First workspace");
   const second = await createWorkspace("Second workspace");
-  const registry = path.join(daemon.paseoHome, "projects", "workspaces.v2.json");
-  const originalRegistry = await readFile(registry, "utf8");
+  const originalRegistry = readStoredWorkspaces(daemon.paseoHome);
+  expect(originalRegistry.map((workspace) => workspace.workspaceId)).toEqual(
+    expect.arrayContaining([first, second]),
+  );
   const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   await observer.connect();
   try {
@@ -529,7 +532,7 @@ test("editing paseo.json refreshes every subscribed client for each workspace sh
     await expectScripts(["build"]);
     await rm(path.join(cwd, "paseo.json"));
     await expectScripts([]);
-    expect(await readFile(registry, "utf8")).toBe(originalRegistry);
+    expect(readStoredWorkspaces(daemon.paseoHome)).toEqual(originalRegistry);
     expect((await client.listTerminals()).terminals).toEqual([]);
   } finally {
     await observer.close();

@@ -1,3 +1,5 @@
+import type { Locator } from "@playwright/test";
+import { textDragBounds } from "../support/helpers/text-selection";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   awaitAssistantMessage,
@@ -10,7 +12,7 @@ import {
   scrollAgentChatToBottom,
   waitForScrollableChat,
 } from "../support/helpers/agent-bottom-anchor";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoAppShell, selectModel } from "../support/helpers/app";
 import {
   createMockIdleAgent,
   expectWorkspaceTabVisible,
@@ -63,6 +65,8 @@ import {
   selectComposerDraftRange,
   selectGithubOption,
   sendComposerWithButton,
+  composerError,
+  dismissComposerError,
   sendDraftToQueue,
   startRunningMockAgent,
   submitMessage,
@@ -78,7 +82,14 @@ import { editQueuedMessage } from "../support/helpers/composer-queue";
 import {
   installDaemonWebSocketGate,
   type DaemonWebSocketGate,
+  type ClientRequest,
 } from "../support/helpers/daemon-websocket-gate";
+import {
+  chatFindQuery,
+  chatFindStatus,
+  expectChatFindHighlight,
+  openChatFind,
+} from "../support/helpers/chat-find";
 import { openFileExplorer } from "../support/helpers/file-explorer";
 import { createTempGithubRepo, hasGithubAuth } from "../support/helpers/github-fixtures";
 import { clickNewChat } from "../support/helpers/launcher";
@@ -126,6 +137,7 @@ import {
   waitForSidebarHydration,
   workspaceDeckEntryLocator,
 } from "../support/helpers/workspace-ui";
+import { rewindConversationAt } from "../support/helpers/rewind-flow";
 
 const MINIMAL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -204,7 +216,7 @@ function autocompletePopover(page: Page) {
 }
 
 function composerPill(page: Page, label: string) {
-  return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
+  return composerLocator(page).getByTestId("prompt-token-pill").filter({ hasText: label });
 }
 
 async function pickSuggestion(page: Page, typed: string, name: string): Promise<void> {
@@ -214,6 +226,71 @@ async function pickSuggestion(page: Page, typed: string, name: string): Promise<
   await suggestion.click();
 }
 
+const RELEASE_NOTES = "docs/release notes.md";
+
+function sentPills(message: Locator) {
+  return message.getByTestId("prompt-token-pill");
+}
+
+function holdSends(request: ClientRequest): "hold" | null {
+  return request.type === "send_agent_message_request" ? "hold" : null;
+}
+
+/** The sent prompt draws these pills, and the file pill still names its whole path. */
+async function expectSentPills(message: Locator, labels: string[]): Promise<void> {
+  await expect(sentPills(message)).toHaveText(labels);
+  await expect(message.getByRole("img", { name: RELEASE_NOTES })).toHaveAttribute(
+    "title",
+    RELEASE_NOTES,
+  );
+}
+
+/** Drags from the first character of a sent prompt to its last, then copies the selection. */
+async function copyByDragging(page: Page, message: Locator): Promise<string> {
+  const box = (await message.locator('[data-message-text="true"]').boundingBox())!;
+  await page.mouse.move(box.x, box.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width, box.y + box.height - 2, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.press("ControlOrMeta+c");
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
+async function copyWithButton(page: Page, message: Locator): Promise<string> {
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await sentPills(message).first().hover();
+  await message.getByRole("button", { name: "Copy message", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe("");
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
+/**
+ * The pills of the first sent prompt in every frame that shows it, one entry per change. Start it
+ * before sending. Calling the result stops it.
+ */
+async function recordSentPillFrames(page: Page): Promise<() => Promise<string[]>> {
+  const recorder = await page.evaluateHandle(() => {
+    const seen: string[] = [];
+    let frame = 0;
+    const sample = () => {
+      const message = document.querySelector('[data-testid="user-message"]');
+      if (message) {
+        const pills = message.querySelectorAll('[data-testid="prompt-token-pill"]');
+        const painted = Array.from(pills, (pill) => pill.textContent).join(" | ");
+        if (seen.at(-1) !== painted) seen.push(painted);
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return {
+      stop: () => {
+        cancelAnimationFrame(frame);
+        return seen;
+      },
+    };
+  });
+  return () => recorder.evaluate((handle) => handle.stop());
+}
 async function selectReadmeMention(page: Page): Promise<void> {
   await fillComposerDraft(page, "@README");
   await expect(autocompletePopover(page).getByText("README.md", { exact: true })).toBeVisible();
@@ -392,6 +469,37 @@ test.describe("Composer focus, paging, and paste", () => {
       await expect(feed.getByText(/stress-update-1/)).toHaveCount(1);
       await waitForTimelineGeometryToSettle(page);
       await expectTimelinePromptPositionPreserved(page, readingPosition);
+      await expectComposerText(page, "Keep this draft");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("selecting a spoken reply stays out of the composer", async ({ page }) => {
+    const sentence = "Please review the changes.";
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "spoken-selection-",
+      title: "Spoken selection",
+      initialPrompt: "Speak a short reply.",
+      featureValues: { mockAssistantResponse: sentence },
+    });
+    try {
+      await agent.client.waitForFinish(agent.agentId, 15_000);
+      await openAgentRoute(page, agent);
+      await composerLocator(page).fill("Keep this draft");
+
+      await expect(page.getByText("Spoke", { exact: true })).toBeVisible();
+      const reply = page.getByText(sentence, { exact: true });
+      await reply.hover();
+      const word = await textDragBounds(reply, "review");
+      await page.mouse.move(word.left, word.y);
+      await page.mouse.down();
+      await page.mouse.move(word.right, word.y, { steps: 10 });
+      await page.mouse.up();
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("review");
+
+      await reply.click({ clickCount: 3 });
+      expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe(sentence);
       await expectComposerText(page, "Keep this draft");
     } finally {
       await agent.cleanup();
@@ -873,6 +981,34 @@ test.describe("Composer whitespace, fullscreen, and viewport", () => {
     }
   });
 
+  test("a dismissed send error stays gone and the next rejection shows", async ({ page }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-dismiss-error-",
+      title: "Dismiss send error",
+      featureValues: { mockPromptRejections: 2 },
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      await fillComposerDraft(page, "Rejected twice, then accepted.");
+
+      await sendComposerWithButton(page);
+      await expect(composerError(page)).toContainText("Requested mock prompt rejection");
+      await dismissComposerError(page);
+      await expectComposerText(page, "Rejected twice, then accepted.");
+
+      await sendComposerWithButton(page);
+      await expect(composerError(page)).toContainText("Requested mock prompt rejection");
+      await dismissComposerError(page);
+
+      await sendComposerWithButton(page);
+      await expectComposerText(page, "");
+      await expect(composerError(page)).toHaveCount(0);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("fullscreen submit rejection retains the editable draft and supports retry", async ({
     page,
   }) => {
@@ -1302,63 +1438,112 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
   test("completes file and skill pills, preserves email formats, and recalls sent messages", async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(150_000);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     const gate = await installDaemonWebSocketGate(page);
-    installCommandsTransformer(gate);
+    installCommandsTransformer(gate, () => ({
+      commands: [
+        ...TEST_COMMANDS,
+        { name: "compact", description: "Compact the conversation", argumentHint: "" },
+      ],
+      error: null,
+    }));
     const session = await seedMockAgentWorkspace({
       repoPrefix: "composer-pills-recall-",
       title: "Composer pills and recall",
       repo: {
         files: [
-          { path: "docs/release notes.md", content: "# Notes\n" },
+          { path: RELEASE_NOTES, content: "# Notes\n" },
           { path: "example.org", content: "A file matching the email domain.\n" },
         ],
       },
     });
+    const prompt = `/compact Read @"${RELEASE_NOTES}" then /review it`;
+    const pillLabels = ["/compact", "release notes.md", "/review"];
+    const message = page.getByTestId("user-message").first();
     try {
       await openAgentRoute(page, session);
       await expectComposerEditable(page);
       await composerLocator(page).click();
 
-      await test.step("file and skill pills insert source text, remove on Backspace, and persist across reload", async () => {
-        await pickSuggestion(page, "Read @release", "docs/release notes.md");
-        await expectComposerText(page, 'Read @"docs/release notes.md" ');
+      await test.step("file, command and skill pills insert source text and remove on Backspace", async () => {
+        await pickSuggestion(page, "/comp", "/compact");
+        await expectComposerText(page, "/compact ");
+        await expect(composerPill(page, "/compact")).toBeVisible();
+
+        await pickSuggestion(page, "Read @release", RELEASE_NOTES);
+        await expectComposerText(page, `/compact Read @"${RELEASE_NOTES}" `);
         await expect(composerPill(page, "release notes.md")).toBeVisible();
 
         await page.keyboard.press("Backspace");
-        await expectComposerText(page, 'Read @"docs/release notes.md"');
+        await expectComposerText(page, `/compact Read @"${RELEASE_NOTES}"`);
         await page.keyboard.press("Backspace");
-        await expectComposerText(page, "Read ");
-        await expect(composerLocator(page).getByTestId("composer-token-pill")).toHaveCount(0);
+        await expectComposerText(page, "/compact Read ");
+        await expect(composerPill(page, "release notes.md")).toHaveCount(0);
 
-        await pickSuggestion(page, "@release", "docs/release notes.md");
-        await expectComposerText(page, 'Read @"docs/release notes.md" ');
+        await pickSuggestion(page, "@release", RELEASE_NOTES);
+        await expectComposerText(page, `/compact Read @"${RELEASE_NOTES}" `);
 
         await page.keyboard.type("then /rev", { delay: 40 });
         await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
           timeout: 30_000,
         });
         await page.keyboard.press("Tab");
-        await expectComposerText(page, 'Read @"docs/release notes.md" then /review ');
+        await expectComposerText(page, `/compact Read @"${RELEASE_NOTES}" then /review `);
         await expect(composerPill(page, "/review")).toBeVisible();
-
         await page.keyboard.type("it");
+      });
+
+      await test.step("the sent message shows the composer's pills while pending, once echoed and after reload", async () => {
+        const send = gate.routeClientRequests(
+          holdSends,
+          "The send is held to observe the pending row",
+        );
         await page.keyboard.press("Enter");
-        await expect(
-          page
-            .getByTestId("user-message")
-            .filter({ hasText: 'Read @"docs/release notes.md" then /review it' }),
-        ).toBeVisible({ timeout: 30_000 });
+        await send.waitForHeldRequest();
+        await expect(message).toHaveAttribute("aria-busy", "true");
+        await expectSentPills(message, pillLabels);
+
+        send.release();
+        send.remove();
+        await expect(message).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+        await expectSentPills(message, pillLabels);
         await expectComposerText(page, "");
+        const reply = await session.client.waitForFinish(session.agentId, 15_000);
+        expect(reply.status).toBe("idle");
 
         await page.reload();
-        const message = page.getByTestId("user-message").first();
-        const timestamp = message.getByTestId("user-message-timestamp");
-        await expect(timestamp).toBeAttached({ timeout: 30_000 });
-        await expect(message).toHaveText(
-          `Read @"docs/release notes.md" then /review it${await timestamp.textContent()}`,
-        );
+        await expect(message.getByTestId("user-message-timestamp")).toBeAttached({
+          timeout: 30_000,
+        });
+        await expectSentPills(message, pillLabels);
         await expectComposerEditable(page);
+      });
+
+      await test.step("Chat Find matches the directory a file pill leaves out", async () => {
+        await openChatFind(page);
+        await chatFindQuery(page).fill("docs/release");
+        await expect(chatFindStatus(page)).toHaveText("1 of 1");
+        await expectChatFindHighlight(page, "release notes.md");
+        await page.keyboard.press("Escape");
+        await expect(chatFindQuery(page)).toHaveCount(0);
+      });
+
+      await test.step("selection, Copy, recall and rewind give back the text as written", async () => {
+        expect(await copyByDragging(page, message)).toBe(prompt);
+        expect(await copyWithButton(page, message)).toBe(prompt);
+
+        await composerLocator(page).click();
+        await composerLocator(page).press("ArrowUp");
+        await expectComposerText(page, prompt);
+        await composerLocator(page).press("ArrowDown");
+        await expectComposerText(page, "");
+
+        await rewindConversationAt(message, sentPills(message).first());
+        await expect(page.getByTestId("user-message")).toHaveCount(0, { timeout: 30_000 });
+        await expectComposerText(page, prompt);
+        await expect(composerPill(page, "release notes.md")).toBeVisible();
+        await fillComposerDraft(page, "");
       });
 
       await test.step("picking a file in the middle of a draft keeps the caret after it", async () => {
@@ -1461,6 +1646,62 @@ test.describe("Composer autocomplete, mentions, and recall", () => {
       });
     } finally {
       await session.cleanup();
+    }
+  });
+
+  test("keeps the first prompt's pills while the draft's new agent lists its commands", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    installCommandsTransformer(gate);
+    const agentCommands = gate.routeClientRequests(
+      (request) =>
+        request.type === "list_commands_request" && !("draftConfig" in request) ? "hold" : null,
+      "The agent's command list is held to observe the handoff",
+    );
+    const workspace = await seedWorkspace({
+      repoPrefix: "composer-pills-handoff-",
+      repo: { files: [{ path: RELEASE_NOTES, content: "# Notes\n" }] },
+    });
+    const message = page.getByTestId("user-message").first();
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await switchWorkspaceViaSidebar({
+        page,
+        serverId: getServerId(),
+        workspaceId: workspace.workspaceId,
+      });
+      await clickNewChat(page);
+      await selectModel(page, "one-minute-stream");
+      await composerLocator(page).click();
+      await pickSuggestion(page, "Read @release", RELEASE_NOTES);
+      await page.keyboard.type("then /rev", { delay: 40 });
+      await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      await page.keyboard.press("Tab");
+      await expect(autocompletePopover(page)).toBeHidden();
+      const paintedPills = await recordSentPillFrames(page);
+      await page.keyboard.press("Enter");
+
+      await expect(message).toBeVisible({ timeout: 30_000 });
+      await expectSentPills(message, ["release notes.md", "/review"]);
+      await agentCommands.waitForHeldRequest();
+      await expect(message).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+      await expectSentPills(message, ["release notes.md", "/review"]);
+
+      agentCommands.release();
+      agentCommands.remove();
+      await composerLocator(page).click();
+      await page.keyboard.type("/rev", { delay: 40 });
+      await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      expect(await paintedPills()).toEqual(["release notes.md | /review"]);
+    } finally {
+      await workspace.cleanup();
     }
   });
 

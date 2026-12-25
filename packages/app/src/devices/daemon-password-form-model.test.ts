@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  changeDaemonPassword,
   DAEMON_PASSWORD_MAX_BYTES,
   DAEMON_PASSWORD_MIN_CHARS,
   openDaemonPasswordForm,
@@ -7,25 +8,6 @@ import {
 } from "./daemon-password-form-model";
 
 describe("daemon password form model", () => {
-  test("disabling access control removes the password and cannot become a password change", () => {
-    const form = openDaemonPasswordForm({
-      mode: "disableAccessControl",
-      isLocalCredential: false,
-    });
-
-    form.backToChangeStep();
-    expect(form.getState().step).toBe("disableAccessControl");
-
-    expect(form.beginSubmit()).toEqual({ valid: false });
-    expect(form.getState().fieldErrors.currentPassword).toBe("current_password_required");
-
-    form.setCurrentPassword("secret-pass");
-    expect(form.beginSubmit()).toEqual({
-      valid: true,
-      payload: { password: null, currentPassword: "secret-pass" },
-    });
-  });
-
   test("set mode validates min 8 chars, max 72 UTF-8 bytes, and confirmation match", () => {
     const form = openDaemonPasswordForm({
       mode: "set",
@@ -196,5 +178,68 @@ describe("daemon password form model", () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  /** What the sheet's submit saves on this device. */
+  async function savedByChange(input: {
+    password: string | null;
+    /** Over the relay, or as the desktop's own host: owner socket only. */
+    route?: "relay" | "ownerSocket";
+    savedPassword?: string;
+  }) {
+    const ownerSocket = input.route === "ownerSocket";
+    const saved: string[] = [];
+    await changeDaemonPassword({
+      client: {
+        setDaemonPassword: async () => ({
+          requestId: "req_password",
+          passwordConfigured: input.password !== null,
+          disconnectedSessionCount: 0,
+        }),
+        getLastServerInfoMessage: () => ({
+          status: "server_info",
+          serverId: "srv_password",
+          hostname: "test",
+          version: "0.9.0",
+          features: { daemonAccounts: true },
+          localCredentialAuth: ownerSocket,
+        }),
+      },
+      payload: { password: input.password },
+      connections: [
+        ownerSocket
+          ? { id: "socket:/tmp/paseo.sock", type: "directSocket", path: "/tmp/paseo.sock" }
+          : {
+              id: "relay:relay.paseo.sh:443",
+              type: "relay",
+              relayEndpoint: "relay.paseo.sh:443",
+              daemonPublicKeyB64: "pk",
+            },
+      ],
+      savedPassword: input.savedPassword,
+      saveHostPassword: async (password) => {
+        saved.push(password);
+      },
+    });
+    return saved;
+  }
+
+  test("changing the password saves the new one on this device", async () => {
+    expect(await savedByChange({ password: "new-password" })).toEqual(["new-password"]);
+  });
+
+  test("removing the password clears the copy saved on this device", async () => {
+    expect(await savedByChange({ password: null })).toEqual([""]);
+  });
+
+  test("a local-only profile updates the copy it kept from a route it no longer has", async () => {
+    const kept = { route: "ownerSocket", savedPassword: "old-password" } as const;
+
+    expect(await savedByChange({ ...kept, password: "new-password" })).toEqual(["new-password"]);
+    expect(await savedByChange({ ...kept, password: null })).toEqual([""]);
+  });
+
+  test("a local-only profile with no saved copy does not start one", async () => {
+    expect(await savedByChange({ route: "ownerSocket", password: "new-password" })).toEqual([]);
   });
 });

@@ -6,6 +6,7 @@ import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
+import { signInRulesOf } from "./sign-in-status";
 import { useAccessStatus } from "./use-daemon-access";
 
 /** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
@@ -86,13 +87,7 @@ export function useInviteEndpoints(serverId: string): {
     const tailscaleAddress = tailscale?.state === "on" ? (tailscale.address ?? null) : null;
     const policy = accessQuery.isError ? undefined : accessQuery.data?.policy;
     return {
-      admission: policy
-        ? {
-            protectionOff: policy.mode === "open",
-            relayRequiresAuth: policy.relayRequiresAuth,
-            passwordConfigured,
-          }
-        : null,
+      signInRules: policy ? signInRulesOf(policy, passwordConfigured) : null,
       relayPairingUrl: relayOffer?.relayEnabled && relayOffer.url ? relayOffer.url : null,
       canEnableRelay: canConfigureRelay && relayOffer?.relayEnabled === false,
       directEndpoints: directEndpointsOf(status, tailscaleAddress),
