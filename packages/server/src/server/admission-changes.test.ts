@@ -365,6 +365,24 @@ describe("removing the password", () => {
     expect(await caller.status()).toBe("closed 4401 Credential revoked");
   });
 
+  test("refuses a device whose key has since joined another account, which a new password then disconnects", async () => {
+    const host = await hosts.start("off", "config.json");
+    const key = createDeviceKey();
+    const caller = await host.connect("direct", passwordAlone(key));
+    const joined = await host.connect("direct", { key, invite: host.seed.invitations.direct });
+    expect(joined.outcome).toBe("Invitee collaborator + device credential");
+
+    const removal = await remove(caller);
+    const passwordOnly = await host.admissionOutcome("direct", { password: PASSWORD });
+    await (await host.operator()).setDaemonPassword({ password: NEW_PASSWORD });
+
+    expect({ removal, passwordOnly, "caller, new password": await caller.status() }).toEqual({
+      removal: REFUSED,
+      passwordOnly: "owner",
+      "caller, new password": PASSWORD_WRONG,
+    });
+  });
+
   test("never signs in the local route", async () => {
     const host = await hosts.start("off", "config.json");
     const key = createDeviceKey();

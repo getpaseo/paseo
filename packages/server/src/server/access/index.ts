@@ -952,6 +952,8 @@ export class AccessService {
     }
     const signIn = this.findSignIn(provenDevice);
     if (signIn?.kind === "admitted" && signIn.admission.credentialId) {
+      // A key that has since joined another account is not this caller's way back in.
+      if (signIn.admission.accountId !== caller.accountId) return { kind: "locked_out" };
       return { kind: "signed_in", credentialId: signIn.admission.credentialId, stored: false };
     }
     return { kind: "signed_in", credentialId: this.saveOwnerSignIn(provenDevice).id, stored: true };
