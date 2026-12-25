@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import type { AgentTimelineItem } from "../../../agent-sdk-types.js";
 import { normalizeProviderReplayTimestamp } from "../../../provider-history-timestamps.js";
 import type { ProviderSubagentStatus } from "../../../provider-subagents/store.js";
@@ -18,18 +20,16 @@ import { buildClaudeSubagentSubtitle, type ClaudeSubagentUsage } from "./present
  * canonical id the live stream uses — it is the bridge that lets the two paths agree.
  */
 
-export interface ClaudeSubagentMeta {
-  agentType?: string;
-  description?: string;
-  toolUseId?: string;
-  spawnDepth?: number;
+const ClaudeSubagentMetaSchema = z.object({
+  agentType: z.string().optional().catch(undefined),
+  description: z.string().optional().catch(undefined),
+  toolUseId: z.string().optional().catch(undefined),
+  spawnDepth: z.number().optional().catch(undefined),
   /** Claude Code sets this once the child's run has ended. */
-  finished?: boolean;
-}
+  finished: z.boolean().optional().catch(undefined),
+});
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export type ClaudeSubagentMeta = z.infer<typeof ClaudeSubagentMetaSchema>;
 
 /**
  * Parse a sidecar meta file. This is undocumented Claude Code internals, so every field is
@@ -43,29 +43,15 @@ export function parseClaudeSubagentMeta(contents: string): ClaudeSubagentMeta | 
   } catch {
     return null;
   }
-  if (!isPlainRecord(parsed)) return null;
-  const meta: ClaudeSubagentMeta = {};
-  let hasAnyField = false;
-  if (typeof parsed.agentType === "string") {
-    meta.agentType = parsed.agentType;
-    hasAnyField = true;
-  }
-  if (typeof parsed.description === "string") {
-    meta.description = parsed.description;
-    hasAnyField = true;
-  }
-  if (typeof parsed.toolUseId === "string") {
-    meta.toolUseId = parsed.toolUseId;
-    hasAnyField = true;
-  }
-  if (typeof parsed.spawnDepth === "number" && Number.isFinite(parsed.spawnDepth)) {
-    meta.spawnDepth = parsed.spawnDepth;
-    hasAnyField = true;
-  }
-  if (typeof parsed.finished === "boolean") {
-    meta.finished = parsed.finished;
-    hasAnyField = true;
-  }
+  const result = ClaudeSubagentMetaSchema.safeParse(parsed);
+  if (!result.success) return null;
+  const meta = result.data;
+  const hasAnyField =
+    meta.agentType !== undefined ||
+    meta.description !== undefined ||
+    meta.toolUseId !== undefined ||
+    meta.spawnDepth !== undefined ||
+    meta.finished !== undefined;
   return hasAnyField ? meta : null;
 }
 
@@ -94,6 +80,17 @@ function readRuntime(entry: ClaudeReplayEntry): { model?: string; effort?: strin
 }
 
 /**
+ * Token counters as Claude Code stamps them onto an assistant entry. Undocumented internals, so
+ * every field is optional and a wrong-typed field reads as absent rather than failing the entry.
+ */
+const ClaudeReplayUsageSchema = z.object({
+  input_tokens: z.number().optional().catch(undefined),
+  cache_creation_input_tokens: z.number().optional().catch(undefined),
+  cache_read_input_tokens: z.number().optional().catch(undefined),
+  output_tokens: z.number().optional().catch(undefined),
+});
+
+/**
  * The one number the live path calls `total_tokens`.
  *
  * This is not a guess. Claude Code 2.1.220 finalizes a subagent by summing the usage block of the
@@ -104,35 +101,21 @@ function readRuntime(entry: ClaudeReplayEntry): { model?: string; effort?: strin
  * thousands: the reused prompt cache dominates it. Summing per-entry usage instead would multiply
  * the cached prefix by the turn count and report a number several times larger than the live path.
  */
-export function readTotalTokens(raw: unknown): number | undefined {
-  if (!isPlainRecord(raw)) return undefined;
-  let total = 0;
-  let hasAnyCounter = false;
-
-  const inputTokens = raw.input_tokens;
-  if (typeof inputTokens === "number" && Number.isFinite(inputTokens)) {
-    total += inputTokens;
-    hasAnyCounter = true;
-  }
-  const cacheCreationTokens = raw.cache_creation_input_tokens;
-  if (typeof cacheCreationTokens === "number" && Number.isFinite(cacheCreationTokens)) {
-    total += cacheCreationTokens;
-    hasAnyCounter = true;
-  }
-  const cacheReadTokens = raw.cache_read_input_tokens;
-  if (typeof cacheReadTokens === "number" && Number.isFinite(cacheReadTokens)) {
-    total += cacheReadTokens;
-    hasAnyCounter = true;
-  }
-  const outputTokens = raw.output_tokens;
-  if (typeof outputTokens === "number" && Number.isFinite(outputTokens)) {
-    total += outputTokens;
-    hasAnyCounter = true;
-  }
-
+function readTotalTokens(raw: unknown): number | undefined {
+  const parsed = ClaudeReplayUsageSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+  const { input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens } =
+    parsed.data;
+  const counters = [
+    input_tokens,
+    cache_creation_input_tokens,
+    cache_read_input_tokens,
+    output_tokens,
+  ];
   // An object with none of the four counters is not a usage block; reporting 0 would claim the
   // subagent spent nothing.
-  return hasAnyCounter ? total : undefined;
+  if (counters.every((counter) => counter === undefined)) return undefined;
+  return counters.reduce((total: number, counter) => total + (counter ?? 0), 0);
 }
 
 /**

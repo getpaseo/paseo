@@ -18,9 +18,11 @@ import {
   type AgentPermissionAction,
   type AgentCapabilityFlags,
   type AgentClient,
+  type NativeSessionStoreInstance,
   type AgentCreateSessionOptions,
   type AgentOptionControl,
   type AgentLaunchContext,
+  resolveResumeSessionConfig,
   type AgentResumeSessionOptions,
   type AgentMode,
   type AgentModelDefinition,
@@ -74,6 +76,8 @@ import { z } from "zod";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
+import { codexInstanceHome, resolveCodexHomeDir } from "./codex/home.js";
+import { codexModelProvider, normalizeOpenAICompatibleBaseUrl } from "./codex/model-provider.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
 import {
   commandExitMessage,
@@ -425,8 +429,31 @@ function shouldPromoteThreadResponseToAutoReview(params: {
   );
 }
 
+function isValidCodexMode(modeId: string): boolean {
+  return modeId in MODE_PRESETS;
+}
+
+function resolveInitialCodexMode(modeId: string | undefined): {
+  invalidModeId: string | null;
+  hasWorkflowModeOverride: boolean;
+  currentMode: string;
+} {
+  if (modeId !== undefined && !isValidCodexMode(modeId)) {
+    return {
+      invalidModeId: modeId,
+      hasWorkflowModeOverride: false,
+      currentMode: DEFAULT_CODEX_MODE_ID,
+    };
+  }
+  return {
+    invalidModeId: null,
+    hasWorkflowModeOverride: modeId !== undefined,
+    currentMode: modeId ?? DEFAULT_CODEX_MODE_ID,
+  };
+}
+
 function validateCodexMode(modeId: string): void {
-  if (!(modeId in MODE_PRESETS)) {
+  if (!isValidCodexMode(modeId)) {
     const validModes = Object.keys(MODE_PRESETS).join(", ");
     throw new Error(`Invalid Codex mode "${modeId}". Valid modes are: ${validModes}`);
   }
@@ -717,10 +744,6 @@ async function checkCodexLaunchAvailable(launch: ResolvedProviderLaunch) {
     command: "codex",
     resolvePath: findDefaultCodexBinary,
   });
-}
-
-function resolveCodexHomeDir(env: NodeJS.ProcessEnv): string {
-  return env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
 }
 
 function decodeEscapedChar(next: string): string {
@@ -2960,7 +2983,7 @@ function codexTurnErrorCode(info: unknown): string | undefined {
   return keys.length === 1 ? keys[0] : undefined;
 }
 
-export type ParsedCodexNotification =
+type ParsedCodexNotification =
   | { kind: "thread_started"; threadId: string }
   | { kind: "turn_started"; turnId: string; threadId: string | null }
   | {
@@ -3126,7 +3149,7 @@ function summarizeCodexMcpStartupError(
   return "Startup error details omitted";
 }
 
-export const CodexNotificationSchema = z.union([
+const CodexNotificationSchema = z.union([
   z
     .object({
       method: z.literal("hook/completed"),
@@ -3723,733 +3746,6 @@ export const CodexNotificationSchema = z.union([
     ),
 ]);
 
-type NotificationRecord = Record<string, unknown>;
-
-function isNotificationRecord(value: unknown): value is NotificationRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isOptionalString(value: unknown): value is string | undefined {
-  return value === undefined || typeof value === "string";
-}
-
-function isNullableOptionalString(value: unknown): value is string | null | undefined {
-  return value === undefined || value === null || typeof value === "string";
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isNullableOptionalNumber(value: unknown): value is number | null | undefined {
-  return value === undefined || value === null || isFiniteNumber(value);
-}
-
-function isOptionalBoolean(value: unknown): value is boolean | undefined {
-  return value === undefined || typeof value === "boolean";
-}
-
-function isOptionalStringOrNumber(value: unknown): value is string | number | undefined {
-  return value === undefined || typeof value === "string" || isFiniteNumber(value);
-}
-
-function isOptionalNonNegativeSafeInt(value: unknown): value is number | undefined {
-  return (
-    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
-  );
-}
-
-function invalidNotificationPayload(method: string, params: unknown): ParsedCodexNotification {
-  return { kind: "invalid_payload", method, params };
-}
-
-function getValidatedCodexEventMsg(
-  params: unknown,
-  expectedType: string,
-): { record: NotificationRecord; msg: NotificationRecord; threadId: string | null } | null {
-  if (!isNotificationRecord(params)) {
-    return null;
-  }
-  const topThreadId = params.threadId;
-  const topThreadIdSnake = params.thread_id;
-  if (!isOptionalString(topThreadId) || !isOptionalString(topThreadIdSnake)) {
-    return null;
-  }
-  const msg = params.msg;
-  if (!isNotificationRecord(msg) || msg.type !== expectedType) {
-    return null;
-  }
-  const msgThreadId = msg.threadId;
-  const msgThreadIdSnake = msg.thread_id;
-  if (!isOptionalString(msgThreadId) || !isOptionalString(msgThreadIdSnake)) {
-    return null;
-  }
-  return {
-    record: params,
-    msg,
-    threadId: topThreadId ?? topThreadIdSnake ?? msgThreadId ?? msgThreadIdSnake ?? null,
-  };
-}
-
-function hasValidOptionalIdPair(
-  record: NotificationRecord,
-  camelKey: string,
-  snakeKey: string,
-): boolean {
-  return isOptionalString(record[camelKey]) && isOptionalString(record[snakeKey]);
-}
-
-function readOptionalIdPair(
-  primary: NotificationRecord,
-  secondary: NotificationRecord,
-  camelKey: string,
-  snakeKey: string,
-): string | null {
-  return (
-    (primary[camelKey] as string | undefined) ??
-    (primary[snakeKey] as string | undefined) ??
-    (secondary[camelKey] as string | undefined) ??
-    (secondary[snakeKey] as string | undefined) ??
-    null
-  );
-}
-
-function isValidItemRecord(
-  value: unknown,
-): value is { id?: string; type?: string; [key: string]: unknown } {
-  return isNotificationRecord(value) && isOptionalString(value.id) && isOptionalString(value.type);
-}
-
-function parseItemTextDeltaNotification(
-  method: string,
-  params: unknown,
-  kind: "agent_message_delta" | "reasoning_delta",
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { itemId, delta, threadId } = params;
-  if (typeof itemId !== "string" || typeof delta !== "string" || !isOptionalString(threadId)) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind,
-    itemId,
-    delta,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseExecCommandOutputDeltaNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "exec_command_output_delta");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { msg, threadId } = event;
-  const callId = msg.call_id;
-  const stream = msg.stream;
-  const chunk = msg.chunk;
-  const delta = msg.delta;
-  if (
-    !isOptionalString(callId) ||
-    !isOptionalString(stream) ||
-    !isOptionalString(chunk) ||
-    !isOptionalString(delta)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "exec_command_output_delta",
-    callId: callId ?? null,
-    stream: stream ?? null,
-    chunk: chunk ?? delta ?? null,
-    threadId,
-  };
-}
-
-function parseFileChangeOutputDeltaNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, itemId, delta, chunk } = params;
-  if (
-    !isOptionalString(threadId) ||
-    typeof itemId !== "string" ||
-    !isOptionalString(delta) ||
-    !isOptionalString(chunk)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "file_change_output_delta",
-    itemId,
-    delta: delta ?? chunk ?? null,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseItemLifecycleNotification(
-  method: string,
-  params: unknown,
-  kind: "item_started" | "item_completed",
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, turnId, item } = params;
-  if (!isOptionalString(threadId) || !isOptionalString(turnId) || !isValidItemRecord(item)) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind,
-    source: "item",
-    threadId: threadId ?? null,
-    turnId: turnId ?? null,
-    item,
-  };
-}
-
-function parseCodexEventItemLifecycle(
-  method: string,
-  params: unknown,
-  kind: "item_started" | "item_completed",
-): ParsedCodexNotification {
-  if (
-    !isNotificationRecord(params) ||
-    !hasValidOptionalIdPair(params, "threadId", "thread_id") ||
-    !hasValidOptionalIdPair(params, "turnId", "turn_id")
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  const msg = params.msg;
-  if (
-    !isNotificationRecord(msg) ||
-    (msg.type !== "item_started" && msg.type !== "item_completed") ||
-    !hasValidOptionalIdPair(msg, "threadId", "thread_id") ||
-    !hasValidOptionalIdPair(msg, "turnId", "turn_id") ||
-    !isValidItemRecord(msg.item)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind,
-    source: "codex_event",
-    threadId: readOptionalIdPair(params, msg, "threadId", "thread_id"),
-    turnId: readOptionalIdPair(params, msg, "turnId", "turn_id"),
-    item: msg.item,
-  };
-}
-
-function parseThreadStartedNotification(method: string, params: unknown): ParsedCodexNotification {
-  if (!isNotificationRecord(params) || !isNotificationRecord(params.thread)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const threadId = params.thread.id;
-  if (typeof threadId !== "string") {
-    return invalidNotificationPayload(method, params);
-  }
-  return { kind: "thread_started", threadId };
-}
-
-function parseTurnStartedNotification(method: string, params: unknown): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, turn } = params;
-  if (!isOptionalString(threadId) || !isNotificationRecord(turn) || typeof turn.id !== "string") {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "turn_started",
-    turnId: turn.id,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseTurnCompletedNotification(method: string, params: unknown): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, turn } = params;
-  if (
-    !isOptionalString(threadId) ||
-    !isNotificationRecord(turn) ||
-    !isOptionalString(turn.id) ||
-    typeof turn.status !== "string"
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  let errorMessage: string | null = null;
-  let errorCode: string | undefined;
-  if (turn.error !== undefined && turn.error !== null) {
-    if (!isNotificationRecord(turn.error) || !isOptionalString(turn.error.message)) {
-      return invalidNotificationPayload(method, params);
-    }
-    errorMessage = turn.error.message ?? null;
-    errorCode = codexTurnErrorCode(turn.error.codexErrorInfo);
-  }
-  return {
-    kind: "turn_completed",
-    status: turn.status,
-    errorMessage,
-    errorCode,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseTurnErrorNotification(method: string, params: unknown): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, willRetry, error } = params;
-  if (
-    !isOptionalString(threadId) ||
-    typeof willRetry !== "boolean" ||
-    !isNotificationRecord(error) ||
-    typeof error.message !== "string" ||
-    !isNullableOptionalString(error.additionalDetails)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "turn_error",
-    message: error.message,
-    details: error.additionalDetails ?? null,
-    willRetry,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseWarningNotification(method: string, params: unknown): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, message } = params;
-  if (!isNullableOptionalString(threadId) || typeof message !== "string") {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "warning",
-    message,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseTurnPlanUpdatedNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, plan } = params;
-  if (!isOptionalString(threadId) || !Array.isArray(plan)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const parsedPlan: Array<{ step: string | null; status: string | null }> = [];
-  for (let i = 0; i < plan.length; i += 1) {
-    const entry = plan[i];
-    if (
-      !isNotificationRecord(entry) ||
-      !isOptionalString(entry.step) ||
-      !isOptionalString(entry.status)
-    ) {
-      return invalidNotificationPayload(method, params);
-    }
-    parsedPlan.push({
-      step: entry.step ?? null,
-      status: entry.status ?? null,
-    });
-  }
-  return {
-    kind: "plan_updated",
-    plan: parsedPlan,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseTurnDiffUpdatedNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, diff } = params;
-  if (!isOptionalString(threadId) || typeof diff !== "string") {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "diff_updated",
-    diff,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseTokenUsageUpdatedNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId } = params;
-  if (!isOptionalString(threadId) || !Object.hasOwn(params, "tokenUsage")) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "token_usage_updated",
-    tokenUsage: params.tokenUsage,
-    threadId: threadId ?? null,
-  };
-}
-
-function parseContextCompactedNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, turnId } = params;
-  if (typeof threadId !== "string" || !isOptionalString(turnId)) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "context_compacted",
-    threadId,
-    turnId: turnId ?? null,
-  };
-}
-
-function parseExecCommandBeginNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "exec_command_begin");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { msg, threadId } = event;
-  const callId = msg.call_id;
-  const cwd = msg.cwd;
-  if (!isOptionalString(callId) || !isOptionalString(cwd)) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "exec_command_started",
-    callId: callId ?? null,
-    command: msg.command ?? null,
-    cwd: cwd ?? null,
-    threadId,
-  };
-}
-
-function hasValidExecCommandEndOutputFields(msg: NotificationRecord): boolean {
-  return (
-    isOptionalString(msg.stdout) &&
-    isOptionalString(msg.stderr) &&
-    isNullableOptionalString(msg.aggregated_output) &&
-    isNullableOptionalString(msg.aggregatedOutput) &&
-    isOptionalString(msg.formatted_output)
-  );
-}
-
-function parseExecCommandEndNotification(method: string, params: unknown): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "exec_command_end");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { msg, threadId } = event;
-  if (
-    !isOptionalString(msg.call_id) ||
-    !isOptionalString(msg.cwd) ||
-    !hasValidExecCommandEndOutputFields(msg) ||
-    !isNullableOptionalNumber(msg.exit_code) ||
-    !isNullableOptionalNumber(msg.exitCode) ||
-    !isOptionalBoolean(msg.success)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "exec_command_completed",
-    callId: (msg.call_id as string | undefined) ?? null,
-    command: msg.command ?? null,
-    cwd: (msg.cwd as string | undefined) ?? null,
-    output:
-      (msg.aggregated_output as string | null | undefined) ??
-      (msg.aggregatedOutput as string | null | undefined) ??
-      (msg.formatted_output as string | undefined) ??
-      (msg.stdout as string | undefined) ??
-      null,
-    exitCode:
-      (msg.exit_code as number | null | undefined) ??
-      (msg.exitCode as number | null | undefined) ??
-      null,
-    success: (msg.success as boolean | undefined) ?? null,
-    stderr: (msg.stderr as string | undefined) ?? null,
-    threadId,
-  };
-}
-
-function parseCodexEventTerminalInteractionNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "terminal_interaction");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { msg, threadId } = event;
-  const callId = msg.call_id;
-  const processId = msg.process_id;
-  const stdin = msg.stdin;
-  if (
-    !isOptionalString(callId) ||
-    !isOptionalStringOrNumber(processId) ||
-    !isOptionalString(stdin)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "terminal_interaction",
-    source: "codex_event",
-    callId: callId ?? null,
-    processId: typeof processId === "number" ? String(processId) : (processId ?? null),
-    stdin: stdin ?? null,
-    threadId,
-  };
-}
-
-function parseItemTerminalInteractionNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params)) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { threadId, itemId, processId, stdin } = params;
-  if (
-    !isOptionalString(threadId) ||
-    !isOptionalString(itemId) ||
-    !isOptionalStringOrNumber(processId) ||
-    !isOptionalString(stdin)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "terminal_interaction",
-    source: "item",
-    callId: itemId ?? null,
-    processId: typeof processId === "number" ? String(processId) : (processId ?? null),
-    stdin: stdin ?? null,
-    threadId: threadId ?? null,
-  };
-}
-
-function parsePatchApplyBeginNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "patch_apply_begin");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { msg, threadId } = event;
-  const callId = msg.call_id;
-  if (!isOptionalString(callId)) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "patch_apply_started",
-    callId: callId ?? null,
-    changes: msg.changes ?? null,
-    threadId,
-  };
-}
-
-function parsePatchApplyEndNotification(method: string, params: unknown): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "patch_apply_end");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { msg, threadId } = event;
-  const callId = msg.call_id;
-  const stdout = msg.stdout;
-  const stderr = msg.stderr;
-  const success = msg.success;
-  if (
-    !isOptionalString(callId) ||
-    !isOptionalString(stdout) ||
-    !isOptionalString(stderr) ||
-    !isOptionalBoolean(success)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "patch_apply_completed",
-    callId: callId ?? null,
-    changes: msg.changes ?? null,
-    stdout: stdout ?? null,
-    stderr: stderr ?? null,
-    success: success ?? null,
-    threadId,
-  };
-}
-
-function parseCodexEventTurnDiffNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "turn_diff");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const { msg, threadId } = event;
-  const unifiedDiff = msg.unified_diff;
-  const diff = msg.diff;
-  if (!isOptionalString(unifiedDiff) || !isOptionalString(diff)) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "diff_updated",
-    diff: unifiedDiff ?? diff ?? "",
-    threadId,
-  };
-}
-
-function parseCodexEventTurnAbortedNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "turn_aborted");
-  if (!event || !isOptionalString(event.msg.reason)) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "turn_completed",
-    status: "interrupted",
-    errorMessage: null,
-    threadId: event.threadId,
-  };
-}
-
-function parseCodexEventTaskCompleteNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "task_complete");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "turn_completed",
-    status: "completed",
-    errorMessage: null,
-    threadId: event.threadId,
-  };
-}
-
-function parseThreadRolledBackNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  const event = getValidatedCodexEventMsg(params, "thread_rolled_back");
-  if (!event) {
-    return invalidNotificationPayload(method, params);
-  }
-  const numTurnsSnake = event.msg.num_turns;
-  const numTurnsCamel = event.msg.numTurns;
-  if (
-    !isOptionalNonNegativeSafeInt(numTurnsSnake) ||
-    !isOptionalNonNegativeSafeInt(numTurnsCamel)
-  ) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "thread_rolled_back",
-    numTurns: numTurnsSnake ?? numTurnsCamel ?? 0,
-    threadId: event.threadId,
-  };
-}
-
-function parseRateLimitsUpdatedNotification(
-  method: string,
-  params: unknown,
-): ParsedCodexNotification {
-  if (!isNotificationRecord(params) || !Object.hasOwn(params, "rateLimits")) {
-    return invalidNotificationPayload(method, params);
-  }
-  return {
-    kind: "rate_limits_updated",
-    rateLimits: params.rateLimits,
-    threadId: null,
-  };
-}
-
-type CodexNotificationHandler = (method: string, params: unknown) => ParsedCodexNotification;
-
-const CODEX_NOTIFICATION_HANDLERS: Record<string, CodexNotificationHandler> = Object.assign(
-  Object.create(null) as Record<string, CodexNotificationHandler>,
-  {
-    "item/fileChange/outputDelta": parseFileChangeOutputDeltaNotification,
-    "item/completed": (method: string, params: unknown) =>
-      parseItemLifecycleNotification(method, params, "item_completed"),
-    "item/started": (method: string, params: unknown) =>
-      parseItemLifecycleNotification(method, params, "item_started"),
-    "codex/event/item_started": (method: string, params: unknown) =>
-      parseCodexEventItemLifecycle(method, params, "item_started"),
-    "codex/event/item_completed": (method: string, params: unknown) =>
-      parseCodexEventItemLifecycle(method, params, "item_completed"),
-    "thread/started": parseThreadStartedNotification,
-    "turn/started": parseTurnStartedNotification,
-    "turn/completed": parseTurnCompletedNotification,
-    error: parseTurnErrorNotification,
-    warning: parseWarningNotification,
-    "turn/plan/updated": parseTurnPlanUpdatedNotification,
-    "turn/diff/updated": parseTurnDiffUpdatedNotification,
-    "thread/tokenUsage/updated": parseTokenUsageUpdatedNotification,
-    "thread/compacted": parseContextCompactedNotification,
-    "codex/event/exec_command_begin": parseExecCommandBeginNotification,
-    "codex/event/exec_command_end": parseExecCommandEndNotification,
-    "codex/event/terminal_interaction": parseCodexEventTerminalInteractionNotification,
-    "item/commandExecution/terminalInteraction": parseItemTerminalInteractionNotification,
-    "codex/event/patch_apply_begin": parsePatchApplyBeginNotification,
-    "codex/event/patch_apply_end": parsePatchApplyEndNotification,
-    "codex/event/turn_diff": parseCodexEventTurnDiffNotification,
-    "codex/event/turn_aborted": parseCodexEventTurnAbortedNotification,
-    "codex/event/task_complete": parseCodexEventTaskCompleteNotification,
-    "codex/event/thread_rolled_back": parseThreadRolledBackNotification,
-    "account/rateLimits/updated": parseRateLimitsUpdatedNotification,
-  },
-);
-
-export function parseCodexNotification(method: string, params: unknown): ParsedCodexNotification {
-  if (typeof method !== "string") {
-    return CodexNotificationSchema.parse({ method, params });
-  }
-  if (method === "item/agentMessage/delta") {
-    return parseItemTextDeltaNotification(method, params, "agent_message_delta");
-  }
-  if (method === "item/reasoning/summaryTextDelta") {
-    return parseItemTextDeltaNotification(method, params, "reasoning_delta");
-  }
-  if (method === "codex/event/exec_command_output_delta") {
-    return parseExecCommandOutputDeltaNotification(method, params);
-  }
-  const handler = CODEX_NOTIFICATION_HANDLERS[method];
-  if (handler) {
-    return handler(method, params);
-  }
-  return { kind: "unknown_method", method, params };
-}
-
 async function readCodexConfiguredDefaults(
   client: CodexAppServerClient,
   logger: Logger,
@@ -4621,18 +3917,6 @@ function buildCodexAppServerInitializeParams(): {
   };
 }
 
-function normalizeOpenAICompatibleBaseUrl(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const withoutTrailingSlashes = trimmed.replace(/\/+$/u, "");
-  if (withoutTrailingSlashes.endsWith("/v1")) {
-    return withoutTrailingSlashes;
-  }
-  return `${withoutTrailingSlashes}/v1`;
-}
-
 interface CodexCustomProviderConfig {
   model_provider: string;
   model_providers: Record<string, Record<string, unknown>>;
@@ -4653,19 +3937,12 @@ function buildCodexCustomProviderConfig(
   if (!normalizedBaseUrl) {
     return null;
   }
-  const providerConfig: Record<string, unknown> = {
+  const { key: providerKey, config: providerConfig } = codexModelProvider({
+    providerId: providerInstance.id,
     name: providerInstance.label,
-    base_url: normalizedBaseUrl,
-    wire_api: "responses",
-  };
-  if (runtimeSettings?.env?.OPENAI_API_KEY?.trim()) {
-    providerConfig.env_key = "OPENAI_API_KEY";
-    providerConfig.requires_openai_auth = false;
-  }
-  // Namespace Paseo ids so they cannot override Codex's built-ins. A colon is
-  // forbidden in Paseo ids, keeping these keys distinct from every legacy id
-  // when both generations are listed together.
-  const providerKey = `paseo:${providerInstance.id}`;
+    baseUrl: normalizedBaseUrl,
+    usesEnvironmentKey: Boolean(runtimeSettings?.env?.OPENAI_API_KEY?.trim()),
+  });
   return {
     model_provider: providerKey,
     model_providers: {
@@ -4720,6 +3997,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private readonly asyncQuestions: CodexAsyncQuestions;
   private readonly codexHome: string;
   private currentMode: string;
+  private invalidModeId: string | null = null;
   private hasWorkflowModeOverride: boolean;
   private providerOptions: CodexProviderOptions;
   private resolvedWorkspaceWrite: NonNullable<
@@ -4810,10 +4088,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private emittedProviderSubagentUserMessageKeys = new Set<string>();
   private subAgentCallsByCallId = new Map<string, CodexSubAgentCallState>();
   private subAgentCallIdByChildThreadId = new Map<string, string>();
-  private pendingSubAgentNotificationsByThreadId = new Map<
-    string,
-    HeadCursorQueue<ParsedCodexNotification>
-  >();
+  private pendingSubAgentNotificationsByThreadId = new Map<string, ParsedCodexNotification[]>();
   private warnedUnknownNotificationMethods = new Set<string>();
   private warnedInvalidNotificationPayloads = new Set<string>();
   private warnedIncompleteEditToolCallIds = new Set<string>();
@@ -4899,11 +4174,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       provider: CODEX_PROVIDER,
       agentId: this.agentId,
     });
-    if (config.modeId !== undefined) {
-      validateCodexMode(config.modeId);
-    }
-    this.hasWorkflowModeOverride = config.modeId !== undefined;
-    this.currentMode = config.modeId ?? DEFAULT_CODEX_MODE_ID;
+    const initialMode = resolveInitialCodexMode(config.modeId);
+    this.invalidModeId = initialMode.invalidModeId;
+    this.hasWorkflowModeOverride = initialMode.hasWorkflowModeOverride;
+    this.currentMode = initialMode.currentMode;
     this.providerOptions =
       validateProviderOptions("codex", CodexProviderOptionsSchema, config.providerOptions) ?? {};
     this.config = config;
@@ -5289,8 +4563,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!match) return null;
 
     const settings: Record<string, unknown> = {};
-    if (match.model) settings.model = match.model;
-    if (match.reasoning_effort) settings.reasoning_effort = match.reasoning_effort;
     // Codex applies thread instructions separately. Null asks it to supply the
     // built-in collaboration mode instructions instead of replacing them.
     settings.developer_instructions = match.developer_instructions ?? null;
@@ -5508,27 +4780,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     client: CodexAppServerClientLike,
     rootRoutes: readonly PersistedSubAgentRoute[],
   ): Promise<void> {
-    interface PersistedSubAgentQueueItem {
-      route: PersistedSubAgentRoute;
-      parentCallId: string | null;
-      parentSubagentId: string | null;
-    }
-    const queue: HeadCursorQueue<PersistedSubAgentQueueItem> = {
-      items: rootRoutes.map((route) => ({
-        route,
-        parentCallId: null,
-        parentSubagentId: null,
-      })),
-      head: 0,
-    };
+    const queue = rootRoutes.map((route) => ({
+      route,
+      parentCallId: null as string | null,
+      parentSubagentId: null as string | null,
+    }));
     const visitedThreadIds = new Set(this.currentThreadId ? [this.currentThreadId] : []);
     const replayed: {
       route: PersistedSubAgentRoute;
       state: CodexSubAgentCallState;
       timeline: readonly PersistedTimelineEntry[];
     }[] = [];
-    while (queue.head < queue.items.length && visitedThreadIds.size < 100) {
-      const next = shiftQueueItem(queue);
+    while (queue.length > 0 && visitedThreadIds.size < 100) {
+      const next = queue.shift();
       if (!next || visitedThreadIds.has(next.route.childThreadId)) {
         continue;
       }
@@ -5559,7 +4823,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
         timeline = childHistory.timeline;
         for (const route of childHistory.subAgentRoutes) {
-          queue.items.push({
+          queue.push({
             route,
             parentCallId: toolCall.callId,
             parentSubagentId: next.route.childThreadId,
@@ -5783,6 +5047,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     hasCodexConfig: boolean;
   }> {
     const input = await this.buildUserInput(prompt);
+    if (this.invalidModeId) {
+      validateCodexMode(this.invalidModeId);
+    }
     const preset = MODE_PRESETS[this.currentMode] ?? MODE_PRESETS[DEFAULT_CODEX_MODE_ID];
     const params: Record<string, unknown> = {
       threadId: this.currentThreadId,
@@ -5943,7 +5210,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     try {
       await this.pendingNotifications;
       await this.connect();
-      if (!this.client) {
+      const client = this.client;
+      if (!client) {
         throw new Error("Codex client not initialized");
       }
 
@@ -6004,7 +5272,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
-      const turnStartResponse = await this.client.request(
+      const turnStartResponse = await client.request(
         "turn/start",
         turnStart.params,
         TURN_START_TIMEOUT_MS,
@@ -6308,6 +5576,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   async setMode(modeId: string): Promise<void | AgentProviderNotice> {
     validateCodexMode(modeId);
+    this.invalidModeId = null;
     this.currentMode = modeId;
     this.hasWorkflowModeOverride = true;
     this.config.modeId = modeId;
@@ -7024,14 +6293,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!this.client || this.client.isDisposed()) return true;
     // Older app servers reject this request. A failed or malformed probe must retain
     // the process: command completion alone does not mean its terminal has exited.
-    const loaded = CodexThreadLoadedListResponseSchema.parse(
-      await this.client.request("thread/loaded/list", {}, 10_000),
-    );
+    const loaded = z
+      .object({ data: z.array(z.string()) })
+      .parse(await this.client.request("thread/loaded/list", {}, 10_000));
     const threadIds = new Set([this.currentThreadId, ...loaded.data]);
     for (const threadId of threadIds) {
-      const response = CodexBackgroundTerminalsListResponseSchema.parse(
-        await this.client.request("thread/backgroundTerminals/list", { threadId }, 10_000),
-      );
+      const response = z
+        .object({ data: z.array(z.unknown()), nextCursor: z.string().nullable() })
+        .parse(await this.client.request("thread/backgroundTerminals/list", { threadId }, 10_000));
       if (response.data.length > 0 || response.nextCursor !== null) return false;
     }
     return !this.client.hasPendingRequests();
@@ -7612,30 +6881,28 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.logMcpStartupStatus(params);
       return;
     }
-    if (method === "serverRequest/resolved") {
-      const notificationParams = toObjectRecord(params);
-      if (typeof notificationParams?.requestId === "number") {
-        const requestId = this.mcpElicitationPermissionIds.get(notificationParams.requestId);
-        if (requestId) {
-          const pending = this.pendingPermissionHandlers.get(requestId);
-          this.mcpElicitationPermissionIds.delete(notificationParams.requestId);
-          if (!pending) {
-            return;
-          }
-          this.pendingPermissions.delete(requestId);
-          this.pendingPermissionHandlers.delete(requestId);
-          pending.resolve({ action: "cancel", content: null, _meta: null });
-          this.emitEvent({
-            type: "permission_resolved",
-            provider: CODEX_PROVIDER,
-            requestId,
-            resolution: { behavior: "deny", interrupt: true },
-          });
+    const notificationParams = toObjectRecord(params);
+    if (method === "serverRequest/resolved" && typeof notificationParams?.requestId === "number") {
+      const requestId = this.mcpElicitationPermissionIds.get(notificationParams.requestId);
+      if (requestId) {
+        const pending = this.pendingPermissionHandlers.get(requestId);
+        this.mcpElicitationPermissionIds.delete(notificationParams.requestId);
+        if (!pending) {
+          return;
         }
-        return;
+        this.pendingPermissions.delete(requestId);
+        this.pendingPermissionHandlers.delete(requestId);
+        pending.resolve({ action: "cancel", content: null, _meta: null });
+        this.emitEvent({
+          type: "permission_resolved",
+          provider: CODEX_PROVIDER,
+          requestId,
+          resolution: { behavior: "deny", interrupt: true },
+        });
       }
+      return;
     }
-    const parsed = parseCodexNotification(method, params);
+    const parsed = CodexNotificationSchema.parse({ method, params });
     this.traceParsedNotification(method, params, parsed);
     if (parsed.kind === "hook_completed") {
       this.handleHookCompletedNotification(parsed);
@@ -7825,13 +7092,13 @@ export class CodexAppServerAgentSession implements AgentSession {
           this.pendingSubAgentNotificationsByThreadId.delete(oldestThreadId);
         }
       }
-      pending = { items: [], head: 0 };
+      pending = [];
       this.pendingSubAgentNotificationsByThreadId.set(threadId, pending);
     }
-    if (pending.items.length - pending.head >= MAX_PENDING_SUB_AGENT_NOTIFICATIONS_PER_THREAD) {
-      shiftQueueItem(pending);
+    if (pending.length >= MAX_PENDING_SUB_AGENT_NOTIFICATIONS_PER_THREAD) {
+      pending.shift();
     }
-    pending.items.push(parsed);
+    pending.push(parsed);
   }
 
   private async replayPendingSubAgentNotifications(threadIds: readonly string[]): Promise<void> {
@@ -7845,11 +7112,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (!callId) {
         continue;
       }
-      for (let i = pending.head; i < pending.items.length; i += 1) {
-        const parsed = pending.items[i];
-        if (parsed !== undefined) {
-          await this.dispatchSubAgentNotification(parsed, callId);
-        }
+      for (const parsed of pending) {
+        await this.dispatchSubAgentNotification(parsed, callId);
       }
     }
   }
@@ -9471,7 +8735,18 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleCommandApprovalRequest(params: unknown): Promise<unknown> {
-    const parsed = CodexCommandApprovalRequestSchema.parse(params);
+    const parsed = z
+      .object({
+        itemId: z.string(),
+        // Set when several approval callbacks belong to one item; it names the callback.
+        approvalId: z.string().nullable().optional(),
+        threadId: z.string(),
+        turnId: z.string(),
+        command: z.string().nullable().optional(),
+        cwd: z.string().nullable().optional(),
+        reason: z.string().nullable().optional(),
+      })
+      .parse(params);
     const commandPreview = mapCodexExecNotificationToToolCall({
       callId: parsed.itemId,
       command: parsed.command,
@@ -9514,7 +8789,14 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private async handleFileChangeApprovalRequest(params: unknown): Promise<unknown> {
     await this.pendingNotifications;
-    const parsed = CodexFileChangeApprovalRequestSchema.parse(params);
+    const parsed = z
+      .object({
+        itemId: z.string(),
+        threadId: z.string(),
+        turnId: z.string(),
+        reason: z.string().nullable().optional(),
+      })
+      .parse(params);
     const requestId = `permission-${parsed.itemId}`;
     const detail: ToolCallTimelineItem["detail"] = this.pendingToolCallDetails.get(
       parsed.itemId,
@@ -9549,7 +8831,14 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleToolApprovalRequest(params: unknown): Promise<unknown> {
-    const parsed = CodexToolApprovalRequestSchema.parse(params);
+    const parsed = z
+      .object({
+        itemId: z.string(),
+        threadId: z.string(),
+        turnId: z.string(),
+        questions: z.array(z.unknown()),
+      })
+      .parse(params);
     const requestId = `permission-${parsed.itemId}`;
     const questions = normalizeCodexQuestionPrompts(parsed.questions);
     const request: AgentPermissionRequest = {
@@ -9593,7 +8882,19 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleMcpElicitationRequest(params: unknown, serverRequestId: number): Promise<unknown> {
-    const parsed = CodexMcpElicitationRequestSchema.parse(params);
+    const parsed = z
+      .object({
+        threadId: z.string(),
+        turnId: z.string().nullable().optional(),
+        serverName: z.string(),
+        mode: z.enum(["form", "openai/form", "url"]),
+        message: z.string(),
+        requestedSchema: z.unknown().optional(),
+        url: z.string().optional(),
+        elicitationId: z.string().optional(),
+        _meta: z.unknown().optional(),
+      })
+      .parse(params);
     if (parsed.mode === "url") {
       return Promise.resolve({ action: "decline", content: null, _meta: null });
     }
@@ -9639,79 +8940,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 }
-
-interface HeadCursorQueue<T> {
-  items: (T | undefined)[];
-  head: number;
-}
-
-function shiftQueueItem<T>(queue: HeadCursorQueue<T>): T | undefined {
-  const { items, head } = queue;
-  if (head >= items.length) {
-    return undefined;
-  }
-  const value = items[head];
-  items[head] = undefined;
-  const nextHead = head + 1;
-  if (nextHead === items.length) {
-    items.length = 0;
-    queue.head = 0;
-  } else if (nextHead >= 64 && nextHead * 2 >= items.length) {
-    const remaining = items.length - nextHead;
-    items.copyWithin(0, nextHead);
-    items.length = remaining;
-    queue.head = 0;
-  } else {
-    queue.head = nextHead;
-  }
-  return value;
-}
-
-const CodexThreadLoadedListResponseSchema = z.object({
-  data: z.array(z.string()),
-});
-
-const CodexBackgroundTerminalsListResponseSchema = z.object({
-  data: z.array(z.unknown()),
-  nextCursor: z.string().nullable(),
-});
-
-const CodexCommandApprovalRequestSchema = z.object({
-  itemId: z.string(),
-  // Set when several approval callbacks belong to one item; it names the callback.
-  approvalId: z.string().nullable().optional(),
-  threadId: z.string(),
-  turnId: z.string(),
-  command: z.string().nullable().optional(),
-  cwd: z.string().nullable().optional(),
-  reason: z.string().nullable().optional(),
-});
-
-const CodexFileChangeApprovalRequestSchema = z.object({
-  itemId: z.string(),
-  threadId: z.string(),
-  turnId: z.string(),
-  reason: z.string().nullable().optional(),
-});
-
-const CodexToolApprovalRequestSchema = z.object({
-  itemId: z.string(),
-  threadId: z.string(),
-  turnId: z.string(),
-  questions: z.array(z.unknown()),
-});
-
-const CodexMcpElicitationRequestSchema = z.object({
-  threadId: z.string(),
-  turnId: z.string().nullable().optional(),
-  serverName: z.string(),
-  mode: z.enum(["form", "openai/form", "url"]),
-  message: z.string(),
-  requestedSchema: z.unknown().optional(),
-  url: z.string().optional(),
-  elicitationId: z.string().optional(),
-  _meta: z.unknown().optional(),
-});
 
 const CodexMcpToolApprovalMetaSchema = z.object({
   codex_approval_kind: z.literal("mcp_tool_call"),
@@ -10057,12 +9285,13 @@ export class CodexAppServerAgentClient implements AgentClient {
     readImportedSettings?: boolean;
   }): Promise<CodexAppServerAgentSession> {
     const storedConfig = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const merged: AgentSessionConfig = {
-      ...storedConfig,
-      ...overrides,
+    const merged = resolveResumeSessionConfig({
       provider: CODEX_PROVIDER,
-      cwd: overrides?.cwd ?? storedConfig.cwd ?? process.cwd(),
-    };
+      metadata: storedConfig,
+      overrides,
+      authoritativeConfig: options?.authoritativeConfig,
+      fallbackCwd: process.cwd(),
+    });
     const goalsEnabled = await this.resolveGoalsEnabled();
     const autoReviewEnabled = await this.resolveAutoReviewEnabled();
     const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
@@ -10269,8 +9498,13 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
-  nativeSessionStoreKey(): string {
-    const home = codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
+  nativeSessionStoreKey(instance?: NativeSessionStoreInstance): string {
+    // An instance's directory is its Codex home unless its own env names another. A home the
+    // instance merely inherits does not count: launching it replaces that with the directory.
+    const configured = instance && codexInstanceHome(instance).path;
+    const home = configured
+      ? path.resolve(configured)
+      : codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
     return "codex:" + normalizePathForIdentity(home);
   }
 

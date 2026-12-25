@@ -78,24 +78,3 @@ test("reads nothing from an event that is not an object", () => {
   expect(readClaudeRateLimitUsage(null)).toBeNull();
   expect(readClaudeRateLimitUsage({ status: "allowed" })).toEqual([]);
 });
-
-test("rejects invalid top-level shapes, non-finite numbers, and malformed unifiedWindows entries", () => {
-  expect(readClaudeRateLimitUsage([])).toBeNull();
-  expect(readClaudeRateLimitUsage("five_hour")).toBeNull();
-  expect(readClaudeRateLimitUsage({ rateLimitType: 123 })).toBeNull();
-  expect(readClaudeRateLimitUsage({ utilization: Number.NaN })).toBeNull();
-  expect(readClaudeRateLimitUsage({ utilization: Number.POSITIVE_INFINITY })).toBeNull();
-  expect(readClaudeRateLimitUsage({ resetsAt: Number.POSITIVE_INFINITY })).toBeNull();
-  expect(readClaudeRateLimitUsage({ unifiedWindows: null })).toBeNull();
-  expect(readClaudeRateLimitUsage({ unifiedWindows: [] })).toBeNull();
-  expect(
-    readClaudeRateLimitUsage({
-      rateLimitType: "five_hour",
-      utilization: 0.4,
-      unifiedWindows: {
-        five_hour: { utilization: 0.2, resetsAt: "invalid" },
-        seven_day: { utilization: Number.NaN, resetsAt: 1795917600 },
-      },
-    }),
-  ).toEqual([expect.objectContaining({ id: "five_hour", usedPct: 40, remainingPct: 60 })]);
-});

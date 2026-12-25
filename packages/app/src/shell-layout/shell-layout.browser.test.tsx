@@ -110,6 +110,7 @@ const FOOTER_LABELS = {
   hosts: "Hosts",
   schedules: "Schedules",
   archived: "Archived",
+  plugins: "Plugins",
   settings: "Settings",
   searchHosts: "Search hosts",
   usage: "Usage",
@@ -148,6 +149,7 @@ function SidebarFooterHarness({
                 handleOpenProject={NOOP}
                 handleSchedules={NOOP}
                 handleArchived={NOOP}
+                handlePlugins={NOOP}
                 handleSettings={NOOP}
                 labels={FOOTER_LABELS}
                 handleAddHost={NOOP}
@@ -175,6 +177,7 @@ function SyncShellHarness({ queryClient }: { queryClient: QueryClient }) {
             handleOpenProject={NOOP}
             handleSchedules={NOOP}
             handleArchived={NOOP}
+            handlePlugins={NOOP}
             handleSettings={NOOP}
             labels={FOOTER_LABELS}
             handleAddHost={NOOP}
@@ -450,10 +453,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const host = "exact-fit-host";
     const plugin = "exact-fit-footer";
     const queryClient = new QueryClient();
-    // 241px sidebar = 240px rowWidth, 16px horizontal padding, 0.5px tolerance, 28px controls -> 8 slots:
-    // 6 core actions + 2 plugin footer icons fit inline without an overflow button.
+    // 269px sidebar = 268px rowWidth, 16px horizontal padding, 0.5px tolerance, 28px controls -> 9 slots:
+    // 7 core actions + 2 plugin footer icons fit inline without an overflow button.
     const exactIntent = makeIntent({
-      leadingPreferredWidth: 241,
+      leadingPreferredWidth: 269,
       touchPrimaryPointer: false,
     });
     const bundle = `(function(require) {
@@ -1267,6 +1270,37 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
       );
     } finally {
       hostRuntime.hostRegistryLoaded = previousRegistryLoaded;
+      usePanelStore.setState(initialPanelState, true);
+    }
+  });
+
+  it("gives the docked LeftSidebar a 1px idle divider and a hover line that never changes its view tree", async () => {
+    const initialPanelState = usePanelStore.getState();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await setBrowserViewport(1280, 800);
+      await act(async () => {
+        root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
+      });
+      const find = (testId: string) => {
+        const element = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+        if (!element) throw new Error(`Nothing rendered as ${testId}`);
+        return element;
+      };
+      const handle = find("left-sidebar-resize-handle");
+      const highlight = find("left-sidebar-resize-handle-highlight");
+      expect(getComputedStyle(highlight).opacity).toBe("0");
+
+      const line = find("dock-divider-right").getBoundingClientRect();
+      expect(line.width).toBe(1);
+      expect(highlight.getBoundingClientRect().right).toBe(line.x);
+
+      await act(() => userEvent.hover(handle));
+      await expect.poll(() => getComputedStyle(highlight).opacity).toBe("0.25");
+      expect(highlight.getBoundingClientRect().width).toBe(1);
+      expect(find("left-sidebar-resize-handle-highlight")).toBe(highlight);
+      await act(() => userEvent.unhover(handle));
+    } finally {
       usePanelStore.setState(initialPanelState, true);
     }
   });

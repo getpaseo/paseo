@@ -20,6 +20,7 @@ import {
   type UsagePin,
   type UsagePreferences,
 } from "./preferences";
+import { usageSourceTags } from "./source-tags";
 import { windowTone } from "./tone";
 import type { UsageBalance, UsageReportEntry, UsageTone, UsageWindow } from "./types";
 
@@ -42,6 +43,8 @@ export interface PinnedUsageValue {
 export interface PinnedUsageSource {
   key: string;
   icon: string | null;
+  /** Tells this account from its source's others; null when the source's icon is enough. */
+  tag: string | null;
   /** The displayed values are retained from before a failed refresh. */
   hasError: boolean;
   values: PinnedUsageValue[];
@@ -77,6 +80,7 @@ export function pinnedUsageMeasureKey(sources: readonly PinnedUsageSource[]): st
     .map((source) =>
       [
         source.key,
+        source.tag ?? "",
         source.hasError ? "error" : "",
         ...source.values.map((value) =>
           [value.valueText, value.shortLabel, value.compactLabel].join(" "),
@@ -231,7 +235,7 @@ export function resolvePinnedUsage(
   t: TFunction = i18n.t,
 ): PinnedUsageSource[] {
   const pins = effectiveUsagePins(preferences, reports);
-  return usageReportsOn(reports, preferences).flatMap((entry) => {
+  const shown = usageReportsOn(reports, preferences).flatMap((entry) => {
     const snapshot = resolveUsageSnapshot(entry);
     if (!snapshot) return [];
     const { sourceId } = entry;
@@ -244,13 +248,15 @@ export function resolvePinnedUsage(
       .map((balance) => pinnedBalance(entry, balance, t));
     const values = [...windows, ...balances].filter((value) => value !== null);
     if (values.length === 0) return [];
-    return [
-      {
-        key: entry.id,
-        icon: entry.icon ?? null,
-        hasError: entry.report.status === "error",
-        values,
-      },
-    ];
+    return [{ entry, values }];
   });
+  // Only the accounts the sidebar draws can be mistaken for each other.
+  const tags = usageSourceTags(shown.map((source) => source.entry));
+  return shown.map(({ entry, values }) => ({
+    key: entry.id,
+    icon: entry.icon ?? null,
+    tag: tags.get(entry.id) ?? null,
+    hasError: entry.report.status === "error",
+    values,
+  }));
 }

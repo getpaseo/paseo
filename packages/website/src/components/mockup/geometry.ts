@@ -12,7 +12,7 @@
 export const DESIGN_WIDTH = 1280;
 export const DESIGN_HEIGHT = 734;
 
-export const TITLEBAR_H = 39;
+export const TITLEBAR_H = 36;
 export const TABBAR_H = 31;
 export const SIDEBAR_W = 262;
 // The docked panel is as wide as the file tree needs. A pull request or a plugin panel gets more room.

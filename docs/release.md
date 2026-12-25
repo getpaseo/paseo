@@ -336,9 +336,10 @@ npm run release:push         # Create tag vX.Y.Z on HEAD and push (starts releas
 Android APK, and iOS TestFlight. `scripts/nightly-release.mjs` makes every decision (version, notes,
 which build is newest, what to delete); the workflow only moves files.
 
-- **Off until enabled.** The cron runs only when the repository variable `NIGHTLY_PUBLISH` is
-  `true`. A manual run defaults to `dry_run`, which plans the Nightly and writes its notes to the
-  run summary without building or publishing.
+- **Off until enabled.** The cron runs, and any run publishes, only when the repository variable
+  `NIGHTLY_PUBLISH` is `true`. A manual run builds and publishes like a scheduled one. Set
+  `dry_run` to plan the Nightly and write its notes to the run summary without building or
+  publishing.
 - **Skips unchanged days.** When the newest Nightly that reached a platform already has `main`'s
   commit, the run publishes nothing. If an earlier iOS Nightly is still recorded under
   `pendingPlatforms.ios`, a quiet-day run still checks App Store Connect (`check_only=true`) and

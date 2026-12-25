@@ -1,0 +1,414 @@
+import { afterAll, afterEach, describe, expect, test } from "vitest";
+import {
+  createDeviceKey,
+  type Connection,
+  type Credentials,
+  type Route,
+} from "./test-utils/admission-client.js";
+import {
+  createAdmissionHosts,
+  describePolicy,
+  hashPassword,
+  PASSWORD,
+  PASSWORD_HASH,
+  signedIn,
+  type RunningHost,
+} from "./test-utils/admission-host.js";
+
+/**
+ * What a change to the password or access control does to sessions that are already connected.
+ * A test tagged `[T2]` to `[T5b]` pins behavior that access-decouple task changes on purpose.
+ */
+
+const OPEN = "open";
+const PASSWORD_NEEDED = "closed 4401 Password required";
+const PASSWORD_WRONG = "closed 4401 Incorrect password";
+const SIGN_IN_NEEDED = "closed 4401 Authentication required";
+const AUTH_REQUIRED = `refused auth_required [device_auth, invite], ${SIGN_IN_NEEDED}`;
+const NEW_PASSWORD = "rotated-password";
+const REMOVAL_REFUSED =
+  "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.";
+
+const hosts = createAdmissionHosts();
+
+afterEach(() => hosts.stopAll());
+afterAll(() => hosts.dispose());
+
+async function connectAll<Name extends string>(
+  host: RunningHost,
+  clients: Record<Name, [Route, Credentials]>,
+): Promise<Record<Name, Connection>> {
+  const connections = {} as Record<Name, Connection>;
+  for (const [name, [route, credentials]] of Object.entries(clients) as Array<
+    [Name, [Route, Credentials]]
+  >) {
+    connections[name] = await host.connect(route, credentials);
+  }
+  return connections;
+}
+
+async function statuses(connections: Record<string, Connection>): Promise<Record<string, string>> {
+  const entries = await Promise.all(
+    Object.entries(connections).map(async ([name, c]) => [name, await c.status()] as const),
+  );
+  return Object.fromEntries(entries);
+}
+
+describe("password changes", () => {
+  test("setting one on an open host disconnects clients that have no device key [T5]", async () => {
+    const host = await hosts.start("off", "none");
+    const sessions = await connectAll(host, {
+      "no key, direct": ["direct", {}],
+      "no key, relay": ["relay", {}],
+      "Owner device": ["relay", { key: host.seed.devices.owner }],
+      "Teammate device": ["direct", { key: host.seed.devices.teammate }],
+      "local socket": ["socket", {}],
+    });
+
+    await (await host.operator()).setDaemonPassword({ password: PASSWORD });
+
+    expect(await statuses(sessions)).toEqual({
+      "no key, direct": PASSWORD_NEEDED,
+      "no key, relay": PASSWORD_NEEDED,
+      // T5: stored access is off, so these keys are ignored and no longer keep a session.
+      "Owner device": OPEN,
+      "Teammate device": OPEN,
+      "local socket": OPEN,
+    });
+  });
+
+  test("changing one keeps every session and key that came from the old password [T3]", async () => {
+    const host = await hosts.start("off", "config.json");
+    // The Nightly app since #14501 signs in once like this, then discards the password.
+    const mintedKey = createDeviceKey();
+    const sessions = await connectAll(host, {
+      "Stable, direct": ["direct", { password: PASSWORD }],
+      "Stable, relay": ["relay", { password: PASSWORD }],
+      "Nightly first sign-in": ["direct", { password: PASSWORD, key: mintedKey }],
+      "Owner device": ["relay", { key: host.seed.devices.owner }],
+      "local socket": ["socket", {}],
+    });
+
+    await (await host.operator()).setDaemonPassword({ password: NEW_PASSWORD });
+
+    expect({
+      ...(await statuses(sessions)),
+      "old password again": await host.admissionOutcome("direct", { password: PASSWORD }),
+      "new password": await host.admissionOutcome("direct", { password: NEW_PASSWORD }),
+      "old password's key": await host.admissionOutcome("relay", { key: mintedKey }),
+    }).toEqual({
+      "Stable, direct": PASSWORD_WRONG,
+      "Stable, relay": PASSWORD_WRONG,
+      // T3: rotation signs out the key minted from the old password.
+      "Nightly first sign-in": OPEN,
+      "Owner device": OPEN,
+      "local socket": OPEN,
+      "old password again": `refused incorrect_password [password], ${PASSWORD_WRONG}`,
+      "new password": "owner",
+      "old password's key": "owner + device credential",
+    });
+  });
+
+  test("removing one on a host that had it at boot leaves access on everywhere [T2]", async () => {
+    const host = await hosts.start("off", "config.json");
+    const mintedKey = createDeviceKey();
+    const sessions = await connectAll(host, {
+      "Stable, direct": ["direct", { password: PASSWORD }],
+      "Nightly first sign-in": ["relay", { password: PASSWORD, key: mintedKey }],
+    });
+
+    await (await host.operator()).setDaemonPassword({ password: null });
+
+    expect({
+      ...(await statuses(sessions)),
+      "no credential": await host.admissionOutcome("direct", {}),
+      "saved password": await host.admissionOutcome("direct", { password: PASSWORD }),
+      "minted key": await host.admissionOutcome("direct", { key: mintedKey }),
+    }).toEqual({
+      "Stable, direct": SIGN_IN_NEEDED,
+      "Nightly first sign-in": OPEN,
+      // T2: with no password and access never turned on, this host is open again.
+      "no credential": AUTH_REQUIRED,
+      // The password this host no longer has counts as none.
+      "saved password": AUTH_REQUIRED,
+      "minted key": "owner + device credential",
+    });
+  });
+
+  test("a remote Stable client cannot remove it, because nothing else would let it back in", async () => {
+    const host = await hosts.start("off", "config.json");
+    const stable = await host.connect("relay", { password: PASSWORD });
+
+    const response = await stable.request({
+      type: "daemon.auth.password.set.request",
+      password: null,
+      currentPassword: PASSWORD,
+    });
+
+    expect(response).toMatchObject({
+      type: "rpc_error",
+      payload: { code: "would_lock_out_caller", error: REMOVAL_REFUSED },
+    });
+    expect({
+      "its session": await stable.status(),
+      "next connection": await host.admissionOutcome("relay", { password: PASSWORD }),
+    }).toEqual({
+      "its session": OPEN,
+      "next connection": "owner",
+    });
+  });
+
+  test("a remote client that sets one has its unenrolled device key stored [T2]", async () => {
+    const host = await hosts.start("off", "none");
+    const key = createDeviceKey();
+    const caller = await host.connect("direct", { key });
+    expect(caller.outcome).toBe("owner");
+
+    await caller.request({ type: "daemon.auth.password.set.request", password: PASSWORD });
+
+    expect({
+      caller: await caller.status(),
+      "its key alone": await host.admissionOutcome("direct", { key }),
+    }).toEqual({ caller: OPEN, "its key alone": "owner + device credential" });
+  });
+
+  test("adding or changing one by config reload disconnects like the RPC does", async () => {
+    const host = await hosts.start("off", "none");
+    const before = await connectAll(host, {
+      "no key": ["direct", {}],
+      "Owner device": ["relay", { key: host.seed.devices.owner }],
+    });
+
+    await host.reloadConfigPassword(PASSWORD_HASH);
+    const added = await statuses(before);
+    const stable = await host.connect("direct", { password: PASSWORD });
+    await host.reloadConfigPassword(hashPassword(NEW_PASSWORD));
+
+    expect({
+      added,
+      changed: await stable.status(),
+      "new password": await host.admissionOutcome("direct", { password: NEW_PASSWORD }),
+    }).toEqual({
+      added: { "no key": PASSWORD_NEEDED, "Owner device": OPEN },
+      changed: PASSWORD_WRONG,
+      "new password": "owner",
+    });
+  });
+
+  test("setting one on an invite-only host lets Stable clients in (the bridge)", async () => {
+    const host = await hosts.start("everywhere", "none");
+    const before = await host.admissionOutcome("relay", {});
+
+    await (await host.operator()).setDaemonPassword({ password: PASSWORD });
+
+    expect([before, await host.admissionOutcome("relay", { password: PASSWORD })]).toEqual([
+      AUTH_REQUIRED,
+      "owner",
+    ]);
+  });
+});
+
+describe("removing the password", () => {
+  const ADDED = { passwordConfigured: true };
+  const REMOVED = { passwordConfigured: false };
+  const REFUSED = { refused: "would_lock_out_caller" };
+
+  async function setPassword(caller: Connection, input: Record<string, unknown>) {
+    const response = await caller.request({ type: "daemon.auth.password.set.request", ...input });
+    return response.type === "rpc_error" ? { refused: response.payload?.code } : response.payload;
+  }
+  const add = (caller: Connection) => setPassword(caller, { password: PASSWORD });
+  const remove = (caller: Connection) =>
+    setPassword(caller, { password: null, currentPassword: PASSWORD });
+
+  test("ends every other session that the password alone admitted", async () => {
+    const host = await hosts.start("off", "config.json");
+    const sessions = await connectAll(host, {
+      caller: ["relay", { key: host.seed.devices.owner }],
+      "Stable, direct": ["direct", { password: PASSWORD }],
+      "Stable, relay": ["relay", { password: PASSWORD }],
+      "Nightly first sign-in": ["direct", { password: PASSWORD, key: createDeviceKey() }],
+      "Teammate device": ["direct", { key: host.seed.devices.teammate }],
+      "local socket": ["socket", {}],
+    });
+
+    expect(await remove(sessions.caller)).toMatchObject({
+      ...REMOVED,
+      disconnectedSessionCount: 2,
+    });
+
+    expect(await statuses(sessions)).toEqual({
+      caller: OPEN,
+      "Stable, direct": SIGN_IN_NEEDED,
+      "Stable, relay": SIGN_IN_NEEDED,
+      "Nightly first sign-in": OPEN,
+      "Teammate device": OPEN,
+      "local socket": OPEN,
+    });
+  });
+
+  test("is refused from a direct client that sends the password on the upgrade", async () => {
+    const host = await hosts.start("off", "config.json");
+    const stable = await host.connect("direct", { password: PASSWORD });
+
+    expect(await remove(stable)).toEqual(REFUSED);
+    expect(await host.admissionOutcome("direct", { password: PASSWORD })).toBe("owner");
+  });
+
+  test("is refused from the keyless client that set it", async () => {
+    const host = await hosts.start("off", "none");
+    const setter = await host.connect("relay");
+    expect(await add(setter)).toMatchObject(ADDED);
+
+    expect(await remove(setter)).toEqual(REFUSED);
+    expect(await setter.status()).toBe(OPEN);
+  });
+
+  test("is refused when that client asks before its own set has finished", async () => {
+    const host = await hosts.start("off", "none");
+    const setter = await host.connect("relay");
+
+    const [added, removed] = await Promise.all([add(setter), remove(setter)]);
+
+    expect(added).toMatchObject(ADDED);
+    expect(removed).toEqual(REFUSED);
+    expect(await host.admissionOutcome("relay", { password: PASSWORD })).toBe("owner");
+  });
+
+  test("is allowed from the client with a device key that set it", async () => {
+    const host = await hosts.start("off", "none");
+    const key = createDeviceKey();
+    const setter = await host.connect("relay", { key });
+    expect(await add(setter)).toMatchObject(ADDED);
+
+    expect(await remove(setter)).toMatchObject(REMOVED);
+    expect(await host.admissionOutcome("relay", { key })).toBe("owner + device credential");
+  });
+
+  test("is allowed from a password sign-in that enrolled a device key", async () => {
+    const host = await hosts.start("off", "config.json");
+    const key = createDeviceKey();
+    const nightly = await host.connect("direct", { password: PASSWORD, key });
+
+    expect(await remove(nightly)).toMatchObject(REMOVED);
+    expect(await host.admissionOutcome("direct", { key })).toBe("owner + device credential");
+  });
+
+  test("by config reload ends the same sessions", async () => {
+    const host = await hosts.start("off", "config.json");
+    const sessions = await connectAll(host, {
+      "Stable, direct": ["direct", { password: PASSWORD }],
+      "Owner device": ["relay", { key: host.seed.devices.owner }],
+    });
+
+    await host.reloadConfigPassword(null);
+
+    expect(await statuses(sessions)).toEqual({
+      "Stable, direct": SIGN_IN_NEEDED,
+      "Owner device": OPEN,
+    });
+  });
+});
+
+describe("access control changes", () => {
+  test("turning it on disconnects uncredentialed sessions in its scope [T5] [T5b]", async () => {
+    const host = await hosts.start("off", "none");
+    const operator = await host.operator();
+    const sessions = await connectAll(host, {
+      "no key, direct": ["direct", {}],
+      "no key, relay": ["relay", {}],
+      "Owner device": ["relay", { key: host.seed.devices.owner }],
+      "Teammate device": ["direct", { key: host.seed.devices.teammate }],
+    });
+
+    await operator.setAccessPolicy({ relayRequiresAuth: true });
+    const relayOnly = await statuses(sessions);
+    await operator.setAccessPolicy({ mode: "protected" });
+    const everywhere = await statuses(sessions);
+    const off = describePolicy((await operator.setAccessPolicy({ mode: "open" })).policy);
+    const afterOff = await statuses(sessions);
+
+    expect(relayOnly).toEqual({
+      "no key, direct": OPEN,
+      "no key, relay": SIGN_IN_NEEDED,
+      "Owner device": OPEN,
+      "Teammate device": OPEN,
+    });
+    expect(everywhere).toEqual({
+      "no key, direct": SIGN_IN_NEEDED,
+      "no key, relay": SIGN_IN_NEEDED,
+      "Owner device": OPEN,
+      "Teammate device": OPEN,
+    });
+    // T5b: "off" leaves the relay requirement behind, and nothing can clear it.
+    expect(off).toBe("relay only");
+    await expect(operator.setAccessPolicy({ relayRequiresAuth: false })).rejects.toThrow(
+      "Invite-only relay cannot be turned off",
+    );
+    // T5: turning access off suspends invited devices.
+    expect([afterOff["Owner device"], afterOff["Teammate device"]]).toEqual([OPEN, OPEN]);
+  });
+
+  test.each([
+    {
+      password: "config.json" as const,
+      refusal: "Remove the daemon password before disabling access control",
+    },
+    {
+      password: "PASEO_PASSWORD" as const,
+      refusal: "Access control cannot be disabled while PASEO_PASSWORD is set",
+    },
+  ])("it cannot be turned off with a password from $password [T2]", async (row) => {
+    const host = await hosts.start("off", row.password);
+    const operator = await host.operator();
+
+    await expect(operator.setAccessPolicy({ mode: "open" })).rejects.toThrow(row.refusal);
+    expect(describePolicy((await operator.getAccessStatus()).policy)).toBe("everywhere");
+  });
+
+  test("a remote client with no device key cannot turn it on", async () => {
+    const host = await hosts.start("off", "none");
+    const caller = await host.connect("direct");
+
+    const response = await caller.request({
+      type: "access.policy.set.request",
+      mode: "protected",
+    });
+
+    expect(response.type).toBe("rpc_error");
+    expect(describePolicy((await (await host.operator()).getAccessStatus()).policy)).toBe("off");
+  });
+});
+
+describe("revocation", () => {
+  test("revoking a device, then another account, disconnects only the sessions of each", async () => {
+    const host = await hosts.start("everywhere", "none");
+    const operator = await host.operator();
+    const second = createDeviceKey();
+    const sessions = await connectAll(host, {
+      "Teammate, direct": ["direct", { key: host.seed.devices.teammate }],
+      "Teammate, relay": ["relay", { key: host.seed.devices.teammate }],
+      Invitee: ["direct", { key: second, invite: host.seed.invitations.direct }],
+      "Owner device": ["relay", { key: host.seed.devices.owner }],
+    });
+    await operator.revokeAccessCredential(host.seed.teammate.credentialId);
+    const deviceRevoked = await statuses(sessions);
+    const revokedKey = await host.admissionOutcome("direct", { key: host.seed.devices.teammate });
+    await operator.revokeAccessAccount(signedIn(sessions.Invitee).accountId);
+    const accountRevoked = await statuses(sessions);
+    const revokedAccountKey = await host.admissionOutcome("direct", { key: second });
+
+    expect(deviceRevoked).toEqual({
+      "Teammate, direct": "closed 4401 Credential revoked",
+      "Teammate, relay": "closed 4401 Credential revoked",
+      Invitee: OPEN,
+      "Owner device": OPEN,
+    });
+    expect(accountRevoked.Invitee).toBe("closed 4401 Account revoked");
+    expect(accountRevoked["Owner device"]).toBe(OPEN);
+    expect([revokedKey, revokedAccountKey]).toEqual([
+      "refused credential_revoked [device_auth, invite], closed 4401 Device access revoked",
+      "refused account_revoked [device_auth, invite], closed 4401 Account revoked",
+    ]);
+  });
+});

@@ -215,18 +215,23 @@ export function RowHintLine({
   hint,
   status,
   hintStyle,
+  flush = false,
 }: {
   hint: string | undefined;
-  status: SettingsRowHintStatus;
+  /** Absent for a line with no mark. */
+  status: SettingsRowHintStatus | undefined;
   hintStyle: SettingsRowLayout["hint"];
+  /** Drops the space above the line, for a container that spaces its own lines. */
+  flush?: boolean;
 }) {
   const textStyle = useMemo(
     () => [hintStyle, styles.hintText, status === "error" && styles.hintError],
     [hintStyle, status],
   );
+  const lineStyle = useMemo(() => [styles.hintLine, flush && styles.hintLineFlush], [flush]);
   if (status === "pending") {
     return (
-      <View style={styles.hintLine}>
+      <View style={lineStyle}>
         {/* A blank line of hint text holds the height; the placeholder sits over it. */}
         <Text style={textStyle}> </Text>
         <HintPlaceholder />
@@ -234,12 +239,11 @@ export function RowHintLine({
     );
   }
   return (
-    <View style={styles.hintLine}>
+    <View style={lineStyle}>
       {status === "busy" ? (
         <ThemedLoadingSpinner size={14} uniProps={mutedIconColorMapping} />
-      ) : (
-        <View style={styles.errorDot} testID="settings-row-error-dot" />
-      )}
+      ) : null}
+      {status === "error" ? <View style={styles.errorDot} testID="settings-row-error-dot" /> : null}
       <Text style={textStyle} numberOfLines={1}>
         {hint}
       </Text>
@@ -327,6 +331,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1.5],
     marginTop: theme.spacing[1],
+  },
+  hintLineFlush: {
+    marginTop: 0,
   },
   // The line carries the hint's top margin, so the mark and the words share one baseline box.
   hintText: {

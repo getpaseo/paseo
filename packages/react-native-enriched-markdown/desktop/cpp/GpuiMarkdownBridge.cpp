@@ -2,6 +2,7 @@
 #define BOOST_ALL_NO_LIB 1
 #endif
 #include "GpuiMarkdownBridge.h"
+#include "GpuiMarkdownCache.h"
 #include "GpuiModules.h"
 
 #include "CodeBlockHighlighter.hpp"
@@ -14,6 +15,7 @@
 
 #include <boost/regex.hpp>
 #include <folly/dynamic.h>
+#include <folly/hash/SpookyHashV2.h>
 #include <folly/json.h>
 
 #include <algorithm>
@@ -23,10 +25,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <type_traits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -584,45 +588,66 @@ folly::dynamic styleToDynamic(const PropsT& props) {
   return out;
 }
 
-class SnapshotCache {
-public:
-  std::shared_ptr<const std::string> get(const std::string& key) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = entries_.find(key);
-    if (it == entries_.end()) {
-      return nullptr;
-    }
-    return it->second;
-  }
-
-  void put(const std::string& key, std::shared_ptr<const std::string> value) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (entries_.find(key) != entries_.end()) {
-      entries_[key] = std::move(value);
-      return;
-    }
-    if (order_.size() >= kMaxEntries) {
-      entries_.erase(order_.front());
-      order_.pop_front();
-    }
-    order_.push_back(key);
-    entries_.emplace(key, std::move(value));
-  }
-
-private:
-  static constexpr size_t kMaxEntries = 128;
-  std::mutex mutex_;
-  std::unordered_map<std::string, std::shared_ptr<const std::string>> entries_;
-  std::deque<std::string> order_;
+/// One view's encoded snapshot, and the hash the renderer caches it under.
+struct EncodedSnapshot {
+  std::string json;
+  uint64_t contentHash = 0;
 };
 
-SnapshotCache& snapshotCache() {
-  static SnapshotCache cache;
+using SharedSnapshot = std::shared_ptr<const EncodedSnapshot>;
+
+/// Snapshots kept by content, and the bytes of JSON they may hold between them.
+constexpr size_t kCachedSnapshots = 64;
+constexpr size_t kCachedSnapshotBytes = 4 * 1024 * 1024;
+
+/// Props objects whose snapshot is kept, least recently used first out.
+/// Unmounted ones stay alive until JavaScript collects them, so this is what
+/// bounds the snapshots they pin. It has to exceed the views a chat mounts, or a
+/// resize encodes every one of them again on every step.
+constexpr size_t kCachedPropsObjects = 256;
+
+/// A 128-bit digest of everything a snapshot is built from. The cache keeps the
+/// digest instead of the text, so it holds no copy of a message and its style.
+struct SnapshotKey {
+  uint64_t high = 0;
+  uint64_t low = 0;
+
+  bool operator==(const SnapshotKey& other) const {
+    return high == other.high && low == other.low;
+  }
+};
+
+struct SnapshotKeyHash {
+  size_t operator()(const SnapshotKey& key) const {
+    return static_cast<size_t>(key.low);
+  }
+};
+
+SnapshotKey digestOf(const std::string& source) {
+  // Both start as seeds and come back as the digest.
+  SnapshotKey key;
+  folly::hash::SpookyHashV2::Hash128(source.data(), source.size(), &key.high, &key.low);
+  return key;
+}
+
+/// Snapshots by everything they are built from, for equal props that are
+/// separate objects.
+markdown_cache::LruCache<SnapshotKey, SharedSnapshot, SnapshotKeyHash>& contentCache() {
+  static markdown_cache::LruCache<SnapshotKey, SharedSnapshot, SnapshotKeyHash> cache(
+      kCachedSnapshots, kCachedSnapshotBytes);
+  return cache;
+}
+
+/// Snapshots by props object. Fabric reuses one immutable props object across
+/// layout-only passes, so a resize drag skips rebuilding the style to find its
+/// snapshot.
+markdown_cache::ObjectCache<SharedSnapshot>& propsCache() {
+  static markdown_cache::ObjectCache<SharedSnapshot> cache(kCachedPropsObjects);
   return cache;
 }
 
 template <typename PropsT>
-std::shared_ptr<const std::string> buildSnapshotJson(
+SharedSnapshot encodeSnapshot(
     const PropsT& props,
     bool isMarkdownContainer) {
   folly::dynamic styleDyn = styleToDynamic(props);
@@ -664,10 +689,13 @@ std::shared_ptr<const std::string> buildSnapshotJson(
   key.push_back(props.linkRecognition.inlineCode.isDisabled ? '1' : '0');
   key.push_back(props.linkRecognition.inlineCode.isDefault ? '1' : '0');
   key.push_back('\0');
+  key.append(props.writingDirection);
+  key.push_back('\0');
   key.append(styleJson);
 
-  if (auto cached = snapshotCache().get(key)) {
-    return cached;
+  const SnapshotKey digest = digestOf(key);
+  if (auto cached = contentCache().get(digest)) {
+    return *cached;
   }
 
   Markdown::Md4cFlags mdFlags;
@@ -793,21 +821,41 @@ std::shared_ptr<const std::string> buildSnapshotJson(
   snapshot["numberOfLines"] = isGFM ? 0 : props.numberOfLines;
   snapshot["writingDirection"] = props.writingDirection;
 
-  auto encoded = std::make_shared<std::string>(folly::toJson(snapshot));
-  snapshotCache().put(key, encoded);
+  // Non-negative, so it survives the signed integer JSON carries it in.
+  uint64_t contentHash = digest.low >> 1;
+  snapshot["contentHash"] = static_cast<int64_t>(contentHash);
+
+  auto encoded = std::make_shared<const EncodedSnapshot>(
+      EncodedSnapshot{folly::toJson(snapshot), contentHash});
+  contentCache().put(digest, encoded, encoded->json.capacity());
   return encoded;
+}
+
+/// The container component renders as GFM whatever its props say, so the props type alone decides
+/// the mode. Measuring and mounting reach the bridge separately and must agree on it.
+template <typename PropsT>
+constexpr bool kIsMarkdownContainer =
+    std::is_same_v<PropsT, facebook::react::EnrichedMarkdownProps>;
+
+template <typename PropsT>
+SharedSnapshot snapshotFor(const std::shared_ptr<const PropsT>& props) {
+  if (auto cached = propsCache().get(props)) {
+    return *cached;
+  }
+  auto snapshot = encodeSnapshot(*props, kIsMarkdownContainer<PropsT>);
+  propsCache().put(props, snapshot);
+  return snapshot;
 }
 
 template <typename PropsT>
 facebook::react::Size measureMarkdownImpl(
-    const PropsT& props,
-    bool isMarkdownContainer,
+    const std::shared_ptr<const PropsT>& props,
     const facebook::react::LayoutConstraints& layoutConstraints) {
   auto fn = gMeasureFn.load(std::memory_order_acquire);
   if (!fn) {
     return layoutConstraints.clamp({0.0f, 0.0f});
   }
-  auto json = buildSnapshotJson(props, isMarkdownContainer);
+  auto snapshot = snapshotFor(props);
   float minW = layoutConstraints.minimumSize.width;
   float minH = layoutConstraints.minimumSize.height;
   float maxW = std::isfinite(layoutConstraints.maximumSize.width)
@@ -818,7 +866,7 @@ facebook::react::Size measureMarkdownImpl(
       : std::numeric_limits<float>::infinity();
   float outW = 0.0f;
   float outH = 0.0f;
-  fn(json->c_str(), minW, minH, maxW, maxH, &outW, &outH);
+  fn(snapshot->json.c_str(), snapshot->contentHash, minW, minH, maxW, maxH, &outW, &outH);
   return layoutConstraints.clamp({outW, outH});
 }
 
@@ -870,6 +918,8 @@ extern "C" int rn_gpui_markdown_bench_stages(
   snapshot["enableCodeBlockPress"] = false;
   snapshot["enableTaskListItemToggle"] = false;
   snapshot["numberOfLines"] = 0;
+  snapshot["contentHash"] = static_cast<int64_t>(
+      std::hash<std::string>{}(std::string(markdown) + style_json) >> 1);
   std::string encoded = folly::toJson(snapshot);
   auto t3 = clock::now();
 
@@ -902,29 +952,25 @@ extern "C" void rn_gpui_markdown_bench_free(char* ptr) {
 namespace rngpui::markdown {
 
 std::string serializePropsJson(
-    const facebook::react::EnrichedMarkdownProps& props,
-    bool isMarkdownContainer) {
-  return *buildSnapshotJson(props, isMarkdownContainer);
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props) {
+  return snapshotFor(props)->json;
 }
 
 std::string serializePropsJson(
-    const facebook::react::EnrichedMarkdownTextProps& props,
-    bool isMarkdownContainer) {
-  return *buildSnapshotJson(props, isMarkdownContainer);
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props) {
+  return snapshotFor(props)->json;
 }
 
 facebook::react::Size measureMarkdown(
-    const facebook::react::EnrichedMarkdownProps& props,
-    bool isMarkdownContainer,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownProps>& props,
     const facebook::react::LayoutConstraints& layoutConstraints) {
-  return measureMarkdownImpl(props, isMarkdownContainer, layoutConstraints);
+  return measureMarkdownImpl(props, layoutConstraints);
 }
 
 facebook::react::Size measureMarkdown(
-    const facebook::react::EnrichedMarkdownTextProps& props,
-    bool isMarkdownContainer,
+    const std::shared_ptr<const facebook::react::EnrichedMarkdownTextProps>& props,
     const facebook::react::LayoutConstraints& layoutConstraints) {
-  return measureMarkdownImpl(props, isMarkdownContainer, layoutConstraints);
+  return measureMarkdownImpl(props, layoutConstraints);
 }
 
 } // namespace rngpui::markdown

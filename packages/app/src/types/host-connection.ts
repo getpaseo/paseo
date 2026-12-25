@@ -31,6 +31,11 @@ import { z } from "zod";
 export { DirectTcpHostConnectionSchema };
 export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password">;
 
+/** A `local:` id stands in for a host until its daemon reports the real one. */
+export function isPlaceholderServerId(serverId: string): boolean {
+  return serverId.startsWith("local:");
+}
+
 export interface DirectSocketHostConnection {
   id: string;
   type: "directSocket";
@@ -104,9 +109,9 @@ export function normalizeHostLabel(value: string | null | undefined, serverId: s
 }
 
 export function orderHostsLocalFirst<T extends { serverId: string }>(
-  hosts: T[],
+  hosts: readonly T[],
   localServerId: string | null,
-): T[] {
+): readonly T[] {
   if (!localServerId) {
     return hosts;
   }

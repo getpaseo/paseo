@@ -1,0 +1,17 @@
+[
+  { "chord": "cmd-left", "sends": "\u0001" },
+  { "chord": "cmd-right", "sends": "\u0005" },
+  { "chord": "cmd-backspace", "sends": "\u0015" },
+  { "chord": "alt-left", "sends": "\u001bb" },
+  { "chord": "alt-right", "sends": "\u001bf" },
+  { "chord": "left", "sends": null },
+  { "chord": "right", "sends": null },
+  { "chord": "cmd-up", "sends": null },
+  { "chord": "alt-down", "sends": null },
+  { "chord": "alt-backspace", "sends": null },
+  { "chord": "cmd-shift-right", "sends": null },
+  { "chord": "ctrl-cmd-right", "sends": null },
+  { "chord": "alt-cmd-right", "sends": null },
+  { "chord": "alt-shift-left", "sends": null },
+  { "chord": "ctrl-alt-left", "sends": null }
+]

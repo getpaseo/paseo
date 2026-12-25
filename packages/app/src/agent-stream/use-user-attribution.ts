@@ -1,24 +1,21 @@
 import { useMemo, useState } from "react";
-import { useAccountDirectory } from "@/accounts";
-import { useHostFeature } from "@/runtime/host-features";
+import { useHostAccounts } from "@/accounts";
 import { useSessionStore } from "@/stores/session-store";
 import type { StreamItem, UserMessageItem } from "@/types/stream";
 import { createThreadAttribution, type UserAttribution } from "./user-attribution";
 
 /**
- * Who wrote each prompt of a thread, read against the host's account list. Reads nothing from a
- * host without accounts, and shares the list's one stream with every other reader of the host.
+ * Who wrote each prompt of a thread, read against the accounts on its host. They stay known while
+ * the host reconnects, so a prompt never loses its author on the way.
  */
 export function useUserAttribution(
   serverId: string,
   rows: { tail: readonly StreamItem[]; head: readonly StreamItem[] },
 ): UserAttribution {
-  const daemonAccounts = useHostFeature(serverId, "daemonAccounts");
-  const directory = useAccountDirectory(serverId, daemonAccounts);
+  const accounts = useHostAccounts(serverId);
   const currentAccount = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.currentAccount ?? null,
   );
-  const accounts = directory?.snapshot?.accounts ?? null;
   const [thread] = useState(createThreadAttribution);
   const { tail, head } = rows;
   return useMemo(() => {

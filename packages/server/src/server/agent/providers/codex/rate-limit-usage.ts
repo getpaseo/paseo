@@ -5,6 +5,7 @@ import {
   type UsageBalance,
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
+import { z } from "zod";
 
 /** The usage source id the built-in `plugins/codex-usage-source` registers. */
 export const CODEX_USAGE_SOURCE_ID = "codex";
@@ -15,112 +16,104 @@ export interface ObservedCodexUsage {
   planLabel?: string;
 }
 
-const DECIMAL_BALANCE_RE = /^-?\d+(?:\.\d+)?$/u;
+const RateLimitWindowSchema = z.object({
+  usedPercent: z.number().finite(),
+  windowDurationMins: z.number().finite().nullish(),
+  resetsAt: z.number().finite().nullish(),
+});
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const IndividualLimitSchema = z.object({
+  usedPercent: z.number().finite().nullish(),
+  remainingPercent: z.number().finite().nullish(),
+  resetsAt: z.number().finite().nullish(),
+});
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
+const CreditsSchema = z.object({
+  balance: z.union([z.number().finite(), z.string()]).nullish(),
+});
 
-function isNullishFiniteNumber(value: unknown): value is number | null | undefined {
-  return value === undefined || value === null || isFiniteNumber(value);
-}
+const RateLimitSnapshotSchema = z.object({
+  limitId: z.string().nullish(),
+  limitName: z.string().nullish(),
+  planType: z.string().nullish(),
+  primary: z.unknown().optional(),
+  secondary: z.unknown().optional(),
+  individualLimit: z.unknown().optional(),
+  credits: z.unknown().optional(),
+});
 
-function isNullishString(value: unknown): value is string | null | undefined {
-  return value === undefined || value === null || typeof value === "string";
-}
+type RateLimitSnapshot = z.infer<typeof RateLimitSnapshotSchema>;
 
 function epochSecondsToIso(seconds: number | null | undefined): string | null {
-  if (seconds == null) return null;
-  // A finite but out-of-range epoch (e.g. 1e18) would make toISOString() throw RangeError
-  // and abort the whole usage observation; drop the timestamp instead.
-  const ms = seconds * 1000;
-  const date = new Date(ms);
-  return Number.isFinite(ms) && Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  return seconds != null ? new Date(seconds * 1000).toISOString() : null;
 }
 
-function clampPct(value: number): number {
-  return Math.max(0, Math.min(100, value));
-}
-
-function readSlotWindow(
-  raw: unknown,
-  isPrimary: boolean,
+function readSlotWindows(
+  data: RateLimitSnapshot,
   scope: { id: string; label: string } | undefined,
   summary: boolean,
-): UsageWindow | null {
-  if (!isPlainRecord(raw)) return null;
-  const usedPercent = raw.usedPercent;
-  if (!isFiniteNumber(usedPercent)) return null;
-  const windowDurationMins = raw.windowDurationMins;
-  if (!isNullishFiniteNumber(windowDurationMins)) return null;
-  const resetsAt = raw.resetsAt;
-  if (!isNullishFiniteNumber(resetsAt)) return null;
-
-  const durationSeconds = windowDurationMins != null ? windowDurationMins * 60 : null;
-  const usedPct = clampPct(usedPercent);
-  return windowFromReportedDuration({
-    durationSeconds,
-    unknown: {
-      id: isPrimary ? "unknown_primary" : "unknown_secondary",
-      label: isPrimary ? "Primary limit" : "Secondary limit",
-      shortLabel: "",
-    },
-    scope,
-    summary,
-    utilizationPct: usedPct,
-    resetsAt: epochSecondsToIso(resetsAt),
-    tone: toneFromUsedPct(usedPct),
-  });
+): UsageWindow[] {
+  const slots = [
+    ["primary", data.primary],
+    ["secondary", data.secondary],
+  ] as const;
+  const windows: UsageWindow[] = [];
+  for (const [slot, raw] of slots) {
+    const parsed = RateLimitWindowSchema.safeParse(raw);
+    if (!parsed.success) continue;
+    const isPrimary = slot === "primary";
+    const durationSeconds =
+      parsed.data.windowDurationMins != null ? parsed.data.windowDurationMins * 60 : null;
+    windows.push(
+      windowFromReportedDuration({
+        durationSeconds,
+        unknown: {
+          id: isPrimary ? "unknown_primary" : "unknown_secondary",
+          label: isPrimary ? "Primary limit" : "Secondary limit",
+          shortLabel: "",
+        },
+        scope,
+        summary,
+        utilizationPct: parsed.data.usedPercent,
+        resetsAt: epochSecondsToIso(parsed.data.resetsAt),
+        tone: toneFromUsedPct(parsed.data.usedPercent),
+      }),
+    );
+  }
+  return windows;
 }
 
 function readIndividualLimitWindow(raw: unknown): UsageWindow | null {
-  if (!isPlainRecord(raw)) return null;
-  const rawUsedPercent = raw.usedPercent;
-  if (!isNullishFiniteNumber(rawUsedPercent)) return null;
-  const rawRemainingPercent = raw.remainingPercent;
-  if (!isNullishFiniteNumber(rawRemainingPercent)) return null;
-  const rawResetsAt = raw.resetsAt;
-  if (!isNullishFiniteNumber(rawResetsAt)) return null;
-
-  let usedPct: number | undefined;
-  if (rawUsedPercent != null) {
-    usedPct = clampPct(rawUsedPercent);
-  } else if (rawRemainingPercent != null) {
-    usedPct = clampPct(100 - clampPct(rawRemainingPercent));
-  }
+  const parsed = IndividualLimitSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const usedPct =
+    parsed.data.usedPercent ??
+    (parsed.data.remainingPercent != null
+      ? Math.max(0, Math.min(100, 100 - parsed.data.remainingPercent))
+      : undefined);
   if (usedPct === undefined) return null;
-  const remainingPct = rawRemainingPercent != null ? clampPct(rawRemainingPercent) : 100 - usedPct;
+  const remainingPct = parsed.data.remainingPercent ?? Math.max(0, 100 - usedPct);
   return {
     id: "individual_limit",
     label: "Individual spend limit",
     summary: true,
     usedPct,
     remainingPct,
-    resetsAt: epochSecondsToIso(rawResetsAt),
+    resetsAt: epochSecondsToIso(parsed.data.resetsAt),
     tone: toneFromUsedPct(usedPct),
   };
 }
 
 function readCreditsBalance(raw: unknown): UsageBalance | null {
-  if (!isPlainRecord(raw)) return null;
-  const rawBalance = raw.balance;
-  if (rawBalance == null) return null;
-
+  const parsed = CreditsSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.balance == null) return null;
   let balance: number;
-  if (typeof rawBalance === "number") {
-    if (!Number.isFinite(rawBalance)) return null;
-    balance = rawBalance;
-  } else if (typeof rawBalance === "string") {
-    const trimmed = rawBalance.trim();
-    if (trimmed.length === 0) return null;
-    // Decimal only: Number("0x10") and Number("1e3") would silently rescale a credit balance.
-    balance = DECIMAL_BALANCE_RE.test(trimmed) ? Number(trimmed) : NaN;
+  if (typeof parsed.data.balance === "number") {
+    balance = parsed.data.balance;
   } else {
-    return null;
+    const trimmed = parsed.data.balance.trim();
+    if (trimmed.length === 0) return null;
+    balance = Number(trimmed);
   }
   if (!Number.isFinite(balance)) return null;
   return {
@@ -137,32 +130,22 @@ function readCreditsBalance(raw: unknown): UsageBalance | null {
  * shape produced by `plugins/codex-usage-source`. Returns null when the payload is not an object.
  */
 export function readCodexRateLimitUsage(snapshot: unknown): ObservedCodexUsage | null {
-  if (!isPlainRecord(snapshot)) return null;
+  const parsed = RateLimitSnapshotSchema.safeParse(snapshot);
+  if (!parsed.success) return null;
 
-  const rawLimitId = snapshot.limitId;
-  if (!isNullishString(rawLimitId)) return null;
-  const rawLimitName = snapshot.limitName;
-  if (!isNullishString(rawLimitName)) return null;
-  const rawPlanType = snapshot.planType;
-  if (!isNullishString(rawPlanType)) return null;
-
-  const limitId = rawLimitId?.trim() || null;
-  const limitName = rawLimitName?.trim() || null;
+  const limitId = parsed.data.limitId?.trim() || null;
+  const limitName = parsed.data.limitName?.trim() || null;
   const isDefaultBucket = !limitId || limitId === "codex";
   const scope = isDefaultBucket
     ? undefined
     : { id: `limit:${encodeURIComponent(limitId)}`, label: limitName || limitId };
 
-  const windows: UsageWindow[] = [];
-  const primary = readSlotWindow(snapshot.primary, true, scope, isDefaultBucket);
-  if (primary) windows.push(primary);
-  const secondary = readSlotWindow(snapshot.secondary, false, scope, isDefaultBucket);
-  if (secondary) windows.push(secondary);
-  const individual = readIndividualLimitWindow(snapshot.individualLimit);
+  const windows = readSlotWindows(parsed.data, scope, isDefaultBucket);
+  const individual = readIndividualLimitWindow(parsed.data.individualLimit);
   if (individual) windows.push(individual);
 
-  const credit = readCreditsBalance(snapshot.credits);
+  const credit = readCreditsBalance(parsed.data.credits);
   const balances = credit ? [credit] : [];
-  const planLabel = rawPlanType?.trim() || undefined;
+  const planLabel = parsed.data.planType?.trim() || undefined;
   return { windows, balances, ...(planLabel ? { planLabel } : {}) };
 }

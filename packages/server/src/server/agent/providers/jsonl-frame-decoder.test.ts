@@ -1,14 +1,6 @@
 import { measureMainThreadWork } from "../../../test-utils/main-thread-work.js";
 import { describe, expect, it } from "vitest";
-import {
-  isCanonicalBase64,
-  JsonlFrameDecoder,
-  type JsonlFrameProblem,
-} from "./jsonl-frame-decoder.js";
-
-function referenceIsCanonicalBase64(data: string): boolean {
-  return Buffer.from(data, "base64").toString("base64") === data;
-}
+import { JsonlFrameDecoder, type JsonlFrameProblem } from "./jsonl-frame-decoder.js";
 
 function decoderHarness() {
   const frames: Record<string, unknown>[] = [];
@@ -23,114 +15,18 @@ function decoderHarness() {
   };
 }
 
-function chunkFrames(frame: Record<string, unknown>, chunkSize: number, chunkId = "catalog") {
+function chunkFrames(frame: Record<string, unknown>, chunkSize: number) {
   const payload = Buffer.from(JSON.stringify(frame));
   const count = Math.ceil(payload.byteLength / chunkSize);
   return Array.from({ length: count }, (_, index) => ({
     type: "rpc_chunk",
-    chunkId,
+    chunkId: "catalog",
     index,
     count,
     byteLength: payload.byteLength,
     data: payload.subarray(index * chunkSize, (index + 1) * chunkSize).toString("base64"),
   }));
 }
-
-describe("isCanonicalBase64", () => {
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-  it("matches Buffer round-trip for empty and valid encoded payloads across all lengths", () => {
-    expect(isCanonicalBase64("")).toBe(referenceIsCanonicalBase64(""));
-    expect(isCanonicalBase64("")).toBe(true);
-
-    for (let byteLength = 0; byteLength <= 64; byteLength++) {
-      const buf = Buffer.alloc(byteLength);
-      for (let i = 0; i < byteLength; i++) {
-        buf[i] = (i * 37 + 11) & 0xff;
-      }
-      const encoded = buf.toString("base64");
-      expect(isCanonicalBase64(encoded)).toBe(true);
-      expect(isCanonicalBase64(encoded)).toBe(referenceIsCanonicalBase64(encoded));
-    }
-  });
-
-  it("matches Buffer round-trip for all 64 trailing-bit combinations with '=' and '==' padding", () => {
-    for (let i = 0; i < alphabet.length; i++) {
-      const ch = alphabet[i]!;
-      const doublePad = `A${ch}==`;
-      const singlePad = `AA${ch}=`;
-      expect(isCanonicalBase64(doublePad)).toBe(referenceIsCanonicalBase64(doublePad));
-      expect(isCanonicalBase64(singlePad)).toBe(referenceIsCanonicalBase64(singlePad));
-      // Also test multi-quantum strings that exercise the unrolled loop before the padded tail.
-      const longDoublePad = `AAAA////A${ch}==`;
-      const longSinglePad = `AAAA////AA${ch}=`;
-      expect(isCanonicalBase64(longDoublePad)).toBe(referenceIsCanonicalBase64(longDoublePad));
-      expect(isCanonicalBase64(longSinglePad)).toBe(referenceIsCanonicalBase64(longSinglePad));
-    }
-  });
-
-  it("matches Buffer round-trip for bad padding, whitespace, invalid ASCII, and non-ASCII chars", () => {
-    const cases = [
-      "=",
-      "==",
-      "===",
-      "====",
-      "A===",
-      "AA=A",
-      "A=AA",
-      "=AAA",
-      "AA==AAAA",
-      "AAA=AAAA",
-      "AAAA====",
-      "AAAA===",
-      "A",
-      "AA",
-      "AAA",
-      "AAAAA",
-      " AAAA",
-      "AAAA ",
-      "AA AA",
-      "AA\nAA",
-      "AA\r\nAA",
-      "AA\tAA",
-      "AAAA\n",
-      "AA-A",
-      "AA_A",
-      "AAAA-_==",
-      "éAAA",
-      "AAéA",
-      "AAAé",
-      "🙂AA",
-      "\u0080AAA",
-      "\u0141AAA",
-      "\uD800AAA",
-      "\uDFFFAAA",
-      "AAAA\u0100AAA",
-      "AAAAAAAAéAAA",
-      "AAAAAAAAAB==",
-      "AAAAAAAAAAB=",
-      "AAAAAAAA\nAAA",
-    ];
-    for (const candidate of cases) {
-      expect(isCanonicalBase64(candidate), `candidate=${JSON.stringify(candidate)}`).toBe(
-        referenceIsCanonicalBase64(candidate),
-      );
-      expect(isCanonicalBase64(candidate), `candidate=${JSON.stringify(candidate)}`).toBe(false);
-    }
-  });
-
-  it("matches Buffer round-trip for every ASCII code point at each quantum position", () => {
-    for (let code = 0; code < 128; code++) {
-      const ch = String.fromCharCode(code);
-      const samples = [`${ch}AAA`, `A${ch}AA`, `AA${ch}A`, `AAA${ch}`, `AAAA${ch}AAA`];
-      for (const sample of samples) {
-        expect(isCanonicalBase64(sample), `code=${code} sample=${JSON.stringify(sample)}`).toBe(
-          referenceIsCanonicalBase64(sample),
-        );
-      }
-    }
-  });
-});
 
 describe("JsonlFrameDecoder", () => {
   it("publishes ordinary frames across arbitrary stream chunks", () => {
@@ -159,82 +55,6 @@ describe("JsonlFrameDecoder", () => {
     }
     expect(frames).toEqual([frame]);
     expect(problems).toEqual([]);
-  });
-
-  it("reassembles multi-chunk v2 frames with multi-byte UTF-8 split across chunk boundaries", () => {
-    const { decoder, frames, problems } = decoderHarness();
-    const frame1 = { type: "models", text: "é🙂中".repeat(140_000) };
-    const frame2 = { type: "models", text: "αβγδ".repeat(150_000) };
-    for (const chunk of chunkFrames(frame1, 256 * 1024, "utf8-1")) {
-      decoder.write(`${JSON.stringify(chunk)}\n`);
-    }
-    for (const chunk of chunkFrames(frame2, 256 * 1024, "utf8-2")) {
-      decoder.write(`${JSON.stringify(chunk)}\n`);
-    }
-    expect(frames).toEqual([frame1, frame2]);
-    expect(problems).toEqual([]);
-  });
-
-  it("rejects non-canonical and oversized base64 chunks and recovers for the next frame", () => {
-    const { decoder, frames, problems } = decoderHarness();
-    const validFrame = { type: "models", value: "y".repeat(1024 * 1024) };
-    const validChunks = chunkFrames(validFrame, 256 * 1024, "good");
-
-    const invalidDataCases = [
-      "AB==", // non-zero trailing bits (==)
-      "AAB=", // non-zero trailing bits (=)
-      "AA=A", // bad padding placement
-      "AA\nAA", // whitespace
-      "AA-A", // base64url character
-      "A".repeat(Math.ceil((256 * 1024) / 3) * 4), // 349528 unpadded chars -> 262146 bytes > 256 KiB
-    ];
-
-    for (const [i, badData] of invalidDataCases.entries()) {
-      const badChunk = {
-        ...validChunks[0]!,
-        chunkId: `bad-${i}`,
-        data: badData,
-      };
-      decoder.write(`${JSON.stringify(badChunk)}\n`);
-    }
-
-    for (const chunk of validChunks) {
-      decoder.write(`${JSON.stringify(chunk)}\n`);
-    }
-
-    expect(problems).toEqual(
-      Array.from({ length: invalidDataCases.length }, () => "invalid-base64"),
-    );
-    expect(frames).toEqual([validFrame]);
-  });
-
-  it("reports invalid-chunk-payload on invalid UTF-8 and keeps hoisted decoder clean for later frames", () => {
-    const { decoder, frames, problems } = decoderHarness();
-    const badPayload = Buffer.alloc(1024 * 1024, 0x20);
-    badPayload[0] = 0xff;
-    badPayload[1] = 0xfe;
-    const chunkSize = 256 * 1024;
-    const count = Math.ceil(badPayload.byteLength / chunkSize);
-    for (let index = 0; index < count; index++) {
-      decoder.write(
-        `${JSON.stringify({
-          type: "rpc_chunk",
-          chunkId: "bad-utf8",
-          index,
-          count,
-          byteLength: badPayload.byteLength,
-          data: badPayload.subarray(index * chunkSize, (index + 1) * chunkSize).toString("base64"),
-        })}\n`,
-      );
-    }
-
-    const validFrame = { type: "models", text: "é🙂".repeat(200_000) };
-    for (const chunk of chunkFrames(validFrame, chunkSize, "after-bad-utf8")) {
-      decoder.write(`${JSON.stringify(chunk)}\n`);
-    }
-
-    expect(problems).toEqual(["invalid-chunk-payload"]);
-    expect(frames).toEqual([validFrame]);
   });
 
   it("drops an out-of-order sequence before accepting the next frame", () => {

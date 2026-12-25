@@ -110,7 +110,7 @@ function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
       <DaemonPasswordFormContent
         key={`${serverId}:pair-password`}
         serverId={serverId}
-        initialMode="set"
+        mode="set"
         onCancel={handleBackToRelay}
         onCompleted={handleBackToRelay}
       />

@@ -286,6 +286,37 @@ describe("daemon set-password command", () => {
     expect(calls).toEqual([{ password: "live-secret" }, { password: null }]);
   });
 
+  test.each([
+    { disconnected: 0, message: "Daemon password removed." },
+    { disconnected: 1, message: "Daemon password removed.\nDisconnected 1 other remote session." },
+    { disconnected: 3, message: "Daemon password removed.\nDisconnected 3 other remote sessions." },
+  ])(
+    "says how many sessions a removal disconnected: $disconnected",
+    async ({ disconnected, message }) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-removed-"));
+      homes.push(home);
+
+      const result = await runSetPasswordCommand(
+        {
+          home,
+          remove: true,
+          daemonTarget: { kind: "instance", home },
+          connectLiveClient: async () => ({
+            getLastServerInfoMessage: () => ({ features: { daemonPasswordManagement: true } }),
+            setDaemonPassword: async () => ({
+              passwordConfigured: false,
+              disconnectedSessionCount: disconnected,
+            }),
+            close: async () => {},
+          }),
+        },
+        {} as Command,
+      );
+
+      expect(result.data.message).toBe(message);
+    },
+  );
+
   test("persistDaemonPasswordHash removes empty auth object cleanly", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-persist-"));
     homes.push(home);

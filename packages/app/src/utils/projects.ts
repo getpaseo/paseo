@@ -4,7 +4,10 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import type { HostProjectListItem } from "@/projects/host-project-model";
-import { buildWorkspaceStructure } from "@/projects/workspace-structure";
+import {
+  buildWorkspaceStructure,
+  type WorkspaceStructureHostPlacement,
+} from "@/projects/workspace-structure";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 
 export interface WorkspaceSummary {
@@ -23,6 +26,7 @@ export interface WorkspaceSummary {
 }
 
 export interface ProjectHostEntry {
+  worktreeSupport: WorkspaceStructureHostPlacement["worktreeSupport"];
   serverId: string;
   projectId: string;
   projectName: string;
@@ -32,7 +36,6 @@ export interface ProjectHostEntry {
   repoRoot: string;
   workspaceCount: number;
   workspaces: WorkspaceSummary[];
-  gitRuntime?: WorkspaceDescriptor["gitRuntime"];
   githubRuntime?: WorkspaceDescriptor["githubRuntime"];
   customIconRevision?: string | null;
   iconRevision?: string;
@@ -98,6 +101,7 @@ export function getProjectHostEntry(
 }
 
 interface HostGroup {
+  worktreeSupport: WorkspaceStructureHostPlacement["worktreeSupport"];
   serverId: string;
   projectId: string;
   projectName: string;
@@ -191,11 +195,11 @@ function toHostEntry(group: HostGroup): ProjectHostEntry {
     projectName: group.projectName,
     projectCustomName: group.projectCustomName,
     serverName: group.serverName,
+    worktreeSupport: group.worktreeSupport,
     isOnline: group.isOnline,
     repoRoot,
     workspaceCount: group.workspaces.length,
     workspaces: group.workspaces.map(toWorkspaceSummary),
-    gitRuntime: canonical?.gitRuntime,
     githubRuntime: canonical?.githubRuntime,
     customIconRevision: canonical?.projectCustomIconRevision ?? group.customIconRevision,
     iconRevision: group.iconRevision,
@@ -263,6 +267,7 @@ function addHostProjects(
         isOnline: host.isOnline,
         workspaces: [],
         customIconRevision: placement.customIconRevision,
+        worktreeSupport: placement.worktreeSupport,
         iconRevision: placement.iconRevision,
         projectRoot: repoRootByProjectId.get(projectId) ?? "",
       });
