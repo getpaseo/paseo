@@ -23,6 +23,8 @@ Paseo CLI 命令、子命令、参数与默认值的完整参考。关于目标�
 | `--mode <mode>`                     | Provider 专属运行模式（例如 `plan`、`default`、`bypass`）。                                                      |
 | `--title <title>`                   | 为 Agent 指定显示标题。                                                                                          |
 | `--no-wait`                         | 不等待完成，立即返回。                                                                                           |
+| `--background`                      | 让 Agent 及本次运行新建的工作区不出现在标签页和默认列表中。默认继承调用方的设置。                                |
+| `--no-background`                   | 即使调用方是后台 Agent，也保持新 Agent 可见。                                                                    |
 | `--workspace <id>`                  | 在已有工作区中运行。不能与 `--new-workspace` 同时使用。                                                          |
 | `--new-workspace <local\|worktree>` | 显式为本次运行创建独立的 `local` 或 `worktree` 工作区。                                                          |
 | `--worktree-mode <mode>`            | worktree 模式：`branch-off`、`checkout-branch` 或 `checkout-pr`。需要 `--new-workspace worktree`。               |
@@ -38,6 +40,8 @@ Paseo CLI 命令、子命令、参数与默认值的完整参考。关于目标�
 | `--label <key=value>`               | 为 Agent 添加标签（可重复使用）。                                                                                |
 | `--wait-timeout <duration>`         | 最长等待时间（例如 `30s`、`5m`、`1h`），默认无限制。                                                             |
 | `--output-schema <schema>`          | 仅输出符合指定 Schema 文件路径或内联 JSON Schema 对象的 JSON。不能与 `--no-wait` 同时使用。                      |
+
+旧版 CLI 把 `run --background` 当作 `--no-wait` 的别名。依赖这一行为的脚本应改用 `--no-wait`；同时传入两个参数可以启动隐藏的 Agent 并立即返回。已弃用的 `-d` 仍表示 `--no-wait`。
 
 **工作区选择优先级**：`--new-workspace`（不能与 `--workspace` 同时使用），其次是 `--workspace <id>`，其次是设置 `PASEO_AGENT_ID` 时调用方 Agent 所在的工作区（此时新 Agent 会成为其子 Agent），其次是 `PASEO_WORKSPACE_ID`，最后是为 `--cwd` 新建本地工作区。
 
