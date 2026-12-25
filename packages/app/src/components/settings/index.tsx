@@ -255,14 +255,14 @@ export function SettingsSelect<Value extends string>({
     value: Value | undefined;
     placeholder?: string;
     /**
-     * A control on the select's own line, such as the key a chosen option needs. `null` keeps the
-     * line for one that another option brings; leave it out for a select that never has one.
+     * A control on the select's own line, such as the key a chosen option needs. Drawn in the
+     * `"paired"` layout, which keeps the line while there is nothing beside the select.
      */
     beside?: ReactNode;
   }) {
   const selectedLabel =
     options.find((option) => option.value === value)?.label ?? value ?? placeholder ?? "";
-  const paired = beside !== undefined;
+  const paired = row.controlLayout === "paired";
   const menu = (
     <DropdownMenu>
       <DropdownTrigger
@@ -288,7 +288,7 @@ export function SettingsSelect<Value extends string>({
     return <SettingsRow {...row}>{menu}</SettingsRow>;
   }
   return (
-    <SettingsRow {...row} controlLayout="paired">
+    <SettingsRow {...row}>
       <View style={styles.pairedLine}>
         {/* Alone, the select fills the line; with a control beside it, it keeps to its label. */}
         <View style={beside ? undefined : styles.pairedSelectAlone}>{menu}</View>

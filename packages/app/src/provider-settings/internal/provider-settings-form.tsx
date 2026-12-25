@@ -12,10 +12,10 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
-import { toErrorMessage } from "@/utils/error-messages";
 import { DirectorySetting } from "./directory-setting";
 import { DraftTextControls, DraftTextRow, type DraftTextProps } from "./draft-text-row";
-import { type ProviderSettingsWriter, type SettingValue } from "./instance-settings";
+import { type ProviderSettingsWriter } from "./instance-settings";
+import { useValueWrite } from "./use-value-write";
 
 /** The settings a provider declares. A select's text or secret field shares its line. */
 export function ProviderSettingsForm({
@@ -76,7 +76,8 @@ export function ProviderSettingsForm({
                   field={field}
                   value={effective[field.key]}
                   writer={writer}
-                  beside={line && (line.field ? textState(line.field) : null)}
+                  paired={line !== undefined}
+                  beside={line?.field ? textState(line.field) : null}
                 />
               );
             }
@@ -141,21 +142,6 @@ function selectOfOnlyOption(
   return owner?.type === "select" ? owner.key : null;
 }
 
-/** Writes a picked value, keeping the reason on the row when the host refuses it. */
-function useValueWrite(key: string, writer: ProviderSettingsWriter) {
-  const [error, setError] = useState<string | null>(null);
-  const write = useCallback(
-    (value: SettingValue) => {
-      setError(null);
-      void writer.saveValue(key, value).catch((failure: unknown) => {
-        setError(toErrorMessage(failure));
-      });
-    },
-    [key, writer],
-  );
-  return { error, write };
-}
-
 interface TextSettingState {
   field: TextConfigField;
   value: unknown;
@@ -167,13 +153,16 @@ function SelectSetting({
   field,
   value,
   writer,
+  paired,
   beside,
 }: {
   field: SelectConfigField;
   value: unknown;
   writer: ProviderSettingsWriter;
-  /** The field on this select's line; `null` while the chosen option brings none. */
-  beside?: TextSettingState | null;
+  /** Whether any option brings a field, so the select keeps a line for it. */
+  paired: boolean;
+  /** The field the chosen option brings. */
+  beside: TextSettingState | null;
 }) {
   const { t } = useTranslation();
   const { error, write } = useValueWrite(field.key, writer);
@@ -210,7 +199,8 @@ function SelectSetting({
       placeholder={t("settings.providers.instance.notSet")}
       options={field.options}
       onValueChange={write}
-      beside={beside === undefined ? undefined : input}
+      controlLayout={paired ? "paired" : undefined}
+      beside={input}
     />
   );
 }
@@ -255,8 +245,6 @@ function TextBeside({
 function useTextSetting({ field, value, secretStored, writer }: TextSettingState): DraftTextProps {
   const { t } = useTranslation();
   const secret = field.type === "secret";
-  const stored = useSecretStored(secretStored);
-  const { record } = stored;
   const save = useCallback(
     async (next: string) => {
       if (!secret) {
@@ -265,19 +253,12 @@ function useTextSetting({ field, value, secretStored, writer }: TextSettingState
         return;
       }
       await writer.saveSecret(field.key, next);
-      record(true);
     },
-    [field.key, record, secret, writer],
+    [field.key, secret, writer],
   );
   const clear = useMemo(
-    () => ({
-      enabled: stored.value,
-      run: async () => {
-        await writer.saveSecret(field.key, null);
-        record(false);
-      },
-    }),
-    [field.key, record, stored.value, writer],
+    () => ({ enabled: secretStored, run: () => writer.saveSecret(field.key, null) }),
+    [field.key, secretStored, writer],
   );
   const empty = field.placeholder ?? t("settings.providers.instance.notSet");
   if (!secret) {
@@ -292,7 +273,7 @@ function useTextSetting({ field, value, secretStored, writer }: TextSettingState
     secret,
     label: field.label,
     // A stored secret never comes back, so dots stand in for it.
-    placeholder: stored.value ? STORED_SECRET : empty,
+    placeholder: secretStored ? STORED_SECRET : empty,
     value: "",
     onSave: save,
     clear,
@@ -300,17 +281,3 @@ function useTextSetting({ field, value, secretStored, writer }: TextSettingState
 }
 
 const STORED_SECRET = "••••••••";
-
-/**
- * Whether the host holds the secret. The host's answer to a write counts until its next snapshot,
- * which arrives later, says something new.
- */
-function useSecretStored(reported: boolean) {
-  const [answer, setAnswer] = useState<{ before: boolean; stored: boolean } | null>(null);
-  if (answer && answer.before !== reported) setAnswer(null);
-  const record = useCallback(
-    (stored: boolean) => setAnswer({ before: reported, stored }),
-    [reported],
-  );
-  return { value: answer?.before === reported ? answer.stored : reported, record };
-}

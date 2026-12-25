@@ -183,9 +183,6 @@ describe("ProviderSettingsForm", () => {
 
     await expect.poll(() => host.secrets).toEqual([["token", "sk-secret"]]);
     await expect.element(secretInput("Token")).toHaveValue("");
-    // Stored as soon as the host answers, before its next snapshot says so.
-    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", STORED);
-    await expect.element(button("Clear Token")).toBeEnabled();
     expect(host.saved).toEqual([]);
   });
 
@@ -196,7 +193,6 @@ describe("ProviderSettingsForm", () => {
     await button("Clear Token").click();
 
     await expect.poll(() => host.secrets).toEqual([["token", null]]);
-    await expect.element(secretInput("Token")).toHaveAttribute("placeholder", "Not set");
     expect(host.saved).toEqual([]);
   });
 
@@ -389,6 +385,29 @@ describe("config-backed settings", () => {
     await host.answer();
     await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
     expect(host.sent).toEqual([{ dir: managed }, {}]);
+  });
+  it("keeps the last folder choice made while a custom path is saving", async () => {
+    const host = connected();
+    await button("Custom").click();
+    await textbox("Folder").fill("/new");
+    await button("Save Folder").click();
+
+    await button("Default").click();
+    await host.answer();
+    await host.answer();
+
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    expect(host.sent).toEqual([{ dir: { mode: "custom", path: "/new" } }, {}]);
+  });
+  it("reports only the last folder choice when an earlier one is refused", async () => {
+    const host = connected();
+    await button("Managed").click();
+    await button("Default").click();
+    await host.answer("config is read-only");
+    await host.answer();
+
+    await expect.element(button("Default")).toHaveAttribute("aria-selected", "true");
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   });
   it("previews Custom over Managed without writing, and goes back when refused", async () => {
     const host = connected();

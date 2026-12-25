@@ -1,6 +1,6 @@
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
-import { useQueryClient } from "@tanstack/react-query";
+import { matchMutation, matchQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import {
@@ -28,14 +28,20 @@ export function useSettingValues({
   const queryClient = useQueryClient();
   const subscribe = useCallback(
     (onChange: () => void) => {
-      const stopWatchingWrites = queryClient.getMutationCache().subscribe(onChange);
-      const stopWatchingConfig = queryClient.getQueryCache().subscribe(onChange);
+      const config = { queryKey: daemonConfigQueryKey(serverId), exact: true };
+      const writes = { mutationKey: settingWritesKey(serverId, providerId) };
+      const stopWatchingWrites = queryClient.getMutationCache().subscribe(({ mutation }) => {
+        if (mutation && matchMutation(writes, mutation)) onChange();
+      });
+      const stopWatchingConfig = queryClient.getQueryCache().subscribe(({ query }) => {
+        if (matchQuery(config, query)) onChange();
+      });
       return () => {
         stopWatchingWrites();
         stopWatchingConfig();
       };
     },
-    [queryClient],
+    [providerId, queryClient, serverId],
   );
   // Both are read together: a write that just landed is gone from one and already in the other.
   const read = () => {

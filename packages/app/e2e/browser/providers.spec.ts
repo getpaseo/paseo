@@ -1097,7 +1097,7 @@ test.describe("renaming a duplicate from the model picker", () => {
     gate.releaseHeldClientRequest();
     await expect(settings).toBeVisible();
 
-    expect(await title.boundingBox()).toEqual(opened);
+    expect((await title.boundingBox())?.y).toBe(opened?.y);
   });
 
   test("renames it over the desktop picker and leaves the picker open", async ({

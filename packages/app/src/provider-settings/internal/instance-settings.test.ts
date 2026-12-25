@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { QueryObserver } from "@tanstack/react-query";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { readMissingSecret, readSettingValues } from "./instance-settings";
 import { hostWith } from "./settings-host";
 
@@ -64,6 +66,41 @@ describe("createProviderSettingsWriter", () => {
 
     expect(host.secrets).toEqual([["claude-work", { apiKey: "sk-test" }]]);
     expect(host.sent).toEqual([]);
+  });
+});
+
+describe("a secret write", () => {
+  it("resolves once watchers have the snapshot the host pushed ahead of its answer", async () => {
+    const host = hostWith({});
+    const queryKey = providersSnapshotQueryKey("host");
+    host.queryClient.setQueryData(queryKey, "before");
+    let shown: unknown = "before";
+    const screen = new QueryObserver(host.queryClient, {
+      queryKey,
+      queryFn: async () => "unasked",
+      staleTime: Infinity,
+    });
+    const unmount = screen.subscribe((result) => (shown = result.data));
+    // The host pushed the snapshot first; the app is still applying it when the answer arrives.
+    let land = (_snapshot: string) => {};
+    void host.queryClient.fetchQuery({
+      queryKey,
+      queryFn: () => new Promise<string>((resolve) => (land = resolve)),
+      staleTime: 0,
+    });
+    let written = false;
+    const write = host
+      .writer()
+      .saveSecret("apiKey", "sk-test")
+      .then(() => (written = true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(written).toBe(false);
+
+    land("after");
+    await write;
+
+    expect(shown).toBe("after");
+    unmount();
   });
 });
 

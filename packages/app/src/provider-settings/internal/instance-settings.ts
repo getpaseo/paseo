@@ -9,6 +9,7 @@ import {
   type ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import { MutationObserver, type QueryClient } from "@tanstack/react-query";
+import { providersSnapshotQueryRoot } from "@/data/providers-snapshot";
 import { daemonConfigQueryKey, patchDaemonConfig } from "@/data/daemon-config";
 
 export type SettingValue = string | boolean | DirectoryFieldValue;
@@ -132,6 +133,12 @@ export function createProviderSettingsWriter({
       if (!client) throw new Error(unavailableMessage);
       const { error } = await client.setProviderInstanceSecrets(providerId, { [key]: value });
       if (error) throw new Error(error);
+      // The host pushes the snapshot that shows the change ahead of this answer. Resolving once it
+      // has landed leaves the snapshot the only record of whether a secret is stored.
+      await queryClient.refetchQueries(
+        { queryKey: providersSnapshotQueryRoot(serverId), fetchStatus: "fetching" },
+        { cancelRefetch: false },
+      );
     },
   };
 }
