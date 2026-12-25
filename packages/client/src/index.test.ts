@@ -3141,11 +3141,7 @@ const gatedSdkCalls: Record<string, (client: PaseoClient) => unknown> = {
   "agent.timeline.listPrompts": (c) => c.agents.ref("a").timeline.listPrompts(),
   "agent.backgroundWork.list": (c) => c.agents.ref("a").backgroundWork.list(),
   "agent.backgroundWork.stop": (c) =>
-    c.agents
-      .ref("a")
-      .backgroundWork.stop({ id: "w", canStop: true, stopToken: "t" } as Parameters<
-        PaseoAgentHandle["backgroundWork"]["stop"]
-      >[0]),
+    c.agents.ref("a").backgroundWork.stop({ ...SHELL_ITEM, canStop: true, stopToken: "t" }),
   "agent.backgroundWork.subscribe": (c) => c.agents.ref("a").backgroundWork.subscribe(() => {}),
   "agent.queue.list": (c) => c.agents.ref("a").queue.list(),
   "agent.queue.withdraw": (c) => c.agents.ref("a").queue.withdraw("m"),
@@ -3182,14 +3178,7 @@ describe.each(Object.entries(lostClients))("SDK feature gates %s", (_state, crea
     async (_name, call) => {
       const client = await createClient();
 
-      const error = await Promise.resolve()
-        .then(() => call(client))
-        .then(
-          () => new Error("resolved"),
-          (reason: unknown) => reason,
-        );
-
-      expect(error).toMatchObject({
+      await expect(async () => call(client)).rejects.toMatchObject({
         message: "Transport not connected",
         code: "DAEMON_CONNECTION_LOST",
       });

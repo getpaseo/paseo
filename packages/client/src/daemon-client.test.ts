@@ -7,7 +7,6 @@ import {
   DaemonClient,
   DaemonConnectionError,
   DaemonHelloRejectedError,
-  HostFeatureUnsupportedError,
   ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
   getDaemonHelloRejection,
@@ -13219,9 +13218,14 @@ interface GatedCall {
 
 const cursor = { epoch: "epoch-1", seq: 1 };
 const agentInput = { provider: "claude", cwd: "/repo" };
-const queueItem = { id: "work", canStop: true, stopToken: "token" } as Parameters<
-  DaemonClient["stopAgentBackgroundWork"]
->[1];
+const backgroundWorkItem: Parameters<DaemonClient["stopAgentBackgroundWork"]>[1] = {
+  id: "bash-1",
+  kind: "shell",
+  description: "sleep 20",
+  startedAt: "2026-10-06T10:00:00.000Z",
+  canStop: true,
+  stopToken: "token",
+};
 const persistence = { provider: "claude", sessionId: "session" };
 const directory = { kind: "directory" as const, path: "/repo" };
 
@@ -13283,7 +13287,7 @@ const gatedCalls: Record<string, GatedCall> = {
   },
   archiveProviderSubagents: { call: (c) => c.archiveProviderSubagents("a") },
   listAgentBackgroundWork: { call: (c) => c.listAgentBackgroundWork("a") },
-  stopAgentBackgroundWork: { call: (c) => c.stopAgentBackgroundWork("a", queueItem) },
+  stopAgentBackgroundWork: { call: (c) => c.stopAgentBackgroundWork("a", backgroundWorkItem) },
   observeAgentBackgroundWork: { call: (c) => c.observeAgentBackgroundWork() },
   listAgentQueue: { call: (c) => c.listAgentQueue("a"), feature: "agentMessageQueue" },
   agentQueue: { call: (c) => c.agentQueue("a"), feature: "agentMessageQueue" },
@@ -13410,15 +13414,6 @@ function createGatedClient() {
   return { client, mock };
 }
 
-function rejectionOf(call: () => unknown): Promise<unknown> {
-  return Promise.resolve()
-    .then(call)
-    .then(
-      () => new Error("resolved"),
-      (error: unknown) => error,
-    );
-}
-
 const hostless: Record<string, (gated: ReturnType<typeof createGatedClient>) => Promise<void>> = {
   "before connecting": async () => {},
   "while waiting for server_info": async ({ client, mock }) => {
@@ -13440,10 +13435,8 @@ describe.each(Object.entries(hostless))("feature gates %s", (_state, reach) => {
       const gated = createGatedClient();
       await reach(gated);
 
-      const error = await rejectionOf(() => call(gated.client));
-
-      expect(error).toBeInstanceOf(DaemonConnectionError);
-      expect(error).toMatchObject({
+      await expect(async () => call(gated.client)).rejects.toMatchObject({
+        name: "DaemonConnectionError",
         message: "Transport not connected",
         code: "DAEMON_CONNECTION_LOST",
       });
@@ -13459,10 +13452,13 @@ test.each(Object.entries(gatedCalls))(
     mock.triggerOpen({ features: has ?? {} });
     await connected;
 
-    const error = await rejectionOf(() => call(client));
-
-    expect(error).toMatchObject({ message: expect.stringMatching(/Update (the|it)/) });
-    expect(error instanceof HostFeatureUnsupportedError ? error.feature : undefined).toBe(feature);
+    const rejection = feature
+      ? { name: "HostFeatureUnsupportedError", feature }
+      : { name: expect.not.stringContaining("HostFeatureUnsupportedError") };
+    await expect(async () => call(client)).rejects.toMatchObject({
+      ...rejection,
+      message: expect.stringMatching(/Update (the|it)/),
+    });
     expect(mock.sent).toEqual([]);
   },
 );
