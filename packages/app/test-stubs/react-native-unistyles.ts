@@ -119,6 +119,21 @@ const subscribeTheme = (listener: () => void) => {
   };
 };
 const getThemeSnapshot = () => activeTheme;
+const paint = (theme: typeof testTheme) => {
+  activeTheme = theme;
+  for (const listener of themeListeners) listener();
+};
+
+/**
+ * Paints mounted components in `theme` until the returned function puts the previous one back.
+ * Registered themes, which `UnistylesRuntime.getTheme` reads, stay as they are.
+ */
+export function paintTestTheme(theme: unknown): () => void {
+  const previous = activeTheme;
+  // A test paints a real theme, whose tokens are a superset of what this one pins.
+  paint(theme as typeof testTheme);
+  return () => paint(previous);
+}
 
 type StyleFactory<T> = (theme: typeof testTheme) => T;
 
@@ -224,10 +239,7 @@ export const UnistylesRuntime = {
   updateTheme: (name: string, updater: (current: typeof testTheme) => typeof testTheme) => {
     const current = runtimeThemes[name] ?? testTheme;
     runtimeThemes[name] = updater(current);
-    if (name === activeThemeName) {
-      activeTheme = updater(activeTheme);
-      for (const listener of themeListeners) listener();
-    }
+    if (name === activeThemeName) paint(updater(activeTheme));
   },
   getTheme: (name: string = activeThemeName) => runtimeThemes[name] ?? testTheme,
 };

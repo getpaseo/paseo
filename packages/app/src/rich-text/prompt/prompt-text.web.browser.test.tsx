@@ -25,6 +25,7 @@ import {
   mountEditor,
   onCleanup,
 } from "./prompt-editor.browser-support";
+import { paintTestTheme } from "../../../test-stubs/react-native-unistyles";
 
 // A sent prompt and the prompt being typed are two views of one string. Both are held here to the
 // same hand-written expectations, so neither can drift from the other.
@@ -104,17 +105,15 @@ function expectedPills(source: string, tokens: readonly PromptToken[]) {
   }));
 }
 
-/** Repaints mounted pills in `theme` until the test ends. */
-function paintWith(theme: Theme) {
-  let previous: Theme;
+/** Paints mounted pills in `theme` until the returned function or the test's end. */
+function paintWith(theme: Theme): () => void {
+  let restore = () => {};
   act(() => {
-    // The stub runs the updater on the stored theme, then on the painted one, so the last wins.
-    UnistylesRuntime.updateTheme("light", (current) => {
-      previous = current;
-      return theme;
-    });
+    restore = paintTestTheme(theme);
   });
-  onCleanup(() => act(() => UnistylesRuntime.updateTheme("light", () => previous)));
+  const restoreInAct = () => act(restore);
+  onCleanup(restoreInAct);
+  return restoreInAct;
 }
 
 function pluginTheme(appearance: "light" | "dark", accent: string): Theme {
@@ -176,14 +175,20 @@ describe("pill colors", () => {
     const editor = mountEditor({ initialText: source, prompt: PROMPT });
     const text = mountText(source);
     await expect.poll(() => pillsIn(editor.editor())).toHaveLength(2);
-
-    paintWith(theme);
-
     const colors = (element: HTMLElement) =>
       shownPills(element).map(({ color, fill }) => [color, fill]);
+    const registered = UnistylesRuntime.getTheme("light");
+    const resting = colors(text.body());
+
+    const restore = paintWith(theme);
+
     const expected = [accent.map(computed), file.map(computed)];
     await expect.poll(() => colors(editor.editor())).toEqual(expected);
     expect(colors(text.body())).toEqual(expected);
+
+    restore();
+    expect(colors(text.body())).toEqual(resting);
+    expect(UnistylesRuntime.getTheme("light")).toBe(registered);
   });
 });
 
