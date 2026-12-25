@@ -7,19 +7,13 @@ import type { NotificationOpenTarget } from "@/notification-open/model";
 import { buildHostRootRoute, parseServerIdFromPathname } from "@/utils/host-routes";
 import { createPluginCapabilities } from "./actions";
 import { cloneAndFreeze } from "./freeze";
-import type { PluginCatalogStatus } from "./registry";
+import { waitForPluginInstallation, type PluginInstallationRegistry } from "./installation-lookup";
 import { buildPluginSurfaceRoute, parsePluginScreenParams } from "./routes";
 import type { InstalledPlugin } from "./types";
 
-export const PLUGIN_NOTIFICATION_CATALOG_TIMEOUT_MS = 8_000;
-
 export type PluginNotificationTarget = Extract<NotificationOpenTarget, { kind: "plugin" }>;
 
-export interface PluginNotificationOpenRegistry {
-  getSnapshot(): readonly InstalledPlugin[];
-  getCatalogStatus(serverId: string): PluginCatalogStatus;
-  subscribe(listener: () => void): () => void;
-}
+export type PluginNotificationOpenRegistry = PluginInstallationRegistry;
 
 export interface PluginNotificationOpenDependencies {
   registry: PluginNotificationOpenRegistry;
@@ -31,63 +25,6 @@ export interface PluginNotificationOpenDependencies {
   openWorkspace: (input: { serverId: string; workspaceId: string }) => string | void;
   openRoute: (route: string) => void;
   onError?: (error: unknown, context: { serverId: string; pluginId: string }) => void;
-}
-
-function findInstalledPlugin(
-  registry: PluginNotificationOpenRegistry,
-  serverId: string,
-  pluginId: string,
-): InstalledPlugin | null {
-  return (
-    registry
-      .getSnapshot()
-      .find((plugin) => plugin.serverId === serverId && plugin.id === pluginId) ?? null
-  );
-}
-
-async function waitForPluginInstallation(
-  registry: PluginNotificationOpenRegistry,
-  serverId: string,
-  pluginId: string,
-  timeoutMs: number,
-): Promise<InstalledPlugin | null> {
-  const existing = findInstalledPlugin(registry, serverId, pluginId);
-  if (existing) {
-    return existing;
-  }
-  if (registry.getCatalogStatus(serverId) !== "loading" || timeoutMs <= 0) {
-    return null;
-  }
-
-  let resolvePromise!: (plugin: InstalledPlugin | null) => void;
-  const promise = new Promise<InstalledPlugin | null>((resolve) => {
-    resolvePromise = resolve;
-  });
-  let settled = false;
-  let unsubscribe = () => {};
-  const finish = (plugin: InstalledPlugin | null) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    unsubscribe();
-    resolvePromise(plugin);
-  };
-  const check = () => {
-    const found = findInstalledPlugin(registry, serverId, pluginId);
-    if (found) {
-      finish(found);
-      return;
-    }
-    if (registry.getCatalogStatus(serverId) !== "loading") {
-      finish(null);
-    }
-  };
-  const timer = setTimeout(() => {
-    finish(findInstalledPlugin(registry, serverId, pluginId));
-  }, timeoutMs);
-  unsubscribe = registry.subscribe(check);
-  check();
-  return promise;
 }
 
 function applyDeclarativeFallback(
@@ -127,12 +64,11 @@ export async function openPluginNotification(
   deps: PluginNotificationOpenDependencies,
 ): Promise<void> {
   const registry = deps.registry;
-  const timeoutMs = deps.timeoutMs ?? PLUGIN_NOTIFICATION_CATALOG_TIMEOUT_MS;
   const plugin = await waitForPluginInstallation(
     registry,
     target.serverId,
     target.pluginId,
-    timeoutMs,
+    deps.timeoutMs,
   );
 
   if (plugin && plugin.notificationOpenHandlers.length > 0) {

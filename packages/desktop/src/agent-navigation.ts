@@ -1,4 +1,8 @@
-import { parseInternalLink, type PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
+import {
+  buildInternalLinkRoute,
+  parseInternalLink,
+  type PaseoInternalLinkTarget,
+} from "@getpaseo/protocol/internal-link";
 
 export function parseInternalLinkFromArgv(argv: string[]): PaseoInternalLinkTarget | null {
   for (const arg of argv) {
@@ -8,6 +12,11 @@ export function parseInternalLinkFromArgv(argv: string[]): PaseoInternalLinkTarg
     }
   }
   return null;
+}
+
+// Only the renderer can check an installed plugin's contributions, including on cold start.
+export function initialNavigationRoute(target: PaseoInternalLinkTarget): string | null {
+  return target.kind === "plugin-surface" ? null : buildInternalLinkRoute(target);
 }
 
 export class InternalNavigationInbox<TTarget = PaseoInternalLinkTarget> {

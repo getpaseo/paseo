@@ -5,7 +5,8 @@ import {
 } from "@getpaseo/protocol/internal-link";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { getDesktopHost } from "@/desktop/host";
-import { useStableEvent } from "@/hooks/use-stable-event";
+import { waitForPluginInstallation } from "@/plugins/installation-lookup";
+import { pluginRegistry } from "@/plugins/registry";
 import { openInternalLink } from "@/navigation/open-internal-link";
 
 type DesktopNavigationEventPayload =
@@ -15,15 +16,15 @@ type DesktopNavigationEventPayload =
 function normalizeDesktopNavigationPayload(
   payload: DesktopNavigationEventPayload | null | undefined,
 ): PaseoInternalLinkTarget | null {
-  if (!payload) {
+  if (!payload || typeof payload !== "object") {
     return null;
   }
   if (isPaseoInternalLinkTarget(payload)) {
     return payload;
   }
-  const record = payload as { serverId?: unknown; agentId?: unknown };
-  const serverId = typeof record.serverId === "string" ? record.serverId.trim() : "";
-  const agentId = typeof record.agentId === "string" ? record.agentId.trim() : "";
+  if ("kind" in payload) return null;
+  const serverId = typeof payload.serverId === "string" ? payload.serverId.trim() : "";
+  const agentId = typeof payload.agentId === "string" ? payload.agentId.trim() : "";
   if (!serverId || !agentId) {
     return null;
   }
@@ -31,14 +32,6 @@ function normalizeDesktopNavigationPayload(
 }
 
 export function AgentNavigationListener() {
-  const openNavigation = useStableEvent((payload: DesktopNavigationEventPayload | null) => {
-    const target = normalizeDesktopNavigationPayload(payload);
-    if (!target) {
-      return;
-    }
-    openInternalLink(target);
-  });
-
   useEffect(() => {
     const host = getDesktopHost();
     const ready = host?.agentNavigation?.ready;
@@ -49,6 +42,18 @@ export function AgentNavigationListener() {
     let disposed = false;
     let unlisten: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    let latest: PaseoInternalLinkTarget | null = null;
+    const openNavigation = async (payload: DesktopNavigationEventPayload | null) => {
+      const target = normalizeDesktopNavigationPayload(payload);
+      if (!target) return;
+      latest = target;
+      // The renderer can be ready before the host's first plugin catalog arrives.
+      if (target.kind === "plugin-surface") {
+        await waitForPluginInstallation(pluginRegistry, target.serverId, target.pluginId);
+      }
+      if (!disposed && latest === target) openInternalLink(target);
+    };
 
     const connect = async () => {
       let dispose: (() => void) | null = null;
@@ -63,8 +68,8 @@ export function AgentNavigationListener() {
         }
         unlisten = dispose;
         const pending = await ready();
-        if (!disposed && pending) {
-          openNavigation(pending);
+        if (!disposed && !latest && pending) {
+          void openNavigation(pending);
         }
       } catch {
         dispose?.();
@@ -86,7 +91,7 @@ export function AgentNavigationListener() {
       }
       unlisten?.();
     };
-  }, [openNavigation]);
+  }, []);
 
   return null;
 }

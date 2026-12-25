@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+import {
+  initialNavigationRoute,
+  InternalNavigationInbox,
+  parseInternalLinkFromArgv,
+} from "./agent-navigation.js";
 
 describe("desktop internal navigation", () => {
   it("finds navigable paseo:// links among Electron launch arguments", () => {
@@ -23,6 +27,29 @@ describe("desktop internal navigation", () => {
     });
 
     expect(parseInternalLinkFromArgv(["paseo", "paseo://pair#offer=secret"])).toBeNull();
+  });
+
+  it("hands plugin launches to the renderer for validation on cold and warm starts", () => {
+    const target = parseInternalLinkFromArgv([
+      "paseo",
+      "paseo://h/server-1/plugin/bots/surface/bot?foo=ignored",
+      "paseo://h/server-1/plugin/bots/surface/bot?param.botId=bot%202",
+    ]);
+    expect(target).toEqual({
+      kind: "plugin-surface",
+      serverId: "server-1",
+      pluginId: "bots",
+      surfaceKind: "surface",
+      surfaceId: "bot",
+      params: { botId: "bot 2" },
+    });
+    if (!target) throw new Error("Missing plugin target");
+    expect(initialNavigationRoute(target)).toBeNull();
+    expect(initialNavigationRoute({ kind: "route", route: "/new" })).toBe("/new");
+    const inbox = new InternalNavigationInbox();
+    expect(inbox.deliverOrQueue(7, target)).toBeNull();
+    expect(inbox.windowReady(7)).toEqual(target);
+    expect(inbox.deliverOrQueue(7, target)).toEqual(target);
   });
 
   it("holds navigation until the existing renderer is ready", () => {
