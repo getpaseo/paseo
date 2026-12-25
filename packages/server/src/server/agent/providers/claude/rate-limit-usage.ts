@@ -3,6 +3,7 @@ import {
   windowFromUsedPct,
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
+import { z } from "zod";
 
 /** The usage source id the built-in `plugins/claude-usage-source` registers. */
 export const CLAUDE_USAGE_SOURCE_ID = "claude";
@@ -18,34 +19,19 @@ const WINDOW_SPECS: Record<
   seven_day: { id: "weekly", label: "Weekly", shortLabel: "wk", durationSeconds: 7 * 86400 },
 };
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const RateLimitWindowSchema = z.object({
+  utilization: z.number().finite().optional(),
+  resetsAt: z.number().finite().optional(),
+});
 
-function isOptionalFiniteNumber(value: unknown): value is number | undefined {
-  return value === undefined || (typeof value === "number" && Number.isFinite(value));
-}
-
-interface WindowSpec {
-  id: string;
-  label: string;
-  shortLabel: string;
-  durationSeconds: number;
-}
-
-function lookupWindowSpec(name: string | undefined): WindowSpec | undefined {
-  return name && Object.hasOwn(WINDOW_SPECS, name) ? WINDOW_SPECS[name] : undefined;
-}
-
-function readUnifiedWindowEntry(name: string, raw: unknown): UsageWindow | null {
-  const spec = lookupWindowSpec(name);
-  if (!spec || !isPlainRecord(raw)) return null;
-  const windowUtilization = raw.utilization;
-  if (typeof windowUtilization !== "number" || !Number.isFinite(windowUtilization)) return null;
-  const windowResetsAt = raw.resetsAt;
-  if (!isOptionalFiniteNumber(windowResetsAt)) return null;
-  return observedWindow(spec, windowUtilization, windowResetsAt);
-}
+// `unifiedWindows` is not in the SDK's SDKRateLimitInfo type, so it is read leniently: a missing
+// or reshaped entry falls back to the top-level window the event names.
+const RateLimitInfoSchema = z.object({
+  rateLimitType: z.string().optional(),
+  utilization: z.number().finite().optional(),
+  resetsAt: z.number().finite().optional(),
+  unifiedWindows: z.record(z.string(), z.unknown()).optional(),
+});
 
 /**
  * The usage windows a `rate_limit_event`'s `rate_limit_info` carries, in the Claude usage source's
@@ -53,39 +39,21 @@ function readUnifiedWindowEntry(name: string, raw: unknown): UsageWindow | null 
  * of the expected shape at all.
  */
 export function readClaudeRateLimitUsage(info: unknown): UsageWindow[] | null {
-  if (!isPlainRecord(info)) return null;
-
-  const rateLimitType = info.rateLimitType;
-  if (rateLimitType !== undefined && typeof rateLimitType !== "string") return null;
-
-  const utilization = info.utilization;
-  if (!isOptionalFiniteNumber(utilization)) return null;
-
-  const resetsAt = info.resetsAt;
-  if (!isOptionalFiniteNumber(resetsAt)) return null;
-
-  const unifiedWindows = info.unifiedWindows;
-  if (unifiedWindows !== undefined && !isPlainRecord(unifiedWindows)) return null;
-
-  const topLevelSpec = lookupWindowSpec(rateLimitType);
-  if (!unifiedWindows) {
-    return topLevelSpec && utilization !== undefined
-      ? [observedWindow(topLevelSpec, utilization, resetsAt)]
-      : [];
+  const parsed = RateLimitInfoSchema.safeParse(info);
+  if (!parsed.success) return null;
+  const windows = new Map<string, UsageWindow>();
+  for (const [name, raw] of Object.entries(parsed.data.unifiedWindows ?? {})) {
+    const spec = WINDOW_SPECS[name];
+    const window = RateLimitWindowSchema.safeParse(raw);
+    if (!spec || !window.success || window.data.utilization === undefined) continue;
+    windows.set(spec.id, observedWindow(spec, window.data.utilization, window.data.resetsAt));
   }
-
-  const windows: UsageWindow[] = [];
-  for (const name in unifiedWindows) {
-    if (!Object.hasOwn(unifiedWindows, name)) continue;
-    const entry = readUnifiedWindowEntry(name, unifiedWindows[name]);
-    if (entry) windows.push(entry);
+  const { rateLimitType, utilization, resetsAt } = parsed.data;
+  const topLevelSpec = rateLimitType ? WINDOW_SPECS[rateLimitType] : undefined;
+  if (topLevelSpec && utilization !== undefined && !windows.has(topLevelSpec.id)) {
+    windows.set(topLevelSpec.id, observedWindow(topLevelSpec, utilization, resetsAt));
   }
-
-  if (topLevelSpec && utilization !== undefined && !windows.some((w) => w.id === topLevelSpec.id)) {
-    windows.push(observedWindow(topLevelSpec, utilization, resetsAt));
-  }
-
-  return windows;
+  return [...windows.values()];
 }
 
 // The event reports utilization as a 0-1 fraction and resets in epoch seconds; the usage

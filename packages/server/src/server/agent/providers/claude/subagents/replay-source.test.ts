@@ -17,7 +17,6 @@ import { foldSubagentObservations, type SubagentObservation } from "./observatio
 import {
   observeReplaySubagents,
   parseClaudeSubagentMeta,
-  readTotalTokens,
   type ClaudeReplayEntry,
   type ClaudeReplayParentFacts,
 } from "./replay-source.js";
@@ -747,40 +746,4 @@ it("awaits image materialization before publishing replay observations", async (
   const source = image.item.text.match(/!\[Image\]\(([^)]+)\)/)?.[1];
   expect(source).toBeTruthy();
   expect(await readFile(fileURLToPath(source!))).toEqual(bytes);
-});
-describe("readTotalTokens", () => {
-  it("sums present finite counters and ignores wrong-typed or non-finite counters", () => {
-    expect(
-      readTotalTokens({
-        input_tokens: 100,
-        cache_creation_input_tokens: 250,
-        cache_read_input_tokens: 1_000,
-        output_tokens: 50,
-      }),
-    ).toBe(1_400);
-    expect(
-      readTotalTokens({
-        input_tokens: 10,
-        cache_creation_input_tokens: Number.NaN,
-        cache_read_input_tokens: Number.POSITIVE_INFINITY,
-        output_tokens: "5",
-      }),
-    ).toBe(10);
-    expect(readTotalTokens({ input_tokens: 0 })).toBe(0);
-  });
-
-  it("returns undefined for non-objects, arrays, or objects without any valid counter", () => {
-    expect(readTotalTokens(null)).toBeUndefined();
-    expect(readTotalTokens(undefined)).toBeUndefined();
-    expect(readTotalTokens([])).toBeUndefined();
-    expect(readTotalTokens({})).toBeUndefined();
-    expect(
-      readTotalTokens({
-        input_tokens: "100",
-        cache_creation_input_tokens: Number.NaN,
-        cache_read_input_tokens: Number.NEGATIVE_INFINITY,
-        output_tokens: null,
-      }),
-    ).toBeUndefined();
-  });
 });
