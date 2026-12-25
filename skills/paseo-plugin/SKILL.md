@@ -428,6 +428,8 @@ export default function contribute(client: PluginClientContext) {
 
 `addChatFooterItem` mounts a component at the bottom of each interactive scrolling chat on the plugin's host, before Paseo's turn status row and permission cards. It hands your component a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Return `null` when there is nothing to show.
 
+Footer items and timeline renderers receive the agent's `workspaceId`; timeline renderers also receive `openScreen({ screenId, params? })`. Both are optional: `workspaceId` is undefined when the agent has no workspace here, and older apps pass neither, so check before using them.
+
 ```tsx
 // index.client.tsx
 import {

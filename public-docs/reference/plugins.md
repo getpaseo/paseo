@@ -3223,6 +3223,7 @@ Unknown providers render Paseo's standard provider fallback.
 | ------------------------- | ------------------------------------------------------------------------------- |
 | `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                      |
 | `agentId`                 | The conversation's agent ID.                                                    |
+| `workspaceId`             | The agent's workspace. Undefined when it has none here, and on older apps.      |
 | `navigation`              | As in `PluginScreenProps`. Older apps pass none.                                |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
@@ -3359,8 +3360,11 @@ when OMP records no intent. OMP 19 and later do not record it for Paseo agents u
 OMP's `tools.intentTracing` setting or set `PI_INTENT_TRACING`. Paseo's built-in timeline does not
 display it.
 
-Renderers receive `agentId`, `item`, `timestamp`, `theme`, `host`, `layout`, and `navigation`. Older apps pass no `navigation`, so hide
-the actions that need it when it is absent. Paseo validates
+Renderers receive `agentId`, `workspaceId`, `item`, `timestamp`, `theme`, `host`, `layout`,
+`navigation`, and `openScreen`. `workspaceId` is the agent's workspace, and is undefined when the
+agent has none here. `openScreen({ screenId, params? })` opens one of this plugin's screens; unknown
+IDs throw. Older apps pass no `workspaceId`, `navigation`, or `openScreen`, so hide the actions that
+need them when they are absent. Paseo validates
 `item.data` with the registered schema before rendering. Keep transformers synchronous and
 deterministic. Paseo memoizes results by source-item reference and derives replacement identity from
 the source row, so updates to one streaming item do not remount its renderer. Render `<StreamedText text={item.data.text} phase={item.data.phase} />` from

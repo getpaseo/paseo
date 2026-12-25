@@ -1875,8 +1875,6 @@ describe("plugin chat footer item SDK boundary", () => {
         const compact: boolean = layout.compact;
         // @ts-expect-error activeCalls is not exposed on PluginChatFooterItemProps
         void props.activeCalls;
-        // @ts-expect-error workspaceId is not exposed on PluginChatFooterItemProps
-        void props.workspaceId;
         void id;
         void hostId;
         void compact;
@@ -1900,6 +1898,45 @@ describe("plugin chat footer item SDK boundary", () => {
         // @ts-expect-error Component is required
         client.addChatFooterItem({ id: "missing-component" });
         return remove;
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("plugin chat surface workspace SDK boundary", () => {
+  it("gives chat footers and timeline renderers an optional workspaceId", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginChatFooterItemProps,
+        PluginTimelineItemProps,
+      } from "@getpaseo/plugin/client";
+
+      export function read(footer: PluginChatFooterItemProps, row: PluginTimelineItemProps) {
+        const footerWorkspace: string | undefined = footer.workspaceId;
+        const rowWorkspace: string | undefined = row.workspaceId;
+        // @ts-expect-error older apps and unlinked agents pass no workspaceId
+        const footerRequired: string = footer.workspaceId;
+        // @ts-expect-error older apps and unlinked agents pass no workspaceId
+        const rowRequired: string = row.workspaceId;
+        void [footerWorkspace, rowWorkspace, footerRequired, rowRequired];
+      }
+    `),
+    ).toEqual([]);
+  });
+
+  it("gives timeline renderers an optional openScreen", () => {
+    expect(
+      typeErrors(`
+      import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
+
+      export function open({ openScreen }: PluginTimelineItemProps) {
+        openScreen?.({ screenId: "details", params: { from: "timeline" } });
+        // @ts-expect-error older apps pass no openScreen
+        openScreen({ screenId: "details" });
+        // @ts-expect-error openScreen takes { screenId, params? }
+        openScreen?.("details");
       }
     `),
     ).toEqual([]);
