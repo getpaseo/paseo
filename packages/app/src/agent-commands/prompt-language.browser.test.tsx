@@ -28,6 +28,7 @@ import {
   type AgentCommandsClient,
   type DraftCommandTarget,
 } from ".";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 // One prompt language per chat: what the composer and the transcript read a prompt's names with.
 
@@ -179,13 +180,13 @@ function installPlugin(client: DaemonClient) {
   pluginRegistry.installCatalog(
     SERVER_ID,
     [
-      {
+      catalogFixture({
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function() {
           return { default: function(client) { ${contributions} return function() {}; } };
         })`,
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );
