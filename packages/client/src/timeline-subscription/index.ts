@@ -1,5 +1,9 @@
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type { OwnedSubscription, TimelineSubscription } from "../connection/index.js";
+import type {
+  OwnedResource,
+  OwnedSubscription,
+  TimelineSubscription,
+} from "../connection/index.js";
 import { followSubscription } from "../followed-subscription/index.js";
 
 type TimelineUpdate = Extract<
@@ -22,8 +26,8 @@ export function subscribeTimeline(
   observation: OwnedSubscription<{ agentIds: string[] }>,
   handler: (message: TimelineMessage) => void,
   reportError: (error: unknown) => void,
-): TimelineSubscription {
-  const followed = followSubscription<{ agentIds: string[] }, TimelineMessage>({
+): OwnedResource<TimelineSubscription> {
+  const { handle, release, closed } = followSubscription<{ agentIds: string[] }, TimelineMessage>({
     observation,
     events: {
       restored: ({ subscriptionId }) => ({
@@ -41,7 +45,7 @@ export function subscribeTimeline(
     handler,
     reportError,
   });
-  const subscription: TimelineSubscription = Object.assign(followed, { subscriptionId: null });
-  Object.defineProperty(subscription, "subscriptionId", { get: () => observation.subscriptionId });
-  return subscription;
+  const timeline: TimelineSubscription = Object.assign(handle, { subscriptionId: null });
+  Object.defineProperty(timeline, "subscriptionId", { get: () => observation.subscriptionId });
+  return { handle: timeline, release, closed };
 }

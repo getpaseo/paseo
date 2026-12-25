@@ -1,4 +1,12 @@
-export { OwnedSubscriptions, type OwnedSubscription, type SubscriptionObserver } from "./owned.js";
+export {
+  closable,
+  observationResource,
+  OwnedSubscriptions,
+  type Own,
+  type OwnedResource,
+  type OwnedSubscription,
+  type SubscriptionObserver,
+} from "./owned.js";
 import {
   OwnedSubscriptions,
   type OwnedSubscription,

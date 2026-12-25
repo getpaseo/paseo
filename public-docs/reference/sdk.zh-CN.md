@@ -259,24 +259,68 @@ toolPolicy: {
 | `size`            | 可选的初始视口：`{ rows, cols }`。                               |
 | `requestId`       | 可选的请求关联 ID。                                              |
 
-列表选项有 `workspaceId`、`cwd` 和 `requestId`。`workspaceId` 按所有权筛选，包括在工作区目录之外启动的终端。提供它时，`cwd` 不会限制结果。没有 ID 时，`cwd` 按工作区根目录过滤。每个条目包含 `id`、`workspaceId`、`cwd` 和 `name`；`cwd` 是终端实际的起始目录。
+列表选项有 `workspaceId`、`cwd` 和 `requestId`。`workspaceId` 按所有权筛选，包括在工作区目录之外启动的终端。提供它时，`cwd` 不会限制结果。没有 ID 时，`cwd` 按工作区根目录过滤。每个条目包含 `id`、`workspaceId`、`cwd`、`name`，以及在已设置时的 `title`；`cwd` 是终端实际的起始目录，`title` 是手动设置或 shell 上报的标题。
 
 终端句柄提供：
 
-| 方法                | 结果                                  | 行为                                                                   |
-| ------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
-| `current()`         | `PaseoTerminal \| null`               | 来自创建、`ref(snapshot)` 或刷新的最近快照。由 ID 创建的句柄起初为空。 |
-| `refresh(options?)` | `Promise<PaseoTerminal \| null>`      | 获取终端快照；终端已不存在时返回 `null`。接受 `requestId`。            |
-| `write(data)`       | `number`                              | 发送字面文本，不解释按键名称。返回输入的 UTF-16 长度。                 |
-| `sendKeys(keys)`    | `number`                              | 展开按键标记并发送组合后的输入。返回其 UTF-16 长度。                   |
-| `capture(options?)` | `Promise<PaseoTerminalCaptureResult>` | 返回 `{ terminalId, lines, totalLines, requestId }`。                  |
-| `kill(requestId?)`  | `Promise<void>`                       | 等待终端销毁完成。结束一个已被移除的终端也会成功。                     |
+| 方法                            | 结果                                  | 行为                                                                         |
+| ------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------- |
+| `current()`                     | `PaseoTerminal \| null`               | 来自创建、`ref(snapshot)` 或刷新的最近快照。由 ID 创建的句柄起初为空。       |
+| `refresh(options?)`             | `Promise<PaseoTerminal \| null>`      | 获取终端快照；终端已不存在时返回 `null`。接受 `requestId`。                  |
+| `write(data)`                   | `number`                              | 发送字面文本，不解释按键名称。返回输入的 UTF-16 长度。                       |
+| `sendKeys(keys)`                | `number`                              | 展开按键标记并发送组合后的输入。返回其 UTF-16 长度。                         |
+| `capture(options?)`             | `Promise<PaseoTerminalCaptureResult>` | 返回 `{ terminalId, lines, totalLines, requestId }`。                        |
+| `kill(requestId?)`              | `Promise<void>`                       | 等待终端销毁完成。结束一个已被移除的终端也会成功。                           |
+| `rename(title, options?)`       | `Promise<void>`                       | 设置标题（去除首尾空白，最多 200 个字符）。接受 `requestId` 和 `timeoutMs`。 |
+| `subscribe(listener, options?)` | `PaseoTerminalSubscription`           | 先推送屏幕内容，再推送实时输出。参见[终端流](#terminal-streaming)。          |
 
 `sendKeys()` 识别 `Enter`、`Tab`、`Escape`、`Space`、`BSpace`、`C-c`、`C-d`、`C-z`、`C-l`、`C-a` 和 `C-e`。其他字符串按字面传递。输入方法发送后不会等待命令执行，也不会确认终端已消费输入。
 
 capture 接受可选的 `start`、`end`、`stripAnsi` 和 `requestId`。行范围从零开始、包含两端，跨越回滚缓冲区和视口。负数范围从末尾开始计数；省略范围时捕获所有行。`stripAnsi` 默认为 `true`。终端不存在时返回空行。
 
 使用 `workspace.terminals.create(options?)` 和 `workspace.terminals.list(options?)` 可以从句柄提供工作区 ID。创建接受除 `workspaceId` 之外的相同选项；列表只接受 `requestId`。插件通过 `usePaseo()` 和处理函数的 `paseo` context 获得这些方法。
+
+### 终端流 {#terminal-streaming}
+
+`subscribe(listener, options?)` 返回一个订阅。调用它或调用 `release()` 即可停止。如果需要读取某段输入产生的输出，请先等待 `ready` 再写入。
+
+```ts
+const terminal = client.terminals.ref(terminalId);
+let finish = () => {};
+const finished = new Promise<void>((resolve) => {
+  finish = resolve;
+});
+
+const stream = terminal.subscribe((event) => {
+  if (event.type === "output") process.stdout.write(event.data);
+  if (event.type === "replay" && event.replay.type === "data") {
+    process.stdout.write(event.replay.data);
+  }
+  if (event.type === "exit" || event.type === "error") finish();
+});
+
+await stream.ready;
+terminal.write("npm test; exit\r");
+await finished;
+await stream.release();
+```
+
+| 事件                         | 含义                                                                |
+| ---------------------------- | ------------------------------------------------------------------- |
+| `{ type: "output", data }`   | 实时 PTY 字节，类型为 `Uint8Array`。                                |
+| `{ type: "replay", replay }` | 当前屏幕内容：`replay.type` 依次为 `begin`、若干 `data` 块、`end`。 |
+| `{ type: "exit", error? }`   | 流已结束。有 `error` 表示主机无法继续推送，终端不一定已退出。       |
+| `{ type: "error", error }`   | 主机拒绝订阅或订阅失败。被拒绝时 `ready` 会 reject。                |
+
+`exit` 和 `error` 会释放订阅。新的重放随时可能开始（例如重新连接之后），因此请在收到 `begin` 时清空屏幕。`begin` 可能带有 `rows`、`cols` 和 `retainedHistoryLines`。
+
+| 选项        | 含义                                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `restore`   | `{ mode, scrollbackLines? }`。`full-snapshot`（默认）重放屏幕和回滚内容，`visible-snapshot` 重放屏幕和最近的行，`live` 不重放。 |
+| `signal`    | 中止它会释放订阅。传入已中止的 signal 会抛出错误。                                                                              |
+| `requestId` | 请求关联 ID。                                                                                                                   |
+
+客户端未连接或主机不支持工作区终端时，`subscribe` 会抛出错误。`paseo.dispose()` 和关闭客户端都会结束所有订阅。
 
 ## `client.providers` {#clientproviders}
 

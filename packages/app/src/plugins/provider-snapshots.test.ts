@@ -6,6 +6,7 @@ import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-co
 import { providerSnapshotCache } from "@/data/provider-snapshot-cache";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostServerChannel, createServerPaseoApi } from "./server-channel";
+import { releasable } from "@/test/releasable";
 
 type Observer = SubscriptionObserver<{ requestId: string; subscriptionId: string }>;
 type Snapshot = Awaited<ReturnType<DaemonClient["getProvidersSnapshot"]>>;
@@ -57,7 +58,7 @@ function wireHost(serverId: string) {
           remove();
         };
       },
-      release: async () => {},
+      ...releasable(),
     }),
   } satisfies Pick<DaemonClient, "getProvidersSnapshot" | "observeEvents">;
   const announce = (extra: { cwd?: string } = {}) => {

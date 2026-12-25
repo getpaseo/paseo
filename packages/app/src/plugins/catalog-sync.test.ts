@@ -11,6 +11,7 @@ import { PluginExecutionApprovals } from "./execution-approval/store";
 import { createPluginHosts } from "./hosts";
 import { PluginRegistry } from "./registry";
 import { catalogFixture } from "./catalog-fixture";
+import { releasable } from "@/test/releasable";
 
 type Catalog = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>;
 type Observation = ReturnType<DaemonClient["observeEvents"]>;
@@ -80,7 +81,6 @@ class FakeDaemonClient extends DaemonClient {
       subscriptionId: `sub-${this.observations}`,
     };
     const subscribers = new Set<Observer>();
-    let released = false;
     return {
       subscriptionId: snapshot.subscriptionId,
       ready: Promise.resolve(snapshot),
@@ -93,14 +93,12 @@ class FakeDaemonClient extends DaemonClient {
           this.observers.delete(observer);
         };
       },
-      release: async () => {
-        if (released) return;
-        released = true;
+      ...releasable(() => {
         this.releases += 1;
         this.activeObservations -= 1;
         for (const observer of subscribers) this.observers.delete(observer);
         subscribers.clear();
-      },
+      }),
     };
   }
 }
