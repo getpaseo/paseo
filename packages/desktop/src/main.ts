@@ -32,7 +32,10 @@ import {
 } from "electron";
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { createDesktopAttachmentManager } from "./features/attachments.js";
-import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
+import {
+  resolvePassthroughCliArgsFromLaunch,
+  runPassthroughCli,
+} from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
   applyDesktopWindowChromeMode,
@@ -100,7 +103,7 @@ import {
   applyProxiedWebContentsPolicy,
   createElectronBrowserProxyController,
 } from "./features/browser-proxy/index.js";
-import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
+import { getDesktopLaunchArgs } from "./desktop-launch-args.js";
 import { detectDevWorktreeName } from "./dev-worktree.js";
 import {
   createDesktopWindowOwner,
@@ -119,7 +122,11 @@ import {
   registerExternalQuitSignals,
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
-import { runDesktopStartup } from "./desktop-startup.js";
+import {
+  classifyDesktopLaunch,
+  classifySecondInstanceLaunch,
+  runDesktopStartup,
+} from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/register.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import type { AppReleaseChannel } from "./features/app-update-types.js";
@@ -128,7 +135,7 @@ import {
   parseInternalLink,
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
-import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+import { InternalNavigationInbox } from "./agent-navigation.js";
 import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
@@ -393,11 +400,13 @@ const externalUrlOpener = createExternalUrlOpener({
   trustedOrigin: APP_TRUSTED_ORIGIN,
 });
 
-let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
+const launchArgs = getDesktopLaunchArgs({
   argv: process.argv,
   isDefaultApp: process.defaultApp,
 });
-let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
+const launch = classifyDesktopLaunch({ launchArgs, cwd: process.cwd() });
+let pendingOpenProjectPath = launch.kind === "open-project" ? launch.resolvedPath : null;
+let pendingInternalNavigation = launch.kind === "internal-link" ? launch.target : null;
 
 // Each window pulls its own pending open-project path on mount, keyed by
 // webContents id, so deep-linked windows (second-instance launches, the
@@ -1104,28 +1113,29 @@ function setupSingleInstanceLock(): boolean {
     return true;
   }
 
-  const gotLock = app.requestSingleInstanceLock();
+  const gotLock = app.requestSingleInstanceLock({ launchArgs });
   if (!gotLock) {
     app.quit();
     return false;
   }
 
-  app.on("second-instance", (_event, commandLine) => {
-    const internalTarget = parseInternalLinkFromArgv(commandLine);
-    if (internalTarget) {
+  app.on("second-instance", (_event, commandLine, workingDirectory, additionalData) => {
+    const secondLaunch = classifySecondInstanceLaunch({
+      commandLine,
+      workingDirectory,
+      additionalData,
+    });
+    if (secondLaunch.kind === "internal-link") {
       void bootstrapComplete
-        .then(() => desktopWindowOwner.openOrFocusNavigation(internalTarget))
+        .then(() => desktopWindowOwner.openOrFocusNavigation(secondLaunch.target))
         .catch((error) =>
           log.error("[window] failed to route second-instance internal link", error),
         );
       return;
     }
 
-    log.info("[open-project] second-instance commandLine:", commandLine);
-    const openProjectPath = parseOpenProjectPathFromArgv({
-      argv: commandLine,
-      isDefaultApp: false,
-    });
+    log.info("[open-project] second-instance:", { additionalData, commandLine });
+    const openProjectPath = secondLaunch.kind === "open-project" ? secondLaunch.resolvedPath : null;
     log.info("[open-project] second-instance openProjectPath:", openProjectPath);
     // Relaunching the app (CLI `paseo [path]`, double-click, etc.) opens a new
     // window rather than focusing the existing one. Wait for bootstrap (not just
@@ -1141,7 +1151,7 @@ function setupSingleInstanceLock(): boolean {
 }
 
 async function runCliPassthroughIfRequested(): Promise<boolean> {
-  const cliArgs = parsePassthroughCliArgsFromArgv(process.argv);
+  const cliArgs = resolvePassthroughCliArgsFromLaunch(launch);
   if (!cliArgs) {
     return false;
   }

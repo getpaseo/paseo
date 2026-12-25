@@ -1,5 +1,5 @@
 import { renderErrorAsync, toCommandError, defaultOutputOptions } from "./output/render-async.js";
-import { createCliForArgv, KNOWN_CLI_COMMANDS } from "./cli.js";
+import { createCliForArgv } from "./cli.js";
 import { classifyInvocation } from "./classify.js";
 
 export interface RunCliOptions {
@@ -12,23 +12,19 @@ export function createCliParseArgv(input: {
   cwd: string;
   nodeArgv?: [string, string];
 }): string[] | { kind: "open-project"; resolvedPath: string } {
-  const invocation = classifyInvocation({
-    argv: input.argv,
-    knownCommands: KNOWN_CLI_COMMANDS,
-    cwd: input.cwd,
-  });
+  const invocation = classifyInvocation({ argv: input.argv, cwd: input.cwd });
 
   if (invocation.kind === "open-project") {
     return invocation;
   }
 
   const nodeArgv = input.nodeArgv ?? ["paseo", "paseo"];
-  const isOnboardRootFlag = invocation.argv[0] === "--relay" || invocation.argv[0] === "--no-relay";
-  let cliArgv = invocation.argv;
-  if (invocation.argv.length === 0) {
+  const isOnboardRootFlag = input.argv[0] === "--relay" || input.argv[0] === "--no-relay";
+  let cliArgv = input.argv;
+  if (input.argv.length === 0) {
     cliArgv = ["onboard"];
   } else if (isOnboardRootFlag) {
-    cliArgv = ["onboard", ...invocation.argv];
+    cliArgv = ["onboard", ...input.argv];
   }
   return [...nodeArgv, ...cliArgv];
 }

@@ -3,13 +3,15 @@
 // @getpaseo/server and its heavy subpaths external so daemon spawning and heavy commands
 // resolve from the installed @getpaseo/server package.
 
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import ts from "typescript";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const defaultOutDir = path.join(packageRoot, "dist");
+const classifySource = path.join(packageRoot, "src/classify.ts");
 
 const externalServerExceptDaemonFiles = {
   name: "external-server-except-daemon-files",
@@ -22,6 +24,22 @@ const externalServerExceptDaemonFiles = {
     });
   },
 };
+
+// The desktop package typechecks against dist/classify.js; esbuild emits no declarations.
+async function writeClassifyDeclaration(outDir) {
+  const { diagnostics, outputText } = ts.transpileDeclaration(
+    await readFile(classifySource, "utf8"),
+    { compilerOptions: {}, fileName: classifySource, reportDiagnostics: true },
+  );
+  if (diagnostics?.length) {
+    throw new Error(
+      diagnostics
+        .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
+        .join("\n"),
+    );
+  }
+  await writeFile(path.join(outDir, "classify.d.ts"), outputText);
+}
 
 /**
  * Bundles `@getpaseo/cli` into thin ESM entrypoints and shared lazy command chunks.
@@ -41,6 +59,8 @@ export async function buildCli(options = {}) {
       index: path.join(packageRoot, "src/index.ts"),
       // Electron imports runCli to supply its own argv and handle the exit code.
       run: path.join(packageRoot, "src/run.ts"),
+      // Electron classifies its launch argv before deciding whether to start the GUI.
+      classify: classifySource,
     },
     outdir: outDir,
     bundle: true,
@@ -66,6 +86,8 @@ export async function buildCli(options = {}) {
     },
     logLevel: "warning",
   });
+
+  await writeClassifyDeclaration(outDir);
 
   return { entrypoint: path.join(outDir, "index.js"), outDir };
 }

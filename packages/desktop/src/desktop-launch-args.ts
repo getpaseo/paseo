@@ -1,13 +1,23 @@
 const ELECTRON_ARG_PREFIXES = [
   "-psn_",
   "--class=",
+  "--disable-features=",
+  "--enable-features=",
   "--force-device-scale-factor=",
   "--inspect=",
   "--ozone-platform=",
   "--remote-debugging-address=",
   "--remote-debugging-port=",
+  "--use-gl=",
 ];
-const ELECTRON_ARGS = new Set(["--allow-file-access-from-files", "--disable-gpu", "--no-sandbox"]);
+const ELECTRON_ARGS = new Set([
+  "--allow-file-access-from-files",
+  "--disable-gpu",
+  "--disable-gpu-sandbox",
+  "--disable-software-rasterizer",
+  "--ignore-gpu-blocklist",
+  "--no-sandbox",
+]);
 
 function isElectronSwitch(arg: string): boolean {
   return ELECTRON_ARGS.has(arg) || ELECTRON_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix));
