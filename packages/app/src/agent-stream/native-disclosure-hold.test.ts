@@ -175,6 +175,31 @@ describe("next-frame disclosure hold", () => {
     expect(applied).toEqual([{ kind: "end" }]);
     expect(hold.anchorRowId()).toBe("turn-1");
   });
+
+  it("keeps the hold when another toggle waits inside the previous quiet window", () => {
+    const { frames, hold, releases } = createHarness();
+    const applied: DisclosureAnchor[] = [];
+
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    frames.runFrame();
+    // One of the two quiet frames passes before the second toggle lands.
+    frames.runFrame();
+    hold.holdNextFrame(
+      () => ({ kind: "end" }),
+      (resolved) => applied.push(resolved),
+    );
+    frames.runFrame();
+
+    expect(releases).toEqual([]);
+    expect(applied).toHaveLength(2);
+
+    frames.runFrame();
+    frames.runFrame();
+    expect(releases).toEqual(["released"]);
+  });
 });
 
 describe("disclosure anchor", () => {
