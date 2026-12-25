@@ -1,3 +1,4 @@
+import { questionToolMetadata } from "../question-metadata.js";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -2760,12 +2761,18 @@ export class PiRpcAgentSession implements AgentSession {
       extensionMcp: mapping?.mcp,
       paseoToolNames: this.paseoToolNames,
     });
+    const questionMetadata = questionToolMetadata({
+      toolName: toolCall.toolName,
+      args: toolCall.args,
+      result,
+    });
     const baseItem = {
       type: "tool_call" as const,
       callId: toolCallId,
       name: mapping?.name ?? toolCall.toolName,
       ...(mcp ? { mcp } : {}),
       detail,
+      ...(questionMetadata ? { metadata: questionMetadata } : {}),
     };
     let item: AgentTimelineItem;
     if (status === "failed") {

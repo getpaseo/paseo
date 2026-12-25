@@ -1,6 +1,8 @@
+import { questionToolMetadata } from "../question-metadata.js";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import type {
+  AgentMetadata,
   AgentMetric,
   AgentStreamEvent,
   AgentTimelineItem,
@@ -236,6 +238,11 @@ export class PiHistoryMapper {
           extensionMcp: mapping?.mcp,
           paseoToolNames: this.hooks.paseoToolNames,
         });
+        const questionMetadata = questionToolMetadata({
+          toolName: tracked.toolName,
+          args: tracked.args,
+          result: null,
+        });
         events.push({
           type: "timeline",
           provider: this.provider,
@@ -246,6 +253,7 @@ export class PiHistoryMapper {
             ...(mcp ? { mcp } : {}),
             status: "running",
             detail,
+            ...(questionMetadata ? { metadata: questionMetadata } : {}),
             error: null,
           },
         });
@@ -301,6 +309,11 @@ export class PiHistoryMapper {
           }),
           isError: Boolean(message.isError),
           detail,
+          metadata: questionToolMetadata({
+            toolName: tracked.toolName,
+            args: tracked.args,
+            result: splitResult,
+          }),
           errorText: extractTextFromToolResult(splitResult) ?? "Tool call failed",
         }),
       },
@@ -403,6 +416,7 @@ function toToolResultTimelineItem(input: {
   isError: boolean;
   detail: ToolCallDetail;
   errorText: string;
+  metadata?: AgentMetadata;
 }): AgentTimelineItem {
   if (input.isError) {
     return {
@@ -412,6 +426,7 @@ function toToolResultTimelineItem(input: {
       ...(input.mcp ? { mcp: input.mcp } : {}),
       status: "failed",
       detail: failedToolDetail(input.detail, input.errorText),
+      ...(input.metadata ? { metadata: input.metadata } : {}),
       error: input.errorText,
     };
   }
@@ -422,6 +437,7 @@ function toToolResultTimelineItem(input: {
     ...(input.mcp ? { mcp: input.mcp } : {}),
     status: "completed",
     detail: input.detail,
+    ...(input.metadata ? { metadata: input.metadata } : {}),
     error: null,
   };
 }
