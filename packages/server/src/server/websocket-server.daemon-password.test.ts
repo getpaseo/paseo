@@ -175,29 +175,35 @@ async function startCountingDaemon(
   return { daemon, counted, url: `ws://127.0.0.1:${daemon.port}/ws` };
 }
 
-/** Ends every session that is not on the local socket, as another Owner can. */
-async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<void> {
+/** A client on the host's local socket, which makes it an Owner. */
+async function connectHostOwner(daemon: TestPaseoDaemon): Promise<DaemonClient> {
   const owner = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     socketPath: daemon.ownerEndpoint,
     clientId: "owner-on-the-host",
   });
   await owner.connect();
-  const { sessions } = await owner.listConnectedClients({ includeInternal: true });
-  for (const session of sessions) {
-    if (session.transport !== "local_ipc") {
-      await owner.evictAccessSessions({ sessionId: session.sessionId });
-    }
-  }
-  await owner.close();
+  return owner;
 }
 
-/** Password changes take turns, so this one settles once the host is done with any before it. */
-async function passwordChangesSettled(passwordStore: DaemonPasswordStore): Promise<void> {
-  // A remote caller without the current password changes nothing.
-  await Promise.allSettled([
-    passwordStore.setPassword({ password: null, isLocalCredential: false }),
-  ]);
+/** Ends every session that is not on the local socket, and reports how many there were. */
+async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<number> {
+  const owner = await connectHostOwner(daemon);
+  const { sessions } = await owner.listConnectedClients({ includeInternal: true });
+  const remote = sessions.filter((session) => session.transport !== "local_ipc");
+  for (const session of remote) {
+    await owner.evictAccessSessions({ sessionId: session.sessionId });
+  }
+  await owner.close();
+  return remote.length;
+}
+
+/** The sign-ins the host has saved for devices. */
+async function savedSignIns(daemon: TestPaseoDaemon) {
+  const owner = await connectHostOwner(daemon);
+  const { accounts } = await owner.listAccessAccounts();
+  await owner.close();
+  return accounts.flatMap((account) => account.credentials ?? []);
 }
 
 /** Upgrades with `password`, sends `frames` at once, and reports how the daemon answered. */
@@ -715,11 +721,7 @@ describe("live daemon password management and session eviction", () => {
     const daemon = await createTestPaseoDaemon({
       relayEnabled: false,
       lazyTerminalWorker: true,
-      auth: {
-        passwordStore,
-        getPasswordHash: () => passwordStore.getPasswordHash(),
-        verifyPassword: (candidate) => passwordStore.verify(candidate),
-      },
+      auth: { passwordStore },
     });
     daemons.push(daemon);
     const url = `ws://127.0.0.1:${daemon.port}/ws`;
@@ -731,12 +733,17 @@ describe("live daemon password management and session eviction", () => {
       reconnect: { enabled: false },
     });
     await device.connect();
-    whileHashing = () => endRemoteSessions(daemon);
+    let endedSessions = 0;
+    whileHashing = async () => {
+      endedSessions = await endRemoteSessions(daemon);
+    };
 
     await Promise.allSettled([device.setDaemonPassword({ password: "shared-password" })]);
-    await passwordChangesSettled(passwordStore);
+    // The ended device hears nothing back. Saving its sign-in is the host's last step.
+    await expect.poll(() => savedSignIns(daemon), { timeout: 10_000 }).toHaveLength(1);
     await device.close();
 
+    expect(endedSessions).toBe(1);
     expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("connected");
   });
 
