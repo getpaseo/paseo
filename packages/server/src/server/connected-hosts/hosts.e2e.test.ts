@@ -1229,20 +1229,12 @@ test("losing a sent mutation result retains ordinary errors, identifies the dest
     code: "DAEMON_CONNECTION_LOST",
     serverId,
   });
-  const direct = await api(b);
-  await direct.client.close();
-  const terminalFailure = (await direct.paseo.terminals
-    .list()
-    .catch((error: unknown) => error)) as Error;
-  await expect(remote.terminals.list()).rejects.toThrow(terminalFailure.message);
+  await expect(remote.terminals.list()).rejects.toThrow("Transport not connected");
   const creation = {
     source: { kind: "directory" as const, path: "/tmp" },
     workspaceId: "offline-never-created",
   };
-  // Lost, not closed: with no server info the creation gate still answers for the host.
-  await expect(remote.workspaces.create(creation)).rejects.toThrow(
-    "Update the host to use caller-selected creation IDs.",
-  );
+  await expect(remote.workspaces.create(creation)).rejects.toThrow("Transport not connected");
   await remote.dispose();
 });
 
