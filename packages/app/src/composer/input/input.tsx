@@ -57,6 +57,7 @@ import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
 import Plus from "lucide-react-native/icons/plus";
 import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { awaitsDictationDecision, useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
@@ -1280,6 +1281,26 @@ function shouldShowFullscreenControl(
   return compact && !readOnly && !overlayVisible && renderedLines > 2;
 }
 
+function useDictationHostSettings(serverId: string | undefined) {
+  const serverInfo = useSessionStore(
+    useCallback(
+      (state) => {
+        if (!serverId) {
+          return null;
+        }
+        return state.sessions[serverId]?.serverInfo ?? null;
+      },
+      [serverId],
+    ),
+  );
+
+  const { config: daemonConfig } = useDaemonConfig(
+    serverInfo?.features?.speechSettings ? (serverId ?? null) : null,
+  );
+  const dictationWrap = daemonConfig?.features?.dictation.wrap;
+  return { serverInfo, dictationWrap };
+}
+
 export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
   function MessageInput(props, ref) {
     const {
@@ -1500,17 +1521,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         }),
     }));
     const sendAfterTranscriptRef = useRef(false);
-    const serverInfo = useSessionStore(
-      useCallback(
-        (state) => {
-          if (!voiceServerId) {
-            return null;
-          }
-          return state.sessions[voiceServerId]?.serverInfo ?? null;
-        },
-        [voiceServerId],
-      ),
-    );
+    const { serverInfo, dictationWrap } = useDictationHostSettings(voiceServerId);
 
     // Before paint: a composer that moved to another draft must not act on the last one's text.
     useLayoutEffect(() => {
@@ -1553,6 +1564,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         applyDictationTranscript(text, {
           isSubmitDisabled,
           value: valueRef.current,
+          wrap: dictationWrap,
           defaultSendBehavior,
           isAgentRunning,
           onQueue,
@@ -1571,6 +1583,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         cwd,
         isAgentRunning,
         defaultSendBehavior,
+        dictationWrap,
         isSubmitDisabled,
       ],
     );

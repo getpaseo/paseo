@@ -21,6 +21,38 @@ Voice is local-first. You can run speech recognition and synthesis completely on
 
 Dictation is enabled by default. Voice mode stays off until you turn it on in **Settings → Host → Voice** or set `features.voiceMode.enabled` to `true`.
 
+## Dictation blocks
+
+Paseo wraps composer dictation in a Markdown block marked `speech-to-text` by
+default. Agents can use the marker to recognize spoken input and interpret
+likely transcription errors. Consecutive dictations merge until you type after
+the block. Dictate and send uses the same format.
+
+In **Settings → Host → Voice → Dictation**, turn off **Wrap dictation in a block** for
+plain text or turn off **Merge consecutive dictations** for a separate block
+per transcription. Open **Block markers** to edit the prefix and suffix. Use
+**Reset markers** and **Save** to restore the default Markdown markers.
+
+The corresponding `config.json` keys and their defaults are:
+
+````json
+{
+  "features": {
+    "dictation": {
+      "wrap": {
+        "enabled": true,
+        "prefix": "```speech-to-text\n",
+        "suffix": "\n```",
+        "mergeConsecutive": true
+      }
+    }
+  }
+}
+````
+
+Paseo inserts the markers literally, including any spaces and newlines. Use
+markers such as `<dictation>` and `</dictation>` to choose a different format.
+
 ## Local speech
 
 Local speech defaults to `parakeet-tdt-0.6b-v2-int8` for speech-to-text and `kokoro-en-v0_19` (`speakerId: 0`) for text-to-speech.

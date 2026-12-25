@@ -121,6 +121,7 @@ Control the opt-in relay with `daemon.relay.enabled` and `daemon.relay.requirePr
 - **Bundled web UI**: serve the browser client directly from the daemon by enabling `features.webUi.enabled` as described in [Self-hosted web UI](/docs/server/web-ui).
 - **Logging**: adjust console verbosity and rotated file logs under the [`log` reference](/docs/reference/configuration#log).
 - **Voice**: configure local or cloud dictation and voice mode under `features.dictation` and `features.voiceMode` in [Voice](/docs/voice).
+- [Dictation blocks](/docs/voice#dictation-blocks) (`features.dictation.wrap`)
 
 ## Metadata generation {#metadata-generation}
 

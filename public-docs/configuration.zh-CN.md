@@ -119,6 +119,7 @@ Paseo 默认在 `$PASEO_HOME/worktrees` 下创建托管 worktree。设置 `workt
 - **内置 Web UI**：按[自托管 Web UI](/docs/server/web-ui) 启用 `features.webUi.enabled`，即可直接由 daemon 提供浏览器客户端。
 - **日志**：在 [`log` 参考](/docs/reference/configuration#log)中调整控制台日志级别与轮转文件日志。
 - **语音**：在[语音](/docs/voice)中了解如何通过 `features.dictation` 和 `features.voiceMode` 配置本地或云端听写与语音模式。
+- [听写文本块](/docs/voice#dictation-blocks) (`features.dictation.wrap`)
 
 ## 元数据生成 {#metadata-generation}
 

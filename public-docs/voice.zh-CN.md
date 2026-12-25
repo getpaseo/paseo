@@ -19,6 +19,14 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
 
 听写默认开启。语音模式默认关闭，需要在 **设置 → 主机 → 语音** 中开启，或将 `features.voiceMode.enabled` 设为 `true`。
 
+## 听写文本块 {#dictation-blocks}
+
+Paseo 默认将消息框中的听写内容放入标记为 `speech-to-text` 的 Markdown 文本块。Agent 可以根据标记识别口述内容，并判断可能的转录错误。连续听写会合并，直到你在文本块后输入内容。听写后直接发送也使用相同格式。
+
+在**设置 > 语音 > 听写**中，关闭**将听写内容放入文本块**可插入纯文本，关闭**合并连续听写**可为每次听写创建独立的文本块。展开**文本块标记**可修改前缀和后缀。点击**重置标记**并保存即可恢复默认 Markdown 标记。
+
+在 `config.json` 中，`features.dictation.wrap` 支持 `enabled`、`mergeConsecutive`、`prefix` 和 `suffix`。前两个默认开启。默认前缀为三个反引号、`speech-to-text` 和换行符，默认后缀为换行符和三个反引号。自定义标记会保留其中的空格和换行。
+
 ## 本地语音 {#local-speech}
 
 本地语音默认使用 `parakeet-tdt-0.6b-v2-int8` 作为语音转文字模型，使用 `kokoro-en-v0_19`（`speakerId: 0`）作为文字转语音模型。
