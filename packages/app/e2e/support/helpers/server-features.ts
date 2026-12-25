@@ -14,17 +14,6 @@ export async function stripServerFeature(
   });
 }
 
-/**
- * Makes an open host report a password it keeps apart from access control. No daemon does yet:
- * everything but what `server_info` says about the password stays the real host's.
- */
-export async function reportIndependentHostPassword(page: Page, port: number): Promise<void> {
-  await rewriteServerInfo(page, String(port), (serverInfo) => {
-    serverInfo.passwordConfigured = true;
-    serverInfo.features = { ...serverInfo.features, independentHostPassword: true };
-  });
-}
-
 async function rewriteServerInfo(
   page: Page,
   port: string,

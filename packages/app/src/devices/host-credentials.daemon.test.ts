@@ -807,17 +807,14 @@ describe("the daemon password as an Owner login", () => {
 
       await changeThenReconnect({ password: "first" }, () => bridge.disconnect());
       const key = await persistedPublicKey(daemon.serverId);
-      // Signed out, only the password gets this device back in, and the old one would not.
-      await changeThenReconnect({ password: "second", currentPassword: "first" }, async () => {
-        const admin = await connectClient(daemon.port, {
-          clientId: "cid_admin",
-          deviceKeyStore: createMemoryDeviceKeyStore(),
-          password: "second",
-        });
-        await admin.revokeAccessCredential((await credentialIdOf(admin, key))!);
-      });
+      // No sign-in is saved for this device: only the password gets it back in, and the old one
+      // would not.
+      await changeThenReconnect({ password: "second", currentPassword: "first" }, () =>
+        bridge.disconnect(),
+      );
       expect(currentAccountId(client)).toBe("owner");
       expect(client.getLastServerInfoMessage()?.currentCredentialId).toBeNull();
+      expect(await activeKeys(client)).not.toContain(key);
 
       await changeThenReconnect({ password: null, currentPassword: "second" }, () =>
         bridge.disconnect(),

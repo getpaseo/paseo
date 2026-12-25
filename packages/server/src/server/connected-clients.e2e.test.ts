@@ -298,13 +298,8 @@ describe("daemon.clients.list", () => {
     cleanup.push(() => after.close());
     await after.connect();
 
-    const { accounts } = await after.listAccessAccounts();
-    const credentialIds = accounts
-      .flatMap((account) => account.credentials ?? [])
-      .map((credential) => credential.id);
-    expect(credentialIds).toEqual([expect.any(String)]);
     const { sessions } = await after.listConnectedClients();
-    expect(sessions.map((session) => session.credentialId)).toEqual(credentialIds);
+    expect(sessions.map((session) => session.authMethod)).toEqual(["password"]);
   });
 
   test("reports outbound host scopes/version on A and flat servesHostLink + via sessions on B", async () => {

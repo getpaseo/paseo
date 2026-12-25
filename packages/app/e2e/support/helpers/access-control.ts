@@ -47,20 +47,17 @@ export async function expectThisDeviceListedOnce(page: Page): Promise<void> {
   await expect(page.getByTestId("devices-other-connections-card")).toHaveCount(0);
 }
 
+/** The list of live connections of a host where no account has a saved device. */
+export async function expectConnection(page: Page, name: string): Promise<void> {
+  const card = page.getByTestId("devices-connected-clients-card");
+  await expect(card.getByText(name, { exact: true })).toBeVisible();
+}
+
 /** The page lists this one, and leaves out command line and MCP connections. */
 export async function expectOnlyOtherConnection(page: Page, name: string): Promise<void> {
   const card = page.getByTestId("devices-other-connections-card");
   await expect(card.getByText(name, { exact: true })).toBeVisible();
   await expect(card.getByText(/^(CLI|MCP)$/)).toHaveCount(0);
-}
-
-/** A password holds access control on: the switch cannot be turned off, and its row says why. */
-export async function expectAccessControlLockedByPassword(page: Page): Promise<void> {
-  await expectAccessControl(page, "on");
-  await expect(accessControlSwitch(page)).toBeDisabled();
-  await expect(page.getByTestId("devices-access-control-row")).toContainText(
-    "Always on while this host has a password",
-  );
 }
 
 export async function openHostPasswordSheet(page: Page): Promise<void> {
@@ -319,8 +316,4 @@ export async function cancelAccessControlSheet(page: Page): Promise<void> {
 
 export async function expectNoAccessControlSheet(page: Page): Promise<void> {
   await expect(accessControlSheetPart(page, "sheet")).toHaveCount(0);
-}
-
-export async function expectRelayLatchWarning(page: Page): Promise<void> {
-  await expect(page.getByTestId("relay-latch-warning")).toBeVisible();
 }

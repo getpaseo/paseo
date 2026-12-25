@@ -214,14 +214,6 @@ async function endRemoteSessions(daemon: TestPaseoDaemon): Promise<number> {
   return ended;
 }
 
-/** The sign-ins the host has saved for devices. */
-async function savedSignIns(daemon: TestPaseoDaemon) {
-  const owner = await connectHostOwner(daemon);
-  const { accounts } = await owner.listAccessAccounts();
-  await owner.close();
-  return accounts.flatMap((account) => account.credentials ?? []);
-}
-
 /** Upgrades with `password`, sends `frames` at once, and reports how the daemon answered. */
 async function upgradeWith(url: string, password: string, frames: Record<string, unknown>[]) {
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${password}` } });
@@ -457,30 +449,13 @@ describe("live daemon password management and session eviction", () => {
     );
     expect(readPersistedConfig(testDaemon.paseoHome).daemon?.auth?.password).toBeUndefined();
 
-    // The password was a way to log in under access control, which stays on without it.
-    const stillClosedStatus = await fetch(`${httpBase}/api/status`);
-    expect(stillClosedStatus.status).toBe(401);
-    expect((await localClient.getAccessStatus()).policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
-    });
-    const strangerWs = await openRawWs(wsUrl);
-    const strangerClose = waitForClose(strangerWs);
-    strangerWs.send(
-      JSON.stringify({
-        type: "hello",
-        clientId: "remote-stranger",
-        clientType: "browser",
-        protocolVersion: 1,
-        capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
-      }),
-    );
-    expect((await strangerClose).reason).toBe("Authentication required");
-
-    // Disabling access control is its own step, and then open connections work without restart.
-    await localClient.setAccessPolicy({ mode: "open" });
+    // Access control was never turned on, so without the password the host asks for nothing.
     const openStatus = await fetch(`${httpBase}/api/status`);
     expect(openStatus.status).toBe(200);
+    expect((await localClient.getAccessStatus()).policy).toMatchObject({
+      mode: "open",
+      relayRequiresAuth: false,
+    });
 
     const openWs = await openRawWs(wsUrl);
     const openInfo = await rawHello(openWs, {
@@ -572,8 +547,8 @@ describe("live daemon password management and session eviction", () => {
       () => localClient.getLastServerInfoMessage()?.passwordConfigured === true,
     );
     expect((await localClient.getAccessStatus()).policy).toMatchObject({
-      mode: "protected",
-      relayRequiresAuth: true,
+      mode: "open",
+      relayRequiresAuth: false,
     });
 
     await localClient.close();
@@ -786,12 +761,20 @@ describe("live daemon password management and session eviction", () => {
     };
 
     await Promise.allSettled([device.setDaemonPassword({ password: "shared-password" })]);
-    // The ended device hears nothing back. Saving its sign-in is the host's last step.
-    await expect.poll(() => savedSignIns(daemon), { timeout: 10_000 }).toHaveLength(1);
+    // The ended device hears nothing back, so wait for the host to finish the change.
+    await passwordChangesSettled(passwordStore);
     await device.close();
 
     expect(endedSessions).toBe(1);
-    expect(await connectWithKeyAlone(url, deviceKeyStore)).toBe("connected");
+    const again = new DaemonClient({
+      url,
+      clientId: "phone",
+      password: "shared-password",
+      deviceKeyStore,
+      reconnect: { enabled: false },
+    });
+    await again.connect();
+    await again.close();
   });
 
   test("closes a throttled WebSocket hello with 1013 instead of Incorrect password", async () => {
@@ -1081,6 +1064,9 @@ describe("live daemon password management and session eviction", () => {
     daemons.push(testDaemon);
     const url = `ws://127.0.0.1:${testDaemon.port}/ws`;
     const deviceKeyStore = createMemoryDeviceKeyStore();
+    const host = await connectHostOwner(testDaemon);
+    await host.setAccessPolicy({ relayRequiresAuth: true });
+    await host.close();
     // `authHeader` sends the password only as the socket opens, which stores no saved sign-in.
     const device = new DaemonClient({
       url,
