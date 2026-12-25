@@ -3,6 +3,8 @@ import { Text, View, type LayoutChangeEvent, type ViewStyle } from "react-native
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { useShallow } from "zustand/shallow";
+import { resolveAgentSender } from "@/agent-presentation";
 import { HostAccountAvatar } from "@/accounts";
 import { Button } from "@/components/ui/button";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
@@ -79,17 +81,18 @@ export function MessagePreview({ itemId, children }: { itemId: string; children:
 export function MessageSender({
   sender,
   serverId,
+  recipientAgentId,
 }: {
+  recipientAgentId?: string;
   sender: AgentMessage["sender"];
   serverId?: string;
 }) {
   const { t } = useTranslation();
   const host = sender.serverId ?? serverId;
-  const agent = useSessionStore((state) => {
-    const session = host ? state.sessions[host] : undefined;
-    return session?.agents.get(sender.id) ?? session?.agentDetails.get(sender.id);
-  });
-  const ProviderIcon = useProviderIcon(agent?.provider ?? "", host);
+  const { provider, title } = useSessionStore(
+    useShallow((state) => resolveAgentSender(state.sessions, sender, serverId, recipientAgentId)),
+  );
+  const ProviderIcon = useProviderIcon(provider ?? "", host);
   const renderProviderIcon = useCallback(
     (color: string) => <ProviderIcon size={16} color={color} />,
     [ProviderIcon],
@@ -108,7 +111,7 @@ export function MessageSender({
       disabled={!host}
       onPress={openSender}
     >
-      {t("turnSummary.sentBy", { name: agent?.title ?? sender.title ?? sender.id })}
+      {t("turnSummary.sentBy", { name: title ?? sender.title ?? sender.id })}
     </Button>
   );
 }
