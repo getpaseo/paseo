@@ -500,7 +500,7 @@ export interface DevicesData {
   daemonAccounts: boolean;
   /** The sessions the page lists. */
   clients: LiveClients;
-  /** Every session, for working out what a change disconnects. Nothing on the page lists it. */
+  /** Every session, for which devices are online and what a change disconnects. The page does not list it. */
   connections: LiveClients;
   connectedClients: readonly DaemonSessionSummary[];
   inboundDaemons: readonly DaemonSessionSummary[];

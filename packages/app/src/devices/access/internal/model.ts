@@ -7,7 +7,7 @@ import type {
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
-import { partitionSessions, type LiveClients } from "@/devices/live-clients";
+import { partitionSessions, sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
 import {
   describeSignIn,
   signInRulesOf,
@@ -59,7 +59,7 @@ export interface DevicesScreenInput {
   access: AccessSnapshot | null;
   /** The sessions the screen lists. */
   clients: LiveClients;
-  /** Every session, for working out what a change disconnects. */
+  /** Every session, for which devices are online and what a change disconnects. */
   connections: LiveClients;
   deviceKey: DeviceKeyState;
   /** The credential this connection was admitted with: null for none, undefined when the host does not say. */
@@ -336,9 +336,9 @@ function buildDeviceView(
   accountId: string,
   context: Context,
 ): DeviceView {
-  const { clients, deviceKey, currentCredentialId } = context;
-  const sessions = clients.status === "ready" ? clients.sessions : null;
-  const liveSession = sessions?.find((session) => session.credentialId === credential.id);
+  const { connections, deviceKey, currentCredentialId } = context;
+  const sessions =
+    connections.status === "ready" ? sessionsSignedInAs(connections.sessions, credential.id) : null;
   const keyMatches =
     deviceKey.status === "ready" &&
     deviceKey.publicKeyB64 !== null &&
@@ -346,10 +346,10 @@ function buildDeviceView(
   // Only a host that does not say leaves it to the saved key and the live sessions.
   const isThisDevice =
     currentCredentialId === undefined
-      ? keyMatches || liveSession?.isCurrentSession === true
+      ? keyMatches || sessions?.some((session) => session.isCurrentSession) === true
       : credential.id === currentCredentialId;
   // A session kept with no sockets is a device that dropped and has not come back yet.
-  const isConnected = (liveSession !== undefined && liveSession.socketCount > 0) || isThisDevice;
+  const isConnected = sessions?.some((session) => session.socketCount > 0) || isThisDevice;
   let presence: DevicePresence = "unknown";
   if (isConnected) presence = "online";
   else if (sessions !== null) presence = "offline";

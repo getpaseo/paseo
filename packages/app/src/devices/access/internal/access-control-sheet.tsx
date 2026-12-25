@@ -12,8 +12,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/form-field";
 import { SignInStatusAlert } from "@/devices/access/sign-in-status-alert";
-import { formatSessionTitle } from "@/devices/device-display";
-import { SessionCard, SessionsPending } from "@/devices/session-card";
+import { SessionCard, SessionRow, SessionsPending } from "@/devices/session-card";
 import { StatusDot } from "@/devices/status-dot";
 import type {
   AccessControlChange,
@@ -203,11 +202,10 @@ function ConnectionFields({
               device.kind === "signed_in" ? (
                 <SignedInDeviceRow key={device.id} device={device} />
               ) : (
-                <SettingsRow
+                <SessionRow
                   key={device.session.sessionId}
-                  label={formatSessionTitle(device.session, t)}
+                  session={device.session}
                   hint={t("devices.accessControl.usesHostPassword")}
-                  leading={ONLINE_DOT}
                 />
               ),
             )}

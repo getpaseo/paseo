@@ -12,7 +12,7 @@ import {
   type AccessImpact,
 } from "@/devices/access/access-impact";
 import { signsInAs } from "@/devices/access/this-device-sign-in";
-import type { LiveClients } from "@/devices/live-clients";
+import { sessionsSignedInAs, type LiveClients } from "@/devices/live-clients";
 import type { AccountView } from "./model";
 
 export type AccessControlChange = "turn_on" | "turn_off" | "require_relay_invites";
@@ -78,7 +78,7 @@ export function describeAccessControlChange(
         ),
         connections: {
           ...buildAccessImpact(host.connections, "access_control"),
-          staysSignedIn: listStayingDevices(host, () => true),
+          staysSignedIn: listStayingDevices(host, "any_route"),
         },
       };
     }
@@ -94,7 +94,7 @@ export function describeAccessControlChange(
         ),
         connections: {
           ...buildAccessImpact(host.connections, "relay_invites"),
-          staysSignedIn: listStayingDevices(host, (session) => session?.transport === "relay"),
+          staysSignedIn: listStayingDevices(host, "relay"),
         },
       };
     }
@@ -120,27 +120,29 @@ function turnOnSentence(signsIn: boolean, closesRelay: boolean): AccessControlSe
 }
 
 /**
- * The other devices with a sign-in the change leaves working, offline ones included, then those in
- * by the host password. This device is not one of them: the sentence above the list says what
+ * The other devices with a sign-in the change leaves working, then those in by the host password. A
+ * change to every route also covers devices that are offline. This device is not one of them: the sentence above the list says what
  * happens to it.
  */
 function listStayingDevices(
   { accounts, connections, passwordConfigured }: AccessControlHost,
-  isAffected: (session: DaemonSessionSummary | undefined) => boolean,
+  route: "any_route" | "relay",
 ): StayingDevice[] {
   if (connections.status !== "ready") return [];
   const { sessions } = connections;
-  const sessionOf = (credentialId: string) =>
-    sessions.find((session) => session.credentialId === credentialId);
+  const isOnRoute = (session: DaemonSessionSummary) =>
+    route === "any_route" || session.transport === "relay";
+  const isAffected = (credentialId: string) =>
+    route === "any_route" || sessionsSignedInAs(sessions, credentialId).some(isOnRoute);
   const signedIn = accounts.flatMap((account) =>
     account.devices
-      .filter((device) => !device.isThisDevice && isAffected(sessionOf(device.credentialId)))
+      .filter((device) => !device.isThisDevice && isAffected(device.credentialId))
       .map<StayingDevice>((device) => ({
         kind: "signed_in",
         id: device.credentialId,
         label: device.label,
         accountLabel: account.label,
-        isOnline: (sessionOf(device.credentialId)?.socketCount ?? 0) > 0,
+        isOnline: device.presence === "online",
       })),
   );
   if (!passwordConfigured) return signedIn;
@@ -150,7 +152,7 @@ function listStayingDevices(
         !session.isCurrentSession &&
         session.credentialId == null &&
         usesHostPassword(session) &&
-        isAffected(session),
+        isOnRoute(session),
     )
     .map<StayingDevice>((session) => ({ kind: "host_password", session }));
   return [...signedIn, ...byPassword];

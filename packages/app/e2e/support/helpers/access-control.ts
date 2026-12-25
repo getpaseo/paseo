@@ -270,6 +270,14 @@ export async function expectDisconnectedByAccessControl(
   await expectConnectionsListed(accessControlSheetPart(page, "disconnects"), connections);
 }
 
+/** The open sheet says this connection dropped, instead of showing it as connected. */
+export async function expectReconnectingWhenDisconnected(page: Page, name: string): Promise<void> {
+  const row = accessControlSheetPart(page, "disconnects")
+    .getByTestId(/^connected-session-/)
+    .filter({ hasText: name });
+  await expect(row).toContainText("Reconnecting");
+}
+
 /** `paseo access <command>`, run on the host machine while the app is open somewhere else. */
 export async function changeAccessFromHostCli(
   daemon: IsolatedHostDaemon,

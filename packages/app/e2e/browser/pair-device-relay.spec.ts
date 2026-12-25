@@ -74,6 +74,7 @@ import {
   expectOnlyOtherConnection,
   expectPasswordSheetOpensOnWhatItDoes,
   expectPasswordSheetSays,
+  expectReconnectingWhenDisconnected,
   expectRelayLatchWarning,
   expectRemovalOpensHost,
   expectSignInAfterChange,
@@ -184,16 +185,14 @@ test("lists a My device invite under Your account on an open host, and revokes i
   }
 });
 
-/** One connection of each kind a host lets in while it asks for nothing. */
-function connectionsWithoutSignIn(port: number) {
-  const connect = (clientType: "mobile" | "cli" | "mcp", name?: string) =>
-    createHostClient(`127.0.0.1:${port}`, {
-      clientId: `cid_e2e_without_sign_in_${clientType}`,
-      clientType,
-      ...(name ? { clientInfo: { name } } : {}),
-      reconnect: { enabled: false },
-    });
-  return [connect("mobile", "Test Phone"), connect("cli"), connect("mcp")];
+/** A connection a host lets in only while it asks for nothing. */
+function connectionWithoutSignIn(port: number, clientType: "mobile" | "cli" | "mcp", name = "") {
+  return createHostClient(`127.0.0.1:${port}`, {
+    clientId: `cid_e2e_without_sign_in_${clientType}_${name}`,
+    clientType,
+    ...(name ? { clientInfo: { name } } : {}),
+    reconnect: { enabled: false },
+  });
 }
 
 test("requires relay invites once, and a password locks access control on until it is removed", async ({
@@ -204,7 +203,11 @@ test("requires relay invites once, and a password locks access control on until 
   const daemon = await startIsolatedHostDaemon("pair-device-browser-access-control", {
     mutableRelay: { enabled: true },
   });
-  const others = connectionsWithoutSignIn(daemon.port);
+  const others = [
+    connectionWithoutSignIn(daemon.port, "mobile", "Test Phone"),
+    connectionWithoutSignIn(daemon.port, "cli"),
+    connectionWithoutSignIn(daemon.port, "mcp"),
+  ];
   try {
     await preparePairingHost(page, daemon);
     await expectAccessControl(page, "off");
@@ -279,6 +282,14 @@ test("requires relay invites once, and a password locks access control on until 
       await expectAccessControl(page, "on");
       await disableAccessControl(page);
       await expectNoRelayInvitesOffer(page);
+    });
+    await test.step("A connection that dropped a moment ago is not shown as online", async () => {
+      const dropped = connectionWithoutSignIn(daemon.port, "mobile", "Dropped Phone");
+      await dropped.connect();
+      await dropped.close();
+      await openEnableAccessControl(page);
+      await expectReconnectingWhenDisconnected(page, "Dropped Phone");
+      await cancelAccessControlSheet(page);
     });
     await enableAccessControl(page);
   } finally {

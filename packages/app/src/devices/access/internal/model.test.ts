@@ -427,7 +427,7 @@ describe("what the caller may change", () => {
   ] satisfies [string, Partial<DevicesScreenInput>, DaemonSessionSummary[]][])(
     "cannot revoke the device in use %s",
     (_name, input, sessions) => {
-      const device = protectedModel({ ...input, clients: ready(...sessions) }).yourAccount
+      const device = protectedModel({ ...input, connections: ready(...sessions) }).yourAccount
         .devices[0];
       expect(device.canRevoke).toBe(false);
     },
@@ -479,8 +479,8 @@ describe("device presence", () => {
     }),
   ];
 
-  function devices(clients: LiveClients) {
-    return protectedModel({ access: snapshot({ accounts }), clients }).yourAccount.devices;
+  function devices(connections: LiveClients) {
+    return protectedModel({ access: snapshot({ accounts }), connections }).yourAccount.devices;
   }
 
   it("is online only while a socket is open, and offline otherwise", () => {
@@ -497,12 +497,38 @@ describe("device presence", () => {
     ]);
   });
 
+  it("is online on the page and in the sheet while any session signed in as it has a socket", () => {
+    const cli = { credentialId: "phone", clientType: "cli" } as const;
+    const model = openModel({
+      access: snapshot({ policy: { mode: "open", relayRequiresAuth: true }, accounts }),
+      // The page does not list command line sessions.
+      clients: ready(),
+      connections: ready(
+        session("dropped", { ...cli, socketCount: 0 }),
+        session("cli", { ...cli, socketCount: 1 }),
+      ),
+    });
+    const onPage = model.yourAccount?.devices.map((device) => [
+      device.credentialId,
+      device.presence,
+    ]);
+    expect(onPage).toEqual([
+      ["mac", "online"],
+      ["phone", "online"],
+      ["laptop", "offline"],
+    ]);
+    expect(summarize(model.turnOn).staysSignedIn).toEqual([
+      "phone device, owner, online",
+      "laptop device, owner, offline",
+    ]);
+  });
+
   it.each<LiveClients>([
     { status: "unavailable", reason: "forbidden" },
     { status: "loading" },
     { status: "error", message: "lost" },
-  ])("is unknown, never offline, while clients are %j", (clients) => {
-    const result = devices(clients);
+  ])("is unknown, never offline, while connections are %j", (connections) => {
+    const result = devices(connections);
     expect(result.find((device) => device.credentialId === "phone")?.presence).toBe("unknown");
     expect(result.find((device) => device.credentialId === "mac")?.presence).toBe("online");
   });

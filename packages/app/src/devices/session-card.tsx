@@ -3,10 +3,13 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { SettingsCard, SettingsRow } from "@/components/settings";
-import { formatSessionTitle, formatTransportLabel } from "./device-display";
+import { describeSessionStatus, formatSessionTitle, formatTransportLabel } from "./device-display";
 import { StatusDot } from "./status-dot";
 
-const ONLINE_DOT = <StatusDot tone="online" />;
+const STATUS_DOTS = {
+  online: <StatusDot tone="online" />,
+  warning: <StatusDot tone="warning" />,
+};
 
 /** The other connections a confirmation names: who each one is and how it is connected. */
 export function SessionCard({
@@ -45,13 +48,15 @@ export function SessionsPending({
   );
 }
 
-function SessionRow({ session }: { session: DaemonSessionSummary }) {
+/** One connection. `hint` replaces how it is connected, or that it dropped a moment ago. */
+export function SessionRow({ session, hint }: { session: DaemonSessionSummary; hint?: string }) {
   const { t } = useTranslation();
+  const { tone, label: reconnecting } = describeSessionStatus(session, t);
   return (
     <SettingsRow
       label={formatSessionTitle(session, t)}
-      hint={formatTransportLabel(session.transport, null, t)}
-      leading={ONLINE_DOT}
+      hint={hint ?? reconnecting ?? formatTransportLabel(session.transport, null, t)}
+      leading={STATUS_DOTS[tone]}
       testID={`connected-session-${session.sessionId}`}
     />
   );
