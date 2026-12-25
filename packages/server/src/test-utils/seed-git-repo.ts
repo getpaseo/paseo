@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { formatGitConfigString } from "./git-fixture.js";
 
 /** Add keys such as `branch.main.pushRemote` that the repository does not set yet. */
 export function addGitConfig(repoDir: string, entries: Record<string, string>): void {
@@ -30,9 +31,13 @@ export function createBranch(repoDir: string, name: string): void {
   writeHeadTo(repoDir, `refs/heads/${name}`, "wx");
 }
 
-/** Point a ref such as `refs/remotes/origin/main` at HEAD, as a fetch, push or tag would. */
-export function setRef(repoDir: string, ref: string): void {
-  writeHeadTo(repoDir, ref, "w");
+/** Point a ref such as `refs/remotes/origin/main` at a commit, as a fetch, push or tag would. */
+export function setRef(repoDir: string, ref: string, sha?: string): void {
+  if (sha === undefined) {
+    writeHeadTo(repoDir, ref, "w");
+  } else {
+    writeRef(repoDir, ref, `${sha}\n`, "w");
+  }
 }
 
 /**
@@ -106,7 +111,11 @@ export function commitUpstream(commit: UpstreamCommit): string {
 
   const sha = importInto(remoteDir, "refs/heads/");
   if (fetchedInto) {
-    importInto(join(fetchedInto, ".git"), `refs/remotes/${remote}/`);
+    // A stale remote-tracking ref gives the second import another parent, so another commit.
+    const fetched = importInto(join(fetchedInto, ".git"), `refs/remotes/${remote}/`);
+    if (fetched !== sha) {
+      throw new Error(`${remote}/${branch} is at ${fetched}, but the remote has ${sha}`);
+    }
   }
   return sha;
 }
@@ -115,7 +124,8 @@ function appendConfig(configPath: string, key: string, value: string): void {
   const parts = key.split(".");
   const name = parts.pop()!;
   const [section, ...rest] = parts;
-  const header = rest.length === 0 ? `[${section}]` : `[${section} ${quote(rest.join("."))}]`;
+  const header =
+    rest.length === 0 ? `[${section}]` : `[${section} ${formatGitConfigString(rest.join("."))}]`;
   const sections = readFileSync(configPath, "utf8").split(/^(?=\[)/m);
   const isSet = sections.some(
     (block) => block.startsWith(header) && new RegExp(`^\\s*${name}\\s*=`, "im").test(block),
@@ -123,7 +133,7 @@ function appendConfig(configPath: string, key: string, value: string): void {
   if (isSet) {
     throw new Error(`${key} is already set in ${configPath}; change it with git config`);
   }
-  appendFileSync(configPath, `\n${header}\n\t${name} = ${quote(value)}\n`);
+  appendFileSync(configPath, `\n${header}\n\t${name} = ${formatGitConfigString(value)}\n`);
 }
 
 function writeHeadTo(repoDir: string, ref: string, flag: "w" | "wx"): void {
@@ -132,11 +142,11 @@ function writeHeadTo(repoDir: string, ref: string, flag: "w" | "wx"): void {
   const sha = head.startsWith("ref: ")
     ? readFileSync(join(gitDir, head.slice("ref: ".length)), "utf8")
     : `${head}\n`;
-  const refPath = join(gitDir, ref);
-  mkdirSync(dirname(refPath), { recursive: true });
-  writeFileSync(refPath, sha, { flag });
+  writeRef(repoDir, ref, sha, flag);
 }
 
-function quote(value: string): string {
-  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+function writeRef(repoDir: string, ref: string, content: string, flag: "w" | "wx"): void {
+  const refPath = join(repoDir, ".git", ref);
+  mkdirSync(dirname(refPath), { recursive: true });
+  writeFileSync(refPath, content, { flag });
 }

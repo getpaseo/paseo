@@ -341,11 +341,17 @@ function commitFile(cwd: string, path: string, content: string, message: string)
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", message], { cwd });
 }
 
-/** A commit on a new local branch that origin also has, as `git push -u` leaves it. */
-function commitPublishedBranch(repoDir: string, branch: string): void {
-  checkoutNewBranch(repoDir, branch);
-  commitFile(repoDir, "shared.txt", "shared\n", "shared branch");
-  setRef(repoDir, `refs/remotes/origin/${branch}`);
+/** A branch with one commit that is both local and on origin, as `git push -u` leaves it. */
+function commitPublishedBranch(repoDir: string, remoteDir: string, branch: string): void {
+  const sha = commitUpstream({
+    remoteDir,
+    fetchedInto: repoDir,
+    branch,
+    startPoint: "main",
+    files: { "shared.txt": "shared\n" },
+    message: "shared branch",
+  });
+  setRef(repoDir, `refs/heads/${branch}`, sha);
   setUpstream(repoDir, branch);
 }
 
@@ -1737,10 +1743,9 @@ const x = 1;
     commitFile(repoDir, "feature.txt", "feature\n", "feature commit");
     addGitRemote(repoDir, "paseo-pr-1285", prRemoteDir);
     setRef(repoDir, "refs/remotes/paseo-pr-1285/open-button-targets-active-file");
-    addGitConfig(repoDir, {
-      "branch.aaronzhongg/open-button-targets-active-file.remote": "paseo-pr-1285",
-      "branch.aaronzhongg/open-button-targets-active-file.merge":
-        "refs/heads/open-button-targets-active-file",
+    setUpstream(repoDir, "aaronzhongg/open-button-targets-active-file", {
+      remote: "paseo-pr-1285",
+      branch: "open-button-targets-active-file",
     });
 
     const status = await getCheckoutStatus(repoDir);
@@ -1764,10 +1769,9 @@ const x = 1;
       ["push", "paseo-pr-1285", "HEAD:refs/heads/open-button-targets-active-file"],
       { cwd: repoDir },
     );
-    addGitConfig(repoDir, {
-      "branch.aaronzhongg/open-button-targets-active-file.remote": "paseo-pr-1285",
-      "branch.aaronzhongg/open-button-targets-active-file.merge":
-        "refs/heads/open-button-targets-active-file",
+    setUpstream(repoDir, "aaronzhongg/open-button-targets-active-file", {
+      remote: "paseo-pr-1285",
+      branch: "open-button-targets-active-file",
     });
     commitUpstream({
       remoteDir: prRemoteDir,
@@ -3049,10 +3053,7 @@ const x = 1;
     checkoutNewBranch(repoDir, "therainisme/main");
     setRef(repoDir, "refs/remotes/paseo-pr-526/main");
 
-    addGitConfig(repoDir, {
-      "branch.therainisme/main.remote": "paseo-pr-526",
-      "branch.therainisme/main.merge": "refs/heads/main",
-    });
+    setUpstream(repoDir, "therainisme/main", { remote: "paseo-pr-526", branch: "main" });
     writeFileSync(join(repoDir, "fork-pr.txt"), "fork pr edit\n");
     execFileSync("git", ["add", "fork-pr.txt"], { cwd: repoDir });
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "fork pr edit"], {
@@ -3185,10 +3186,7 @@ const x = 1;
     setRef(repoDir, "refs/remotes/upstream/main");
 
     checkoutNewBranch(repoDir, "contrib");
-    addGitConfig(repoDir, {
-      "branch.contrib.remote": "upstream",
-      "branch.contrib.merge": "refs/heads/main",
-    });
+    setUpstream(repoDir, "contrib", { remote: "upstream", branch: "main" });
     writeFileSync(join(repoDir, "contrib.txt"), "contrib edit\n");
     execFileSync("git", ["add", "contrib.txt"], { cwd: repoDir });
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "contrib edit"], {
@@ -3220,10 +3218,8 @@ const x = 1;
   it("lists merged local and remote branch suggestions with provenance", async () => {
     const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
 
-    checkoutNewBranch(repoDir, "feature/local-only");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
-    commitPublishedBranch(repoDir, "feature/shared");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    createBranch(repoDir, "feature/local-only");
+    commitPublishedBranch(repoDir, remoteDir, "feature/shared");
     commitRemoteOnlyBranch(repoDir, remoteDir);
 
     const branches = await listBranchSuggestions(repoDir, { limit: 50 });
@@ -3330,10 +3326,8 @@ const x = 1;
   it("resolves branch checkout targets with local precedence and origin normalization", async () => {
     const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
 
-    checkoutNewBranch(repoDir, "feature/local");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
-    commitPublishedBranch(repoDir, "feature/shared");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    createBranch(repoDir, "feature/local");
+    commitPublishedBranch(repoDir, remoteDir, "feature/shared");
     commitRemoteOnlyBranch(repoDir, remoteDir);
 
     setRef(repoDir, "refs/remotes/origin/-f");
@@ -3362,8 +3356,7 @@ const x = 1;
   });
 
   it("does not resolve tags as branch checkout targets", async () => {
-    checkoutNewBranch(repoDir, "feature/a");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    createBranch(repoDir, "feature/a");
     execFileSync("git", ["tag", "v1"], { cwd: repoDir });
 
     await expect(resolveBranchCheckout(repoDir, "v1")).resolves.toEqual({
@@ -3395,9 +3388,8 @@ const x = 1;
   });
 
   it("checks out the local branch when local and remote branches share a name", async () => {
-    setupRemoteTrackingMain(repoDir, tempDir);
-    commitPublishedBranch(repoDir, "feature/shared");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+    commitPublishedBranch(repoDir, remoteDir, "feature/shared");
 
     const resolution = await resolveBranchCheckout(repoDir, "feature/shared");
     await expect(checkoutResolvedBranch({ cwd: repoDir, resolution })).resolves.toEqual({
@@ -3420,12 +3412,9 @@ const x = 1;
   });
 
   it("filters branch suggestions by query and enforces result limit", async () => {
-    checkoutNewBranch(repoDir, "feature/alpha");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
-    checkoutNewBranch(repoDir, "feature/beta");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
-    checkoutNewBranch(repoDir, "chore/docs");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    createBranch(repoDir, "feature/alpha");
+    createBranch(repoDir, "feature/beta");
+    createBranch(repoDir, "chore/docs");
 
     const branches = await listBranchSuggestions(repoDir, {
       query: "FEATURE/",
@@ -3523,10 +3512,7 @@ const x = 1;
   it("uses an origin tracked head when the local branch name differs", async () => {
     checkoutNewBranch(repoDir, "tender-parrot");
     addGitRemote(repoDir, "origin", "https://github.com/getpaseo/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.tender-parrot.remote": "origin",
-      "branch.tender-parrot.merge": "refs/heads/refactor/workspace-scripts",
-    });
+    setUpstream(repoDir, "tender-parrot", { branch: "refactor/workspace-scripts" });
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
 
@@ -3537,10 +3523,7 @@ const x = 1;
   it("keeps the local branch lookup when origin tracking uses the same head name", async () => {
     checkoutNewBranch(repoDir, "feature");
     addGitRemote(repoDir, "origin", "https://github.com/getpaseo/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.feature.remote": "origin",
-      "branch.feature.merge": "refs/heads/feature",
-    });
+    setUpstream(repoDir, "feature");
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
 
@@ -3558,10 +3541,7 @@ const x = 1;
       addGitRemote(repoDir, "origin", "https://github.com/acme/repo.git");
       createBranch(repoDir, "contributor/old-change");
       createBranch(repoDir, "new-change");
-      addGitConfig(repoDir, {
-        "branch.new-change.remote": "origin",
-        "branch.new-change.merge": "refs/heads/new-change",
-      });
+      setUpstream(repoDir, "new-change");
       const workspaceDir = join(paseoHome, "worktrees", "repo", "pr-worktree");
       mkdirSync(join(paseoHome, "worktrees", "repo"), { recursive: true });
       execFileSync("git", ["worktree", "add", workspaceDir, "contributor/old-change"], {
@@ -3641,10 +3621,7 @@ const x = 1;
       baseRefName: "main",
       changeRequestLookupTarget: { headRef: "feature", localBranchName: "feature" },
     });
-    addGitConfig(repoDir, {
-      "branch.feature.remote": "fork",
-      "branch.feature.merge": "refs/heads/feature",
-    });
+    setUpstream(repoDir, "feature", { remote: "fork" });
 
     expect(await readPullRequestLookupTargetFromFacts(workspaceDir, paseoHome)).toMatchObject({
       headRef: "feature",
@@ -3764,9 +3741,9 @@ const x = 1;
     addGitRemote(repoDir, "origin", "git@github.acme.internal:base/repo.git");
     addGitRemote(repoDir, "enterprise-fork", "git@github.acme.internal:MixedOwner/repo.git");
     createBranch(repoDir, "mixedowner/old-change");
-    addGitConfig(repoDir, {
-      "branch.mixedowner/old-change.remote": "enterprise-fork",
-      "branch.mixedowner/old-change.merge": "refs/heads/old-change",
+    setUpstream(repoDir, "mixedowner/old-change", {
+      remote: "enterprise-fork",
+      branch: "old-change",
     });
     const workspaceDir = join(paseoHome, "worktrees", "repo", "legacy-enterprise-worktree");
     mkdirSync(join(paseoHome, "worktrees", "repo"), { recursive: true });
@@ -3897,10 +3874,7 @@ const x = 1;
     addGitRemote(repoDir, "origin", "https://github.com/getpaseo/paseo.git");
     addGitRemote(repoDir, "contributor", "git@github.com:contributor/paseo.git");
     checkoutNewBranch(repoDir, "topic");
-    addGitConfig(repoDir, {
-      "branch.topic.remote": "contributor",
-      "branch.topic.merge": "refs/heads/topic",
-    });
+    setUpstream(repoDir, "topic", { remote: "contributor" });
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
 
@@ -3917,10 +3891,9 @@ const x = 1;
   ])("preserves fork PR identity with branch.remote=%s", async (branchRemote) => {
     addGitRemote(repoDir, "origin", "git@github.com:getpaseo/paseo.git");
     checkoutNewBranch(repoDir, "topic");
+    setUpstream(repoDir, "topic", { remote: branchRemote });
     addGitConfig(repoDir, {
-      "branch.topic.remote": branchRemote,
       "branch.topic.pushRemote": branchRemote,
-      "branch.topic.merge": "refs/heads/topic",
     });
     const headSha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: repoDir,
@@ -3938,9 +3911,9 @@ const x = 1;
     checkoutNewBranch(repoDir, "local-feature");
     addGitRemote(repoDir, "origin", "git@github.com:getpaseo/paseo.git");
     addGitRemote(repoDir, "upstream", "https://github.com/getpaseo/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.local-feature.remote": "upstream",
-      "branch.local-feature.merge": "refs/heads/refactor/workspace-scripts",
+    setUpstream(repoDir, "local-feature", {
+      remote: "upstream",
+      branch: "refactor/workspace-scripts",
     });
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
@@ -3953,10 +3926,7 @@ const x = 1;
     checkoutNewBranch(repoDir, "chethanuk/main");
     addGitRemote(repoDir, "origin", "not-a-github-remote");
     addGitRemote(repoDir, "paseo-pr-345", "git@github.com:chethanuk/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.chethanuk/main.remote": "paseo-pr-345",
-      "branch.chethanuk/main.merge": "refs/heads/main",
-    });
+    setUpstream(repoDir, "chethanuk/main", { remote: "paseo-pr-345", branch: "main" });
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
 
@@ -3994,10 +3964,7 @@ const x = 1;
   it("keeps the local branch lookup when same-repo tracking points at the base branch", async () => {
     checkoutNewBranch(repoDir, "tender-parrot");
     addGitRemote(repoDir, "origin", "https://github.com/getpaseo/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.tender-parrot.remote": "origin",
-      "branch.tender-parrot.merge": "refs/heads/main",
-    });
+    setUpstream(repoDir, "tender-parrot", { branch: "main" });
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
 
@@ -4009,10 +3976,7 @@ const x = 1;
     checkoutNewBranch(repoDir, "local-feature");
     addGitRemote(repoDir, "origin", "git@github.com:contributor/paseo.git");
     addGitRemote(repoDir, "upstream", "https://github.com/getpaseo/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.local-feature.remote": "upstream",
-      "branch.local-feature.merge": "refs/heads/main",
-    });
+    setUpstream(repoDir, "local-feature", { remote: "upstream", branch: "main" });
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
 
@@ -4024,10 +3988,7 @@ const x = 1;
     checkoutNewBranch(repoDir, "local-feature");
     addGitRemote(repoDir, "origin", "git@github.acme.internal:Acme/Repo.git");
     addGitRemote(repoDir, "enterprise-alias", "git@github.acme.internal:acme/repo.git");
-    addGitConfig(repoDir, {
-      "branch.local-feature.remote": "enterprise-alias",
-      "branch.local-feature.merge": "refs/heads/main",
-    });
+    setUpstream(repoDir, "local-feature", { remote: "enterprise-alias", branch: "main" });
 
     const lookupTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
 
@@ -4038,10 +3999,7 @@ const x = 1;
   it("derives the same origin tracked head for on-demand PR status reads", async () => {
     checkoutNewBranch(repoDir, "tender-parrot");
     addGitRemote(repoDir, "origin", "https://github.com/getpaseo/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.tender-parrot.remote": "origin",
-      "branch.tender-parrot.merge": "refs/heads/refactor/workspace-scripts",
-    });
+    setUpstream(repoDir, "tender-parrot", { branch: "refactor/workspace-scripts" });
     const factsTarget = await readPullRequestLookupTargetFromFacts(repoDir, paseoHome);
     const requestedTargets: RequestedPullRequestTarget[] = [];
     const github = createGitHubServiceRecordingPullRequestTargets({ requestedTargets });
@@ -4060,10 +4018,7 @@ const x = 1;
     checkoutNewBranch(repoDir, "chethanuk/main");
     addGitRemote(repoDir, "origin", "https://github.com/getpaseo/paseo.git");
     addGitRemote(repoDir, "paseo-pr-345", "git@github.com:chethanuk/paseo.git");
-    addGitConfig(repoDir, {
-      "branch.chethanuk/main.remote": "paseo-pr-345",
-      "branch.chethanuk/main.merge": "refs/heads/main",
-    });
+    setUpstream(repoDir, "chethanuk/main", { remote: "paseo-pr-345", branch: "main" });
 
     const requestedTargets: RequestedPullRequestTarget[] = [];
     const github = createGitHubServiceRecordingPullRequestTargets({
@@ -4528,8 +4483,7 @@ const x = 1;
   });
 
   it("resolves the repository default branch from origin HEAD", async () => {
-    checkoutNewBranch(repoDir, "develop");
-    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    createBranch(repoDir, "develop");
     addGitRemote(repoDir, "origin", "https://github.com/acme/repo.git");
     execFileSync("git", ["update-ref", "refs/remotes/origin/main", "refs/heads/main"], {
       cwd: repoDir,
