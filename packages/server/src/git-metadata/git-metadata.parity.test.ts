@@ -1336,11 +1336,15 @@ describe("git-metadata parity matrix", () => {
         runGit: holdUntilLinkedScanned,
         config: cfg,
       });
-      await mainGitRan.promise;
+      // Also ends if the main read settles first, so a failed read cannot hang the test.
+      await Promise.race([mainGitRan.promise, mainRead]);
       const linkedRead = reader.readRefsSnapshot(wtDir, wtDirs, {
         runGit: runGitCommand,
         config: cfg,
       });
+      // A linked read that ends without signaling must not leave the main read held.
+      const releaseMainRead = () => linkedScanned.resolve();
+      linkedRead.then(releaseMainRead, releaseMainRead);
       const [r1, r2] = await Promise.all([mainRead, linkedRead]);
       expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
       expect(r1?.refs.has("refs/heads/bulk-519")).toBe(true);
