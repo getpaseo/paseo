@@ -1,9 +1,9 @@
 import { router, useLocalSearchParams } from "expo-router";
-import { useIsFocused } from "expo-router/react-navigation";
+import { useFocusEffect, useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useMemo, type ComponentType } from "react";
+import { useCallback, useMemo, useRef, useState, type ComponentType } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -48,6 +48,21 @@ import {
 import { resolvePluginPlatform } from "./platform";
 
 const EMPTY_SHORTCUT_KEYS: ShortcutKey[] = [];
+/** A few frames: long enough for the commit that removed a measuring view to finish. */
+const PLUGIN_SURFACE_RETRY_DELAY_MS = 120;
+
+function useFocusResetGeneration(): number {
+  const [generation, setGeneration] = useState(0);
+  const hasFocused = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (hasFocused.current) setGeneration((current) => current + 1);
+      hasFocused.current = true;
+      return undefined;
+    }, []),
+  );
+  return generation;
+}
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
@@ -208,6 +223,10 @@ export function PluginSurfaceScreenView({
   const clientDecision = usePluginExecutionDecision(serverId, pluginId);
   const placeholderStatus = resolvePluginSurfacePlaceholder({ connectionStatus, catalogStatus });
   const compact = useIsCompactFormFactor();
+  // A plugin read can throw on a layout callback that arrives for a view the same commit removed
+  // (Android delivers a null payload), which leaves the boundary showing "Plugin failed" until the
+  // surface identity changes. Returning to the screen is the user's retry, so bump the reset key.
+  const focusGeneration = useFocusResetGeneration();
   const { sidebarItem, surface } = useMemo(
     () => resolvePluginSurfaceContribution(plugin, identity),
     [identity, plugin],
@@ -295,6 +314,8 @@ export function PluginSurfaceScreenView({
             key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
             installation={plugin}
             Surface={surface.Component}
+            resetKey={focusGeneration}
+            retryDelayMs={PLUGIN_SURFACE_RETRY_DELAY_MS}
           >
             <ThemedSurfaceRenderer
               Surface={surface.Component}
