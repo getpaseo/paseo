@@ -4558,6 +4558,9 @@ client.addMarkdownMatcher({
 - Paseo's own links win, such as URLs, file paths and `#123` references.
 - When two matchers match the same text, the plugin that sorts first by plugin ID wins, then the
   matcher registered first. Register the narrower pattern first.
+- The matched text alone decides which matcher owns a match, so lookarounds do not tell two
+  matchers apart. With `(?<=@)INC-\d+` registered before `INC-\d+`, the first also handles and
+  styles a plain `INC-1`.
 - A match at the end of a reply that is still streaming ignores presses until more text arrives.
 - Long-press and right-click open no link menu on a match.
 

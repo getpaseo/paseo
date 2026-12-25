@@ -1,9 +1,9 @@
 import type { MarkdownMatchers } from "@/components/markdown/renderer";
 import { inPrecedenceOrder } from "./internal/precedence";
+import { buildLinkVariants } from "./internal/link-variants";
 import type { HostMarkdownMatcher } from "./internal/matcher";
 
-export type { HostMarkdownMatcher, MarkdownMatcherStyle } from "./internal/matcher";
-export { buildMarkdownMatcherLinkVariants } from "./internal/link-variants";
+export type { HostMarkdownMatcher } from "./internal/matcher";
 
 /** The matcher that a match of `matchedText` belongs to, when several could claim it. */
 export function findOwningMatcher<Matcher extends HostMarkdownMatcher>(
@@ -19,7 +19,9 @@ export function createMarkdownMatchers<Matcher extends HostMarkdownMatcher>(
   press: (matcher: Matcher, matchedText: string) => void | Promise<void>,
 ): MarkdownMatchers {
   const ordered = inPrecedenceOrder(matchers);
+  const hasStyle = ordered.some((matcher) => matcher.style !== undefined);
   return {
+    linkVariants: hasStyle ? (options) => buildLinkVariants(ordered, options) : undefined,
     patterns: ordered.map((matcher) => matcher.pattern),
     pressFor(matchedText) {
       const owner = firstFitting(ordered, matchedText);

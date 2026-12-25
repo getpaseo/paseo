@@ -90,7 +90,7 @@ export function PluginMarkdownMatchers({ children, ...place }: Place & { childre
     () =>
       registered.length === 0
         ? null
-        : { serverId, registered, matchers: createMarkdownMatchers(registered, press) },
+        : { serverId, matchers: createMarkdownMatchers(registered, press) },
     [serverId, registered, press],
   );
   return (

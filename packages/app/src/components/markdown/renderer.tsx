@@ -11,7 +11,11 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { decodeString } from "micromark-util-decode-string";
-import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
+import {
+  EnrichedMarkdownText,
+  type LinkPressEvent,
+  type MarkdownStyle,
+} from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
   useAssistantFileLinkActions,
@@ -24,7 +28,6 @@ import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { buildMarkdownMatcherLinkVariants, type HostMarkdownMatcher } from "@/markdown-matchers";
 import type { MarkdownMatcherPattern } from "@/markdown-matchers/pattern";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
@@ -66,6 +69,21 @@ export interface MarkdownMatchers {
   readonly patterns: readonly MarkdownMatcherPattern[];
   /** What pressing `matchedText` does, or null when none of the matchers owns it. */
   pressFor(matchedText: string): (() => void | Promise<void>) | null;
+  /**
+   * Replaces the static `linkVariants`, whose entry would match any text first. Absent when every
+   * match looks like a link.
+   */
+  linkVariants?(options: MarkdownLinkVariantOptions): MarkdownLinkVariants;
+}
+
+export type MarkdownLinkVariants = NonNullable<MarkdownStyle["linkVariants"]>;
+
+export interface MarkdownLinkVariantOptions {
+  theme: Theme;
+  /** The color of the surrounding prose. */
+  proseColor: string;
+  /** From the prepared Markdown source. Paseo's own links keep the link look. */
+  builtInLinkPattern: string;
 }
 
 const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
@@ -130,63 +148,28 @@ function pickMarkdownStyle({
 /** The caller's matchers, or else those the surface registered for this host. */
 function useActiveMatchers(matchers: MarkdownMatchers | undefined, serverId: string | undefined) {
   const surface = useContext(HostMarkdownMatchersContext);
-  if (matchers) return { activeMatchers: matchers, registered: null };
-  if (!surface || surface.serverId !== serverId) {
-    return { activeMatchers: undefined, registered: null };
-  }
-  return { activeMatchers: surface.matchers, registered: surface.registered };
+  if (matchers) return matchers;
+  return surface && surface.serverId === serverId ? surface.matchers : undefined;
 }
 
-/** Null when no matcher has a `style`: the static style already draws matches as links. */
-function useMatcherMarkdownStyle(
-  registered: readonly HostMarkdownMatcher[] | null,
-  options: Omit<Parameters<typeof matcherMarkdownStyle>[0], "registered">,
+/** `style`, with its link variants replaced when a matcher draws its own. */
+function useMatcherStyle(
+  style: ReturnType<typeof pickMarkdownStyle>,
+  matchers: MarkdownMatchers | undefined,
+  builtInLinkPattern: string,
 ) {
-  const styled = registered?.some((matcher) => matcher.style) ? registered : null;
-  const { compact, muted, isCompactLayout, builtInLinkPattern } = options;
-  return useMemo(
-    () =>
-      styled &&
-      matcherMarkdownStyle({
-        compact,
-        muted,
-        isCompactLayout,
-        registered: styled,
+  return useMemo(() => {
+    if (!matchers?.linkVariants) return style;
+    return (theme: Theme) => {
+      const styles = style(theme);
+      const linkVariants = matchers.linkVariants?.({
+        theme,
+        proseColor: styles.markdownStyle.paragraph.color,
         builtInLinkPattern,
-      }),
-    [styled, compact, muted, isCompactLayout, builtInLinkPattern],
-  );
-}
-
-/** The static style, with the link variants replaced by ones that draw each matcher's style. */
-function matcherMarkdownStyle({
-  compact,
-  muted,
-  isCompactLayout,
-  registered,
-  builtInLinkPattern,
-}: {
-  compact: boolean;
-  muted: boolean;
-  isCompactLayout: boolean;
-  registered: readonly HostMarkdownMatcher[];
-  builtInLinkPattern: string;
-}) {
-  const options = {
-    compact,
-    muted: compact && muted,
-    blockGap: isCompactLayout ? MARKDOWN_BLOCK_GAP.compact : MARKDOWN_BLOCK_GAP.wide,
-  };
-  const base = markdownStyle(options);
-  return (theme: Theme) => {
-    const styles = base(theme);
-    const linkVariants = buildMarkdownMatcherLinkVariants(registered, {
-      theme,
-      muted: options.muted,
-      builtInLinkPattern,
-    });
-    return { ...styles, markdownStyle: { ...styles.markdownStyle, linkVariants } };
-  };
+      });
+      return { ...styles, markdownStyle: { ...styles.markdownStyle, linkVariants } };
+    };
+  }, [style, matchers, builtInLinkPattern]);
 }
 
 export interface MarkdownRendererProps extends MarkdownImageContext {
@@ -367,7 +350,7 @@ const MarkdownPart = memo(function MarkdownPart({
   const workspaceForgeShorthand = useForgeShorthand();
   const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
   const serverId = imageContext.serverId ?? environment.serverId;
-  const { activeMatchers, registered } = useActiveMatchers(matchers, serverId);
+  const activeMatchers = useActiveMatchers(matchers, serverId);
   const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
   const stabilizedText = useMemo(() => {
     if (!streaming || preStabilized) return text;
@@ -458,12 +441,11 @@ const MarkdownPart = memo(function MarkdownPart({
   });
   const closeImage = useStableEvent(() => setImage(null));
   const isCompactLayout = useIsCompactFormFactor();
-  const matcherStyle = useMatcherMarkdownStyle(registered, {
-    compact,
-    muted,
-    isCompactLayout,
+  const textStyle = useMatcherStyle(
+    pickMarkdownStyle({ compact, muted, isCompactLayout }),
+    activeMatchers,
     builtInLinkPattern,
-  });
+  );
   const segments = useCodeFenceSegments(markdown, streaming);
   return (
     <MarkdownStreamingContext.Provider value={streaming}>
@@ -477,7 +459,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 <MarkdownText
                   key={segment.key}
                   markdown={segment.source}
-                  uniProps={matcherStyle ?? pickMarkdownStyle({ compact, muted, isCompactLayout })}
+                  uniProps={textStyle}
                   flavor="github"
                   selectable={selectable}
                   md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}

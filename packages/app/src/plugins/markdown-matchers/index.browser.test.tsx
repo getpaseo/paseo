@@ -48,6 +48,7 @@ const BUNDLE = `(function() {
       onPress() { throw new Error("Tracker unreachable"); } });
     plugin.addMarkdownMatcher({ id: "rejects", pattern: /\\bLATE-\\d+\\b/,
       async onPress() { throw new Error("Tracker timed out"); } });
+    plugin.addMarkdownMatcher({ id: "note", pattern: /\\bNOTE-\\d+\\b/, style: {}, onPress: record });
     plugin.addMarkdownMatcher({ id: "ticket", pattern: /\\b[A-Z]{2,5}-\\d+\\b/, onPress: record });
     return function() {};
   } };
@@ -302,6 +303,17 @@ describe("plugin Markdown matchers in a renderer", () => {
     expect(look("INC-100")).toEqual({ color: WARNING, background: RAISED, underline: "none" });
   });
 
+  it("draws a reset match without a color in the muted prose of a muted surface", () => {
+    render(
+      <PluginMarkdownSurface serverId="host-a">
+        <MarkdownRenderer text="Quiet NOTE-1 text" serverId="host-a" compact muted />
+      </PluginMarkdownSurface>,
+    );
+    const prose = link("NOTE-1").parentElement;
+
+    expect(look("NOTE-1").color).toBe(prose && getComputedStyle(prose).color);
+  });
+
   it("repaints a styled match when the theme changes", () => {
     renderOnHost("See INC-100.");
     const { colors } = UnistylesRuntime.getTheme();
@@ -372,10 +384,11 @@ describe("plugin Markdown matchers in a renderer", () => {
     expect(container.querySelectorAll("a")).toHaveLength(0);
   });
 
-  it("keeps the host's matchers while another host's plugins change", () => {
-    const seen = new Set<unknown>();
+  it("keeps the host's patterns while another host's plugins change", () => {
+    const seen = new Set<readonly unknown[]>();
     function Probe() {
-      seen.add(useContext(HostMarkdownMatchersContext));
+      const patterns = useContext(HostMarkdownMatchersContext)?.matchers.patterns;
+      if (patterns) seen.add(patterns);
       return null;
     }
     render(
@@ -385,7 +398,9 @@ describe("plugin Markdown matchers in a renderer", () => {
     );
 
     install("host-b");
+    expect([...seen].map((patterns) => patterns.length)).toEqual([5]);
 
-    expect(seen.size).toBe(1);
+    install("host-a", ["tracker", "wiki"]);
+    expect([...seen].map((patterns) => patterns.length)).toEqual([5, 10]);
   });
 });

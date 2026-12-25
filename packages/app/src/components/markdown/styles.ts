@@ -10,10 +10,6 @@ export function markdownLinkLook(theme: Theme) {
   return { color: theme.colors.accentBright, underline: false };
 }
 
-export function markdownProseColor(theme: Theme, muted: boolean): string {
-  return muted ? theme.colors.foregroundMuted : theme.colors.foreground;
-}
-
 export function createMarkdownStyles(
   theme: Theme,
   {
@@ -21,7 +17,11 @@ export function createMarkdownStyles(
     muted = false,
     blockGap,
   }: { compact?: boolean; muted?: boolean; blockGap: number },
-): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
+): {
+  markdownStyle: MarkdownStyle & { paragraph: { color: string } };
+  selectionColor: string;
+  containerStyle?: typeof WEB_CONTAINER;
+} {
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
@@ -30,7 +30,7 @@ export function createMarkdownStyles(
     fontSize,
     fontFamily: theme.fontFamily.ui,
     lineHeight: Math.round(fontSize * 1.4),
-    color: markdownProseColor(theme, muted),
+    color: muted ? theme.colors.foregroundMuted : theme.colors.foreground,
     ...block,
   };
   const heading = (scale: number) => ({
