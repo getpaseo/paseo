@@ -1,7 +1,7 @@
 import type { PluginActionContribution, PluginKeybindingContribution } from "./actions.js";
 import type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
 import type { PluginText } from "../text.js";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactElement } from "react";
 import type { PluginPaseoApi } from "./reference-api.js";
 import type { AgentTimelineItem, JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
@@ -398,6 +398,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
   addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
+  /** Draws fenced code blocks of the given languages in the Markdown of the plugin's host. */
+  addCodeBlockRenderer(contribution: PluginCodeBlockRendererContribution): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;
@@ -539,6 +541,34 @@ export interface PluginChatFooterItemProps extends PluginSurfaceProps {
 export interface PluginChatFooterItemContribution {
   id: string;
   Component: ComponentType<PluginChatFooterItemProps>;
+}
+
+/** Where the Markdown holding a code block is shown. */
+export type PluginCodeBlockContext =
+  | { context: "global" }
+  | { context: "workspace"; workspaceId: string }
+  | { context: "agent"; workspaceId: string; agentId: string };
+
+export type PluginCodeBlockRenderInput = PluginHostProps &
+  PluginCodeBlockContext & {
+    /** The text between the fence lines, without the final line ending. */
+    code: string;
+    /** The first word of the fence's info string, lowercase. */
+    language: string;
+    /** `"streaming"` while this block is still being written. */
+    phase: "streaming" | "complete";
+  };
+
+export interface PluginCodeBlockRendererContribution {
+  id: string;
+  /** The fence languages to draw. Matched without regard to case. */
+  languages: readonly string[];
+  /**
+   * Returns the element shown in place of the code block, or `null` or `undefined` to leave it to
+   * the next renderer and then the normal code block. A plain function, not a component: call hooks
+   * in the component it returns.
+   */
+  render(input: PluginCodeBlockRenderInput): ReactElement | null | undefined;
 }
 
 export type PluginTimelineTransformerContribution<
