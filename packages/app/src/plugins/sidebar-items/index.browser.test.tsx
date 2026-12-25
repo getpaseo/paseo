@@ -1,20 +1,13 @@
-import React, { act, createRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import React, { createRef } from "react";
 import { View } from "react-native";
-import { PortalProvider } from "@gorhom/portal";
 import { router } from "expo-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
-import { ToastProvider } from "@/contexts/toast-context";
-import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { installTestPlugins, type InstalledTestPlugins } from "@/plugins/testing";
+import { openTestPluginScreen, type TestPluginScreen } from "@/plugins/testing-screen";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { pluginRegistry } from "../registry";
 import { groupPluginSidebarItems } from "../sidebar-groups";
 import { PluginSidebarItem } from "./index";
-
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const HOST = "host-a";
 /** A sidebar's width, which leaves the item's popover room to open beside it. */
@@ -46,25 +39,15 @@ const CLIENT_BUNDLE = `(function(require) {
   }};
 })`;
 
-let plugins: InstalledTestPlugins;
-let root: Root;
-let container: HTMLDivElement;
+let screen: TestPluginScreen;
 
 beforeEach(async () => {
-  // App sources compile against the classic JSX runtime, which expects React on the global.
-  vi.stubGlobal("React", React);
-  await page.viewport(1280, 900);
-  plugins = installTestPlugins([{ id: "sidebar-plugin", clientBundle: CLIENT_BUNDLE }], HOST);
-  container = document.body.appendChild(document.createElement("div"));
-  root = createRoot(container);
+  screen = await openTestPluginScreen({ id: "sidebar-plugin", clientBundle: CLIENT_BUNDLE }, HOST);
 });
 
 afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-  plugins.clear();
+  screen.close();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 it("passes navigation to an item and its popover, dismissing what covers the destination", async () => {
@@ -73,24 +56,15 @@ it("passes navigation to an item and its popover, dismissing what covers the des
   const [group] = groupPluginSidebarItems(pluginRegistry.getSnapshot(), "header");
   // The item draws no kit row, so its popover anchors to what the sidebar gives it.
   const sidebar = createRef<View>();
-  act(() =>
-    root.render(
-      <PortalProvider>
-        <CoreRegistriesProvider>
-          <ToastProvider>
-            <View ref={sidebar} style={SIDEBAR_STYLE}>
-              <PluginSidebarItem
-                group={group!}
-                section="header"
-                fallbackAnchorRef={sidebar}
-                onBeforeNavigate={beforeNavigate}
-              />
-            </View>
-            <FloatingPanelPortalHost />
-          </ToastProvider>
-        </CoreRegistriesProvider>
-      </PortalProvider>,
-    ),
+  screen.render(
+    <View ref={sidebar} style={SIDEBAR_STYLE}>
+      <PluginSidebarItem
+        group={group!}
+        section="header"
+        fallbackAnchorRef={sidebar}
+        onBeforeNavigate={beforeNavigate}
+      />
+    </View>,
   );
 
   await page.getByRole("button", { name: "Open agent from item" }).click();

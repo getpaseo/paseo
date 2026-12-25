@@ -1,15 +1,12 @@
-import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import React from "react";
 import { router } from "expo-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { installTestPlugins, type InstalledTestPlugins } from "@/plugins/testing";
+import { openTestPluginScreen, type TestPluginScreen } from "@/plugins/testing-screen";
 import { useSessionStore } from "@/stores/session-store";
 import { seedSessionHosts } from "@/test/seed-session";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { PluginSettingsContent } from "./index";
-
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const HOST = "host-a";
 const CLIENT_BUNDLE = `(function(require) {
@@ -28,13 +25,9 @@ const CLIENT_BUNDLE = `(function(require) {
   }};
 })`;
 
-let plugins: InstalledTestPlugins;
-let root: Root;
-let container: HTMLDivElement;
+let screen: TestPluginScreen;
 
 beforeEach(async () => {
-  // App sources compile against the classic JSX runtime, which expects React on the global.
-  vi.stubGlobal("React", React);
   seedSessionHosts([HOST]);
   await vi.waitFor(() => expect(useSessionStore.getState().sessions[HOST]).toBeDefined());
   useSessionStore.getState().updateSessionServerInfo(HOST, {
@@ -43,31 +36,24 @@ beforeEach(async () => {
     version: "0.20.3",
     features: { plugins: true, pluginSettings: true },
   });
-  plugins = installTestPlugins([{ id: "settings-plugin", clientBundle: CLIENT_BUNDLE }], HOST);
-  container = document.body.appendChild(document.createElement("div"));
-  root = createRoot(container);
+  screen = await openTestPluginScreen({ id: "settings-plugin", clientBundle: CLIENT_BUNDLE }, HOST);
 });
 
 afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-  plugins.clear();
+  screen.close();
   seedSessionHosts([]);
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 it("passes navigation to the settings screen", async () => {
   const navigate = vi.spyOn(router, "navigate").mockImplementation(() => undefined);
-  act(() =>
-    root.render(
-      <PluginSettingsContent
-        serverId={HOST}
-        pluginId="settings-plugin"
-        screenId="prefs"
-        onSelectScreen={vi.fn()}
-      />,
-    ),
+  screen.render(
+    <PluginSettingsContent
+      serverId={HOST}
+      pluginId="settings-plugin"
+      screenId="prefs"
+      onSelectScreen={vi.fn()}
+    />,
   );
 
   await page.getByRole("button", { name: "Open agent" }).click();
