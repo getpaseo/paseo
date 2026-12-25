@@ -2224,7 +2224,7 @@ test("lists the full agent prompt index", async () => {
   clients.push(client);
 
   const connectPromise = client.connect();
-  mock.triggerOpen();
+  mock.triggerOpen({ features: { agentTimelinePromptIndex: true } });
   await connectPromise;
 
   const responsePromise = client.listAgentTimelinePrompts("agent-1", {
@@ -12014,7 +12014,7 @@ describe("provider options across daemon versions", () => {
   });
 
   test("a legacy daemon applies a config reset as the default the old API names", async () => {
-    const { client, sentMessages, mock } = await connect({});
+    const { client, sentMessages, mock } = await connect({ agentConfigApply: true });
     const reply = (message: Record<string, unknown>) =>
       mock.triggerMessage(wrapSessionMessage(message as never));
     const applying = client.applyAgentConfig("agent-1", {
@@ -12050,7 +12050,7 @@ describe("provider options across daemon versions", () => {
   });
 
   test("a legacy daemon cannot apply a config reset it cannot name, and applies nothing", async () => {
-    const { client, sentMessages, mock } = await connect({});
+    const { client, sentMessages, mock } = await connect({ agentConfigApply: true });
     const applying = client.applyAgentConfig("agent-1", { options: { token_budget: null } });
     const [fetch] = sentMessages();
     mock.triggerMessage(
@@ -12069,7 +12069,10 @@ describe("provider options across daemon versions", () => {
   });
 
   test("a current daemon takes option writes as one options patch", async () => {
-    const { client, sentMessages, mock } = await connect({ providerOptionControls: true });
+    const { client, sentMessages, mock } = await connect({
+      providerOptionControls: true,
+      agentConfigApply: true,
+    });
     const write = client.setAgentOptions("agent-1", { service_tier: null, sandbox_mode: "x" });
     const [request] = sentMessages();
     expect(request).toMatchObject({
@@ -12194,7 +12197,7 @@ describe("provider options across daemon versions", () => {
   });
 
   test("a legacy daemon applies a profile's options as feature values", async () => {
-    const { client, sentMessages } = await connect({});
+    const { client, sentMessages } = await connect({ agentConfigApply: true });
     void client.applyAgentConfig("agent-1", { options: { service_tier: "fast" } }).catch(() => {});
     const [request] = sentMessages();
     expect(request).toMatchObject({
