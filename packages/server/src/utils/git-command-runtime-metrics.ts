@@ -18,6 +18,8 @@ export interface GitCommandRuntimeMetricsSnapshot {
   completed: number;
   failed: number;
   timedOut: number;
+  spannedSuspendCount: number;
+  maxSuspendGapMs: number;
   queueWaitMs: GitCommandDurationStats;
   executionMs: GitCommandDurationStats;
   operationsTop: Array<[string, number]>;
@@ -45,6 +47,8 @@ export class GitCommandRuntimeMetricsWindow {
   private completedCount = 0;
   private failedCount = 0;
   private timedOutCount = 0;
+  private spannedSuspendCount = 0;
+  private maxSuspendGapMs = 0;
   private readonly queueWaitSamples: number[] = [];
   private readonly executionSamples: number[] = [];
   private readonly operationCounts = new Map<string, number>();
@@ -85,7 +89,15 @@ export class GitCommandRuntimeMetricsWindow {
     this.queueWaitSamples.push(Math.max(0, now - metric.queuedAtMs));
   }
 
-  finish(metric: GitCommandRuntimeMetric, outcome: { success: boolean; timedOut: boolean }): void {
+  finish(
+    metric: GitCommandRuntimeMetric,
+    outcome: {
+      success: boolean;
+      timedOut: boolean;
+      spannedSuspend?: boolean;
+      suspendGapMs?: number;
+    },
+  ): void {
     if (metric.startedAtMs === null) {
       return;
     }
@@ -99,6 +111,10 @@ export class GitCommandRuntimeMetricsWindow {
     }
     if (outcome.timedOut) {
       this.timedOutCount += 1;
+    }
+    if (outcome.spannedSuspend) {
+      this.spannedSuspendCount += 1;
+      this.maxSuspendGapMs = Math.max(this.maxSuspendGapMs, outcome.suspendGapMs ?? 0);
     }
     this.executionSamples.push(Math.max(0, this.clock() - startedAtMs));
   }
@@ -126,6 +142,8 @@ export class GitCommandRuntimeMetricsWindow {
       completed: this.completedCount,
       failed: this.failedCount,
       timedOut: this.timedOutCount,
+      spannedSuspendCount: this.spannedSuspendCount,
+      maxSuspendGapMs: this.maxSuspendGapMs,
       queueWaitMs: summarizeDurations(this.queueWaitSamples),
       executionMs: summarizeDurations(this.executionSamples),
       operationsTop: [...this.operationCounts.entries()]
@@ -143,6 +161,8 @@ export class GitCommandRuntimeMetricsWindow {
     this.completedCount = 0;
     this.failedCount = 0;
     this.timedOutCount = 0;
+    this.spannedSuspendCount = 0;
+    this.maxSuspendGapMs = 0;
     this.queueWaitSamples.length = 0;
     this.executionSamples.length = 0;
     this.operationCounts.clear();

@@ -4,13 +4,13 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -924,6 +924,74 @@ describe("relative typed-entry configuration", () => {
     ]);
   });
 
+  it("suffix mode preserves spelling when a nested link differs in case", async () => {
+    mkdirSync(path.join(workspaceDir, "repo", "Lib"), { recursive: true });
+    writeFileSync(path.join(workspaceDir, "repo", "Lib", "Index.ts"), "");
+    expect(
+      await searchRelativeDirectoryEntries({
+        cwd: workspaceDir,
+        query: "lib/index.ts",
+        limit: 1,
+        includeFiles: true,
+        includeDirectories: false,
+        matchMode: "suffix",
+      }),
+    ).toEqual([{ path: "repo/Lib/Index.ts", kind: "file" }]);
+  });
+
+  it("suffix mode finds a nested path behind more files than the scan budget", async () => {
+    // A workspace of several repositories and worktrees: the file sits five folders deep, and every
+    // folder on the way has wide siblings, so a walk that counts each file and folder it lists
+    // spends the budget on the siblings before it reaches the file.
+    const deep = ["worktrees", "backend", "apps", "brevo", "services"];
+    let folder = workspaceDir;
+    for (const name of deep) {
+      for (let index = 0; index < 12; index += 1) {
+        const sibling = path.join(folder, `sibling-${index}`);
+        mkdirSync(sibling, { recursive: true });
+        for (let file = 0; file < 4; file += 1)
+          writeFileSync(path.join(sibling, `f${file}.ts`), "");
+      }
+      folder = path.join(folder, name);
+      mkdirSync(folder, { recursive: true });
+    }
+    writeFileSync(path.join(folder, "checkouts_update.py"), "");
+
+    const search = (maxEntriesScanned: number) =>
+      searchRelativeDirectoryEntries({
+        cwd: workspaceDir,
+        query: "apps/brevo/services/checkouts_update.py",
+        limit: 1,
+        includeFiles: true,
+        includeDirectories: false,
+        matchMode: "suffix",
+        maxEntriesScanned,
+      });
+
+    expect(await search(2)).toEqual([]);
+    const results = await search(100);
+    expect(results).toEqual([
+      { path: "worktrees/backend/apps/brevo/services/checkouts_update.py", kind: "file" },
+    ]);
+  });
+
+  it("suffix mode does not find a nested path through an ignored or hidden folder", async () => {
+    for (const folder of ["node_modules", ".cache"]) {
+      const target = path.join(workspaceDir, folder, "lib", "inner.ts");
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, "");
+    }
+    const results = await searchRelativeDirectoryEntries({
+      cwd: workspaceDir,
+      query: "lib/inner.ts",
+      limit: 1,
+      includeFiles: true,
+      includeDirectories: false,
+      matchMode: "suffix",
+    });
+    expect(results).toEqual([]);
+  });
+
   it("suffix mode resolves exact workspace file paths before broad traversal", async () => {
     const targetPath = path.join(workspaceDir, "plugins", "usage-sources", "providers", "local.ts");
     mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -1208,6 +1276,42 @@ describe("home-tree scan cost", () => {
       ));
       process.stdout.write(JSON.stringify(results));
     `;
+    expect(await runWithinHeap(source)).toEqual(Array.from({ length: 14 }, () => []));
+  }, 120_000);
+
+  it("scans a wide file listing for nested suffixes within a bounded heap", async () => {
+    const moduleUrl = new URL("./directory-suggestions.ts", import.meta.url).href;
+    const root = path.join(scanRoot, "wide");
+    const lib = path.join(root, "repo", "lib");
+    mkdirSync(lib, { recursive: true });
+    writeFileSync(path.join(lib, "zz-target.ts"), "");
+    const result = await runWithinHeap(
+      `
+      const { searchDirectoryEntries } = await import(${JSON.stringify(moduleUrl)});
+      const files = Array.from({ length: 180000 }, (_, i) => ({ name: i + ".ts", kind: "file" }));
+      const { readdir } = await import("node:fs/promises");
+      const result = await searchDirectoryEntries({
+        root: ${JSON.stringify(root)},
+        query: "lib/zz-target.ts",
+        pathFormat: "relative",
+        includeFiles: true,
+        includeDirectories: false,
+        matchMode: "suffix",
+        pathQueryPolicy: "slashes",
+        deadlineMs: 15000,
+        readDirectory: async directory => {
+          const children = await readdir(directory, { withFileTypes: true });
+          const entries = children.map(child => ({ name: child.name, kind: child.isDirectory() ? "directory" : "file" }));
+          return directory === ${JSON.stringify(lib)} ? files.concat(entries) : entries;
+        },
+      });
+      process.stdout.write(JSON.stringify(result));
+    `,
+    );
+    expect(result).toEqual([{ path: "repo/lib/zz-target.ts", kind: "file" }]);
+  }, 30000);
+
+  async function runWithinHeap(source: string): Promise<unknown> {
     const child = spawn(
       process.execPath,
       [
@@ -1242,8 +1346,8 @@ describe("home-tree scan cost", () => {
       signal: null,
       outOfMemory: false,
     });
-    expect(JSON.parse(stdout)).toEqual(Array.from({ length: 14 }, () => []));
-  }, 120_000);
+    return JSON.parse(stdout);
+  }
 
   it("derives no containment for a tree that cannot leave the root", async () => {
     const checks = await countContainmentChecks(scanWholeTree);
@@ -1326,7 +1430,9 @@ describe("filesystem threads held by concurrent searches", () => {
 // reads behind it carry on, and a search answers with what it found instead of hanging.
 describe("stalled folder reads", () => {
   const READ_TIMEOUT_MS = 150;
-  const DEADLINE_MS = 2_000;
+  // A cap, not a measurement: five stalled folders cost about a second under load, and a CI
+  // runner running the whole suite can double that. Tests of the deadline pass their own.
+  const DEADLINE_MS = 10_000;
   let scanRoot: string;
   let stalledReads: Array<() => void>;
   let mountRecovered: boolean;
@@ -1367,7 +1473,9 @@ describe("stalled folder reads", () => {
           stalledReads.push(() => resolve([]));
         });
       if (delayMs) await sleep(delayMs);
-      const entries = await fsPromises.readdir(directory, { withFileTypes: true });
+      // Read healthy folders synchronously so they settle before the event loop can fire the
+      // short READ_TIMEOUT_MS timer under runner CPU or threadpool load.
+      const entries = readdirSync(directory, { withFileTypes: true });
       return entries.map((entry) => ({
         name: entry.name,
         kind: entry.isDirectory() ? "directory" : "file",
@@ -1421,8 +1529,8 @@ describe("stalled folder reads", () => {
     makeFolders(["home/a-stalled", "home/b-stalled", "home/c-match", "project/src-match"]);
     const readDirectory = readDirectoryStallingOn(["home/a-stalled", "home/b-stalled"]);
 
-    await search({ root: "home", readDirectory, deadlineMs: 1_000 });
-    const project = await search({ root: "project", readDirectory, deadlineMs: 1_000 });
+    await search({ root: "home", readDirectory });
+    const project = await search({ root: "project", readDirectory });
 
     expect(project).toEqual(["src-match", "src-match/inner-match"]);
   });

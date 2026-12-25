@@ -1,15 +1,21 @@
 #include "CodeBlockHighlighter.hpp"
 
 // Stub compiled when the syntax highlighting module is disabled. The real
-// implementation defines the same symbol under ENRICHED_MARKDOWN_CODE_HIGHLIGHT,
+// implementation defines the same symbols under ENRICHED_MARKDOWN_CODE_HIGHLIGHT,
 // so exactly one definition exists in any build configuration.
 
 #if !defined(ENRICHED_MARKDOWN_CODE_HIGHLIGHT)
 
 namespace Markdown {
 
-std::vector<HighlightToken> highlightCode(const std::string & /*code*/, const std::string & /*language*/) {
-  return {};
+bool isLanguageSupported(const std::string & /*language*/) {
+  return false;
+}
+
+std::optional<std::vector<HighlightToken>> highlightCode(const std::string & /*code*/,
+                                                         const std::string & /*language*/,
+                                                         HighlightLimits /*limits*/) {
+  return std::nullopt;
 }
 
 } // namespace Markdown
@@ -18,105 +24,34 @@ std::vector<HighlightToken> highlightCode(const std::string & /*code*/, const st
 
 #include "CodeBlockLanguages.hpp"
 #include "HighlightGrammars.hpp"
+#include "HighlightQuery.hpp"
 
 #include <tree_sitter/api.h>
 
 #include <algorithm>
-#include <cstring>
 #include <memory>
-#include <mutex>
-#include <unordered_map>
+#include <string_view>
 
 namespace Markdown {
 
 namespace {
 
-// Bounds the synchronous main-thread parse against pathological inputs. Typical
-// blocks parse in sub-millisecond to low-millisecond time; anything past these
-// caps falls back to plain rendering instead of risking a frame hang.
-constexpr size_t kMaxBytes = 50u * 1024u;
-constexpr size_t kMaxLines = 2000u;
-
-// tree-sitter highlight capture names, flattened to their leading dotted
-// prefix. The longest matching prefix wins, so "variable.member" resolves to
-// Property while a bare "variable" resolves to Variable. Names with no entry
-// (for example "spell", "none") are skipped and leave their bytes uncolored.
-struct CaptureMapping {
-  const char *prefix;
-  HighlightTokenType type;
-};
-
-constexpr CaptureMapping kCaptureMappings[] = {
-    {"keyword", HighlightTokenType::Keyword},
-    {"operator", HighlightTokenType::Operator},
-    {"punctuation", HighlightTokenType::Punctuation},
-    {"string", HighlightTokenType::String},
-    {"escape", HighlightTokenType::String},
-    {"character", HighlightTokenType::String},
-    {"number", HighlightTokenType::Number},
-    {"float", HighlightTokenType::Number},
-    {"boolean", HighlightTokenType::Constant},
-    {"constant", HighlightTokenType::Constant},
-    {"comment", HighlightTokenType::Comment},
-    {"function", HighlightTokenType::Function},
-    {"method", HighlightTokenType::Function},
-    {"constructor", HighlightTokenType::Type},
-    {"type", HighlightTokenType::Type},
-    {"module", HighlightTokenType::Type},
-    {"namespace", HighlightTokenType::Type},
-    {"variable", HighlightTokenType::Variable},
-    {"parameter", HighlightTokenType::Variable},
-    {"variable.member", HighlightTokenType::Property},
-    {"property", HighlightTokenType::Property},
-    {"field", HighlightTokenType::Property},
-    {"tag", HighlightTokenType::Tag},
-    {"attribute", HighlightTokenType::Attribute},
-    {"embedded", HighlightTokenType::Embedded},
-    {"injection", HighlightTokenType::Embedded},
-};
-
-// A capture name matches a prefix only on dotted boundaries so "type" never
-// swallows "typename"-style names. Returns false when nothing maps.
-bool mapCaptureName(const char *name, uint32_t length, HighlightTokenType &out) {
-  size_t best = 0;
-  bool found = false;
-  for (const CaptureMapping &m : kCaptureMappings) {
-    size_t plen = std::strlen(m.prefix);
-    if (plen > length || plen < best) {
-      continue;
-    }
-    if (std::strncmp(name, m.prefix, plen) != 0) {
-      continue;
-    }
-    if (plen != length && name[plen] != '.') {
-      continue;
-    }
-    best = plen;
-    out = m.type;
-    found = true;
-  }
-  return found;
+const GrammarEntry *grammarFor(const std::string &language) {
+  const std::string grammarId = canonicalGrammarId(language);
+  return grammarId.empty() ? nullptr : findGrammar(grammarId.c_str());
 }
 
-// Compiled queries are immutable after creation and reused across calls. Access
-// is serialized on the main thread today; the mutex is cheap insurance should
-// highlighting ever move off-main. A cached nullptr marks a query that failed to
-// compile so it is not retried.
-TSQuery *queryForLanguage(const TSLanguage *language, const char *source) {
-  static std::mutex mutex;
-  static std::unordered_map<const TSLanguage *, TSQuery *> cache;
-
-  std::lock_guard<std::mutex> lock(mutex);
-  auto it = cache.find(language);
-  if (it != cache.end()) {
-    return it->second;
+bool withinLimits(const std::string &code, HighlightLimits limits) {
+  if (code.size() > limits.maxBytes) {
+    return false;
   }
-
-  uint32_t errorOffset = 0;
-  TSQueryError errorType = TSQueryErrorNone;
-  TSQuery *query = ts_query_new(language, source, static_cast<uint32_t>(std::strlen(source)), &errorOffset, &errorType);
-  cache.emplace(language, query);
-  return query;
+  size_t lines = 1;
+  for (char c : code) {
+    if (c == '\n' && ++lines > limits.maxLines) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Precomputes, for every byte offset that starts a code point, the number of
@@ -159,123 +94,195 @@ std::vector<uint32_t> buildUtf16PrefixMap(const std::string &code) {
 
 using ParserPtr = std::unique_ptr<TSParser, decltype(&ts_parser_delete)>;
 using TreePtr = std::unique_ptr<TSTree, decltype(&ts_tree_delete)>;
-using CursorPtr = std::unique_ptr<TSQueryCursor, decltype(&ts_query_cursor_delete)>;
+
+// Capture names are matched by their longest dotted prefix, so "variable.member"
+// is a property while a bare "variable" is a variable. Names with no entry (for
+// example "spell") paint nothing.
+struct CaptureMapping {
+  std::string_view prefix;
+  HighlightTokenType type;
+};
+
+constexpr CaptureMapping kCaptureMappings[] = {
+    {"keyword", HighlightTokenType::Keyword},
+    {"conditional", HighlightTokenType::Keyword},
+    {"repeat", HighlightTokenType::Keyword},
+    {"include", HighlightTokenType::Keyword},
+    {"exception", HighlightTokenType::Keyword},
+    {"comment", HighlightTokenType::Comment},
+    {"string", HighlightTokenType::String},
+    {"character", HighlightTokenType::String},
+    {"text.literal", HighlightTokenType::String},
+    {"number", HighlightTokenType::Number},
+    {"float", HighlightTokenType::Number},
+    {"boolean", HighlightTokenType::Literal},
+    {"constant", HighlightTokenType::Literal},
+    {"string.special.symbol", HighlightTokenType::Literal},
+    {"function", HighlightTokenType::Function},
+    {"method", HighlightTokenType::Function},
+    {"definition", HighlightTokenType::Definition},
+    {"function.definition", HighlightTokenType::Definition},
+    {"method.definition", HighlightTokenType::Definition},
+    {"property.definition", HighlightTokenType::Definition},
+    {"constructor", HighlightTokenType::ClassName},
+    {"class", HighlightTokenType::ClassName},
+    {"type.class", HighlightTokenType::ClassName},
+    {"type", HighlightTokenType::Type},
+    {"module", HighlightTokenType::Type},
+    {"namespace", HighlightTokenType::Type},
+    {"tag", HighlightTokenType::Tag},
+    {"attribute", HighlightTokenType::Attribute},
+    {"property", HighlightTokenType::Property},
+    {"field", HighlightTokenType::Property},
+    {"variable.member", HighlightTokenType::Property},
+    {"string.special.key", HighlightTokenType::Property},
+    {"variable", HighlightTokenType::Variable},
+    {"parameter", HighlightTokenType::Variable},
+    {"operator", HighlightTokenType::Operator},
+    {"punctuation", HighlightTokenType::Punctuation},
+    {"delimiter", HighlightTokenType::Punctuation},
+    {"regexp", HighlightTokenType::Regexp},
+    {"regex", HighlightTokenType::Regexp},
+    {"string.regexp", HighlightTokenType::Regexp},
+    {"string.regex", HighlightTokenType::Regexp},
+    {"string.special.regex", HighlightTokenType::Regexp},
+    {"escape", HighlightTokenType::Escape},
+    {"string.escape", HighlightTokenType::Escape},
+    {"meta", HighlightTokenType::Meta},
+    {"preproc", HighlightTokenType::Meta},
+    {"label", HighlightTokenType::Meta},
+    {"tag.doctype", HighlightTokenType::Meta},
+    {"keyword.directive", HighlightTokenType::Meta},
+    {"heading", HighlightTokenType::Heading},
+    {"title", HighlightTokenType::Heading},
+    {"text.title", HighlightTokenType::Heading},
+    {"markup.heading", HighlightTokenType::Heading},
+    {"link_uri", HighlightTokenType::Link},
+    {"link_text", HighlightTokenType::Link},
+    {"text.uri", HighlightTokenType::Link},
+    {"text.reference", HighlightTokenType::Link},
+    {"markup.link", HighlightTokenType::Link},
+    {"diff.plus", HighlightTokenType::DiffAddition},
+    {"addition", HighlightTokenType::DiffAddition},
+    {"markup.inserted", HighlightTokenType::DiffAddition},
+    {"diff.minus", HighlightTokenType::DiffDeletion},
+    {"deletion", HighlightTokenType::DiffDeletion},
+    {"markup.deleted", HighlightTokenType::DiffDeletion},
+};
+
+std::optional<HighlightTokenType> roleOfCapture(std::string_view capture) {
+  std::optional<HighlightTokenType> type;
+  size_t best = 0;
+  for (const CaptureMapping &mapping : kCaptureMappings) {
+    const size_t length = mapping.prefix.size();
+    // Prefixes match on dotted boundaries only, so "type" never swallows "typename".
+    const bool matches = length <= capture.size() && capture.compare(0, length, mapping.prefix) == 0 &&
+                         (length == capture.size() || capture[length] == '.');
+    if (matches && length > best) {
+      best = length;
+      type = mapping.type;
+    }
+  }
+  return type;
+}
+
+constexpr int8_t kPlain = -1;
+
+// The role a capture paints: kPlain clears, nullopt leaves what is there.
+std::optional<int8_t> paintOf(const QueryCapture &capture) {
+  // "embedded" and "none" mark code inside a string or block: they clear the
+  // surrounding color so only what is captured within them shows.
+  if (capture.name == "embedded" || capture.name == "none") {
+    return kPlain;
+  }
+  // JavaScript names its regex literals only "string.special".
+  const bool isRegex = capture.name == "string.special" && capture.nodeType == "regex";
+  const auto type = isRegex ? HighlightTokenType::Regexp : roleOfCapture(capture.name);
+  if (!type) {
+    return std::nullopt;
+  }
+  return static_cast<int8_t>(*type);
+}
+
+// Paints the captures in order over one role per byte, so the last one wins.
+// Regex literals are painted after everything else: a grammar captures their
+// delimiters as operators, and a literal reads as one thing.
+std::vector<int8_t> paint(const std::vector<QueryCapture> &captures, size_t size) {
+  std::vector<int8_t> byteType(size, kPlain);
+  const auto fill = [&byteType](const QueryCapture &capture, int8_t role) {
+    std::fill(byteType.begin() + capture.start, byteType.begin() + capture.end, role);
+  };
+  constexpr auto kRegexp = static_cast<int8_t>(HighlightTokenType::Regexp);
+  std::vector<const QueryCapture *> regexLiterals;
+  for (const QueryCapture &capture : captures) {
+    const auto role = paintOf(capture);
+    if (role == kRegexp) {
+      regexLiterals.push_back(&capture);
+    } else if (role) {
+      fill(capture, *role);
+    }
+  }
+  for (const QueryCapture *literal : regexLiterals) {
+    fill(*literal, kRegexp);
+  }
+  return byteType;
+}
+
+std::vector<HighlightToken> coalesce(const std::vector<int8_t> &byteType, const std::string &code) {
+  const std::vector<uint32_t> u16 = buildUtf16PrefixMap(code);
+  std::vector<HighlightToken> tokens;
+  size_t b = 0;
+  const size_t n = code.size();
+  while (b < n) {
+    if (byteType[b] == kPlain) {
+      ++b;
+      continue;
+    }
+    const int8_t type = byteType[b];
+    const size_t runStart = b;
+    while (b < n && byteType[b] == type) {
+      ++b;
+    }
+    tokens.push_back({u16[runStart], u16[b], static_cast<HighlightTokenType>(type)});
+  }
+  return tokens;
+}
 
 } // namespace
 
-// Resolves the language to a compiled grammar, parses the code, runs the
-// grammar's highlight query, resolves overlapping captures (innermost span
-// wins per byte), and returns coalesced foreground-only tokens with UTF-16
-// offsets. Any failure along the way degrades to an empty vector (plain
-// rendering).
-std::vector<HighlightToken> highlightCode(const std::string &code, const std::string &language) {
+bool isLanguageSupported(const std::string &language) {
+  return grammarFor(language) != nullptr;
+}
+
+std::optional<std::vector<HighlightToken>> highlightCode(const std::string &code, const std::string &language,
+                                                         HighlightLimits limits) {
   try {
-    if (code.empty()) {
-      return {};
-    }
-
-    std::string grammarId = canonicalGrammarId(language);
-    if (grammarId.empty()) {
-      return {};
-    }
-    const GrammarEntry *grammar = findGrammar(grammarId.c_str());
-    if (grammar == nullptr) {
-      return {};
-    }
-
-    if (code.size() > kMaxBytes) {
-      return {};
-    }
-    size_t lines = 1;
-    for (char c : code) {
-      if (c == '\n' && ++lines > kMaxLines) {
-        return {};
-      }
+    const GrammarEntry *grammar = grammarFor(language);
+    if (grammar == nullptr || !withinLimits(code, limits)) {
+      return std::nullopt;
     }
 
     ParserPtr parser(ts_parser_new(), ts_parser_delete);
-    if (!parser) {
-      return {};
-    }
     const TSLanguage *tsLanguage = grammar->language();
-    if (tsLanguage == nullptr || !ts_parser_set_language(parser.get(), tsLanguage)) {
-      return {};
+    if (!parser || tsLanguage == nullptr || !ts_parser_set_language(parser.get(), tsLanguage)) {
+      return std::nullopt;
     }
 
-    TSQuery *query = queryForLanguage(tsLanguage, grammar->highlightsQuery);
+    const HighlightQuery *query = HighlightQuery::forLanguage(tsLanguage, grammar->highlightsQuery);
     if (query == nullptr) {
-      return {};
+      return std::nullopt;
     }
 
     TreePtr tree(ts_parser_parse_string(parser.get(), nullptr, code.c_str(), static_cast<uint32_t>(code.size())),
                  ts_tree_delete);
     if (!tree) {
-      return {};
+      return std::nullopt;
     }
 
-    CursorPtr cursor(ts_query_cursor_new(), ts_query_cursor_delete);
-    if (!cursor) {
-      return {};
-    }
-    ts_query_cursor_exec(cursor.get(), query, ts_tree_root_node(tree.get()));
-
-    // Innermost-wins overlap resolution: paint each capture's byte range,
-    // widest span first, so tighter captures overwrite. A -1 byte is uncolored.
-    struct Capture {
-      uint32_t start;
-      uint32_t end;
-      HighlightTokenType type;
-    };
-    std::vector<Capture> captures;
-    TSQueryMatch match;
-    uint32_t captureIndex = 0;
-    while (ts_query_cursor_next_capture(cursor.get(), &match, &captureIndex)) {
-      const TSQueryCapture &capture = match.captures[captureIndex];
-      uint32_t nameLength = 0;
-      const char *name = ts_query_capture_name_for_id(query, capture.index, &nameLength);
-      HighlightTokenType type;
-      if (name == nullptr || !mapCaptureName(name, nameLength, type)) {
-        continue;
-      }
-      uint32_t start = ts_node_start_byte(capture.node);
-      uint32_t end = ts_node_end_byte(capture.node);
-      if (end > start && end <= code.size()) {
-        captures.push_back({start, end, type});
-      }
-    }
-    if (captures.empty()) {
-      return {};
-    }
-
-    std::stable_sort(captures.begin(), captures.end(),
-                     [](const Capture &a, const Capture &b) { return (a.end - a.start) > (b.end - b.start); });
-
-    std::vector<int8_t> byteType(code.size(), -1);
-    for (const Capture &capture : captures) {
-      for (uint32_t b = capture.start; b < capture.end; ++b) {
-        byteType[b] = static_cast<int8_t>(capture.type);
-      }
-    }
-
-    std::vector<uint32_t> u16 = buildUtf16PrefixMap(code);
-    std::vector<HighlightToken> tokens;
-    size_t b = 0;
-    const size_t n = code.size();
-    while (b < n) {
-      if (byteType[b] < 0) {
-        ++b;
-        continue;
-      }
-      int8_t type = byteType[b];
-      size_t runStart = b;
-      while (b < n && byteType[b] == type) {
-        ++b;
-      }
-      tokens.push_back({u16[runStart], u16[b], static_cast<HighlightTokenType>(type)});
-    }
-    return tokens;
+    const auto captures = query->captures(ts_tree_root_node(tree.get()), code);
+    return coalesce(paint(captures, code.size()), code);
   } catch (...) {
-    return {};
+    return std::nullopt;
   }
 }
 

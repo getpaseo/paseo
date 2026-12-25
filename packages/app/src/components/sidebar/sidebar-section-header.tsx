@@ -1,19 +1,24 @@
+import {
+  type SidebarItemKind,
+  sidebarMetrics,
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_TRAILING_CONTROL_GAP,
+  SIDEBAR_SECTION_RULE,
+  sectionHeaderHitSlop,
+} from "@/components/sidebar/sidebar-metrics";
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressRow } from "@/components/ui/press-row";
-import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import {
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
-  SIDEBAR_SECTION_HEADER_HEIGHT,
-  sectionBodyLead,
-  sectionBodyTail,
-  type SidebarItemKind,
-} from "@/components/sidebar/sidebar-metrics";
+  SidebarGroupChevron,
+  SidebarInlineChevron,
+  sidebarGroupStyles,
+} from "@/components/sidebar/sidebar-group-header";
+import { controlSizingForLayout } from "@/components/ui/control-geometry";
+import { useIsCompactFormFactor } from "@/constants/layout";
+
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { densityIconBox } from "@/styles/density";
 
@@ -28,10 +33,12 @@ const EDGE_INSET = 16;
  * expands its section. Hover brightens the title and icon, and shows the chevron.
  *
  * `ruled={false}` is for the first section, where the nav separator already draws the line.
- * `actions` sit on the right edge and take their own presses. The chevron follows the title and
- * shows while the pointer is over the bar; touch has no hover, so there it always shows.
- * `chevron="trailing"` puts it on the right edge instead, on the group chevrons' rail, always
- * shown: for a section with no actions there, such as Archived.
+ * Touch-sized there are no rules: the title sits low in the bar, and space set on the visible ink
+ * sets the sections apart (see `sidebar-metrics`). `actions` sit on the right edge and take their own presses.
+ *
+ * `chevron` places the fold indicator: `afterTitle` follows the title (hover-revealed on pointer,
+ * always shown on touch) so `actions` sit directly on the trailing glyph rail; `trailing` puts it
+ * on the right edge, always shown, for a section with no actions there, such as Archived.
  *
  * `opens="up"` is for a section whose body sits above its bar, so the bar stays under the pointer
  * that opened it: open, the chevron points up at the rows. Render it after its body in reading
@@ -43,9 +50,11 @@ export function SidebarSectionHeader({
   onToggle,
   icon,
   ruled = true,
+  showRule = true,
   actions,
   chevron = "afterTitle",
   opens = "down",
+  peek = false,
   testID,
 }: {
   title: string;
@@ -53,9 +62,13 @@ export function SidebarSectionHeader({
   onToggle: () => void;
   icon?: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   ruled?: boolean;
+  /** When false, a ruled header keeps its 1pt rule height as transparent space. */
+  showRule?: boolean;
   actions?: ReactNode;
   chevron?: "afterTitle" | "trailing";
   opens?: "down" | "up";
+  /** Folded, a row still shows under the bar, such as the open workspace. */
+  peek?: boolean;
   testID: string;
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
@@ -66,10 +79,17 @@ export function SidebarSectionHeader({
   const lit = hovered && !revealsWithoutHover;
   const tone = lit ? "foreground" : "foregroundMuted";
 
+  const sizing = controlSizingForLayout(useIsCompactFormFactor());
+  const hitSlop = useMemo(() => sectionHeaderHitSlop(sizing), [sizing]);
   const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
   const actionSlot = useMemo(
-    () => (actions ? <View style={styles.actions}>{actions}</View> : null),
-    [actions],
+    () =>
+      actions ? (
+        <View style={[styles.actions, chevron === "trailing" && styles.actionsBesideChevron]}>
+          {actions}
+        </View>
+      ) : null,
+    [actions, chevron],
   );
   const trailingChevron = useMemo(
     () =>
@@ -84,16 +104,23 @@ export function SidebarSectionHeader({
     [chevron, collapsed, opens, tone, testID],
   );
 
+  let headerStyle = styles.header;
+  if (ruled) {
+    headerStyle = showRule ? styles.ruledHeader : styles.ruledHeaderQuiet;
+  }
+
   // Hover is the press target's own: an action's menu is a portal that React counts as inside the
   // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
   return (
     <PressRow
-      style={ruled ? styles.ruledHeader : styles.header}
+      // A bar under its body is a dock's, which its own edge sets apart.
+      style={[headerStyle, opens === "down" && collapsed && !peek && styles.foldedTail]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={accessibilityState}
       aria-expanded={!collapsed}
       onPress={onToggle}
+      hitSlop={hitSlop}
       onHoverIn={handleHoverIn}
       onHoverOut={handleHoverOut}
       highlightStyle={sidebarGroupStyles.headerPressed}
@@ -117,42 +144,51 @@ export function SidebarSectionHeader({
         {title}
       </Text>
       {chevronAfterTitle ? (
-        <View aria-hidden testID={`${testID}-chevron`}>
-          {/* Passive chrome behind the muted title: the bar's fold state, never its subject. */}
-          <DensityIcon
-            icon={collapsed ? ChevronRight : ChevronDown}
-            size="xs"
-            color="foregroundExtraMuted"
-          />
-        </View>
+        <SidebarInlineChevron collapsed={collapsed} opens={opens} testID={`${testID}-chevron`} />
       ) : null}
     </PressRow>
   );
 }
 
 const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
   const header = {
-    height: SIDEBAR_SECTION_HEADER_HEIGHT,
+    height: metrics.sectionHeight,
     marginHorizontal: -LIST_INSET,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+    paddingTop: metrics.sectionTop,
+    paddingBottom: metrics.sectionBottom,
     paddingLeft: EDGE_INSET,
-    // Ends where the rows' content ends, so the actions share their trailing rail.
+    // Ends where the rows' content ends, so the actions and chevron share their trailing rail.
     paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     userSelect: "none",
   } as const;
   const title = {
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
-    lineHeight: 16,
+    lineHeight: metrics.textLine,
   } as const;
   return {
     header,
     ruledHeader: {
       ...header,
-      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
-      borderTopWidth: 1,
+      height: metrics.ruledHeight,
+      borderTopWidth: SIDEBAR_SECTION_RULE,
+      borderTopColor: theme.colors.border,
+    },
+    ruledHeaderQuiet: {
+      ...header,
+      height: metrics.ruledHeight,
+      borderTopWidth: SIDEBAR_SECTION_RULE,
+      borderTopColor: "transparent",
+    },
+    foldedTail: {
+      marginBottom: metrics.foldedTail,
+    },
+    rule: {
+      borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: theme.colors.border,
     },
     // The rows' leading slot, so an icon lands on their icon rail and the title on their title rail.
@@ -184,8 +220,22 @@ const styles = StyleSheet.create((theme) => {
       alignItems: "center",
       gap: theme.spacing[0.5],
     },
+    // Against the chevron as a project header's kebab is against its chevron, so an action in a
+    // trailing control's box lands on that kebab's column.
+    actionsBesideChevron: {
+      marginRight: SIDEBAR_TRAILING_CONTROL_GAP - theme.spacing[2],
+    },
   };
 });
+
+/**
+ * A section's rule on a line of its own, for a line that stands in for the next bar's rule. It
+ * follows the bars' rules, so touch-sized it draws nothing. Render it where the bars render, at
+ * the list's full width.
+ */
+export function SidebarSectionRule({ testID }: { testID?: string }) {
+  return <View style={styles.rule} testID={testID} />;
+}
 
 /**
  * What sits under a section header. It starts and ends by its first and last items' kinds, so
@@ -214,17 +264,24 @@ export function SidebarSectionBody({
   return <View style={style}>{children}</View>;
 }
 
-const bodyStyles = StyleSheet.create({
-  "lead-row": { paddingTop: sectionBodyLead("row") },
-  "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader") },
-  "lead-link": { paddingTop: sectionBodyLead("link") },
-  "tail-row": { paddingBottom: sectionBodyTail("row") },
-  "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader") },
-  "tail-link": { paddingBottom: sectionBodyTail("link") },
-  "tail-row-above": { paddingTop: sectionBodyTail("row") },
-  "tail-groupHeader-above": { paddingTop: sectionBodyTail("groupHeader") },
-  "tail-link-above": { paddingTop: sectionBodyTail("link") },
-  "lead-row-above": { paddingBottom: sectionBodyLead("row") },
-  "lead-groupHeader-above": { paddingBottom: sectionBodyLead("groupHeader") },
-  "lead-link-above": { paddingBottom: sectionBodyLead("link") },
+const bodyStyles = StyleSheet.create((theme) => {
+  const { lead, tail } = sidebarMetrics(theme.fontSize.base);
+  return {
+    "lead-row": { paddingTop: lead("row") },
+    "lead-headerRow": { paddingTop: lead("headerRow") },
+    "lead-groupHeader": { paddingTop: lead("groupHeader") },
+    "lead-link": { paddingTop: lead("link") },
+    "tail-row": { paddingBottom: tail("row") },
+    "tail-headerRow": { paddingBottom: tail("headerRow") },
+    "tail-groupHeader": { paddingBottom: tail("groupHeader") },
+    "tail-link": { paddingBottom: tail("link") },
+    "tail-row-above": { paddingTop: tail("row") },
+    "tail-headerRow-above": { paddingTop: tail("headerRow") },
+    "tail-groupHeader-above": { paddingTop: tail("groupHeader") },
+    "tail-link-above": { paddingTop: tail("link") },
+    "lead-row-above": { paddingBottom: lead("row") },
+    "lead-headerRow-above": { paddingBottom: lead("headerRow") },
+    "lead-groupHeader-above": { paddingBottom: lead("groupHeader") },
+    "lead-link-above": { paddingBottom: lead("link") },
+  };
 });

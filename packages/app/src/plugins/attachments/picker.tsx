@@ -1,8 +1,7 @@
-import { useCallback, useMemo, useState, type ReactElement, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ReactElement, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginAttachmentItem, PluginSerializableIcon } from "@getpaseo/plugin";
 import type { PluginAttachmentSourceContribution } from "../types";
 import { searchPluginAttachments } from "@getpaseo/plugin/client/host";
@@ -10,6 +9,8 @@ import type { UserComposerAttachment } from "@/attachments/types";
 import type { AttachmentMenuItem } from "@/composer/input/input";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { useFetchQuery } from "@/data/query";
+import { useKeyedState } from "@/hooks/use-keyed-state";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { PluginIconView } from "../icons";
 import { useInstalledPlugins } from "../registry";
@@ -35,8 +36,8 @@ interface InstalledAttachmentSource {
 
 interface PluginAttachmentPickerInput {
   serverId: string;
-  client: DaemonClient | null;
-  connected: boolean;
+  /** The composer's target. An open picker closes when it changes. */
+  targetKey: string;
   attachments: UserComposerAttachment[];
   onChangeAttachments: (attachments: UserComposerAttachment[]) => void;
   anchorRef: RefObject<View | null>;
@@ -79,10 +80,11 @@ export function usePluginAttachmentPicker(
     () => installedAttachmentSources(plugins, input.serverId),
     [input.serverId, plugins],
   );
-  const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [activeKey, setActiveKey] = useKeyedState<string | null>(input.targetKey, null);
+  const [query, setQuery] = useKeyedState(input.targetKey, "");
   const active = sources.find((candidate) => candidate.key === activeKey) ?? null;
   const trimmedQuery = query.trim();
+  const connected = useHostRuntimeIsConnected(input.serverId);
   const search = useFetchQuery(
     {
       queryKey: [
@@ -93,20 +95,28 @@ export function usePluginAttachmentPicker(
         trimmedQuery,
       ],
       queryFn: async () => {
-        if (!input.client || !active) throw new Error("Plugin host is offline");
-        const client = input.client;
+        if (!active) throw new Error("Plugin host is offline");
         return searchPluginAttachments(
           active.source,
-          (method, rpcInput) => client.invokePluginRpc(active.plugin.id, method, rpcInput),
+          (method, rpcInput) => active.plugin.invoke(method, rpcInput),
           trimmedQuery,
         );
       },
-      enabled: input.connected && active !== null,
+      enabled: active !== null,
       dataShape: "list",
       staleTimeMs: SEARCH_STALE_TIME_MS,
+      retry: false,
     },
     active?.plugin.queryClient,
   );
+  const wasConnectedRef = useRef(connected);
+  useEffect(() => {
+    const wasConnected = wasConnectedRef.current;
+    wasConnectedRef.current = connected;
+    if (!wasConnected && connected && active !== null && search.error) {
+      void search.refetch();
+    }
+  }, [active, connected, search]);
   const items = search.error
     ? EMPTY_ATTACHMENT_ITEMS
     : (search.data?.items ?? EMPTY_ATTACHMENT_ITEMS);
@@ -114,7 +124,7 @@ export function usePluginAttachmentPicker(
   const close = useCallback(() => {
     setActiveKey(null);
     setQuery("");
-  }, []);
+  }, [setActiveKey, setQuery]);
   const handleOpenChange = useCallback(
     (open: boolean) => {
       if (!open) close();
@@ -148,7 +158,7 @@ export function usePluginAttachmentPicker(
         icon: <ThemedSourceIcon icon={source.icon} uniProps={iconColorMapping} />,
         onSelect: () => setActiveKey(key),
       })),
-    [sources, t],
+    [setActiveKey, sources, t],
   );
   if (!active) return { menuItems, picker: null };
   return {

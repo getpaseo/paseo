@@ -39,29 +39,44 @@ export class SortablePager<TItem, K extends string> {
   }
 
   compare(left: TItem, right: TItem, sort: readonly SortSpec<K>[]): number {
-    for (const spec of sort) {
-      const leftValue = this.config.getSortValue(left, spec.key);
-      const rightValue = this.config.getSortValue(right, spec.key);
-      const base = compareValues(leftValue, rightValue);
-      if (base === 0) {
-        continue;
-      }
-      return spec.direction === "asc" ? base : -base;
-    }
-    return this.config.getId(left).localeCompare(this.config.getId(right));
+    return compareRows(
+      sort,
+      this.config.getId(left),
+      this.config.getId(right),
+      (key) => this.config.getSortValue(left, key),
+      (key) => this.config.getSortValue(right, key),
+    );
   }
 
+  sorted<T extends TItem>(items: readonly T[], sort: readonly SortSpec<K>[]): T[] {
+    // Store a scalar for the common single-key sort.
+    const rows = items.map((item) => ({
+      item,
+      id: this.config.getId(item),
+      values:
+        sort.length === 1
+          ? this.config.getSortValue(item, sort[0]!.key)
+          : sort.map(({ key }) => this.config.getSortValue(item, key)),
+    }));
+    rows.sort((a, b) =>
+      compareRows(
+        sort,
+        a.id,
+        b.id,
+        (_, i) => cachedValue(a.values, i),
+        (_, i) => cachedValue(b.values, i),
+      ),
+    );
+    return rows.map(({ item }) => item);
+  }
   compareWithCursor(item: TItem, cursor: DecodedCursor<K>, sort: readonly SortSpec<K>[]): number {
-    for (const spec of sort) {
-      const leftValue = this.config.getSortValue(item, spec.key);
-      const rightValue = cursor.values[spec.key] ?? null;
-      const base = compareValues(leftValue, rightValue);
-      if (base === 0) {
-        continue;
-      }
-      return spec.direction === "asc" ? base : -base;
-    }
-    return this.config.getId(item).localeCompare(cursor.id);
+    return compareRows(
+      sort,
+      this.config.getId(item),
+      cursor.id,
+      (key) => this.config.getSortValue(item, key),
+      (key) => cursor.values[key] ?? null,
+    );
   }
 
   encode(item: TItem, sort: readonly SortSpec<K>[]): string {
@@ -89,4 +104,22 @@ export function compareValues(left: CursorSortValue, right: CursorSortValue): nu
     return left < right ? -1 : 1;
   }
   return String(left).localeCompare(String(right));
+}
+
+function cachedValue(values: CursorSortValue | CursorSortValue[], index: number) {
+  return Array.isArray(values) ? values[index]! : values;
+}
+function compareRows<K extends string>(
+  sort: readonly SortSpec<K>[],
+  leftId: string,
+  rightId: string,
+  left: (key: K, index: number) => CursorSortValue,
+  right: (key: K, index: number) => CursorSortValue,
+) {
+  for (let i = 0; i < sort.length; i++) {
+    const { key, direction } = sort[i]!;
+    const order = compareValues(left(key, i), right(key, i));
+    if (order !== 0) return direction === "asc" ? order : -order;
+  }
+  return leftId.localeCompare(rightId);
 }

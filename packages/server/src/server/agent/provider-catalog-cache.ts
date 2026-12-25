@@ -40,17 +40,17 @@ const AgentModelDefinitionSchema = z
   })
   .passthrough();
 
-const AgentModeSchema = z
-  .object({
-    id: z.string(),
-    label: z.string(),
-    description: z.string().optional(),
-    icon: z.string().optional(),
-    colorTier: z.string().optional(),
-    permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
-    isUnattended: z.boolean().optional(),
-  })
-  .passthrough();
+export const AGENT_MODE_OBJECT_SCHEMA = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  icon: z.string().optional(),
+  colorTier: z.string().optional(),
+  permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
+  isUnattended: z.boolean().optional(),
+});
+
+const AgentModeSchema = AGENT_MODE_OBJECT_SCHEMA.passthrough();
 
 const PersistedEntrySchema = z
   .object({

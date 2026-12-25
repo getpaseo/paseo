@@ -31,7 +31,10 @@ export interface PressRowProps extends PressTargetProps {
   actions?: ReactNode;
   /** Passive content after the actions, such as a chevron. A press on it presses the row. */
   trailing?: ReactNode;
-  /** Lays out the view that holds `trailing`. */
+  /**
+   * Lays out the view that holds `trailing`. That view is one item of the row, so a percentage
+   * inside `trailing` resolves against it, not the row; size the group against the row here.
+   */
   trailingStyle?: StyleProp<ViewStyle>;
 }
 
@@ -74,7 +77,7 @@ export function PressRow({
         highlightStyle={highlightStyle}
         testID={pressTestID}
       />
-      <View style={[contentStyle, styles.passThrough]}>{children}</View>
+      <View style={[styles.content, contentStyle, styles.passThrough]}>{children}</View>
       {actions}
       {trailing ? <View style={[trailingStyle, styles.passThrough]}>{trailing}</View> : null}
     </View>
@@ -87,6 +90,9 @@ const styles = StyleSheet.create({
   },
   pressTarget: {
     ...StyleSheet.absoluteFill,
+  },
+  content: {
+    flexDirection: "row",
   },
   passThrough: {
     pointerEvents: "none",

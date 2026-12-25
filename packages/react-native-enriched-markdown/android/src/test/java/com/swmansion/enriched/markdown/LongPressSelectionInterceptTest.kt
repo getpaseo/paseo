@@ -1,7 +1,10 @@
 package com.swmansion.enriched.markdown
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
+import android.os.Looper
 import android.os.SystemClock
 import android.text.Selection
 import android.text.Spannable
@@ -11,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.View.MeasureSpec
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
@@ -18,13 +22,17 @@ import android.widget.TextView
 import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import com.facebook.react.uimanager.DisplayMetricsHolder
+import com.facebook.react.uimanager.RootView
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode
 import com.swmansion.enriched.markdown.parser.MarkdownASTNode.NodeType
 import com.swmansion.enriched.markdown.renderer.BlockStyle
 import com.swmansion.enriched.markdown.renderer.SpanStyleCache
+import com.swmansion.enriched.markdown.segments.RenderedSegment
+import com.swmansion.enriched.markdown.segments.SegmentViewCreators
 import com.swmansion.enriched.markdown.segments.TableContainerView
 import com.swmansion.enriched.markdown.spans.LinkSpan
 import com.swmansion.enriched.markdown.styles.StyleConfig
+import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import com.swmansion.enriched.markdown.test.MarkdownRenderTestSupport.render
 import com.swmansion.enriched.markdown.test.TestAstFactory.paragraph
 import com.swmansion.enriched.markdown.test.TestAstFactory.taskListItem
@@ -35,10 +43,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.Duration
 
 /**
  * Verifies Android parent touch-interception ownership during long-press selection drags and
@@ -72,6 +83,24 @@ class LongPressSelectionInterceptTest {
     fun resetCalls() {
       calls.clear()
     }
+  }
+
+  /** Stands in for React's root view, which a link press looks up to cancel the JS touch. */
+  private class ReactRoot(
+    context: Context,
+  ) : FrameLayout(context),
+    RootView {
+    override fun onChildStartedNativeGesture(
+      childView: View?,
+      ev: MotionEvent,
+    ) = Unit
+
+    override fun onChildEndedNativeGesture(
+      childView: View,
+      ev: MotionEvent,
+    ) = Unit
+
+    override fun handleException(t: Throwable) = throw t
   }
 
   private fun createStyleConfig(): StyleConfig {
@@ -159,6 +188,55 @@ class LongPressSelectionInterceptTest {
     y: Float,
   ): MotionEvent = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
 
+  /**
+   * Shows [view] in a window and lays it out there. Android runs the long-press timer and
+   * creates the selection controller only for a view in a window.
+   */
+  private fun showInWindow(view: View): ViewGroup {
+    val root = ReactRoot(context)
+    root.addView(view)
+    Robolectric.buildActivity(Activity::class.java).setup().get().setContentView(root)
+    shadowOf(Looper.getMainLooper()).idle()
+    return root
+  }
+
+  /** A point on the character at [offset], in the coordinates of [root], for dispatching through the view tree. */
+  private fun pointInRoot(
+    root: ViewGroup,
+    view: TextView,
+    offset: Int,
+  ): Pair<Float, Float> {
+    val (x, y) = pointOnChar(view, offset)
+    val bounds = Rect()
+    root.offsetDescendantRectToMyCoords(view, bounds)
+    return x + bounds.left to y + bounds.top
+  }
+
+  private fun tapChar(
+    root: ViewGroup,
+    view: TextView,
+    offset: Int,
+  ) {
+    val (x, y) = pointInRoot(root, view, offset)
+    val downTime = SystemClock.uptimeMillis()
+    root.dispatchTouchEvent(motionEvent(downTime, MotionEvent.ACTION_DOWN, x, y))
+    root.dispatchTouchEvent(motionEvent(downTime, MotionEvent.ACTION_UP, x, y))
+    // Keeps the next tap from counting as a double tap, which selects a word.
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getDoubleTapTimeout() + 100L))
+  }
+
+  private fun longPressChar(
+    root: ViewGroup,
+    view: TextView,
+    offset: Int,
+  ) {
+    val (x, y) = pointInRoot(root, view, offset)
+    val downTime = SystemClock.uptimeMillis()
+    root.dispatchTouchEvent(motionEvent(downTime, MotionEvent.ACTION_DOWN, x, y))
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 100L))
+    root.dispatchTouchEvent(motionEvent(downTime, MotionEvent.ACTION_UP, x, y))
+  }
+
   private fun linkSpannable(
     text: String,
     linkEnd: Int,
@@ -182,6 +260,33 @@ class LongPressSelectionInterceptTest {
         linkEnd,
         Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
       )
+    }
+  }
+
+  private inner class LinkTable {
+    val pressedUrls = mutableListOf<String>()
+    val longPressedUrls = mutableListOf<String>()
+    val root: ViewGroup
+    val cell: TextView
+    val proseOffset get() = cell.text.indexOf("prose") + 2
+
+    init {
+      val link =
+        MarkdownASTNode(NodeType.Link, attributes = mapOf("url" to "https://example.com"), children = listOf(text("Example link")))
+      val cellNode = MarkdownASTNode(NodeType.TableCell, children = listOf(link, text(" prose")))
+      val row = MarkdownASTNode(NodeType.TableRow, children = listOf(cellNode))
+      val body = MarkdownASTNode(NodeType.TableBody, children = listOf(row))
+      val table =
+        SegmentViewCreators.createTableView(
+          RenderedSegment.Table(MarkdownASTNode(NodeType.Table, children = listOf(body)), signature = 0L),
+          testSegmentViewConfig(context, createStyleConfig()).copy(
+            textBreakStrategy = "",
+            onLinkPress = { url, _ -> pressedUrls.add(url) },
+            onLinkLongPress = { url -> longPressedUrls.add(url) },
+          ),
+        )
+      root = showInWindow(table)
+      cell = findFirstViewOfType(table, TextView::class.java)
     }
   }
 
@@ -257,6 +362,60 @@ class LongPressSelectionInterceptTest {
     assertTrue("Intact table scroll view must scroll horizontally", horizontalScrollView.scrollX > 0)
 
     table.dispatchTouchEvent(motionEvent(downTime, MotionEvent.ACTION_UP, startX - slop * 6f, startY))
+  }
+  @Test
+  fun tableCellsUseNativeTextSelectionInsteadOfWholeTableLongPress() {
+    val table = TableContainerView(context, createStyleConfig())
+    table.selectionMenuConfig =
+      SelectionMenuConfig(copyLabel = "Copied", copyAsMarkdownLabel = "Copy as Markdown")
+    table.setSelectionColors(Color.BLUE, null)
+    val header = MarkdownASTNode(NodeType.TableHeaderCell, children = listOf(text("Service")))
+    val cell = MarkdownASTNode(NodeType.TableCell, children = listOf(text("systemctl restart api")))
+    val row = MarkdownASTNode(NodeType.TableRow, children = listOf(header, cell))
+    val body = MarkdownASTNode(NodeType.TableBody, children = listOf(row))
+    table.applyTableNode(MarkdownASTNode(NodeType.Table, children = listOf(body)))
+
+    val cells = collectViewsOfType(table, TextView::class.java).filter { it.text.isNotEmpty() }
+    assertEquals(2, cells.size)
+    assertTrue("Table cell text must be selectable", cells.all { it.isTextSelectable })
+    assertTrue("Table cell text must expose a selection action mode", cells.all { it.customSelectionActionModeCallback != null })
+    assertEquals(Color.BLUE, cells.first().highlightColor)
+
+    val cellView = cells.first { it.text.toString() == "systemctl restart api" }
+    Selection.setSelection(cellView.text as Spannable, 0, "systemctl".length)
+    assertEquals("systemctl", cellView.text.subSequence(cellView.selectionStart, cellView.selectionEnd).toString())
+
+    table.setIsSelectable(false)
+    assertTrue("Non-selectable table cells must honor the prop", cells.none { it.isTextSelectable })
+  }
+
+  @Test
+  fun tableCellLinkTapFiresLinkPressOnce() = with(LinkTable()) {
+    assertTrue("Table cell text must be selectable", cell.isTextSelectable)
+
+    tapChar(root, cell, proseOffset)
+    assertEquals("A tap beside the link must not open it", emptyList<String>(), pressedUrls)
+
+    tapChar(root, cell, 2)
+    assertEquals("A tap on the link must open it once", listOf("https://example.com"), pressedUrls)
+  }
+
+  @Test
+  fun tableCellLinkLongPressFiresLinkLongPressWithoutSelectingOrTapping() = with(LinkTable()) {
+
+    longPressChar(root, cell, 2)
+    assertEquals("Link long press must fire once", listOf("https://example.com"), longPressedUrls)
+    assertFalse("Link long press must not start selection", cell.hasSelection())
+    assertEquals("Link long press must not also fire a tap", emptyList<String>(), pressedUrls)
+  }
+
+  @Test
+  fun tableCellProseLongPressStillSelectsText() = with(LinkTable()) {
+
+    longPressChar(root, cell, proseOffset)
+    assertTrue("Prose long press must start selection", cell.hasSelection())
+    assertEquals("prose", cell.text.substring(cell.selectionStart, cell.selectionEnd))
+    assertEquals("Prose long press must not reach the link", emptyList<String>(), pressedUrls + longPressedUrls)
   }
 
   @Test
@@ -435,6 +594,20 @@ class LongPressSelectionInterceptTest {
       }
     }
     error("No ${type.simpleName} found under $root")
+  }
+
+  private fun <T : View> collectViewsOfType(
+    root: View,
+    type: Class<T>,
+  ): List<T> {
+    val result = mutableListOf<T>()
+    if (type.isInstance(root)) result.add(type.cast(root)!!)
+    if (root is android.view.ViewGroup) {
+      for (i in 0 until root.childCount) {
+        result.addAll(collectViewsOfType(root.getChildAt(i), type))
+      }
+    }
+    return result
   }
 
   private companion object {

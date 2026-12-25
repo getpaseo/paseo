@@ -1,8 +1,8 @@
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import { clearUnarchiveAgentPendingForServer } from "./unarchive-agent-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AccessAccountSummary } from "@getpaseo/protocol/access";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import {
@@ -54,6 +54,11 @@ import {
   createAgentLastActivityCoalescer,
   type AgentLastActivityCommitter,
 } from "@/runtime/activity";
+import {
+  createSessionAgentIndex,
+  updateSessionAgentIndex,
+  type SessionAgentIndex,
+} from "@/stores/session-agent-index";
 import {
   buildWorkspaceAgentActivityIndex,
   type WorkspaceAgentActivity,
@@ -126,19 +131,21 @@ export interface WorkspaceDescriptor {
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
   id: string;
-  projectId: string;
-  projectDisplayName: string;
+  /** Null when the workspace belongs to no project. */
+  projectId: string | null;
+  projectDisplayName: string | null;
   projectCustomName?: string | null;
   projectCustomIconRevision?: string | null;
-  projectRootPath: string;
+  projectRootPath: string | null;
   workspaceDirectory: string;
   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
   setupStatus?: WorkspaceDescriptorPayload["setupStatus"];
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"] | null;
   workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
   background?: boolean;
   name: string;
   title?: string | null;
+  branch?: string | null;
   pinnedAt?: string | null;
   labels?: string[];
   metadata?: Record<string, JsonValue>;
@@ -158,18 +165,37 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
+/**
+ * Resolves the display branch for a workspace descriptor.
+ * When live `gitRuntime.currentBranch` is present (including `null` or `"HEAD"` for a detached
+ * HEAD), it is authoritative; when `gitRuntime` has not been hydrated yet (cold-started idle
+ * workspace), falls back to the persisted `workspace.branch`.
+ */
+export function resolveWorkspaceBranch(
+  workspace: Pick<WorkspaceDescriptor, "gitRuntime" | "branch">,
+): string | null {
+  const raw =
+    workspace.gitRuntime?.currentBranch !== undefined
+      ? workspace.gitRuntime.currentBranch
+      : workspace.branch;
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
+}
+
+function parseOptionalIsoDate(raw: string | null | undefined): Date | null {
+  return typeof raw === "string" && raw.length > 0 ? new Date(raw) : null;
+}
+
 export function normalizeWorkspaceDescriptor(
   payload: WorkspaceDescriptorPayload,
 ): WorkspaceDescriptor {
-  const statusEnteredAtRaw = payload.statusEnteredAt;
-  const statusEnteredAt: Date | null =
-    typeof statusEnteredAtRaw === "string" && statusEnteredAtRaw.length > 0
-      ? new Date(statusEnteredAtRaw)
-      : null;
   return {
     // COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
-    createdAt: payload.createdAt ? new Date(payload.createdAt) : null,
-    lastUserMessageAt: payload.lastUserMessageAt ? new Date(payload.lastUserMessageAt) : null,
+    createdAt: parseOptionalIsoDate(payload.createdAt),
+    lastUserMessageAt: parseOptionalIsoDate(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
     projectId: payload.projectId,
     projectDisplayName: payload.projectDisplayName,
@@ -189,12 +215,13 @@ export function normalizeWorkspaceDescriptor(
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
     name: payload.name,
     title: payload.title ?? null,
+    branch: payload.branch ?? null,
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
     metadata: payload.metadata ?? {},
     status: payload.status,
-    statusEnteredAt,
+    statusEnteredAt: parseOptionalIsoDate(payload.statusEnteredAt),
     waitingOn: payload.waitingOn,
     heartbeatCount: payload.heartbeatCount,
     archivingAt: payload.archivingAt ?? null,
@@ -216,7 +243,7 @@ export interface ProjectDescriptor {
   projectCustomIconRevision?: string | null;
   projectIconRevision?: string;
   projectRootPath: string;
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
 }
 
 export function normalizeProjectDescriptor(
@@ -375,16 +402,16 @@ export function getSessionAgentBase(serverId: string, agentId: string): Agent | 
 export type ExplorerEntryKind = "file" | "directory";
 
 export interface ExplorerEntry {
-  name: string;
-  path: string;
-  kind: ExplorerEntryKind;
-  size: number;
-  modifiedAt: string;
+  readonly name: string;
+  readonly path: string;
+  readonly kind: ExplorerEntryKind;
+  readonly size: number;
+  readonly modifiedAt: string;
 }
 
 export interface ExplorerDirectory {
-  path: string;
-  entries: ExplorerEntry[];
+  readonly path: string;
+  readonly entries: readonly ExplorerEntry[];
 }
 
 interface ExplorerRequestState {
@@ -414,6 +441,10 @@ export interface DaemonServerInfo {
   passwordManagedByEnv?: boolean;
   localCredentialAuth?: boolean;
   permissions?: ServerInfoStatusPayload["permissions"];
+  /** The account this connection signed in as. A reconnect can sign in as another one. */
+  currentAccount?: ServerInfoStatusPayload["currentAccount"];
+  /** The device credential this connection was admitted with: null for none, absent on older hosts. */
+  currentCredentialId?: ServerInfoStatusPayload["currentCredentialId"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
 }
@@ -437,6 +468,10 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       ? { localCredentialAuth: serverInfo.localCredentialAuth }
       : {}),
     ...(serverInfo.permissions ? { permissions: serverInfo.permissions } : {}),
+    ...(serverInfo.currentAccount ? { currentAccount: serverInfo.currentAccount } : {}),
+    ...(serverInfo.currentCredentialId !== undefined
+      ? { currentCredentialId: serverInfo.currentCredentialId }
+      : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -589,14 +624,42 @@ function withUnsettledTurn(
   return next;
 }
 
-function withoutUnsettledTurn(
-  current: Map<string, UnsettledTurn>,
-  agentId: string,
-): Map<string, UnsettledTurn> {
-  if (!current.has(agentId)) return current;
+// Both keep the map's identity when nothing changes.
+function withEntry<V>(current: Map<string, V>, key: string, value: V): Map<string, V> {
+  if (current.has(key) && current.get(key) === value) return current;
+  return new Map(current).set(key, value);
+}
+
+function withoutEntry<V>(current: Map<string, V>, key: string): Map<string, V> {
+  if (!current.has(key)) return current;
   const next = new Map(current);
-  next.delete(agentId);
+  next.delete(key);
   return next;
+}
+
+function observeSubmissions(
+  current: SessionState["messageSubmissions"],
+  agentId: string,
+  acknowledgedClientMessageIds: readonly string[],
+): SessionState["messageSubmissions"] {
+  const held = current.get(agentId) ?? [];
+  const observed = observeMessageSubmissionCanonical(held, acknowledgedClientMessageIds);
+  if (observed === held) return current;
+  return observed.length > 0
+    ? withEntry(current, agentId, observed)
+    : withoutEntry(current, agentId);
+}
+
+/** Publishes the fields that differ, or returns `prev` so that no subscriber runs. */
+function commitSessionFields<State extends { sessions: Record<string, SessionState> }>(
+  prev: State,
+  serverId: string,
+  next: Partial<SessionState>,
+): State {
+  const session = prev.sessions[serverId];
+  const fields = Object.keys(next) as (keyof SessionState)[];
+  if (fields.every((field) => next[field] === session[field])) return prev;
+  return { ...prev, sessions: { ...prev.sessions, [serverId]: { ...session, ...next } } };
 }
 
 // The messages that bring a chat current settle its turn in this same commit.
@@ -605,7 +668,7 @@ function commitUnsettledTurn(
   agentId: string,
   commit: { synchronized: boolean; unsettledTurn?: UnsettledTurn },
 ): Map<string, UnsettledTurn> {
-  if (commit.synchronized) return withoutUnsettledTurn(current, agentId);
+  if (commit.synchronized) return withoutEntry(current, agentId);
   if (commit.unsettledTurn) return withUnsettledTurn(current, agentId, commit.unsettledTurn);
   return current;
 }
@@ -677,6 +740,8 @@ export interface SessionState {
 
   // Server metadata (from server_info handshake)
   serverInfo: DaemonServerInfo | null;
+  /** The accounts on this host as it last listed them, null while that is not known yet. */
+  accounts: readonly AccessAccountSummary[] | null;
 
   // Hydration status
   hasHydratedAgents: boolean;
@@ -708,6 +773,13 @@ export interface SessionState {
   historySyncGeneration: number;
   agentHistorySyncGeneration: Map<string, number>;
   agentAuthoritativeHistoryApplied: Map<string, boolean>;
+  /**
+   * How many mounted views render each chat's transcript, shown or not. A mounted chat keeps its
+   * transcript; the count lives here so it outlasts a replaced timeline owner.
+   */
+  mountedAgentTimelines: Map<string, number>;
+  /** Chats in the order they were last shown, as the previous timeline owner left them. */
+  shownAgentTimelines: readonly string[];
   agentCachedTimelineRestored: Map<string, boolean>;
 
   // Initializing agents (used for UI loading state)
@@ -715,6 +787,8 @@ export interface SessionState {
 
   // Agents
   agents: Map<string, Agent>;
+  // Derived from `agents`; every write to `agents` updates both of these.
+  agentIndex: SessionAgentIndex;
   workspaceAgentActivity: Map<string, WorkspaceAgentActivity>;
   agentDetails: Map<string, Agent>;
   // Pending optimistic projections layered onto `agents` / `agentDetails`.
@@ -756,6 +830,7 @@ interface SessionStoreActions {
   updateSessionClient: (serverId: string, client: DaemonClient, clientGeneration?: number) => void;
   setViewedTimelineSync: (serverId: string, sync: ViewedTimelineOwner | null) => void;
   updateSessionServerInfo: (serverId: string, info: DaemonServerInfo) => void;
+  setAccounts: (serverId: string, accounts: readonly AccessAccountSummary[]) => void;
 
   // Audio state
   setIsPlayingAudio: (serverId: string, playing: boolean) => void;
@@ -812,6 +887,9 @@ interface SessionStoreActions {
   clearAgentStreamHead: (serverId: string, agentId: string) => void;
   /** Drops every piece of one chat's resident transcript: rows, cursors, paging and sync marks. */
   releaseAgentTimeline: (serverId: string, agentId: string) => void;
+  /** Records a mounted view of one chat's transcript. Call the result when it unmounts. */
+  mountAgentTimeline: (serverId: string, agentId: string) => () => void;
+  rememberShownAgentTimelines: (serverId: string, agentIds: readonly string[]) => void;
   setAgentTimelineCursor: (
     serverId: string,
     state:
@@ -819,10 +897,6 @@ interface SessionStoreActions {
       | ((prev: Map<string, AgentTimelineCursorState>) => Map<string, AgentTimelineCursorState>),
   ) => void;
   setAgentTimelineHasOlder: (
-    serverId: string,
-    state: Map<string, boolean> | ((prev: Map<string, boolean>) => Map<string, boolean>),
-  ) => void;
-  setAgentTimelineHasNewer: (
     serverId: string,
     state: Map<string, boolean> | ((prev: Map<string, boolean>) => Map<string, boolean>),
   ) => void;
@@ -837,7 +911,6 @@ interface SessionStoreActions {
     state: Map<string, boolean> | ((prev: Map<string, boolean>) => Map<string, boolean>),
   ) => void;
   bumpHistorySyncGeneration: (serverId: string) => void;
-  markAgentHistorySynchronized: (serverId: string, agentId: string) => void;
   setAgentAuthoritativeHistoryApplied: (
     serverId: string,
     agentId: string,
@@ -856,7 +929,15 @@ interface SessionStoreActions {
       acknowledgedClientMessageIds: string[];
       unsettledTurn?: UnsettledTurn;
     },
-  ) => void;
+    /** Whether the response changed anything held. */
+  ) => boolean;
+  /** A page that repeats rows already held: only what it says about the chat applies. */
+  applyDiscardedTimelineResponse: (
+    serverId: string,
+    agentId: string,
+    state: { newer: boolean; synchronized: boolean; acknowledgedClientMessageIds: string[] },
+    /** Whether the response changed anything held. */
+  ) => boolean;
   setAgentTimelineUnsettledTurn: (
     serverId: string,
     agentId: string,
@@ -947,6 +1028,7 @@ function createInitialSessionState(
     clientGeneration,
     viewedTimelineSync: null,
     serverInfo: null,
+    accounts: null,
     hasHydratedAgents: false,
     hasHydratedWorkspaces: false,
     hasWorkspaceDirectorySnapshot: false,
@@ -968,9 +1050,12 @@ function createInitialSessionState(
     historySyncGeneration: 0,
     agentHistorySyncGeneration: new Map(),
     agentAuthoritativeHistoryApplied: new Map(),
+    mountedAgentTimelines: new Map(),
+    shownAgentTimelines: [],
     agentCachedTimelineRestored: new Map(),
     initializingAgents: new Map(),
     agents: new Map(),
+    agentIndex: createSessionAgentIndex(),
     workspaceAgentActivity: new Map(),
     agentDetails: new Map(),
     agentOverlays: new Map(),
@@ -980,6 +1065,30 @@ function createInitialSessionState(
     restoringWorkspaces: new Map(),
     pendingPermissions: new Map(),
     fileExplorer: new Map(),
+  };
+}
+
+/** The only way to write `agents`, so what is derived from it cannot fall behind. */
+function replaceSessionAgents(
+  session: SessionState,
+  agents: Map<string, Agent>,
+): Pick<SessionState, "agents" | "agentIndex" | "workspaceAgentActivity"> {
+  if (agents === session.agents) {
+    const { agentIndex, workspaceAgentActivity } = session;
+    return { agents, agentIndex, workspaceAgentActivity };
+  }
+  return {
+    agents,
+    agentIndex: updateSessionAgentIndex({
+      index: session.agentIndex,
+      serverId: session.serverId,
+      previous: session.agents,
+      next: agents,
+    }),
+    workspaceAgentActivity: buildWorkspaceAgentActivityIndex(
+      agents,
+      session.workspaceAgentActivity,
+    ),
   };
 }
 
@@ -1013,13 +1122,21 @@ function areServerInfoAuthFieldsEqual(
     nextPasswordManagedByEnv: boolean | undefined;
     nextLocalCredentialAuth: boolean | undefined;
     nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+    nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
+    nextCurrentCredentialId: ServerInfoStatusPayload["currentCredentialId"];
   },
 ): boolean {
+  const account = currentServerInfo.currentAccount;
+  const nextAccount = input.nextCurrentAccount;
   return (
     currentServerInfo.passwordConfigured === input.nextPasswordConfigured &&
     currentServerInfo.passwordManagedByEnv === input.nextPasswordManagedByEnv &&
     currentServerInfo.localCredentialAuth === input.nextLocalCredentialAuth &&
-    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions)
+    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions) &&
+    currentServerInfo.currentCredentialId === input.nextCurrentCredentialId &&
+    account?.id === nextAccount?.id &&
+    account?.label === nextAccount?.label &&
+    account?.avatarRevision === nextAccount?.avatarRevision
   );
 }
 
@@ -1033,6 +1150,8 @@ function isSessionServerInfoUnchanged(input: {
   nextPasswordManagedByEnv: boolean | undefined;
   nextLocalCredentialAuth: boolean | undefined;
   nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+  nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
+  nextCurrentCredentialId: ServerInfoStatusPayload["currentCredentialId"];
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextServerId: string;
@@ -1103,7 +1222,6 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       clearSession: (serverId) => {
-        clearUnarchiveAgentPendingForServer(serverId);
         agentLastActivityCoalescer.flushNow();
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1179,6 +1297,19 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
+      setAccounts: (serverId, accounts) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) {
+            return prev;
+          }
+          return {
+            ...prev,
+            sessions: { ...prev.sessions, [serverId]: { ...session, accounts } },
+          };
+        });
+      },
+
       updateSessionServerInfo: (serverId, info) => {
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1194,6 +1325,8 @@ export const useSessionStore = create<SessionStore>()(
           const nextPasswordManagedByEnv = info.passwordManagedByEnv;
           const nextLocalCredentialAuth = info.localCredentialAuth;
           const nextPermissions = info.permissions;
+          const nextCurrentAccount = info.currentAccount;
+          const nextCurrentCredentialId = info.currentCredentialId;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
 
@@ -1208,6 +1341,8 @@ export const useSessionStore = create<SessionStore>()(
               nextPasswordManagedByEnv,
               nextLocalCredentialAuth,
               nextPermissions,
+              nextCurrentAccount,
+              nextCurrentCredentialId,
               nextCapabilities,
               nextFeatures,
               nextServerId: info.serverId,
@@ -1216,6 +1351,7 @@ export const useSessionStore = create<SessionStore>()(
             return prev;
           }
 
+          const { machineKind: _untrimmed, ...converted } = info;
           return {
             ...prev,
             sessions: {
@@ -1223,25 +1359,10 @@ export const useSessionStore = create<SessionStore>()(
               [serverId]: {
                 ...session,
                 serverInfo: {
-                  serverId: info.serverId,
+                  ...converted,
                   hostname: nextHostname,
                   version: nextVersion,
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
-                  ...(nextDesktopManaged !== undefined
-                    ? { desktopManaged: nextDesktopManaged }
-                    : {}),
-                  ...(nextPasswordConfigured !== undefined
-                    ? { passwordConfigured: nextPasswordConfigured }
-                    : {}),
-                  ...(nextPasswordManagedByEnv !== undefined
-                    ? { passwordManagedByEnv: nextPasswordManagedByEnv }
-                    : {}),
-                  ...(nextLocalCredentialAuth !== undefined
-                    ? { localCredentialAuth: nextLocalCredentialAuth }
-                    : {}),
-                  ...(nextPermissions ? { permissions: nextPermissions } : {}),
-                  ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
-                  ...(nextFeatures ? { features: nextFeatures } : {}),
                 },
               },
             },
@@ -1387,12 +1508,12 @@ export const useSessionStore = create<SessionStore>()(
             }
           }
 
-          const currentSubmissions = session.messageSubmissions.get(agentId) ?? [];
-          const observedSubmissions = observeMessageSubmissionCanonical(
-            currentSubmissions,
+          const messageSubmissions = observeSubmissions(
+            session.messageSubmissions,
+            agentId,
             state.acknowledgedClientMessageIds ?? [],
           );
-          const changedSubmissions = observedSubmissions !== currentSubmissions;
+          const changedSubmissions = messageSubmissions !== session.messageSubmissions;
           const agentTasks = updateAgentTasks(session.agentTasks, agentId, state.taskSnapshot);
           const changedTasks = agentTasks !== session.agentTasks;
           const observedDeliveredQueueIds = mergeObservedDeliveredQueueIds(
@@ -1410,16 +1531,6 @@ export const useSessionStore = create<SessionStore>()(
             !changedDelivered
           ) {
             return prev;
-          }
-
-          let messageSubmissions = session.messageSubmissions;
-          if (changedSubmissions) {
-            messageSubmissions = new Map(session.messageSubmissions);
-            if (observedSubmissions.length > 0) {
-              messageSubmissions.set(agentId, observedSubmissions);
-            } else {
-              messageSubmissions.delete(agentId);
-            }
           }
 
           return {
@@ -1645,6 +1756,42 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
+      mountAgentTimeline: (serverId, agentId) => {
+        const count = (delta: number) => {
+          set((prev) => {
+            const session = prev.sessions[serverId];
+            if (!session) return prev;
+            const mounted = new Map(session.mountedAgentTimelines);
+            const views = (mounted.get(agentId) ?? 0) + delta;
+            if (views > 0) mounted.set(agentId, views);
+            else mounted.delete(agentId);
+            return {
+              ...prev,
+              sessions: {
+                ...prev.sessions,
+                [serverId]: { ...session, mountedAgentTimelines: mounted },
+              },
+            };
+          });
+        };
+        count(1);
+        return () => count(-1);
+      },
+
+      rememberShownAgentTimelines: (serverId, agentIds) => {
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          return {
+            ...prev,
+            sessions: {
+              ...prev.sessions,
+              [serverId]: { ...session, shownAgentTimelines: agentIds },
+            },
+          };
+        });
+      },
+
       setAgentTimelineCursor: (serverId, state) => {
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1682,23 +1829,6 @@ export const useSessionStore = create<SessionStore>()(
             sessions: {
               ...prev.sessions,
               [serverId]: { ...session, agentTimelineHasOlder: nextState },
-            },
-          };
-        });
-      },
-
-      setAgentTimelineHasNewer: (serverId, state) => {
-        set((prev) => {
-          const session = prev.sessions[serverId];
-          if (!session) return prev;
-          const nextState =
-            typeof state === "function" ? state(session.agentTimelineHasNewer) : state;
-          if (session.agentTimelineHasNewer === nextState) return prev;
-          return {
-            ...prev,
-            sessions: {
-              ...prev.sessions,
-              [serverId]: { ...session, agentTimelineHasNewer: nextState },
             },
           };
         });
@@ -1763,32 +1893,6 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
-      markAgentHistorySynchronized: (serverId, agentId) => {
-        set((prev) => {
-          const session = prev.sessions[serverId];
-          if (!session) {
-            return prev;
-          }
-          const currentGeneration = session.historySyncGeneration;
-          const previousGeneration = session.agentHistorySyncGeneration.get(agentId);
-          if (previousGeneration === currentGeneration) {
-            return prev;
-          }
-          const nextMap = new Map(session.agentHistorySyncGeneration);
-          nextMap.set(agentId, currentGeneration);
-          return {
-            ...prev,
-            sessions: {
-              ...prev.sessions,
-              [serverId]: {
-                ...session,
-                agentHistorySyncGeneration: nextMap,
-              },
-            },
-          };
-        });
-      },
-
       setAgentAuthoritativeHistoryApplied: (serverId, agentId, applied) => {
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1822,74 +1926,93 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       applyAgentTimelineResponseState: (serverId, agentId, state) => {
+        let changed = false;
         set((prev) => {
           const session = prev.sessions[serverId];
           if (!session) return prev;
 
-          const nextTail = new Map(session.agentStreamTail);
-          nextTail.set(agentId, state.items);
-          const nextHead = new Map(session.agentStreamHead);
-          if (state.head.length > 0) nextHead.set(agentId, state.head);
-          else nextHead.delete(agentId);
-          const nextCursor = new Map(session.agentTimelineCursor);
-          if (state.range) nextCursor.set(agentId, state.range);
-          else nextCursor.delete(agentId);
-          const nextHasOlder = new Map(session.agentTimelineHasOlder);
-          if (state.older !== "unchanged") {
-            nextHasOlder.set(agentId, state.older === "available");
-          }
-          const nextHasNewer = new Map(session.agentTimelineHasNewer);
-          nextHasNewer.set(agentId, state.newer);
-          const nextAuthoritative = new Map(session.agentAuthoritativeHistoryApplied);
-          const nextSyncGeneration = new Map(session.agentHistorySyncGeneration);
-          const currentSubmissions = session.messageSubmissions.get(agentId) ?? [];
-          const observedSubmissions = observeMessageSubmissionCanonical(
-            currentSubmissions,
+          const nextTail = withEntry(session.agentStreamTail, agentId, state.items);
+          const nextHead =
+            state.head.length > 0
+              ? withEntry(session.agentStreamHead, agentId, state.head)
+              : withoutEntry(session.agentStreamHead, agentId);
+          const nextCursor = state.range
+            ? withEntry(session.agentTimelineCursor, agentId, state.range)
+            : withoutEntry(session.agentTimelineCursor, agentId);
+          const nextHasOlder =
+            state.older === "unchanged"
+              ? session.agentTimelineHasOlder
+              : withEntry(session.agentTimelineHasOlder, agentId, state.older === "available");
+          const nextHasNewer = withEntry(session.agentTimelineHasNewer, agentId, state.newer);
+          let nextAuthoritative = session.agentAuthoritativeHistoryApplied;
+          let nextSyncGeneration = session.agentHistorySyncGeneration;
+          const messageSubmissions = observeSubmissions(
+            session.messageSubmissions,
+            agentId,
             state.acknowledgedClientMessageIds,
           );
-          let messageSubmissions = session.messageSubmissions;
-          if (observedSubmissions !== currentSubmissions) {
-            messageSubmissions = new Map(session.messageSubmissions);
-            if (observedSubmissions.length > 0) {
-              messageSubmissions.set(agentId, observedSubmissions);
-            } else {
-              messageSubmissions.delete(agentId);
-            }
-          }
           if (state.synchronized) {
-            nextAuthoritative.set(agentId, true);
-            nextSyncGeneration.set(agentId, session.historySyncGeneration);
+            nextAuthoritative = withEntry(nextAuthoritative, agentId, true);
+            nextSyncGeneration = withEntry(
+              nextSyncGeneration,
+              agentId,
+              session.historySyncGeneration,
+            );
           }
           const agentTimelineUnsettledTurn = commitUnsettledTurn(
             session.agentTimelineUnsettledTurn,
             agentId,
             state,
           );
-          const tasks = latestTasksFromStream([...state.items, ...state.head]);
-          const agentTasks = new Map(session.agentTasks);
-          if (tasks.length > 0) agentTasks.set(agentId, tasks);
-          else agentTasks.delete(agentId);
-
-          return {
-            ...prev,
-            sessions: {
-              ...prev.sessions,
-              [serverId]: {
-                ...session,
-                agentStreamTail: nextTail,
-                agentStreamHead: nextHead,
-                agentTasks,
-                agentTimelineCursor: nextCursor,
-                agentTimelineHasOlder: nextHasOlder,
-                agentTimelineHasNewer: nextHasNewer,
-                agentTimelineUnsettledTurn,
-                agentAuthoritativeHistoryApplied: nextAuthoritative,
-                agentHistorySyncGeneration: nextSyncGeneration,
-                messageSubmissions,
-              },
-            },
+          const agentTasks = updateAgentTasks(
+            session.agentTasks,
+            agentId,
+            latestTasksFromStream([...state.items, ...state.head]),
+          );
+          const next = {
+            agentStreamTail: nextTail,
+            agentStreamHead: nextHead,
+            agentTasks,
+            agentTimelineCursor: nextCursor,
+            agentTimelineHasOlder: nextHasOlder,
+            agentTimelineHasNewer: nextHasNewer,
+            agentTimelineUnsettledTurn,
+            agentAuthoritativeHistoryApplied: nextAuthoritative,
+            agentHistorySyncGeneration: nextSyncGeneration,
+            messageSubmissions,
           };
+          const committed = commitSessionFields(prev, serverId, next);
+          changed = committed !== prev;
+          return committed;
         });
+        return changed;
+      },
+
+      applyDiscardedTimelineResponse: (serverId, agentId, state) => {
+        let changed = false;
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          const committed = commitSessionFields(prev, serverId, {
+            agentTimelineHasNewer: withEntry(session.agentTimelineHasNewer, agentId, state.newer),
+            agentHistorySyncGeneration: withEntry(
+              session.agentHistorySyncGeneration,
+              agentId,
+              session.historySyncGeneration,
+            ),
+            agentTimelineUnsettledTurn: state.synchronized
+              ? withoutEntry(session.agentTimelineUnsettledTurn, agentId)
+              : session.agentTimelineUnsettledTurn,
+            messageSubmissions: observeSubmissions(
+              session.messageSubmissions,
+              agentId,
+              state.acknowledgedClientMessageIds,
+            ),
+          });
+          changed = committed !== prev;
+          return committed;
+        });
+        return changed;
       },
 
       setAgentTimelineUnsettledTurn: (serverId, agentId, turn) => {
@@ -1899,7 +2022,7 @@ export const useSessionStore = create<SessionStore>()(
           const current = session.agentTimelineUnsettledTurn;
           const next = turn
             ? withUnsettledTurn(current, agentId, turn)
-            : withoutUnsettledTurn(current, agentId);
+            : withoutEntry(current, agentId);
           if (next === current) return prev;
           return {
             ...prev,
@@ -1955,13 +2078,9 @@ export const useSessionStore = create<SessionStore>()(
               ...prev.sessions,
               [serverId]: {
                 ...session,
-                agents: projected.agents,
+                ...replaceSessionAgents(session, projected.agents),
                 agentOverlays: projected.overlays,
                 agentOverlayBases: projected.bases,
-                workspaceAgentActivity: buildWorkspaceAgentActivityIndex(
-                  projected.agents,
-                  session.workspaceAgentActivity,
-                ),
               },
             },
           };
@@ -2047,18 +2166,7 @@ export const useSessionStore = create<SessionStore>()(
                 ...session,
                 agentOverlays,
                 agentOverlayBases,
-                ...(inAgents
-                  ? {
-                      agents: nextMap,
-                      workspaceAgentActivity:
-                        nextMap === session.agents
-                          ? session.workspaceAgentActivity
-                          : buildWorkspaceAgentActivityIndex(
-                              nextMap,
-                              session.workspaceAgentActivity,
-                            ),
-                    }
-                  : { agentDetails: nextMap }),
+                ...(inAgents ? replaceSessionAgents(session, nextMap) : { agentDetails: nextMap }),
               },
             },
           };
