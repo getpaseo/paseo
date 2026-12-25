@@ -1,10 +1,19 @@
-import type { PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
+import type { PluginListing, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 
-/** One host's directory. No index once it is not pending means the host could not read it. */
+/** One host's directory. After a failed refresh it has both the error and what it listed before. */
 export interface HostDirectory {
   serverId: string;
   pending: boolean;
   index?: PluginListingIndex;
+  error?: string;
+}
+
+/** The host to read a listing from, with what its directory has. */
+export interface ListingReader {
+  serverId: string;
+  /** Undefined when no directory lists it, so only the host itself can say. */
+  listing?: PluginListing;
+  registry?: PluginListingIndex["registry"];
 }
 
 function firstByKey<Item>(items: readonly Item[], key: (item: Item) => string): Item[] {
@@ -47,8 +56,15 @@ export function knownIndexes(directories: readonly HostDirectory[]): PluginListi
   return known.flatMap(({ index }) => index ?? []);
 }
 
+/** The hosts whose directory could not be read, or could not be refreshed. */
+export function directoryFailures(directories: readonly HostDirectory[]) {
+  return directories.flatMap(({ serverId, error }) =>
+    error === undefined ? [] : [{ serverId, error }],
+  );
+}
+
 /**
- * The directory to read a listing from: the one whose copy the merged directory shows. An installed
+ * The host to read a listing from: the one whose copy the merged directory shows. An installed
  * plugin prefers the host it is on, whose registry its page reads too. Undefined while an earlier
  * host may still turn out to list it, so the answer never changes.
  */
@@ -56,11 +72,13 @@ export function directoryReader(
   directories: readonly HostDirectory[],
   listingId: string,
   preferredHost?: string,
-): HostDirectory | undefined {
+): ListingReader | undefined {
   const preferred = directories.filter(({ serverId }) => serverId === preferredHost);
-  const reader = [...preferred, ...directories].find(
-    ({ pending, index }) => pending || index?.plugins.some((listing) => listing.id === listingId),
-  );
-  if (reader?.pending) return undefined;
-  return reader ?? directories[0];
+  for (const { serverId, pending, index } of [...preferred, ...directories]) {
+    if (pending) return undefined;
+    const listing = index?.plugins.find(({ id }) => id === listingId);
+    if (listing) return { serverId, listing, registry: index?.registry };
+  }
+  const [first] = directories;
+  return first && { serverId: first.serverId, registry: first.index?.registry };
 }

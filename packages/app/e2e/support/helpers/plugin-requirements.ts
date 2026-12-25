@@ -5,8 +5,6 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { spawnTsx, killProcessTree } from "./spawn-node";
 import { expect, type Page } from "../fixtures";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { replaceHostsAndReload } from "./hosts";
-import { gotoAppShell } from "./app";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
@@ -14,7 +12,7 @@ import {
   expectPluginFailed,
   expectPluginHealthy,
   openPluginPage,
-  openPlugins,
+  openPluginsWithHosts,
   selectPluginPageAction,
 } from "./plugin-gallery";
 
@@ -99,9 +97,7 @@ async function writeRequirements(directory: string, paseo: string) {
 }
 
 export async function openRequirementHost(page: Page, host: { serverId: string; port: number }) {
-  await gotoAppShell(page);
-  await replaceHostsAndReload(page, [{ ...host, label: "Plugin requirements" }]);
-  await openPlugins(page);
+  await openPluginsWithHosts(page, [{ ...host, label: "Plugin requirements" }]);
 }
 
 export async function expectAppMismatch(page: Page) {

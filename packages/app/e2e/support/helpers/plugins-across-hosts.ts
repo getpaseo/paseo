@@ -1,23 +1,12 @@
 import { expect, type Page } from "@playwright/test";
-import { gotoAppShell } from "./app";
-import { keepStorageOnNextLoad, replaceHostsAndReload } from "./hosts";
+import { keepStorageOnNextLoad } from "./hosts";
 import { LISTING } from "./plugin-directory";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
-import { openPlugins, pluginPageHost, pluginPageRoute, pluginRow } from "./plugin-gallery";
+import { pluginPageHost, pluginPageRoute, pluginRow } from "./plugin-gallery";
 
 /** Plugins on several hosts: which hosts have a plugin, and acting on some or all of them. */
 
 const PLUGIN_ID = "directory-example";
-
-/** Opens Plugins from the sidebar with only these hosts configured. */
-export async function openPluginsWithHosts(
-  page: Page,
-  hosts: Array<{ serverId: string; label: string; port?: number }>,
-): Promise<void> {
-  await gotoAppShell(page);
-  await replaceHostsAndReload(page, hosts);
-  await openPlugins(page);
-}
 
 /** Follows a link to the plugin on one host, keeping the hosts configured. */
 export async function openPluginLink(page: Page, serverId: string): Promise<void> {

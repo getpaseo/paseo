@@ -18,7 +18,7 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { directoryReader, knownIndexes, mergeDirectories } from "./directory";
+import { directoryFailures, directoryReader, knownIndexes, mergeDirectories } from "./directory";
 import { pluginErrorText } from "./error-text";
 import type { ListingAnswer } from "./install-target";
 import { directoryHosts, type PluginHost } from "./plugin-hosts";
@@ -91,8 +91,13 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
     ),
   );
   const directories = readers.map(({ serverId }, position) => {
-    const { data, isPending } = queries[position]!;
-    return { serverId, pending: isPending, index: data };
+    const { data, error, isPending } = queries[position]!;
+    return {
+      serverId,
+      pending: isPending,
+      index: data,
+      error: error ? pluginErrorText(error) : undefined,
+    };
   });
   const indexes = useShallow(knownIndexes)(directories);
   const index = useMemo(() => mergeDirectories(indexes), [indexes]);
@@ -104,17 +109,12 @@ export function useMergedPluginDirectory(hosts: readonly PluginHost[]) {
     /** The plugins whose reader is known so far. */
     index,
     pending: queries.some((query) => query.isPending),
-    /** The hosts whose directory could not be read. */
-    failures: queries.flatMap(({ data, error }, position) =>
-      error && !data
-        ? [{ serverId: readers[position]!.serverId, error: pluginErrorText(error) }]
-        : [],
-    ),
+    failures: directoryFailures(directories),
     retry() {
       for (const query of queries) if (query.isError) void query.refetch();
     },
     /**
-     * The host's directory to read a listing from: the preferred one when it has the listing.
+     * The host to read a listing from: the preferred one when its directory has the listing.
      * Undefined while that is not known.
      */
     readerOf,

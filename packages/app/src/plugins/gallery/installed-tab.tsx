@@ -79,10 +79,8 @@ interface EntryRowProps {
  */
 function listingOf(entry: PluginAcrossHosts, directory: MergedPluginDirectory) {
   const { listingId, copies } = entry;
-  const reader = listingId && directory.readerOf(listingId, copies[0]!.host.serverId);
-  if (!reader) return { serverId: undefined, listing: undefined };
-  const listing = reader.index?.plugins.find((item) => item.id === listingId);
-  return { serverId: reader.serverId, listing };
+  const reader = listingId ? directory.readerOf(listingId, copies[0]!.host.serverId) : undefined;
+  return { serverId: reader?.serverId, listing: reader?.listing };
 }
 
 /** What every row for an installed plugin shows and opens: its page on the first host it is on. */

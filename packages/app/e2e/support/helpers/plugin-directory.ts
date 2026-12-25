@@ -6,15 +6,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test as base, type Page } from "../fixtures";
 import appPackage from "../../../package.json";
-import { gotoAppShell, openSettings } from "./app";
-import { replaceHostsAndReload } from "./hosts";
+import { openSettings } from "./app";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
   expectToast,
   openHostPlugins,
   openPluginPage,
-  openPlugins,
+  openPluginsWithHosts,
   pluginPageName,
   selectInstalledTab,
   selectPluginPageAction,
@@ -450,9 +449,7 @@ function browseTab(page: Page) {
 
 /** With the directory's host as the only one, which has no plugins, Plugins opens on Browse. */
 export async function openDirectory(page: Page, host: { serverId: string; port: number }) {
-  await gotoAppShell(page);
-  await replaceHostsAndReload(page, [{ ...host, label: "Plugin directory" }]);
-  await openPlugins(page);
+  await openPluginsWithHosts(page, [{ ...host, label: "Plugin directory" }]);
   await expect(browseTab(page)).toHaveAttribute("aria-selected", "true");
   await expect(listingRow(page)).toContainText(LISTING.description);
 }

@@ -11,7 +11,6 @@ import {
   openListingInstall,
   openPageInstall,
   openPluginLink,
-  openPluginsWithHosts,
   selectHostAction,
   toggleInstallHost,
 } from "../support/helpers/plugins-across-hosts";
@@ -20,6 +19,7 @@ import {
   expectPluginsOff,
   expectPluginsOn,
   openPluginPage,
+  openPluginsWithHosts,
   pluginPageHost,
   selectHostPluginsAction,
   selectInstalledTab,
@@ -140,7 +140,7 @@ test("Browse merges the hosts' directories and installs only where a listing mat
   await confirmInstall(page, "on laptop");
   await expectPluginHosts(page, "1 of 2 hosts");
 
-  await test.step("a plugin only one host lists opens from, and installs on, that host", async () => {
+  await test.step("a plugin only one host lists opens from that host and is offered there alone", async () => {
     await openForkedListing(page);
     await expect(page).toHaveURL(new RegExp(`serverId=${workstation.serverId}`));
     await openPageInstall(page, workstation);

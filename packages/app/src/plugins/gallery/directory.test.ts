@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { PluginListing, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
-import { directoryReader, knownIndexes, mergeDirectories, type HostDirectory } from "./directory";
+import {
+  directoryFailures,
+  directoryReader,
+  knownIndexes,
+  mergeDirectories,
+  type HostDirectory,
+} from "./directory";
 
 function listing(id: string, name = id): PluginListing {
   return {
@@ -71,6 +77,20 @@ describe("mergeDirectories", () => {
   });
 });
 
+describe("directoryFailures", () => {
+  it("names a host that could not refresh, even while its earlier listings still show", () => {
+    const directories = [
+      { serverId: "laptop", pending: false, index: main, error: "Registry unavailable" },
+      { serverId: "desk", pending: false, index: team },
+      { serverId: "box", pending: true },
+    ];
+    expect(directoryFailures(directories)).toEqual([
+      { serverId: "laptop", error: "Registry unavailable" },
+    ]);
+    expect(mergeDirectories(knownIndexes(directories))!.plugins).toHaveLength(3);
+  });
+});
+
 describe("directoryReader", () => {
   const answered = (serverId: string, index?: PluginListingIndex) => ({
     serverId,
@@ -83,7 +103,8 @@ describe("directoryReader", () => {
     expect(directoryReader(directories, "acme/timer")?.serverId).toBe("laptop");
     expect(directoryReader(directories, "team/deploy")).toMatchObject({
       serverId: "desk",
-      index: { registry: { name: "team" } },
+      listing: { name: "team/deploy" },
+      registry: { name: "team" },
     });
   });
 
@@ -110,7 +131,8 @@ describe("directoryReader", () => {
     const directories = [answered("laptop", main), answered("desk", team)];
     expect(directoryReader(directories, "acme/timer", "desk")).toMatchObject({
       serverId: "desk",
-      index: { registry: { name: "team" } },
+      listing: { name: "Team timer" },
+      registry: { name: "team" },
     });
     expect(directoryReader(directories, "acme/notes", "desk")?.serverId).toBe("laptop");
     expect(directoryReader(directories, "acme/timer", "offline")?.serverId).toBe("laptop");

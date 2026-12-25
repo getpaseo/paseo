@@ -1,5 +1,7 @@
 import { buildPluginsRoute } from "@/utils/host-routes";
 import { expect, type Page } from "../fixtures";
+import { gotoAppShell } from "./app";
+import { replaceHostsAndReload } from "./hosts";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
 import { escapeRegex } from "./regex";
@@ -18,6 +20,16 @@ export function pluginPageRoute(pluginId: string, serverId = getServerId()): str
 export async function openPlugins(page: Page): Promise<void> {
   await page.getByTestId("sidebar-plugins").filter({ visible: true }).click();
   await expectPluginsRoute(page);
+}
+
+/** Opens Plugins from the sidebar with only these hosts configured. */
+export async function openPluginsWithHosts(
+  page: Page,
+  hosts: Array<{ serverId: string; label: string; port?: number }>,
+): Promise<void> {
+  await gotoAppShell(page);
+  await replaceHostsAndReload(page, hosts);
+  await openPlugins(page);
 }
 
 /** Opens Plugins from the host shown in Settings. */
