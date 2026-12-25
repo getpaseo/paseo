@@ -8,6 +8,9 @@ import {
   NavigationContainer,
   StackActions,
   type ParamListBase,
+  useFocusEffect,
+  usePreventRemoveContext,
+  useRoute,
 } from "expo-router/react-navigation";
 import { router, useImperativeApiEmitter } from "expo-router/build/imperative-api";
 import { useCallback, useEffect, useState, type ChangeEvent, type ReactElement } from "react";
@@ -35,6 +38,8 @@ let questions: Question[] = [];
 function EditorPage({ name }: { name: string }): ReactElement {
   const [draft, setDraft] = useState(SAVED);
   const [copies, setCopies] = useState(0);
+  const { preventedRoutes } = usePreventRemoveContext();
+  const isGuarded = Boolean(preventedRoutes[useRoute().key]?.preventRemove);
   useSettingsUnsavedChanges({
     isDirty: draft !== SAVED,
     title: `Discard changes to ${name}?`,
@@ -73,6 +78,7 @@ function EditorPage({ name }: { name: string }): ReactElement {
         Duplicate
       </button>
       <output data-testid={`${name}-copies`}>{copies}</output>
+      <output data-testid={`${name}-guarded`}>{String(isGuarded)}</output>
       <button type="button" data-testid={`${name}-open-on-top`} onClick={openOnTop}>
         Open on top
       </button>
@@ -89,9 +95,18 @@ function ListScreen(): ReactElement {
 
 function PageScreen({ route }: { route: { params?: object } }): ReactElement {
   const { name } = route.params as { name: string };
+  // A parent's effects run after its children's, so the guard is listening once this renders.
+  const [isInFront, setIsInFront] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      setIsInFront(true);
+      return () => setIsInFront(false);
+    }, []),
+  );
   return (
     <SettingsLeaveGuard>
       <EditorPage name={name} />
+      <output data-testid={`${name}-in-front`}>{String(isInFront)}</output>
     </SettingsLeaveGuard>
   );
 }
@@ -153,13 +168,13 @@ function openPages(): string[] {
 async function openPage(name: string): Promise<void> {
   navigationRef.dispatch(StackActions.push("leave-page", { name }));
   await expect.poll(() => window.location.pathname).toBe(`/leave-page/${name}`);
-  await nextTask();
+  await expect.element(page.getByTestId(`${name}-in-front`)).toHaveTextContent("true");
 }
 
 async function edit(name: string): Promise<void> {
   await page.getByTestId(`${name}-draft`).fill("edited");
-  // The navigator hears of the edit one commit after the page does.
-  await nextTask();
+  // The navigator hears of the edit a render after the page does.
+  await expect.element(page.getByTestId(`${name}-guarded`)).toHaveTextContent("true");
 }
 
 async function press(testId: string): Promise<void> {

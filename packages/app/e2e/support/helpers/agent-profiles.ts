@@ -510,13 +510,20 @@ export async function answerDiscardQuestion(
   decision: "accept" | "dismiss",
   attempt: () => Promise<unknown>,
 ): Promise<void> {
-  const answered = page.waitForEvent("dialog").then(async (dialog) => {
-    const message = dialog.message();
-    await dialog[decision]();
-    return message;
-  });
-  await attempt();
-  expect(await answered).toMatch(/discard|unsaved/i);
+  const asked: string[] = [];
+  // An extra question is dismissed, so the click that raised it returns and the assertion reports it.
+  const answer = (dialog: Dialog) => {
+    asked.push(dialog.message());
+    void (asked.length === 1 ? dialog[decision]() : dialog.dismiss());
+  };
+  page.on("dialog", answer);
+  try {
+    await attempt();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+  } finally {
+    page.off("dialog", answer);
+  }
+  expect(asked).toEqual([expect.stringMatching(/discard|unsaved/i)]);
 }
 
 /** Opens the inspector for a profile purely to read back what it stored. */
