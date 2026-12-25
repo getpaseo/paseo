@@ -1,13 +1,12 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { WebSocket } from "ws";
-import { createPaseoApi, DaemonRpcError } from "@getpaseo/client";
+import { createPaseoApi, DaemonRpcError, type PaseoAgentAttentionEvent } from "@getpaseo/client";
 import { ArchivedWorkspaceHead } from "@getpaseo/protocol/sync/resources";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
-import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
   makeOwnerIpcClient,
@@ -15,6 +14,7 @@ import {
   waitForCondition,
   writeTestPlugin,
 } from "./test-fixtures/access-e2e-harness.js";
+import { createImportableAgentClient } from "./test-fixtures/importable-agent-client.js";
 
 const VERSION = resolveDaemonVersion(import.meta.url);
 
@@ -173,7 +173,12 @@ export default function contribute(server: PluginServerContext) {
     daemonVersion: VERSION,
     pluginsEnabled: true,
     auth: { password: hashDaemonPassword("owner-pw") },
-    agentClients: { claude: createTestAgentClient("claude") },
+    agentClients: {
+      claude: createImportableAgentClient("claude", [
+        { providerHandleId: "session-a", cwd: dirA },
+        { providerHandleId: "session-b", cwd: dirB },
+      ]),
+    },
     plugins: {
       "scope-auth": { source: "directory", path: authDir, enabled: true },
       "z-scope-narrow": { source: "directory", path: narrowDir, enabled: true },
@@ -293,6 +298,57 @@ export default function contribute(server: PluginServerContext) {
     expect(
       (await aliceSdk.workspaces.listArchived()).workspaces.map((entry) => entry.workspaceId),
     ).toEqual([archivedA.workspace.id]);
+
+    // Projects, provider sessions and imports obey it too.
+    await expect(aliceSdk.projects.add(dirA)).resolves.toMatchObject({ projectId: projectAId });
+    await expectAccessDenied(aliceSdk.projects.add(dirB), "project.add B");
+    await expectAccessDenied(aliceSdk.projects.rename(projectBId, "Hacked"), "project.rename B");
+    await expectAccessDenied(aliceSdk.projects.remove(projectBId), "project.remove B");
+    // Only the fake provider: the built-in ones read this machine's real session history.
+    const providers = ["claude"];
+    const aliceSessions = await aliceSdk.agents.listRecentProviderSessions({ providers });
+    expect(aliceSessions.entries.map((entry) => entry.providerHandleId)).toEqual(["session-a"]);
+    await expectAccessDenied(
+      aliceSdk.agents.listRecentProviderSessions({ providers, cwd: dirB }),
+      "fetch_recent_provider_sessions cwd B",
+    );
+    const importB = { providerId: "claude", providerHandleId: "session-b" };
+    await expectAccessDenied(
+      aliceSdk.agents.import({ ...importB, cwd: dirB }),
+      "import_agent cwd B",
+    );
+    await expectAccessDenied(
+      aliceSdk.agents.import({ ...importB, cwd: dirA, workspaceId: wsB.workspace.id }),
+      "import_agent workspaceId B",
+    );
+    const imported = await aliceSdk.agents.import({
+      providerId: "claude",
+      providerHandleId: "session-a",
+      cwd: dirA,
+    });
+    expect(imported.cwd).toBe(dirA);
+
+    // Attention events arrive for agents in scope only. B finishes first, so it would reach Alice
+    // ahead of A if the daemon let it through.
+    const ownerSdk = createPaseoApi(owner);
+    const aliceHeard: string[] = [];
+    const ownerHeardB = Promise.withResolvers<PaseoAgentAttentionEvent>();
+    const aliceHeardA = Promise.withResolvers<PaseoAgentAttentionEvent>();
+    ownerSdk.agents.subscribeAttention((event) => {
+      if (event.agentId === agentB.id) ownerHeardB.resolve(event);
+    });
+    aliceSdk.agents.subscribeAttention((event) => {
+      aliceHeard.push(event.agentId);
+      if (event.agentId === agentA.id) aliceHeardA.resolve(event);
+    });
+    // Round trips, so the daemon has both subscriptions before an agent runs.
+    await Promise.all([owner.fetchAgent(agentA.id), alice.fetchAgent(agentA.id)]);
+    await owner.sendAgentMessage(agentB.id, "Say hello");
+    await expect(ownerHeardB.promise).resolves.toMatchObject({ reason: "finished" });
+    await owner.sendAgentMessage(agentA.id, "Say hello");
+    await expect(aliceHeardA.promise).resolves.toMatchObject({ reason: "finished" });
+    expect(aliceHeard).toEqual([agentA.id]);
+    await ownerSdk.dispose();
     await aliceSdk.dispose();
 
     // Without workspace.manage a session can read the catalog and recovery state, not change them.
@@ -314,6 +370,13 @@ export default function contribute(server: PluginServerContext) {
       bobSdk.workspaces.labels.delete("Bob"),
       "workspace.label.delete without manage",
     );
+    await expectAccessDenied(bobSdk.projects.add(dirA), "project.add without manage");
+    await expectAccessDenied(
+      bobSdk.projects.rename(projectAId, "Bob"),
+      "project.rename without manage",
+    );
+    await expectAccessDenied(bobSdk.projects.remove(projectAId), "project.remove without manage");
+    await expect(bobSdk.usage.list()).resolves.toEqual({ reports: expect.any(Array) });
     await bobSdk.dispose();
 
     // Path-only session can resolve visible project IDs for project.icon.get.

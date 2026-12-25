@@ -2718,3 +2718,87 @@ describe("plugin terminal stream SDK boundary", () => {
     ).toEqual([]);
   }, 30_000);
 });
+
+describe("plugin projects, agent import and usage SDK boundary", () => {
+  it("types them for client and server plugins without wire fields", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoAgentAttentionEvent,
+        PaseoAgentHandle,
+        PaseoApi,
+        PaseoProject,
+        PaseoRecentProviderSession,
+        PaseoRecentProviderSessionsResult,
+        PaseoUsageReportEntry,
+        ProjectRemoveBlockedError,
+        ProjectRemoveBlockedWorkspace,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      // Collected per variant: a key on any one member of the union is a leak.
+      type Leaked<U, K extends PropertyKey> = U extends unknown ? Extract<keyof U, K> : never;
+      type WireField = "requestId" | "subscriptionId";
+      const attentionIsWireFree: [Leaked<PaseoAgentAttentionEvent, WireField>] extends [never]
+        ? true
+        : false = true;
+      const sessionsAreWireFree: [Leaked<PaseoRecentProviderSessionsResult, WireField>] extends [never]
+        ? true
+        : false = true;
+      type UsageResult = Awaited<ReturnType<PaseoApi["usage"]["list"]>>;
+      const usageIsWireFree: [Leaked<UsageResult, WireField>] extends [never] ? true : false = true;
+
+      function blockedBy(error: ProjectRemoveBlockedError): ProjectRemoveBlockedWorkspace[] {
+        return error.blocked;
+      }
+
+      async function manage(paseo: PaseoApi) {
+        const project: PaseoProject = await paseo.projects.add("/repo", { timeoutMs: 1_000 });
+        const { customName } = await paseo.projects.rename(project.projectId, null);
+        const { removedWorkspaceIds } = await paseo.projects.remove(project.projectId, {
+          force: true,
+          requestId: "remove",
+        });
+
+        const page = await paseo.agents.listRecentProviderSessions({
+          cwd: "/repo",
+          providers: ["claude"],
+          limit: 5,
+        });
+        const sessions: PaseoRecentProviderSession[] = page.entries;
+        const agent: PaseoAgentHandle = await paseo.agents.import({
+          providerId: "claude",
+          providerHandleId: "session",
+          cwd: "/repo",
+          newWorkspace: true,
+          labels: { source: "plugin" },
+        });
+        await paseo.agents.import({
+          providerId: "claude",
+          providerHandleId: "session",
+          cwd: "/repo",
+          // @ts-expect-error only the current import form is public
+          sessionId: "session",
+        });
+        // @ts-expect-error the daemon requires the session's directory
+        await paseo.agents.import({ providerId: "claude", providerHandleId: "session" });
+
+        const unsubscribe: () => void = paseo.agents.subscribeAttention((event) => {
+          if (event.reason === "permission") event.agentId.concat(event.timestamp);
+        });
+        const { reports } = await paseo.usage.list({
+          agentId: agent.id,
+          forceRefresh: true,
+          onReport: (report: PaseoUsageReportEntry) => report.sourceLabel,
+        });
+        return { customName, removedWorkspaceIds, sessions, unsubscribe, reports, blockedBy };
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [manage(server.paseo), manage(context.paseo), manage(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});

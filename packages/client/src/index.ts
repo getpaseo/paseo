@@ -3,6 +3,20 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 export type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { createHostActions, type PaseoHostActions } from "./hosts/index.js";
+import {
+  importProviderSession,
+  listRecentProviderSessions,
+  type PaseoAgentImportOptions,
+  type PaseoRecentProviderSessionsOptions,
+  type PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
+import {
+  addProject,
+  removeProject,
+  renameProject,
+  type PaseoProjectRemoveOptions,
+} from "./projects/index.js";
+import { createUsageActions, type PaseoUsageActions } from "./usage/index.js";
 import { requireHostFeature } from "./host-features/index.js";
 import {
   assignWorkspaceLabel,
@@ -39,6 +53,19 @@ export type {
   PaseoWorkspaceScript,
   PaseoWorkspaceScriptsHandle,
 } from "./workspace-scripts/index.js";
+export type {
+  PaseoAgentImportOptions,
+  PaseoRecentProviderSession,
+  PaseoRecentProviderSessionsOptions,
+  PaseoRecentProviderSessionsResult,
+} from "./agent-import/index.js";
+export type { PaseoProjectRemoveOptions } from "./projects/index.js";
+export type {
+  PaseoUsageActions,
+  PaseoUsageListOptions,
+  PaseoUsageReportEntry,
+} from "./usage/index.js";
+export type { ProjectRemoveBlockedWorkspace } from "@getpaseo/protocol/messages";
 import {
   createProviderSubagentsHandle,
   type PaseoAgentProviderSubagentsHandle,
@@ -135,6 +162,7 @@ import {
   AgentProviderSwitchError,
   attachAccessAccountsListener,
   DaemonClient,
+  type AgentAttentionRequiredNotification,
   SDK_CLIENT_CAPABILITIES,
   type AccessAccountsSnapshot,
   type AccessSessionEvictTarget,
@@ -146,6 +174,7 @@ export {
   AgentProviderSwitchError,
   DaemonRpcError,
   HostFeatureUnsupportedError,
+  ProjectRemoveBlockedError,
   buildDeviceAuthTranscript,
   createMemoryDeviceKeyStore,
   DEVICE_AUTH_TRANSCRIPT_PREFIX,
@@ -436,6 +465,23 @@ export interface PaseoWorkspaceHandle {
 
 export interface PaseoProjectActions {
   list(options?: PaseoProjectListOptions): Promise<PaseoProjectListResult>;
+  /** Registers a directory on the host as a project. Returns the existing one if registered. */
+  add(cwd: string, options?: PaseoRequestOptions): Promise<PaseoProject>;
+  /** `null` or a blank name returns the project to its own name. */
+  rename(
+    projectId: string,
+    customName: string | null,
+    options?: PaseoRequestOptions,
+  ): Promise<{ customName: string | null }>;
+  /**
+   * Removes the project and archives its workspaces. Rejects with `ProjectRemoveBlockedError` when
+   * any workspace has archive warnings, unless `force` is true. Waits without a deadline unless
+   * `timeoutMs` is set.
+   */
+  remove(
+    projectId: string,
+    options?: PaseoProjectRemoveOptions,
+  ): Promise<{ removedWorkspaceIds: string[] }>;
   subscribe(handler: PaseoProjectUpdateHandler): () => void;
 }
 
@@ -687,6 +733,9 @@ export type PaseoAgentStream = Extract<SessionOutboundMessage, { type: "agent_st
 
 export type PaseoAgentUpdateHandler = (update: PaseoAgentUpdate) => void;
 
+/** An agent finished, failed or asked for permission. */
+export type PaseoAgentAttentionEvent = AgentAttentionRequiredNotification;
+
 export type PaseoAgentTimelineEvent =
   | PaseoAgentStream
   | {
@@ -918,6 +967,18 @@ export interface PaseoAgentActions {
   list(options?: PaseoAgentListOptions): Promise<PaseoAgentListResult>;
   ref(agent: string | PaseoAgent): PaseoAgentHandle;
   create(options: PaseoAgentCreateOptions): Promise<PaseoAgentHandle>;
+  /** Lists sessions the providers hold on the host that `import` can bring in. */
+  listRecentProviderSessions(
+    options?: PaseoRecentProviderSessionsOptions,
+  ): Promise<PaseoRecentProviderSessionsResult>;
+  /** Imports a provider session as an agent. */
+  import(options: PaseoAgentImportOptions): Promise<PaseoAgentHandle>;
+  /**
+   * Calls `listener` when an agent finishes, fails or asks for permission. Asks the host for these
+   * events until the returned function or `dispose()` is called. `shouldNotify` is false: this
+   * subscription does not volunteer to show the notification.
+   */
+  subscribeAttention(listener: (event: PaseoAgentAttentionEvent) => void): () => void;
   /**
    * Local event subscription over the low-level driver's agent_update stream.
    * The returned function only removes this SDK listener.
@@ -1002,6 +1063,7 @@ export interface PaseoProviderActions {
     provider: PaseoAgentProvider,
     options?: { requestId?: string },
   ): Promise<PaseoProviderDiagnosticResult>;
+  /** @deprecated Use `usage.list()`, which also reports plugin usage sources. */
   listUsage(options?: PaseoProviderUsageOptions): Promise<PaseoProviderUsageResult>;
   subscribe(handler: (update: PaseoProviderSnapshotUpdate) => void): () => void;
 }
@@ -1079,6 +1141,7 @@ export interface PaseoApi {
   readonly projects: PaseoProjectActions;
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
+  readonly usage: PaseoUsageActions;
   readonly config: PaseoConfigActions;
 }
 
@@ -1262,7 +1325,7 @@ export function createPaseoApi(
     ownObservation(() => daemonClient.observeEvents(events, options));
 
   const subscribeEvent = (
-    event: "project.update" | "providers_snapshot_update",
+    event: "project.update" | "providers_snapshot_update" | "agent_attention_required",
     update: (message: SessionOutboundMessage) => void,
   ): (() => void) => {
     const observation = observeEvents([event]);
@@ -1332,6 +1395,10 @@ export function createPaseoApi(
     terminals,
     projects: {
       list: (options) => daemonClient.listProjects(options),
+      add: (cwd, options) => addProject(daemonClient, cwd, options),
+      rename: (projectId, customName, options) =>
+        renameProject(daemonClient, projectId, customName, options),
+      remove: (projectId, options) => removeProject(daemonClient, projectId, options),
       subscribe: (handler) => {
         return subscribeEvent("project.update", (message) => {
           if (message.type === "project.update") handler(message.payload);
@@ -1376,6 +1443,15 @@ export function createPaseoApi(
       list: listAgents,
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
+      listRecentProviderSessions: (options) => listRecentProviderSessions(daemonClient, options),
+      import: async (options) =>
+        createAgentHandle(await importProviderSession(daemonClient, options)),
+      subscribeAttention: (listener) =>
+        subscribeEvent("agent_attention_required", (message) => {
+          if (message.type !== "agent_attention_required") return;
+          const { subscriptionId: _subscriptionId, ...event } = message.payload;
+          listener(event);
+        }),
       subscribe: listenAgents,
     },
     authentication: {
@@ -1426,6 +1502,7 @@ export function createPaseoApi(
         });
       },
     },
+    usage: createUsageActions(daemonClient),
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),

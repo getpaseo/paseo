@@ -1333,6 +1333,7 @@ export type FetchRecentProviderSessionsOptions = Omit<
   "type" | "requestId"
 > & {
   requestId?: string;
+  timeout?: number;
 };
 export type FetchRecentProviderSessionEntry = FetchRecentProviderSessionsPayload["entries"][number];
 type FetchWorkspacesPayload = Extract<
@@ -1588,6 +1589,8 @@ export class DaemonRpcError extends Error {
 export interface RemoveProjectOptions {
   force?: boolean;
   requestId?: string;
+  /** Unset waits for the host however long the removal takes. */
+  timeout?: number;
 }
 
 export class ProjectRemoveBlockedError extends Error {
@@ -3714,7 +3717,7 @@ export class DaemonClientCore {
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
-      timeout: RECENT_PROVIDER_SESSIONS_TIMEOUT_MS,
+      timeout: options?.timeout ?? RECENT_PROVIDER_SESSIONS_TIMEOUT_MS,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "fetch_recent_provider_sessions_response") {
@@ -3965,9 +3968,10 @@ export class DaemonClientCore {
     });
   }
 
-  async addProject(cwd: string, requestId?: string): Promise<ProjectAddPayload> {
+  async addProject(cwd: string, requestId?: string, timeout?: number): Promise<ProjectAddPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: {
         type: "project.add.request",
         cwd,
@@ -4572,9 +4576,11 @@ export class DaemonClientCore {
     projectId: string,
     customName: string | null,
     requestId?: string,
+    timeout?: number,
   ): Promise<{ customName: string | null }> {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: {
         type: "project.rename.request",
         projectId,
@@ -4617,7 +4623,7 @@ export class DaemonClientCore {
       },
       // Project removal archives each active workspace and may run teardown/manager disposal,
       // each bounded on the daemon; wait for the terminal response or transport disconnect.
-      timeout: 0,
+      timeout: options.timeout ?? 0,
     });
     if (!payload.accepted) {
       if (payload.blocked && payload.blocked.length > 0) {
@@ -4833,8 +4839,11 @@ export class DaemonClientCore {
     return status.agent;
   }
 
-  async importAgent(input: ImportAgentInput): Promise<AgentSnapshotPayload> {
-    const requestId = this.createRequestId();
+  async importAgent(
+    input: ImportAgentInput,
+    options?: DaemonRequestOptions,
+  ): Promise<AgentSnapshotPayload> {
+    const requestId = this.createRequestId(options?.requestId);
     const message = this.codec.parseInbound({
       type: "import_agent_request",
       requestId,
@@ -4850,6 +4859,7 @@ export class DaemonClientCore {
     const status = await this.sendRequest({
       requestId,
       message,
+      timeout: options?.timeout,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "status") {
@@ -8156,9 +8166,10 @@ export class DaemonClientCore {
     );
   }
 
-  async listProviderUsage(options?: { requestId?: string }): Promise<ProviderUsageListPayload> {
+  async listProviderUsage(options?: DaemonRequestOptions): Promise<ProviderUsageListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options?.requestId,
+      timeout: options?.timeout,
       message: {
         type: "provider.usage.list.request",
       },
@@ -8169,6 +8180,7 @@ export class DaemonClientCore {
     options?: {
       agentId?: string;
       requestId?: string;
+      timeout?: number;
       forceRefresh?: boolean;
       reportIds?: string[];
     },
@@ -8176,7 +8188,8 @@ export class DaemonClientCore {
   ): Promise<UsageListReportsPayload> {
     const features = this.hostFeatures();
     if (!supportsUsageReports(features)) {
-      throw new Error("Update the host to see usage.");
+      // The older of the two flags: a host without it has neither.
+      throw new HostFeatureUnsupportedError("providerUsageList", "Update the host to see usage.");
     }
     if (options?.agentId !== undefined && options.reportIds !== undefined)
       throw new Error("agentId and reportIds cannot be combined");
@@ -8185,7 +8198,10 @@ export class DaemonClientCore {
       if (options?.agentId !== undefined)
         return { requestId: this.createRequestId(options.requestId), reports: [] };
       // Released hosts serve a five-minute cache and have no forceRefresh option.
-      const payload = await this.listProviderUsage({ requestId: options?.requestId });
+      const payload = await this.listProviderUsage({
+        requestId: options?.requestId,
+        timeout: options?.timeout,
+      });
       return {
         requestId: payload.requestId,
         reports: payload.providers
@@ -8246,6 +8262,7 @@ export class DaemonClientCore {
     try {
       const response = await this.sendRequest({
         requestId,
+        timeout: options?.timeout,
         message: {
           type: "usage.list_reports.request",
           requestId,

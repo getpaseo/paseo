@@ -48,12 +48,29 @@ Create a new client after `close()`.
 
 ## `client.agents` {#clientagents}
 
-| Method               | Result                 | Behavior                                                                                                     |
-| -------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `list(options?)`     | `PaseoAgentListResult` | Lists a page of agents. `scope`, `filter`, `sort`, `page`, and `subscribe` match the daemon directory query. |
-| `create(options)`    | `PaseoAgentHandle`     | Creates an agent and a fresh workspace for `cwd`. Requires `config`.                                         |
-| `ref(agentOrId)`     | `PaseoAgentHandle`     | Creates a local handle without fetching.                                                                     |
-| `subscribe(handler)` | Unsubscribe function   | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.               |
+| Method                                 | Result                              | Behavior                                                                                                     |
+| -------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `list(options?)`                       | `PaseoAgentListResult`              | Lists a page of agents. `scope`, `filter`, `sort`, `page`, and `subscribe` match the daemon directory query. |
+| `create(options)`                      | `PaseoAgentHandle`                  | Creates an agent and a fresh workspace for `cwd`. Requires `config`.                                         |
+| `ref(agentOrId)`                       | `PaseoAgentHandle`                  | Creates a local handle without fetching.                                                                     |
+| `subscribe(handler)`                   | Unsubscribe function                | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.               |
+| `listRecentProviderSessions(options?)` | `PaseoRecentProviderSessionsResult` | Lists sessions the providers hold on the host that can be imported.                                          |
+| `import(options)`                      | `PaseoAgentHandle`                  | Imports a provider session as an agent.                                                                      |
+| `subscribeAttention(listener)`         | Unsubscribe function                | Calls `listener` when an agent finishes, fails, or asks for permission.                                      |
+
+`listRecentProviderSessions` filters by `cwd`, `providers`, `since` (ISO timestamp), `limit`, and `query`. The result has `entries`, `filteredAlreadyImportedCount`, and `providerErrors`, which names the providers that could not be asked. `query` requires host feature `importSessionSearch`.
+
+`import` takes `providerId`, `providerHandleId`, and `cwd` from a listed entry. It imports into the workspace open for `cwd`, opening one if there is none. Pass `workspaceId` to pick another workspace whose directory is `cwd` (requires host feature `importSessionWorkspaceTarget`), or `newWorkspace: true` to create one. It also accepts `labels`. Hosts that predate `newWorkspace` ignore it and reuse the workspace open for `cwd`.
+
+```ts
+const { entries } = await client.agents.listRecentProviderSessions({ cwd, limit: 1 });
+if (entries[0]) {
+  const { providerId, providerHandleId } = entries[0];
+  const agent = await client.agents.import({ providerId, providerHandleId, cwd });
+}
+```
+
+`subscribeAttention` asks the host for attention events until you call the returned function or dispose the API. Each event has `agentId`, `reason` (`"finished"`, `"error"`, or `"permission"`), `timestamp`, and `shouldNotify`, which is `false` because this subscription does not volunteer to show the notification.
 
 `list({ subscribe: {} })` also returns a `subscriptionId` and an owned `subscription`. Its `subscribe({ snapshot, update, error? })` callbacks receive the snapshot before scoped wire updates; `release()` ends that observation. Capable daemons assign the ID and keep observations independent. Older daemons use local IDs and their established shared delivery behavior. Plain lists create no observation. The same contract applies to workspace lists. See [Providers and events](/docs/sdk/providers-and-events).
 
@@ -154,10 +171,28 @@ A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenC
 
 ## `client.projects` {#clientprojects}
 
-| Method               | Result                   | Behavior                                                                                       |
-| -------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `list(options?)`     | `PaseoProjectListResult` | Lists every registered project, including projects with no active workspaces.                  |
-| `subscribe(handler)` | Unsubscribe function     | Requests future project updates; unsubscribe releases demand. `list()` supplies initial state. |
+| Method                                    | Result                    | Behavior                                                                                          |
+| ----------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `list(options?)`                          | `PaseoProjectListResult`  | Lists every registered project, including projects with no active workspaces.                     |
+| `subscribe(handler)`                      | Unsubscribe function      | Requests future project updates; unsubscribe releases demand. `list()` supplies initial state.    |
+| `add(cwd, options?)`                      | `PaseoProject`            | Registers a directory on the host as a project. Returns the existing project if it is registered. |
+| `rename(projectId, customName, options?)` | `{ customName }`          | Sets the project's name. `null` returns it to its own name.                                       |
+| `remove(projectId, options?)`             | `{ removedWorkspaceIds }` | Removes the project and archives its workspaces.                                                  |
+
+`remove` rejects with `ProjectRemoveBlockedError` when any workspace has archive warnings. `error.blocked` lists each such `workspaceId` with its `warnings`. Pass `force: true` to remove anyway. The call waits without a deadline unless you set `timeoutMs`.
+
+```ts
+import { ProjectRemoveBlockedError } from "@getpaseo/client";
+
+try {
+  await client.projects.remove(projectId);
+} catch (error) {
+  if (!(error instanceof ProjectRemoveBlockedError)) throw error;
+  console.log(error.blocked);
+}
+```
+
+In plugin code, match `error.name === "ProjectRemoveBlockedError"`.
 
 See [Providers and events](/docs/sdk/providers-and-events#follow-provider-catalog-changes) for explicit event observation and cleanup.
 
@@ -337,8 +372,22 @@ await stream.release();
 | `listControls(draftConfig, options?)` | `PaseoProviderControlsResult` | Returns the controls a draft agent would show and the options it would run with, resolved from `config.json` defaults and the draft's `providerOptions`. |
 | `listFeatures(draftConfig, options?)` | `PaseoProviderFeaturesResult` | Deprecated; use `listControls`.                                                                                                                          |
 | `diagnostic(provider)`                | Diagnostic result             | Returns human-readable setup diagnostics.                                                                                                                |
-| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | Returns normalized subscription windows, balances, and provider details. Rejects with an update-host error when unsupported. Options: `requestId`.       |
+| `listUsage(options?)`                 | `PaseoProviderUsageResult`    | Deprecated; use [`usage.list`](#clientusage).                                                                                                            |
 | `subscribe(handler)`                  | Unsubscribe function          | Requests future catalog updates; unsubscribe releases demand.                                                                                            |
+
+## `client.usage` {#clientusage}
+
+| Method           | Result        | Behavior                                                                     |
+| ---------------- | ------------- | ---------------------------------------------------------------------------- |
+| `list(options?)` | `{ reports }` | Reads one usage report per account, from providers and plugin usage sources. |
+
+Options are `agentId` (the account that agent runs on), `reportIds` (not combined with `agentId`), `forceRefresh`, `onReport`, `requestId`, and `timeoutMs`. `onReport` receives each report as the host produces it. Older hosts call it for none, ignore `forceRefresh`, and return no reports for `agentId`.
+
+```ts
+const { reports } = await client.usage.list({
+  onReport: (report) => console.log(report.sourceLabel, report.report.status),
+});
+```
 
 ## `client.config` {#clientconfig}
 

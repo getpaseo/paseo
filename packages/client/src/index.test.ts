@@ -6,6 +6,7 @@ import {
   createPaseoApi,
   createPaseoClient,
   HostFeatureUnsupportedError,
+  ProjectRemoveBlockedError,
 } from "./index.js";
 import {
   encodeTerminalStreamFrame,
@@ -15,10 +16,12 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
 import type {
   PaseoAgent,
+  PaseoAgentAttentionEvent,
   PaseoAgentHandle,
   PaseoClient,
   PaseoClientConfig,
   PaseoTerminalStreamEvent,
+  PaseoUsageReportEntry,
   PaseoWorkspace,
   PaseoWorkspaceLabelUpdate,
 } from "./index.js";
@@ -345,6 +348,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "projects",
     "providers",
     "terminals",
+    "usage",
     "workspaces",
   ]);
   expect("connect" in paseo).toBe(false);
@@ -3185,6 +3189,8 @@ interface RequestCall extends GatedSdkCall {
   call: (client: PaseoClient, options?: { timeoutMs: number }) => Promise<unknown>;
 }
 
+const IMPORTABLE_SESSION = { providerId: "claude", providerHandleId: "session-1", cwd: "/repo" };
+
 /** Calls that take request options. Each is checked for its gate and its `timeoutMs`. */
 const requestOptionCalls: Record<string, RequestCall> = {
   "workspace.clearAttention": { call: (c, o) => c.workspaces.ref("w").clearAttention(o) },
@@ -3236,6 +3242,14 @@ const requestOptionCalls: Record<string, RequestCall> = {
     feature: "workspaceTerminals",
     call: (c, o) => c.terminals.ref("t").rename("Build", o),
   },
+  "projects.add": { feature: "projectAdd", call: (c, o) => c.projects.add("/repo", o) },
+  "projects.rename": { call: (c, o) => c.projects.rename("p", "Name", o) },
+  "projects.remove": { feature: "projectRemove", call: (c, o) => c.projects.remove("p", o) },
+  "agents.listRecentProviderSessions": {
+    call: (c, o) => c.agents.listRecentProviderSessions(o),
+  },
+  "agents.import": { call: (c, o) => c.agents.import({ ...IMPORTABLE_SESSION, ...o }) },
+  "usage.list": { feature: "providerUsageList", call: (c, o) => c.usage.list(o) },
 };
 
 const gatedSdkCalls: Record<string, GatedSdkCall> = {
@@ -3294,6 +3308,14 @@ const gatedSdkCalls: Record<string, GatedSdkCall> = {
   },
   "providers.listUsage": { call: (c) => c.providers.listUsage() },
   ...requestOptionCalls,
+  "agents.listRecentProviderSessions query": {
+    feature: "importSessionSearch",
+    call: (c) => c.agents.listRecentProviderSessions({ query: "fix" }),
+  },
+  "agents.import into a workspace": {
+    feature: "importSessionWorkspaceTarget",
+    call: (c) => c.agents.import({ ...IMPORTABLE_SESSION, workspaceId: "w" }),
+  },
   "workspaces.listArchived before": {
     feature: "archiveHeads",
     call: (c) =>
@@ -3996,7 +4018,7 @@ test("workspace scripts are listed, started and stopped", async () => {
 test.each(Object.entries(requestOptionCalls))(
   "%s waits for the host as long as timeoutMs",
   async (_name, { call }) => {
-    const { client } = await connectClient(WORKSPACE_FEATURES);
+    const { client } = await connectClient({ ...WORKSPACE_FEATURES, ...everyGatedFeature });
     vi.useFakeTimers();
     try {
       let failure: unknown;
@@ -4270,5 +4292,325 @@ test("listed terminals carry their titles", async () => {
   });
 
   await expect(listed).resolves.toMatchObject({ entries: [{ title: "vim" }] });
+  await client.close();
+});
+
+const SDK_FEATURES = {
+  ownedSubscriptions: true,
+  projectAdd: true,
+  projectRemove: true,
+  importSessionSearch: true,
+  importSessionWorkspaceTarget: true,
+  usageSources: true,
+};
+
+const SDK_PROJECT = {
+  projectId: "project_sdk",
+  projectDisplayName: "SDK",
+  projectRootPath: "/repo/sdk",
+  projectKind: "git" as const,
+};
+
+test("projects are added and renamed", async () => {
+  const { client, ws } = await connectClient(SDK_FEATURES);
+
+  const added = client.projects.add("/repo/sdk", { requestId: "add-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.add.request",
+    cwd: "/repo/sdk",
+    requestId: "add-1",
+  });
+  answer(ws, "project.add.response", { project: SDK_PROJECT, error: null });
+  await expect(added).resolves.toMatchObject(SDK_PROJECT);
+
+  const missing = client.projects.add("/missing");
+  answer(ws, "project.add.response", {
+    project: null,
+    error: "Directory not found",
+    errorCode: "directory_not_found",
+  });
+  await expect(missing).rejects.toThrow("Directory not found");
+
+  const renamed = client.projects.rename("project_sdk", "Client", { requestId: "rename-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.rename.request",
+    projectId: "project_sdk",
+    customName: "Client",
+    requestId: "rename-1",
+  });
+  answer(ws, "project.rename.response", {
+    projectId: "project_sdk",
+    accepted: true,
+    customName: "Client",
+    error: null,
+  });
+  await expect(renamed).resolves.toStrictEqual({ customName: "Client" });
+
+  const refused = client.projects.rename("project_gone", null);
+  answer(ws, "project.rename.response", {
+    projectId: "project_gone",
+    accepted: false,
+    customName: null,
+    error: "Project not found",
+  });
+  await expect(refused).rejects.toThrow("Project not found");
+  await client.close();
+});
+
+test("removing a project reports the workspaces that block it until forced", async () => {
+  const { client, ws } = await connectClient(SDK_FEATURES);
+  const blocked = [
+    {
+      workspaceId: "wks_1",
+      warnings: [{ code: "uncommitted_changes", message: "Uncommitted changes" }],
+    },
+  ];
+
+  const refused = client.projects.remove("project_sdk");
+  expect(lastSent(ws)).not.toHaveProperty("force");
+  answer(ws, "project.remove.response", {
+    projectId: "project_sdk",
+    accepted: false,
+    removedWorkspaceIds: [],
+    blocked,
+    error: "Project removal blocked",
+  });
+  const error = await refused.catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(ProjectRemoveBlockedError);
+  expect(error).toMatchObject({ projectId: "project_sdk", blocked });
+
+  const forced = client.projects.remove("project_sdk", { force: true, requestId: "remove-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "project.remove.request",
+    projectId: "project_sdk",
+    force: true,
+    requestId: "remove-1",
+  });
+  answer(ws, "project.remove.response", {
+    projectId: "project_sdk",
+    accepted: true,
+    removedWorkspaceIds: ["wks_1"],
+    error: null,
+  });
+  await expect(forced).resolves.toStrictEqual({ removedWorkspaceIds: ["wks_1"] });
+  await client.close();
+});
+
+test("removing a project without timeoutMs waits until the host answers", async () => {
+  const { client, ws } = await connectClient(SDK_FEATURES);
+  vi.useFakeTimers();
+  try {
+    const removed = client.projects.remove("project_sdk", { requestId: "remove-1" });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    answer(ws, "project.remove.response", {
+      projectId: "project_sdk",
+      accepted: true,
+      removedWorkspaceIds: [],
+      error: null,
+    });
+    await expect(removed).resolves.toStrictEqual({ removedWorkspaceIds: [] });
+  } finally {
+    vi.useRealTimers();
+  }
+  await client.close();
+});
+
+test("recent provider sessions are listed without the wire envelope", async () => {
+  const { client, ws } = await connectClient(SDK_FEATURES);
+  const options = {
+    cwd: "/repo/sdk",
+    providers: ["claude"],
+    since: "2026-05-01T00:00:00.000Z",
+    limit: 5,
+    query: "fix",
+  };
+  const session = {
+    providerId: "claude",
+    providerLabel: "Claude Code",
+    providerHandleId: "session-1",
+    cwd: "/repo/sdk",
+    title: "Fix the build",
+    firstPromptPreview: "fix the build",
+    lastPromptPreview: null,
+    lastActivityAt: "2026-05-16T00:00:00.000Z",
+  };
+
+  const listed = client.agents.listRecentProviderSessions({ ...options, requestId: "recent-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "fetch_recent_provider_sessions_request",
+    requestId: "recent-1",
+    ...options,
+  });
+  answer(ws, "fetch_recent_provider_sessions_response", {
+    entries: [session],
+    filteredAlreadyImportedCount: 2,
+    providerErrors: [{ provider: "codex", message: "Not signed in" }],
+  });
+
+  await expect(listed).resolves.toStrictEqual({
+    entries: [session],
+    filteredAlreadyImportedCount: 2,
+    providerErrors: [{ provider: "codex", message: "Not signed in" }],
+  });
+  await client.close();
+});
+
+test("importing a provider session returns a handle to the new agent", async () => {
+  const { client, ws } = await connectClient(SDK_FEATURES);
+
+  const imported = client.agents.import({
+    ...IMPORTABLE_SESSION,
+    newWorkspace: true,
+    labels: { source: "sdk" },
+    requestId: "import-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "import_agent_request",
+    requestId: "import-1",
+    ...IMPORTABLE_SESSION,
+    newWorkspace: true,
+    labels: { source: "sdk" },
+  });
+  ws.message(
+    sessionMessage({
+      type: "status",
+      payload: {
+        status: "agent_resumed",
+        agentId: "agent_sdk",
+        requestId: "import-1",
+        timelineSize: 3,
+        agent: createAgent({ title: "Imported" }),
+      },
+    }),
+  );
+  const agent = await imported;
+  expect(agent.id).toBe("agent_sdk");
+  expect(agent.title).toBe("Imported");
+
+  const sent = agent.send("Carry on");
+  expect(lastSent(ws)).toMatchObject({
+    type: "send_agent_message_request",
+    agentId: "agent_sdk",
+    text: "Carry on",
+  });
+  answer(ws, "send_agent_message_response", {
+    agentId: "agent_sdk",
+    accepted: true,
+    error: null,
+  });
+  await sent;
+
+  const failed = client.agents.import({ ...IMPORTABLE_SESSION, requestId: "import-2" });
+  ws.message(
+    sessionMessage({
+      type: "status",
+      payload: {
+        status: "agent_create_failed",
+        requestId: "import-2",
+        error: "Session is already imported",
+      },
+    }),
+  );
+  await expect(failed).rejects.toThrow("Session is already imported");
+  await client.close();
+});
+
+test.each(["unsubscribe", "dispose"])(
+  "attention subscriptions ask the host for events until %s",
+  async (ending) => {
+    const { client, ws } = await connectClient(SDK_FEATURES);
+    const events: PaseoAgentAttentionEvent[] = [];
+    const unsubscribe = client.agents.subscribeAttention((event) => events.push(event));
+    expect(lastSent(ws)).toMatchObject({
+      type: "session.events.set_subscription.request",
+      events: ["agent_attention_required"],
+    });
+    acknowledgeObservation(ws, "attention-1");
+
+    const attention = {
+      agentId: "agent_sdk",
+      reason: "finished",
+      timestamp: "2026-05-16T00:00:00.000Z",
+      shouldNotify: false,
+    };
+    ws.message(
+      sessionMessage({
+        type: "agent_attention_required",
+        payload: { subscriptionId: "attention-1", ...attention },
+      }),
+    );
+    expect(events).toStrictEqual([attention]);
+
+    if (ending === "dispose") await client.dispose();
+    else unsubscribe();
+    await vi.waitFor(() =>
+      expect(releaseRequests(ws)).toEqual([
+        expect.objectContaining({ subscriptionId: "attention-1" }),
+      ]),
+    );
+    await client.close();
+  },
+);
+
+test("usage reports stream to onReport and resolve together", async () => {
+  const { client, ws } = await connectClient(SDK_FEATURES);
+  const report = (id: string) => ({
+    id,
+    sourceId: id,
+    sourceLabel: id,
+    account: {},
+    fetchedAt: "2026-05-16T00:00:00.000Z",
+    report: { status: "error", error: "Not signed in" },
+  });
+  const streamed: PaseoUsageReportEntry[] = [];
+
+  const listed = client.usage.list({
+    forceRefresh: true,
+    reportIds: ["claude", "codex"],
+    onReport: (entry) => streamed.push(entry),
+    requestId: "usage-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "usage.list_reports.request",
+    requestId: "usage-1",
+    forceRefresh: true,
+    reportIds: ["claude", "codex"],
+  });
+  answer(ws, "usage.list_reports.update", { report: report("claude") });
+  expect(streamed).toStrictEqual([report("claude")]);
+  ws.message(
+    sessionMessage({
+      type: "usage.list_reports.update",
+      payload: { requestId: "usage-1", report: report("codex") },
+    }),
+  );
+  ws.message(
+    sessionMessage({
+      type: "usage.list_reports.response",
+      payload: { requestId: "usage-1", error: null },
+    }),
+  );
+
+  await expect(listed).resolves.toStrictEqual({
+    reports: [report("claude"), report("codex")],
+  });
+  await client.close();
+});
+
+test("usage.list waits for a streaming host as long as timeoutMs", async () => {
+  const { client } = await connectClient(SDK_FEATURES);
+  vi.useFakeTimers();
+  try {
+    let failure: unknown;
+    void client.usage.list({ agentId: "agent_sdk", timeoutMs: 90_000 }).catch((error: unknown) => {
+      failure = error;
+    });
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(failure).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failure).toMatchObject({ message: expect.stringContaining("90000ms") });
+  } finally {
+    vi.useRealTimers();
+  }
   await client.close();
 });
