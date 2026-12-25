@@ -22,7 +22,7 @@ import {
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
-import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
+import { DEFAULT_CONTENT_MAX_WIDTH, PLUGIN_THEME_NAMES } from "@/styles/theme";
 import { useSessionStore } from "@/stores/session-store";
 import { seedSessionHosts } from "@/test/seed-session";
 import { pluginExecutionApprovals } from "./execution-approval";
@@ -156,14 +156,38 @@ async function mountThemeProbe(
   });
 }
 
-/** Lets stored settings load and save, and the effects they trigger run. */
-async function settle() {
-  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-}
-
 function probeValue(): unknown {
   const text = container?.querySelector('[data-testid="theme-probe"]')?.textContent;
   return JSON.parse(text || "null");
+}
+
+let themeOptions: readonly ThemeCatalogOption[] = [];
+
+function ThemePicker() {
+  themeOptions = useThemeOptions();
+  return null;
+}
+
+function themeOption(id: string) {
+  return themeOptions.find((option) => option.id === id);
+}
+
+/** Retries `assertion`, running the React work that settings reads and writes schedule. */
+async function eventually(assertion: () => void) {
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    assertion();
+  });
+}
+
+/** Picks a theme as the appearance settings do and waits for the plugin screen to follow. */
+async function expectPickedTheme(id: string, appearance: "light" | "dark") {
+  await eventually(() => expect(themeOption(id)).toBeDefined());
+  act(() => themeOption(id)!.select());
+  await eventually(() => {
+    expect(themeOption(id)?.selected).toBe(true);
+    expect(probeValue()).toBe(appearance);
+  });
 }
 
 describe("plugin theme.fontSize", () => {
@@ -213,11 +237,11 @@ describe("plugin theme.appearance", () => {
 
   beforeEach(() => {
     const { themeName, hasAdaptiveThemes } = UnistylesRuntime;
-    const light = UnistylesRuntime.getTheme("light");
-    const dark = UnistylesRuntime.getTheme("dark");
+    // Built-in picks and contributed palettes each have their own light and dark slot.
+    const slots = ["light", "dark", PLUGIN_THEME_NAMES.light, PLUGIN_THEME_NAMES.dark] as const;
+    const saved = slots.map((name) => [name, UnistylesRuntime.getTheme(name)] as const);
     restoreThemes = () => {
-      UnistylesRuntime.updateTheme("light", () => light);
-      UnistylesRuntime.updateTheme("dark", () => dark);
+      for (const [name, theme] of saved) UnistylesRuntime.updateTheme(name, () => theme);
       UnistylesRuntime.setTheme(themeName!);
       UnistylesRuntime.setAdaptiveThemes(hasAdaptiveThemes);
     };
@@ -237,11 +261,6 @@ describe("plugin theme.appearance", () => {
   });
 
   it("follows built-in and plugin-contributed themes on a mounted plugin surface", async () => {
-    let options: readonly ThemeCatalogOption[] = [];
-    function ThemePicker() {
-      options = useThemeOptions();
-      return null;
-    }
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     await mountThemeProbe((theme) => theme.appearance, {
@@ -256,19 +275,10 @@ describe("plugin theme.appearance", () => {
       ),
     });
 
-    const picks = [
-      ["dark", "dark"],
-      ["light", "light"],
-      [`${PLUGIN_ID}/theme/probe-dark`, "dark"],
-      [`${PLUGIN_ID}/theme/probe-light`, "light"],
-    ] as const;
-    for (const [id, appearance] of picks) {
-      await settle();
-      const option = options.find((candidate) => candidate.id === id)!;
-      act(() => option.select());
-      await settle();
-      expect(probeValue()).toBe(appearance);
-    }
+    await expectPickedTheme("dark", "dark");
+    await expectPickedTheme("light", "light");
+    await expectPickedTheme(`${PLUGIN_ID}/theme/probe-dark`, "dark");
+    await expectPickedTheme(`${PLUGIN_ID}/theme/probe-light`, "light");
   });
 });
 
