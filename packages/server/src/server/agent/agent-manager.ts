@@ -15,6 +15,7 @@ import {
   AgentTurnBusyError,
   AgentTurnChangedError,
 } from "./agent-prompt.js";
+import { clearRejectedStructuredGenerationModels } from "./agent-response-loop.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
@@ -1762,6 +1763,7 @@ export class AgentManager {
   }
 
   invalidateProviderAvailability(provider?: AgentProvider): void {
+    clearRejectedStructuredGenerationModels(this, provider);
     if (provider !== undefined) {
       this.providerAvailabilityGeneration.set(
         provider,

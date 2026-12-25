@@ -4,8 +4,11 @@ import {
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   generateStructuredAgentResponseWithFallback,
+  isStructuredGenerationModelRejected,
+  resolveStructuredGenerationCooldownScope,
 } from "./agent/agent-response-loop.js";
 import {
+  hasManualStructuredGenerationProviders,
   resolveStructuredGenerationProviders,
   type StructuredGenerationDaemonConfig,
 } from "./agent/structured-generation-providers.js";
@@ -110,12 +113,24 @@ export async function generateBranchNameFromFirstAgentContext(
     generateStructuredAgentResponseWithFallback;
 
   try {
+    const rememberRejectedModels = !hasManualStructuredGenerationProviders(options.daemonConfig);
+    const cooldownScopeKey = rememberRejectedModels
+      ? await resolveStructuredGenerationCooldownScope(options.cwd)
+      : undefined;
     const providers = options.providerSnapshotManager
       ? await resolveStructuredGenerationProviders({
           cwd: options.cwd,
           providerSnapshotManager: options.providerSnapshotManager,
           daemonConfig: options.daemonConfig,
           currentSelection: options.currentSelection,
+          ...(rememberRejectedModels
+            ? {
+                shouldSkipCandidate: (candidate) =>
+                  isStructuredGenerationModelRejected(options.agentManager, candidate, {
+                    scopeKey: cooldownScopeKey,
+                  }),
+              }
+            : {}),
         })
       : [];
     const result = await generator({
@@ -132,6 +147,7 @@ export async function generateBranchNameFromFirstAgentContext(
       maxRetries: 2,
       providers,
       persistSession: false,
+      rememberRejectedModels,
       logger: options.logger,
       agentConfigOverrides: {
         title: "Branch name generator",
