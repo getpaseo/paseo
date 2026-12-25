@@ -31,12 +31,24 @@ function tracked(s: RepoRefsSnapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);
   return upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : undefined;
 }
+function trackedNonOrigin(s: RepoRefsSnapshot, branch: string): string | undefined {
+  const ref = tracked(s, branch);
+  return ref && !ref.startsWith("refs/remotes/origin/") ? ref : undefined;
+}
+function upstreamDefaultRef(s: RepoRefsSnapshot, branch: string): string | undefined {
+  const head = s.remoteHeads.get("upstream");
+  if (head) return head;
+  const ref = `refs/remotes/upstream/${branch}`;
+  return s.refs.has(ref) ? ref : undefined;
+}
 
 function remoteForBranch(s: RepoRefsSnapshot, branch: string): string | undefined {
   const cached = (remote: string) => {
     const ref = `refs/remotes/${remote}/${branch}`;
     return s.refs.has(ref) ? ref : undefined;
   };
+  const upstream = cached("upstream");
+  if (upstream) return upstream;
   const origin = cached("origin");
   if (origin) return origin;
   const matches = s.remotes
@@ -59,7 +71,10 @@ async function defaultRef(
   knownCurrentBranch?: string | null,
 ): Promise<string | null> {
   const origin = s.remoteHeads.get("origin");
-  if (origin) return tracked(s, origin.slice("refs/remotes/origin/".length)) ?? origin;
+  if (origin) {
+    const branch = origin.slice("refs/remotes/origin/".length);
+    return trackedNonOrigin(s, branch) ?? upstreamDefaultRef(s, branch) ?? origin;
+  }
   if (s.remoteHeads.size === 1) return [...s.remoteHeads.values()][0];
   if (s.remoteHeads.size > 1) {
     const current =
@@ -82,7 +97,7 @@ async function defaultRef(
     );
   }
   for (const branch of conventional) {
-    const ref = tracked(s, branch) ?? remoteForBranch(s, branch);
+    const ref = trackedNonOrigin(s, branch) ?? remoteForBranch(s, branch);
     if (ref) return ref;
   }
   const locals = [...s.refs].filter((ref) => ref.startsWith("refs/heads/"));
@@ -144,7 +159,7 @@ export async function resolveBaseRefInput(
     if (requested.startsWith(`${remote}/`) && s.refs.has(ref)) return ref;
   }
   const ref =
-    tracked(s, requested) ??
+    trackedNonOrigin(s, requested) ??
     remoteForBranch(s, requested) ??
     (s.refs.has(`refs/heads/${requested}`) ? `refs/heads/${requested}` : undefined);
   if (ref) return ref;
