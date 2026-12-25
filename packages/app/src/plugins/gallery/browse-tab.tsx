@@ -1,9 +1,7 @@
-import { router } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { PluginListItem } from "@getpaseo/protocol/messages";
 import type { PluginListingIndex, PluginListing } from "@getpaseo/protocol/plugin-registry";
 import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
@@ -13,8 +11,7 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
-import { usePluginActions } from "./actions";
-import { ListingInstallControl } from "./install-control";
+import { ListingInstallControl, useListingActivity } from "./install-control";
 import {
   ALL_CATEGORIES,
   categoryLabel,
@@ -27,12 +24,12 @@ import {
   listingText,
   type DirectorySort,
 } from "./listing";
-import { usePluginOperation } from "./operations";
+import type { PluginHost } from "./plugin-hosts";
 import { PluginMeta, PluginRow, PluginTile } from "./plugin-row";
-import { usePluginDirectory, usePrefetchPluginListing } from "./queries";
-import { buildPluginListingRoute } from "./routes";
+import type { ListingLinks, usePluginDirectory } from "./queries";
 import { PluginRowsSkeleton } from "./skeletons";
 import { pluginErrorText } from "./error-text";
+import type { PluginGallery } from "./use-plugin-gallery";
 
 const SORTS: DirectorySort[] = ["popular", "recent", "name"];
 // Below this width the featured grid has two columns instead of four.
@@ -55,31 +52,23 @@ export function useListingMeta() {
 }
 
 function ListingRow({
-  serverId,
+  gallery,
   listing,
-  installedPlugin,
-  uninstalling,
   onInstall,
-  onUninstall,
-  onPrepareOpen,
+  links,
 }: {
-  serverId: string;
+  gallery: PluginGallery;
   listing: PluginListing;
-  installedPlugin?: PluginListItem;
-  uninstalling: boolean;
-  onInstall(listing: PluginListing): void;
-  onUninstall(plugin: PluginListItem): void;
-  onPrepareOpen(listingId: string): void;
+  onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
+  links: ListingLinks;
 }) {
   const { i18n } = useTranslation();
+  const compact = useIsCompactFormFactor();
   const meta = useListingMeta();
-  const operation = usePluginOperation(serverId, listing.id);
+  const { progress, installError } = useListingActivity(gallery, listing);
   const { name, description } = listingText(listing, i18n.language);
-  const open = useCallback(
-    () => router.push(buildPluginListingRoute(serverId, listing.id)),
-    [listing.id, serverId],
-  );
-  const prepare = useCallback(() => onPrepareOpen(listing.id), [listing.id, onPrepareOpen]);
+  const open = useCallback(() => links.open(listing.id), [links, listing.id]);
+  const prepare = useCallback(() => links.prepare(listing.id), [links, listing.id]);
   return (
     <PluginRow
       name={name}
@@ -87,45 +76,29 @@ function ListingRow({
       description={description}
       meta={meta(listing)}
       authorAvatar={listingAuthorAvatar(listing)}
-      error={!installedPlugin && operation?.status === "failed" ? operation.error : undefined}
+      error={progress ? undefined : installError}
+      // The host pill needs the room on a phone, and every row in the list ends the same way.
+      chevron={!compact || gallery.scope.kind === "host"}
       onPress={open}
       onPrepareOpen={prepare}
       accessibilityLabel={name}
       testID={`plugin-listing-${listing.id}`}
     >
-      <ListingInstallControl
-        listing={listing}
-        installedPlugin={installedPlugin}
-        operation={operation}
-        uninstalling={uninstalling}
-        onInstall={onInstall}
-        onUninstall={onUninstall}
-      />
+      <ListingInstallControl gallery={gallery} listing={listing} onInstall={onInstall} />
     </PluginRow>
   );
 }
 
 type HoverState = PressableStateCallbackType & { hovered?: boolean };
 
-function FeaturedCard({
-  serverId,
-  listing,
-  onPrepareOpen,
-}: {
-  serverId: string;
-  listing: PluginListing;
-  onPrepareOpen(listingId: string): void;
-}) {
+function FeaturedCard({ listing, links }: { listing: PluginListing; links: ListingLinks }) {
   const { i18n } = useTranslation();
   const meta = useListingMeta();
   const { name, description } = listingText(listing, i18n.language);
   const image = listingFirstImage(listing, i18n.language);
   const source = useMemo(() => (image ? { uri: image } : null), [image]);
-  const open = useCallback(
-    () => router.push(buildPluginListingRoute(serverId, listing.id)),
-    [listing.id, serverId],
-  );
-  const prepare = useCallback(() => onPrepareOpen(listing.id), [listing.id, onPrepareOpen]);
+  const open = useCallback(() => links.open(listing.id), [links, listing.id]);
+  const prepare = useCallback(() => links.prepare(listing.id), [links, listing.id]);
   const cardStyle = useCallback(
     ({ hovered }: HoverState) => [styles.featured, hovered && styles.featuredHovered],
     [],
@@ -161,15 +134,7 @@ function FeaturedCard({
 }
 
 /** Every featured listing: a row to swipe on a phone, a grid of four or two columns otherwise. */
-function Featured({
-  serverId,
-  listings,
-  onPrepareOpen,
-}: {
-  serverId: string;
-  listings: PluginListing[];
-  onPrepareOpen(listingId: string): void;
-}) {
+function Featured({ listings, links }: { listings: PluginListing[]; links: ListingLinks }) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
   const grid = useContainerWidthBelow(FEATURED_FOUR_COLUMNS, { initialIsBelow: false });
@@ -184,7 +149,7 @@ function Featured({
         >
           {listings.map((listing) => (
             <View key={listing.id} style={styles.cellSwipe}>
-              <FeaturedCard serverId={serverId} listing={listing} onPrepareOpen={onPrepareOpen} />
+              <FeaturedCard listing={listing} links={links} />
             </View>
           ))}
         </ScrollView>
@@ -192,7 +157,7 @@ function Featured({
         <View style={styles.featuredGrid} onLayout={grid.onLayout}>
           {listings.map((listing) => (
             <View key={listing.id} style={cellStyle}>
-              <FeaturedCard serverId={serverId} listing={listing} onPrepareOpen={onPrepareOpen} />
+              <FeaturedCard listing={listing} links={links} />
             </View>
           ))}
         </View>
@@ -260,24 +225,17 @@ function FilterMenu<Value extends string>({
  * Browse and typing in search lag. A new query, category or sort starts again at the first page.
  */
 function ListingList({
-  serverId,
+  gallery,
   listings,
-  installed,
   onInstall,
-  onPrepareOpen,
+  links,
 }: {
-  serverId: string;
+  gallery: PluginGallery;
   listings: PluginListing[];
-  installed: ReadonlyMap<string, PluginListItem>;
-  onInstall(listing: PluginListing): void;
-  onPrepareOpen(listingId: string): void;
+  onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
+  links: ListingLinks;
 }) {
   const { t } = useTranslation();
-  const actions = usePluginActions(serverId);
-  const uninstall = useCallback(
-    (plugin: PluginListItem) => void actions.run("remove", plugin),
-    [actions],
-  );
   const [limit, setLimit] = useState(LISTING_PAGE);
   const showMore = useCallback(() => setLimit((value) => value + LISTING_PAGE), []);
   if (!listings.length)
@@ -294,16 +252,10 @@ function ListingList({
         {listings.slice(0, limit).map((listing) => (
           <ListingRow
             key={listing.id}
-            serverId={serverId}
+            gallery={gallery}
             listing={listing}
-            installedPlugin={installed.get(listing.id)}
-            uninstalling={
-              actions.pending?.action === "remove" &&
-              actions.pending.pluginId === installed.get(listing.id)?.id
-            }
             onInstall={onInstall}
-            onUninstall={uninstall}
-            onPrepareOpen={onPrepareOpen}
+            links={links}
           />
         ))}
       </SettingsCard>
@@ -319,20 +271,19 @@ function ListingList({
 }
 
 function Directory({
-  serverId,
+  gallery,
   index,
-  installed,
   query,
   onInstall,
+  links,
 }: {
-  serverId: string;
+  gallery: PluginGallery;
   index: PluginListingIndex;
-  installed: ReadonlyMap<string, PluginListItem>;
   query: string;
-  onInstall(listing: PluginListing): void;
+  onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
+  links: ListingLinks;
 }) {
   const { t, i18n } = useTranslation();
-  const prefetchListing = usePrefetchPluginListing(serverId);
   const [category, setCategory] = useState<string>(ALL_CATEGORIES);
   const [sort, setSort] = useState<DirectorySort>("popular");
   const listings = filterDirectory(index, { query, category, sort }, i18n.language);
@@ -372,17 +323,14 @@ function Directory({
           testID="plugin-sort"
         />
       </View>
-      {featured.length ? (
-        <Featured serverId={serverId} listings={featured} onPrepareOpen={prefetchListing} />
-      ) : null}
+      {featured.length ? <Featured listings={featured} links={links} /> : null}
       <SettingsSection title={listTitle}>
         <ListingList
           key={`${query}\n${category}\n${sort}`}
-          serverId={serverId}
+          gallery={gallery}
           listings={listings}
-          installed={installed}
           onInstall={onInstall}
-          onPrepareOpen={prefetchListing}
+          links={links}
         />
       </SettingsSection>
     </>
@@ -390,19 +338,19 @@ function Directory({
 }
 
 export function BrowseTab({
-  serverId,
-  installed,
+  gallery,
+  directory,
   query,
   onInstall,
+  links,
 }: {
-  serverId: string;
-  /** Installed plugins by the listing they came from. */
-  installed: ReadonlyMap<string, PluginListItem>;
+  gallery: PluginGallery;
+  directory: ReturnType<typeof usePluginDirectory>;
   query: string;
-  onInstall(listing: PluginListing): void;
+  onInstall(listing: PluginListing, hosts?: readonly PluginHost[]): void;
+  links: ListingLinks;
 }) {
   const { t } = useTranslation();
-  const directory = usePluginDirectory(serverId);
   const retry = useCallback(() => void directory.query.refetch(), [directory.query]);
   if (!directory.supported)
     return (
@@ -424,11 +372,11 @@ export function BrowseTab({
   if (!directory.query.data) return <PluginRowsSkeleton testID="plugin-directory-loading" />;
   return (
     <Directory
-      serverId={serverId}
+      gallery={gallery}
       index={directory.query.data}
-      installed={installed}
       query={query}
       onInstall={onInstall}
+      links={links}
     />
   );
 }

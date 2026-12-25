@@ -10,6 +10,8 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { isShown } from "@/test/visibility";
+import type { MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { CompactAttachments, type AttachmentEntry } from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -196,6 +198,21 @@ it("collapses to summary when the row narrows and expands back to chips when wid
   await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
 });
 
+// Nothing waits here, so these see what is drawn before any layout event is delivered.
+it("shows chips that fit before any layout event", () => {
+  mount(inRow(800, <CompactAttachments entries={pair} />));
+
+  expect(isCollapsed()).toBe(false);
+  expect(isShown(find("entry-a-report.csv"))).toBe(true);
+});
+
+it("shows the summary, and no chip, before any layout event when the chips do not fit", () => {
+  mount(inRow(NARROW, <CompactAttachments entries={pair} />));
+
+  expect(isCollapsed()).toBe(true);
+  expect(document.querySelector('[data-testid="entry-a-report.csv"]')).toBeNull();
+});
+
 it("opens the list as a popover anchored to the summary on a wide screen", async () => {
   await page.viewport(1000, 852);
   await expect.poll(() => Dimensions.get("window").width).toBe(1000);
@@ -327,6 +344,42 @@ it("lets the popover list scroll to its last attachment", async () => {
   scroller.scrollTop = scroller.scrollHeight;
   await page.getByRole("button", { name: "Remove file-13.csv" }).click();
   expect(onRemoveLast).toHaveBeenCalledTimes(1);
+});
+
+function wrappableTypeEntries(onRemove: (() => void) | null): AttachmentEntry[] {
+  function entry(name: string, id: string): AttachmentEntry {
+    return {
+      ...fileEntry(name, onRemove),
+      key: id,
+      type: `quote-${id}`,
+      kind: { type: "other", name },
+    };
+  }
+  return [
+    entry("a.md", "335d2812-6dbb-423d-bce8-c87a12345678"),
+    entry("b.md", "fad620c7-a340-414c-b673-a44112345678"),
+    entry("c.txt", "e87a016e-01bc-4f2a-9c12-987612345678"),
+  ];
+}
+
+async function expectStablyCollapsed(frames = 15) {
+  await collapsed();
+  for (let i = 0; i < frames; i++) {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(isCollapsed()).toBe(true);
+  }
+}
+
+const ROOM_700: MeasuredWidthReader = { useSelection: (select) => select(700) };
+
+it("keeps overflowing composer chips collapsed when type labels can wrap", async () => {
+  mount(inRow(700, <CompactAttachments entries={wrappableTypeEntries(noop)} />));
+  await expectStablyCollapsed();
+});
+
+it("keeps overflowing sent message chips collapsed when type labels can wrap", async () => {
+  mount(<CompactAttachments entries={wrappableTypeEntries(null)} room={ROOM_700} />);
+  await expectStablyCollapsed();
 });
 
 function scrollableAncestor(element: HTMLElement): HTMLElement {

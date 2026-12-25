@@ -1401,6 +1401,7 @@ test("workspace and agent panels, Command Center, external links, and cross-host
             remoteAgentId: secondaryAgent.id,
           });
           await primaryClient.reloadPlugin(PANELS_PLUGIN_ID);
+          await approveClientPluginsInUi(page, [PANELS_PLUGIN_ID]);
 
           await runCommand(page, "Open direct collision surface");
           await page.getByRole("button", { name: "Open agent from plugin", exact: true }).click();

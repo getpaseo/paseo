@@ -22,7 +22,6 @@ export function createTestTabStripItem(id: string, isActive: boolean): TabStripI
 export const DEFAULT_TEST_TAB_STRIP_PROPS = {
   onSelect: NOOP,
   onClose: NOOP,
-  onReorder: NOOP,
   renderMenu: NO_MENU,
   renderNewTabMenu: NO_MENU,
   focusModeEnabled: false,
@@ -31,7 +30,6 @@ export const DEFAULT_TEST_TAB_STRIP_PROPS = {
   TabStripProps,
   | "onSelect"
   | "onClose"
-  | "onReorder"
   | "renderMenu"
   | "renderNewTabMenu"
   | "focusModeEnabled"

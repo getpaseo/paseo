@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
-import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { useSelectOnOpen } from "@/hooks/use-select-on-open";
 
 export interface AdaptiveRenameModalProps {
   visible: boolean;
@@ -36,27 +36,13 @@ export function AdaptiveRenameModal({
   const [draft, setDraft] = useState(initialValue);
   const [error, setError] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
-  const inputRef = useRef<EditingTextInputHandle>(null);
+  const selectOnOpen = useSelectOnOpen(visible, initialValue);
 
   useEffect(() => {
     if (!visible) return;
     setDraft(initialValue);
     setError(null);
     setIsPending(false);
-  }, [visible, initialValue]);
-
-  useEffect(() => {
-    if (!visible) return;
-    const length = initialValue.length;
-    const timeout = setTimeout(() => {
-      const node = inputRef.current;
-      if (!node) return;
-      node.focus();
-      if (length > 0) {
-        node.setSelection({ start: 0, end: length });
-      }
-    }, 50);
-    return () => clearTimeout(timeout);
   }, [visible, initialValue]);
 
   const computeError = useCallback(
@@ -119,7 +105,7 @@ export function AdaptiveRenameModal({
     >
       <View style={styles.body}>
         <FormTextInput
-          ref={inputRef}
+          {...selectOnOpen}
           initialValue={initialValue}
           onChangeText={handleChange}
           placeholder={placeholder}

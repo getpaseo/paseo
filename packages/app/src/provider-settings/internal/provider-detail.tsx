@@ -3,32 +3,34 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { ProviderAuthentication } from "@/authentication";
 import { ProviderInstallationSection } from "@/components/provider-installation-section";
-import { useProviderInstallation } from "@/components/provider-installation";
 import {
-  SettingsCard,
-  SettingsDetailRow,
-  SettingsRow,
-  SettingsSection,
-  SettingsSwitch,
-} from "@/components/settings";
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+  useProviderInstallation,
+  type ProviderInstallationRead,
+} from "@/components/provider-installation";
 import { readAcpProviderInstallGuide } from "@/hooks/use-acp-provider-catalog";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
-import { openExternalUrl } from "@/utils/open-external-url";
 import {
   readDetailPresence,
-  readDetailSections,
   readShownInstallation,
+  readShownModels,
   type DetailPresence,
 } from "./detail-sections";
-import { DiagnosticSheet } from "./diagnostic-sheet";
-import { useProviderConfigActions, type ProviderEntry } from "./provider-config";
+import { AdvancedSection } from "./advanced-section";
+import { readMissingSecret } from "./instance-settings";
+import { useSettingValues } from "./use-setting-values";
+import {
+  useProviderConfigActions,
+  useProviderSettingsWriter,
+  type ProviderEntry,
+} from "./provider-config";
 import { ProviderModels } from "./provider-models";
 import { ProviderNotice } from "./provider-notice";
-import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
+import type { ProviderRefresh } from "./provider-refresh";
+import { ProviderSettingsForm } from "./provider-settings-form";
+import { SignInCommand } from "./sign-in-command";
 
 export interface ProviderDetailState {
   provider: string;
@@ -40,12 +42,24 @@ export interface ProviderDetailState {
   /** This page's Remove is running, or has succeeded and the page is closing. */
   removing: boolean;
   remove: () => void;
+  /** The Enabled switch is being saved. */
+  toggling: boolean;
+  setEnabled: (enabled: boolean) => void;
+  installation: ProviderInstallationRead;
+  /** This page's Check again is running. */
+  checking: boolean;
+  /** Asks for the provider's status, version and models again. */
+  checkAgain: () => void;
+  /** The sheet that renames the provider. Each opening is counted, so it starts a fresh form. */
+  renameSheet: { visible: boolean; opening: number };
+  startRenaming: () => void;
+  stopRenaming: () => void;
 }
 
 /**
- * What a provider's detail shows and its Remove, shared by the frame's title and the body. A
- * provider this page removes leaves the host's list before the removal answers; both keep showing
- * it until the frame closes.
+ * What a provider's detail shows and does, shared by the frame's header and the body. A provider
+ * this page removes leaves the host's list before the removal answers; both keep showing it until
+ * the frame closes. A frame is keyed by host and provider, so nothing read for one carries over.
  */
 export function useProviderDetail({
   serverId,
@@ -57,9 +71,20 @@ export function useProviderDetail({
   /** The provider was removed; leave its detail. */
   onRemoved: () => void;
 }): ProviderDetailState {
-  const { entries, error } = useProvidersSnapshot(serverId);
+  const { entries, error, refresh, isRefreshing } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, removing } = useProviderConfigActions(serverId);
+  const { canRemove, remove, removing, setEnabled, togglingProviderId } =
+    useProviderConfigActions(serverId);
+  const installation = useProviderInstallation({ serverId, provider, visible: true });
+  const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
+  const startRenaming = useCallback(
+    () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
+    [],
+  );
+  const stopRenaming = useCallback(
+    () => setRenameSheet(({ opening }) => ({ visible: false, opening })),
+    [],
+  );
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
@@ -70,6 +95,15 @@ export function useProviderDetail({
       return removed;
     });
   }, [label, onRemoved, remove, shown]);
+  const handleSetEnabled = useCallback(
+    (enabled: boolean) => setEnabled(provider, enabled),
+    [provider, setEnabled],
+  );
+  const refreshInstallation = installation.refresh;
+  const checkAgain = useCallback(() => {
+    void refresh([provider]);
+    refreshInstallation();
+  }, [provider, refresh, refreshInstallation]);
   return {
     provider,
     label,
@@ -77,73 +111,102 @@ export function useProviderDetail({
     canRemove,
     removing: removing?.provider === provider,
     remove: handleRemove,
+    toggling: togglingProviderId === provider,
+    setEnabled: handleSetEnabled,
+    installation,
+    checking: isRefreshing || installation.refreshing,
+    checkAgain,
+    renameSheet,
+    startRenaming,
+    stopRenaming,
+  };
+}
+
+/** The parts of a provider's detail that follow from its state. */
+export function readProviderView({
+  detail,
+  entry,
+  instances,
+}: {
+  detail: ProviderDetailState;
+  entry: ProviderEntry;
+  /** The host can set a provider's settings and secrets. */
+  instances: boolean;
+}) {
+  // Only a host that can save the provider's secrets has a field to send the user to.
+  const missingSecret = instances ? readMissingSecret(entry.instanceSettings) : null;
+  const installation = readShownInstallation({
+    entry,
+    installation: detail.installation.state,
+    installGuide: readAcpProviderInstallGuide(detail.provider),
+    secretMissing: missingSecret !== null,
+  });
+  const refresh: ProviderRefresh = {
+    checkedAt: entry.fetchedAt,
+    // The probe running again is a refresh too, whoever asked for it.
+    busy: detail.checking || entry.status === "loading",
+    run: detail.checkAgain,
+  };
+  const models = readShownModels(entry, installation);
+  return {
+    missingSecret,
+    installation,
+    models,
+    refresh,
+    // The model list says when the provider was last checked; without it the status line does.
+    checkedIn: models === "all" ? ("models" as const) : ("status" as const),
   };
 }
 
 /**
- * Everything about one provider, top to bottom: what is wrong, whether it runs, its installation,
- * its linked account, its models, then the rare actions. The page and the sheet frame the same body.
+ * Everything about one provider under its header: an instance's settings and sign-in, its
+ * installation, what it launches, then its custom models and the models it reports. The page and
+ * the sheet frame the same body.
  *
- * Refresh sits with the model list, which is what it is most often pressed for. A provider that
- * lists no models of its own keeps it under Troubleshooting.
+ * The reported models come last: the list comes and goes with the provider's status and its length
+ * changes, so nothing sits under it.
  */
-export function ProviderDetail({
-  serverId,
-  detail,
-}: {
+export function ProviderDetail(props: ProviderDetailProps) {
+  // Keyed so that nothing typed for one account, a secret above all, reaches another.
+  return <AccountDetail key={`${props.serverId}:${props.detail.provider}`} {...props} />;
+}
+
+interface ProviderDetailProps {
   serverId: string;
   detail: ProviderDetailState;
-}) {
-  const { provider, presence, label } = detail;
-  const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
-  const installation = useProviderInstallation({ serverId, provider, visible: true });
-  const refreshInstallation = installation.refresh;
-  const handleRefresh = useCallback(() => {
-    void refresh([provider]);
-    refreshInstallation();
-  }, [provider, refresh, refreshInstallation]);
+}
+
+function AccountDetail({ serverId, detail }: ProviderDetailProps) {
+  const { presence, installation } = detail;
+  const instances = useHostFeature(serverId, "providerInstances");
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
 
   const entry = presence.entry;
-  const shownInstallation = readShownInstallation({
-    entry,
-    installation: installation.state,
-    installGuide: readAcpProviderInstallGuide(provider),
-  });
-  const sections = readDetailSections(entry, shownInstallation);
-  const listsModels = sections.models === "all";
-  const providerRefresh: ProviderRefresh = {
-    checkedAt: entry.fetchedAt,
-    // The probe running again is a refresh too, whoever asked for it.
-    busy: isRefreshing || installation.refreshing || entry.status === "loading",
-    run: handleRefresh,
-  };
+  const view = readProviderView({ detail, entry, instances });
 
   return (
     <View testID="provider-detail">
-      {sections.error !== null ? <ProviderErrorAlert label={label} error={sections.error} /> : null}
-      <EnabledCard serverId={serverId} entry={entry} />
+      {instances && entry.instanceSettings ? (
+        <InstanceSettings
+          serverId={serverId}
+          provider={entry.provider}
+          settings={entry.instanceSettings}
+        />
+      ) : null}
+      {instances && entry.signInCommand ? <SignInCommand command={entry.signInCommand} /> : null}
+      <ProviderAuthentication serverId={serverId} entry={entry} />
       <ProviderInstallationSection
-        state={shownInstallation}
+        state={view.installation}
         updates={installation.updates}
         action={installation.action}
       />
-      <ProviderAuthentication serverId={serverId} entry={entry} />
-      {sections.models ? (
+      {instances ? <AdvancedSection serverId={serverId} provider={entry.provider} /> : null}
+      {view.models ? (
         <ProviderModels
           serverId={serverId}
           entry={entry}
-          refresh={listsModels ? providerRefresh : null}
+          refresh={view.checkedIn === "models" ? view.refresh : null}
         />
-      ) : null}
-      <Troubleshooting
-        serverId={serverId}
-        entry={entry}
-        refresh={listsModels ? null : providerRefresh}
-      />
-      {/* Config no longer owns a provider whose removal has succeeded. */}
-      {detail.removing || detail.canRemove(entry) ? (
-        <DangerZone removing={detail.removing} onRemove={detail.remove} />
       ) : null}
     </View>
   );
@@ -160,114 +223,19 @@ function AbsentProvider({ presence }: { presence: Exclude<DetailPresence, { kind
   return <ProviderNotice message={message} testID={`provider-detail-${presence.kind}`} />;
 }
 
-function ProviderErrorAlert({ label, error }: { label: string; error: string }) {
-  const { t } = useTranslation();
-  return (
-    <View style={settingsStyles.section}>
-      <Alert
-        variant="error"
-        title={t("settings.providers.detail.unavailableTitle", { name: label })}
-        description={error || t("settings.providers.diagnostic.unknownError")}
-        testID="provider-error"
-      />
-    </View>
-  );
-}
-
-function EnabledCard({ serverId, entry }: { serverId: string; entry: ProviderEntry }) {
-  const { t } = useTranslation();
-  const { setEnabled, togglingProviderId } = useProviderConfigActions(serverId);
-  const handleChange = useCallback(
-    (enabled: boolean) => setEnabled(entry.provider, enabled),
-    [entry.provider, setEnabled],
-  );
-  return (
-    <View style={settingsStyles.section}>
-      <SettingsCard>
-        <SettingsSwitch
-          label={t("settings.providers.detail.enabled")}
-          value={entry.enabled}
-          onValueChange={handleChange}
-          disabled={togglingProviderId === entry.provider}
-        />
-      </SettingsCard>
-    </View>
-  );
-}
-
-function Troubleshooting({
+function InstanceSettings({
   serverId,
-  entry,
-  refresh,
+  provider,
+  settings,
 }: {
   serverId: string;
-  entry: ProviderEntry;
-  /** Null when the model list carries Refresh. */
-  refresh: ProviderRefresh | null;
+  provider: string;
+  settings: NonNullable<ProviderEntry["instanceSettings"]>;
 }) {
-  const { t } = useTranslation();
-  const [diagnosticOpen, setDiagnosticOpen] = useState(false);
-  const openDiagnostic = useCallback(() => setDiagnosticOpen(true), []);
-  const closeDiagnostic = useCallback(() => setDiagnosticOpen(false), []);
-  const docsUrl = entry.docsUrl;
-  const openDocs = useCallback(() => {
-    if (docsUrl) void openExternalUrl(docsUrl);
-  }, [docsUrl]);
-
-  return (
-    <SettingsSection title={t("settings.providers.detail.troubleshooting")}>
-      <SettingsCard>
-        {refresh ? <ProviderStatusRow refresh={refresh} /> : null}
-        <SettingsDetailRow
-          label={t("settings.providers.detail.diagnosticReport")}
-          onPress={openDiagnostic}
-          testID="provider-diagnostic-report"
-        />
-        {docsUrl ? (
-          <SettingsDetailRow
-            label={t("settings.providers.detail.docs")}
-            onPress={openDocs}
-            external
-            testID="provider-docs"
-          />
-        ) : null}
-      </SettingsCard>
-      <DiagnosticSheet
-        serverId={serverId}
-        provider={entry.provider}
-        visible={diagnosticOpen}
-        onClose={closeDiagnostic}
-      />
-    </SettingsSection>
-  );
-}
-
-function ProviderStatusRow({ refresh }: { refresh: ProviderRefresh }) {
-  const { t } = useTranslation();
-  const checked = useCheckedLabel(refresh);
-  return (
-    <SettingsRow label={t("settings.providers.detail.status")} hint={checked}>
-      <ProviderRefreshButton refresh={refresh} form="labelled" />
-    </SettingsRow>
-  );
-}
-
-function DangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <SettingsSection title={t("settings.providers.detail.dangerZone")}>
-      <SettingsCard>
-        <SettingsRow
-          label={t("settings.providers.actions.remove")}
-          hint={t("settings.providers.detail.removeHint")}
-        >
-          <Button variant="outline" onPress={onRemove} loading={removing} testID="provider-remove">
-            {removing
-              ? t("settings.providers.actions.removing")
-              : t("settings.providers.remove.confirm")}
-          </Button>
-        </SettingsRow>
-      </SettingsCard>
-    </SettingsSection>
-  );
+  const writer = useProviderSettingsWriter(serverId, provider);
+  const { config } = useDaemonConfig(serverId);
+  const values = useSettingValues({ serverId, providerId: provider, fields: settings.fields });
+  // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
+  if (!config) return null;
+  return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
 }

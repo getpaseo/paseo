@@ -17,6 +17,8 @@ import { i18n } from "@/i18n/i18next";
 import { KeyboardRoot } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { layoutDelivery } from "@/test/resize";
+import { isShown } from "@/test/visibility";
 import { useAgentControlItems } from "./control-items";
 import { composerToolbarGeometry, resolveComposerControlPresentation } from "./layout";
 import { CompactModelSheet } from "./model-sheet";
@@ -203,6 +205,7 @@ function FoldedHarness({
   );
   return (
     <CompactModelSheet
+      targetKey="agent"
       providers={providers}
       selectedProvider="claude"
       selectedModel={selectedModel}
@@ -421,5 +424,62 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
     );
     await nextPaint();
     expect(document.activeElement).not.toBe(requireTestId("dock-touch-no-focus"));
+  });
+});
+
+function labelledProviders(modelLabel: string): ProviderSelectorProvider[] {
+  return [
+    {
+      id: "claude",
+      label: "Claude",
+      modelSelection: {
+        kind: "models",
+        rows: [
+          {
+            favoriteKey: "claude:claude-opus-4",
+            provider: "claude",
+            providerLabel: "Claude",
+            modelId: "claude-opus-4",
+            modelLabel,
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function shownText(testID: string): string | null {
+  const element = queryTestId(testID);
+  return element && isShown(element) ? element.textContent : null;
+}
+
+function shownLabels() {
+  return {
+    model: shownText("combined-model-selector-model-label"),
+    thinking: shownText("combined-model-selector-thinking-label"),
+  };
+}
+
+const settleLayout = () => act(() => layoutDelivery(container!));
+
+// Nothing waits here, so these see what is drawn before any layout event is delivered.
+describe("folded model trigger before layout events", () => {
+  it("draws both labels when they fit", async () => {
+    mount(<FoldedHarness providers={labelledProviders("Fits")} />);
+    expect(shownLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
+
+    await settleLayout();
+    expect(shownLabels()).toEqual({ model: "Fits", thinking: "Extra high" });
+  });
+
+  it("draws the model label alone, shortened at a word, when both do not fit", async () => {
+    const label = "Reasoning Preview With A Name Much Longer Than The Toolbar Has Room For";
+    mount(<FoldedHarness providers={labelledProviders(label)} />);
+    const first = shownLabels();
+    expect(first.thinking).toBeNull();
+    expect(first.model).toMatch(/^Reasoning Preview .*\w…$/);
+
+    await settleLayout();
+    expect(shownLabels()).toEqual(first);
   });
 });

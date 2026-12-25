@@ -6,7 +6,8 @@ export type DaemonPasswordErrorCode =
   | "managed_by_env"
   | "current_password_required"
   | "incorrect_password"
-  | "invalid_password";
+  | "invalid_password"
+  | "would_lock_out_caller";
 
 export class DaemonPasswordError extends Error {
   readonly code: DaemonPasswordErrorCode;
@@ -43,13 +44,16 @@ export interface SetDaemonPasswordInput {
   password: string | null;
   currentPassword?: string;
   isLocalCredential: boolean;
+  /**
+   * Gives the caller a way back in that does not use the password, and says whether it has one.
+   * Asked as the password is about to be removed; unless it answers true, the removal is refused.
+   */
+  ensureSignInWithoutPassword?: () => boolean;
 }
 
-export interface SetDaemonPasswordResult {
-  passwordConfigured: boolean;
-  previousConfigured: boolean;
-  changed: boolean;
-}
+export type SetDaemonPasswordResult =
+  | { changed: false; passwordConfigured: false }
+  | { changed: true; passwordConfigured: boolean; action: DaemonPasswordChangeEvent["action"] };
 
 type ChangeListener = (event: DaemonPasswordChangeEvent) => void;
 
@@ -102,7 +106,7 @@ export class DaemonPasswordStore {
     }
     const versionBefore = this.version;
     const result = await this.limiter.run(() => this.comparePassword(candidate, currentHash));
-    if (result.ok && this.version !== versionBefore && this.passwordHash !== undefined) {
+    if (result.ok && this.version !== versionBefore) {
       return { ok: false, throttled: false };
     }
     return result;
@@ -195,12 +199,18 @@ export class DaemonPasswordStore {
 
     if (input.password === null) {
       if (!previousConfigured) {
-        return { passwordConfigured: false, previousConfigured: false, changed: false };
+        return { changed: false, passwordConfigured: false };
       }
       if (this.version !== versionBefore) {
         throw new DaemonPasswordError(
           "incorrect_password",
           "Daemon password changed while request was in progress",
+        );
+      }
+      if (!input.ensureSignInWithoutPassword?.()) {
+        throw new DaemonPasswordError(
+          "would_lock_out_caller",
+          "Password not removed: this device signs in with the password alone. Removing it, even on the host machine, would lock this device out. If your Paseo app is out of date, update it, reconnect, then remove the password.",
         );
       }
       await this.persistHash?.(null);
@@ -213,7 +223,7 @@ export class DaemonPasswordStore {
         previousConfigured: true,
         source: "mutation",
       });
-      return { passwordConfigured: false, previousConfigured: true, changed: true };
+      return { changed: true, passwordConfigured: false, action: "removed" };
     }
 
     const nextHash = await this.hashPassword(input.password);
@@ -227,13 +237,9 @@ export class DaemonPasswordStore {
     this.passwordHash = nextHash;
     this.version += 1;
     this.limiter.reset();
-    this.notify({
-      action: previousConfigured ? "changed" : "set",
-      configured: true,
-      previousConfigured,
-      source: "mutation",
-    });
-    return { passwordConfigured: true, previousConfigured, changed: true };
+    const action = previousConfigured ? "changed" : "set";
+    this.notify({ action, configured: true, previousConfigured, source: "mutation" });
+    return { changed: true, passwordConfigured: true, action };
   }
 
   private notify(event: DaemonPasswordChangeEvent): void {

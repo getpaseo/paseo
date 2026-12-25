@@ -10,7 +10,7 @@ import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { afterEach, expect, test } from "vitest";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentProjector } from "../agent/agent-projections.js";
-import { AgentStorage } from "../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { DaemonExecutions, type OwnedAgentEvent } from "./daemon-executions.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
 

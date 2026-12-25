@@ -11,13 +11,7 @@ import React, {
   type ReactElement,
   type ReactNode,
 } from "react";
-import {
-  Pressable,
-  Text,
-  View,
-  type PointerEvent as RNPointerEvent,
-  type ScrollView,
-} from "react-native";
+import { Pressable, Text, View, type PointerEvent as RNPointerEvent } from "react-native";
 import Columns2 from "lucide-react-native/icons/columns-2";
 import Rows2 from "lucide-react-native/icons/rows-2";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
@@ -29,6 +23,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 import { SortableInlineList } from "@/components/sortable-inline-list";
+import type { WorkspaceTabDragData } from "@/components/workspace-tab-drag-session";
 import type {
   DraggableListDragHandleProps,
   DraggableRenderItemInfo,
@@ -40,11 +35,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/component
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/keyboard";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
-import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
+import { CONTROL_HEIGHTS, controlHeightForLayout } from "@/components/ui/control-geometry";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
-import { useWorkspaceTabsScroll } from "@/screens/workspace/workspace-tabs-scroll";
+import {
+  useWorkspaceTabsScroll,
+  type WorkspaceTabsScrollHandle,
+} from "@/screens/workspace/workspace-tabs-scroll";
 import {
   WorkspaceTabIcon,
   type WorkspaceTabPresentation,
@@ -72,7 +70,8 @@ import {
   useHorizontalScrollBoundary,
 } from "@/components/ui/horizontal-scroll-boundary";
 
-const DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH = 36;
+// `inlineNewTabButton` inside the padding of `inlineAddButton`.
+const INLINE_ADD_BUTTON_RESERVED_WIDTH = controlHeightForLayout("sm", false) + SPACING[1] * 2;
 const PANE_SPLIT_ACTIONS_HORIZONTAL_PADDING = 2;
 const PANE_SPLIT_ACTIONS_OUTER_MARGIN =
   paneContentToolbarTrailingPadding(false, "glyph") - PANE_SPLIT_ACTIONS_HORIZONTAL_PADDING;
@@ -160,6 +159,7 @@ function WorkspacePaneToolbarActions({
   const { t } = useTranslation();
   const splitRightKeys = useShortcutKeys("paseo/workspace.pane.split.right");
   const splitDownKeys = useShortcutKeys("paseo/workspace.pane.split.down");
+  const maximizeKeys = useShortcutKeys("paseo/workspace.pane.maximize.toggle");
   const splitActionsVisible = showSplitActions && Boolean(onSplitRight && onSplitDown);
   const splitRightLeading = useMemo(
     () => <ThemedColumns2 size={TAB_RAIL_GLYPH_SIZE} uniProps={extraMutedColorMapping} />,
@@ -196,6 +196,7 @@ function WorkspacePaneToolbarActions({
               ? "workspace.tabs.actions.restorePane"
               : "workspace.tabs.actions.maximizePane",
           )}
+          shortcut={maximizeKeys}
           selected={paneMaximized}
           testID={paneMaximized ? "workspace-restore-pane" : "workspace-maximize-pane"}
           onPress={onTogglePaneMaximized}
@@ -291,8 +292,17 @@ export type TabPresentationResolver = (
   render: (presentation: WorkspaceTabPresentation, name: string) => ReactElement,
 ) => ReactElement;
 
-function tabKeyExtractor(item: TabStripItem) {
+export function tabKeyExtractor(item: TabStripItem) {
   return `${item.tab.key}:${item.tab.kind}`;
+}
+
+/** A drag names its tab by id; the list names its items by key. */
+export function resolveTabItemKey(
+  tabs: readonly TabStripItem[],
+  tabId: string | null,
+): string | null {
+  const match = tabs.find((item) => item.tab.tabId === tabId);
+  return match ? tabKeyExtractor(match) : null;
 }
 
 export interface TabStripProps {
@@ -306,7 +316,6 @@ export interface TabStripProps {
   isFocused?: boolean;
   onSelect: (tabId: string) => void;
   onClose: (tabId: string) => Promise<void> | void;
-  onReorder: (tabIds: string[]) => void;
   /** The tab's context menu content. */
   renderMenu: (tab: WorkspaceTabDescriptor, context: TabMenuContext) => ReactNode;
   /** A richer tooltip body than the tab's name, or null to show the name. */
@@ -636,7 +645,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
     rowHorizontalInset: 0,
     actionsReservedWidth: Math.max(
       0,
-      DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH +
+      INLINE_ADD_BUTTON_RESERVED_WIDTH +
         (input.focusModeEnabled ? EXIT_FOCUS_MODE_RESERVED_WIDTH : 0) +
         (input.showPaneSplitActions ? PANE_SPLIT_ACTIONS_RESERVED_WIDTH : 0) +
         (input.showPaneMaximizeAction ? PANE_MAXIMIZE_ACTION_RESERVED_WIDTH : 0),
@@ -644,6 +653,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
     rowPaddingHorizontal: TAB_ROW_PADDING_HORIZONTAL,
     tabGap: TAB_CHIP_GAP,
     minTabWidth: TAB_MIN_WIDTH,
+    maxTabWidth: TAB_MAX_WIDTH,
   };
 }
 
@@ -653,19 +663,21 @@ function buildWorkspaceTabLayoutMetrics(input: {
  * overflow session.
  */
 function OverflowTabScrollView({
-  scrollRef,
+  scroll,
   rail,
   children,
 }: {
-  scrollRef: React.RefObject<ScrollView | null>;
+  scroll: WorkspaceTabsScrollHandle;
   rail: WorkspaceTabRailSurface;
   children: ReactNode;
 }) {
-  const tabScrollBoundary = useHorizontalScrollBoundary();
+  const tabScrollBoundary = useHorizontalScrollBoundary({
+    onViewportChange: scroll.onViewportChange,
+  });
   return (
     <>
       <Animated.ScrollView
-        ref={scrollRef}
+        ref={scroll.ref}
         horizontal
         scrollEnabled
         testID="workspace-tabs-scroll"
@@ -698,7 +710,6 @@ export function TabStrip({
   isFocused = false,
   onSelect,
   onClose,
-  onReorder,
   renderMenu,
   renderTooltip,
   renderNewTabMenu,
@@ -739,36 +750,36 @@ export function TabStrip({
     const activeTab = tabs.find((item) => item.isActive);
     return activeTab ? tabKeyExtractor(activeTab) : null;
   }, [tabs]);
-  const tabsScrollRef = useWorkspaceTabsScroll(
+  const tabKeys = useMemo(() => tabs.map(tabKeyExtractor), [tabs]);
+  const tabsScroll = useWorkspaceTabsScroll(
     layout.requiresHorizontalScrollFallback,
     activeTabKey,
+    tabKeys,
   );
-
-  const handleDragEnd = useCallback(
-    (nextTabs: TabStripItem[]) => {
-      onReorder(nextTabs.map((item) => item.tab.tabId));
-    },
-    [onReorder],
+  const activeDragKey = useMemo(
+    () => resolveTabItemKey(tabs, activeDragTabId),
+    [activeDragTabId, tabs],
   );
 
   const getTabDragData = useMemo(() => {
     if (!paneId) return undefined;
-    return (tab: TabStripItem) => ({
-      kind: "workspace-tab" as const,
-      paneId,
-      tabId: tab.tab.tabId,
-    });
+    return (tab: TabStripItem) =>
+      ({
+        kind: "workspace-tab",
+        paneId,
+        tabId: tab.tab.tabId,
+      }) satisfies WorkspaceTabDragData;
   }, [paneId]);
 
   const sortableItemStyle = useMemo(
     () => ({
       minWidth: TAB_MIN_WIDTH,
-      maxWidth: TAB_MAX_WIDTH,
+      maxWidth: layout.maxTabWidth,
       flexShrink: allowShrink ? 1 : 0,
       marginLeft: TAB_CHIP_GAP / 2,
       marginRight: TAB_CHIP_GAP / 2,
     }),
-    [allowShrink],
+    [allowShrink, layout.maxTabWidth],
   );
 
   const onSidebar = rail === "sidebar";
@@ -784,7 +795,9 @@ export function TabStrip({
       return (
         <TabSlot
           key={`${item.tab.key}:${item.tab.kind}`}
-          item={item}
+          tab={item.tab}
+          isActive={item.isActive}
+          isClosing={item.isClosing}
           resolvePresentation={resolvePresentation}
           isFocused={isFocused}
           isDragging={isActive}
@@ -840,13 +853,11 @@ export function TabStrip({
     <SortableInlineList
       data={tabs}
       keyExtractor={tabKeyExtractor}
-      useDragHandle
-      disabled={!externalDndContext && tabs.length < 2}
-      onDragEnd={handleDragEnd}
       externalDndContext={externalDndContext}
-      activeId={activeDragTabId}
+      activeId={activeDragKey}
       getItemData={getTabDragData}
       itemStyle={sortableItemStyle}
+      onItemLayout={tabsScroll.onItemLayout}
       renderItem={renderTab}
     />
   );
@@ -862,7 +873,7 @@ export function TabStrip({
       <WorkspaceExitFocusModeButton visible={focusModeEnabled} onPress={onExitFocusMode} />
       <View style={styles.tabsScrollContainer}>
         {layout.requiresHorizontalScrollFallback ? (
-          <OverflowTabScrollView scrollRef={tabsScrollRef} rail={rail}>
+          <OverflowTabScrollView scroll={tabsScroll} rail={rail}>
             {tabItems}
           </OverflowTabScrollView>
         ) : (
@@ -900,8 +911,10 @@ export function TabStrip({
   );
 }
 
-function TabSlot({
-  item,
+const TabSlot = React.memo(function TabSlot({
+  tab,
+  isActive,
+  isClosing,
   resolvePresentation,
   isFocused,
   isDragging,
@@ -917,7 +930,9 @@ function TabSlot({
   showDropIndicatorBefore,
   showDropIndicatorAfter,
 }: {
-  item: TabStripItem;
+  tab: WorkspaceTabDescriptor;
+  isActive: boolean;
+  isClosing: boolean;
   resolvePresentation: TabPresentationResolver;
   isFocused: boolean;
   isDragging: boolean;
@@ -938,17 +953,17 @@ function TabSlot({
       {showDropIndicatorBefore ? (
         <View style={[styles.tabDropIndicator, styles.tabDropIndicatorBefore]} />
       ) : null}
-      {resolvePresentation(item.tab, (presentation, name) => (
+      {resolvePresentation(tab, (presentation, name) => (
         <TabChip
-          tab={item.tab}
+          tab={tab}
           index={index}
           tabCount={tabCount}
-          isActive={item.isActive}
+          isActive={isActive}
           isDragging={isDragging}
           isFocused={isFocused}
           allowCloseButton={allowCloseButton}
           rail={rail}
-          isClosingTab={item.isClosing}
+          isClosingTab={isClosing}
           presentation={presentation}
           name={name}
           onSelect={onSelect}
@@ -963,7 +978,7 @@ function TabSlot({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   tabsContainer: {
@@ -1031,9 +1046,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    flexGrow: 1,
+    // Neither the chip nor its wrappers may set `flexGrow`. React Native's Yoga lets a growing child
+    // fill a content-sized parent up to its `maxWidth`, which makes every short tab TAB_MAX_WIDTH
+    // wide. The minimum sits here so the painted pill reaches it, not only the slot around it.
     flexShrink: 1,
-    minWidth: 0,
+    minWidth: TAB_MIN_WIDTH,
     userSelect: "none",
   },
   tabFill: (backdrop: SurfaceBackdrop) => ({
@@ -1042,7 +1059,6 @@ const styles = StyleSheet.create((theme) => ({
   tabHoverFrame: {
     position: "relative",
     flexDirection: "row",
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
   },
@@ -1050,7 +1066,6 @@ const styles = StyleSheet.create((theme) => ({
     position: "relative",
     overflow: "visible",
     flexDirection: "row",
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
   },
@@ -1058,7 +1073,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-    flexGrow: 1,
     flexShrink: 1,
     minWidth: 0,
     userSelect: "none",

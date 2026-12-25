@@ -40,7 +40,7 @@ export function AddProviderSheet({
   const { t } = useTranslation();
   const { entries: catalog } = useAcpProviderCatalog();
   const { entries: providers } = useProvidersSnapshot(serverId);
-  const { add, addingProviderId } = useProviderConfigActions(serverId);
+  const { addFromCatalog, addingProviderId } = useProviderConfigActions(serverId);
   const [search, setSearch] = useState("");
   // Each opening starts from an empty search; the field clears when this changes.
   const [session, setSession] = useState(0);
@@ -67,7 +67,7 @@ export function AddProviderSheet({
   const handleAdd = useCallback(
     (entry: AcpProviderCatalogItem) => {
       const startedIn = sessionRef.current;
-      void add(entry).then((added) => {
+      void addFromCatalog(entry).then((added) => {
         // Closed before the add finished: the provider is added, but the user has moved on.
         if (!added || sessionRef.current !== startedIn) return added;
         endSession();
@@ -75,7 +75,7 @@ export function AddProviderSheet({
         return added;
       });
     },
-    [add, endSession, onAdded],
+    [addFromCatalog, endSession, onAdded],
   );
 
   const header = useMemo<SheetHeader>(

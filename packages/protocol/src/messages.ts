@@ -597,6 +597,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   launchWrap: z.boolean().optional(),
   shownModels: z.array(z.string()).optional(),
   instanceSettings: ProviderInstanceSettingsSnapshotSchema.optional(),
+  signInCommand: z.string().optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -4710,6 +4711,9 @@ export const ServerInfoStatusPayloadSchema = z
         avatarRevision: z.string().nullable(),
       })
       .optional(),
+    // The device credential this connection was admitted with; null when it was admitted without one.
+    // COMPAT(currentCredentialId): added in v0.22.4, remove optional parsing after 2027-06-22.
+    currentCredentialId: z.string().nullable().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -4743,6 +4747,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerInstallation: z.boolean().optional(),
         // COMPAT(pluginAuthentication): added in v0.21.4, remove gate after 2027-06-15.
         pluginAuthentication: z.boolean().optional(),
+        // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
+        providerInstances: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -5031,6 +5037,10 @@ export const ServerInfoStatusPayloadSchema = z
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
         daemonAccounts: z.boolean().optional(),
+        // COMPAT(independentHostPassword): added in v0.23.0, remove gate after 2027-06-25.
+        // The host keeps its password and access control apart, so an owner can turn access
+        // control on or off while a password is set. Older hosts hold it on.
+        independentHostPassword: z.boolean().optional(),
       })
       .optional(),
   })
@@ -6461,18 +6471,23 @@ export const WorkspaceMarkUnreadResponseSchema = z.object({
   }),
 });
 
+export const AgentMessageDispositionSchema = z.enum(["turn_started", "out_of_band", "steered"]);
+export type AgentMessageDisposition = z.infer<typeof AgentMessageDispositionSchema>;
+
 export const SendAgentMessageResponseMessageSchema = z.object({
   type: z.literal("send_agent_message_response"),
   payload: z.object({
     requestId: z.string(),
     agentId: z.string(),
     accepted: z.boolean(),
+    /** How a dispatched message was delivered when it did not stay queued. */
+    disposition: AgentMessageDispositionSchema.optional(),
     deliveryStatus: z.literal("queued").optional(),
     /** The queued message ID when admitted to the daemon queue. */
     messageId: z.string().optional(),
-    /** The behavior applied to a queued agent message. */
+    /** The behavior applied to an agent message. */
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
-    /** What happens to a queued agent message, and how the sender can change it. */
+    /** What happened to the message, and how the sender can change it. */
     guidance: z.string().optional(),
     error: z.string().nullable(),
   }),
@@ -6596,6 +6611,8 @@ export const DaemonAuthPasswordSetResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     passwordConfigured: z.boolean(),
+    // The saved sign-in the host stored for the calling device during this change.
+    enrolledCredentialId: z.string().nullable().optional(),
     disconnectedSessionCount: z.number().int().nonnegative(),
   }),
 });
@@ -8174,6 +8191,9 @@ export const UsageReportSchema = z.discriminatedUnion("status", [
  */
 export const UsageRefreshSchema = z.enum(["automatic", "manual"]);
 export type UsageRefresh = z.infer<typeof UsageRefreshSchema>;
+/** A configured provider, as usage reports name the logins it runs on. */
+const ProviderInstanceRefSchema = z.object({ id: z.string(), label: z.string() });
+export type ProviderInstanceRef = z.infer<typeof ProviderInstanceRefSchema>;
 /**
  * A report's latest outcome. `not_fetched` is a manual source the user has not refreshed since the
  * daemon started; sources never return it.
@@ -8191,6 +8211,8 @@ export const UsageReportEntrySchema = z.object({
   icon: z.string().optional(),
   /** Host hint for whether this report starts shown until the user overrides it. Absent means true. */
   defaultEnabled: z.boolean().optional(),
+  /** Providers running on this account. Absent from older hosts and for logins no provider owns. */
+  providerInstances: z.array(ProviderInstanceRefSchema).optional(),
   /** Absent means "automatic". */
   refresh: UsageRefreshSchema.optional(),
   report: UsageEntryReportSchema,
@@ -9731,6 +9753,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.helloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.evolvableHelloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.deviceAuth]: z.boolean().optional(),
+      [CLIENT_CAPS.keepsHostPassword]: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
       [CLIENT_CAPS.explicitEventSubscriptions]: z.boolean().optional(),
       [CLIENT_CAPS.allProviders]: z.boolean().optional(),
@@ -9780,8 +9803,10 @@ export const KNOWN_HELLO_REJECTED_REASONS = [
   "incompatible_protocol",
   "auth_required",
   "invalid_credential",
+  "credential_revoked",
   "invalid_invite",
   "invite_expired",
+  "invite_used",
   "account_revoked",
 ] as const;
 export type KnownHelloRejectedReason = (typeof KNOWN_HELLO_REJECTED_REASONS)[number];

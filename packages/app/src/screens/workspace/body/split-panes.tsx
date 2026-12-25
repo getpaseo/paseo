@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useActionHandler } from "@/actions";
 import { SplitLayout, type SplitPaneFrame } from "@/components/split-layout";
 import {
   hasMultipleVisiblePanes,
@@ -99,6 +100,17 @@ export function SplitPanes({
     },
     [workspaceKey],
   );
+  const canMaximize = workspaceHasMultiplePanes && !focusModeEnabled;
+  // The pane to restore wins over the focused one, which pane-focus keys can move out of sight.
+  const keyboardTogglePaneId = maximizedPaneId ?? layout.focusedPaneId;
+  useActionHandler(
+    "paseo/workspace.pane.maximize.toggle",
+    () => {
+      if (!keyboardTogglePaneId) return { handled: false };
+      handleTogglePaneMaximized(keyboardTogglePaneId);
+    },
+    { enabled: isWorkspaceFocused && canMaximize && !compact },
+  );
   const splitRoot = useMemo(
     () =>
       resolveSplitLayoutRoot({
@@ -137,7 +149,7 @@ export function SplitPanes({
         renderCompactHeader={renderCompactHeader}
         availableWidth={availableWidth}
         maximized={paneId === effectiveMaximizedPaneId}
-        canMaximize={workspaceHasMultiplePanes}
+        canMaximize={canMaximize}
         onToggleMaximized={handleTogglePaneMaximized}
       />
     ),
@@ -150,7 +162,7 @@ export function SplitPanes({
       renderMainHeader,
       renderCompactHeader,
       effectiveMaximizedPaneId,
-      workspaceHasMultiplePanes,
+      canMaximize,
       handleTogglePaneMaximized,
     ],
   );

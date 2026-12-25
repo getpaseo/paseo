@@ -317,6 +317,8 @@ export const ptBR: TranslationResources = {
       noClipboardImage: "Não há imagem na área de transferência atual. Tente colar pelo teclado.",
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
+      relayFileTooLarge:
+        "{{fileName}} excede o limite de envio de {{size}} do relay. Use uma conexão direta ou Tailscale para enviar arquivos maiores.",
     },
     providerSwitch: {
       switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
@@ -2068,6 +2070,28 @@ export const ptBR: TranslationResources = {
     actions: {
       settings: "Configurações",
     },
+    install: {
+      npm: {
+        install: "Instale o Paseo no seu computador",
+        start: "Inicie",
+        getPairingLink: "Ative o relay para obter um link de pareamento",
+        getQrCode: "Ative o relay para obter um QR code",
+      },
+      docker: {
+        run: "Defina sua própria senha e execute",
+        connect: "Use “{{label}}” com essa senha",
+        guide: "Guia",
+      },
+      desktop: {
+        label: "Desktop",
+        install: "Instale o app no seu computador",
+        download: "Baixar",
+        openSettings: "Abra as Configurações",
+        selectHost: "Selecione seu host",
+        pairDevice: "Escolha “{{label}}”",
+      },
+    },
+    alreadyRunning: "Já está com o Paseo rodando?",
   },
   modelSelector: {
     title: "Selecionar provedor",
@@ -2216,24 +2240,36 @@ export const ptBR: TranslationResources = {
       expiresDays: "Uso único · Expira em {{count}} d",
       expired: "Convite expirado",
       createNew: "Criar novo convite",
+      joined: "{{name}} entrou",
+      devicePaired: "Dispositivo pareado",
+      noLongerActive: "O convite não está mais ativo",
       createFailed: "Não foi possível criar o convite",
       noLink: "O endereço do host mudou enquanto o convite era criado. Tente novamente.",
     },
+    signIn: {
+      notRequired: "Não é preciso entrar",
+      notRequiredHint: "Qualquer pessoa que alcance este host pode conectar",
+      notRequiredOnDirect: "Não é preciso entrar em conexões diretas",
+      notRequiredOnDirectHint: "Convite obrigatório pelo relay",
+      inviteRequired: "Convite obrigatório",
+      inviteRequiredHint: "Somente as pessoas que você convidar podem conectar",
+      passwordOrInviteRequired: "Senha do host ou convite obrigatório",
+      passwordOrInviteRequiredHint: "Qualquer pessoa com um dos dois pode conectar",
+    },
     access: {
-      title: "Controle de acesso",
-      passwordLabel: "Senha",
-      passwordNotSetSummary: "Não definida",
+      title: "Acesso",
+      passwordLabel: "Senha do host",
+      passwordOff: "Desativada",
       passwordNotSetHint: "Qualquer pessoa com um link de pareamento pode conectar",
-      passwordSetSummary: "Definida",
+      passwordOn: "Ativada",
       passwordSetHint: "Obrigatória para conexões remotas",
-      passwordEnvSummary: "Definida pelo ambiente",
-      passwordEnvHint: "Controlada por PASEO_PASSWORD neste host",
+      passwordEnvHint: "Definida por PASEO_PASSWORD",
       yourAccountTitle: "Sua conta",
       sharedTitle: "Acesso compartilhado",
-      enableLabel: "Ativar o controle de acesso",
-      enableHint: "Somente contas convidadas podem se conectar",
-      enableHintPassword: "Contas convidadas e quem tem a senha podem se conectar",
-      enableEnvHint: "Controlado por PASEO_PASSWORD",
+      enableLabel: "Controle de acesso",
+      enableHint: "Os dispositivos precisam entrar para conectar",
+      enableWithPasswordHint: "Convide pessoas para este host",
+      enableLockedHint: "Sempre ativado enquanto este host tiver uma senha",
       relayUpgradeLabel: "Links de relay antigos ainda conectam sem convite.",
       relayUpgradeAction: "Exigir convites pelo relay",
       relayLatchWarning:
@@ -2257,9 +2293,6 @@ export const ptBR: TranslationResources = {
       disableMessage: "Qualquer pessoa na sua rede poderá se conectar sem convite.",
       disableRelayNote: "Conexões pelo relay continuam exigindo convite.",
       disableConfirm: "Desativar",
-      disableRemovePasswordMessage:
-        "Qualquer pessoa na sua rede poderá se conectar sem convite, e a senha do host será removida.",
-      disabling: "Desativando...",
       otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",
       revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
@@ -2304,9 +2337,11 @@ export const ptBR: TranslationResources = {
       setInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão desta senha. Este dispositivo permanece conectado.",
       setInfoAccessControl:
-        "Uma senha mantém o controle de acesso ativado. Outros dispositivos remotos desconectam imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
+        "Uma senha mantém o controle de acesso ativado. Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da senha ou de um convite. Este dispositivo permanece conectado.",
       changeInfo:
         "Outros dispositivos remotos desconectam imediatamente e precisarão da nova senha. Este dispositivo permanece conectado.",
+      changeInfoAccessControl:
+        "Dispositivos com acesso próprio continuam conectados. As outras conexões remotas são encerradas imediatamente e precisam da nova senha ou de um convite. Este dispositivo permanece conectado.",
       removeWarning:
         "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
       removeWarningKeepsAccessControl:
@@ -2434,16 +2469,26 @@ export const ptBR: TranslationResources = {
     },
     inviteRequired: {
       title: "Convite necessário",
-      description: "{{hostName}} só aceita contas convidadas. Peça um convite a um proprietário.",
+      description:
+        "Apenas contas convidadas podem usar {{hostName}}. Peça um convite a um proprietário.",
     },
     accessRevoked: {
       title: "Acesso revogado",
       description: "Um proprietário removeu seu acesso a este host. Peça um novo convite.",
     },
-    deviceNotRecognized: {
-      title: "Dispositivo não reconhecido",
+    deviceRevoked: {
+      title: "Acesso do dispositivo revogado",
       description:
-        "{{hostName}} não reconhece este dispositivo. Peça um novo convite a um proprietário.",
+        "Este dispositivo não tem mais acesso a {{hostName}}. Peça um novo convite a um proprietário.",
+    },
+    deviceNotVerified: {
+      title: "Falha na verificação do dispositivo",
+      description:
+        "Não foi possível verificar este dispositivo em {{hostName}}. Peça um novo convite a um proprietário.",
+    },
+    inviteUsed: {
+      title: "Convite já usado",
+      description: "Este convite já foi usado ou cancelado. Peça um novo a um proprietário.",
     },
     inviteExpired: {
       title: "Convite expirado",
@@ -2484,6 +2529,7 @@ export const ptBR: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "este host",
     hostPassword: {
       title: "Senha de {{host}}",
       label: "Senha do host",
@@ -2497,8 +2543,15 @@ export const ptBR: TranslationResources = {
       hostLabel: "Host",
       fingerprintLabel: "Impressão da chave",
       relayLabel: "Relay",
+      addressLabel: "Endereço",
       connect: "Conectar",
       savedHostLabel: "Host salvo",
+      replaceLogin: {
+        title: "Substituir seu login?",
+        description:
+          "Este link traz um login próprio para “{{label}}”. Usá-lo substitui o login salvo neste dispositivo, e você pode perder o acesso que tem agora.",
+        replace: "Substituir login",
+      },
       keyChanged: {
         title: "A identidade do host mudou",
         description:
@@ -2512,6 +2565,9 @@ export const ptBR: TranslationResources = {
     },
     connectionMethods: {
       title: "Adicionar conexão",
+      manual: {
+        title: "Conectar manualmente",
+      },
       direct: {
         title: "Conexão direta",
         description: "Rede local ou VPN.",
@@ -2625,7 +2681,6 @@ export const ptBR: TranslationResources = {
       cameraPermissionBody:
         "Permita acesso à câmera para escanear o QR code de pareamento do daemon.",
       grantPermission: "Conceder permissão",
-      pairing: "Pareando...",
       unableToPair: "Não foi possível parear host",
       errorTitle: "Erro",
     },
@@ -3421,7 +3476,7 @@ export const ptBR: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "Preto puro",
-          auto: "Sistema",
+          system: "Sistema",
         },
       },
       detailLevel: {
@@ -3549,6 +3604,7 @@ export const ptBR: TranslationResources = {
         moveTabRight: "Mover aba para a direita",
         moveTabUp: "Mover aba para cima",
         moveTabDown: "Mover aba para baixo",
+        toggleMaximizePane: "Maximizar ou restaurar painel",
         closePane: "Fechar painel",
         newTerminal: "Novo terminal",
         searchFiles: "Pesquisar arquivos",
@@ -3960,6 +4016,12 @@ export const ptBR: TranslationResources = {
           errorMessage: "Não foi possível remover host",
           localErrorMessage: "Não foi possível remover a conexão localhost",
         },
+        leave: {
+          title: "Sair do host",
+          hint: "Revoga o acesso deste dispositivo e remove as conexões salvas do host",
+          confirmMessage:
+            "Sair de {{name}}? Isso revogará o acesso deste dispositivo e excluirá as conexões salvas.",
+        },
       },
     },
     providers: {
@@ -3972,15 +4034,10 @@ export const ptBR: TranslationResources = {
       detail: {
         backToProviders: "Voltar para provedores",
         notOnHost: "Este provedor não está neste host",
-        enabled: "Ativado",
         unavailableTitle: "{{name}} não está disponível",
-        troubleshooting: "Solução de problemas",
-        status: "Status do provedor",
         checked: "Verificado {{time}}",
         diagnosticReport: "Relatório de diagnóstico",
         docs: "Documentação",
-        dangerZone: "Zona de perigo",
-        removeHint: "Exclui este provedor do config.json",
       },
       providerDetails: "Detalhes do provedor {{name}}",
       enableProvider: "Ativar {{name}}",
@@ -3988,10 +4045,50 @@ export const ptBR: TranslationResources = {
       loading: "Carregando...",
       addErrorTitle: "Não foi possível adicionar provedor",
       updateErrorTitle: "Não foi possível atualizar provedor",
+      instance: {
+        saveField: "Salvar {{label}}",
+        clear: "Limpar",
+        clearField: "Limpar {{label}}",
+        notSet: "Não definido",
+        settings: "Configurações",
+        name: "Nome",
+        description: "Descrição para agentes",
+        renameProvider: "Renomear provedor",
+        optional: "Opcional",
+        namePlaceholder: "ex.: {{baseLabel}} (Trabalho)",
+        defaultMode: "Padrão",
+        managedMode: "Gerenciada",
+        customMode: "Personalizada",
+        managedHint: "O Paseo gerencia esta pasta e a exclui ao remover o provedor.",
+        folderPath: "Caminho da pasta",
+        copyField: "Copiar {{label}}",
+        customHint: "As pastas fora da pasta gerenciada pelo Paseo são mantidas.",
+        removeDirectory:
+          "Exclui o provedor, as chaves salvas e as pastas que o Paseo gerencia para ele. As outras pastas são mantidas.",
+        signInTitle: "Entrar pelo terminal",
+        command: "comando",
+        copySignInCommand: "Copiar comando de login",
+        duplicate: "Duplicar",
+        duplicateProvider: "Duplicar um provedor",
+        base: "Provedor",
+        create: "Criar",
+        advanced: "Avançado",
+        advancedHint: "Lido do config.json",
+        launchCommand: "Comando de inicialização",
+        defaultValue: "Padrão",
+        environment: "Variáveis de ambiente",
+        none: "Nenhuma",
+        secretRequiredTitle: "{{field}} obrigatório",
+        needsField: "Falta {{field}}",
+        removeMessageWithoutFolder:
+          "Isso exclui o provedor e suas chaves salvas. Não pode ser desfeito.",
+      },
       actions: {
         menu: "{{name}} actions",
-        remove: "Remove provider",
+        checkAgain: "Verificar novamente",
         removing: "Removing...",
+        rename: "Renomear",
+        renameNamed: "Renomear {{name}}",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",

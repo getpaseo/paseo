@@ -187,10 +187,13 @@ export function selectNightlyRelease(
 
 export async function fetchNightlyRecordForVersion(
   version: string,
+  fetchGitHub: typeof fetch,
+  signal: AbortSignal,
 ): Promise<NightlyRelease | null> {
   const url = `${GITHUB_RELEASES_BASE}/download/v${version}/nightly.json`;
-  const response = await fetch(url, {
+  const response = await fetchGitHub(url, {
     headers: { "User-Agent": "paseo-website" },
+    signal,
     cf: { cacheEverything: true, cacheTtl: 60, cacheKey: `github-nightly-record:v${version}` },
   } as RequestInit);
   if (response.status === 404) return null;

@@ -1,8 +1,9 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, type ConnectionState } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { expect, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { HostRuntimeStore } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 
 // For component tests that need a host runtime online with a fake client.
 
@@ -19,12 +20,37 @@ function observe<T>(subscriptionId: string, snapshot: T) {
   });
 }
 
-/** A client whose host is connected and has nothing. `answers` replaces any of its requests. */
+/** The connection of a fake host. Every reader and listener of its client sees the same state. */
+export function createHostConnection() {
+  let state: ConnectionState = { status: "connected" };
+  const listeners = new Set<(state: ConnectionState) => void>();
+  return {
+    getState: () => state,
+    subscribe(listener: (state: ConnectionState) => void) {
+      listeners.add(listener);
+      listener(state);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    disconnect() {
+      state = { status: "disconnected", reason: "offline" };
+      for (const listener of listeners) listener(state);
+    },
+  };
+}
+
+/**
+ * A client whose host has nothing and stays connected until `connection` is disconnected.
+ * `answers` replaces any of its requests.
+ */
 export function createConnectedHostClient(input: {
   serverId: string;
   features?: ServerInfoStatusPayload["features"];
+  connection?: ReturnType<typeof createHostConnection>;
   answers?: Partial<DaemonClient>;
 }): DaemonClient {
+  const connection = input.connection ?? createHostConnection();
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1/connected-host",
     clientId: "connected-host-test",
@@ -50,11 +76,8 @@ export function createConnectedHostClient(input: {
       serverSentAt: 0,
       rttMs: 5,
     }),
-    getConnectionState: () => ({ status: "connected" as const }),
-    subscribeConnectionStatus: (listener) => {
-      listener({ status: "connected" });
-      return noop;
-    },
+    getConnectionState: connection.getState,
+    subscribeConnectionStatus: connection.subscribe,
     getLastServerInfoMessage: () => ({
       status: "server_info" as const,
       serverId: input.serverId,
@@ -67,6 +90,9 @@ export function createConnectedHostClient(input: {
     observeWorkspaces: observe("workspaces", workspaces),
     observeAgents: observe("agents", agents),
   } satisfies Partial<DaemonClient>;
+  Object.defineProperty(client, "isConnected", {
+    get: () => connection.getState().status === "connected",
+  });
   return Object.assign(client, emptyHost, input.answers);
 }
 
@@ -108,8 +134,10 @@ export async function connectHostRuntime(input: {
       updatedAt: "2026-11-01T00:00:00.000Z",
     },
   ]);
+  // Restoring the cached directory replaces every agent, so it must finish before a test adds its own.
   await vi.waitFor(() => {
     expect(store.getSnapshot(serverId)?.connectionStatus).toBe("online");
+    expect(useSessionStore.getState().sessions[serverId]?.hasRestoredCachedDirectory).toBe(true);
   });
   return store;
 }

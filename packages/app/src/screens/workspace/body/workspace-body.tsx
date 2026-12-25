@@ -118,6 +118,7 @@ export const WorkspaceBody = memo(function WorkspaceBody({
   if (layout && rendersSplitPanes({ hasLayout: true, isMissingWorkspaceDirectory })) {
     return (
       <SplitPanes
+        key={workspaceKey}
         layout={layout}
         isWorkspaceFocused={isPaneFocused}
         focusModeEnabled={focusModeEnabled}
