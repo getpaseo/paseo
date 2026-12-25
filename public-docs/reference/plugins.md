@@ -300,6 +300,7 @@ in your browser and crashes on a phone is the most common plugin bug. The rules:
 The scaffold's `tsconfig.json` omits the DOM library. Keep DOM globals out of cross-platform
 components; do not add `/// <reference lib="dom" />` or `"DOM"` to `lib`.
 `layout.platform` carries the same value as React Native's `Platform.OS` for rendering decisions.
+The desktop (Electron) app reports `"web"`.
 
 ### Uncaught errors
 
@@ -1495,10 +1496,11 @@ export default function contribute(server: PluginServerContext) {
 Names follow `subject.operation.position`: the subject, the operation, then `before` or `after`. The name identifies a lifecycle position. Whether Paseo waits is a per-hook property shown in the table below. `workspace` covers every workspace; `worktree` covers only git worktrees. `terminal` covers every terminal Paseo starts in a workspace; `command` covers worktree setup and teardown commands.
 
 - Waiting hooks finish before Paseo continues. Throwing, returning invalid data, or exceeding 30 seconds fails the operation with `Plugin <id> <hook> failed: …`. Request-changing hooks receive `{ request }` and may return a complete replacement request or `undefined`.
-- [`workspace.archive.before`](#workspacearchivebefore) is the exception. It reports warnings instead of changing a request, and a failure becomes a warning instead of failing the archive.
-- Notifications receive the event object and return `Promise<void>`. Paseo does not wait; errors are logged against the plugin and the operation continues. `agent.turn.before` and `agent.permission.before` are notifications fired when a turn starts or a permission becomes pending.
+- [`workspace.archive.before`](#workspacearchivebefore) is one exception. It reports warnings instead of changing a request, and a failure becomes a warning instead of failing the archive.
+- [Decision hooks](#decision-hooks) are the other exception. They return a decision, and a failure is ignored unless the plugin is required.
+- Notifications receive the event object and return `Promise<void>`. Paseo does not wait; errors are logged against the plugin and the operation continues. `agent.turn.before` is a notification fired when a turn starts.
 
-All handlers must be async. Turn completion includes success, failure, and cancellation; inspect `outcome`. Permission completion includes every resolution; inspect `resolution`.
+All handlers must be async. Turn completion includes success, failure, and cancellation; inspect `outcome`. Permission completion includes every resolution of a pending request; inspect `resolution`.
 
 Creating an agent happens once, and `agent.create.before` changes its saved configuration. Opening starts the provider process: the first run, resume after a daemon restart, reading history, importing an outside session, or reload. `agent.open.before` contributes launch-only environment, instructions, tools, MCP servers, and a launch wrap each time. Creating opens the agent; opening an existing agent does not create it; closing ends the running instance. Opening a tab in the app is a separate action.
 
@@ -1516,33 +1518,45 @@ server.addHook("worktree.create.after", async ({ worktree }) => {
 
 Paseo only sees the returned promise, so detached work gets no error reporting and no cancellation `signal`.
 
+#### Decision hooks {#decision-hooks}
+
+`agent.permission.before`, `agent.message.before`, `access.admit.before`, `access.policy.before`, and `access.invitation.before` return a decision about an operation. Return `undefined` to leave it unchanged. Paseo asks plugins in plugin-ID order, and a `deny` from any plugin wins.
+
+A decision hook **fails open**. When a handler throws, returns an invalid result, or the plugin takes more than 30 seconds, Paseo writes the error to the plugin's logs, ignores every decision that plugin made for the operation, and continues. For a [required plugin](#required-plugins), the failure counts as `deny`, so mark a plugin that enforces a policy as required.
+
+A result with an unknown field, or a `message` longer than 400 characters, is invalid.
+
 ### Hook list {#hook-list}
 
-| Hook                             | Waits | Payload                                                                                                                                                                               | Handler may change                                                     |
-| -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `workspace.create.before`        | yes   | `{ request }`                                                                                                                                                                         | Entire create request                                                  |
-| `workspace.create.after`         | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
-| `workspace.archive.before`       | yes   | `{ workspace }`                                                                                                                                                                       | Nothing; return `{ warnings }` to block a non-forced archive           |
-| `workspace.archive.after`        | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
-| `worktree.create.before`         | yes   | `{ request }`                                                                                                                                                                         | Creation options and destination                                       |
-| `worktree.create.after`          | yes   | `{ worktree }`                                                                                                                                                                        | Files in the worktree; throw to abort creation                         |
-| `agent.create.before`            | yes   | `{ request: { config, env?, metadata, workspaceId } }`                                                                                                                                | Saved config except `cwd`; `env`; `metadata`                           |
-| `agent.create.after`             | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
-| `agent.open.before`              | yes   | `{ request }`                                                                                                                                                                         | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
-| `agent.close.after`              | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
-| `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                                                                                                                               |                                                                        |
-| `agent.turn.before`              | no    | `{ agent, turnId }`                                                                                                                                                                   |                                                                        |
-| `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                                                                                                                          |                                                                        |
-| `agent.permission.before`        | no    | `{ agent, request }`                                                                                                                                                                  |                                                                        |
-| `agent.permission.after`         | no    | `{ agent, requestId, resolution }`                                                                                                                                                    |                                                                        |
-| `terminal.create.before`         | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
-| `command.run.before`             | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
-| `access.admit.after`             | no    | `{ outcome: "admitted", authMethod, sessionId, credentialId, resumed }` or `{ outcome: "rejected", authMethod, reason }`                                                              |                                                                        |
-| `access.session.close.after`     | no    | `{ sessionId, reason }`                                                                                                                                                               |                                                                        |
-| `access.account.change.after`    | no    | `{ action: "created" \| "updated", accountId, labelChanged, permissionsChanged }`, `{ action: "revoked", accountId }`, or `{ action: "credential_revoked", credentialId, accountId }` |                                                                        |
-| `access.invitation.change.after` | no    | `{ action: "created" \| "redeemed" \| "revoked", invitationId, targetAccountId }`                                                                                                     |                                                                        |
-| `access.policy.change.after`     | no    | `{ previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth, enrolledCredentialId }`                                                                                          |                                                                        |
-| `access.denied.after`            | no    | `{ operation, requirement, reason }`                                                                                                                                                  |                                                                        |
+| Hook                             | Waits | Payload                                                                                                                                                                               | Handler may change                                                           |
+| -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `workspace.create.before`        | yes   | `{ request }`                                                                                                                                                                         | Entire create request                                                        |
+| `workspace.create.after`         | no    | `{ workspace }`                                                                                                                                                                       |                                                                              |
+| `workspace.archive.before`       | yes   | `{ workspace }`                                                                                                                                                                       | Nothing; return `{ warnings }` to block a non-forced archive                 |
+| `workspace.archive.after`        | no    | `{ workspace }`                                                                                                                                                                       |                                                                              |
+| `worktree.create.before`         | yes   | `{ request }`                                                                                                                                                                         | Creation options and destination                                             |
+| `worktree.create.after`          | yes   | `{ worktree }`                                                                                                                                                                        | Files in the worktree; throw to abort creation                               |
+| `agent.create.before`            | yes   | `{ request: { config, env?, metadata, workspaceId } }`                                                                                                                                | Saved config except `cwd`; `env`; `metadata`                                 |
+| `agent.create.after`             | no    | `{ agent }`                                                                                                                                                                           |                                                                              |
+| `agent.open.before`              | yes   | `{ request }`                                                                                                                                                                         | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap`       |
+| `agent.close.after`              | no    | `{ agent }`                                                                                                                                                                           |                                                                              |
+| `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                                                                                                                               |                                                                              |
+| `agent.message.before`           | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#agentmessagebefore)                            |
+| `agent.turn.before`              | no    | `{ agent, turnId }`                                                                                                                                                                   |                                                                              |
+| `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                                                                                                                          |                                                                              |
+| `agent.permission.before`        | yes   | `{ agent, request }`                                                                                                                                                                  | Nothing; return a [decision](#agentpermissionbefore)                         |
+| `agent.permission.after`         | no    | `{ agent, requestId, resolution }`                                                                                                                                                    |                                                                              |
+| `terminal.create.before`         | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                               |
+| `command.run.before`             | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                               |
+| `access.admit.before`            | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#accessadmitbefore) that can narrow the session |
+| `access.policy.before`           | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#accesspolicybefore)                            |
+| `access.invitation.before`       | yes   | `{ request }`                                                                                                                                                                         | Nothing; return a [decision](#accessinvitationbefore)                        |
+| `access.admit.after`             | no    | `{ outcome: "admitted", authMethod, sessionId, credentialId, resumed }` or `{ outcome: "rejected", authMethod, reason }`                                                              |                                                                              |
+| `access.session.close.after`     | no    | `{ sessionId, reason }`                                                                                                                                                               |                                                                              |
+| `access.account.change.after`    | no    | `{ action: "created" \| "updated", accountId, labelChanged, permissionsChanged }`, `{ action: "revoked", accountId }`, or `{ action: "credential_revoked", credentialId, accountId }` |                                                                              |
+| `access.invitation.change.after` | no    | `{ action: "created" \| "redeemed" \| "revoked", invitationId, targetAccountId }`                                                                                                     |                                                                              |
+| `access.policy.change.after`     | no    | `{ previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth, enrolledCredentialId }`                                                                                          |                                                                              |
+| `access.denied.after`            | no    | `{ operation, requirement, reason }`                                                                                                                                                  |                                                                              |
 
 ### Shared payloads
 
@@ -2174,6 +2188,40 @@ server.addHook("agent.archive.after", async ({ agent, archivedAt }) => {
 });
 ```
 
+### agent.message.before {#agentmessagebefore}
+
+Refuse a prompt before Paseo sends or queues it. Receives `{ request }`:
+
+```ts
+interface PluginAgentMessageBeforeRequest {
+  readonly agent: {
+    readonly id: string;
+    readonly workspaceId: string | null;
+    readonly provider: string;
+    readonly cwd: string;
+    readonly title: string | null;
+  };
+  readonly text: string;
+  readonly source: "user" | "agent" | "queue";
+  readonly activeTurnBehavior?: string;
+  readonly messageId?: string;
+}
+```
+
+`source` is `"agent"` for a prompt sent on behalf of an agent, `"queue"` for a person's prompt that is queued behind a running turn, and `"user"` otherwise. `text` excludes images and attachments. For a new agent's initial prompt, the hook runs before the agent exists.
+
+Return a `PluginAccessPolicyDecision`: `{ type: "allow" }`, `{ type: "deny", message? }`, or `undefined`. A `deny` refuses the prompt with `policy_denied` and your `message`, or `Message blocked by policy`. Failures follow the [decision hook](#decision-hooks) rule.
+
+```ts
+server.addHook("agent.message.before", async ({ request }) => {
+  if (request.text.includes("PRIVATE KEY")) {
+    return { type: "deny", message: "Remove the private key from the prompt." };
+  }
+});
+```
+
+The hook covers prompts sent through the daemon API, which the app, CLI, and SDK use. It does **not** run for prompts that agents send to agents on the same host with Paseo's tools, for scheduled runs, or for voice input.
+
 ### agent.turn.before
 
 A live turn starts. Receives `{ agent, turnId }`. History replay does not fire it.
@@ -2227,11 +2275,27 @@ Turn ends: "out of credits"
 This sends a new message with the existing SDK. Persistent matches keep sending follow-ups;
 add limits or delays in your plugin when needed. Attachments and tool effects are not replayed.
 
-### agent.permission.before
+### agent.permission.before {#agentpermissionbefore}
 
-A permission or question becomes pending. Receives `{ agent, request }`; `request` is an `AgentPermissionRequest`. Send the answer through the SDK.
+An agent asks for permission or asks a question. Paseo waits for this hook before it shows the request to users. Receives `{ agent, request }`; `request` is an `AgentPermissionRequest`. Return a `PluginAgentPermissionDecision`:
 
-While a plugin registers this hook, parents of the agent are told about the request only after a short grace period (about 20 seconds). A plugin that answers within that time avoids a stale notice to the parent.
+```ts
+type PluginAgentPermissionDecision =
+  | { readonly type: "passthrough" }
+  | { readonly type: "allow" }
+  | { readonly type: "deny"; readonly message?: string }
+  | void;
+```
+
+| Decision                     | Result                                               |
+| ---------------------------- | ---------------------------------------------------- |
+| `allow`                      | Paseo approves the request without showing it        |
+| `deny`                       | Paseo declines it with `message`, without showing it |
+| `passthrough` or `undefined` | The request stays pending for users                  |
+
+When handlers disagree, `deny` beats `allow`, and `allow` beats `passthrough` and `undefined`. Failures follow the [decision hook](#decision-hooks) rule. If the provider rejects the answer, the request stays pending for users.
+
+While a plugin registers this hook, parents of the agent are told about a pending request only after a short grace period (about 20 seconds). A plugin that returns `passthrough` and answers within that time avoids a stale notice to the parent.
 
 #### Answer a permission request
 
@@ -2242,26 +2306,18 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { shellCommand } from "./server/inspect";
 
 export default function contribute(server: PluginServerContext) {
-  server.addHook("agent.permission.before", async (event, context) => {
-    const command = shellCommand(event.request);
+  server.addHook("agent.permission.before", async ({ request }) => {
+    const command = shellCommand(request);
     if (command === null) {
       return;
     }
 
-    const agent = context.paseo.agents.ref(event.agent.id);
     if (/\brm\s+-rf\b/.test(command)) {
-      await agent.respondToPermission({
-        requestId: event.request.id,
-        response: { behavior: "deny", message: "Recursive deletion is blocked." },
-      });
-      return;
+      return { type: "deny", message: "Recursive deletion is blocked." };
     }
 
     if (command.trim() === "git status") {
-      await agent.respondToPermission({
-        requestId: event.request.id,
-        response: { behavior: "allow" },
-      });
+      return { type: "allow" };
     }
   });
 
@@ -2274,20 +2330,60 @@ export default function contribute(server: PluginServerContext) {
 | `rm -rf build`           | Declined                  |
 | `git status`             | Approved                  |
 | Other command or request | Left pending for the user |
-| Already-resolved request | SDK response fails        |
 
 The regex is an example policy, not a shell parser. Permission requests can also be questions,
 plans, and mode changes; requesting permission does not end the turn.
 
+To answer later, for example after an external approval, return `passthrough` and call `context.paseo.agents.ref(agent.id).respondToPermission(...)` after the hook has returned. Do not call it inside the hook: the request is not pending until the hook returns, so users can still be notified about a request you already answered.
+
 ### agent.permission.after
 
-A pending request is answered or cleared. Receives `{ agent, requestId, resolution }`; `resolution` is an `AgentPermissionResponse`.
+A pending request is answered or cleared. Receives `{ agent, requestId, resolution }`; `resolution` is an `AgentPermissionResponse`. It does not fire for a request that `agent.permission.before` answered by returning `allow` or `deny`.
 
 ```ts
 server.addHook("agent.permission.after", async ({ agent, requestId, resolution }) => {
   console.log(agent, requestId, resolution);
 });
 ```
+
+### access.admit.before {#accessadmitbefore}
+
+Runs after a client authenticates and before it gets access, including on reconnects and HTTP requests. It does not run for connections over the daemon's local socket that only the owner can open, or for plugins' own SDK sessions.
+
+Receives `{ request }` with `authMethod`, `transport`, `sessionId?`, `credentialId`, `resumed`, `permissions`, `scope?`, `expiresAt?`, and `sessionMetadata?`. Return a `PluginAccessAdmitDecision`:
+
+| Decision                                                                | Result                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------- |
+| `{ type: "allow", permissions?, scope?, expiresAt?, sessionMetadata? }` | Admits the client, with these limits        |
+| `{ type: "deny", reason?, message?, action? }`                          | Refuses the client; later hooks are skipped |
+| `undefined`                                                             | Unchanged                                   |
+
+- Plugins run one at a time in plugin-ID order, and each sees the request as earlier plugins narrowed it.
+- `permissions` and `scope` can only narrow the session's access.
+- The earliest `expiresAt`, an ISO 8601 timestamp, wins.
+- `sessionMetadata` is shallow-merged.
+- `action` is `{ type: "open_url", url, label? }`. Paseo drops it unless the URL is `http:` or `https:`.
+- `reason` is at most 64 characters.
+
+Failures follow the [decision hook](#decision-hooks) rule.
+
+### access.policy.before {#accesspolicybefore}
+
+Runs before the daemon applies a client's change to the access policy or the daemon password. Receives `{ request }`:
+
+- `{ kind: "policy", previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth }`
+- `{ kind: "password", action: "set" | "clear" }`
+
+Return a `PluginAccessPolicyDecision`: `{ type: "allow" }`, `{ type: "deny", message? }`, or `undefined`. A `deny` blocks the change. Failures follow the [decision hook](#decision-hooks) rule.
+
+### access.invitation.before {#accessinvitationbefore}
+
+Runs before the daemon creates or redeems an access invitation. Receives `{ request }`:
+
+- `{ kind: "create", targetKind, targetAccountId?, targetLabel?, targetPermissions?, expiresInMs? }`
+- `{ kind: "redeem", targetKind, targetAccountId }`
+
+`targetKind` is `"existing_account"` or `"new_account"`. Return a `PluginAccessPolicyDecision`, as above. A `deny` blocks the operation, and a refused redemption leaves the invitation unused. Failures follow the [decision hook](#decision-hooks) rule.
 
 ### Background agents
 
@@ -2329,18 +2425,18 @@ replaces that scope's prior value.
 
 ### Context and cleanup
 
-| Contract                           | Behavior                                                                                                         |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `context.paseo`                    | Existing SDK connected to this daemon                                                                            |
-| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                          |
-| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                        |
-| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                         |
-| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                  |
-| Unknown hook name                  | Registration fails                                                                                               |
-| Hook timeout                       | 30 seconds; aborts the signal. A waiting hook fails the pending operation; a notification handler logs an error. |
-| Event-handler error                | Logged against plugin; original operation continues                                                              |
-| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                    |
-| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                        |
+| Contract                           | Behavior                                                                                                                                                                          |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `context.paseo`                    | Existing SDK connected to this daemon                                                                                                                                             |
+| `context.signal`                   | Aborted on invocation timeout or plugin stop; pass to external requests                                                                                                           |
+| Input data                         | Detached snapshot; change state through returned requests or SDK commands                                                                                                         |
+| Registration result                | Idempotent remover, e.g. `const remove = server.addHook(...); remove();`                                                                                                          |
+| Reload, disable, removal, shutdown | Remaining registrations removed                                                                                                                                                   |
+| Unknown hook name                  | Registration fails                                                                                                                                                                |
+| Hook timeout                       | 30 seconds; aborts the signal. A waiting hook fails the pending operation, a [decision hook](#decision-hooks) follows its failure rule, and a notification handler logs an error. |
+| Event-handler error                | Logged against plugin; original operation continues                                                                                                                               |
+| Event delivery                     | Live, best effort; no replay, persistence, or automatic retry                                                                                                                     |
+| Event concurrency                  | Different events may overlap; callback completion order is not guaranteed                                                                                                         |
 
 ### Complete examples
 
@@ -3232,7 +3328,8 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
-`query.itemType` is the stable, coarse selector. Inspect the selected item inside `transform` for
+`query.itemType` is the stable, coarse selector. Paseo never passes `"plugin"` items to
+transformers. Inspect the selected item inside `transform` for
 provider- or tool-specific recognition. Returning `undefined` keeps the original entry. Returning
 `items` replaces it; an empty array removes it. Item `data` must be JSON-compatible. The `phase`
 input is `"streaming"` for the live assistant message, running tool calls, and loading reasoning;
@@ -4167,9 +4264,9 @@ with an empty page, queued messages are dropped, and `onError` reports `type: "n
 native the navigation is refused. Anything the page can read inside the frame, it can send to an
 origin in `connectDomains`, so list only origins the user approved.
 
-**Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
-(`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
-`requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
+**Version requirement:** Apps older than 0.20.0 do not export `HtmlFrame`
+(it is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
+`requirements.app` (or `requirements.paseo`) to `>=0.20.0` in `paseo-plugin.json`.
 
 ## Command Center items
 
@@ -4733,7 +4830,7 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown screen IDs throw.            |
 | `openPopover(Content)`    | Opens `Content` anchored above the pressed pill on wide layouts and as a bottom sheet on compact. |
 
-`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to the release that adds them: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). This release is not yet assigned. Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
+`Content` receives `PluginComposerPillPopoverProps`: `PluginPopoverProps` (`theme`, `host`, `layout`, `close()`, and `openScreen(input)`) plus the pill's `workspaceId` and `agentId`. A component typed `ComponentType<PluginPopoverProps>` still works; type it `PluginComposerPillPopoverProps` to read the IDs. Older apps pass neither ID, so both are `undefined` there. Before you publish a plugin that reads them, raise the app minimum to `>=0.20.0`: `requirements.app` if the manifest has it, otherwise `requirements.paseo` (see [requirements](#requirements)). Opening a screen closes the popover. Like all plugin popovers, `Content` receives a raw bounded canvas with no host scroll wrapper or outer padding: supply your own padding and use `ScrollView` from `@getpaseo/plugin/client/ui` for scrollable bodies so the same layout works in desktop popovers and mobile bottom sheets.
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
