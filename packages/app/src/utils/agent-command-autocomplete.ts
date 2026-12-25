@@ -62,7 +62,11 @@ export function filterAndRankCommandAutocompleteEntries<TEntry extends CommandAu
     if (scoreComparison !== 0) {
       return scoreComparison;
     }
-    return a.entry.command.name.localeCompare(b.entry.command.name);
+    const aName = a.entry.command.name;
+    const bName = b.entry.command.name;
+    if (aName < bName) return -1;
+    if (aName > bName) return 1;
+    return 0;
   });
 
   return scoredEntries.map((scored) => scored.entry);

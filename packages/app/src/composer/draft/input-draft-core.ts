@@ -81,16 +81,61 @@ export function hasDraftContent(input: {
   return input.text.length > 0 || input.attachments.length > 0;
 }
 
+function areJsonCompatibleValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+    return false;
+  }
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    for (let i = 0; i < left.length; i += 1) {
+      if (!areJsonCompatibleValuesEqual(left[i], right[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (Array.isArray(right)) {
+    return false;
+  }
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  let leftDefinedCount = 0;
+  for (const key in leftObj) {
+    if (!Object.prototype.hasOwnProperty.call(leftObj, key)) continue;
+    const leftVal = leftObj[key];
+    if (leftVal === undefined) continue;
+    leftDefinedCount += 1;
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) return false;
+    if (!areJsonCompatibleValuesEqual(leftVal, rightObj[key])) return false;
+  }
+  let rightDefinedCount = 0;
+  for (const key in rightObj) {
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) continue;
+    if (rightObj[key] !== undefined) rightDefinedCount += 1;
+  }
+  return leftDefinedCount === rightDefinedCount;
+}
+
 export function areAttachmentsEqual(input: {
   left: UserComposerAttachment[];
   right: UserComposerAttachment[];
 }): boolean {
-  if (input.left.length !== input.right.length) {
+  const { left, right } = input;
+  if (left === right) {
+    return true;
+  }
+  if (left.length !== right.length) {
     return false;
   }
-
-  return input.left.every((attachment, index) => {
-    const other = input.right[index];
-    return JSON.stringify(attachment) === JSON.stringify(other);
-  });
+  for (let i = 0; i < left.length; i += 1) {
+    if (!areJsonCompatibleValuesEqual(left[i], right[i])) {
+      return false;
+    }
+  }
+  return true;
 }
