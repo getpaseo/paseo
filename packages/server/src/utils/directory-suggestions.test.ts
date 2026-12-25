@@ -469,6 +469,8 @@ describe("searchDirectoryEntries", () => {
     "evicts the older listing when two directories exceed the child budget",
     async () => {
       const first = path.join(searchRoot, "first");
+      const small = path.join(searchRoot, "small");
+      mkdirSync(small);
       const second = path.join(searchRoot, "second");
       mkdirSync(first);
       mkdirSync(second);
@@ -479,6 +481,7 @@ describe("searchDirectoryEntries", () => {
       }));
       const readDirectory: ReadDirectory = async (directory) => {
         reads.push(directory);
+        if (directory === small) return [{ name: "match-small", kind: "file" }];
         return [{ name: `match-${path.basename(directory)}`, kind: "file" }, ...children];
       };
       async function search(root: string) {
@@ -494,11 +497,12 @@ describe("searchDirectoryEntries", () => {
       }
 
       expect(await search(first)).toEqual(["match-first"]);
+      expect(await search(small)).toEqual(["match-small"]);
       expect(await search(first)).toEqual(["match-first"]);
       expect(await search(second)).toEqual(["match-second"]);
       expect(await search(second)).toEqual(["match-second"]);
       expect(await search(first)).toEqual(["match-first"]);
-      expect(reads).toEqual([first, second, first]);
+      expect(reads).toEqual([first, small, second, first]);
     },
   );
 
