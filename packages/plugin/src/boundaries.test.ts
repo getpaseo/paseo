@@ -2584,6 +2584,10 @@ describe("plugin code block renderer SDK boundary", () => {
   }, 30_000);
 });
 
+/** Type source shared by the fixtures that prove a public union carries no wire keys. */
+const LEAKED_KEYS_HELPER = `// Collected per variant: a key on any one member of the union is a leak.
+      type Leaked<U, K extends PropertyKey> = U extends unknown ? Extract<keyof U, K> : never;`;
+
 describe("plugin workspace management SDK boundary", () => {
   it("types attention, recovery, labels and scripts for client and server plugins without wire fields", () => {
     expect(
@@ -2600,8 +2604,7 @@ describe("plugin workspace management SDK boundary", () => {
       import { usePaseo } from "@getpaseo/plugin/client";
       import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 
-      // Collected per variant: a key on any one member of the union is a leak.
-      type Leaked<U, K extends PropertyKey> = U extends unknown ? Extract<keyof U, K> : never;
+      ${LEAKED_KEYS_HELPER}
       type WireField = "kind" | "sync" | "seq" | "subscriptionId" | "generation" | "requestId";
       const updateIsWireFree: [Leaked<PaseoWorkspaceLabelUpdate, WireField>] extends [never]
         ? true
@@ -2677,8 +2680,7 @@ describe("plugin terminal stream SDK boundary", () => {
       import { usePaseo } from "@getpaseo/plugin/client";
       import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 
-      // Collected per variant: a key on any one member of the union is a leak.
-      type Leaked<U, K extends PropertyKey> = U extends unknown ? Extract<keyof U, K> : never;
+      ${LEAKED_KEYS_HELPER}
       type WireField = "slot" | "subscriptionId" | "terminalId" | "opcode" | "payload";
       const eventIsWireFree: [Leaked<PaseoTerminalStreamEvent, WireField>] extends [never]
         ? true
@@ -2713,6 +2715,134 @@ describe("plugin terminal stream SDK boundary", () => {
 
       export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
         return [drive(server.paseo), drive(context.paseo), drive(usePaseo())];
+      }
+    `),
+    ).toEqual([]);
+  }, 30_000);
+});
+
+describe("plugin schedules SDK boundary", () => {
+  it("types schedules for client and server plugins without the self target or wire fields", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PaseoAgentConfig,
+        PaseoApi,
+        PaseoSchedule,
+        PaseoScheduleCadence,
+        PaseoScheduleCreateOptions,
+        PaseoScheduleRun,
+        PaseoScheduleSummary,
+        PaseoScheduleTarget,
+        PaseoScheduleUpdateOptions,
+      } from "@getpaseo/client";
+      import { usePaseo } from "@getpaseo/plugin/client";
+      import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+
+      ${LEAKED_KEYS_HELPER}
+      type WireField = "type" | "scheduleId" | "id" | "timeout";
+      const createIsWireFree: [Leaked<PaseoScheduleCreateOptions, WireField>] extends [never]
+        ? true
+        : false = true;
+      const updateIsWireFree: [Leaked<PaseoScheduleUpdateOptions, WireField>] extends [never]
+        ? true
+        : false = true;
+      // @ts-expect-error control: the check sees a key the options do have
+      const keyControl: [Leaked<PaseoScheduleCreateOptions, "prompt">] extends [never]
+        ? true
+        : false = true;
+
+      type NewAgent = Extract<PaseoScheduleTarget, { type: "new-agent" }>["config"];
+      type DroppedField = "model" | "providerOptions" | "featureValues" | "toolPolicy";
+      const configIsWireFree: [NonNullable<NewAgent[DroppedField]>] extends [never]
+        ? true
+        : false = true;
+      // @ts-expect-error control: a supported field holds a value
+      const fieldControl: [NonNullable<NewAgent["modeId"]>] extends [never] ? true : false = true;
+
+      const noSelf: [Extract<PaseoScheduleTarget, { type: "self" }>] extends [never]
+        ? true
+        : false = true;
+      // @ts-expect-error control: a supported target is found
+      const targetControl: [Extract<PaseoScheduleTarget, { type: "agent" }>] extends [never]
+        ? true
+        : false = true;
+
+      // Schedules stored by older clients can still hold a rolling interval.
+      const stored: PaseoScheduleCadence = { type: "every", everyMs: 60_000 };
+      const cron = { type: "cron", expression: "0 9 * * *" } as const;
+
+      declare const agentConfig: PaseoAgentConfig;
+      declare const portableConfig: Omit<PaseoAgentConfig, "toolPolicy" | "featureValues">;
+
+      async function automate(paseo: PaseoApi) {
+        const created: PaseoScheduleSummary = await paseo.schedules.create({
+          prompt: "Triage new issues",
+          cadence: cron,
+          target: {
+            type: "new-agent",
+            config: { provider: "codex/gpt-5.5", cwd: "/repo", options: { service_tier: "fast" } },
+          },
+          timeoutMs: 1_000,
+        });
+        await paseo.schedules.create({
+          prompt: "p",
+          cadence: cron,
+          target: { type: "new-agent", config: { ...portableConfig, cwd: "/repo" } },
+        });
+        await paseo.schedules.create({
+          prompt: "p",
+          cadence: cron,
+          // @ts-expect-error a schedule cannot apply a tool policy, so a whole agent config is refused
+          target: { type: "new-agent", config: { ...agentConfig, cwd: "/repo" } },
+        });
+        await paseo.schedules.create({
+          prompt: "p",
+          cadence: cron,
+          // @ts-expect-error the self target belongs to agent tools
+          target: { type: "self", agentId: "a" },
+        });
+        await paseo.schedules.create({
+          prompt: "p",
+          cadence: cron,
+          target: {
+            type: "new-agent",
+            // @ts-expect-error the model is part of provider
+            config: { provider: "codex/gpt-5.5", cwd: "/repo", model: "gpt-5.5" },
+          },
+        });
+        await paseo.schedules.create({
+          prompt: "p",
+          // @ts-expect-error new schedules take cron
+          cadence: { type: "every", everyMs: 60_000 },
+          target: { type: "agent", agentId: "a" },
+        });
+
+        const updated: PaseoSchedule = await paseo.schedules.update(created.id, {
+          cadence: cron,
+          newAgentConfig: { provider: "claude/opus", modeId: null },
+        });
+        // @ts-expect-error new cadences take cron
+        await paseo.schedules.update(updated.id, { cadence: stored });
+        await paseo.schedules.update(updated.id, {
+          // @ts-expect-error an update cannot change provider options
+          newAgentConfig: { options: { service_tier: "fast" } },
+        });
+
+        const listed: PaseoScheduleSummary[] = await paseo.schedules.list();
+        // @ts-expect-error summaries carry no run history
+        listed[0].runs;
+        const found: PaseoSchedule | null = await paseo.schedules.inspect(created.id);
+        const runs: PaseoScheduleRun[] = await paseo.schedules.logs(created.id);
+        const paused: PaseoScheduleSummary = await paseo.schedules.pause(created.id);
+        const resumed: PaseoScheduleSummary = await paseo.schedules.resume(created.id);
+        const ran: PaseoSchedule = await paseo.schedules.runOnce(created.id, { timeoutMs: 1 });
+        await paseo.schedules.delete(created.id);
+        return [found, runs, paused, resumed, ran];
+      }
+
+      export function contribute(server: PluginServerContext, context: PluginHandlerContext) {
+        return [automate(server.paseo), automate(context.paseo), automate(usePaseo())];
       }
     `),
     ).toEqual([]);

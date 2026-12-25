@@ -344,6 +344,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "observeEvents",
     "projects",
     "providers",
+    "schedules",
     "terminals",
     "workspaces",
   ]);
@@ -3185,6 +3186,8 @@ interface RequestCall extends GatedSdkCall {
   call: (client: PaseoClient, options?: { timeoutMs: number }) => Promise<unknown>;
 }
 
+const SCHEDULE_AGENT_ID = "00000000-0000-4000-8000-000000000001";
+
 /** Calls that take request options. Each is checked for its gate and its `timeoutMs`. */
 const requestOptionCalls: Record<string, RequestCall> = {
   "workspace.clearAttention": { call: (c, o) => c.workspaces.ref("w").clearAttention(o) },
@@ -3236,6 +3239,23 @@ const requestOptionCalls: Record<string, RequestCall> = {
     feature: "workspaceTerminals",
     call: (c, o) => c.terminals.ref("t").rename("Build", o),
   },
+  "schedules.list": { call: (c, o) => c.schedules.list(o) },
+  "schedules.inspect": { call: (c, o) => c.schedules.inspect("s", o) },
+  "schedules.logs": { call: (c, o) => c.schedules.logs("s", o) },
+  "schedules.create": {
+    call: (c, o) =>
+      c.schedules.create({
+        prompt: "p",
+        cadence: { type: "cron", expression: "0 9 * * *" },
+        target: { type: "agent", agentId: SCHEDULE_AGENT_ID },
+        ...o,
+      }),
+  },
+  "schedules.update": { call: (c, o) => c.schedules.update("s", { name: "n", ...o }) },
+  "schedules.pause": { call: (c, o) => c.schedules.pause("s", o) },
+  "schedules.resume": { call: (c, o) => c.schedules.resume("s", o) },
+  "schedules.delete": { call: (c, o) => c.schedules.delete("s", o) },
+  "schedules.runOnce": { call: (c, o) => c.schedules.runOnce("s", o) },
 };
 
 const gatedSdkCalls: Record<string, GatedSdkCall> = {
@@ -4270,5 +4290,242 @@ test("listed terminals carry their titles", async () => {
   });
 
   await expect(listed).resolves.toMatchObject({ entries: [{ title: "vim" }] });
+  await client.close();
+});
+
+const SCHEDULE_SUMMARY = {
+  id: "schedule-1",
+  name: "Triage",
+  prompt: "Triage new issues",
+  cadence: { type: "cron" as const, expression: "0 9 * * 1-5", timezone: "Europe/Madrid" },
+  target: {
+    type: "new-agent" as const,
+    config: { provider: "codex", model: "gpt-5.5", cwd: "/repo/sdk" },
+  },
+  status: "active" as const,
+  createdAt: "2026-05-16T00:00:00.000Z",
+  updatedAt: "2026-05-16T00:00:00.000Z",
+  nextRunAt: "2026-05-18T07:00:00.000Z",
+  lastRunAt: null,
+  pausedAt: null,
+  expiresAt: null,
+  maxRuns: null,
+};
+
+const SCHEDULE_RUN = {
+  id: "run-1",
+  scheduledFor: "2026-05-16T07:00:00.000Z",
+  startedAt: "2026-05-16T07:00:00.000Z",
+  endedAt: "2026-05-16T07:05:00.000Z",
+  status: "succeeded" as const,
+  agentId: SCHEDULE_AGENT_ID,
+  workspaceId: "workspace_sdk",
+  output: "done",
+  error: null,
+};
+
+const STORED_SCHEDULE = { ...SCHEDULE_SUMMARY, runs: [SCHEDULE_RUN] };
+
+test("schedules create sends agent config in the daemon's wire shape", async () => {
+  const { client, ws } = await connectClient({});
+
+  const created = client.schedules.create({
+    prompt: "Triage new issues",
+    name: "Triage",
+    cadence: { type: "cron", expression: "0 9 * * 1-5", timezone: "Europe/Madrid" },
+    target: {
+      type: "new-agent",
+      config: {
+        provider: "codex/openai/gpt-5.5",
+        cwd: "/repo/sdk",
+        modeId: "auto",
+        thinkingOptionId: "high",
+        options: { service_tier: "fast" },
+        systemPrompt: "Be brief.",
+        mcpServers: { docs: { type: "http", url: "https://example.test/mcp" } },
+        title: "Triage run",
+        archiveOnFinish: false,
+        isolation: "worktree",
+      },
+    },
+    maxRuns: 3,
+    expiresAt: "2026-06-01T00:00:00.000Z",
+    runOnCreate: true,
+    requestId: "create-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "schedule/create",
+    requestId: "create-1",
+    prompt: "Triage new issues",
+    name: "Triage",
+    cadence: { type: "cron", expression: "0 9 * * 1-5", timezone: "Europe/Madrid" },
+    target: {
+      type: "new-agent",
+      config: {
+        provider: "codex",
+        model: "openai/gpt-5.5",
+        cwd: "/repo/sdk",
+        modeId: "auto",
+        thinkingOptionId: "high",
+        providerOptions: { service_tier: "fast" },
+        systemPrompt: "Be brief.",
+        mcpServers: { docs: { type: "http", url: "https://example.test/mcp" } },
+        title: "Triage run",
+        archiveOnFinish: false,
+        isolation: "worktree",
+      },
+    },
+    maxRuns: 3,
+    expiresAt: "2026-06-01T00:00:00.000Z",
+    runOnCreate: true,
+  });
+  answer(ws, "schedule/create/response", { schedule: SCHEDULE_SUMMARY, error: null });
+
+  await expect(created).resolves.toStrictEqual(SCHEDULE_SUMMARY);
+  await client.close();
+});
+
+test("schedules create rejects a new-agent provider without a model before sending", async () => {
+  const { client, ws } = await connectClient({});
+  const framesBefore = ws.sent.length;
+
+  await expect(
+    client.schedules.create({
+      prompt: "p",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config: { provider: "codex", cwd: "/repo/sdk" } },
+    }),
+  ).rejects.toThrow('"provider/model"');
+  expect(ws.sent).toHaveLength(framesBefore);
+  await client.close();
+});
+
+test("schedules writes reject an interval cadence from untyped callers before sending", async () => {
+  const { client, ws } = await connectClient({});
+  const framesBefore = ws.sent.length;
+  // A JavaScript script copying the cadence of an older stored schedule.
+  const interval = { type: "every", everyMs: 60_000 } as never;
+
+  await expect(
+    client.schedules.create({
+      prompt: "p",
+      cadence: interval,
+      target: { type: "agent", agentId: SCHEDULE_AGENT_ID },
+    }),
+  ).rejects.toThrow('cadence of type "cron"');
+  await expect(client.schedules.update("schedule-1", { cadence: interval })).rejects.toThrow(
+    'cadence of type "cron"',
+  );
+  expect(ws.sent).toHaveLength(framesBefore);
+  await client.close();
+});
+
+test("schedules update sends only the changed fields, splitting provider and model", async () => {
+  const { client, ws } = await connectClient({});
+
+  const updated = client.schedules.update("schedule-1", {
+    name: null,
+    cadence: { type: "cron", expression: "0 10 * * *" },
+    newAgentConfig: { provider: "claude/opus", modeId: null, cwd: "/repo/other" },
+    maxRuns: null,
+    requestId: "update-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "schedule/update",
+    requestId: "update-1",
+    scheduleId: "schedule-1",
+    name: null,
+    cadence: { type: "cron", expression: "0 10 * * *" },
+    newAgentConfig: { provider: "claude", model: "opus", modeId: null, cwd: "/repo/other" },
+    maxRuns: null,
+  });
+  answer(ws, "schedule/update/response", { schedule: STORED_SCHEDULE, error: null });
+
+  await expect(updated).resolves.toStrictEqual(STORED_SCHEDULE);
+  await client.close();
+});
+
+test("schedules read and control a schedule without the wire envelope", async () => {
+  const { client, ws } = await connectClient({});
+  // A schedule stored before cron became the only cadence new writes accept.
+  const legacy = { ...SCHEDULE_SUMMARY, cadence: { type: "every" as const, everyMs: 60_000 } };
+
+  const listed = client.schedules.list({ requestId: "list-1" });
+  expect(lastSent(ws)).toEqual({ type: "schedule/list", requestId: "list-1" });
+  answer(ws, "schedule/list/response", { schedules: [legacy], error: null });
+  await expect(listed).resolves.toStrictEqual([legacy]);
+
+  const inspected = client.schedules.inspect("schedule-1", { requestId: "inspect-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "schedule/inspect",
+    requestId: "inspect-1",
+    scheduleId: "schedule-1",
+  });
+  answer(ws, "schedule/inspect/response", { schedule: STORED_SCHEDULE, error: null });
+  await expect(inspected).resolves.toStrictEqual(STORED_SCHEDULE);
+
+  const logged = client.schedules.logs("schedule-1", { requestId: "logs-1" });
+  expect(lastSent(ws)).toMatchObject({ type: "schedule/logs", scheduleId: "schedule-1" });
+  answer(ws, "schedule/logs/response", { runs: [SCHEDULE_RUN], error: null });
+  await expect(logged).resolves.toStrictEqual([SCHEDULE_RUN]);
+
+  for (const operation of ["pause", "resume"] as const) {
+    const changed = client.schedules[operation]("schedule-1");
+    expect(lastSent(ws)).toMatchObject({
+      type: `schedule/${operation}`,
+      scheduleId: "schedule-1",
+    });
+    answer(ws, `schedule/${operation}/response`, { schedule: SCHEDULE_SUMMARY, error: null });
+    await expect(changed).resolves.toStrictEqual(SCHEDULE_SUMMARY);
+  }
+
+  const ran = client.schedules.runOnce("schedule-1");
+  expect(lastSent(ws)).toMatchObject({ type: "schedule/run-once", scheduleId: "schedule-1" });
+  answer(ws, "schedule/run-once/response", { schedule: STORED_SCHEDULE, error: null });
+  await expect(ran).resolves.toStrictEqual(STORED_SCHEDULE);
+
+  const deleted = client.schedules.delete("schedule-1");
+  expect(lastSent(ws)).toMatchObject({ type: "schedule/delete", scheduleId: "schedule-1" });
+  answer(ws, "schedule/delete/response", { scheduleId: "schedule-1", error: null });
+  await expect(deleted).resolves.toBeUndefined();
+  await client.close();
+});
+
+const failedScheduleResponses: Record<string, { response: string; payload: object }> = {
+  "schedules.list": { response: "schedule/list/response", payload: { schedules: [] } },
+  "schedules.inspect": { response: "schedule/inspect/response", payload: { schedule: null } },
+  "schedules.logs": { response: "schedule/logs/response", payload: { runs: [] } },
+  "schedules.create": { response: "schedule/create/response", payload: { schedule: null } },
+  "schedules.update": { response: "schedule/update/response", payload: { schedule: null } },
+  "schedules.pause": { response: "schedule/pause/response", payload: { schedule: null } },
+  "schedules.resume": { response: "schedule/resume/response", payload: { schedule: null } },
+  "schedules.delete": { response: "schedule/delete/response", payload: { scheduleId: "s" } },
+  "schedules.runOnce": { response: "schedule/run-once/response", payload: { schedule: null } },
+};
+
+test.each(Object.entries(failedScheduleResponses))(
+  "%s rejects with the host's error",
+  async (name, { response, payload }) => {
+    const { client, ws } = await connectClient({});
+
+    const result = requestOptionCalls[name].call(client);
+    answer(ws, response, { ...payload, error: "Schedule store is unavailable" });
+
+    await expect(result).rejects.toThrow("Schedule store is unavailable");
+    await client.close();
+  },
+);
+
+test("schedules run once waits for the whole run unless timeoutMs is set", async () => {
+  const { client, ws } = await connectClient({});
+  vi.useFakeTimers();
+  try {
+    const ran = client.schedules.runOnce("schedule-1", { requestId: "run-once-1" });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    answer(ws, "schedule/run-once/response", { schedule: STORED_SCHEDULE, error: null });
+    await expect(ran).resolves.toStrictEqual(STORED_SCHEDULE);
+  } finally {
+    vi.useRealTimers();
+  }
   await client.close();
 });
