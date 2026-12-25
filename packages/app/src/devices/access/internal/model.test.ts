@@ -14,6 +14,7 @@ import {
   type DevicesScreenInput,
   type DevicesScreenModel,
 } from "./model";
+import type { AccessControlEffects } from "./access-control-effects";
 import { account, credential } from "./test-fixtures";
 import type { LiveClients } from "@/devices/live-clients";
 
@@ -82,8 +83,10 @@ function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel 
     serverPermissions: OWNER_PERMISSIONS,
     access: snapshot(),
     clients: { status: "ready", sessions: [] },
+    connections: { status: "ready", sessions: [] },
     deviceKey: { status: "ready", publicKeyB64: "key-mac" },
     currentCredentialId: undefined,
+    isLocalCredential: false,
     passwordConfigured: false,
     independentHostPassword: false,
     nowMs: NOW,
@@ -118,13 +121,11 @@ describe("host access", () => {
         signIn: "not_required",
         accessControl: { on: false, effect: "requires_sign_in" },
       },
-      relayUpgradeImpact: { clientsStatus: "ready" },
-      enableClosesRelay: true,
+      requireRelayInvites: { signInAfter: "not_required_on_direct" },
     });
     expect(openModel({ access: open(true) })).toMatchObject({
       hostAccess: { signIn: "not_required_on_direct" },
-      relayUpgradeImpact: null,
-      enableClosesRelay: false,
+      requireRelayInvites: null,
     });
     expect(protectedModel({ access: inviteOnly }).hostAccess).toEqual({
       signIn: "invite_required",
@@ -142,7 +143,7 @@ describe("host access", () => {
     // A new password reaches the app before the policy it turned on does.
     expect(openModel({ access: open(false), ...input })).toMatchObject({
       hostAccess,
-      relayUpgradeImpact: null,
+      requireRelayInvites: null,
     });
   });
 
@@ -153,7 +154,7 @@ describe("host access", () => {
         signIn: "password_or_invite_required",
         accessControl: { on: false, effect: "adds_invites" },
       },
-      relayUpgradeImpact: null,
+      requireRelayInvites: null,
     });
     expect(protectedModel({ access: inviteOnly, ...input }).hostAccess).toEqual({
       signIn: "password_or_invite_required",
@@ -174,8 +175,10 @@ describe("screen mode", () => {
         serverPermissions: OWNER_PERMISSIONS,
         access: null,
         clients: { status: "loading" },
+        connections: { status: "loading" },
         deviceKey: { status: "loading" },
         currentCredentialId: null,
+        isLocalCredential: false,
         passwordConfigured: false,
         independentHostPassword: false,
         nowMs: NOW,
@@ -424,7 +427,7 @@ describe("what the caller may change", () => {
   ] satisfies [string, Partial<DevicesScreenInput>, DaemonSessionSummary[]][])(
     "cannot revoke the device in use %s",
     (_name, input, sessions) => {
-      const device = protectedModel({ ...input, clients: ready(...sessions) }).yourAccount
+      const device = protectedModel({ ...input, connections: ready(...sessions) }).yourAccount
         .devices[0];
       expect(device.canRevoke).toBe(false);
     },
@@ -476,8 +479,8 @@ describe("device presence", () => {
     }),
   ];
 
-  function devices(clients: LiveClients) {
-    return protectedModel({ access: snapshot({ accounts }), clients }).yourAccount.devices;
+  function devices(connections: LiveClients) {
+    return protectedModel({ access: snapshot({ accounts }), connections }).yourAccount.devices;
   }
 
   it("is online only while a socket is open, and offline otherwise", () => {
@@ -494,12 +497,38 @@ describe("device presence", () => {
     ]);
   });
 
+  it("is online on the page and in the sheet while any session signed in as it has a socket", () => {
+    const cli = { credentialId: "phone", clientType: "cli" } as const;
+    const model = openModel({
+      access: snapshot({ policy: { mode: "open", relayRequiresAuth: true }, accounts }),
+      // The page does not list command line sessions.
+      clients: ready(),
+      connections: ready(
+        session("dropped", { ...cli, socketCount: 0 }),
+        session("cli", { ...cli, socketCount: 1 }),
+      ),
+    });
+    const onPage = model.yourAccount?.devices.map((device) => [
+      device.credentialId,
+      device.presence,
+    ]);
+    expect(onPage).toEqual([
+      ["mac", "online"],
+      ["phone", "online"],
+      ["laptop", "offline"],
+    ]);
+    expect(summarize(model.turnOn).staysSignedIn).toEqual([
+      "phone device, owner, online",
+      "laptop device, owner, offline",
+    ]);
+  });
+
   it.each<LiveClients>([
     { status: "unavailable", reason: "forbidden" },
     { status: "loading" },
     { status: "error", message: "lost" },
-  ])("is unknown, never offline, while clients are %j", (clients) => {
-    const result = devices(clients);
+  ])("is unknown, never offline, while connections are %j", (connections) => {
+    const result = devices(connections);
     expect(result.find((device) => device.credentialId === "phone")?.presence).toBe("unknown");
     expect(result.find((device) => device.credentialId === "mac")?.presence).toBe("online");
   });
@@ -616,46 +645,177 @@ describe("other connections", () => {
   });
 });
 
-describe("turning access control on", () => {
-  const impactOf = (clients: LiveClients) =>
-    openModel({
-      access: snapshot({ policy: { mode: "open", relayRequiresAuth: false } }),
-      clients,
-    }).enableImpact;
+/** Mo's laptop is this browser's saved sign-in once it has one. Mo also has a phone, Alex a tablet. */
+const PEOPLE = {
+  accounts: [
+    account("owner", [credential("laptop", "owner"), credential("phone", "owner")], {
+      label: "Mo",
+      permissions: OWNER_PERMISSIONS,
+    }),
+    account("acct_alex", [credential("tablet", "acct_alex")], { label: "Alex" }),
+  ],
+};
+const NOBODY = {
+  accounts: [account("owner", [], { permissions: OWNER_PERMISSIONS, label: "Mo" })],
+};
+const OPEN = { mode: "open", relayRequiresAuth: false } as const;
+const RELAY_INVITE_ONLY = { mode: "open", relayRequiresAuth: true } as const;
+const ACCESS_CONTROL_ON = { mode: "protected", relayRequiresAuth: true } as const;
 
-  it("disconnects unprotected sessions and keeps the rest, host links included", () => {
-    const impact = impactOf(
-      ready(
-        session("this", { authMethod: "unprotected", isCurrentSession: true }),
-        session("pixel", { authMethod: "unprotected" }),
-        session("password", { authMethod: "password" }),
-        session("key", { authMethod: "device_key", credentialId: "mac" }),
-        session("hub", { servesHostLink: true, authMethod: "unprotected" }),
-      ),
-    );
-    expect(impact.clientsStatus).toBe("ready");
-    expect(impact.disconnects.map((item) => item.sessionId)).toEqual(["pixel", "hub"]);
-    expect(impact.staysConnected.map((item) => item.sessionId)).toEqual([
-      "this",
-      "password",
-      "key",
-    ]);
+/** This browser came in the way `authMethod` says and has no saved sign-in. */
+const here = (authMethod: string, transport: DaemonSessionSummary["transport"] = "direct") =>
+  session("here", { authMethod, transport, isCurrentSession: true, credentialId: null });
+const NOT_SIGNED_IN = {
+  access: snapshot({ policy: OPEN, ...NOBODY }),
+  currentCredentialId: null,
+  connections: ready(here("unprotected")),
+};
+
+function summarize(effects: AccessControlEffects | null) {
+  if (!effects?.connections) throw new Error("expected effects on connections");
+  const { staysSignedIn, disconnects } = effects.connections;
+  return {
+    staysSignedIn: staysSignedIn.map((device) =>
+      device.kind === "signed_in"
+        ? `${device.label}, ${device.accountLabel}, ${device.isOnline ? "online" : "offline"}`
+        : `${device.session.sessionId}, host password`,
+    ),
+    disconnects: disconnects.map((item) => item.sessionId),
+  };
+}
+
+describe("turning access control on", () => {
+  it("says this device signs in, and that the relay stays invite-only from then on", () => {
+    expect(openModel(NOT_SIGNED_IN).turnOn).toMatchObject({
+      sentence: "turn_on_signs_in_and_closes_relay",
+      accountName: "Mo",
+      signInAfter: "invite_required",
+    });
   });
 
-  it.each([
+  it("leaves the relay out where it already needs an invite or the password", () => {
+    const access = snapshot({ policy: RELAY_INVITE_ONLY, ...NOBODY });
+    expect(openModel({ ...NOT_SIGNED_IN, access }).turnOn).toMatchObject({
+      sentence: "turn_on_signs_in",
+      signInAfter: "invite_required",
+    });
+    expect(
+      openModel({
+        ...NOT_SIGNED_IN,
+        connections: ready(here("password")),
+        passwordConfigured: true,
+        independentHostPassword: true,
+      }).turnOn,
+    ).toMatchObject({
+      sentence: "turn_on_signs_in",
+      accountName: "Mo",
+      signInAfter: "password_or_invite_required",
+    });
+  });
+
+  it.each<[string, Partial<DevicesScreenInput>]>([
+    ["is on the host machine", { isLocalCredential: true }],
+    ["is already signed in", { currentCredentialId: "laptop" }],
+    ["may already be signed in", { currentCredentialId: undefined }],
+    ["was let in by a sign-in plugin", { connections: ready(here("plugin")) }],
+    ["has no list of connections", { connections: { status: "loading" } }],
+  ])("says you stay signed in when this device %s", (_reason, overrides) => {
+    expect(openModel({ ...NOT_SIGNED_IN, ...overrides }).turnOn).toMatchObject({
+      sentence: "turn_on_stays_signed_in_and_closes_relay",
+      accountName: null,
+    });
+  });
+
+  it("disconnects whoever brought nothing, command line and MCP included", () => {
+    const { turnOn } = openModel({
+      ...NOT_SIGNED_IN,
+      connections: ready(
+        here("unprotected"),
+        session("pixel", { authMethod: "unprotected" }),
+        session("cli", { authMethod: "unprotected", clientType: "cli" }),
+        session("mcp", { authMethod: "unprotected", clientType: "mcp" }),
+        session("host-link", { authMethod: "unprotected", servesHostLink: true }),
+        session("local-cli", { authMethod: "local_credential", clientType: "cli" }),
+        session("hub", { authMethod: "hub" }),
+        session("plugin", { authMethod: "plugin", appKind: "plugin" }),
+        // Signed in on this connection, so the host keeps it although it came in with nothing.
+        session("signed-in", { authMethod: "unprotected", credentialId: "gone" }),
+      ),
+    });
+    expect(summarize(turnOn)).toEqual({
+      staysSignedIn: [],
+      disconnects: ["pixel", "cli", "mcp", "host-link"],
+    });
+  });
+
+  it("lists the other devices that stay signed in, whether or not they are connected", () => {
+    const { turnOn } = openModel({
+      access: snapshot({ policy: OPEN, ...PEOPLE }),
+      currentCredentialId: "laptop",
+      connections: ready(
+        session("here", { isCurrentSession: true, credentialId: "laptop" }),
+        session("tablet", { authMethod: "device_key", credentialId: "tablet" }),
+        session("pixel", { authMethod: "unprotected" }),
+      ),
+    });
+    expect(summarize(turnOn)).toEqual({
+      staysSignedIn: ["phone device, Mo, offline", "tablet device, Alex, online"],
+      disconnects: ["pixel"],
+    });
+  });
+
+  it("keeps the devices using the host password", () => {
+    const { turnOn } = openModel({
+      ...NOT_SIGNED_IN,
+      passwordConfigured: true,
+      independentHostPassword: true,
+      connections: ready(
+        here("password"),
+        session("pixel", { authMethod: "password" }),
+        session("script", { authMethod: "header_bearer", clientType: "cli" }),
+      ),
+    });
+    expect(summarize(turnOn)).toEqual({
+      staysSignedIn: ["pixel, host password", "script, host password"],
+      disconnects: [],
+    });
+  });
+
+  it.each<[LiveClients, string]>([
     [{ status: "loading" }, "loading"],
     [{ status: "error", message: "lost" }, "error"],
     [{ status: "unavailable", reason: "unsupported" }, "error"],
-  ] satisfies [LiveClients, string][])(
-    "promises nobody anything while clients are %j",
-    (clients, status) => {
-      expect(impactOf(clients)).toEqual({
-        clientsStatus: status,
-        staysConnected: [],
-        disconnects: [],
-      });
-    },
-  );
+  ])("names nobody while connections are %j", (connections, clientsStatus) => {
+    const access = snapshot({ policy: OPEN, ...PEOPLE });
+    expect(openModel({ access, connections }).turnOn.connections).toEqual({
+      clientsStatus,
+      staysSignedIn: [],
+      disconnects: [],
+    });
+  });
+});
+
+describe("turning access control off", () => {
+  const access = snapshot({ policy: ACCESS_CONTROL_ON, ...PEOPLE });
+
+  it("signs nobody out, and says what a new device needs from then on", () => {
+    expect(protectedModel({ access }).turnOff).toEqual({
+      sentence: "turn_off",
+      accountName: null,
+      signInAfter: "not_required_on_direct",
+      connections: null,
+    });
+  });
+
+  it("does not open a host that has a password", () => {
+    expect(
+      protectedModel({ access, passwordConfigured: true, independentHostPassword: true }).turnOff,
+    ).toMatchObject({ signInAfter: "password_or_invite_required" });
+  });
+
+  it("is not offered while the host password holds access control on", () => {
+    expect(protectedModel({ access, passwordConfigured: true }).turnOff).toBeNull();
+  });
 });
 
 describe("describeInviteExpiry", () => {
@@ -670,26 +830,46 @@ describe("describeInviteExpiry", () => {
 });
 
 describe("requiring invites over the relay", () => {
-  const openWith = (relayRequiresAuth: boolean) =>
-    openModel({
-      access: snapshot({ policy: { mode: "open", relayRequiresAuth } }),
-      clients: ready(
-        session("this", { authMethod: "unprotected", transport: "relay", isCurrentSession: true }),
-        session("phone", { authMethod: "unprotected", transport: "relay" }),
-        session("paired", { authMethod: "device_key", transport: "relay", credentialId: "mac" }),
+  it("says this device signs in, even when it is not using the relay", () => {
+    expect(openModel(NOT_SIGNED_IN).requireRelayInvites).toMatchObject({
+      sentence: "require_relay_invites_signs_in",
+      accountName: "Mo",
+      signInAfter: "not_required_on_direct",
+    });
+  });
+
+  it("lists only relay connections, since direct and Tailscale ones stay as they are", () => {
+    const { requireRelayInvites } = openModel({
+      access: snapshot({ policy: OPEN, ...PEOPLE }),
+      currentCredentialId: "laptop",
+      connections: ready(
+        session("here", { isCurrentSession: true, credentialId: "laptop" }),
+        session("phone", { authMethod: "device_key", credentialId: "phone" }),
+        session("tablet", {
+          authMethod: "device_key",
+          credentialId: "tablet",
+          transport: "direct",
+        }),
+        session("pixel", { authMethod: "unprotected" }),
+        session("cli", { authMethod: "unprotected", clientType: "cli" }),
         session("lan", { authMethod: "unprotected", transport: "direct" }),
         session("tailnet", { authMethod: "unprotected", transport: "tailscale" }),
       ),
-    }).relayUpgradeImpact;
-
-  it("shows only relay connections, since direct and Tailscale ones stay open", () => {
-    const impact = openWith(false);
-    expect(impact?.disconnects.map((item) => item.sessionId)).toEqual(["phone"]);
-    expect(impact?.staysConnected.map((item) => item.sessionId)).toEqual(["this", "paired"]);
+    });
+    expect(requireRelayInvites?.sentence).toBe("require_relay_invites_stays_signed_in");
+    expect(summarize(requireRelayInvites)).toEqual({
+      staysSignedIn: ["phone device, Mo, online"],
+      disconnects: ["pixel", "cli"],
+    });
   });
 
-  it("offers nothing once the host already requires them", () => {
-    expect(openWith(true)).toBeNull();
+  it("is not offered once the relay needs an invite, or on a host with a password", () => {
+    const access = snapshot({ policy: RELAY_INVITE_ONLY, ...NOBODY });
+    expect(openModel({ ...NOT_SIGNED_IN, access }).requireRelayInvites).toBeNull();
+    expect(
+      openModel({ ...NOT_SIGNED_IN, passwordConfigured: true, independentHostPassword: true })
+        .requireRelayInvites,
+    ).toBeNull();
   });
 });
 
